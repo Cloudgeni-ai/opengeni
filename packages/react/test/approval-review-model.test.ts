@@ -162,6 +162,98 @@ test("a send that names nobody is not complete, and an action that sends nothing
   expect(approvalReach(issue, t)).toEqual({ facts: [], complete: true });
 });
 
+const reaches = (toolName: string, args: unknown) => {
+  const { facts, complete } = approvalReach(saved(toolName, args), t);
+  return { complete, people: facts.filter((fact) => fact.people).flatMap((fact) => fact.values) };
+};
+
+test("recipients are found under the names other mail tools use", () => {
+  const [a, b, c] = ["a@example.com", "b@example.com", "c@example.com"];
+  for (const [toolName, args, people] of [
+    ["send_email", { to: a, cc_emails: [b], subject: "Hi" }, [a, b]],
+    ["send_message", { to: a, cc_emails: [b], bcc_addresses: c }, [a, b, c]],
+    ["send_email", { to: a, "reply-to": b }, [a, b]],
+    ["send_email", { recipient: a, subject: "Hi" }, [a]],
+    ["sendEmail", { toEmail: a, additional_copy: b }, [a, b]],
+    ["send_email", { to: a, from: c, user_google_email: b }, [a]],
+    ["send_email", { to: "a@example.com\nb@example.com" }, [a, b]],
+    ["invite_user", { email: a, role: "member" }, [a]],
+    ["send_email", { message: { to: a, subject: "Hi" } }, [a]],
+  ] as const) {
+    expect([toolName, reaches(toolName, args)]).toEqual([
+      toolName,
+      { complete: true, people: [...people] },
+    ]);
+  }
+});
+
+test("a send whose recipients the review may hide is not complete", () => {
+  const many = Object.fromEntries(Array.from({ length: 16 }, (_, index) => [`option${index}`, 1]));
+  for (const args of [
+    { message: { to: ["a@example.com"], subject: "Hi" } },
+    { to: "a@example.com", message: { cc: ["b@example.com"] } },
+    { ...many, to: "a@example.com" },
+    { to: "a@example.com", ...many },
+    { to: [{ email: "a@example.com" }] },
+    { to: [], subject: "Hi" },
+    { raw: "VG86IGE=" },
+  ]) {
+    expect([args, reaches("send_email", args).complete]).toEqual([args, false]);
+  }
+  // Files on a message hide nobody.
+  expect(
+    reaches("send_email", { to: "a@example.com", attachments: [{ name: "a.pdf" }] }).complete,
+  ).toBe(true);
+});
+
+test("a cut list never half names its last recipient", () => {
+  const to = Array.from({ length: 4 }, (_, index) => `${"p".repeat(70)}${index}@example.com`);
+  const cut = reaches("send_email", { to });
+  expect(cut.complete).toBe(false);
+  expect(cut.people).toEqual(to.slice(0, cut.people.length));
+});
+
+test("a message to a channel or a chat is complete without people", () => {
+  const slack = approvalReach(saved("slack_send_message", { channel: "C1", text: "Hello" }), t);
+  expect(slack.complete).toBe(true);
+  expect(slack.facts.map((fact) => fact.values[0])).toEqual(["C1", "Hello"]);
+  const chat = approvalReach(saved("send_message", { chat_id: "42", body: "Hello" }), t);
+  expect(chat.complete).toBe(true);
+  expect(chat.facts.map((fact) => fact.values[0])).toEqual(["42"]);
+  // Gmail's own user field is the sender, and a public reply is no email.
+  for (const userId of ["me", "sam@example.com"])
+    expect(reaches("send_message", { userId, raw: "VG86IGE=" }).complete).toBe(false);
+  expect(reaches("x_post_reply", { postId: "1", text: "Thanks" }).complete).toBe(true);
+});
+
+test("an empty list names nobody and hides nobody", () => {
+  const mail = { to: "a@example.com", cc: [], subject: "Hi" };
+  expect(approvalReach(saved("send_email", mail), t).facts.map((fact) => fact.path)).toEqual([
+    "/to",
+    "/subject",
+  ]);
+  expect(reaches("send_email", mail).complete).toBe(true);
+  expect(approvalReach(saved("create_event", { title: "Focus", attendees: [] }), t)).toEqual({
+    facts: [],
+    complete: true,
+  });
+});
+
+test("an Outlook email and a repeating Outlook meeting stay complete", () => {
+  const api = { kind: "api" } as Parameters<typeof toolReviewFields>[1];
+  const person = { emailAddress: { address: "kari@example.com" } };
+  const mail = { body: { message: { subject: "Hi", toRecipients: [person], ccRecipients: [] } } };
+  expect(approvalReach(saved("me_sendmail", mail, api), t).complete).toBe(true);
+  const meeting = {
+    body: {
+      subject: "Weekly",
+      attendees: [person],
+      recurrence: { pattern: { type: "weekly" }, range: { type: "noEnd" } },
+    },
+  };
+  expect(approvalReach(saved("me_calendar_createevents", meeting, api), t).complete).toBe(true);
+});
+
 test("a meeting's guests are listed one by one with its title and time", () => {
   const review = saved("create_event", {
     title: "Kickoff",

@@ -155,26 +155,35 @@ export function reviewUndecidable(
   );
 }
 
-/** Fields naming who an action reaches, as Gmail, Outlook and calendar tools call them. */
-const PEOPLE_FIELDS = new Set([
-  "to",
-  "cc",
-  "bcc",
-  "replyto",
-  "torecipients",
-  "ccrecipients",
-  "bccrecipients",
-  "recipients",
-  "attendees",
-  "addattendees",
-  "removeattendees",
-]);
-const CHANNEL_FIELDS = new Set(["channel", "channelid"]);
+/** A field naming who an action reaches, whatever a tool calls it: "cc_emails", "Reply-To", "toRecipients". */
+const PEOPLE_FIELD =
+  /^((add|remove|optional|required|additional|send|e?mail)?(to|cc|bcc|replyto)(e?mails?|address(es)?|e?mailaddress(es)?|recipients?|list)?|(add|remove|optional|required|additional|to|cc|bcc|e?mail)?(recipient|attendee|invitee|guest)s?(e?mails?|address(es)?|e?mailaddress(es)?|list|ids?)?)$/;
+const CHANNEL_FIELDS = new Set(["channel", "channelid", "channelname"]);
+/** Where a message goes when its tool names a chat or a user instead of an address. */
+const DESTINATION_FIELD = /^(chat|room|conversation|session|user|phone|phonenumber)(id|name)?$/;
+/** Who a message is from, which must not read as somebody it reaches. */
+const SENDER_FIELD = /^(from|sender|sendas|account|mailbox|user|onbehalf)/;
 /** What the people named are sent or invited to. */
 const SUBJECT_FIELDS = new Set(["subject", "title", "start", "end"]);
-/** Tools that send mail to someone, even when the call names only a saved draft. */
-const SENDS_MAIL =
-  /(^|_)(send_message|send_draft|me_sendmail|messages_message_(send|reply|replyall))$/i;
+/** Lists that never hold a recipient, so their missing entries hide nobody. */
+const HARMLESS_LIST = /(attachment|file|image|label|tag|block|header)s?(ids?)?$/;
+
+/** Whether a tool sends a message to someone, or invites them, by its own name. */
+function toolReach(toolName: string): "sends" | "invites" | undefined {
+  const words = toolName
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter(Boolean);
+  const has = (pattern: RegExp) => words.some((word) => pattern.test(word));
+  if (has(/^(sendmail|replyall)$/) || /^(send|forward)$/.test(words.at(-1) ?? "")) return "sends";
+  if (
+    has(/^(re)?send$|^(reply|forward)$/) &&
+    has(/^(g?mail|e?mail|message|draft|invit\w*|sms|dm)s?$/)
+  )
+    return "sends";
+  return has(/^invite$/) ? "invites" : undefined;
+}
 
 /** One line of who an action reaches: people one by one, or plain text. */
 export type ApprovalReachFact = {
@@ -184,6 +193,11 @@ export type ApprovalReachFact = {
   values: string[];
   people: boolean;
 };
+
+/** A list or object the review only counts ("9 items", "3 fields"), so its content isn't known. */
+function unreadable(field: { preview: string; truncated: boolean }): boolean {
+  return field.truncated && /^[1-9][\d,]* (item|field)s?$/.test(field.preview);
+}
 
 /**
  * Who an action reaches and about what, for a surface that shows less than
@@ -200,11 +214,34 @@ export function approvalReach(
   // An app action's title already asks its whole question.
   if (toolName === APP_ACTION_TOOL_NAME) return { facts: [], complete: true };
   const name = (field: { path: string; key?: string | undefined }) =>
-    (field.key ?? field.path.split("/").pop() ?? "").replaceAll("_", "").toLowerCase();
+    (field.key ?? field.path.split("/").pop() ?? "").toLowerCase().replace(/[^a-z]/g, "");
+  const reach = toolReach(toolName ?? "");
+  const namesPeople = (field: (typeof fields)[number]) => {
+    const key = name(field);
+    if (field.booleanValue !== undefined || field.path.startsWith("/$target/")) return false;
+    if (PEOPLE_FIELD.test(key)) return true;
+    // Any other field of a sending tool that holds only addresses names people too.
+    return (
+      reach !== undefined &&
+      !SENDER_FIELD.test(key) &&
+      !SUBJECT_FIELDS.has(key) &&
+      (/^e?mail(address(es)?|s)?$/.test(key) ||
+        splitRecipients(field.preview).every((entry) =>
+          /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(entry),
+        )) &&
+      field.preview.includes("@")
+    );
+  };
   const email = fields.some((field) => field.path.startsWith("/$email/"));
   const target = fields.some((field) => field.path.startsWith("/$target/"));
   const channel = fields.some((field) => CHANNEL_FIELDS.has(name(field)));
-  const people = fields.some((field) => PEOPLE_FIELDS.has(name(field)));
+  const people = fields.some((field) => namesPeople(field) && field.count !== 0);
+  const destination = (field: (typeof fields)[number]) =>
+    reach === "sends" &&
+    !people &&
+    DESTINATION_FIELD.test(name(field)) &&
+    // "me" and an account's own address say who sends it.
+    !/^me$|@/i.test(field.preview.trim());
   let complete = true;
   const facts = fields.flatMap((field): ApprovalReachFact[] => {
     const key = name(field);
@@ -212,12 +249,16 @@ export function approvalReach(
     if (field.path.startsWith("/$target/")) {
       return [{ ...base, values: [field.preview], people: false }];
     }
-    if (PEOPLE_FIELDS.has(key)) {
+    if (namesPeople(field)) {
+      // An empty list names nobody and hides nobody.
+      if (field.count === 0) return [];
       const listed = splitRecipients(field.preview);
       if (field.protected || field.truncated) {
         complete = false;
+        // "9 items": the review keeps only how many there are.
+        if (unreadable(field)) return [{ ...base, values: [field.preview], people: false }];
         // Cut text ends inside its last recipient, who is better left out than half named.
-        const whole = field.protected || field.count !== undefined ? listed : listed.slice(0, -1);
+        const whole = field.protected ? listed : listed.slice(0, -1);
         return whole.length > 0 ? [{ ...base, values: whole, people: true }] : [];
       }
       // A list the split read differently than the tool sends it is shown whole.
@@ -227,13 +268,20 @@ export function approvalReach(
     }
     const shown =
       CHANNEL_FIELDS.has(key) ||
+      destination(field) ||
       (people && SUBJECT_FIELDS.has(key)) ||
       (channel && !people && (key === "message" || key === "text"));
     return shown ? [{ ...base, values: [field.preview], people: false }] : [];
   });
-  // An email lists its recipients first, so what is left out is never one of them.
-  if (people && !email && moreFields > 0) complete = false;
-  if (!people && !target && SENDS_MAIL.test(toolName ?? "")) complete = false;
+  // A prepared email lists its recipients first, so what is left out is never
+  // one of them. Any other call may name somebody in what the review can't show.
+  const sends = reach === "sends";
+  if (!email && !target) {
+    if ((people || sends) && moreFields > 0) complete = false;
+    if (sends && !people && !channel && !fields.some(destination)) complete = false;
+    if (sends && fields.some((field) => unreadable(field) && !HARMLESS_LIST.test(name(field))))
+      complete = false;
+  }
   return { facts, complete };
 }
 
@@ -256,7 +304,9 @@ export function splitRecipients(text: string): string[] {
     if (char === '"' && !address) quoted = !quoted;
     else if (char === "<" && !quoted) address = true;
     else if (char === ">" && !quoted) address = false;
-    if ((char === "," || char === ";") && !quoted && !address) {
+    // A line break separates people too, unless it only wraps one before their address.
+    const newLine = char === "\n" && !/^\s*</.test(text.slice(index + 1));
+    if ((char === "," || char === ";" || newLine) && !quoted && !address) {
       parts.push(part);
       part = "";
     } else part += char;
