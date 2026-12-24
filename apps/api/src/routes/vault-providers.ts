@@ -388,9 +388,10 @@ export async function requireOnePasswordDisconnectAuthority(
 }
 
 /**
- * Unlinks every vault linked through the connection and revokes its stored
- * credential, together or not at all, so no vault stays linked to a revoked
- * connection. Nothing changes at the provider.
+ * Unlinks the vaults this workspace reaches through the connection and revokes
+ * its stored credential, together or not at all. An organization vault that
+ * excludes this workspace stays listed, but its values can't be read. Nothing
+ * changes at the provider.
  */
 async function disconnectVaultConnection(
   c: Context,

@@ -4,9 +4,9 @@
 -- chat, and only slack_interactions records whose it is, so vault_reach also
 -- asks that table: the vault is its owner's, like the chat.
 --
--- The body is 1171's with that one condition added. Every vault routine
--- resolves what a caller reaches here, so listing, reading, revealing and
--- changing all follow it. The chat's own agent (taskMode root) and every other
+-- The body is 1171's with that one condition added. Listing, reading, revealing
+-- and changing a vault all resolve what a caller reaches here, so they follow
+-- it. The chat's own agent (taskMode root) and every other
 -- vault are unchanged. Same signature and result, so the previous release
 -- keeps working with it. The lookup uses
 -- slack_interactions_workspace_reservation_uq, once per task vault.
