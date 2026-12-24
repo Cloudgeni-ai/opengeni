@@ -458,6 +458,17 @@ export function overlapPolicyForCreate(
   return draft.runMode === "new_session_per_run" ? "steer" : draft.overlapPolicy;
 }
 
+/** Interrupting whoever works in the chat, only where a run joins a chat and steers it. */
+function steersAnyTurn(
+  draft: Pick<ScheduleDraft, "runMode" | "overlapPolicy" | "steersAnyTurn">,
+): boolean {
+  return (
+    draft.steersAnyTurn &&
+    draft.runMode !== "new_session_per_run" &&
+    draft.overlapPolicy === "steer"
+  );
+}
+
 /** Existing chats, including one already created for a schedule, own their settings. */
 export function scheduleInheritsChatSettings(
   task: Pick<ScheduledTask, "runMode" | "reusableSessionId">,
@@ -550,6 +561,7 @@ export function createRequestFromDraft(
       targetSessionId: draft.targetSessionId,
       ...(draft.visibility === "private" ? { visibility: "private" as const } : {}),
       overlapPolicy: overlapPolicyForCreate(draft),
+      ...(steersAnyTurn(draft) ? { steersAnyTurn: true } : {}),
       metadata: taskMetadataFromFormState(draft),
       agentConfig: {
         agentId: draft.agentId,
@@ -569,6 +581,7 @@ export function createRequestFromDraft(
       targetSessionId: draft.targetSessionId,
       ...(draft.visibility === "private" ? { visibility: "private" as const } : {}),
       overlapPolicy: overlapPolicyForCreate(draft),
+      ...(steersAnyTurn(draft) ? { steersAnyTurn: true } : {}),
       metadata: taskMetadataFromFormState(draft),
       ...eventsForCreate(draft),
       ...runAsForCreate(draft),
@@ -587,6 +600,7 @@ export function createRequestFromDraft(
     ...(draft.visibility === "private" ? { visibility: "private" as const } : {}),
     runMode: draft.runMode,
     overlapPolicy: overlapPolicyForCreate(draft),
+    ...(steersAnyTurn(draft) ? { steersAnyTurn: true } : {}),
     metadata: taskMetadataFromFormState(draft),
     ...(draft.pinnedAccounts?.length ? { pinnedAccounts: draft.pinnedAccounts } : {}),
     agentConfig: agentConfigFromFormState(draft),
@@ -678,6 +692,9 @@ export function updateRequestFromDraft(
     ...(initial.overlapPolicy === draft.overlapPolicy
       ? {}
       : { overlapPolicy: draft.overlapPolicy }),
+    ...(steersAnyTurn(initial) === steersAnyTurn(draft)
+      ? {}
+      : { steersAnyTurn: steersAnyTurn(draft) }),
     ...(initial.visibility === draft.visibility ? {} : { visibility: draft.visibility }),
     // Triggers are sent whole, and only when they changed; none removes them all.
     ...(sameEventTriggers(initial.events, draft.events)

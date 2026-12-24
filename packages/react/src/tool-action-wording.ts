@@ -1,7 +1,9 @@
 import type { ToolActionReview } from "@opengeni/sdk";
 import type { OpenGeniText, ToolActionMessageKey } from "./messages/runtime";
+import { formatWrittenTime } from "./ui/time-format";
 
 type ToolReviewReasonCode = NonNullable<ToolActionReview["reasonCode"]>;
+type ToolReviewField = ToolActionReview["fields"][number];
 
 /** A host message without an English default: an unset key comes back as itself. */
 function hostText(t: OpenGeniText, key: ToolActionMessageKey): string | undefined {
@@ -52,11 +54,41 @@ function reasonText(t: OpenGeniText, code: ToolReviewReasonCode): string {
   }
 }
 
+/** An event's start and end, as calendar tools name them. */
+const EVENT_TIME_ARGUMENTS = new Set(["start", "end"]);
+
+/** An event's start or end as a readable time in the event's own zone; other text as it is. */
+function fieldText(
+  field: ToolReviewField,
+  fields: readonly ToolReviewField[],
+  t: OpenGeniText,
+): string {
+  const parent = field.path.slice(0, field.path.lastIndexOf("/") + 1);
+  if (
+    !EVENT_TIME_ARGUMENTS.has(field.path.slice(parent.length)) ||
+    field.protected ||
+    field.truncated
+  )
+    return field.preview;
+  const zone = fields.find(
+    (other) =>
+      other.path.startsWith(parent) &&
+      /^time_?zone$/i.test(other.path.slice(parent.length)) &&
+      // How a review writes a null argument.
+      other.preview !== "None",
+  );
+  return formatWrittenTime(
+    field.preview,
+    zone && !zone.protected && !zone.truncated ? zone.preview : undefined,
+    t,
+  );
+}
+
 /**
  * A review in the host's words: its own title and field labels for the
  * action when it set them, and the catalog's text for the reason, plain
- * yes or no values and the plain approve button. Wording only: what is
- * approved never changes.
+ * yes or no values, an event's times and the plain approve button. Wording
+ * only: what is approved never changes.
  */
 export function wordedToolActionReview(
   review: ToolActionReview,
@@ -74,7 +106,7 @@ export function wordedToolActionReview(
     const label = toolActionFieldLabel(t, review.toolName, field.key) ?? field.label;
     const preview =
       field.booleanValue === undefined
-        ? field.preview
+        ? fieldText(field, review.fields, t)
         : t(field.booleanValue ? "toolActionReview.yes" : "toolActionReview.no");
     if (label === field.label && preview === field.preview) return field;
     fieldsChanged = true;

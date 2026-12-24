@@ -22,6 +22,7 @@ import {
   CLIENT_HEADERS,
   rateLimited,
   statusError,
+  unconfirmedWrite,
   type BitwardenApiKey,
   type BitwardenEndpoints,
   type BitwardenHttpOptions,
@@ -133,6 +134,13 @@ export interface BitwardenRuntimeOptions extends BitwardenHttpOptions {
 
 export interface BitwardenVaultProviderOptions extends BitwardenRuntimeOptions {
   credentials: BitwardenCredentials;
+  /**
+   * The connection and its version. What the server refused is remembered for
+   * exactly this state, so connecting again clears it in every process.
+   * Without it, as when a person verifies the connection, nothing remembered
+   * is used: the server is asked.
+   */
+  connectionState?: string;
   /** Operations verified at setup; the adapter narrows to them and never widens. */
   operations?: VaultProviderOperations;
 }
@@ -190,6 +198,50 @@ const TOKEN_MARGIN_MS = 120_000;
 const tokens = new Map<string, Promise<CachedToken>>();
 const settled = new Map<string, CachedToken>();
 
+/**
+ * How long a refused sign-in is answered from memory. Every command that uses
+ * a secret would otherwise sign in again, and use up the server's sign-in
+ * limit for every healthy connection from the same address.
+ */
+export const BITWARDEN_REFUSAL_REUSE_MS = 30_000;
+
+interface Refusal {
+  until: number;
+  error: VaultProviderError;
+}
+
+/** What the server refused lately, by API key and connection (`connectionState`). */
+const refusals = new Map<string, Refusal>();
+
+function rememberRefusal(http: BitwardenHttp, key: string | null, error: VaultProviderError): void {
+  if (key === null) return;
+  const forMs =
+    error.code === "provider_rate_limited"
+      ? (error.retryAfterMs ?? 60_000)
+      : BITWARDEN_REFUSAL_REUSE_MS;
+  const until = http.clock() + forMs;
+  // Answers that cross: the longest wait the server asked for stands.
+  if ((refusals.get(key)?.until ?? 0) < until) refusals.set(key, { until, error });
+}
+
+/** Refuses without a request while the server's last refusal stands. */
+function assertNotRefused(http: BitwardenHttp, key: string | null): void {
+  const refusal = key === null ? undefined : refusals.get(key);
+  if (!refusal) return;
+  const left = refusal.until - http.clock();
+  if (left <= 0) {
+    refusals.delete(key!);
+    return;
+  }
+  const { code, message } = refusal.error;
+  throw new VaultProviderError(code, message, code === "provider_rate_limited" ? left : undefined);
+}
+
+/** The server accepts this API key again: every connection with it may ask. */
+function forgetRefusals(signInKey: string): void {
+  for (const key of refusals.keys()) if (key.startsWith(signInKey)) refusals.delete(key);
+}
+
 function tokenKey(endpoints: BitwardenEndpoints, apiKey: BitwardenApiKey): string {
   return createHash("sha256")
     .update(`${endpoints.identityUrl}\n${apiKey.clientId}\n${apiKey.clientSecret}`)
@@ -201,6 +253,7 @@ export function resetBitwardenTokens(): void {
   clearAccountResponses();
   tokens.clear();
   settled.clear();
+  refusals.clear();
 }
 
 async function accessToken(
@@ -208,8 +261,10 @@ async function accessToken(
   endpoints: BitwardenEndpoints,
   apiKey: BitwardenApiKey,
   signal: AbortSignal | undefined,
-  stale?: string,
+  /** `refusedBy` names the connection whose refusals count; setup has none. */
+  options: { stale?: string; refusedBy?: string | null } = {},
 ): Promise<string> {
+  const { stale, refusedBy = null } = options;
   const key = tokenKey(endpoints, apiKey);
   const now = http.clock();
   for (const [other, token] of settled) {
@@ -218,22 +273,30 @@ async function accessToken(
       tokens.delete(other);
     }
   }
+  for (const [other, refusal] of refusals) {
+    if (refusal.until <= now) refusals.delete(other);
+  }
   const current = settled.get(key);
   if (current && current.accessToken !== stale) return current.accessToken;
   let pending = tokens.get(key);
   if (!pending || (current && current.accessToken === stale)) {
+    assertNotRefused(http, refusedBy);
     settled.delete(key);
-    pending = http.login(endpoints, apiKey, signal).then((response) => {
+    // Every waiting caller shares it, so no one caller's signal may end it.
+    pending = http.login(endpoints, apiKey).then((response) => {
       const token = { accessToken: response.accessToken, expiresAt: response.expiresAt };
       settled.set(key, token);
       return token;
     });
     tokens.set(key, pending);
-    pending.catch(() => {
+    pending.catch((error: unknown) => {
       if (tokens.get(key) === pending) tokens.delete(key);
+      // An outage is asked again at the next use; an answer is not.
+      if (error instanceof VaultProviderError && error.code !== "provider_unavailable")
+        rememberRefusal(http, refusedBy, error);
     });
   }
-  return (await pending).accessToken;
+  return (await untilAborted(pending, signal)).accessToken;
 }
 
 /* ----------------------------------------------------------------------------
@@ -375,15 +438,20 @@ export async function connectBitwarden(
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.allowHttp ? { allowHttp: true } : {}),
   });
+  // A person connecting it again gets the server's own answer, whatever was refused before.
+  const key = tokenKey(endpoints, apiKey);
+  forgetRefusals(key);
   const token = await accessToken(http, endpoints, apiKey, options.signal);
-  const profile = await getJson(
-    http,
-    endpoints,
-    token,
-    "/accounts/profile",
-    "reading the account",
-    options.signal,
-  );
+  const readProfile = (withToken: string) =>
+    getJson(http, endpoints, withToken, "/accounts/profile", "reading the account", options.signal);
+  const profile = await readProfile(token).catch(async (error: unknown) => {
+    // The kept token may be one the server has signed out since.
+    if (!(error instanceof VaultProviderError) || error.code !== "provider_auth_expired")
+      throw error;
+    return readProfile(
+      await accessToken(http, endpoints, apiKey, options.signal, { stale: token }),
+    );
+  });
   const email = typeof profile.email === "string" ? profile.email : null;
   const protectedKey = typeof profile.key === "string" ? profile.key : null;
   if (!email || !protectedKey) {
@@ -484,6 +552,8 @@ export function createBitwardenVaultProvider(
     clientId: credentials.clientId,
     clientSecret: credentials.clientSecret,
   };
+  const signInKey = tokenKey(endpoints, apiKey);
+  const refusalKey = options.connectionState ? `${signInKey}|${options.connectionState}` : null;
   let userKey: SymmetricKey;
   try {
     userKey = symmetricKeyFromBytes(new Uint8Array(Buffer.from(credentials.userKey, "base64")));
@@ -543,7 +613,10 @@ export function createBitwardenVaultProvider(
     }
   }
 
-  /** A token the server no longer accepts is replaced once. */
+  /**
+   * A token the server no longer accepts is replaced once. While the server's
+   * last refusal stands (a refused sign-in, a 429) nothing is sent at all.
+   */
   async function send(
     ctx: VaultProviderContext,
     method: "GET" | "POST" | "PUT" | "DELETE",
@@ -552,7 +625,8 @@ export function createBitwardenVaultProvider(
     what: string,
     extra: { write?: boolean; maxBytes?: number } = {},
   ): Promise<{ status: number; json: unknown }> {
-    let token = await accessToken(http, endpoints, apiKey, ctx.signal);
+    assertNotRefused(http, refusalKey);
+    let token = await accessToken(http, endpoints, apiKey, ctx.signal, { refusedBy: refusalKey });
     for (let attempt = 0; ; attempt += 1) {
       const response = await http.api(endpoints, token, method, path, body, {
         signal: ctx.signal,
@@ -562,13 +636,29 @@ export function createBitwardenVaultProvider(
       });
       // A 401 is answered before the request is handled, so even a write is safe to resend.
       if (response.status === 401 && attempt === 0) {
-        token = await accessToken(http, endpoints, apiKey, ctx.signal, token);
+        token = await accessToken(http, endpoints, apiKey, ctx.signal, {
+          stale: token,
+          refusedBy: refusalKey,
+        });
         continue;
       }
-      if (response.status === 429) throw rateLimited(response.headers, what);
-      if (response.status < 200 || response.status >= 300) {
-        throw statusError(response.status, what, extra.write === true, response.json);
+      if (response.status === 429) {
+        const limited = rateLimited(response.headers, what);
+        rememberRefusal(http, refusalKey, limited);
+        throw limited;
       }
+      if (response.status < 200 || response.status >= 300) {
+        const refused = statusError(response.status, what, extra.write === true, response.json);
+        if (response.status === 401 && settled.get(signInKey)?.accessToken === token) {
+          // A new sign-in did not help, so another one now would not either.
+          settled.delete(signInKey);
+          tokens.delete(signInKey);
+          rememberRefusal(http, refusalKey, refused);
+        }
+        throw refused;
+      }
+      // A person's check was answered, so what was refused before is over.
+      if (refusalKey === null) forgetRefusals(signInKey);
       return { status: response.status, json: response.json };
     }
   }
@@ -583,11 +673,15 @@ export function createBitwardenVaultProvider(
   ): Promise<Json> {
     const response = await request(ctx, method, path, body, what, extra);
     const parsed = json(response.json);
-    if (!parsed)
-      throw new VaultProviderError(
-        "provider_unavailable",
-        `Bitwarden returned unreadable data (${what})`,
-      );
+    if (!parsed) {
+      // The server accepted the request, so a write was or may have been applied.
+      throw extra.write
+        ? unconfirmedWrite(what)
+        : new VaultProviderError(
+            "provider_unavailable",
+            `Bitwarden returned unreadable data (${what})`,
+          );
+    }
     return parsed;
   }
 
@@ -720,13 +814,16 @@ export function createBitwardenVaultProvider(
     cache.items.clear();
   }
 
-  function serverConfig(ctx: VaultProviderContext): Promise<BitwardenServerConfig> {
+  async function serverConfig(ctx: VaultProviderContext): Promise<BitwardenServerConfig> {
     let pending = configs.get(ctx.budget);
     if (!pending) {
+      assertNotRefused(http, refusalKey);
       pending = http.serverConfig(endpoints, ctx.signal);
       configs.set(ctx.budget, pending);
-      pending.catch(() => {
+      pending.catch((error: unknown) => {
         if (configs.get(ctx.budget) === pending) configs.delete(ctx.budget);
+        if (error instanceof VaultProviderError && error.code === "provider_rate_limited")
+          rememberRefusal(http, refusalKey, error);
       });
     }
     return pending;

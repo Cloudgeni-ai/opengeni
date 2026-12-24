@@ -51,4 +51,5 @@ pub use policy::{
     Admission, Backoff, DiskPolicy, FIRST_CHECKPOINT, HostPolicy, MemoryPolicy, Outgrowth,
     PolicyError, Rule, SleepPolicy, SleepRules, StepLimits,
 };
+pub use sandbox::GaveWay;
 pub use time::At;

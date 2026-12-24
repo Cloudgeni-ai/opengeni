@@ -3,7 +3,8 @@
 Status: Accepted, 2026-11-02. Amends
 [14](0014-requests-limits-and-admission.md): what local disk a create,
 adopt or wake may count as free. Amended 2026-12-23: a wake from object
-storage uses its image.
+storage uses its image, and by [52](0052-a-checkpoint-gives-way.md):
+running checkpoints count too, after everything here.
 
 ## Context
 
@@ -57,7 +58,9 @@ had the equivalent for long: idle saved VMs a wake may end count as room
 - **The fleet sees it.** A host reports what relief could free for a new
   sandbox (`disk_reclaimable_mib`, missing and so zero from earlier
   hosts), and placement counts it as free disk. Every removal is an event,
-  `compute.disk.freed`, with its kind, the bytes measured and why.
+  `compute.disk.freed`, with its kind, the bytes measured and why. What
+  running checkpoints would free is reported apart, since ending one loses
+  its work ([ADR 52](0052-a-checkpoint-gives-way.md)).
 - **The week rule stays** for templates and images nothing needed room
   from.
 

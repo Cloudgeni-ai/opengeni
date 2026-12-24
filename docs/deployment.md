@@ -76,11 +76,14 @@ suspending or offboarding a member skipped the member's private chats and the
 chats they had started from an app. Since `2121` the commands reach them, but
 what was skipped before is still there.
 
-Check once after upgrading, and always **before giving that owner `BYPASSRLS`**:
-a queued turn in such a chat fails to start only because the owner can't see the
-chat, so it would start then. Run the check as a superuser or a separate role
-with `BYPASSRLS`, never by giving the right to the owner. Nothing is written, and
-the result has only ids and numbers:
+Check once after upgrading. Before `2142`, also check **before giving that owner
+`BYPASSRLS`**: until then a waiting message in such a chat fails to start only
+because the owner can't see the chat, so it would start with that right. Since
+`2142` it is refused whoever owns the database, and so is a goal in such a chat;
+only a result that arrives later, such as a child chat's, still starts a turn.
+Run the check as a superuser or a separate role with `BYPASSRLS`, never by giving
+the right to the owner. Nothing is written, and the result has only ids and
+numbers:
 
 ```sql
 begin transaction read only;
@@ -134,8 +137,9 @@ No rows means there is nothing to do. Otherwise, by `status`:
   two commands a queued turn in the person's Personal workspace could start
   otherwise; the second command would interrupt it. Suspending ends access to
   shared workspaces, so no turn can start there.
-- `revoked`: no command reaches these chats. Don't give the owner `BYPASSRLS`;
-  report the result to the maintainers.
+- `revoked`: no command reaches these chats. Since `2142` their messages and
+  goals can't start. Before it, don't give the owner `BYPASSRLS`. Report the
+  result to the maintainers either way: calls and schedules may still be open.
 
 ## Deletion after the retention period (2124, 2125, 2171)
 
@@ -1177,9 +1181,12 @@ artifacts pass through `OPENGENI_GITHUB_PERSONAL_OAUTH_ENABLED`,
 `OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID`,
 `OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET`, and (when set)
 `OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES` (default `repo workflow`; only `repo`
-and `workflow` are allowed) and
+and `workflow` are allowed),
 `OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED`, which offers "All my
-repositories" once every API and worker runs a release that supports it;
+repositories", and `OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED`, which
+lets a turn use Your GitHub when the person's access covers only some of the
+chat's repositories. Turn on each of the last two only once every API and
+worker runs a release that supports it;
 enabling the feature also
 requires integrations state signing and environment encryption. See
 [`personal-github.md`](personal-github.md) for the authority and rollout
