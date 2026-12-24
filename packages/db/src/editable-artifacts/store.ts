@@ -172,6 +172,8 @@ export class PostgresEditableArtifactStore {
       byteSize: number;
       contentHash: string;
       mimeType: string;
+      /** Kinds of content the import left out, kept with the artifact. */
+      leftOut?: readonly string[];
     }>;
     outbox: PersistedEditableArtifactLiveOutboxRecord;
   }): Promise<CreatePersistedEditableArtifactStoreResult> {
@@ -337,7 +339,7 @@ export class PostgresEditableArtifactStore {
               account_id, workspace_id, id, modality, title, lifecycle_state,
               authorization_revision, head_sequence, causal_frontier, state_hash,
               current_snapshot_id, created_by_subject_id, visibility, owner_subject_id,
-              created_at, updated_at
+              import_left_out, created_at, updated_at
             ) values (
               ${scope.accountId}::uuid, ${scope.workspaceId}::uuid, ${artifactId},
               ${modality}, ${title}, 'active', ${initialArtifactAuthorizationRevision},
@@ -352,6 +354,7 @@ export class PostgresEditableArtifactStore {
               }::jsonb,
               ${genesisSnapshot.stateHash}, ${genesisSnapshot.snapshotId},
               ${createdBySubjectId}, ${audience.visibility}, ${audience.ownerSubjectId},
+              ${originalImport?.leftOut ? json(originalImport.leftOut) : sql`null`}::jsonb,
               ${createdAtIso}, ${createdAtIso}
             )`);
           await tx.execute(sql`
@@ -578,7 +581,7 @@ export class PostgresEditableArtifactStore {
           sql`
         select account_id, workspace_id, id, modality, title, lifecycle_state,
           authorization_revision, head_sequence, causal_frontier, state_hash, current_snapshot_id,
-          created_at, updated_at
+          import_left_out, created_at, updated_at
         from editable_artifacts
         where account_id = ${scope.accountId}::uuid
           and workspace_id = ${scope.workspaceId}::uuid

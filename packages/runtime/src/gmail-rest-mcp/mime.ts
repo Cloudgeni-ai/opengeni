@@ -8,13 +8,21 @@ import { encodeHeader, escapeQuoted, headerMap, safeHeaderValue } from "./header
 import { formatMailbox } from "./mailboxes";
 import type { GmailMessage } from "./types";
 
+/**
+ * A person approved this email without a subject, so a reply doesn't take the
+ * one it answers. No caller can write it: a tool call's arguments are JSON.
+ */
+export const APPROVED_EMPTY_SUBJECT = Symbol("opengeni.approvedEmptySubject");
+
 export function buildDraftMime(args: Record<string, unknown>, reply: GmailMessage | null): string {
   const to = optionalEmailArray(args.to, "to");
   const cc = optionalEmailArray(args.cc, "cc");
   const bcc = optionalEmailArray(args.bcc, "bcc");
   const replyHeaders = headerMap(reply?.payload?.headers);
   const subject =
-    optionalString(args.subject, "subject", 998) ?? replySubject(replyHeaders.subject);
+    args.subject === APPROVED_EMPTY_SUBJECT
+      ? ""
+      : (optionalString(args.subject, "subject", 998) ?? replySubject(replyHeaders.subject));
   const body = optionalString(args.body, "body", 2 * 1024 * 1024) ?? "";
   const htmlBody = optionalString(args.htmlBody, "htmlBody", 2 * 1024 * 1024);
   const attachments = parseAttachments(args.attachments);
@@ -38,20 +46,46 @@ export function buildDraftMime(args: Record<string, unknown>, reply: GmailMessag
   }
   const bodyEntity = mimeBody(body, htmlBody);
   if (attachments.length === 0) return `${headers.join("\r\n")}\r\n${bodyEntity}`;
+  const mixed = mixedEntity(bodyEntity, attachments);
+  return `${headers.join("\r\n")}\r\n${mixed}`;
+}
+
+export type MimeAttachment = {
+  content: Buffer;
+  filename: string;
+  mimeType: string;
+  /** What follows the type in its header, each with its leading ";". */
+  typeParameters?: string;
+  inline: boolean;
+  contentId: string | undefined;
+};
+
+/** A message body with its attachments, from its own Content-Type header on. */
+export function mixedEntity(bodyEntity: string, attachments: readonly MimeAttachment[]): string {
   const boundary = `opengeni-mixed-${crypto.randomUUID()}`;
-  headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
   const parts = [`--${boundary}\r\n${bodyEntity}`];
   for (const attachment of attachments) {
     const disposition = attachment.inline ? "inline" : "attachment";
-    const filename = attachment.filename
-      ? `; filename="${escapeQuoted(attachment.filename.replace(/[^\x20-\x7e]/gu, "_"))}"; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`
-      : "";
+    const filename = attachment.filename ? `; ${fileNameParameter(attachment.filename)}` : "";
     parts.push(
-      `--${boundary}\r\nContent-Type: ${attachment.mimeType}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: ${disposition}${filename}\r\n${attachment.contentId ? `Content-ID: <${attachment.contentId}>\r\n` : ""}\r\n${wrapBase64(attachment.content.toString("base64"))}`,
+      `--${boundary}\r\nContent-Type: ${attachment.mimeType}${attachment.typeParameters ?? ""}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: ${disposition}${filename}\r\n${attachment.contentId ? `Content-ID: <${attachment.contentId}>\r\n` : ""}\r\n${wrapBase64(attachment.content.toString("base64"))}`,
     );
   }
   parts.push(`--${boundary}--`);
-  return `${headers.join("\r\n")}\r\n\r\n${parts.join("\r\n")}`;
+  return `Content-Type: multipart/mixed; boundary="${boundary}"\r\n\r\n${parts.join("\r\n")}`;
+}
+
+/**
+ * The attachment's name, written once. With both a plain and an encoded name,
+ * Gmail shows the plain one, so "bjørk.csv" would arrive as "bj_rk.csv".
+ */
+function fileNameParameter(name: string): string {
+  if (/^[\x20-\x7e]*$/u.test(name)) return `filename="${escapeQuoted(name)}"`;
+  const encoded = encodeURIComponent(name.replace(/\p{Surrogate}/gu, "\ufffd")).replace(
+    /['()*]/gu,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `filename*=UTF-8''${encoded}`;
 }
 
 const MAX_REPLY_REFERENCES = 100;
@@ -70,7 +104,7 @@ function replyReferences(references: string | undefined, messageId: string): str
   return kept.join("\r\n ");
 }
 
-function mimeBody(plain: string, html: string | undefined): string {
+export function mimeBody(plain: string, html: string | undefined): string {
   if (!html) {
     return `Content-Type: text/plain; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(Buffer.from(plain).toString("base64"))}`;
   }
@@ -92,13 +126,7 @@ function mimeBody(plain: string, html: string | undefined): string {
   ].join("\r\n");
 }
 
-function parseAttachments(value: unknown): Array<{
-  content: Buffer;
-  filename: string;
-  mimeType: string;
-  inline: boolean;
-  contentId: string | undefined;
-}> {
+function parseAttachments(value: unknown): MimeAttachment[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > 100) {
     throw new GmailRestInputError("attachments must be an array with at most 100 items");

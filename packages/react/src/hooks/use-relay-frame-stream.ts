@@ -1,3 +1,4 @@
+import { forgetDesktopStream, recordDesktopFrame } from "../lib/live-desktop-streams";
 import {
   decodeStreamFrame,
   decodeStreamOpenAck,
@@ -257,6 +258,10 @@ export function useRelayFrameStream(
       if (!disposed) presentToken();
     };
     let ended = false;
+    const end = () => {
+      ended = true;
+      forgetDesktopStream(url);
+    };
     renewRef.current = () => {
       if (ended) return false;
       // Until the relay has answered, `acked` below presents the latest token.
@@ -280,7 +285,7 @@ export function useRelayFrameStream(
           return;
         }
         if (!ack.accepted) {
-          ended = true;
+          end();
           setError(
             new Error(
               ack.error?.message
@@ -307,6 +312,7 @@ export function useRelayFrameStream(
           return;
         }
         if (fr.data && fr.data.length > 0) {
+          if (!ended) recordDesktopFrame(url);
           pending = fr.data; // latest-wins backpressure
           void drainLatest();
         }
@@ -315,14 +321,14 @@ export function useRelayFrameStream(
 
     const onError = () => {
       if (disposed) return;
-      ended = true;
+      end();
       setError((prev) => prev ?? new Error("desktop stream connection error"));
       setBoth("error");
     };
 
     const onClose = () => {
       if (disposed) return;
-      ended = true;
+      end();
       setError(
         (prev) =>
           prev ??
@@ -338,6 +344,7 @@ export function useRelayFrameStream(
 
     return () => {
       disposed = true;
+      forgetDesktopStream(url);
       renewRef.current = null;
       pending = null;
       ws.removeEventListener("open", onOpen);

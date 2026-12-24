@@ -1,5 +1,6 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
+import { ToolReviewEditable } from "./tool-review-edits";
 import { z } from "zod";
 
 /** Gmail's batch modify limit: one review never selects more messages than this. */
@@ -518,6 +519,14 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
       /** For an app action: whether it creates, updates or removes something. */
       changeKind: z.enum(["create", "update", "delete"]).optional(),
       detailsAvailable: primitives.boolean,
+      /**
+       * What this viewer may change before approving, with its whole current
+       * value (`ToolReviewEdits`). Only where the workspace has decision cards
+       * on; absent, the action is approved as it is.
+       */
+      editable: ToolReviewEditable.optional(),
+      /** A person changed it before approving: the review shows their version. */
+      edited: primitives.optionalBoolean,
     })
     .strict(),
 );
@@ -568,3 +577,10 @@ export {
   toolReviewFieldLabel,
   toolReviewFields,
 } from "./tool-review-presentation";
+export * from "./tool-review-text";
+export * from "./tool-review-edits";
+export {
+  editableEmailToolSends,
+  editableReviewEmail,
+  editedReviewEmail,
+} from "./tool-review-email-edits";

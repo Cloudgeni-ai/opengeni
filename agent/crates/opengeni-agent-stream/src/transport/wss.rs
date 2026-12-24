@@ -46,12 +46,14 @@ const SILENT_STEPS: u32 = 12;
 /// the relay's answer queued behind it.
 const DRAINING_BYTES: u64 = 64 * 1024;
 
-/// How much a blocked send reads ahead for [`WssTransport::recv`] before it
-/// leaves the rest to the relay's flow control.
-const READ_AHEAD_BYTES: usize = 1 << 20;
+/// How much a blocked send reads ahead for [`WssTransport::recv`]. Past this it
+/// stops reading, no longer hears the relay, and gives the connection up unless
+/// the send moves again, so this leaves room for a large paste.
+const READ_AHEAD_BYTES: usize = 8 << 20;
 
 /// A relay transport over a TLS WebSocket. Each [`RelayMessage`] is one binary
 /// WebSocket frame.
+#[allow(clippy::struct_excessive_bools)] // Independent facts about one connection.
 pub struct WssTransport {
     socket: WebSocketStream<MaybeTlsStream<Counted>>,
     traffic: Arc<Traffic>,
@@ -64,6 +66,10 @@ pub struct WssTransport {
     flush_due: bool,
     /// Messages that arrived while a send was blocked.
     read_ahead: VecDeque<Vec<u8>>,
+    /// The size of `read_ahead`.
+    read_ahead_bytes: usize,
+    /// The relay's close arrived while a send was blocked.
+    ended: bool,
     /// The relay has answered a ping, so its silence means something. A proxy
     /// that drops pings must not cost a working connection.
     answers_pings: bool,
@@ -97,6 +103,8 @@ impl WssTransport {
             silent: 0,
             flush_due: false,
             read_ahead: VecDeque::new(),
+            read_ahead_bytes: 0,
+            ended: false,
             answers_pings: false,
             lost: false,
         })
@@ -194,14 +202,18 @@ impl WssTransport {
         self.socket.poll_flush_unpin(cx)
     }
 
-    /// Keeps what has arrived for the next `recv`. The end of the stream is left
-    /// for `recv` to report.
+    /// Keeps what has arrived for the next `recv`, which also reports the end of
+    /// the stream.
     fn read_ahead(&mut self, cx: &mut Context<'_>) -> StreamResult<()> {
-        while self.read_ahead.iter().map(Vec::len).sum::<usize>() < READ_AHEAD_BYTES {
+        while !self.ended && self.read_ahead_bytes < READ_AHEAD_BYTES {
             match self.socket.poll_next_unpin(cx) {
-                Poll::Ready(Some(Ok(WsMessage::Binary(bytes)))) => self.read_ahead.push_back(bytes),
+                Poll::Ready(Some(Ok(WsMessage::Binary(bytes)))) => {
+                    self.read_ahead_bytes += bytes.len();
+                    self.read_ahead.push_back(bytes);
+                }
                 Poll::Ready(Some(Ok(WsMessage::Pong(_)))) => self.answers_pings = true,
-                Poll::Ready(Some(Ok(WsMessage::Close(_))) | None) | Poll::Pending => break,
+                Poll::Ready(Some(Ok(WsMessage::Close(_))) | None) => self.ended = true,
+                Poll::Pending => break,
                 Poll::Ready(Some(Ok(_))) => {}
                 Poll::Ready(Some(Err(e))) => return Err(self.give_up(&format!("wss recv: {e}"))),
             }
@@ -220,7 +232,11 @@ impl RelayTransport for WssTransport {
     // caused it.
     async fn recv(&mut self) -> StreamResult<Option<RelayMessage>> {
         if let Some(bytes) = self.read_ahead.pop_front() {
+            self.read_ahead_bytes -= bytes.len();
             return RelayMessage::decode(&bytes).map(Some);
+        }
+        if self.ended {
+            return Ok(None);
         }
         if self.lost {
             return Err(StreamError::Transport("wss connection lost".to_string()));
@@ -534,5 +550,54 @@ mod tests {
             let kept = tokio::time::timeout(LONG, transport.recv()).await.unwrap();
             assert!(matches!(kept, Ok(Some(RelayMessage::Frame(_)))));
         }
+    }
+
+    /// A few megabytes pasted into a terminal whose viewer reads slowly.
+    #[tokio::test]
+    async fn a_blocked_send_outlasts_a_large_paste() {
+        const PASTED: usize = 96;
+        let (mut transport, mut relay) = pair().await;
+        let large = frame(64 << 20);
+        let sending = transport.send(&large);
+        let held_back = async {
+            for _ in 0..PASTED {
+                let pasted = WsMessage::Binary(frame(32 << 10).encode());
+                relay.send(pasted).await.unwrap();
+            }
+            let started = std::time::Instant::now();
+            while started.elapsed() < LONG {
+                relay.send(WsMessage::Ping(Vec::new())).await.unwrap();
+                tokio::time::sleep(FAST).await;
+            }
+        };
+        tokio::select! {
+            sent = sending => panic!("the relay is still there: {sent:?}"),
+            () = held_back => {}
+        }
+        for _ in 0..PASTED {
+            let kept = tokio::time::timeout(LONG, transport.recv()).await.unwrap();
+            assert!(matches!(kept, Ok(Some(RelayMessage::Frame(_)))));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_close_that_arrives_during_a_blocked_send_ends_the_stream() {
+        let (mut transport, mut relay) = pair().await;
+        let large = frame(64 << 20);
+        let sending = transport.send(&large);
+        let closing = async {
+            let typed = WsMessage::Binary(frame(1).encode());
+            relay.send(typed).await.unwrap();
+            relay.send(WsMessage::Close(None)).await.unwrap();
+            tokio::time::sleep(FAST * 3).await;
+        };
+        tokio::select! {
+            sent = sending => panic!("the relay takes nothing: {sent:?}"),
+            () = closing => {}
+        }
+        let kept = tokio::time::timeout(LONG, transport.recv()).await.unwrap();
+        assert!(matches!(kept, Ok(Some(RelayMessage::Frame(_)))));
+        let ended = tokio::time::timeout(LONG, transport.recv()).await.unwrap();
+        assert!(matches!(ended, Ok(None)), "{ended:?}");
     }
 }

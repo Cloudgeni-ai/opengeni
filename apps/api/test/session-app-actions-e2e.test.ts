@@ -271,6 +271,7 @@ describe("app actions in an ordinary chat end to end", () => {
     for (const id of [
       "listDecisionCards",
       "answerDecisionCard",
+      "takeBackDecisionCardAnswer",
       "GET /v1/decision-cards",
       "POST /v1/workspaces/:workspaceId/decision-cards/:cardId/answers",
     ]) {

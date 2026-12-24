@@ -10,6 +10,7 @@ import {
   nativePushReplyRead,
   pruneNativePushDeliveries,
   QUEUE_DUE_WAKE_TRIGGERS,
+  requestAlertStands,
   sessionListChangesFor,
   settleNativePushDelivery,
   type ClaimedNativePushDelivery,
@@ -40,6 +41,8 @@ const PRUNE_EVERY_MS = 600_000;
 export const REPLY_ALREADY_READ = "Not sent: the reply was already read";
 /** How a push about a decision card that its person can't see any more is settled. */
 export const CARD_ALERT_GONE = "Not sent: the card no longer needs them";
+/** How a push about a question or approval that waits quietly in the stack is settled. */
+export const REQUEST_WAITS_QUIETLY = "Not sent: it waits in the stack without a sound";
 
 export type NativePushSendResult = { outcome: NativePushOutcome; error?: string };
 
@@ -185,6 +188,20 @@ async function decisionCardPushRefusal(
   db: Database,
   { payload }: ClaimedNativePushDelivery,
 ): Promise<string | null> {
+  if (
+    !payload.cardId &&
+    (payload.rule === "needs_input" || payload.eventType === "session.notification.posted")
+  ) {
+    if (!payload.sessionId || typeof payload.sequence !== "number") return null;
+    const stands = await requestAlertStands(db, {
+      workspaceId: payload.workspaceId,
+      subjectId: payload.subjectId,
+      sessionId: payload.sessionId,
+      sequence: payload.sequence,
+      // One alert too many beats a question nobody hears of.
+    }).catch(() => true);
+    return stands ? null : REQUEST_WAITS_QUIETLY;
+  }
   if (!payload.cardId || !payload.cardAlertKey) return null;
   const stands = await decisionCardAlertStands(db, {
     workspaceId: payload.workspaceId,
@@ -784,7 +801,7 @@ export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): P
       const outcome =
         result.outcome === "retry" && delivery.attempts >= MAX_ATTEMPTS ? "failed" : result.outcome;
       if (outcome === "delivered") delivered += 1;
-      else if (result.error !== CARD_ALERT_GONE)
+      else if (result.error !== CARD_ALERT_GONE && result.error !== REQUEST_WAITS_QUIETLY)
         deps.observability?.warn("Native push not delivered", {
           platform: delivery.platform,
           outcome,

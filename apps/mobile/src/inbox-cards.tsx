@@ -25,6 +25,8 @@ import { useAppInbox } from "@/inbox-store";
 import { openChatLink } from "@/open-chat-link";
 import { useComposerVoice } from "@/voice";
 
+const onCopy = (text: string) => void copyText(text);
+
 type MarkdownRenderer = ReturnType<typeof createWebMarkdownRenderer>;
 
 const FEEDBACK = {
@@ -39,7 +41,11 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const insets = useSafeAreaInsets();
-  const { account, client, workspaceId } = useAccount();
+  const { account, client, workspaceId, workspaces } = useAccount();
+  const workspaceName = useCallback(
+    (id: string) => workspaces.find((each) => each.id === id)?.name ?? null,
+    [workspaces],
+  );
   const focused = useIsFocused();
 
   useAskedCard(store);
@@ -49,6 +55,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
       router.push(appSessionPath(card.sessionId, card.workspaceId, card.eventSequence)),
     [],
   );
+  const moreWaiting = nativeInboxAttentionCount(useAppInbox().data) > 0;
   const webBaseUrl = account?.baseUrl ?? null;
   // One renderer per chat, so a card's text is not laid out again as it moves.
   const markdownFor = useMemo(() => {
@@ -84,10 +91,13 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
         client={client}
         subjectId={account?.subjectId ?? ""}
         markdownFor={markdownFor}
+        workspaceName={workspaceName}
         onOpenChat={onOpenChat}
         useVoice={useComposerVoice}
+        onCopy={onCopy}
         leading={<ChatsMenuButton />}
         above={<MoreInInbox />}
+        moreWaiting={moreWaiting}
         keyboardBottomOffset={tabBarHeight(insets.bottom)}
         focused={focused}
         onFeedback={(event) => void FEEDBACK[event]().catch(() => undefined)}
@@ -96,7 +106,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
   );
 }
 
-/** Approvals, questions and notes that are not cards; nothing shows when there are none. */
+/** What else is in the inbox; nothing shows when there is nothing. */
 function MoreInInbox() {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -107,8 +117,8 @@ function MoreInInbox() {
     waiting === 0
       ? "New updates"
       : waiting === 1
-        ? "1 approval or question is waiting"
-        : `${waiting} approvals and questions are waiting`;
+        ? "1 more thing needs you"
+        : `${waiting} more things need you`;
   return (
     <Pressable
       accessibilityRole="button"
@@ -125,11 +135,7 @@ function MoreInInbox() {
         backgroundColor: pressed ? c["surface-3"] : c["surface-2"],
       })}
     >
-      <Icon
-        name={waiting > 0 ? "shield-check" : "bell"}
-        size={16}
-        color={waiting > 0 ? c.fg : c["fg-muted"]}
-      />
+      <Icon name="bell" size={16} color={waiting > 0 ? c.fg : c["fg-muted"]} />
       <Text
         style={{
           ...fontStyle(theme, waiting > 0 ? 500 : 400),

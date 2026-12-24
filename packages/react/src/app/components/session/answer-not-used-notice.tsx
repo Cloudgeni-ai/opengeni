@@ -1,4 +1,5 @@
 import { useLateAnswers } from "../../../components/answer-not-used-notice";
+import { secretAnswerRefusalText } from "../../../human-input-model";
 import type { UseHumanInputRequestsResult } from "../../../hooks/use-human-input";
 
 /**
@@ -15,7 +16,7 @@ export function useAnswerNotUsedNotice(
   const { add, cardError, notices } = useLateAnswers(sessionId, humanInput);
   return {
     showAnswerNotUsed: add,
-    humanInputError: cardError?.message,
+    humanInputError: secretAnswerRefusalText(cardError) ?? cardError?.message,
     answerNotUsedNotice: notices ? (
       <div
         className={

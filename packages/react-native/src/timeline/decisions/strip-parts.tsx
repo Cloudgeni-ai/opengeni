@@ -4,7 +4,16 @@ import type {
   ReviewSampleIcon,
 } from "@opengeni/react/approval-review-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentRef,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   PanResponder,
   type PanResponderInstance,
@@ -22,6 +31,7 @@ import { LabelText } from "../label-text";
 import { withAlpha } from "../primitives";
 import { fontStyle, useNativeTimelineTheme } from "../theme";
 import { TEXT_CONTROL_SLOP } from "../touch-target";
+import { CaretScrollProvider, offsetShowingLine } from "./caret-in-view";
 
 /** Under this much room the words would crowd out the review; the thumb still shows. */
 const CUE_MIN_ROOM_PX = 96;
@@ -41,8 +51,17 @@ const CUE_MAX_TEXT_SCALE = 1.5;
  * scrolls both keep their room at either end, so reaching the end moves
  * nothing. The cues take their room from the review, so whether it scrolls is
  * decided against the room it has with them (`room`), never its own frame.
+ *
+ * `editing` swaps the review for its form and back: both open at the start,
+ * where the recipients are and where the card says what the person changed.
  */
-export function ReviewBody({ children }: { children: ReactNode }) {
+export function ReviewBody({
+  editing = false,
+  children,
+}: {
+  editing?: boolean;
+  children: ReactNode;
+}) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const { colors } = theme;
@@ -51,6 +70,27 @@ export function ReviewBody({ children }: { children: ReactNode }) {
   const [frame, setFrame] = useState(0);
   const [content, setContent] = useState(0);
   const [offset, setOffset] = useState(0);
+  const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
+  const wasEditing = useRef(editing);
+  useLayoutEffect(() => {
+    if (wasEditing.current === editing) return;
+    wasEditing.current = editing;
+    scroller.current?.scrollTo({ y: 0, animated: false });
+  }, [editing]);
+  const fields = useRef<ComponentRef<typeof View>>(null);
+  // As scrolled now: the state above follows a frame later.
+  const at = useRef({ offset: 0, frame: 0 });
+  const reveal = useCallback(
+    (node: ComponentRef<typeof View> | null, line: { height: number; below: number }) => {
+      if (!node || !fields.current) return;
+      node.measureLayout(fields.current, (_x, y, _width, height) => {
+        const bottom = y + height - line.below;
+        const next = offsetShowingLine({ top: bottom - line.height, bottom, ...at.current });
+        if (next !== null) scroller.current?.scrollTo({ y: next, animated: true });
+      });
+    },
+    [],
+  );
   const scrolls = room > 0 && content - room > 1;
   const cues = scrolls && room >= CUE_MIN_ROOM_PX;
   const above = offset > 1;
@@ -77,18 +117,28 @@ export function ReviewBody({ children }: { children: ReactNode }) {
       ) : null}
       <View style={SHRINK}>
         <ScrollView
+          ref={scroller}
           style={SHRINK}
-          contentContainerStyle={{ gap: 12 }}
           keyboardShouldPersistTaps="handled"
           nestedScrollEnabled
           persistentScrollbar
           showsVerticalScrollIndicator={!ios}
-          onLayout={({ nativeEvent }) => setFrame(nativeEvent.layout.height)}
+          onLayout={({ nativeEvent }) => {
+            at.current.frame = nativeEvent.layout.height;
+            setFrame(nativeEvent.layout.height);
+          }}
           onContentSizeChange={(_width, height) => setContent(height)}
-          onScroll={({ nativeEvent }) => setOffset(Math.round(nativeEvent.contentOffset.y))}
+          onScroll={({ nativeEvent }) => {
+            at.current.offset = nativeEvent.contentOffset.y;
+            setOffset(Math.round(nativeEvent.contentOffset.y));
+          }}
           scrollEventThrottle={16}
         >
-          {children}
+          <View ref={fields} collapsable={false} style={{ gap: 12 }}>
+            <CaretScrollProvider frame={frame} reveal={reveal}>
+              {children}
+            </CaretScrollProvider>
+          </View>
         </ScrollView>
         {showIndicator ? (
           <View

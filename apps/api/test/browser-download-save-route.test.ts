@@ -127,6 +127,7 @@ async function downloadSaveRouteFixture() {
       identity: { request: { operationId: string } },
     ) => (identity.request.operationId === operationId ? saved : null),
     findRunningBrowserDownloadSave: async () => (saved.state === "completed" ? null : saved),
+    getRetainedBrowserDownload: async () => null,
     prepareBrowserDownloadSave: async () => saved,
     getFileUpload: async () => upload,
     recordFileUploadObjectPlan: async () => undefined,
@@ -283,7 +284,13 @@ async function downloadSaveRouteFixture() {
   mock.module(channelHref, () => ({ ...channel, withChannelARead: routed, withChannelA: routed }));
   const { registerBrowserSessionRoutes } = await import(routeHref);
   const app = new Hono();
-  app.onError((error, context) => context.json({ message: error.message }, 500));
+  app.onError((error, context) => {
+    const refusal = error as { status?: number; code?: string; retryable?: boolean };
+    return context.json(
+      { message: error.message, code: refusal.code, retryable: refusal.retryable },
+      refusal.status === 409 ? 409 : 500,
+    );
+  });
   registerBrowserSessionRoutes(app, {
     settings: testSettings({ delegationSecret: "synthetic-controller-authority" }),
     db: {},
@@ -412,6 +419,25 @@ async function downloadSaveRouteFixture() {
     reset();
     legacy = true;
     const fallback = await save();
+    const fallbackPaths = [...paths];
+    // A download that can't be saved is refused with the state it is in.
+    const refusals: unknown[] = [];
+    const refuse = async (change: Record<string, unknown>) => {
+      const before = { ...download };
+      Object.assign(download, change);
+      const refused = await save(true, { operationId: randomUUID() });
+      Object.assign(download, before);
+      const error = refused.body as { message?: string; retryable?: boolean; code?: string };
+      refusals.push([refused.status, error.code, error.retryable, error.message]);
+    };
+    await refuse({
+      status: "in_progress",
+      receivedBytes: 5,
+      totalBytes: 12,
+      sha256: null,
+      settledAt: null,
+    });
+    await refuse({ status: "cancelled", receivedBytes: 5, totalBytes: 0, sha256: null });
     console.log(
       JSON.stringify({
         pending: pendingState,
@@ -420,7 +446,8 @@ async function downloadSaveRouteFixture() {
         compatibility,
         join: joins,
         waits,
-        fallback: { status: fallback.status, paths },
+        fallback: { status: fallback.status, paths: fallbackPaths },
+        refusals,
       }),
     );
   } finally {
@@ -464,6 +491,20 @@ test("bounded save progress preserves the operation until verified bytes are imp
       saveState: "dispatched",
       events: ["finalize", "dispatch", "importing"],
     });
+    expect(result.refusals).toEqual([
+      [
+        409,
+        "conflict",
+        true,
+        "The download is still arriving: 5 of 12 bytes so far. Nothing was saved. Save it once browser_downloads lists it as completed. If it stays as it is there, start the download again on the page.",
+      ],
+      [
+        409,
+        "conflict",
+        false,
+        "The download stopped after 5 bytes: it was cancelled or its connection broke off. The browser kept no file. To get the file, start the download again on the page.",
+      ],
+    ]);
     expect(result.completed).toEqual({
       status: 201,
       replay: 200,

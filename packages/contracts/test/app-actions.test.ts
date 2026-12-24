@@ -50,9 +50,11 @@ test("a person's decision cards can't be read or answered as an app action", () 
   for (const name of [
     "listDecisionCards",
     "answerDecisionCard",
+    "takeBackDecisionCardAnswer",
     "updateDecisionCard",
     "GET /v1/decision-cards",
     "POST /v1/workspaces/:workspaceId/decision-cards/:cardId/answers",
+    "POST /v1/workspaces/:workspaceId/decision-cards/:cardId/answers/:answerId/take-back",
     "PATCH /v1/workspaces/:workspaceId/decision-cards/:cardId",
   ]) {
     expect([name, findAppAction(name)]).toEqual([name, undefined]);

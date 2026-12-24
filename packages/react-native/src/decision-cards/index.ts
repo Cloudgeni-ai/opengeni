@@ -6,6 +6,7 @@ export type { DecisionCardClient, DecisionCardHost } from "./body";
 export { useDecisionStack, useNativeDecisionStackStore } from "./stack";
 export {
   decisionCardsNeedingYou,
+  entriesBesideCards,
   DecisionStackStore,
   type DecisionStackSnapshot,
 } from "@opengeni/react/decision-cards-model";

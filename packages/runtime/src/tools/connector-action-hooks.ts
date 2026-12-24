@@ -1,3 +1,4 @@
+import type { ToolReviewEditedFields } from "@opengeni/contracts";
 import type { ToolReviewReadOptions } from "../tool-review-current-values";
 
 export type ConnectorActionToolCall = {
@@ -78,6 +79,8 @@ export type ConnectorActionExecutionAdmission =
       requestId: string;
       /** What a person approved, when the call runs under their approval. */
       reviewed?: import("@opengeni/contracts").ToolReviewContext;
+      /** What the person changed before approving: this version runs, not the call's. */
+      approvedEdits?: ToolReviewEditedFields;
     }
   | {
       allowed: false;
@@ -99,6 +102,11 @@ export type ConnectorActionPolicyHooks = {
   /** Side-effect-free policy projection for callers that cannot resume approval. */
   preview?: (call: ConnectorActionToolCall) => Promise<ConnectorActionPolicyPreparation>;
   prepare: (call: ConnectorActionToolCall) => Promise<ConnectorActionPolicyPreparation>;
+  /**
+   * What the person changed before approving this call, read before it starts:
+   * only the version that runs is put together.
+   */
+  approvedEdits?: (call: ConnectorActionToolCall) => Promise<ToolReviewEditedFields | null>;
   begin: (call: ConnectorActionToolCall) => Promise<ConnectorActionExecutionAdmission>;
   complete: (input: {
     requestId: string;

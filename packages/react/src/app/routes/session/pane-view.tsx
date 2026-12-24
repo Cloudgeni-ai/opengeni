@@ -82,6 +82,7 @@ import {
   SessionSkillReviews,
   SubagentTree,
 } from "./lazy-parts";
+import type { PendingApproval } from "../../../approvals";
 import type { PaneApprovals } from "./pane-approvals";
 import type { PaneDelivery } from "./pane-delivery";
 import type { PaneLaunch } from "./pane-launch";
@@ -92,6 +93,9 @@ import type { PaneSearch, SessionChatPaneProps } from "./pane-search";
 import type { PaneSending } from "./pane-sending";
 import type { PaneTools } from "./pane-tools";
 import type { PaneUsage } from "./pane-usage";
+
+/** One empty list, so a chat with nothing waiting never re-renders for it. */
+const NO_APPROVALS: PendingApproval[] = [];
 
 /** One object for every render: a new one would redraw the whole conversation. */
 const TURN_SUMMARY = { rolling: true };
@@ -413,23 +417,28 @@ export function SessionChatPaneView({
                                       )}
                                     </div>
                                   ) : null}
-                                  {props.approvals.length > 0 &&
-                                    approvalsDecidable(props.session.status) && (
-                                      <ApprovalSurface
-                                        approvals={props.approvals}
-                                        selectedApprovalId={selectedApprovalId}
-                                        onSelectedApprovalChange={setSelectedApprovalId}
-                                        loadReview={loadToolReview}
-                                        onViewDetails={viewToolReviewDetails}
-                                        onAllowAccess={props.onAllowAccess}
-                                        onApprove={(approval, answer) =>
-                                          decideApproval(approval.id, "approve", answer)
-                                        }
-                                        onReject={(approval) =>
-                                          decideApproval(approval.id, "reject")
-                                        }
-                                      />
-                                    )}
+                                  {/* Also with nothing waiting: it says when a version of
+                        the person's own wasn't sent. */}
+                                  <ApprovalSurface
+                                    unsentEditsScope={props.session.id}
+                                    approvals={
+                                      approvalsDecidable(props.session.status)
+                                        ? props.approvals
+                                        : NO_APPROVALS
+                                    }
+                                    selectedApprovalId={selectedApprovalId}
+                                    onSelectedApprovalChange={setSelectedApprovalId}
+                                    loadReview={loadToolReview}
+                                    onViewDetails={viewToolReviewDetails}
+                                    onAllowAccess={props.onAllowAccess}
+                                    onApprove={(approval, answer) =>
+                                      decideApproval(approval.id, "approve", answer)
+                                    }
+                                    onApproveEdited={(approval, edits) =>
+                                      decideApproval(approval.id, "approve", undefined, edits)
+                                    }
+                                    onReject={(approval) => decideApproval(approval.id, "reject")}
+                                  />
                                   <LazyPart fallback={null}>
                                     <SessionSkillReviews
                                       key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}

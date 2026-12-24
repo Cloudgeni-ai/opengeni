@@ -76,6 +76,7 @@ function routeFixture(
     preview?: EditableArtifactPreviewPort;
     /** Formats the deployment's export service serves per artifact type. */
     exportFormats?: Readonly<Record<string, readonly string[] | undefined>>;
+    importLeftOut?: readonly string[];
     materializerDeployed?: boolean;
   }> = {},
 ): RecordedApplication {
@@ -142,7 +143,10 @@ function routeFixture(
     readArtifact: async (input) => {
       readCalls.push(input);
       if (failWith.value) throw failWith.value;
-      return artifactResult(modality);
+      return {
+        ...(artifactResult(modality) as object),
+        ...(options.importLeftOut ? { importLeftOut: options.importLeftOut } : {}),
+      } as never;
     },
     mintLiveTicket: async (input) => {
       calls.push(input);
@@ -651,6 +655,19 @@ describe("editable artifact create/open routes", () => {
     });
   });
 
+  test("says what the Office import left out, only when something was", async () => {
+    const path = `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`;
+    const headers = { authorization: await bearer() };
+    const imported = routeFixture({ importLeftOut: ["comments", "charts"] });
+    expect((await (await imported.app.request(path, { headers })).json()).importLeftOut).toEqual([
+      "comments",
+      "charts",
+    ]);
+    expect(await (await routeFixture().app.request(path, { headers })).json()).not.toHaveProperty(
+      "importLeftOut",
+    );
+  });
+
   test("reports the formats a download can produce for each artifact type", async () => {
     const served = { spreadsheet: ["xlsx"], document: ["docx"], presentation: [] };
     for (const [modality, expected] of [
@@ -1022,6 +1039,17 @@ describe("editable artifact Office import route", () => {
     missing.officeImportError.value = new EditableArtifactOfficeImportError("invalid_source");
     expect((await importArtifact(missing, await bearer())).status).toBe(422);
     expect(missing.importCalls).toHaveLength(0);
+
+    const refused = routeFixture();
+    refused.officeImportError.value = new EditableArtifactOfficeImportError(
+      "unsupported_content",
+      "Spreadsheet pictures are not supported",
+    );
+    const refusedResponse = await importArtifact(refused, await bearer());
+    expect(refusedResponse.status).toBe(422);
+    expect(await refusedResponse.text()).toContain(
+      "cannot be imported as this artifact modality. Reason: Spreadsheet pictures are not supported",
+    );
 
     const changed = routeFixture();
     changed.officeImportError.value = new EditableArtifactOfficeImportError("source_changed");

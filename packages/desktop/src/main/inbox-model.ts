@@ -62,7 +62,7 @@ export function notificationPlan(item: InboxEntry, accountLabel: string | null):
  * instead of being dropped.
  */
 export function bannerText(
-  plan: NotificationPlan,
+  plan: Pick<NotificationPlan, "subtitle" | "body">,
   platform: NodeJS.Platform,
 ): { subtitle?: string; body: string } {
   if (platform === "darwin") return { subtitle: plan.subtitle, body: plan.body };

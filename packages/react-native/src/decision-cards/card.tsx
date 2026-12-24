@@ -9,6 +9,7 @@ import {
   decisionCardSwipeAnswer,
   type DecisionCardWay,
 } from "@opengeni/react/decision-cards-model";
+import { answeredOnCard, type RequestMove } from "@opengeni/react/decision-card-open-request";
 import type { DecisionCard } from "@opengeni/sdk";
 import {
   useCallback,
@@ -22,6 +23,8 @@ import {
 } from "react";
 import {
   AccessibilityInfo,
+  Keyboard,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -38,8 +41,17 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { Icon, type NativeIconName } from "../timeline/icon";
+import { useMoreBelow } from "../timeline/more-below";
 import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
-import { DecisionCardBody, DecisionCardWho, type OpenDecisionCardPicture } from "./body";
+import {
+  DecisionCardBody,
+  DecisionCardTop,
+  DecisionCardWho,
+  type OpenDecisionCardPicture,
+} from "./body";
+import { InPlace, InPlaceProvider, useStandsStill } from "./in-place";
+import { DecisionCardPriorityButton } from "./priority";
+import { DecisionCardRequest } from "./request";
 
 export type CardMode = "current" | "behind" | "leaving";
 
@@ -126,6 +138,10 @@ function Flag(props: { side: "right" | "left"; swipe: SwipeSide; ready: boolean 
 export type DecisionCardViewProps = {
   card: DecisionCard;
   mode: CardMode;
+  /** The notice it was moved down for: it counts as having just come up. */
+  below: string | null;
+  /** Its text scrolls once all of it is on screen; until then a drag brings it up. */
+  scrolls: boolean;
   /** Where it goes when it leaves. */
   way: DecisionCardWay | null;
   /** Where it comes back from after an undo. */
@@ -140,7 +156,14 @@ export type DecisionCardViewProps = {
   onPick: (choiceId: string) => void;
   onOpenPicture: OpenDecisionCardPicture;
   onPictureUrl: (fileId: string, url: string) => void;
+  /** Where a screen reader goes when the card comes up. */
   titleRef?: Ref<ComponentRef<typeof Text>> | undefined;
+  /** Answers a question or an approval; resolves once its chat has the answer. */
+  onRequestMove: (move: RequestMove) => Promise<void>;
+  /** Taken back this many times: its form starts over, with what was typed. */
+  attempt: number;
+  /** The footer shows something other than the card's buttons. */
+  panelOpen: boolean;
   footer: ReactNode;
 };
 
@@ -256,6 +279,17 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     if (mode === "current") setReady(false);
   }, [mode]);
 
+  /** Whether a press counts now, and whether the swipe going on began when it did. */
+  const still = useStandsStill(
+    mode === "current",
+    `${card.revision}:${card.request?.round ?? 0}:${props.below ?? ""}`,
+  );
+  const takes = useSharedValue(false);
+  const counts = useSharedValue(false);
+  useEffect(() => {
+    takes.value = still;
+  }, [still, takes]);
+
   /** Where the finger came down, which way it went, and where the card was. */
   const from = useSharedValue(0);
   const heading = useSharedValue(0);
@@ -283,9 +317,11 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       .onBegin((event) => {
         "worklet";
         from.value = event.absoluteX;
+        counts.value = takes.value;
       })
       .onStart((event) => {
         "worklet";
+        if (!counts.value) return;
         // Counted from where the finger came down: a quick one is well on its
         // way before this is a swipe, and the card would trail behind it.
         heading.value = event.absoluteX < from.value ? -1 : 1;
@@ -295,6 +331,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       })
       .onUpdate((event) => {
         "worklet";
+        if (!counts.value) return;
         const dx = offset(event.absoluteX);
         const leads = dx > 0 ? right : left;
         x.value = leads ? dx : dx * RESISTANCE;
@@ -305,6 +342,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       })
       .onEnd((event, finished) => {
         "worklet";
+        if (!counts.value) return;
         const speed = event.velocityX / 1000;
         const dx = offset(event.absoluteX);
         const to = finished ? decisionCardSwipeAnswer(dx, speed) : null;
@@ -325,14 +363,21 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   }, [answer, calm, hold, left, live, right, setAnswers]);
 
   // More text below the fold draws a line above the buttons.
-  const [more, setMore] = useState(false);
-  const scroll = useRef({ offset: 0, view: 0, content: 0 });
-  const measure = (change: Partial<{ offset: number; view: number; content: number }>) => {
-    const now = Object.assign(scroll.current, change);
-    setMore(now.view > 0 && now.offset + now.view < now.content - 4);
-  };
+  const { more, onContentSizeChange, onLayout, onScroll } = useMoreBelow();
+  const [viewHeight, setViewHeight] = useState(0);
+  const asks = answeredOnCard(card);
+  // While an answer is typed, its field and its own buttons need all the room there is.
+  const typing = useKeyboardUp() && asks && !props.panelOpen;
 
   const hidden = mode !== "current";
+  const top = (
+    <Animated.View style={who}>
+      <DecisionCardTop>
+        <DecisionCardWho card={card} ref={asks ? props.titleRef : undefined} />
+        <DecisionCardPriorityButton card={card} />
+      </DecisionCardTop>
+    </Animated.View>
+  );
   return (
     <GestureDetector gesture={pan}>
       <Animated.View
@@ -366,49 +411,75 @@ export function DecisionCardView(props: DecisionCardViewProps) {
             backgroundColor: c["surface-1"],
           }}
         >
-          <Animated.View style={[{ flex: 1 }, dimmed]}>
-            <ScrollView
-              style={{ flex: 1 }}
-              contentContainerStyle={{
-                paddingHorizontal: 20,
-                paddingTop: 18,
-                paddingBottom: 20,
-                gap: 14,
-              }}
-              keyboardShouldPersistTaps="handled"
-              directionalLockEnabled
-              alwaysBounceVertical={false}
-              scrollEventThrottle={32}
-              onLayout={(event) => measure({ view: event.nativeEvent.layout.height })}
-              onContentSizeChange={(_width, content) => measure({ content })}
-              onScroll={(event) => measure({ offset: event.nativeEvent.contentOffset.y })}
-            >
-              <DecisionCardBody
-                card={card}
-                who={
-                  <Animated.View style={who}>
-                    <DecisionCardWho card={card} />
-                  </Animated.View>
-                }
-                choiceId={props.choiceId}
-                onPick={props.onPick}
-                onOpenPicture={props.onOpenPicture}
-                onPictureUrl={props.onPictureUrl}
-                titleRef={props.titleRef}
-              />
-            </ScrollView>
-            <View
-              style={{
-                paddingTop: 12,
-                paddingHorizontal: 16,
-                paddingBottom: 16,
-                borderTopWidth: 1,
-                borderTopColor: more ? c.border : "transparent",
-              }}
-            >
-              {props.footer}
-            </View>
-          </Animated.View>
+          <InPlaceProvider still={still}>
+            <Animated.View style={[{ flex: 1 }, dimmed]}>
+              {asks ? (
+                <>
+                  <InPlace style={{ paddingHorizontal: 20, paddingTop: 18 }}>{top}</InPlace>
+                  <DecisionCardRequest
+                    card={card}
+                    attempt={props.attempt}
+                    hidesActions={props.panelOpen}
+                    early={!still}
+                    scrolls={props.scrolls}
+                    onMove={props.onRequestMove}
+                  />
+                </>
+              ) : (
+                <ScrollView
+                  style={{ flex: 1 }}
+                  contentContainerStyle={{
+                    paddingHorizontal: 20,
+                    paddingTop: 18,
+                    paddingBottom: 20,
+                  }}
+                  keyboardShouldPersistTaps="handled"
+                  directionalLockEnabled
+                  nestedScrollEnabled
+                  scrollEnabled={props.scrolls}
+                  alwaysBounceVertical={false}
+                  scrollEventThrottle={32}
+                  onLayout={(event) => {
+                    const { height } = event.nativeEvent.layout;
+                    // The tallest it has been: the keyboard shouldn't make pictures jump.
+                    setViewHeight((before) => Math.max(before, height));
+                    onLayout(event);
+                  }}
+                  onContentSizeChange={onContentSizeChange}
+                  onScroll={onScroll}
+                >
+                  <InPlace style={{ gap: 14 }}>
+                    <DecisionCardBody
+                      card={card}
+                      who={top}
+                      viewHeight={viewHeight}
+                      choiceId={props.choiceId}
+                      onPick={props.onPick}
+                      onOpenPicture={props.onOpenPicture}
+                      onPictureUrl={props.onPictureUrl}
+                      titleRef={props.titleRef}
+                    />
+                  </InPlace>
+                </ScrollView>
+              )}
+              {typing ? (
+                <View style={{ height: 16 }} />
+              ) : (
+                <InPlace
+                  style={{
+                    // Right under the buttons of a question or an approval.
+                    paddingTop: asks && !props.panelOpen ? 10 : 12,
+                    paddingHorizontal: 16,
+                    paddingBottom: 16,
+                    borderTopWidth: 1,
+                    borderTopColor: more && !asks ? c.border : "transparent",
+                  }}
+                >
+                  {props.footer}
+                </InPlace>
+              )}
+            </Animated.View>
+          </InPlaceProvider>
           {(["right", "left"] as const).map((side) => (
             <Animated.View
               key={side}
@@ -427,6 +498,24 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       </Animated.View>
     </GestureDetector>
   );
+}
+
+/** Whether the keyboard is up, or on its way. */
+export function useKeyboardUp(): boolean {
+  const [up, setUp] = useState(false);
+  useEffect(() => {
+    // Android only tells when it is done.
+    const [show, hide] =
+      Platform.OS === "ios"
+        ? (["keyboardWillShow", "keyboardWillHide"] as const)
+        : (["keyboardDidShow", "keyboardDidHide"] as const);
+    const subscriptions = [
+      Keyboard.addListener(show, () => setUp(true)),
+      Keyboard.addListener(hide, () => setUp(false)),
+    ];
+    return () => subscriptions.forEach((each) => each.remove());
+  }, []);
+  return up;
 }
 
 /** Whether the person asked their phone for less movement. */

@@ -5,7 +5,7 @@ import type {
   NativePushRule,
   OpenGeniClient,
 } from "@opengeni/sdk";
-import { approvalAccessMissing } from "@opengeni/react/approval-review-model";
+import { approvalAccessMissing, toolReviewDraftEdits } from "@opengeni/react/approval-review-model";
 import type { ChatClient } from "@opengeni/sdk";
 import { inboxAttention, inboxBadgeCount } from "@opengeni/sdk";
 import * as Application from "expo-application";
@@ -40,8 +40,9 @@ import {
 } from "@/sign-in-return";
 import {
   apnsEnvironment,
-  pushRegistrationIsStale,
   pushRegistrationProblem,
+  refreshPushRegistration,
+  type CurrentPushDevice,
 } from "@/push-registration";
 
 /** The rules a person can turn on, in the order Settings shows them. */
@@ -242,11 +243,13 @@ void Notifications.setNotificationCategoryAsync("og.question", [
  * approval in that session, or answer its one open question. Returns false when
  * the app has to open (several open, or a question that needs the full form).
  */
-async function actOnNotification(
+export async function actOnNotification(
   client: ChatClient<OpenGeniClient>,
   data: PushData,
   action: string,
   text: string | undefined,
+  /** What the person changed on that email's card here and hasn't sent. */
+  unsentEdits: typeof toolReviewDraftEdits = toolReviewDraftEdits,
 ): Promise<boolean> {
   if (!data.sessionId) return false;
   const inbox = await client.listInbox();
@@ -260,6 +263,12 @@ async function actOnNotification(
     // An MCP server's question is answered in the app, where it is shown; an
     // older lock-screen action must not answer a question asked since.
     if (item.serverQuestion) return false;
+    // An email changed here and not sent yet: its card shows that version, and
+    // this button must not send the agent's over it.
+    if (action === APPROVE_ACTION) {
+      const version = unsentEdits(item.sourceKey);
+      if (!version.ok || version.edits) return false;
+    }
     // Its account lacks the access: the chat asks the provider before approving.
     if (
       action === APPROVE_ACTION &&
@@ -304,8 +313,15 @@ async function actOnNotification(
   return true;
 }
 
-/** The decision cards that wait on the person, as last read; null when unknown. */
-let decisionCards: { count: number; waiting: ReadonlySet<string> } | null = null;
+/**
+ * The decision cards that wait on the person, as last read, and the inbox's own
+ * questions and approvals that are among them; null when unknown.
+ */
+let decisionCards: {
+  count: number;
+  waiting: ReadonlySet<string>;
+  requests: ReadonlySet<string>;
+} | null = null;
 
 /** Tell the badge and Notification Center which decision cards wait on the person. */
 export function noteDecisionCards(cards: typeof decisionCards): void {
@@ -331,10 +347,14 @@ export async function syncInboxBadge(
 ): Promise<void> {
   // What waits on the person, counted as the web rail and the desktop Dock
   // count, notices included: unread updates never add to the icon's number.
-  // Billing notices, which the app does not show, are left out.
+  // Billing notices, which the app does not show, are left out, and what is a
+  // card counts once, as a card.
+  const requests = decisionCards?.requests;
+  const listed = [...inbox.items, ...(inbox.notices ?? [])];
   const count =
-    inboxBadgeCount(inboxAttention([...inbox.items, ...(inbox.notices ?? [])])) +
-    (decisionCards?.count ?? 0);
+    inboxBadgeCount(
+      inboxAttention(requests ? listed.filter((item) => !requests.has(item.id)) : listed),
+    ) + (decisionCards?.count ?? 0);
   await Notifications.setBadgeCountAsync(count).catch(() => undefined);
   const readStartedAt = inbox.readStartedAt;
   if (readStartedAt === undefined) return;
@@ -396,6 +416,18 @@ function pushEnvironment(): Promise<"development" | "production"> {
   return Platform.OS === "ios"
     ? apnsEnvironment(Application.getIosPushNotificationServiceEnvironmentAsync, __DEV__)
     : Promise.resolve(__DEV__ ? "development" : "production");
+}
+
+function currentPushDevice(voipToken: string | null): CurrentPushDevice {
+  return {
+    platform: Platform.OS === "android" ? "android" : "ios",
+    appId: appId(),
+    voipToken,
+    token: () => devicePushToken().catch(() => null),
+    environment: pushEnvironment,
+    granted: async () => (await Notifications.getPermissionsAsync()).status === "granted",
+    isCallRule,
+  };
 }
 
 /**
@@ -810,8 +842,16 @@ Notifications.setNotificationHandler({
  * device's token for the active account when notifications are on.
  */
 export function NotificationRouting() {
-  const { accounts, account, status, switchAccount, chooseAccount, setWorkspaceId, client } =
-    useAccount();
+  const {
+    accounts,
+    account,
+    status,
+    switchAccount,
+    chooseAccount,
+    setWorkspaceId,
+    client,
+    otherAccountClients,
+  } = useAccount();
   const pathname = usePathname();
   const openSessionId = pathname.startsWith("/session/")
     ? pathname.slice("/session/".length)
@@ -985,47 +1025,30 @@ export function NotificationRouting() {
   // The badge and Notification Center follow every read of the shared inbox,
   // coming to the foreground included (AppInboxProvider).
 
-  // Tokens rotate: re-register the current tokens for the active account.
+  // Tokens rotate: re-register the current ones, for the account in use and
+  // for the others signed in on this phone.
   const voipToken = useNativeVoipToken(sharedCallAdapter());
   useEffect(() => {
     if (status !== "ready") return;
     let live = true;
-    void (async () => {
-      const device = await client.getNativePushDevice().catch(() => null);
-      if (!live || !device || device.rules.length === 0) return;
-      const { status: granted } = await Notifications.getPermissionsAsync();
-      if (granted !== "granted" && !device.rules.every(isCallRule)) return;
-      const token = await devicePushToken().catch(() => null);
-      if (!token || !live) return;
-      const environment = await pushEnvironment();
-      const callsVoipToken =
-        Platform.OS === "ios" && device.rules.some(isCallRule) ? voipToken : null;
-      if (
-        !live ||
-        !pushRegistrationIsStale(device, {
-          token,
-          voipToken: callsVoipToken,
-          environment,
-          appId: appId(),
-        })
-      ) {
-        return;
-      }
-      await client
-        .registerNativePushDevice({
-          platform: Platform.OS === "android" ? "android" : "ios",
-          appId: appId(),
-          environment,
-          token,
-          rules: device.rules,
-          voipToken: Platform.OS === "ios" ? (voipToken ?? device.voipToken ?? null) : null,
-        })
-        .catch(() => undefined);
-    })();
+    void refreshPushRegistration(client, currentPushDevice(voipToken), () => live);
     return () => {
       live = false;
     };
   }, [client, status, voipToken]);
+  const accountsLoaded = status !== "loading";
+  useEffect(() => {
+    if (!accountsLoaded) return;
+    let live = true;
+    void otherAccountClients().then((others) => {
+      for (const { client: other, signedIn } of others) {
+        void refreshPushRegistration(other, currentPushDevice(voipToken), () => live && signedIn());
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [accountsLoaded, otherAccountClients, voipToken]);
 
   return null;
 }

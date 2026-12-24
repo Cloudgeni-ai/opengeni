@@ -27,6 +27,17 @@ const FORMULA_ELEMENTS = new Set([
   "totalsRowFormula",
 ]);
 
+const PLAIN_SHEET = String.raw`(?:'(?:[^'[\]|:*?/\\]|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!`;
+const PLAIN_RANGE = String.raw`(?:\$?[A-Z]{1,3}\$?\d{1,7}(?::\$?[A-Z]{1,3}\$?\d{1,7})?|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?\d{1,7}:\$?\d{1,7})`;
+/**
+ * Ranges on sheets of this workbook, however large: Excel stores repeated header rows,
+ * print areas and filters as names like this. Names are not imported, so nothing reads them.
+ */
+const PLAIN_RANGES = new RegExp(
+  `^${PLAIN_SHEET}${PLAIN_RANGE}(?:,${PLAIN_SHEET}${PLAIN_RANGE})*$`,
+  "u",
+);
+
 const STYLE_RECORD_ELEMENTS = new Set([
   "numFmt",
   "font",
@@ -60,6 +71,8 @@ export function inspectXml(
     cellStyles: 0,
     styleRecords: 0,
     workbookSheets: [],
+    namedRanges: false,
+    printNames: false,
     comments: [],
     relationships: [],
     contentTypes: [],
@@ -169,6 +182,11 @@ export function inspectXml(
         );
       }
       result.workbookSheets.push({ name, relationshipId });
+    }
+    if (/^xl\/workbook\.xml$/i.test(entryName) && localName === "definedName") {
+      const name = attributes.get("name") ?? "";
+      if (/^_xlnm\.Print_/i.test(name)) result.printNames = true;
+      else if (!/^_xlnm\./i.test(name)) result.namedRanges = true;
     }
     if (/^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i.test(entryName) && localName === "comment") {
       if (activeComment) {
@@ -357,7 +375,8 @@ export function inspectXml(
             entryName,
           );
         }
-        assertSafeFormula(formula, entryName);
+        const inert = activeFormula.name === "definedName" && PLAIN_RANGES.test(formula);
+        if (!inert) assertSafeFormula(formula, entryName);
       }
       activeFormula = null;
     }
@@ -493,26 +512,26 @@ function chargeWorksheetRangeArea(
   return total;
 }
 
+const ACTIVE_ELEMENTS: ReadonlySet<string> = new Set([
+  "oleObject",
+  "oleObjects",
+  "controls",
+  "control",
+  "activeX",
+  "externalLink",
+  "externalData",
+  "connection",
+  "connections",
+  "queryTable",
+  "webExtension",
+]);
+
 function rejectActiveXmlElement(
   entryName: string,
   localName: string,
   attributes: ReadonlyMap<string, string>,
 ): void {
-  if (
-    new Set([
-      "oleObject",
-      "oleObjects",
-      "controls",
-      "control",
-      "activeX",
-      "externalLink",
-      "externalData",
-      "connection",
-      "connections",
-      "queryTable",
-      "webExtension",
-    ]).has(localName)
-  ) {
+  if (ACTIVE_ELEMENTS.has(localName)) {
     throw securityError(
       "Active or externally connected OOXML is unsupported",
       "active-content",

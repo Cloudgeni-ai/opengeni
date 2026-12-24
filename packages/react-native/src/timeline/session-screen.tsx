@@ -20,7 +20,7 @@ import {
 } from "@opengeni/react/session";
 import { formatClock } from "@opengeni/react/recordings";
 import { machineDisplayName } from "@opengeni/react/sandbox-label-model";
-import { accessNeededWording } from "@opengeni/react/approval-review-model";
+import { accessNeededWording, useUnsentToolReviews } from "@opengeni/react/approval-review-model";
 import { resolveAgentSignals, type AgentSignals } from "@opengeni/react/session-agents-model";
 import {
   Component,
@@ -42,7 +42,7 @@ import {
   View,
   type TextInput,
 } from "react-native";
-import { annotationHasNote } from "@opengeni/react/timeline-model";
+import { annotationHasNote, secretAnswerRefusalText } from "@opengeni/react/timeline-model";
 import {
   defaultChatComposerMessages,
   type ChatComposerMessages,
@@ -103,6 +103,9 @@ import {
   touchTargetSlop,
   TEXT_CONTROL_SLOP,
 } from "./touch-target";
+
+/** One empty list, so the strip can say what happened with nothing waiting. */
+const NO_APPROVALS: ApprovalStripProps["approvals"] = [];
 
 /* ----------------------------------------------------------------------------
    The web session page body at phone width: timeline (with the question card
@@ -489,6 +492,7 @@ function SessionScreenBody({
   const paused = queue.effectiveControl?.state === "paused";
   // Known without a layout, so the composer makes the card's room at once.
   const approvalsShown = approvals.length > 0 && approvalsDecidable(status);
+  const unsentShown = useUnsentToolReviews({ scope: controller.sessionId }).length > 0;
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
   useAnswerNotUsedAlert(humanInput);
   const busy =
@@ -642,13 +646,19 @@ function SessionScreenBody({
                 <HumanInputCard
                   requests={humanInput.requests}
                   respondingRequestId={humanInput.respondingRequestId}
-                  error={humanInput.mutationError?.message}
+                  error={
+                    secretAnswerRefusalText(humanInput.mutationError) ??
+                    humanInput.mutationError?.message
+                  }
                   messages={humanInputMessages}
                   renderMarkdown={timelineProps.renderMarkdown}
                   loadSkillReview={skillReviews}
-                  onSubmit={(requestId, response) =>
-                    humanInput.respond(requestId, response).then(() => undefined)
-                  }
+                  onSubmit={async (requestId, response) => {
+                    // A failed send resolves null. Reject so the card keeps what
+                    // was typed (including a secret) for a retry.
+                    if (!(await humanInput.respond(requestId, response)))
+                      throw new Error(t("sessionConversation.yourAnswerWasnTSent"));
+                  }}
                 />
               ) : null}
               {trailing}
@@ -657,7 +667,7 @@ function SessionScreenBody({
         />
         {(renderComposer ?? renderSharedComposer)({
           floating: true,
-          aboveVisible: approvalsShown,
+          aboveVisible: approvalsShown || unsentShown,
           // The timeline draws the scroll-edge fade under its floating controls.
           scrollEdge: false,
           // The lifted room already clears the keyboard.
@@ -784,9 +794,11 @@ function SessionScreenBody({
                 onReviewAnnotations={setQueuedReview}
               />
               {/* The pause's other approvals stay up while a decision resumes the turn. */}
-              {approvalsShown ? (
+              {approvalsShown || unsentShown ? (
                 <ApprovalStrip
-                  approvals={approvals}
+                  unsentEditsScope={controller.sessionId}
+                  onCopy={timelineProps.onCopy}
+                  approvals={approvalsShown ? approvals : NO_APPROVALS}
                   collapsed={approvalsFolded}
                   onCollapsedChange={setApprovalsFolded}
                   messages={approvalMessages}
@@ -794,6 +806,12 @@ function SessionScreenBody({
                   showArgumentsWhileLoading={showArgumentsWhileLoading}
                   allowApproveAll={allowApproveAll}
                   onAllowAccess={allowsAccess ? allowAccess : undefined}
+                  onApproveEdited={async (id, edits) => {
+                    await control.approve(id, undefined, undefined, {
+                      throwOnError: true,
+                      edits,
+                    });
+                  }}
                   onDecide={(id, decision, answer) =>
                     (decision === "approve"
                       ? control.approve(id, undefined, answer)

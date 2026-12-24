@@ -1,4 +1,5 @@
-import { compactModelPill } from "@opengeni/react/model-policy";
+import { compactModelPill, findPickerRow } from "@opengeni/react/model-policy";
+import { subscriptionAccountProvider } from "@opengeni/react/subscription-account-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { NativeMenu, type MenuAction, type MenuComponentRef } from "@/native-menu";
 import {
@@ -53,6 +54,7 @@ import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-na
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
 import { useAiConsentGatedSession } from "@/ai-consent";
+import { ChatDecisionCardLinks } from "@/chat-decision-cards";
 import { useChatSession } from "@/chat-session";
 import { BrandMark } from "@/brand-mark";
 import { useAgentCall } from "@/call";
@@ -69,6 +71,7 @@ import { useSessionComputeLabel } from "@/compute-label";
 import { useWorkspaceModelCatalog } from "@/model-catalog";
 import { readPendingPrompt, forgetPendingPrompt } from "@/pending-prompt";
 import { ComposerPlusMenu } from "@/new-session-options";
+import { SubscriptionAccountRow } from "@/subscription-account-row";
 import { useSessionFullAccess, type SessionFullAccess } from "@/session-full-access";
 import { AppThemeProvider } from "@/theme";
 import { useComposerVoice } from "@/voice";
@@ -170,16 +173,18 @@ export default function SessionScreen() {
   }
   return (
     <AppThemeProvider>
-      <LiveSession
-        key={`${account?.id ?? "signed-out"}:${workspaceId}:${id}`}
-        client={client}
-        models={models}
-        baseUrl={account?.baseUrl ?? null}
-        sessionId={id}
-        subjectId={account?.subjectId ?? null}
-        workspaceId={workspaceId}
-        focusSequence={focusSequence}
-      />
+      <ChatDecisionCardLinks>
+        <LiveSession
+          key={`${account?.id ?? "signed-out"}:${workspaceId}:${id}`}
+          client={client}
+          models={models}
+          baseUrl={account?.baseUrl ?? null}
+          sessionId={id}
+          subjectId={account?.subjectId ?? null}
+          workspaceId={workspaceId}
+          focusSequence={focusSequence}
+        />
+      </ChatDecisionCardLinks>
     </AppThemeProvider>
   );
 }
@@ -401,6 +406,10 @@ function LiveSession(props: {
   const effort = policy?.reasoningEffort ?? session?.reasoningEffort ?? null;
   // The web composer's phone-width pill: compact model name, effort when it is a choice.
   const pill = model ? compactModelPill(t, props.models, model, effort ?? undefined) : null;
+  // The next turn's subscription, whose account the model sheet can switch, as on web.
+  const accountProvider = policy
+    ? subscriptionAccountProvider(policy.model, findPickerRow(catalog.rows, policy.model)?.catalog)
+    : null;
   const [pendingPrompt] = useState(() =>
     readPendingPrompt(props.client, props.workspaceId, props.sessionId),
   );
@@ -812,6 +821,17 @@ function LiveSession(props: {
           onEffortChange={composer.setReasoningEffort}
           onLatencyModeChange={composer.setLatencyMode}
           onSelectionFeedback={() => void Haptics.selectionAsync()}
+          footer={
+            accountProvider ? (
+              <SubscriptionAccountRow
+                client={props.client}
+                workspaceId={props.workspaceId}
+                sessionId={props.sessionId}
+                provider={accountProvider}
+                events={controller.events}
+              />
+            ) : null
+          }
         />
       ) : null}
     </>
