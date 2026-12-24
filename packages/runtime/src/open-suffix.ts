@@ -154,9 +154,7 @@ export type PreparedAgentToolResult = {
   eventOutput: unknown;
 };
 
-export async function invokePreparedAgentTool(input: {
-  agent: Agent<any, any>;
-  toolName: string;
+export type PreparedAgentToolCall = {
   argumentsJson: string;
   callId: string;
   /**
@@ -165,7 +163,27 @@ export async function invokePreparedAgentTool(input: {
    * (`mcpInputRequestOf`) when the server asks again.
    */
   mcpInputAnswer?: McpInputAnswer;
-}): Promise<PreparedAgentToolResult> {
+};
+
+/** Find the tool, then run it: `prepareAgentToolInvocation` and its call in one step. */
+export async function invokePreparedAgentTool(
+  input: { agent: Agent<any, any>; toolName: string } & PreparedAgentToolCall,
+): Promise<PreparedAgentToolResult> {
+  const { agent, toolName, ...call } = input;
+  return await (
+    await prepareAgentToolInvocation({ agent, toolName })
+  )(call);
+}
+
+/**
+ * Find the agent's tool, listing its MCP servers' tools, and return the
+ * function that runs it. Nothing takes effect until that function is called,
+ * so a caller can record the call's start in between.
+ */
+export async function prepareAgentToolInvocation(input: {
+  agent: Agent<any, any>;
+  toolName: string;
+}): Promise<(call: PreparedAgentToolCall) => Promise<PreparedAgentToolResult>> {
   const hosted = input.agent.tools.find(
     (tool) => tool.type === "function" && tool.name === input.toolName,
   );
@@ -202,19 +220,21 @@ export async function invokePreparedAgentTool(input: {
       `Open suffix cannot invoke missing tool ${input.toolName}`,
     );
   }
-  const invoke = async () =>
-    await tool.invoke(new RunContext(), input.argumentsJson, {
-      toolCall: {
-        type: "function_call",
-        callId: input.callId,
-        name: input.toolName,
-        arguments: input.argumentsJson,
-      },
-    });
-  const output: unknown = input.mcpInputAnswer
-    ? await runWithMcpInputAnswer({ callId: input.callId, answer: input.mcpInputAnswer }, invoke)
-    : await invoke();
-  return { output, eventOutput: failed ? failedToolCallEventOutput(output) : output };
+  return async (call) => {
+    const invoke = async () =>
+      await tool.invoke(new RunContext(), call.argumentsJson, {
+        toolCall: {
+          type: "function_call",
+          callId: call.callId,
+          name: input.toolName,
+          arguments: call.argumentsJson,
+        },
+      });
+    const output: unknown = call.mcpInputAnswer
+      ? await runWithMcpInputAnswer({ callId: call.callId, answer: call.mcpInputAnswer }, invoke)
+      : await invoke();
+    return { output, eventOutput: failed ? failedToolCallEventOutput(output) : output };
+  };
 }
 
 /**

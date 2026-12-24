@@ -475,12 +475,14 @@ function notice(
   blocker: Blocker,
 ): Extract<ScheduledTaskBlockerDecision, { kind: "block" }>["notice"] {
   // The chat the owner opens from the notice: the blocked run's own, else the
-  // chat the schedule runs in, else the most recent run's.
-  const sessionId =
-    run.sessionId ??
-    facts.task.reusableSessionId ??
-    facts.runs.find((candidate) => candidate.sessionId !== null)?.sessionId ??
-    null;
+  // chat the schedule runs in, else the most recent run's. Never one whose
+  // readers may not see the automation, which the notice names: its owner is
+  // then told alone, in the inbox.
+  const sessionId = [
+    run.sessionId,
+    facts.task.reusableSessionId,
+    ...facts.runs.map((candidate) => candidate.sessionId),
+  ].find((id) => id !== null && !facts.chatsNotToNotify.includes(id));
   if (!sessionId) return null;
   const key = scheduledTaskBlockerNoticeKey(facts.task.id);
   const payload = SessionNotificationPostedPayload.parse({

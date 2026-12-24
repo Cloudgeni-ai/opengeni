@@ -22,6 +22,7 @@ import {
   type ConnectedToolAccount,
   alreadyAvailableNotice,
   connectedAccountsNotice,
+  missingAccessNotice,
   searchCandidatesNotice,
 } from "./connected-accounts";
 import {
@@ -300,17 +301,11 @@ export abstract class LazyToolIntegrations extends LazyToolPreparation {
     if (this.connectedAccountsNamed || !this.connectedAccounts) return undefined;
     const accounts = this.connectedAccounts();
     if (!accounts.size) return undefined;
-    // The tools the result gives the model: those it loaded, or, when it
-    // loaded none, the candidates it lists (in the generic output, or in the
-    // notice that follows a native result). Accounts reached only through a
-    // lower suggestion are still named as others worth checking.
-    const listed =
-      (this.transport === "generic_dispatch" || !result.tools?.length
-        ? (JSON.parse(result.output) as { tools?: { name?: unknown }[] }).tools
-        : result.tools) ?? [];
+    // Accounts reached only through a lower suggestion are still named as
+    // others worth checking.
     const shown = new Map<string, ConnectedToolAccount>();
-    for (const tool of listed) {
-      const account = typeof tool.name === "string" ? accounts.get(tool.name) : undefined;
+    for (const name of this.toolsGiven(result)) {
+      const account = accounts.get(name);
       if (account) shown.set(account.source, account);
     }
     if (!shown.size) return undefined;
@@ -332,6 +327,45 @@ export abstract class LazyToolIntegrations extends LazyToolPreparation {
     if (!others.length) return undefined;
     this.connectedAccountsNamed = true;
     return connectedAccountsNotice(reached, others);
+  }
+
+  /**
+   * The names of the tools a result gives the model: those it loaded, or, when
+   * it loaded none, the candidates it lists (in the generic output, or in the
+   * notice that follows a native result).
+   */
+  private toolsGiven(result: GenericSearchMarker): string[] {
+    const listed =
+      (this.transport === "generic_dispatch" || !result.tools?.length
+        ? (JSON.parse(result.output) as { tools?: { name?: unknown }[] }).tools
+        : result.tools) ?? [];
+    return listed.flatMap((tool) => (typeof tool.name === "string" ? [tool.name] : []));
+  }
+
+  /**
+   * Tools the result gives the model that their account may not use yet (a
+   * mailbox connected only for reading, and its send tool), each said once per
+   * turn: the model otherwise learns it from the failed or waiting call, after
+   * telling the person that it is sending.
+   */
+  protected missingAccessNotice(result: GenericSearchMarker): string | undefined {
+    const accounts = this.connectedAccounts?.();
+    if (!accounts?.size) return undefined;
+    const missing = new Map<string, { label: string; canAllow: string[]; fixed: string[] }>();
+    for (const name of this.toolsGiven(result)) {
+      const account = accounts.get(name);
+      const lacks = account?.missingAccess?.(name);
+      if (!account || !lacks || this.missingAccessNamed.has(name)) continue;
+      this.missingAccessNamed.add(name);
+      const entry = missing.get(account.source) ?? {
+        label: account.label,
+        canAllow: [],
+        fixed: [],
+      };
+      entry[lacks === "fixed" ? "fixed" : "canAllow"].push(name);
+      missing.set(account.source, entry);
+    }
+    return missing.size ? missingAccessNotice([...missing.values()]) : undefined;
   }
 
   protected async connectableIntegrations(

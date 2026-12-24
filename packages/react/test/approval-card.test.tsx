@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import type { ToolActionReview } from "@opengeni/sdk";
 import { ApprovalSurface, OpenGeniMessagesProvider } from "../src";
 import type { PendingApproval } from "../src/approvals";
-import { approveAllOffered, reviewFacts } from "../src/approval-review-model";
+import { approveAllOffered, reviewFacts, reviewFieldLines } from "../src/approval-review-model";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 
 /*
@@ -211,6 +211,30 @@ describe("the standard approval card", () => {
     expect(consequence?.getAttribute("data-og-review-consequence")).toBe("irreversible");
     expect(field?.querySelector("dt")?.textContent).toBe("Board");
     expect(field?.querySelector("dd")?.textContent).toBe("Product");
+  });
+
+  test("an email shows every part, and more of its text than other values", () => {
+    const parts = ["from", "to", "cc", "bcc", "subject", "inReplyTo", "textBody", "attachments"];
+    const field = (path: string) => ({ path, label: path, preview: "x", truncated: false });
+    const email = reviewFacts(
+      hostReview("a", {
+        detailsAvailable: true,
+        fields: parts.map((part) => field(`/$email/${part}`)),
+      }),
+    );
+    expect(email.shown).toHaveLength(8);
+    expect(email.hiddenFields).toBe(0);
+    const other = reviewFacts(
+      hostReview("a", {
+        detailsAvailable: true,
+        fields: parts.map((part) => field(`/${part}`)),
+      }),
+    );
+    expect(other.shown).toHaveLength(6);
+    expect(other.hiddenFields).toBe(2);
+    expect(reviewFieldLines({ path: "/$email/textBody" })).toBeGreaterThan(
+      reviewFieldLines({ path: "/textBody" }),
+    );
   });
 
   test("a consequence without a hint is a plain note, and mail takes the mail icon", () => {
