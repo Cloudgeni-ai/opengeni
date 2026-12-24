@@ -747,6 +747,7 @@ ENV NODE_ENV=production \
   VITE_OPENGENI_DEPLOYMENT_REVISION=$OPENGENI_DEPLOYMENT_REVISION
 USER bun
 RUN bun run --cwd apps/web build \
+  && bun scripts/link-identical-files.ts apps/web/dist \
   && bun build apps/web/src/server.ts --target=bun --outfile=/app/web-server/server.ts
 
 # No target-architecture RUN steps or copied native build dependencies.

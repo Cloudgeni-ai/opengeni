@@ -524,7 +524,7 @@ export async function updateAppSync(
   });
   // People opted in to run one tool with one set of arguments into one
   // collection; anything else needs their consent again.
-  const asksAgain =
+  const consentChanged =
     !sameTool(connectorToolOf(action), connectorToolOf(nextAction)) ||
     stableJson(action.arguments) !== stableJson(nextAction.arguments) ||
     // Paging fills in arguments of its own on every call.
@@ -533,12 +533,14 @@ export async function updateAppSync(
     action.mode !== nextAction.mode;
   // Keys this sync wrote name records in one place; written elsewhere they
   // mean nothing, so removeMissing starts over.
-  const writesElsewhere =
+  const keysMoved =
     syncTargetName(action) !== syncTargetName(nextAction) ||
     stableJson(action.target ?? null) !== stableJson(nextAction.target ?? null) ||
     action.key !== nextAction.key ||
     action.mode !== nextAction.mode;
   const previous: ScheduledTaskRestoreState = { task };
+  // One transaction: a change that needs new consent never saves without
+  // ending the old one, and saving it again would find nothing changed.
   const updated = await deps.db.transaction(async (tx) => {
     const next = await updateScheduledTask(
       tx,
@@ -558,7 +560,7 @@ export async function updateAppSync(
       );
       if (undo) previous.events = undo;
     }
-    const cleared = await clearAppSyncState(tx, next, { optIns: asksAgain, keys: writesElsewhere });
+    const cleared = await clearAppSyncState(tx, next, { optIns: consentChanged, keys: keysMoved });
     if (cleared) previous.appSync = cleared;
     return next;
   });

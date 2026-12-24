@@ -41,7 +41,6 @@ import {
   verifyRetainedProcessMutationSettlement,
   type Database,
   type EnrollmentRecord,
-  type SandboxRetainedProcess,
   type SandboxWorkspaceMutationAdmission,
 } from "@opengeni/db";
 import {
@@ -136,20 +135,6 @@ export function directRetainedProcessMatchesBackend(
     durable.routeTargetId === backend.sandboxId &&
     durable.routeEpoch === backend.activeEpoch
   );
-}
-
-export function retainedProcessBackgroundSettlement(
-  process: Pick<SandboxRetainedProcess, "state" | "exitCode" | "settlementReason">,
-  fallback: RoutingRetainedProcessTerminalProof,
-): { outcome: "exited" | "lost"; exitCode: number | null; reason: string } {
-  if (process.state === "active") {
-    throw new Error("Retained-process settlement returned an active durable process");
-  }
-  return {
-    outcome: process.state,
-    exitCode: process.exitCode,
-    reason: process.settlementReason ?? fallback.reason,
-  };
 }
 
 export type ChannelARoutingServices = {

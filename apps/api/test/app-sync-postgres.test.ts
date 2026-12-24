@@ -453,6 +453,18 @@ test("a failing tool fails the run in history and shows as the App's last sync e
       status: "failed",
       error: "The last run failed",
     });
+  // An error or a record holding a NUL character, which the database can't
+  // store, still settles the run with a reason.
+  const nulError: AppSyncToolCaller = async () =>
+    ({ isError: true, content: [{ type: "text", text: "bad\u0000 gateway" }] }) as never;
+  const settled = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, nulError);
+  expect(settled.lastRun).toMatchObject({ status: "failed" });
+  const recorded = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
+  expect(recorded.json.syncs[0].lastRun.error).toContain("bad gateway");
+  const nulRecord = fakeTool(() => [{ id: "o-1", note: "a\u0000b" }]);
+  const refused = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, nulRecord.callTool);
+  expect(refused.lastRun).toMatchObject({ status: "failed" });
+  expect(refused.lastRun.error).toContain("NUL character");
 });
 
 test("a run the database fails records a plain error, never the SQL or the records' values", async () => {
@@ -1157,6 +1169,29 @@ test("changing what a personal sync runs clears its opt-ins", async () => {
     schedule: { type: "interval", everySeconds: 3600 },
   });
   expect(renamed.status, JSON.stringify(renamed.json)).toBe(200);
+  expect(await optedIn()).toBe(true);
+
+  // Ending the opt-ins is part of the change: when it fails, nothing is saved.
+  const trigger = `keep_opt_ins_${f.workspace.id.replaceAll("-", "")}`;
+  await shared.admin.unsafe(
+    `create function ${trigger}() returns trigger language plpgsql security definer as $$
+      begin raise exception 'injected opt-in failure'; end $$`,
+  );
+  await shared.admin.unsafe(
+    `create trigger ${trigger} before delete on app_sync_subscriptions for each row
+      when (old.workspace_id = '${f.workspace.id}') execute function ${trigger}()`,
+  );
+  try {
+    const failed = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
+      arguments: { status: "all" },
+    });
+    expect(failed.status).toBeGreaterThanOrEqual(500);
+  } finally {
+    await shared.admin.unsafe(`drop trigger ${trigger} on app_sync_subscriptions`);
+    await shared.admin.unsafe(`drop function ${trigger}()`);
+  }
+  const kept = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
+  expect(kept.json.syncs[0].arguments).toEqual({ status: "open" });
   expect(await optedIn()).toBe(true);
 
   // New arguments: people opt in again.
@@ -2838,6 +2873,48 @@ test("a run that loses its lease stops calling and writing; the new holder settl
     }),
   ).toBe(true);
   expect((await syncRuns(f, syncId))[0]?.status).toBe("succeeded");
+});
+
+test("a run whose account changes between two pages fails and removes nothing", async () => {
+  const f = await fixture();
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+  });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    paging: { mode: "page", pageArgument: "page" },
+    removeMissing: true,
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBeLessThan(300);
+  const syncId = String(created.json.id);
+  // Which account answers each call; the tool caller itself is tested in
+  // workspace-tool-gateway-reconnect-postgres.test.ts.
+  let accounts: string[] = [];
+  let ids: Record<number, string[]> = { 1: ["a"], 2: ["b"] };
+  const callTool: AppSyncToolCaller = async ({ arguments: args, account }) => {
+    const current = accounts.shift() ?? "first";
+    if (account!.used !== undefined && account!.used !== current) throw new Error("changed");
+    account!.used = current;
+    const records = (ids[Number(args.page)] ?? []).map((id) => ({ id }));
+    return { content: [{ type: "text", text: JSON.stringify(records) }] };
+  };
+  const run = async () =>
+    (await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, callTool)).lastRun;
+  expect(await run()).toMatchObject({ status: "succeeded" });
+  expect(await readKeys(f, f.owner, "orders")).toEqual(["a", "b"]);
+  // The second page would come from another account.
+  ids = { 1: ["a"], 2: ["c"] };
+  accounts = ["first", "second"];
+  expect(await run()).toMatchObject({ status: "failed", error: "changed" });
+  expect(await readKeys(f, f.owner, "orders")).toEqual(["a", "b"]);
+  // A new run reads everything with the new account.
+  accounts = ["second", "second", "second"];
+  expect(await run()).toMatchObject({ status: "succeeded" });
+  expect(await readKeys(f, f.owner, "orders")).toEqual(["a", "c"]);
 });
 
 test("a shared sync's owner picks one of several accounts; every run checks it is still theirs", async () => {

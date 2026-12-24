@@ -11,7 +11,7 @@ import {
 } from "./conditional-formatting";
 import { exportDataValidations, importDataValidation } from "./data-validation";
 import { exportImages, importImages } from "./images";
-import { assertSafeFormula } from "./package-parts";
+import { assertSafeFormula, securityError } from "./package-parts";
 import { exportTables, importTables } from "./tables";
 
 export async function createExcelWorkbook(): Promise<ExcelJS.Workbook> {
@@ -19,7 +19,54 @@ export async function createExcelWorkbook(): Promise<ExcelJS.Workbook> {
   const runtime = (module.default ?? module) as unknown as {
     Workbook: new () => ExcelJS.Workbook;
   };
-  return new runtime.Workbook();
+  const workbook = new runtime.Workbook();
+  prepareExcelImport(workbook);
+  return workbook;
+}
+
+const COMMENT_RELATIONSHIP = /\/relationships\/(?:comments|vmlDrawing)$/;
+
+type ExcelRelationship = { Type: string; Target: string };
+
+type ExcelPackageModel = {
+  worksheetRels: Record<string, ExcelRelationship[] | undefined>;
+  drawings: Record<string, object | undefined>;
+  drawingRels: Record<string, ExcelRelationship[] | undefined>;
+};
+
+/**
+ * ExcelJS looks up worksheet parts by the literal relationship target Excel
+ * writes, so the equally valid targets and prefixes openpyxl writes crash it.
+ */
+function prepareExcelImport(workbook: ExcelJS.Workbook): void {
+  const reader = workbook.xlsx as unknown as {
+    reconcile: (model: ExcelPackageModel, options: unknown) => void;
+  };
+  const reconcile = reader.reconcile.bind(reader);
+  reader.reconcile = (model, options) => {
+    for (const [sheet, relationships] of Object.entries(model.worksheetRels)) {
+      model.worksheetRels[sheet] = relationships
+        // Preflight already read the comments.
+        ?.filter((relationship) => !COMMENT_RELATIONSHIP.test(relationship.Type))
+        .map((relationship) => ({
+          ...relationship,
+          Target: relationship.Target.replace(/^\/xl\//, "../"),
+        }));
+    }
+    for (const [name, drawing] of Object.entries(model.drawings)) {
+      if (drawing) continue;
+      if (model.drawingRels[name]?.some(({ Type }) => Type.endsWith("/image"))) {
+        throw securityError(
+          "Spreadsheet pictures are stored in an unsupported form",
+          "invalid-package",
+          `xl/drawings/${name}.xml`,
+        );
+      }
+      // Preflight reports charts as opaque content.
+      model.drawings[name] = { anchors: [] };
+    }
+    reconcile(model, options);
+  };
 }
 
 export type ImportedLegacyComment = {
@@ -36,7 +83,8 @@ export function importWorkbook(
   workbook.transact(() => {
     for (const sourceSheet of source.worksheets) {
       const worksheet = workbook.worksheets.add(sourceSheet.name);
-      const view = sourceSheet.views[0];
+      // A sheet without a sheetViews part has no views at runtime, not an empty list.
+      const view = (sourceSheet.views as ExcelJS.Worksheet["views"] | null)?.[0];
       worksheet.showGridLines = view?.showGridLines ?? true;
       if (view?.state === "frozen") {
         if (view.ySplit) worksheet.freezePanes.freezeRows(view.ySplit);
@@ -55,8 +103,11 @@ export function importWorkbook(
       }
       sourceSheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
         row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
-          const value = importCellValue(cell.value);
-          const formula = formulaOf(cell.value);
+          // ExcelJS repeats a merge's value in every cell it covers; only its
+          // first cell holds one, or a sum over the area counts it repeatedly.
+          const content = cell.isMerged && cell.master !== cell ? null : cell.value;
+          const value = importCellValue(content);
+          const formula = formulaOf(content);
           worksheet.setCell(
             rowNumber - 1,
             columnNumber - 1,
