@@ -1,5 +1,7 @@
-const REFUSAL_ERROR_NAMES = new Set([
+/** Refusals that name their reason, and failures of the engine rather than the file. */
+const PASSED_THROUGH_ERROR_NAMES = new Set([
   "ArtifactLimitError",
+  "ArtifactRuntimeError",
   "DocxImportError",
   "PresentationSecurityError",
   "SpreadsheetSecurityError",
@@ -16,7 +18,7 @@ export function modelOfficeSource<T>(build: () => T, refuse: (detail: string) =>
   try {
     return build();
   } catch (error) {
-    if (error instanceof Error && REFUSAL_ERROR_NAMES.has(error.name)) throw error;
+    if (error instanceof Error && PASSED_THROUGH_ERROR_NAMES.has(error.name)) throw error;
     // The text of a TypeError can be the JavaScript engine's, which helps nobody.
     const detail =
       error instanceof Error && !(error instanceof TypeError) && error.message

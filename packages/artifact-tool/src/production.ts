@@ -17,7 +17,9 @@ import {
   type DocumentTextStyle,
 } from "./document";
 import { DOCUMENT_LOSS_PRESERVATION } from "./document-docx-state";
+import { DocxImportError } from "./document-docx-import/contract";
 import { NativeDocumentSession, NativePresentationSession } from "./native";
+import { modelOfficeSource } from "./office-model-refusal";
 import {
   Presentation as ReferencePresentation,
   PresentationChart,
@@ -37,6 +39,7 @@ import {
   type PresentationCreateOptions,
   type PresentationElement,
 } from "./presentation";
+import { PresentationSecurityError } from "./presentation-pptx-api";
 import { presentationLossState, setPresentationLossState } from "./presentation-pptx-state";
 import {
   CompositeArtifactState,
@@ -65,6 +68,7 @@ import {
   type WorkbookOptions,
 } from "./spreadsheet";
 import { SpreadsheetFile as ReferenceSpreadsheetFile } from "./spreadsheet-file";
+import { SpreadsheetSecurityError } from "./spreadsheet-xlsx-api";
 import { LOSS_PRESERVATION } from "./spreadsheet-xlsx-state";
 
 export {
@@ -314,7 +318,14 @@ export class SpreadsheetFile {
   ): Promise<Workbook> {
     requireConfiguredRuntime();
     const workbook = await ReferenceSpreadsheetFile.importXlsx(...args);
-    return attachWorkbook(workbook, randomNamespace());
+    return modelOfficeSource(
+      () => attachWorkbook(workbook, randomNamespace()),
+      (detail) =>
+        new SpreadsheetSecurityError(
+          `The editor cannot hold this workbook${detail}`,
+          "invalid-package",
+        ),
+    );
   }
 
   static async exportXlsx(
@@ -362,7 +373,11 @@ export class DocumentFile {
   ): Promise<Document> {
     requireConfiguredRuntime();
     const document = await ReferenceDocumentFile.importDocx(...args);
-    return attachDocument(document, BigInt(`0x${document.idNamespace}`));
+    return modelOfficeSource(
+      () => attachDocument(document, BigInt(`0x${document.idNamespace}`)),
+      (detail) =>
+        new DocxImportError("invalid_package", `The editor cannot hold this document${detail}`),
+    );
   }
 
   static async exportDocx(document: ReferenceDocument): Promise<FileBlob> {
@@ -377,7 +392,14 @@ export class PresentationFile {
   ): Promise<Presentation> {
     requireConfiguredRuntime();
     const presentation = await ReferencePresentationFile.importPptx(...args);
-    return attachPresentation(presentation, randomNamespace());
+    return modelOfficeSource(
+      () => attachPresentation(presentation, randomNamespace()),
+      (detail) =>
+        new PresentationSecurityError(
+          `The editor cannot hold this presentation${detail}`,
+          "invalid-package",
+        ),
+    );
   }
 
   static async exportPptx(
