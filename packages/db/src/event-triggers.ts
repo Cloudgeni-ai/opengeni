@@ -18,6 +18,7 @@ export {
 } from "./event-triggers/deliveries";
 export * from "./event-triggers/dispatch";
 export * from "./event-triggers/inbound-events";
+export * from "./event-triggers/inbox-notices";
 export {
   EVENT_DUPLICATE_AGENT_RUN_REASON,
   eventDuplicateAgentRunProducerKey,

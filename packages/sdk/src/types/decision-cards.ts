@@ -13,9 +13,16 @@ export type DecisionCardPriority = 1 | 2 | 3 | 4 | 5;
 /**
  * `waiting` needs the person, `away` returns at `awayUntil`, `with_agent` is
  * answered and being worked on, `done` is answered and the agent's turn on it
- * has ended, `withdrawn` was taken back by the agent.
+ * has ended, `withdrawn` was taken back by the agent. `assumed`: nobody
+ * answered, so the agent went on with `assumed`; it can still be answered.
  */
-export type DecisionCardState = "waiting" | "away" | "with_agent" | "done" | "withdrawn";
+export type DecisionCardState =
+  | "waiting"
+  | "away"
+  | "with_agent"
+  | "done"
+  | "withdrawn"
+  | "assumed";
 export type DecisionCardAnswerKind = "yes" | "no" | "choice" | "words" | "seen";
 
 /** A picture on a card: a file of the workspace, and what it shows. */
@@ -54,8 +61,16 @@ export type DecisionCard = {
   title: string;
   /** What the person must know to decide (short Markdown). */
   body: string;
-  /** What happens, and when, if nobody answers. Every decision has one. */
+  /** What happens, and when, if nobody answers. A decision has this or `assume`. */
   ifYouWait: string | null;
+  /**
+   * What the agent goes on with if nobody answers: at `at`, or when it needs to.
+   * A server from before assumptions leaves it out.
+   */
+  assume?:
+    | { pick: string; choiceId?: string | undefined; at?: string | undefined }
+    | null
+    | undefined;
   /** What the agent would pick, and what it costs. */
   suggestion: { pick: string; downside?: string | undefined } | null;
   facts: Array<{ label: string; value: string }>;
@@ -84,6 +99,16 @@ export type DecisionCard = {
   awayUntil: string | null;
   /** Whether the agent's turn on the latest answer failed. */
   failed: boolean;
+  /**
+   * What the agent went on with when nobody had answered. Kept when the person
+   * answers afterwards: their answer then corrects it.
+   */
+  assumed?:
+    | { pick: string; choiceId: string | null; at: string; early: boolean }
+    | null
+    | undefined;
+  /** Why the agent took it back, when it said so. */
+  withdrawnBecause?: string | null | undefined;
   /** Every answer so far, oldest first. */
   answers: DecisionCardAnswer[];
   /** The chat event that posted or last updated it. */

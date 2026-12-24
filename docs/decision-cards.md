@@ -31,7 +31,8 @@ several open cards knows which one was answered.
 | `away` | The person put it away until a time they chose. The agent is not told. |
 | `with_agent` | Answered; the turn that carries the answer has not ended. |
 | `done` | Answered, and that turn ended. `failed` says when it stopped without finishing. |
-| `withdrawn` | The agent took it back. |
+| `assumed` | Nobody answered, and the agent went on with what the card said it would. |
+| `withdrawn` | The agent took it back; `withdrawnBecause` says why. |
 
 `with_agent` and `done` are read from the turn, never stored, so they can't
 disagree with the chat. A queued answer the person deletes, or takes back to
@@ -55,6 +56,33 @@ can't help, answering again with a new id does.
 
 A queued answer the person takes back is deleted, also when the agent has posted
 the card again meanwhile.
+
+## Going on without an answer
+
+An agent that can carry on says so on the card: `assume` holds what it goes with
+(`pick`, and `choiceId` when that is one of the choices) and, when it wants, the
+time (`at`). A decision has to say what happens without an answer, in
+`ifYouWait` or `assume`.
+
+At `at` the server closes the card as `assumed` and wakes the agent with an
+update that repeats what to go with. Both happen in one transaction under the
+card's row lock, so an answer in the same second either comes first, and nothing
+is assumed, or is a correction. An agent that goes on earlier closes the card
+itself: `withdraw` with `chose`. The card then keeps `assumed`: what it went
+with, when, and whether that was `early`.
+
+The person can still answer an assumed card. Their answer reaches the chat as an
+ordinary message whose `modelContext` also says what the agent had gone on with.
+
+Time never gives permission. A card with a `draft` can't have `assume`, and the
+agent can't pass `chose` for one. An archived chat's cards wait until it is
+restored; a cancelled chat's close without waking anything.
+
+The worker asks for the cards that are due every ten seconds
+(`decision-card-assumptions`). The routine that lists them is installed without
+permission to run it, because the release before it would not start next to one
+that can run. Until a later release grants it, a card closes this way only when
+its agent says so.
 
 ## The order
 
@@ -197,7 +225,8 @@ agent can answer them. Reading and answering cards are no app actions either
 
 ## One stack for everything that needs the person
 
-Status: designed, not built. Everything here applies only where
+Status: designed. Cards an agent can go on without (`assume`) are built; the rest
+of this section is not. Everything here applies only where
 `decisionCardsEnabled` is on. Where it is off, the tools, instructions, model
 requests, events, API answers and packaged chat stay as they are. An embedding
 product that wants the stack asks for it in its own code; the packaged chat never
@@ -248,21 +277,17 @@ A chat that has another item in the stack doesn't show its paused goal as well.
 
 The agent chooses, and both tools say when:
 
-- **It can go on:** a card. `assume` says what it goes with if nobody answers, and
-  when: `{ pick, choiceId?, at? }`. The card shows "Otherwise: A, today at 15:00".
+- **It can go on:** a card with `assume` (see "Going on without an answer"). It
+  shows "Otherwise: A, today at 15:00".
 - **It must wait:** `request_human_input`. The turn stands still, as today.
 - **It no longer matters:** `withdraw` with `because`, one line the person can
   read under Earlier.
 
-At `at` the server closes the card as `assumed` and wakes the agent with an
-update that says what to go with. If the agent goes on earlier, it closes the card
-itself: `withdraw` with `chose`. Either way the card moves to Earlier with "Went
-with A" and a Change button. An answer given there reaches the chat as one message
-that says both what the agent had gone on with and what the person now chose.
+A card its agent went on without moves to Earlier with "Went with A" and a Change
+button.
 
-Time never gives permission. A card with a `draft` can't have `assume`, a tool
-call that needs approval still asks when the agent makes it, and an approval that
-runs out of time is a no.
+Time never gives permission here either: a tool call that needs approval still
+asks when the agent makes it, and an approval that runs out of time is a no.
 
 ### Approvals and email
 

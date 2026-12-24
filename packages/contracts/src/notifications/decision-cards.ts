@@ -16,6 +16,9 @@ export const DECISION_CARD_CHOICES_MAX = 6;
 export const DECISION_CARD_PICTURES_MAX = 4;
 export const DECISION_CARD_FACTS_MAX = 5;
 export const DECISION_CARD_DECIDERS_MAX = 5;
+/** What an agent assumes, as a sentence that fits after "Otherwise:". */
+export const DECISION_CARD_ASSUME_MAX_CHARS = 200;
+export const DECISION_CARD_BECAUSE_MAX_CHARS = 300;
 /** How long a settled card stays in the stack response, for "Answered today". */
 export const DECISION_CARD_SETTLED_HOURS = 48;
 
@@ -78,7 +81,18 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
     ifYouWait: line(DECISION_CARD_IF_YOU_WAIT_MAX_CHARS)
       .nullable()
       .default(null)
-      .describe("What happens, and when, if nobody answers. Every decision needs it."),
+      .describe("What happens, and when, if nobody answers. A decision needs it, or assume."),
+    assume: z
+      .object({
+        pick: line(DECISION_CARD_ASSUME_MAX_CHARS),
+        choiceId: line(40).optional(),
+        at: z.string().datetime({ offset: true }).optional(),
+      })
+      .nullable()
+      .default(null)
+      .describe(
+        "What you go on with if nobody answers, and from when, with its UTC offset. Then the card closes with it.",
+      ),
     /** What the agent would pick, and what it costs. */
     suggestion: z
       .object({ pick: line(200), downside: line(300).optional() })
@@ -139,8 +153,14 @@ export const DecisionCardDraft = /* @__PURE__ */ defineSchema(() =>
   }).superRefine((card, context) => {
     const problem = (path: string, message: string) =>
       context.addIssue({ code: "custom", path: [path], message });
-    if (card.kind === "decision" && !card.ifYouWait) {
-      problem("ifYouWait", "A decision says what happens if the person waits");
+    if (card.kind === "decision" && !card.ifYouWait && !card.assume) {
+      problem("ifYouWait", "A decision says what happens if the person waits, or what you assume");
+    }
+    if (card.assume && card.kind === "fyi") {
+      problem("assume", "An FYI asks for nothing, so there is nothing to assume");
+    }
+    if (card.assume && card.draft) {
+      problem("assume", "Text goes out only on the person's yes, never on an assumption");
     }
     if (card.kind === "fyi" && (card.choices.length > 0 || card.noLabel)) {
       problem("kind", "An FYI asks for nothing, so it has no choices or no-button");
@@ -150,6 +170,9 @@ export const DecisionCardDraft = /* @__PURE__ */ defineSchema(() =>
     if (new Set(ids).size !== ids.length) problem("choices", "Choice ids must be different");
     if (card.suggestedChoiceId && !ids.includes(card.suggestedChoiceId)) {
       problem("suggestedChoiceId", "The suggested choice is not one of the choices");
+    }
+    if (card.assume?.choiceId && !ids.includes(card.assume.choiceId)) {
+      problem("assume", "The assumed choice is not one of the choices");
     }
   }),
 );
@@ -169,6 +192,8 @@ export const DecisionCardState = /* @__PURE__ */ defineSchema(() =>
     "done",
     /** The agent took it back. */
     "withdrawn",
+    /** Nobody answered, so the agent went on with `assumed`. An answer still counts. */
+    "assumed",
   ]),
 );
 
@@ -219,6 +244,20 @@ export const DecisionCardPriorityReason = /* @__PURE__ */ defineSchema(() =>
 
 export type DecisionCardPriorityReason = z.infer<typeof DecisionCardPriorityReason>;
 
+/** What an agent went on with when nobody had answered. */
+export const DecisionCardAssumed = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    pick: primitives.string,
+    /** The card's choice, when it was one of them. */
+    choiceId: primitives.nullableString,
+    at: primitives.string,
+    /** Whether the agent went on before the time the card named, or named none. */
+    early: primitives.boolean,
+  }),
+);
+
+export type DecisionCardAssumed = z.infer<typeof DecisionCardAssumed>;
+
 export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
   DecisionCardContent.extend({
     id: primitives.uuid,
@@ -241,6 +280,10 @@ export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
     awayUntil: primitives.nullableString,
     /** Whether the agent's turn on the latest answer failed. */
     failed: primitives.boolean,
+    /** What the agent went on with; kept when the person answers it afterwards. */
+    assumed: DecisionCardAssumed.nullable().default(null),
+    /** Why the agent took it back, when it said so. */
+    withdrawnBecause: primitives.nullableString.default(null),
     /** Every answer so far, oldest first. */
     answers: z.array(DecisionCardAnswer),
     /** The chat event that posted or last updated it. */
@@ -370,9 +413,16 @@ export const SessionCardPostedPayload = /* @__PURE__ */ defineSchema(() =>
 
 export type SessionCardPostedPayload = z.infer<typeof SessionCardPostedPayload>;
 
-/** `session.card.withdrawn`: the agent took a card back. */
+/** `session.card.withdrawn`: the agent closed a card nobody had answered. */
 export const SessionCardWithdrawnPayload = /* @__PURE__ */ defineSchema(() =>
-  z.object({ cardId: primitives.uuid, title: line(DECISION_CARD_TITLE_MAX_CHARS) }),
+  z.object({
+    cardId: primitives.uuid,
+    title: line(DECISION_CARD_TITLE_MAX_CHARS),
+    /** Why it no longer needs the person. */
+    because: line(DECISION_CARD_BECAUSE_MAX_CHARS).optional(),
+    /** What the agent went on with instead. */
+    chose: line(DECISION_CARD_ASSUME_MAX_CHARS).optional(),
+  }),
 );
 
 export type SessionCardWithdrawnPayload = z.infer<typeof SessionCardWithdrawnPayload>;

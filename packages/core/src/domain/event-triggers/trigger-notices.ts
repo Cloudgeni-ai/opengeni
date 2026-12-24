@@ -3,7 +3,11 @@ import {
   platformNotificationOrigin,
   SessionNotificationPostedPayload,
 } from "@opengeni/contracts";
-import type { Database, EventTriggerNotice } from "@opengeni/db";
+import {
+  syncAutomationEventInboxNotice,
+  type Database,
+  type EventTriggerNotice,
+} from "@opengeni/db";
 import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -11,7 +15,9 @@ import { errorMessage } from "@opengeni/contracts/values";
 /**
  * Tell an automation's owner, once per episode, that its trigger stopped
  * receiving events and why; withdraw the notice when events flow again. The
- * notice lives on the automation's chat, so it reaches the owner's inbox.
+ * notice lives on the automation's chat, so it reaches the owner's inbox. When
+ * people who may not see the automation read that chat, it goes to the inbox
+ * alone.
  */
 
 export type TriggerNoticeDeps = {
@@ -70,30 +76,42 @@ export async function postTriggerNotices(
     | { blocked: false },
 ): Promise<void> {
   for (const notice of notices) {
-    if (!notice.sessionId) continue;
+    const { sessionId } = notice;
+    // Without a chat nothing is told, but an earlier notice in the inbox still
+    // settles when events flow again.
+    if (!sessionId && change.blocked) continue;
     const key = triggerNoticeKey(notice.taskId);
-    const event = change.blocked
-      ? {
-          type: "session.notification.posted",
-          payload: SessionNotificationPostedPayload.parse({
-            key,
-            title: "Automation stopped receiving events",
-            subtitle: clip(notice.taskName.trim() || "Automation", NOTIFICATION_SUBTITLE_MAX_CHARS),
-            body: `${change.reason}. Opengeni keeps checking, and the automation picks up again once this is fixed. Saving the automation checks again at once.`,
-            urgency: "normal",
-            replaced: false,
-            origin: platformNotificationOrigin("automation_trigger", {
-              taskId: notice.taskId,
-              taskName: notice.taskName.trim(),
-              reason: change.reasonCode ?? null,
-            }),
+    const posted = change.blocked
+      ? SessionNotificationPostedPayload.parse({
+          key,
+          title: "Automation stopped receiving events",
+          subtitle: clip(notice.taskName.trim() || "Automation", NOTIFICATION_SUBTITLE_MAX_CHARS),
+          body: `${change.reason}. Opengeni keeps checking, and the automation picks up again once this is fixed. Saving the automation checks again at once.`,
+          urgency: "normal",
+          replaced: false,
+          origin: platformNotificationOrigin("automation_trigger", {
+            taskId: notice.taskId,
+            taskName: notice.taskName.trim(),
+            reason: change.reasonCode ?? null,
           }),
-        }
+        })
+      : null;
+    const event = posted
+      ? { type: "session.notification.posted", payload: posted }
       : { type: "session.notification.withdrawn", payload: { key } };
     try {
-      await appendAndPublishEvents(deps.db, deps.bus, workspaceId, notice.sessionId, [
-        event,
-      ] as Parameters<typeof appendAndPublishEvents>[4]);
+      const automation = { taskId: notice.taskId, kind: "trigger" as const };
+      const toldInInbox = await syncAutomationEventInboxNotice(
+        deps.db,
+        workspaceId,
+        posted && sessionId
+          ? { ...automation, sessionId, notice: posted }
+          : { ...automation, sessionId, notice: null },
+      );
+      if (toldInInbox || !sessionId) continue;
+      await appendAndPublishEvents(deps.db, deps.bus, workspaceId, sessionId, [event] as Parameters<
+        typeof appendAndPublishEvents
+      >[4]);
     } catch (error) {
       // The automation page still shows the trigger's state and reason.
       deps.observability?.warn("Automation trigger notice was not posted", {

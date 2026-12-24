@@ -4526,6 +4526,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "sandbox_session_envelopes",
     "retired_session_sandbox_groups",
     "audit_events",
+    "decision_cards",
     "decision_card_alerts",
     "session_events",
     "session_attempt_model_context_snapshots",
@@ -4693,6 +4694,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_due_event_trigger_tasks_v1(integer)",
       "list_due_event_trigger_tasks_v2(integer)",
       "sync_decision_card_pushes_v1(uuid)",
+      "list_due_decision_cards_v1(integer)",
       "prune_event_intake_v1(integer, integer, integer)",
       "list_stalled_recording_work_v1(integer)",
       "list_due_mcp_event_subscriptions_v1(integer)",
@@ -4762,6 +4764,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "unused_agent_browsers_v1(bigint, integer, uuid)",
       "list_verifying_rig_changes_v1(uuid, integer)",
       "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
+      "sync_automation_event_inbox_notice_v1(uuid, text, text, text)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4786,6 +4789,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "unused_agent_browsers_v1(bigint, integer, uuid)",
       "list_verifying_rig_changes_v1(uuid, integer)",
       "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
+      "sync_automation_event_inbox_notice_v1(uuid, text, text, text)",
+      "list_due_decision_cards_v1(integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
