@@ -9,7 +9,7 @@ import type {
   HumanInputSecretSpec,
   SessionHumanInputRequest,
 } from "@opengeni/sdk";
-import { serverRefusalText } from "./ui/api-error";
+import { OpenGeniApiError } from "@opengeni/sdk";
 import { secretUseApprovalIdFromQuestionId } from "@opengeni/sdk/secret-use-approval";
 import { type OpenGeniText } from "./messages/runtime";
 
@@ -606,7 +606,15 @@ export function secretNewVaultProblemText(
  * other error.
  */
 export function secretAnswerRefusalText(error: unknown): string | undefined {
-  return serverRefusalText(error, ["secret_answer_not_saved"]);
+  // Read here, not with `serverRefusalText`: the session-only entry has no UI.
+  if (!(error instanceof OpenGeniApiError)) return undefined;
+  if (error.details?.code !== "secret_answer_not_saved") return undefined;
+  try {
+    const { message } = JSON.parse(error.body) as { message?: unknown };
+    return typeof message === "string" && message ? message : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The vault the agent named applies only to the scope it asked for. */
