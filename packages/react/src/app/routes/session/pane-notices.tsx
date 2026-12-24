@@ -1,9 +1,11 @@
 import { type Dispatch, type SetStateAction, Suspense, useState } from "react";
+import { explicitMachineConsent } from "../../../machine-request-model";
 import { machineDisplayName } from "../../../sandbox-label-model";
 import { ToolActionReviewDetails } from "../../../session-ui";
 import { apiErrorFacts, userErrorText } from "../../../ui/api-error";
 import type { AppContextValue } from "../../app-context";
 import { FailureRecoveryBoundary } from "../../components/session/failure-recovery-boundary";
+import { useAnswerNotUsedNotice } from "../../components/session/answer-not-used-notice";
 import { ModelRecoveryNotice } from "../../components/session/model-recovery-notice";
 import { t } from "../../lib/console-text";
 import { connectableSubscriptions, isDeploymentFreeModel } from "../../lib/deployment-free-model";
@@ -66,7 +68,13 @@ export function usePaneNotices({
   setCreditRefusal: Dispatch<SetStateAction<CreditRefusalRecord<{ sessionId: string }> | null>>;
 }) {
   const { reviewDetails, setReviewDetails, loadToolReviewDetails } = approvals;
-  const { runsOn, readChatSendContext, runsOnActiveMachineConsent, runsOnCanMessage } = tools;
+  const {
+    machineAccess,
+    runsOn,
+    readChatSendContext,
+    runsOnActiveMachineConsent,
+    runsOnCanMessage,
+  } = tools;
   const { composerSendBlocker, workspaceAccountId, canBuyCredits, composer } = sending;
   const {
     composerPolicy,
@@ -132,7 +140,7 @@ export function usePaneNotices({
     runsOnActiveMachineConsent &&
     runsOn.activeMachine
       ? {
-          consent: runsOnActiveMachineConsent,
+          consent: explicitMachineConsent(runsOnActiveMachineConsent, machineAccess),
           machineName: machineDisplayName(t, runsOn.activeMachine),
         }
       : null;
@@ -319,6 +327,8 @@ export function usePaneNotices({
     <ModelRecoveryNotice recovery={modelRecovery} inRow={phoneTouch} />
   ) : null;
 
+  const answerNotUsed = useAnswerNotUsedNotice(props.session.id, props.humanInput, phoneTouch);
+
   const reviewDetailPane = reviewDetails ? (
     <div className="min-h-0 flex-1 overflow-y-auto" data-workspace-scroll-owner="self-managed">
       <ToolActionReviewDetails
@@ -344,6 +354,7 @@ export function usePaneNotices({
     failureRecovery,
     creditRefusalNotice,
     modelRecoveryNotice,
+    ...answerNotUsed,
     reviewDetailPane,
   };
 }

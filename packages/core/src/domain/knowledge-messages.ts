@@ -78,7 +78,11 @@ export async function retainKnowledgeMessage(
       expectedVersion: 0,
       entry: {
         kind: "source",
-        title: `Chat: ${text.replace(/\s+/g, " ").slice(0, 100)}`,
+        // Drop the first half of a character, such as an emoji, that the cut splits.
+        title: `Chat: ${text
+          .replace(/\s+/g, " ")
+          .slice(0, 100)
+          .replace(/[\uD800-\uDBFF]$/, "")}`,
         content: text,
         source: {
           kind: "conversation",

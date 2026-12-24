@@ -41,7 +41,6 @@ import {
   verifyRetainedProcessMutationSettlement,
   type Database,
   type EnrollmentRecord,
-  type SandboxRetainedProcess,
   type SandboxWorkspaceMutationAdmission,
 } from "@opengeni/db";
 import {
@@ -64,6 +63,7 @@ import {
   RoutingSandboxSession,
   RoutingMutationOutputRejectedError,
   resolveModalCheckpointProviderBindingForSession,
+  sandboxBackendForSdkBackendId,
   type ControlRpc,
   type EstablishedSandboxSession,
   type NatsRequestConnection,
@@ -121,7 +121,9 @@ export function directRetainedProcessBackgroundCommand(
 }
 
 /** API-direct requests always use active-route authority. The default active
- * pointer is represented by a null target id; it is not a home-route write. */
+ * pointer is represented by a null target id; it is not a home-route write.
+ * The route names its backend by the SDK identifier (`unix_local`), the stored
+ * process by the product key (`local`). */
 export function directRetainedProcessMatchesBackend(
   durable: DirectRetainedProcessRoute,
   process: RoutingRetainedProcess,
@@ -129,27 +131,13 @@ export function directRetainedProcessMatchesBackend(
 ): boolean {
   return (
     durable.providerSessionId === process.providerSessionId &&
-    durable.providerBackend === backend.kind &&
+    durable.providerBackend === (sandboxBackendForSdkBackendId(backend.kind) ?? backend.kind) &&
     durable.providerInstanceId === backend.providerInstanceId &&
     durable.leaseEpoch === backend.leaseEpoch &&
     durable.routeKind === "active" &&
     durable.routeTargetId === backend.sandboxId &&
     durable.routeEpoch === backend.activeEpoch
   );
-}
-
-export function retainedProcessBackgroundSettlement(
-  process: Pick<SandboxRetainedProcess, "state" | "exitCode" | "settlementReason">,
-  fallback: RoutingRetainedProcessTerminalProof,
-): { outcome: "exited" | "lost"; exitCode: number | null; reason: string } {
-  if (process.state === "active") {
-    throw new Error("Retained-process settlement returned an active durable process");
-  }
-  return {
-    outcome: process.state,
-    exitCode: process.exitCode,
-    reason: process.settlementReason ?? fallback.reason,
-  };
 }
 
 export type ChannelARoutingServices = {

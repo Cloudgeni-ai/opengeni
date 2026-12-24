@@ -16,6 +16,7 @@
     "./compose": "./src/compose.ts",
     "./object-storage-fixture": "./src/object-storage-fixture.ts",
     "./shared-pg": "./src/shared-pg.ts",
+    "./test-image": "./src/test-image.ts",
     "./pg-wire-proxy": "./src/pg-wire-proxy.ts",
     "./private-slack-chat": "./src/private-slack-chat.ts",
     "./process": "./src/process.ts",
@@ -28,6 +29,7 @@
     "./mcp-elicitation-server": "./src/mcp-elicitation-server.ts",
     "./mcp-events-server": "./src/mcp-events-server.ts",
     "./module-source": "./src/module-source.ts",
+    "./public-dns": "./src/public-dns.ts",
     "./quarantine": "./src/quarantine.ts"
   },
   "scripts": {

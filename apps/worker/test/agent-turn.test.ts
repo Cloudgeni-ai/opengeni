@@ -86,7 +86,6 @@ import {
   classifyMcpTransportTimeoutError,
   classifyCodexCredentialFailure,
   clearAttemptCredentialsWithSettledFence,
-  codexCredentialLeaseDeadlineExpired,
   completedToolCallFromSdkEvent,
   createCompactionModelUsageEventState,
   createModelResponseEventState,
@@ -4867,7 +4866,6 @@ describe("worker shutdown preemption", () => {
       rotationSource.indexOf("preemptSandboxTurnForDeadlineRotation"),
     );
     expect(rotationSource).not.toContain("snapshotInFlight");
-    expect(rotationSource).not.toContain("persistSandboxDeadlineRotationCheckpoint");
   });
 
   test("joins a periodic provider capture before every proof-bearing holder release", async () => {
@@ -5403,15 +5401,6 @@ describe("Codex credential lease deadline fence", () => {
     expect(() => lease.assertUsable()).toThrow(CodexCredentialLeaseLostError);
     expect(lease.lost).toBe(true);
     expect(lease.lossReason).toBe("deadline");
-  });
-
-  test("fails closed at the last database-confirmed expiry, including a missing deadline", () => {
-    const now = Date.parse("2026-07-10T08:00:00.000Z");
-    expect(codexCredentialLeaseDeadlineExpired(null, now)).toBe(true);
-    expect(codexCredentialLeaseDeadlineExpired(Number.NaN, now)).toBe(true);
-    expect(codexCredentialLeaseDeadlineExpired(now, now)).toBe(true);
-    expect(codexCredentialLeaseDeadlineExpired(now - 1, now)).toBe(true);
-    expect(codexCredentialLeaseDeadlineExpired(now + 1, now)).toBe(false);
   });
 
   test("does not accept a successful heartbeat that returns after the prior deadline", async () => {

@@ -2,9 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import type { RetainedArtifactMetadata } from "@opengeni/contracts";
 import {
-  collectRetainedScreenshotRunStateReceipts,
   compactRetainedScreenshotHistory,
-  compactRetainedScreenshotRunState,
   collectRetainedScreenshotReceipts,
 } from "../src/activities/retained-screenshots/run-state";
 import {
@@ -246,7 +244,7 @@ describe("retained computer screenshots", () => {
     ).toThrow("exceeds");
   });
 
-  test("uses retry-stable identity and compacts all RunState copies", () => {
+  test("uses retry-stable identity and compacts every screenshot result shape", () => {
     const identityInput = {
       sessionId: "11111111-1111-4111-8111-111111111111",
       turnId: "22222222-2222-4222-8222-222222222222",
@@ -300,23 +298,18 @@ describe("retained computer screenshots", () => {
       call_id: "call-2",
       output: `data:image/png;base64,${Buffer.from(PNG).toString("base64")}`,
     };
-    const serialized = JSON.stringify({
-      originalInput: [result, directResult],
-      generatedItems: [{ rawItem: result }],
-      modelResponses: [{ output: [result] }],
-      lastModelResponse: { output: [result] },
-    });
-    const compacted = compactRetainedScreenshotRunState(
-      serialized,
+    const compacted = compactRetainedScreenshotHistory(
+      [result, directResult],
       new Map([
         ["call-1", artifact],
         ["call-2", artifact],
       ]),
     );
-    expect(compacted).not.toContain("base64");
-    expect(compacted).not.toContain("objectKey");
-    expect(collectRetainedScreenshotRunStateReceipts(compacted).get("call-1")).toEqual(artifact);
-    expect(collectRetainedScreenshotRunStateReceipts(compacted).get("call-2")).toEqual(artifact);
+    expect(JSON.stringify(compacted)).not.toContain("base64");
+    expect(JSON.stringify(compacted)).not.toContain("objectKey");
+    const receipts = collectRetainedScreenshotReceipts(compacted);
+    expect(receipts.get("call-1")).toEqual(artifact);
+    expect(receipts.get("call-2")).toEqual(artifact);
   });
 
   test("browser screenshot identity is distinct and its MCP image is replaced before history persistence", () => {
@@ -380,11 +373,9 @@ describe("retained computer screenshots", () => {
     );
     expect(JSON.stringify(compacted)).not.toContain(Buffer.from(PNG).toString("base64"));
     expect(JSON.stringify(compacted)).toContain("browser_screenshot");
-    expect(
-      collectRetainedScreenshotRunStateReceipts(JSON.stringify({ originalInput: compacted })).get(
-        identityInput.toolCallId,
-      ),
-    ).toEqual(artifact);
+    expect(collectRetainedScreenshotReceipts(compacted).get(identityInput.toolCallId)).toEqual(
+      artifact,
+    );
   });
 
   test("an undecodable browser image block is still stripped from durable history", () => {
@@ -497,16 +488,6 @@ describe("images returned by any tool", () => {
     // Re-reading the history recovers the same per-image receipts, so a retry
     // or resume compacts identically.
     expect(collectRetainedScreenshotReceipts([compacted!]).get("call-kvm")).toEqual([
-      first,
-      null,
-      third,
-    ]);
-    const runState = compactRetainedScreenshotRunState(
-      JSON.stringify({ originalInput: [integrationResult()] }),
-      receipts,
-    );
-    expect(runState).not.toContain(pngData);
-    expect(collectRetainedScreenshotRunStateReceipts(runState).get("call-kvm")).toEqual([
       first,
       null,
       third,

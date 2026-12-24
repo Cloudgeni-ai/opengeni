@@ -6,7 +6,7 @@ import {
   organizationAccessPresetPermissions,
 } from "@opengeni/contracts";
 import {
-  PERSONAL_INTEGRATION_SETUP_PERMISSION,
+  includedByBroaderPermission,
   permissionSetCovers,
 } from "@opengeni/contracts/personal-integration-setup";
 import { HTTPException } from "hono/http-exception";
@@ -14,8 +14,9 @@ import {
   type AccessGrantAuthorization,
   accountScopedApiKeyWorkspaceExcludedPermissions,
   explicitPermissionSets,
+  turnPersonLimits,
 } from "./access-context";
-import { MissingPermissionRefusal } from "./permission-refusal";
+import { MissingPermissionRefusal, turnPersonRefusalMessage } from "./permission-refusal";
 
 export function explicitPermissions(permissions: Permission[]): Permission[] {
   explicitPermissionSets.add(permissions);
@@ -80,8 +81,30 @@ export function requireAgentOrganizationPermissionsHeld(
 export function requirePermission(grant: AccessGrant, permission: Permission): void {
   if (grant.permissionMode === "explicit") explicitPermissions(grant.permissions);
   if (!hasPermission(grant.permissions, permission)) {
-    throw new MissingPermissionRefusal(permission);
+    throw missingGrantPermission(grant, permission);
   }
+}
+
+/**
+ * Whether the agent's own credential holds this permission and only the limit
+ * of the person its turn works for withholds it (`limitGrantToTurnPerson`).
+ */
+export function withheldFromTurnPerson(grant: AccessGrant, permission: Permission): boolean {
+  const own = turnPersonLimits.get(grant)?.own;
+  return (
+    own !== undefined &&
+    hasPermission(own, permission, grant.permissionMode) &&
+    !hasPermission(grant.permissions, permission, grant.permissionMode)
+  );
+}
+
+function missingGrantPermission(
+  grant: AccessGrant,
+  permission: Permission,
+): MissingPermissionRefusal {
+  return withheldFromTurnPerson(grant, permission)
+    ? new MissingPermissionRefusal(permission, { message: turnPersonRefusalMessage(permission) })
+    : new MissingPermissionRefusal(permission);
 }
 
 /**
@@ -92,7 +115,7 @@ export function requirePermission(grant: AccessGrant, permission: Permission): v
  */
 export function requireLiteralPermission(grant: AccessGrant, permission: Permission): void {
   if (!hasLiteralPermission(grant.permissions, permission)) {
-    throw new MissingPermissionRefusal(permission);
+    throw missingGrantPermission(grant, permission);
   }
 }
 
@@ -143,27 +166,12 @@ export function hasPermission(
   const granted =
     permissions.includes(permission) ||
     grantsSecretAlias(permissions, permission) ||
-    grantsPersonalIntegrationSetup(permissions, permission);
+    includedByBroaderPermission(permissions, permission);
   if (permissionMode === "explicit" || explicitPermissionSets.has(permissions)) return granted;
   // Variable-set metadata, plaintext read, write/rotation, attachment, and
   // runtime use are independent capabilities. Deprecated broad permissions
   // remain parseable but do not imply any of the exact permissions.
   return granted || permissions.includes("workspace:admin");
-}
-
-/**
- * `connections:write` (connect accounts, including one's own) includes the
- * narrow personal setup permission, so roles, keys and policies that hold it
- * keep their meaning when a route asks for `connections:personal`.
- */
-function grantsPersonalIntegrationSetup(
-  permissions: readonly Permission[],
-  permission: Permission,
-): boolean {
-  return (
-    permission === PERSONAL_INTEGRATION_SETUP_PERMISSION &&
-    permissionSetCovers(permissions, permission)
-  );
 }
 
 /** A ceiling (organization key policy) covers a requested permission. */

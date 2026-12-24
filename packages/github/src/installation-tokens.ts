@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Settings } from "@opengeni/config";
 import { readResponseTextBounded } from "@opengeni/network";
 import { createGitHubAppJwt } from "./app-auth";
@@ -154,7 +155,10 @@ export async function createInstallationToken(
     body.permissions = input.permissions;
   }
   const scoped = Object.keys(body).length > 0;
-  const response = await fetch(
+  // One deadline for every try, so a retry never makes a caller wait longer.
+  const deadline = AbortSignal.timeout(input.timeoutMs ?? githubTokenMintTimeoutMs);
+  const signal = input.signal ? AbortSignal.any([input.signal, deadline]) : deadline;
+  const response = await requestInstallationToken(
     `${githubApiBase}/app/installations/${input.installationId}/access_tokens`,
     {
       method: "POST",
@@ -163,18 +167,12 @@ export async function createInstallationToken(
         ...(scoped ? { "Content-Type": "application/json" } : {}),
       },
       redirect: "manual",
-      signal: input.signal
-        ? AbortSignal.any([
-            input.signal,
-            AbortSignal.timeout(input.timeoutMs ?? githubTokenMintTimeoutMs),
-          ])
-        : AbortSignal.timeout(input.timeoutMs ?? githubTokenMintTimeoutMs),
+      signal,
       ...(scoped ? { body: JSON.stringify(body) } : {}),
     },
+    signal,
+    input.signal,
   );
-  if (!response.ok) {
-    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
-  }
   let payload: unknown;
   try {
     payload = JSON.parse(
@@ -198,4 +196,39 @@ export async function createInstallationToken(
     token: record.token,
     expiresAt: typeof record.expires_at === "string" ? record.expires_at : null,
   };
+}
+
+const installationTokenRetryDelaysMs = [250, 1_000];
+
+/**
+ * Asks again after a connection failure or a GitHub server error: callers keep
+ * one failed mint for a whole turn attempt. Asking twice only creates another
+ * short-lived token. Refusals, timeouts and caller aborts are final.
+ */
+async function requestInstallationToken(
+  url: string,
+  init: RequestInit,
+  signal: AbortSignal,
+  callerSignal: AbortSignal | undefined,
+): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    let failure: unknown;
+    try {
+      const response = await fetch(url, init);
+      if (response.ok) return response;
+      failure = new GitHubAppApiError(await githubErrorMessage(response), response.status);
+      if (response.status < 500) throw failure;
+    } catch (error) {
+      if (signal.aborted || error === failure) throw error;
+      failure = error;
+    }
+    const delayMs = installationTokenRetryDelaysMs[attempt];
+    if (delayMs === undefined) throw failure;
+    try {
+      await sleep(delayMs, undefined, { signal });
+    } catch {
+      callerSignal?.throwIfAborted();
+      throw failure;
+    }
+  }
 }

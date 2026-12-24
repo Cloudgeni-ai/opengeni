@@ -170,8 +170,8 @@ impl crate::store::PlacementStore for PostgresStore {
         self.keep_place_now(host, demand, place, now_ms).await
     }
 
-    async fn give_up_place(&self, sandbox: Id, by: u64) -> Result<()> {
-        self.change_places(sandbox, move |row| row.give_up_place(sandbox, by))
+    async fn give_up_place(&self, sandbox: Id, until_ms: u64) -> Result<()> {
+        self.change_places(sandbox, move |row| row.give_up_place(sandbox, until_ms))
             .await
     }
 

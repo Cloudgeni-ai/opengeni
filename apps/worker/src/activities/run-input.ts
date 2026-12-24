@@ -39,7 +39,6 @@ import {
   sniffModelImageType,
   type HeifImageKind,
   projectHistoryForProvider,
-  projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
   hasOpaqueProviderArtifact,
   MODEL_ATTACHMENT_OCCURRENCE_FIELD,
@@ -149,17 +148,6 @@ export function projectRejectedProviderArtifacts(
   return out;
 }
 
-/** Build the attempt-local RunState view after an explicit provider rejection. */
-export function resumeRunState(state: {
-  serializedRunState: string;
-  providerArtifactInvalidatedAt?: Date | null;
-}): string {
-  if (!state.providerArtifactInvalidatedAt) {
-    return state.serializedRunState;
-  }
-  return projectRejectedProviderArtifactsFromSerializedRunState(state.serializedRunState);
-}
-
 /** Prepared input and its exact durable-history prefix length for reconciliation. */
 export type PreparedTurnInput = {
   input: Awaited<ReturnType<OpenGeniRuntime["prepareInput"]>>;
@@ -175,7 +163,6 @@ export type PreparedTurnInput = {
   providerArtifactCandidates: {
     knownHistoryItemIds: string[];
     historyItemIds: string[];
-    runStateId?: string;
   };
 };
 
@@ -1698,25 +1685,6 @@ async function messageInput(
     historyRecovery: activeHistory.recovery,
     providerArtifactCandidates,
   };
-}
-
-export async function userMessageTextWithAttachments(
-  db: Database,
-  accountId: string,
-  workspaceId: string,
-  subjectId: string | null,
-  text: string,
-  resources: ResourceRef[],
-): Promise<string> {
-  const fileAttachments = await resolveUserMessageFileAttachments(
-    db,
-    accountId,
-    workspaceId,
-    subjectId,
-    resources,
-  );
-  const attachmentContext = userMessageAttachmentsContext(fileAttachments);
-  return attachmentContext ? [text, "", attachmentContext].join("\n") : text;
 }
 
 type UserMessageFileAttachment = {

@@ -481,6 +481,32 @@ describe("DescendantRequests", () => {
     expect(container().querySelector("[data-descendant-request]")).toBeNull();
   });
 
+  test("an answer that came too late is handed to the page, since the card leaves", async () => {
+    const { client } = fakeClient({ requests: { child: [request("child")] } });
+    // Someone else answered first: the server returns that person's event.
+    const submit = client.submitHumanInputResponse!;
+    client.submitHumanInputResponse = (async (...args: Parameters<typeof submit>) => {
+      await submit(...args);
+      return {
+        ...event("user.humanInputResponse", {
+          requestId: "request-1",
+          response: { outcome: "answered", answers: [{ questionId: "summary", values: ["main"] }] },
+        }),
+        clientEventId: "someone-else",
+      };
+    }) as typeof submit;
+    const late: { reason: string; typed: readonly string[] }[] = [];
+    await render({
+      client,
+      waiting: [summary("child")],
+      onAnswerNotUsed: ({ reason, typed }) => late.push({ reason, typed }),
+    });
+    await act(async () => setNativeValue(answerField()!, "feature/login"));
+    await click(button("Send answer")!);
+    expect(late).toEqual([{ reason: "answered", typed: ["feature/login"] }]);
+    expect(container().querySelector("[data-descendant-request]")).toBeNull();
+  });
+
   test("Let the agent decide hands the question to this chat's agent, not the sub-session", async () => {
     const child = summary("child", { title: "Build portable Git merge batcher core" });
     const { client, calls } = fakeClient({ requests: { child: [request("child")] } });

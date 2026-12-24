@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 
 import postgres from "postgres";
+import { ensureTestImage } from "@opengeni/testing/test-image";
 import { sql } from "drizzle-orm";
 import {
   assertRuntimeDatabasePosture,
@@ -219,6 +220,7 @@ beforeAll(async () => {
   if (!EXTERNAL_ADMIN_URL) {
     try {
       removeContainer();
+      const image = await ensureTestImage(IMAGE);
       docker([
         "run",
         "--rm",
@@ -229,7 +231,7 @@ beforeAll(async () => {
         `${PORT}:5432`,
         "--name",
         CONTAINER,
-        IMAGE,
+        image,
       ]);
       dockerStarted = true;
     } catch (err) {

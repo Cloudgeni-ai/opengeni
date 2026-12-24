@@ -1446,9 +1446,9 @@ below.
   the next turn delivers the newer Instructions as a history item (as for an
   edited workspace agent) and compaction folds the version it showed into
   `agent_prompt_version`, never past `agent_version`. A chat with a running
-  turn or waiting on a person is deferred; the workflow scans again with
-  backoff (30 seconds doubling to 10 minutes) for up to six hours, then counts
-  what is left as failed. A newer publish ends the move. Model, built-ins and
+  turn or waiting on a person is deferred, as is one whose move failed; the
+  workflow scans again with backoff (30 seconds doubling to 10 minutes) for up
+  to six hours, then counts what is left as failed and the publish as failed. A newer publish ends the move. Model, built-ins and
   other scalar settings are not moved.
 - **Claim gate (migration 1505).** A BEFORE INSERT trigger on
   `session_turn_attempts` refuses, with SQLSTATE 55000, an attempt for a chat
@@ -3396,6 +3396,38 @@ statement trigger and rejects any non-contiguous batch. This is a rolling
 dual-write/parity phase, not the allocator cutover: writers must keep locking
 and updating `sessions.lastSequence` until Pause/Steer admission and every event
 writer share the narrow cursor lock.
+
+The cursor row also carries `project_list_key` (migrations 2175 to 2180): the
+project list that shows the chat, so an index can hold each project's chats in
+activity order for `view=project_chats`. Triggers write it with every change of
+the session, in the same transaction; nothing else may. It only narrows what is
+read. Access and filters are still decided on the `sessions` row, so a wrong key
+can hide a chat from the preview but never show one the caller may not see. A
+key can differ from its session only if triggers were bypassed (for example a
+restore with `session_replication_role = replica`). The next change of the
+session's project, archive state or visibility repairs its key. To repair all
+keys, run this as a role that bypasses row-level security; it reports how many
+were wrong, and it can be repeated:
+
+```sql
+WITH chat AS MATERIALIZED (
+  SELECT id, CASE
+      WHEN channel_id IS NULL OR parent_session_id IS NOT NULL OR archived_at IS NOT NULL
+        OR content_archive_state IS NOT NULL OR site_access_root_id IS NOT NULL THEN NULL
+      WHEN visibility = 'workspace_shared' THEN channel_id::text
+      ELSE channel_id::text || ':' || owner_organization_membership_id::text || ':' || owner_subject_id
+    END AS list_key
+  FROM sessions ORDER BY id FOR SHARE
+)
+UPDATE session_event_cursors cursor SET project_list_key = chat.list_key
+FROM chat
+WHERE cursor.session_id = chat.id
+  AND cursor.project_list_key IS DISTINCT FROM chat.list_key;
+```
+
+That statement holds every session until it commits, so on a large installation
+run it per workspace (`WHERE workspace_id = …` in `chat`).
+
 Generic appends and operation-keyed Agent Message/Steer commands retry PostgreSQL
 `40P01`/`40001` only around their bounded, idempotent persistence transaction.
 The pre-inference turn claim follows the same rule around its complete
@@ -5918,13 +5950,15 @@ memory protection. Temporal's cgroup-aware slot tuner closes new admission at
 backpressure and does not restart a worker. An admitted long-running turn can
 still retain native or external memory afterward. After each terminal model
 response is durably reconciled into exact conversation truth, the worker
-schedules one process-wide forced GC on a later task when JavaScript heap or
-external memory has reached 512 MiB. Concurrent response checkpoints coalesce,
-and collection runs at most once per 30 seconds. This does not trim history,
-recycle the worker, or restart an activity: active turns and all exact context
-they still own remain strongly reachable while completed request serialization
-and stream buffers can be reclaimed. The worker also samples the
-most pressured finite process cgroup or ancestor, falling back to whole-host
+schedules one process-wide forced GC on a later task when the JavaScript heap,
+which in Bun includes external memory, has reached 512 MiB and has grown by a
+quarter since the last such collection: most of a busy worker's heap is live
+chats, and walking it again before then frees almost nothing. Concurrent
+response checkpoints coalesce, and collection runs at most once per 30 seconds.
+This does not trim history, recycle the worker, or restart an activity: active
+turns and all exact context they still own remain strongly reachable while
+completed request serialization and stream buffers can be reclaimed. The worker
+also samples the most pressured finite process cgroup or ancestor, falling back to whole-host
 `MemAvailable` only without a finite cgroup. Process RSS pressure receives a
 bounded asynchronous GC opportunity first. Only if the authoritative scope
 stays at or above the separate
@@ -6362,7 +6396,7 @@ recovery replays the stored bytes. The instructions never contain a clock.
    Historical sandbox envelopes receive one exact-path compatibility repair before
    SDK validation: invalid non-record `exposedPorts` values are removed only from
    the root and `sessionsByAgent[*]` session envelopes, while provider state and
-   every unrelated RunState field remain intact. Provider predeclared-port arrays
+   every unrelated envelope field remain intact. Provider predeclared-port arrays
    stay in provider state and are never emitted as SDK endpoint records.
    Do not use it as conversation memory.
 3. **`session_events` — the exact human/audit timeline for accepted payloads.**
@@ -6659,9 +6693,8 @@ historical fact instead. Missing historical evidence is not invented or
 backfilled by normalization.
 If Codex nevertheless rejects that exact opaque artifact with its recognized
 HTTP-400 encrypted-content family, the current attempt atomically marks only
-the exact active reasoning/compaction row IDs and the current turn's latest
-RunState receipt containing opaque artifacts that participated in the rejected
-request as provider-invalid.
+the exact active reasoning/compaction row IDs whose opaque artifacts
+participated in the rejected request as provider-invalid.
 Their durable rows, readable content, provenance, and timeline truth remain
 intact. Recovery then reclaims the same logical turn with a new attempt and
 builds one temporary input view that omits or neutralizes only that rejected
@@ -6691,7 +6724,7 @@ the same identifiers instead of the generic "request it again to retry" copy,
 which only applies to a transient failure.
 
 Subscription, model, and provider-route changes never alter canonical history
-or a saved approval RunState. Responses consumes canonical protocol history with
+or a call waiting for approval. Responses consumes canonical protocol history with
 narrow request-local compatibility projections. Included hosted-search evidence
 is projected into bounded untrusted historical facts on every API; Chat Completions
 also receives a request-local transcript view for item types its wire protocol

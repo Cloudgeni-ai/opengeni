@@ -63,7 +63,7 @@ afterAll(async () => {
   await shared?.release();
 }, 60_000);
 
-// The API's first-use membership defaults (the SDK's CONVERSATION_PERMISSIONS).
+// The API's first-use membership defaults (EXTERNAL_CONVERSATION_PERMISSIONS).
 const FIRST_USE_PERMISSIONS = [
   "workspace:read",
   "sessions:create",

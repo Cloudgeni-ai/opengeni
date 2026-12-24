@@ -22,6 +22,7 @@
  */
 import { parseArgs } from "node:util";
 import postgres, { type Sql } from "postgres";
+import { assertDatabaseUrl } from "@opengeni/config";
 import {
   isProviderToolName,
   knownToolNameFor,
@@ -326,6 +327,7 @@ export async function runRepairInvalidToolNames(argv: string[], env = process.en
   });
   if (!env.OPENGENI_MAINTENANCE_DATABASE_URL)
     throw Error("OPENGENI_MAINTENANCE_DATABASE_URL is required");
+  assertDatabaseUrl(env.OPENGENI_MAINTENANCE_DATABASE_URL, "OPENGENI_MAINTENANCE_DATABASE_URL");
   const sql = postgres(env.OPENGENI_MAINTENANCE_DATABASE_URL, { max: 1 });
   try {
     const counts = await repairInvalidToolNames(sql, values.apply);

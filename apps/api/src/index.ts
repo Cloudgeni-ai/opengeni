@@ -9,6 +9,7 @@ import { startAccountDeletionDispatch } from "./account-deletion";
 import { checkDefaultOrganizationAtStartup } from "./auth/default-organization";
 import {
   dbSearchPath,
+  assertConnectionSettings,
   getSettings,
   resolveFirstPartyDelegationVerificationSecrets,
   resolveNatsCalloutConfig,
@@ -53,6 +54,8 @@ import {
   installCpuSamplingSignal,
   installEventLoopBlockLog,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
+  type StartupDependencyWaitingEvent,
   traceClientCalls,
   traceFetch,
   type Observability,
@@ -102,7 +105,10 @@ import {
 import { startWorkspaceDeletionCleanupPump } from "./workspace-deletion-cleanup";
 import { closeNativeExternalVaultProviders } from "./integrations/external-vault-providers";
 import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
-import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
+import {
+  createTemporalScheduleSynchronizer,
+  temporalScheduleSpecFailure,
+} from "./temporal-schedule-sync";
 import { startNativePushDispatchPump } from "./native-push-dispatch";
 import { startWorkspaceWebhookDispatchPump } from "./workspace-webhook-dispatch";
 import { startAppSyncPump } from "./app-sync/run";
@@ -213,8 +219,13 @@ export async function createTemporalWorkflowClient(
           .getHandle(task.temporalScheduleId)
           .update(() => temporalScheduleUpdateOptions(options));
       } catch (error) {
-        if (!shouldCreateScheduleAfterUpdateError(error)) throw error;
-        await temporal.schedule.create(options);
+        if (!shouldCreateScheduleAfterUpdateError(error))
+          throw temporalScheduleSpecFailure(error, task.schedule);
+        try {
+          await temporal.schedule.create(options);
+        } catch (createError) {
+          throw temporalScheduleSpecFailure(createError, task.schedule);
+        }
       }
     },
     remove: async (temporalScheduleId: string) => {
@@ -361,6 +372,7 @@ export async function startApi(options: StartApiOptions = {}) {
   const settings = options.settings ?? getSettings();
   const observability =
     options.observability ?? createObservability(settings, { component: "api" });
+  assertConnectionSettings(settings);
   // Amazon Bedrock: list the Claude models the account offers before serving.
   await startBedrockModelDiscovery(settings, {
     onError: (error) =>
@@ -392,7 +404,11 @@ export async function startApi(options: StartApiOptions = {}) {
   });
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   let workflowClient: Awaited<ReturnType<typeof createTemporalWorkflowClient>> | undefined;
-  const retryOptions = startupRetryOptions(settings);
+  const retryOptions = {
+    ...startupRetryOptions(settings),
+    onWaiting: (event: StartupDependencyWaitingEvent) =>
+      logStartupDependencyWaiting(observability, event),
+  };
   const onRetry = (event: Parameters<typeof logStartupDependencyRetry>[1]) =>
     logStartupDependencyRetry(observability, event);
   const databasePosture = {

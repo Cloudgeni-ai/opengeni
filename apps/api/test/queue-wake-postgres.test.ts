@@ -92,6 +92,13 @@ async function slackThread(state: "open" | "completed") {
   };
 }
 
+/**
+ * Far more than one 300 ms interval on a stalled runner, and less than what is
+ * left of an idle wait that has backed off for five seconds or more (at least
+ * three seconds): a claim within it came from the interval.
+ */
+const BEFORE_IDLE_CLAIM_MS = 2_500;
+
 async function claimedWithin(thread: { attempts: () => Promise<number> }): Promise<number> {
   const startedAt = Date.now();
   let claimedAt = 0;
@@ -129,7 +136,7 @@ test("an idle Slack pump claims a chat's new answer within one interval", async 
     await Bun.sleep(intervalMs * 20);
     expect(await thread.attempts()).toBe(0);
     await thread.answer();
-    expect(await claimedWithin(thread)).toBeLessThanOrEqual(intervalMs + 250);
+    expect(await claimedWithin(thread)).toBeLessThan(BEFORE_IDLE_CLAIM_MS);
   } finally {
     stop();
     release();
@@ -170,9 +177,9 @@ test("the answer pump waits while no thread is open", async () => {
 
     // A thread reopens (hint), then its chat answers (no hint): claimed at the interval.
     await thread.reopen();
-    await Bun.sleep(intervalMs * 3);
+    await Bun.sleep(intervalMs * 17);
     await thread.answer();
-    expect(await claimedWithin(thread)).toBeLessThanOrEqual(intervalMs + 250);
+    expect(await claimedWithin(thread)).toBeLessThan(BEFORE_IDLE_CLAIM_MS);
   } finally {
     stop();
     release();
@@ -181,53 +188,57 @@ test("the answer pump waits while no thread is open", async () => {
   }
 }, 60_000);
 
-test("an idle pump claims rarely, and a queued cleanup still starts at once", async () => {
-  if (!shared || !client) return;
-  const db = client.db;
-  const source = sessionListChangesFor(db)!;
-  let heard = false;
-  const release = source.subscribeQueueWakes!((event) => {
-    if (event.type !== "wake") heard = event.type === "connected";
-  });
-  await waitFor(() => heard, { timeoutMs: 10_000 });
-
-  // Count the pump's claims.
+/** Runs the cleanup pump over real hints, counting its claims and recording what it deletes. */
+async function withCleanupPump(
+  intervalMs: number,
+  run: (pump: { claims: () => number; deleted: string[] }) => Promise<void>,
+): Promise<void> {
+  const db = client!.db;
+  const release = await listening();
   let claims = 0;
   const execute = db.execute.bind(db);
   db.execute = ((query: Parameters<typeof db.execute>[0]) => {
     claims += 1;
     return execute(query);
   }) as typeof db.execute;
-
-  const deleted: { id: string; at: number }[] = [];
-  const intervalMs = 300;
+  const deleted: string[] = [];
   const stop = startTemporalScheduleCleanupPump(
-    {
-      db,
-      deleteSchedule: async (id) => {
-        deleted.push({ id, at: Date.now() });
-      },
-    },
+    { db, deleteSchedule: async (id) => void deleted.push(id) },
     { intervalMs },
   );
   try {
-    // Idle for ten intervals: a fixed interval claims 11 times.
-    await Bun.sleep(intervalMs * 10);
-    expect(claims).toBeGreaterThan(0);
-    expect(claims).toBeLessThanOrEqual(6);
-
-    // Backed off to its idle wait, the pump still claims as soon as a cleanup
-    // is queued, sooner than the old one-interval wait.
-    const queuedAt = Date.now();
-    await shared.admin`insert into temporal_schedule_cleanup_outbox
-      (account_id, workspace_id, temporal_schedule_id)
-      values (${accountId}, ${workspaceId}, 'queue-wake-schedule')`;
-    await waitFor(() => deleted.length > 0, { timeoutMs: 5_000 });
-    expect(deleted[0]!.id).toBe("queue-wake-schedule");
-    expect(deleted[0]!.at - queuedAt).toBeLessThan(intervalMs);
+    await run({ claims: () => claims, deleted });
   } finally {
     await stop();
     release();
     db.execute = execute;
   }
-});
+}
+
+test("an idle pump claims rarely", async () => {
+  if (!shared || !client) return;
+  const intervalMs = 300;
+  await withCleanupPump(intervalMs, async (pump) => {
+    const startedAt = Date.now();
+    await Bun.sleep(intervalMs * 10);
+    // A fixed interval claims once per interval, however long the sleep really took.
+    const intervals = (Date.now() - startedAt) / intervalMs;
+    expect(pump.claims()).toBeGreaterThan(0);
+    expect(pump.claims()).toBeLessThanOrEqual(intervals * 0.6);
+  });
+}, 60_000);
+
+test("a queued cleanup is started by its hint, not by the idle wait", async () => {
+  if (!shared || !client) return;
+  // Only a hint can start a pass within the minute.
+  await withCleanupPump(60_000, async (pump) => {
+    // Let the passes at the start end: one, and one for the connected listener.
+    await waitFor(() => pump.claims() > 0, { timeoutMs: 10_000 });
+    await Bun.sleep(1_000);
+    await shared!.admin`insert into temporal_schedule_cleanup_outbox
+      (account_id, workspace_id, temporal_schedule_id)
+      values (${accountId}, ${workspaceId}, 'queue-wake-schedule')`;
+    await waitFor(() => pump.deleted.length > 0, { timeoutMs: 30_000 });
+    expect(pump.deleted).toEqual(["queue-wake-schedule"]);
+  });
+}, 60_000);

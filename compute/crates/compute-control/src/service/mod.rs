@@ -12,6 +12,7 @@ mod grow;
 mod holds;
 mod images;
 mod moves;
+mod places;
 mod reach;
 mod requests;
 mod templates;
@@ -294,7 +295,7 @@ pub struct Service<S> {
     group_prefix: tokio::sync::OnceCell<String>,
     /// Whose turn it is to place each sandbox nobody owns, on this
     /// replica ([`Service::turn`]).
-    turns: std::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    turns: std::sync::Mutex<HashMap<Id, std::sync::Weak<reach::Turn>>>,
     /// The last adopt of each sandbox this replica saw a host refuse as
     /// full: that host holds nothing of it under that owner epoch, for
     /// good ([`Service::held_nothing`]).
