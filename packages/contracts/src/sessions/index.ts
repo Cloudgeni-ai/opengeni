@@ -54,12 +54,7 @@ export {
 } from "./composer";
 export {
   ClearSessionContextRequest,
-  CLEARED_RUN_STATE_MARKER,
-  CLEARED_RUN_STATE_BLOB,
-  isClearedRunStateBlob,
-  OPEN_SUFFIX_RUN_STATE_MARKER,
   OPEN_SUFFIX_RUN_STATE_BLOB,
-  isOpenSuffixRunStateBlob,
   CompactSessionContextRequest,
   CompactSessionContextResult,
 } from "./context-controls";
@@ -168,6 +163,7 @@ export {
   SessionListLatestTurn,
   SessionListEntry,
   SessionListEntryResponse,
+  SessionProjectChatsResponse,
   ListOrganizationSessionsQuery,
   OrganizationSessionListResponse,
   type LineageNode,

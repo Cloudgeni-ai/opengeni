@@ -105,6 +105,7 @@ import { AppTray, type TrayMeeting, type TrayMeetingAction } from "./tray";
 import { AppUpdates } from "./updates";
 import { refuseAllPermissions } from "./web-permissions";
 import { MainWindow, openExternalSafely } from "./window";
+import { within } from "./within";
 import { completeComputerLink, computerLinkAccount } from "./computer-link";
 
 type SdkModule = typeof import("@opengeni/sdk");
@@ -114,6 +115,8 @@ interface PendingSignIn {
   verifier: string;
   baseUrl: string;
   computerLink?: ComputerConnectLink;
+  /** The browser came back, and its code is being exchanged. */
+  finishing?: boolean;
 }
 
 /** The account the window should show while its server is out of reach. */
@@ -128,6 +131,12 @@ interface Unreachable {
 
 /** A try that never reports back counts as failed after this long. */
 const RETRY_WATCHDOG_MS = 30_000;
+/** How long signing out waits for the server to end the session it is told about. */
+const SIGN_OUT_WAIT_MS = 10_000;
+/** How long quitting waits to learn whether agents use this computer. */
+const QUIT_SUMMARY_WAIT_MS = 5_000;
+/** How long quitting waits for the agent to stop, or to go back to its service. */
+const QUIT_SHUTDOWN_WAIT_MS = 30_000;
 
 function desktopPlatform(): DesktopPlatform {
   if (process.platform === "darwin") return "macos";
@@ -182,6 +191,7 @@ export class DesktopShell {
   private readonly clients = new Map<string, { token: string; client: Promise<OpenGeniClient> }>();
   private sdk: Promise<SdkModule> | null = null;
   private pending: PendingSignIn | null = null;
+  private trayRefreshes = 0;
   private connectingFromLink = false;
   private welcomeError: string | null = null;
   /** Read once; "" when the app wasn't installed by a server's install script. */
@@ -716,7 +726,10 @@ export class DesktopShell {
     if (this.confirmingQuit) return;
     this.confirmingQuit = true;
     try {
-      const summary = this.config.thisComputer ? await this.computer.summary() : null;
+      // Quitting never depends on the agent or the server answering.
+      const summary = this.config.thisComputer
+        ? await within(QUIT_SUMMARY_WAIT_MS, this.computer.summary()).catch(() => null)
+        : null;
       if (
         summary?.running &&
         summary.management !== "service" &&
@@ -740,7 +753,8 @@ export class DesktopShell {
       }
       this.quitConfirmed = true;
       this.quitting = true;
-      await this.computer.shutdown();
+      // An agent still running after this is stopped as the app ends (see `will-quit`).
+      await within(QUIT_SHUTDOWN_WAIT_MS, this.computer.shutdown()).catch(() => undefined);
       app.quit();
     } finally {
       this.confirmingQuit = false;
@@ -795,7 +809,6 @@ export class DesktopShell {
     const window = new MainWindow(this.config, app.getPath("userData"), {
       connectComputer: (url) => this.handleUrl(url),
       navigated: (accountId, url) => this.rememberPath(accountId, url),
-      crashed: (accountId) => this.window?.reload(accountId),
       loadFailed: (accountId, url) => this.loadFailed(accountId, url),
       loaded: (accountId) => this.loaded(accountId),
       closed: () => {
@@ -1108,6 +1121,8 @@ export class DesktopShell {
       this.pushWelcome();
       return;
     }
+    // The browser can open the same link twice; its code works once.
+    if (pending.finishing) return;
     if (callback.kind === "error") {
       this.pending = null;
       this.welcomeError =
@@ -1115,6 +1130,7 @@ export class DesktopShell {
       this.pushWelcome();
       return;
     }
+    pending.finishing = true;
     try {
       const { OpenGeniClient } = await this.loadSdk();
       const anonymous = new OpenGeniClient(this.clientOptions(pending.baseUrl));
@@ -1144,14 +1160,17 @@ export class DesktopShell {
         token.accessToken,
       );
       this.clients.delete(account.id);
-      await this.establishWebSession(account.id);
-      this.pending = null;
+      // Signed in from here on: a page without its web session asks for it again.
+      await this.establishWebSession(account.id).catch(() => false);
+      if (this.pending === pending) this.pending = null;
       this.welcomeError = null;
       this.window?.removeAccount(account.id);
       this.showAccount(account.id);
       if (pending.computerLink) await this.connectFromLink(account, pending.computerLink);
       void this.inbox.poll();
     } catch (caught) {
+      // Cancelled, or another sign-in started: this one's failure isn't its news.
+      if (this.pending !== pending) return;
       this.pending = null;
       this.welcomeError = errorMessage(caught, "The sign-in couldn't finish. Try again.");
       this.pushWelcome();
@@ -1218,7 +1237,8 @@ export class DesktopShell {
       credentials: "include",
     });
     if (response.status === 401) {
-      this.markSignedOut(accountId);
+      // Signed in again while this ran: the newer credential still counts.
+      if (this.store.token(accountId) === token) this.markSignedOut(accountId);
       return false;
     }
     if (!response.ok)
@@ -1250,11 +1270,19 @@ export class DesktopShell {
   }
 
   private async signOut(accountId: string): Promise<void> {
+    const credential = this.store.token(accountId);
     const client = await this.client(accountId).catch(() => null);
-    await client?.signOutNativeApp().catch(() => undefined);
+    // Signing out here doesn't wait for a server that doesn't answer.
+    if (client) {
+      await within(SIGN_OUT_WAIT_MS, client.signOutNativeApp()).catch(() => undefined);
+    }
+    // Signed in again while this waited: that sign-in stays.
+    if (this.store.token(accountId) !== credential) return;
     this.inbox.forget(accountId);
     this.clients.delete(accountId);
     this.failedLoads.delete(accountId);
+    this.lastPaths.delete(accountId);
+    this.pageMenuActions.delete(accountId);
     if (this.unreachable?.accountId === accountId) this.clearUnreachable();
     this.window?.removeAccount(accountId);
     await session
@@ -1718,6 +1746,7 @@ export class DesktopShell {
   }
 
   private async refreshTray(): Promise<void> {
+    const refresh = ++this.trayRefreshes;
     const hasAccounts = this.store.snapshot().accounts.length > 0;
     const summary = this.config.thisComputer
       ? await this.computer.summary()
@@ -1730,12 +1759,19 @@ export class DesktopShell {
           needsPermissions: false,
           missingPermissions: [],
         };
+    // A later refresh read a newer state: don't put this one over it.
+    if (refresh !== this.trayRefreshes) return;
     if (app.isPackaged) {
       const change = this.computer.openAtLoginChange(
         this.config.thisComputer && summary.connected,
         this.dictation.enabled,
       );
-      if (change) setOpenAtLogin(this.config, change === "open");
+      try {
+        if (change) setOpenAtLogin(this.config, change === "open");
+      } catch (caught) {
+        // The menu bar item doesn't depend on it.
+        console.warn("Opening at login couldn't be changed", caught);
+      }
     }
     // macOS keeps running without a window anyway; the menu bar item is for the
     // computer, for dictation and for a meeting being recorded. Elsewhere the

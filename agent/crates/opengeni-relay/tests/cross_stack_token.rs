@@ -54,6 +54,18 @@ fn rust_verifies_a_ts_minted_stream_token() {
 }
 
 #[test]
+fn rust_reads_whether_a_ts_viewer_renews() {
+    let f = load_fixture();
+    let renews = |name: &str| {
+        verify_stream_token(&f["secret"], &f[name], 1_700_000_000)
+            .expect("viewer token")
+            .renews
+    };
+    assert!(renews("ogsRenews"));
+    assert!(!renews("ogs"));
+}
+
+#[test]
 fn rust_verifies_a_ts_minted_relay_token() {
     let f = load_fixture();
     let secret = &f["secret"];

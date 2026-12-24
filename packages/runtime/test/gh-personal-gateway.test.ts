@@ -53,6 +53,7 @@ function which(command: string): boolean {
 const realGh = findRealGh();
 const available = realGh !== null && ["git", "openssl", "node"].every(which);
 const PASS = "pass-for-this-session";
+const APP_TOKEN = "app-token-for-this-session";
 const ROUTE = "A".repeat(43);
 
 type Recorded = { method: string; path: string; authorization: string | null; body: string };
@@ -233,13 +234,21 @@ describe.skipIf(!available)("gh as the person through the Opengeni gateway (real
         provider: "github" as const,
         credentialBindingId: "github-personal/binding-1",
       },
+      {
+        kind: "repository" as const,
+        uri: "https://github.com/acme/app",
+        ref: "main",
+        provider: "github" as const,
+        githubInstallationId: 42,
+        githubRepositoryId: 43,
+      },
     ];
     const bindings = [
       {
         credentialBindingId: "github-personal/binding-1",
         provider: "github" as const,
         token: PASS,
-        providerBindingCount: 1,
+        providerBindingCount: 2,
         transport: {
           kind: "http_broker" as const,
           repositories: [
@@ -249,6 +258,12 @@ describe.skipIf(!available)("gh as the person through the Opengeni gateway (real
             },
           ],
         },
+      },
+      {
+        credentialBindingId: "github-installation:42",
+        provider: "github" as const,
+        token: APP_TOKEN,
+        providerBindingCount: 2,
       },
     ];
     // The static gateway kit also arrives as a staged private file, written
@@ -270,8 +285,11 @@ describe.skipIf(!available)("gh as the person through the Opengeni gateway (real
     // The broker pass arrives as a staged private file, never in a command.
     const passSeed = join(root, "pass-seed");
     writeFileSync(passSeed, PASS, { mode: 0o600 });
+    const appSeed = join(root, "app-seed");
+    writeFileSync(appSeed, APP_TOKEN, { mode: 0o600 });
     const refresh = gitCredentialBindingTokenRefreshCommand(bindings, [
       { bindingHash: gitCredentialBindingHash(bindings[0]!.credentialBindingId), path: passSeed },
+      { bindingHash: gitCredentialBindingHash(bindings[1]!.credentialBindingId), path: appSeed },
     ]);
     expect(refresh).not.toContain(PASS);
     expect(setup).not.toContain(PASS);
@@ -286,7 +304,7 @@ describe.skipIf(!available)("gh as the person through the Opengeni gateway (real
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
-  async function gh(args: string[], cwd: string) {
+  async function gh(args: string[], cwd: string, extra: Record<string, string> = {}) {
     const env = isolatedGitEnvironment(
       {
         HOME: home,
@@ -297,6 +315,7 @@ describe.skipIf(!available)("gh as the person through the Opengeni gateway (real
         TMPDIR: root,
         GH_TOKEN: "ambient-token-must-not-be-used",
         GITHUB_TOKEN: "ambient-token-must-not-be-used",
+        ...extra,
       },
       { sandboxGitProvisioning: true },
     );
@@ -334,6 +353,27 @@ describe.skipIf(!available)("gh as the person through the Opengeni gateway (real
     );
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Waiting for approval");
+  });
+
+  test("naming the person's repository from an App checkout acts as the person", async () => {
+    const appRepo = join(root, "app");
+    execFileSync("git", ["init", "-q", "-b", "main", appRepo]);
+    execFileSync("git", [
+      ...["-C", appRepo, "remote", "add", "origin"],
+      "https://github.com/acme/app",
+    ]);
+    for (const [args, env, path] of [
+      [["api", "repos/acme/widgets"], {}, "/api/repos/acme/widgets"],
+      [["api", "repos/{owner}/{repo}"], { GH_REPO: "acme/widgets" }, "/api/repos/acme/widgets"],
+      [["repo", "view", "acme/widgets", "--json", "name"], {}, "/api/graphql"],
+      [["issue", "list", "-R", "acme/widgets"], {}, "/api/graphql"],
+    ] as const) {
+      const before = recorded.length;
+      await gh([...args], appRepo, env);
+      const requests = recorded.slice(before);
+      expect(requests.map((entry) => entry.path)).toContain(`/v1/github/personal/gateway${path}`);
+      for (const entry of requests) expect(entry.authorization).toBe(`Bearer ${PASS}`);
+    }
   });
 
   test("gh repo clone clones through the gateway and keeps the gateway remote", async () => {

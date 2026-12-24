@@ -309,8 +309,8 @@ export {
   type RuntimeSkillIndexEntry,
   type SessionSkillActivation,
 } from "./runtime-skills";
-export { beforeModelRequest as awaitModelCallAdmission } from "./model-request-capture";
-export type { UnsuccessfulModelResponse } from "./model-request-capture";
+export { beforeModelRequest as awaitModelCallAdmission } from "./model-call-lifecycle";
+export type { UnsuccessfulModelResponse } from "./model-call-lifecycle";
 export {
   classifyModelStreamIdleTimeoutError,
   MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE,
@@ -531,7 +531,6 @@ export {
   type SearchRecordForm,
 } from "./hosted-search-evidence";
 export {
-  compactMcpResultCustomDataRunState,
   OPENGENI_INNER_MCP_CUSTOM_DATA_KEY,
   OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY,
   mcpResultFromCustomData,
@@ -558,7 +557,6 @@ export {
   RETAINED_REPLY_TURN_FIELD,
   MODEL_ATTACHMENT_OCCURRENCE_FIELD,
   hasOpaqueProviderArtifact,
-  projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
 } from "./history-sanitizer";
 export type { HistoryItem, OpenSuffixMember } from "./history-sanitizer";
@@ -567,7 +565,6 @@ export {
   OPEN_SUFFIX_MAX_JSON_BYTES,
   assertOpenSuffixResumable,
   extractOpenSuffixFromRunState,
-  extractOpenSuffixFromSerializedRunState,
   failedToolCallEventOutput,
   functionCallResultItem,
   interruptionKindForCallItem,

@@ -539,6 +539,15 @@ function detection(
 }
 
 describe("MeetingDetection", () => {
+  test("a helper that couldn't be started is tried again", async () => {
+    const { subject, helper, helpers } = detection();
+    // Node reports a failed start with "error" alone: no "exit" follows.
+    helper.emit("error", new Error("spawn EAGAIN"));
+    await Bun.sleep(1_200);
+    expect(helpers()).toBe(2);
+    subject.stop();
+  });
+
   test("asks on the card, and Record goes to the page that listens, with the window up", () => {
     const { subject, cards, log, call, revealed } = detection();
     const older = new FakePage(1);

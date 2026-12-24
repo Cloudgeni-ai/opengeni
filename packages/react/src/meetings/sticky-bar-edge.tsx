@@ -1,13 +1,45 @@
-import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+
+import { cn } from "../lib/cn";
 
 /**
  * A sticky bar stops at its scroll container's padding. A host page that pads
  * its scroller (room for its own floating button, say) would show the page
- * scrolling past in the strip between the bar and the window's edge. This
- * paints the page background over that strip, as if the bar reached the edge.
- * It is a clipped shadow, so it adds no scroll length and catches no clicks.
- * Render it inside the sticky bar (which is positioned) and only while the bar
- * is pinned against `edge`; a bar that only ever ends its column can keep it.
+ * scrolling past in the strip between the bar and the window's edge. These two
+ * paint the page background over that strip, as if the bar reached the edge,
+ * and over nothing else.
+ *
+ * What scrolls past a bar pinned at the bottom is the rest of the bar's own
+ * column; whatever follows the column (a side column stacked under it on a
+ * narrow page) must stay visible, however far the bar is from the window's
+ * edge. So the cover reaches outward without limit and the column clips it.
+ * The bar is the last thing in its column (the first, for `edge="top"`): in its
+ * own place it touches the column's end and nothing is covered, and pinned, the
+ * cover ends exactly where the column does. The browser lays this out along
+ * with the scroll, so there is no pinned state to measure and to get out of
+ * date when content changes size.
+ */
+export function StickyBarColumn({
+  className,
+  children,
+}: {
+  className?: string | undefined;
+  children: ReactNode;
+}) {
+  // `clip`, not `hidden`: it makes no scroll container, so the bar still
+  // sticks to the page's. Sideways nothing is clipped.
+  return (
+    <div data-og-sticky-column="" className={cn("min-w-0 overflow-y-clip", className)}>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * The cover. Render it inside the sticky bar (which is positioned), with the
+ * bar first or last in a {@link StickyBarColumn}; without the column it would
+ * hide what comes after the bar. It is a clipped shadow, so it adds no scroll
+ * length and catches no clicks.
  */
 export function StickyBarEdge({ edge }: { edge: "top" | "bottom" }) {
   const down = edge === "bottom";
@@ -22,53 +54,4 @@ export function StickyBarEdge({ edge }: { edge: "top" | "bottom" }) {
       }}
     />
   );
-}
-
-/** True while a sticky `top-0` bar is pinned to the top of its scroll container. */
-export function useStuckToTop(bar: HTMLElement | null): boolean {
-  const [stuck, setStuck] = useState(false);
-  useEffect(() => {
-    if (!bar) return;
-    const scroller = scrollContainerOf(bar);
-    let frame = 0;
-    const measure = () => {
-      frame = 0;
-      setStuck(pinnedToTop(bar, scroller));
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(measure);
-    };
-    measure();
-    const target: HTMLElement | Window = scroller ?? window;
-    target.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    return () => {
-      if (frame) cancelAnimationFrame(frame);
-      target.removeEventListener("scroll", schedule);
-      window.removeEventListener("resize", schedule);
-    };
-  }, [bar]);
-  return stuck;
-}
-
-/** The nearest ancestor that scrolls vertically; null when the page itself scrolls. */
-export function scrollContainerOf(node: HTMLElement): HTMLElement | null {
-  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
-    if (parent === document.body || parent === document.documentElement) return null;
-    const overflow = getComputedStyle(parent).overflowY;
-    if (overflow === "auto" || overflow === "scroll" || overflow === "overlay") return parent;
-  }
-  return null;
-}
-
-/**
- * Pinned means the bar's top sits on the scroller's content edge (inside its
- * padding), where `top: 0` holds it; unpinned, it sits lower, in its own place.
- */
-export function pinnedToTop(bar: HTMLElement, scroller: HTMLElement | null): boolean {
-  const top = bar.getBoundingClientRect().top;
-  if (!scroller) return top <= 1;
-  const view = scroller.getBoundingClientRect();
-  const padding = Number.parseFloat(getComputedStyle(scroller).paddingTop) || 0;
-  return top <= view.top + scroller.clientTop + padding + 1;
 }

@@ -149,9 +149,6 @@ Generated pixels are artifacts, not conversation memory.
   and dimensions. Adapter history remains its provider-neutral `generate_image`
   call plus the same compact receipt. Neither path receives a signed URL,
   provider item id, object key, or historical base64.
-- A requires-action `RunState` stores the compact receipt. Its SDK-resume view
-  temporarily projects the native hosted item to the same assistant fact;
-  durable state is not rewritten during resume.
 - These request-local projections preserve canonical item order and are stable
   for an unchanged history prefix.
 

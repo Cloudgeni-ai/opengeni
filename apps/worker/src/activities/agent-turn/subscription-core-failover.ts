@@ -172,7 +172,8 @@ export async function failOverCoreSubscriptionTurn(
   // A source state met before dispatch is not this turn's refusal: it records
   // no receipt and takes no refusal budget. The serving bound still applies.
   const lifecycle = typeof refusal === "string";
-  // Unreadable: treated as held back, with a pause, as placement decides anyway.
+  // Excused only when known to be held back: an unreadable answer counts, and
+  // still pauses the next attempt.
   const capacity =
     !lifecycle && isSubscriptionCapacityRefusal(refusal.kind)
       ? await settleSubscriptionTurnCapacityRefusal(
@@ -182,7 +183,7 @@ export async function failOverCoreSubscriptionTurn(
           refusal.modelId ?? core.productModelId,
         ).catch(() => null)
       : undefined;
-  const outOfCapacity = capacity !== undefined && capacity?.heldBack !== false;
+  const outOfCapacity = capacity?.heldBack === true;
   const refusals = lifecycle
     ? null
     : await binding.countRefusals(db, core.identity).catch(() => null);

@@ -528,6 +528,11 @@ export const SessionMachineAccess = /* @__PURE__ */ defineSchema(() =>
     queuedTurnApprovedMachines: z
       .array(z.object({ sandboxId: primitives.uuid, machineName: primitives.string }))
       .optional(),
+    /**
+     * The machine is turned off in this workspace and its owner has not
+     * allowed it for this chat since. Older servers omit it.
+     */
+    turnedOffHere: z.boolean().optional(),
   }),
 );
 

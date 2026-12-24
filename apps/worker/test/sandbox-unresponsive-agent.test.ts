@@ -181,11 +181,17 @@ describe("a compute box whose agent stopped answering a command", () => {
     );
   });
 
-  test("a restart refused as busy is reported as a move, and leaves the turn its restart", async () => {
+  test.each([
+    ["is handed off", "this sandbox is being handed off to another host; try again soon"],
+    [
+      "waits between hosts",
+      "it is between hosts, stored with its running programs, which a restart would end; wake it instead",
+    ],
+  ])("a restart refused as busy while the box %s leaves the turn its restart", async (_, why) => {
     const refused = new ComputeControlError({
       kind: "busy",
       status: 409,
-      message: "busy: this sandbox is being handed off to another host; try again soon",
+      message: `busy: ${why}`,
     });
     const { machine, recovery, events, restarts } = turn({ restartFails: refused });
     expect(await recoverUnresponsiveComputeAgent(machine, recovery)).toBe("host_busy");

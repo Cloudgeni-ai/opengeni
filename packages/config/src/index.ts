@@ -54,5 +54,6 @@ export * from "./billing/index";
 export * from "./mcp/index";
 export * from "./models/index";
 export * from "./sandbox/index";
+export * from "./connection-url";
 export * from "./settings/index";
 export * from "./voice/index";
