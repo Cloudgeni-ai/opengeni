@@ -30,6 +30,9 @@ import {
   assertResolvedAuthority,
 } from "./github-rest-mcp/authority";
 import {
+  CHECKS_PAGE_SIZE,
+  CHECKS_SCAN_PAGES,
+  CHECKS_SUMMARY_ITEMS,
   GITHUB_API_VERSION,
   GITHUB_REST_API_ORIGIN,
   LOG_DEFAULT_BYTES,
@@ -141,6 +144,25 @@ export {
   GITHUB_REST_MCP_TOOLS,
 } from "./github-rest-mcp/tools";
 export { readRangedLogWindow, readLogWindow } from "./github-rest-mcp/workflow-logs";
+
+/** At most this many entries, with the ones that did not succeed kept first when some are left out. */
+function unsuccessfulFirst<T>(items: T[], state: (item: T) => string | null): T[] {
+  if (items.length <= CHECKS_SUMMARY_ITEMS) return items;
+  const succeeded = (item: T) => ["success", "neutral", "skipped"].includes(state(item) ?? "");
+  return [
+    ...items.filter((item) => !succeeded(item)),
+    ...items.filter((item) => succeeded(item)),
+  ].slice(0, CHECKS_SUMMARY_ITEMS);
+}
+
+function countBy<T>(items: T[], state: (item: T) => string | null): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const item of items) {
+    const key = state(item) ?? "unknown";
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
 
 export class GitHubRestMcpServer implements LocalMcpBridgeServer {
   readonly name: string;
@@ -918,37 +940,63 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
 
   private async checksSummary(repository: GitHubRestRepository, args: Record<string, unknown>) {
     const ref = optionalString(args.ref, "ref", 512) ?? repository.defaultRef;
-    const checks = await this.request(
-      "checks_summary",
-      repository,
-      `/repos/${repository.fullName}/commits/${encodeURIComponent(ref)}/check-runs?per_page=50`,
-      { method: "GET" },
-      true,
-    );
-    const statuses = await this.request(
-      "checks_summary",
-      repository,
-      `/repos/${repository.fullName}/commits/${encodeURIComponent(ref)}/status`,
-      { method: "GET" },
-      true,
-    );
-    const checkPayload = objectRecord(checks.payload);
-    const statusPayload = objectRecord(statuses.payload);
-    const checkRuns = Array.isArray(checkPayload.check_runs)
-      ? checkPayload.check_runs.slice(0, 50).map(projectCheckRun)
-      : [];
-    const statusItems = Array.isArray(statusPayload.statuses)
-      ? statusPayload.statuses.slice(0, 50).map(projectStatus)
-      : [];
+    const commit = `/repos/${repository.fullName}/commits/${encodeURIComponent(ref)}`;
+    const checks = await this.checkPages(repository, `${commit}/check-runs`, "check_runs");
+    const statuses = await this.checkPages(repository, `${commit}/status`, "statuses");
+    const checkRuns = checks.items.map(projectCheckRun);
+    const statusItems = statuses.items.map(projectStatus);
     return resultEnvelope(
       {
         ref,
-        checkRuns,
-        status: optionalOutputString(statusPayload.state, 64),
-        statuses: statusItems,
+        checkRuns: unsuccessfulFirst(checkRuns, (run) => run.conclusion ?? run.status),
+        ...(checkRuns.length > CHECKS_SUMMARY_ITEMS
+          ? {
+              totalCheckRuns: checks.total,
+              ...(checks.items.length < checks.total
+                ? { checkRunsCounted: checks.items.length }
+                : {}),
+              checkRunCounts: countBy(checkRuns, (run) => run.conclusion ?? run.status),
+            }
+          : {}),
+        status: optionalOutputString(objectRecord(statuses.last.payload).state, 64),
+        statuses: unsuccessfulFirst(statusItems, (item) => item.state),
+        ...(statusItems.length > CHECKS_SUMMARY_ITEMS
+          ? {
+              totalStatuses: statuses.total,
+              ...(statuses.items.length < statuses.total
+                ? { statusesCounted: statuses.items.length }
+                : {}),
+              statusCounts: countBy(statusItems, (item) => item.state),
+            }
+          : {}),
       },
-      statuses,
+      statuses.last,
     );
+  }
+
+  /** The check runs or statuses of a commit, up to CHECKS_SCAN_PAGES pages of them. */
+  private async checkPages(
+    repository: GitHubRestRepository,
+    path: string,
+    field: "check_runs" | "statuses",
+  ) {
+    const items: unknown[] = [];
+    for (let page = 1; ; page += 1) {
+      const last = await this.request(
+        "checks_summary",
+        repository,
+        `${path}?per_page=${CHECKS_PAGE_SIZE}&page=${page}`,
+        { method: "GET" },
+        true,
+      );
+      const payload = objectRecord(last.payload);
+      const rows = Array.isArray(payload[field]) ? payload[field] : [];
+      items.push(...rows);
+      const total = outputInteger(payload.total_count) ?? items.length;
+      if (rows.length === 0 || items.length >= total || page >= CHECKS_SCAN_PAGES) {
+        return { items, total, last };
+      }
+    }
   }
 
   private async codeSearch(repository: GitHubRestRepository, args: Record<string, unknown>) {
@@ -1057,10 +1105,16 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
       authority = await resolve(true);
       response = await send(authority);
     }
+    // GitHub answers 4xx when it did not do what was asked, so a refused change
+    // is known not to have happened. A 408 can still have been carried out.
+    const refused = response.status >= 400 && response.status < 500 && response.status !== 408;
+    const retryAfter = response.headers.get("retry-after");
     let payload: unknown;
     try {
       payload = await readResponseJsonBounded(response, RESPONSE_MAX_BYTES, "GitHub REST response");
     } catch (error) {
+      if (refused)
+        throw new GitHubRestProviderError(providerError(response.status, null, retryAfter));
       if (!replaySafe) {
         throw new GitHubRestMutationOutcomeUnknownError(
           "GitHub mutation returned an unreadable response; outcome is uncertain",
@@ -1071,12 +1125,12 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
       );
     }
     if (!response.ok) {
-      if (!replaySafe) {
+      if (!replaySafe && !refused) {
         throw new GitHubRestMutationOutcomeUnknownError(
           `GitHub mutation returned HTTP ${response.status}; outcome is uncertain`,
         );
       }
-      throw new GitHubRestProviderError(providerError(response.status, payload));
+      throw new GitHubRestProviderError(providerError(response.status, payload, retryAfter));
     }
     return {
       payload,

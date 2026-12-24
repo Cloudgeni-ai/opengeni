@@ -2,9 +2,10 @@
    math span into `$$…$$`, `markdown-math-parser.ts` parses that form, and these views
    draw each formula as an SVG. The MathJax engine loads on the first formula. */
 import { useMemo } from "react";
-import { ScrollView, Text, View, type TextStyle } from "react-native";
+import { Text, View, type TextStyle } from "react-native";
 import { SvgXml } from "react-native-svg";
 import type { MathEngine } from "./math-engine";
+import { SidewaysScroll } from "./message-body";
 
 /** The engine once loaded; `false` when it could not load (formulas then show as TeX). */
 let engine: MathEngine | false | null = null;
@@ -100,8 +101,7 @@ export function DisplayMath({
   }
   const ex = fontSize * EX_PER_EM;
   return (
-    <ScrollView
-      horizontal
+    <SidewaysScroll
       showsHorizontalScrollIndicator={false}
       style={{ marginTop: 2, marginBottom: 12 }}
       contentContainerStyle={{ flexGrow: 1, justifyContent: "center" }}
@@ -109,6 +109,6 @@ export function DisplayMath({
       <View accessible accessibilityLabel={tex}>
         <SvgXml xml={math.svg} width={math.width * ex} height={math.height * ex} color={color} />
       </View>
-    </ScrollView>
+    </SidewaysScroll>
   );
 }

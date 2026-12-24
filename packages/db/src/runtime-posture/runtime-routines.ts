@@ -160,7 +160,10 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "prune_sandbox_archive_retirements_v1(bigint, integer)",
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "signup_rule_facts_v1(uuid, boolean)",
+  "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
+  "list_verifying_rig_changes_v1(uuid, integer)",
 ] as const;
 
 /**
@@ -238,8 +241,13 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted, a card alerts no phone.
  * 2148 withholds the allowance balance check; until it is granted, balances
  * are not compared with the ledger and the worker exports none of its gauges.
+ * 2163 withholds the facts the signup rules read and the record of what they
+ * found; until both are granted, the SQL rules decide as before.
  * 2174 withholds the list of agents' unused browsers; until it is granted, the
  * clean-up removes none, also where it is turned on.
+ * 2188 withholds the listing of sandbox environment changes being verified;
+ * until it is granted, a change whose verification run was lost stays
+ * verifying until someone verifies it again (as before).
  * 2233 withholds the list of decision cards whose agent goes on without an
  * answer; until it is granted, only the agent itself closes one that way.
  */
@@ -261,7 +269,10 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_due_event_trigger_tasks_v2(integer)",
   "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "signup_rule_facts_v1(uuid, boolean)",
+  "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
+  "list_verifying_rig_changes_v1(uuid, integer)",
   "list_due_decision_cards_v1(integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
@@ -459,6 +470,9 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_dims",
     "opengeni_private.insights_usage_chat_dims",
   ],
+  // It reads the owner-side copy of the change status, whose own owner check is
+  // with the other maintenance probe tables.
+  "list_verifying_rig_changes_v1(uuid, integer)": ["rig_changes"],
   // It also reads the credit ledger, the allowance counters and grants, and
   // workspaces.
   "check_usage_allowance_balances_v1(integer, integer)": [
@@ -466,6 +480,16 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.usage_allowance_balance_rounds",
     "opengeni_private.usage_allowance_fold_state",
     "opengeni_private.usage_allowance_pending",
+  ],
+  // Both also read or write the promotion decisions.
+  "signup_rule_facts_v1(uuid, boolean)": [
+    "opengeni_private.signup_rule_evaluations",
+    "opengeni_private.signup_rule_changes",
+    "opengeni_private.signup_owner_email_domains",
+  ],
+  "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)": [
+    "opengeni_private.signup_rule_evaluations",
+    "opengeni_private.signup_rule_changes",
   ],
   "maintain_activity_hours_v1()": [
     "opengeni_private.activity_seed",

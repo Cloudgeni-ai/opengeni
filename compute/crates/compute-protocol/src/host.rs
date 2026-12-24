@@ -784,7 +784,8 @@ pub enum Request {
         /// The host is on its way out, so the sandbox is to leave it. One
         /// refused as in use, or for `once_stored`, is made ready to go: it
         /// is checkpointed at once if its rules checkpoint it, and stored
-        /// with its programs as soon as it next sleeps. With `awake`, a wake
+        /// with its programs as soon as it next sleeps, until it is all
+        /// stored or the host is told to [`Request::Stay`]. With `awake`, a wake
         /// that arrives while its copy is still being stored waits for far
         /// longer before it cancels the hand-off. A host from before this
         /// field ignores it.
@@ -876,6 +877,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<ImageId>,
     },
+    /// This host is no longer on its way out: no sandbox is to leave it any
+    /// more, and each sleeps as its rules say again, whatever a hand-off
+    /// said of `leaving` before. Answered at once with [`Reply::Done`]. A
+    /// host from before this request refuses it with
+    /// [`ErrorCode::Invalid`].
+    Stay,
     /// Store a copy of a sandbox's disk as a sandbox image, from which
     /// creates may start
     /// ([ADR 22](../../docs/adr/0022-templates-saved-from-sandboxes.md)).

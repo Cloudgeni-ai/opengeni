@@ -229,6 +229,144 @@ describe("Gmail complete mailbox operations", () => {
     expect(message.mimeParts.map((part: any) => part.partId)).toEqual(["", "0", "1"]);
   });
 
+  test("a text body reads correctly whatever charset its header still names", async () => {
+    const text = "Møte på fredag, café";
+    const read = async (bytes: Uint8Array, charset: string) => {
+      const server = make(async () =>
+        Response.json({
+          id: "m",
+          payload: {
+            partId: "0",
+            mimeType: "text/plain",
+            headers: [{ name: "Content-Type", value: `text/plain; charset="${charset}"` }],
+            body: { data: b64(bytes), size: bytes.length },
+          },
+        }),
+      );
+      const message = await value(server, "get_message", { messageId: "m" });
+      return { body: message.plaintextBody, errors: message.decodingErrors };
+    };
+    // Gmail converts the bytes to UTF-8 and leaves the header alone.
+    for (const charset of ["iso-8859-1", "windows-1252", "us-ascii", "utf-16", "x-unknown"])
+      expect(await read(Buffer.from(text), charset)).toEqual({ body: text, errors: [] });
+    // Bytes that were not converted still follow the header.
+    expect(await read(Buffer.from(text, "latin1"), "iso-8859-1")).toEqual({
+      body: text,
+      errors: [],
+    });
+    expect(await read(Buffer.from("Hei", "utf16le"), "utf-16le")).toEqual({
+      body: "Hei",
+      errors: [],
+    });
+    expect(await read(Buffer.from("\x1b$B$3$s\x1b(B", "latin1"), "iso-2022-jp")).toEqual({
+      body: "こん",
+      errors: [],
+    });
+    // One bad byte costs one character, not the body, and is still reported.
+    expect(await read(Buffer.from("ok \xff ok", "latin1"), "utf-8")).toEqual({
+      body: "ok \ufffd ok",
+      errors: ["0"],
+    });
+  });
+
+  test("an item deleted while its page is read is left out, and other failures still fail", async () => {
+    let status = 404;
+    const server = make(async (input) => {
+      const path = new URL(input.toString()).pathname.replace("/gmail/v1/users/me/", "");
+      const [kind, id] = path.split("/") as [string, string | undefined];
+      if (!id) return Response.json({ [kind]: [{ id: "a" }, { id: "gone" }], nextPageToken: "n" });
+      if (id === "gone") return Response.json({ error: { message: "x" } }, { status });
+      return Response.json(
+        kind === "messages" ? { id } : { id, message: { id }, messages: [{ id }] },
+      );
+    });
+    const ids = async (tool: string, key: string) => {
+      const page = await value(server, tool, {});
+      expect(page.nextPageToken).toBe("n");
+      return page[key].map((item: any) => item.id);
+    };
+    expect(await ids("search_messages", "messages")).toEqual(["a"]);
+    expect(await ids("search_threads", "threads")).toEqual(["a"]);
+    expect(await ids("list_drafts", "drafts")).toEqual(["a"]);
+    status = 429;
+    const limited: any = await server.callToolResult("search_messages", {});
+    expect(limited.isError).toBe(true);
+  });
+
+  test("an item deleted before its separately stored body is read is left out", async () => {
+    const server = make(async (input) => {
+      const path = new URL(input.toString()).pathname.replace("/gmail/v1/users/me/", "");
+      const [kind, id, stored] = path.split("/") as [string, string?, string?];
+      if (stored) return Response.json({ error: { message: "x" } }, { status: 404 });
+      if (!id) return Response.json({ [kind]: [{ id: "a" }, { id: "gone" }] });
+      const body = id === "gone" ? { attachmentId: "big", size: 5 } : { data: "aGk", size: 2 };
+      const message = { id, payload: { mimeType: "text/plain", body } };
+      return Response.json(kind === "messages" ? message : { id, message });
+    });
+    const messages = await value(server, "search_messages", { messageFormat: "FULL_CONTENT" });
+    expect(messages.messages.map((item: any) => item.id)).toEqual(["a"]);
+    const drafts = await value(server, "list_drafts", { view: "DRAFT_VIEW_FULL" });
+    expect(drafts.drafts.map((item: any) => item.id)).toEqual(["a"]);
+  });
+
+  test("a change refused with an HTML page is a refusal, not an uncertain outcome", async () => {
+    const send = async (status: number) =>
+      await make(
+        async () =>
+          new Response("<html>Too many requests</html>", {
+            status,
+            headers: { "content-type": "text/html", "retry-after": "7" },
+          }),
+      )
+        .callToolResult("send_message", { to: ["a@example.test"], subject: "s", body: "b" })
+        .then(
+          (result: any) => ({ outcome: gmailRestResultOutcome(result), result }),
+          (error) => ({ outcome: error.connectorActionOutcome, result: undefined }),
+        );
+    const refused = await send(429);
+    expect(refused.outcome).toBe("not_executed");
+    expect(JSON.stringify(refused.result)).toContain("rate_limited");
+    expect((await send(502)).outcome).toBe("uncertain");
+    expect((await send(408)).outcome).toBe("uncertain");
+    expect((await send(200)).outcome).toBe("uncertain");
+  });
+
+  test("a change answered with a JSON 408 stays uncertain", async () => {
+    const server = make(async () => Response.json({ error: { code: 408 } }, { status: 408 }));
+    await expect(
+      server.callToolResult("send_message", { to: ["a@example.test"], subject: "s", body: "b" }),
+    ).rejects.toMatchObject({ connectorActionOutcome: "uncertain" });
+  });
+
+  test("a reply in a long conversation references its first and newest messages", async () => {
+    const replyTo = async (count: number) => {
+      const ids = Array.from({ length: count }, (_, n) => `<${n}.${"x".repeat(60)}@example.test>`);
+      let sent = "";
+      const server = make(async (input, init) => {
+        if (new URL(input.toString()).pathname.includes("/messages/"))
+          return Response.json({
+            id: "last",
+            threadId: "t",
+            payload: {
+              headers: [
+                { name: "Message-ID", value: ids.at(-1) },
+                { name: "References", value: ids.slice(0, -1).join(" ") },
+              ],
+            },
+          });
+        sent = Buffer.from(JSON.parse(String(init?.body)).message.raw, "base64url").toString();
+        return Response.json({ id: "d", message: { id: "m" } });
+      });
+      await value(server, "create_draft", { replyToMessageId: "last", body: "ok" });
+      expect(Math.max(...sent.split("\r\n").map((line) => line.length))).toBeLessThanOrEqual(998);
+      return { ids, references: (await PostalMime.parse(sent)).references!.split(/\s+/) };
+    };
+    const thread = await replyTo(30);
+    expect(thread.references).toEqual(thread.ids);
+    const huge = await replyTo(150);
+    expect(huge.references).toEqual([huge.ids[0]!, ...huge.ids.slice(-99)]);
+  });
+
   for (const inline of [false, true])
     test(`exact binary download ${inline ? "inline" : "external"} keeps bytes private and checks authority`, async () => {
       const bytes = Buffer.from([0, 255, 128, 10]);
@@ -920,6 +1058,35 @@ describe("Gmail review snapshots", () => {
       }),
     ).rejects.toThrow();
     expect(gets).toBe(2);
+  });
+  test("a reply's review names the message it answers from the mailbox, not from the call", async () => {
+    const server = make(async (input, init) => {
+      expect(init?.method ?? "GET").toBe("GET");
+      expect(new URL(input.toString()).pathname).toEndWith("/messages/m-1");
+      return Response.json({
+        id: "m-1",
+        threadId: "t-1",
+        payload: {
+          headers: [
+            { name: "From", value: "=?utf-8?q?J=C3=B8rn?= <jorn@example.test>" },
+            { name: "Subject", value: "=?utf-8?q?L=C3=B8rdag?=" },
+            { name: "Message-ID", value: "<one@example.test>" },
+          ],
+        },
+      });
+    });
+    const message = { to: ["jorn@example.test"], subject: "Re: Lørdag", body: "Yes" };
+    const reply = await server.reviewContext("send_message", {
+      ...message,
+      replyToMessageId: "m-1",
+    });
+    expect(reply.email?.inReplyTo).toEqual({
+      from: "Jørn <jorn@example.test>",
+      subject: "Lørdag",
+    });
+    expect((await server.reviewContext("send_message", message)).email).not.toHaveProperty(
+      "inReplyTo",
+    );
   });
 });
 

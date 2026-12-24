@@ -21,6 +21,7 @@ import {
   type PersonalGitHubGitBrokerClaims,
 } from "@opengeni/github";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
 import { execFileSync } from "node:child_process";
@@ -38,6 +39,8 @@ import {
 import { inspectPersonalGitHubPush } from "../src/routes/personal-github-gateway-policy";
 import { createFairQueue } from "../src/fair-queue";
 import { isApiContractProtectedMutation, routeLabel } from "../src/app";
+
+answerPublicDns("github.com");
 
 const routeId = "r".repeat(43);
 const claims: PersonalGitHubGitBrokerClaims = {

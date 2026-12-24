@@ -61,6 +61,7 @@ import { getOrganizationAdministrationWorkspace } from "./organization-administr
 export * from "./organization-administration-directory";
 import {
   readSignupNetworkEvaluateAccounts,
+  setSignupMailDomainForSetup,
   setSignupMailSignalForSetup,
   setSignupNetworkSourceForSetup,
   type SignupMailSignal,
@@ -102,6 +103,8 @@ export async function createManagedOrganizationWithSignupNetwork(
     trialCreditModelIds?: string[] | undefined;
     signupNetwork?: SignupNetworkSource | null;
     signupMailSignal?: SignupMailSignal | null;
+    /** The signed-in owner's address; only its mail domain's class is used. */
+    ownerEmail?: string | null;
   },
 ): Promise<{ organization: CreateOrganizationResponseType; evaluateAccountIds: string[] }> {
   return await db.transaction(async (tx) => {
@@ -125,6 +128,7 @@ export async function createManagedOrganizationWithSignupNetwork(
     );
     await setSignupNetworkSourceForSetup(tx as unknown as Database, input.signupNetwork);
     await setSignupMailSignalForSetup(tx as unknown as Database, input.signupMailSignal);
+    await setSignupMailDomainForSetup(tx as unknown as Database, input.ownerEmail);
     const [row] = await rawRows<{ result: unknown }>(
       tx,
       sql`select create_managed_organization(
@@ -159,6 +163,8 @@ export async function createAdditionalManagedOrganizationWithSignupNetwork(
     operationId: string;
     signupNetwork?: SignupNetworkSource | null;
     signupMailSignal?: SignupMailSignal | null;
+    /** The signed-in owner's address; only its mail domain's class is used. */
+    ownerEmail?: string | null;
   },
 ): Promise<{
   organization: CreateAdditionalOrganizationResponseType;
@@ -168,6 +174,7 @@ export async function createAdditionalManagedOrganizationWithSignupNetwork(
     await setSubjectRlsContext(tx as unknown as Database, input.subjectId);
     await setSignupNetworkSourceForSetup(tx as unknown as Database, input.signupNetwork);
     await setSignupMailSignalForSetup(tx as unknown as Database, input.signupMailSignal);
+    await setSignupMailDomainForSetup(tx as unknown as Database, input.ownerEmail);
     const [row] = await rawRows<{ result: unknown }>(
       tx,
       sql`select create_additional_managed_organization(
