@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { OpenGeniStreamError } from "../src/errors";
 import { streamWorkspaceControlEvents } from "../src/workspace-control-stream";
 import type { WorkspaceControlEvent } from "../src/types";
 
@@ -104,6 +105,24 @@ describe("streamWorkspaceControlEvents", () => {
     expect(opens).toBe(2);
     expect(cancelled).toEqual([1]);
     expect(opened).toBe(2);
+  });
+
+  test("a reconciliation that always fails uses up the reconnect attempts", async () => {
+    let opens = 0;
+    const generator = streamWorkspaceControlEvents(
+      { openStream: async () => (++opens, streamOf(event(2))) },
+      {
+        reconnectDelayMs: 1,
+        maxReconnectDelayMs: 2,
+        maxReconnectAttempts: 2,
+        beforeLive: () => {
+          throw opens > 6 ? new Error("retried forever") : new TypeError("fetch failed");
+        },
+      },
+    );
+    const failure = await generator.next().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(OpenGeniStreamError);
+    expect(opens).toBe(3);
   });
 
   test("a cursor-only frame moves the cursor past events this reader cannot see", async () => {

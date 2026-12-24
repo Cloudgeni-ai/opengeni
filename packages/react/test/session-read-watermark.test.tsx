@@ -265,4 +265,64 @@ describe("retained conversation views", () => {
       release();
     }
   });
+
+  test("a command kept from an earlier conversation is not judged by the one open now", async () => {
+    const OTHER_SESSION_ID = "00000000-0000-4000-8000-0000000000bb";
+    const goals: Record<string, SessionGoal> = {
+      [SESSION_ID]: fakeGoal({ text: "First conversation" }),
+      [OTHER_SESSION_ID]: fakeGoal({ text: "Second conversation" }),
+    };
+    let holdReads = false;
+    let releaseRead: () => void = () => undefined;
+    const updated: string[] = [];
+    const client = fakeClient({
+      findGoal: async (_workspaceId, sessionId) => {
+        if (holdReads) {
+          await new Promise<void>((resolve) => {
+            releaseRead = resolve;
+          });
+        }
+        return goals[sessionId]!;
+      },
+      updateGoal: async (_workspaceId, sessionId) => {
+        updated.push(sessionId);
+        return goals[sessionId]!;
+      },
+    });
+    const release = retainSharedQueries(client);
+    try {
+      const hook = await renderHook(
+        (sessionId: string) => useGoal(sessionId, { client, workspaceId: WORKSPACE_ID }),
+        OTHER_SESSION_ID,
+      );
+      await flush(50);
+      await hook.rerender(SESSION_ID);
+      await flush(50);
+      expect(hook.result.current.goal?.text).toBe("First conversation");
+      const pauseFirst = hook.result.current.pause;
+
+      // The second conversation reopens on its retained goal; its read is held.
+      holdReads = true;
+      await hook.rerender(OTHER_SESSION_ID);
+      expect(hook.result.current.goal?.text).toBe("Second conversation");
+      const pauseSecond = hook.result.current.pause;
+      const kept = pauseFirst("sent for the first conversation");
+      await flush(10);
+      expect(updated).toEqual([SESSION_ID]);
+      expect((await kept)?.text).toBe("First conversation");
+      expect(hook.result.current.goal?.text).toBe("Second conversation");
+
+      // One aimed at a goal that was never confirmed is dropped on leaving.
+      const unconfirmed = pauseSecond("aimed at the retained goal");
+      await hook.rerender(SESSION_ID);
+      expect(await unconfirmed).toBeNull();
+      expect(await pauseSecond("called after leaving")).toBeNull();
+      expect(updated).toEqual([SESSION_ID]);
+      releaseRead();
+      await flush(10);
+      await hook.unmount();
+    } finally {
+      release();
+    }
+  });
 });
