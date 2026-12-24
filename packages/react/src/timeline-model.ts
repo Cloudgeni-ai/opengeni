@@ -212,6 +212,7 @@ export {
   isAutomationRunBatch,
   MACHINE_INPUT_META,
   machineInputBatchLabel,
+  machineInputMemberLabel,
   machineInputSummaryIsUseful,
   readableMachineInputSource,
 } from "./components/machine-input-display";

@@ -62,7 +62,6 @@ import { formatElapsed } from "../../timeline/turn-summary";
 import { durationBetween } from "../../timeline/work-presentation";
 import { ChildSessionLink } from "../child-session-link";
 import {
-  MACHINE_INPUT_META,
   agentMemberSessionId,
   agentMemberText,
   agentMemberTitle,
@@ -71,6 +70,7 @@ import {
   isAgentMember,
   isAutomationRunBatch,
   machineInputBatchLabel,
+  machineInputMemberLabel,
   machineInputSummaryIsUseful,
   readableMachineInputSource,
 } from "../machine-input-display";
@@ -549,7 +549,7 @@ function MachineInputRow({
       <span className="mt-2 size-1.5 shrink-0 rounded-full bg-og-fg-subtle" aria-hidden />
       <div className="min-w-0 flex-1">
         <span className="text-og-control font-medium text-og-fg-muted">
-          {automation ? automationRunLine(t, [member]) : MACHINE_INPUT_META(t)[member.kind]}
+          {automation ? automationRunLine(t, [member]) : machineInputMemberLabel(t, member)}
         </span>
         {source && !automation && (
           <span className="ml-1.5 text-og-control text-og-fg-subtle">

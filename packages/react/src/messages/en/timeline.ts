@@ -47,6 +47,7 @@ export const timelineMessages = {
   "machineInputDisplay.nameNeedsInput": "{name} needs input",
   "machineInputDisplay.namePaused": "{name} paused",
   "machineInputDisplay.nameUnblocked": "{name} unblocked",
+  "machineInputDisplay.nobodyAnswered": "Nobody answered in time",
   "machineInputDisplay.pausedBecauseLabel": "Paused because:",
   "machineInputDisplay.pausedByValue": "Paused by {value}",
   "machineInputDisplay.progressFromName": "Progress from {name}",
