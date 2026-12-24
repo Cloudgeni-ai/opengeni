@@ -3104,6 +3104,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/codemode/catalog",
     "request": [],
+    "query": [
+      "tool"
+    ],
     "response": []
   },
   {
