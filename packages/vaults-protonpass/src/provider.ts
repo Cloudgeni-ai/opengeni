@@ -466,7 +466,8 @@ function sshKeyPlan(title: string, fields: readonly ProviderWriteField[]): Creat
   for (const { field, part } of details) {
     const value = textOnly(field, field.name);
     if (value.trim() && !sameSshKeyDetail(part, value, derived)) {
-      refuse(
+      throw new VaultProviderError(
+        "provider_conflict",
         `Proton Pass works out "${field.name}" from the private key and cannot store this one; leave it out`,
       );
     }

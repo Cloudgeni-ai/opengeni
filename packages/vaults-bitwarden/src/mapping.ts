@@ -830,7 +830,18 @@ export function updateRequest(
     throw new WriteRefused("provider_conflict", "Only Bitwarden logins have websites");
   }
 
-  for (const field of write.fields) {
+  /** A field this write removes leaves its name to a new one. */
+  const freeName = (id: string) => {
+    const freed = givenNames.get(id) ?? byId.get(id)?.name;
+    if (freed !== undefined) names.delete(nameKey(freed));
+  };
+
+  // New fields go last, when every name this write frees is free.
+  const changes = [
+    ...write.fields.filter((field) => field.externalFieldId !== undefined),
+    ...write.fields.filter((field) => field.externalFieldId === undefined),
+  ];
+  for (const field of changes) {
     const id = field.externalFieldId;
     // Attachments are added, replaced and removed by the provider after this update.
     if (field.kind === "file" || id?.startsWith(ATTACHMENT_FIELD_PREFIX)) continue;
@@ -884,13 +895,17 @@ export function updateRequest(
     }
     const slot = slots.find((candidate) => candidate.id === id);
     if (slot) {
-      if (field.remove) setSlot(slot, null);
-      else if (field.value !== undefined) setSlot(slot, field.value);
+      if (field.remove) {
+        setSlot(slot, null);
+        freeName(id);
+      } else if (field.value !== undefined) setSlot(slot, field.value);
       continue;
     }
     if (id === NOTES_FIELD_ID) {
-      if (field.remove) notes = null;
-      else if (field.value !== undefined) notes = encryptString(field.value, key);
+      if (field.remove) {
+        notes = null;
+        freeName(id);
+      } else if (field.value !== undefined) notes = encryptString(field.value, key);
       continue;
     }
     const target = byId.get(id);
@@ -900,6 +915,7 @@ export function updateRequest(
     }
     if (field.remove) {
       removed.add(existing.index);
+      freeName(id);
       continue;
     }
     const entry = fields[existing.index]!;

@@ -826,7 +826,7 @@ describe("Bitwarden adapter beyond the contract", () => {
     }
   });
 
-  test("a name freed in the same write is saved for the new field or refused, never lost", async () => {
+  test("a name freed in the same write is saved for the new field", async () => {
     const fake = await FakeBitwarden.create();
     const { provider } = await connect(fake);
     const id = fake.addCipher({
@@ -844,7 +844,6 @@ describe("Bitwarden adapter beyond the contract", () => {
       (item) => item.externalItemId === id,
     )!;
     const { externalFieldId } = listed.fields.find((field) => field.name === "pin")!;
-    const before = structuredClone(fake.ciphers.get(id)!);
     const write = (freed: { name: string; renamed?: true; remove?: true; value?: string }) =>
       provider.writeItem(context(), PERSONAL_VAULT_ID, {
         externalItemId: id,
@@ -856,22 +855,79 @@ describe("Bitwarden adapter beyond the contract", () => {
           { name: "pin", kind: "concealed", value: "new" },
         ],
       });
-    await expect(write({ name: "pin", remove: true })).rejects.toMatchObject({
-      code: "provider_conflict",
-    });
-    expect(fake.ciphers.get(id)!).toEqual(before);
-    await write({ name: "code", renamed: true, value: "kept" });
-    expect(
+    const stored = () =>
       fake.ciphers
         .get(id)!
         .fields.map((field: { name: string; value: string }) => [
           decryptString(field.name, fake.userKey),
           decryptString(field.value, fake.userKey),
-        ]),
-    ).toEqual([
+        ]);
+    await write({ name: "pin", remove: true });
+    expect(stored()).toEqual([["pin", "new"]]);
+    await write({ name: "code", renamed: true, value: "kept" });
+    expect(stored()).toEqual([
       ["code", "kept"],
       ["pin", "new"],
     ]);
+  });
+
+  test("a built-in field removed by id and added again in one write holds the new value", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    const seed = "otpauth://totp/Door?secret=JBSWY3DPEHPK3PXP";
+    const create = (item: Omit<Parameters<typeof provider.writeItem>[2], "websites">) =>
+      provider.writeItem(context(), PERSONAL_VAULT_ID, { ...item, websites: [] });
+    const login = await create({
+      name: "Door",
+      type: "login",
+      fields: [
+        { name: "username", kind: "text", value: "me" },
+        { name: "password", kind: "concealed", value: "old" },
+        { name: "one-time password", kind: "totp", value: seed },
+        { name: "notes", kind: "text", value: "old note" },
+      ],
+    });
+    const card = await create({
+      name: "Card",
+      type: "card",
+      fields: [
+        { name: "number", kind: "concealed", value: "4111111111111111" },
+        { name: "expiry month", kind: "text", value: "12" },
+      ],
+    });
+    const listed = async (id: string) =>
+      (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+        (item) => item.externalItemId === id,
+      )!;
+    for (const { externalItemId: id } of [login, card]) {
+      for (const { externalFieldId, name, kind } of (await listed(id)).fields) {
+        for (const reverse of [false, true]) {
+          const item = await listed(id);
+          const value = kind === "totp" ? seed.replace("JBSW", "KBSW") : reverse ? "7" : "8";
+          const fields = [
+            { externalFieldId, name, kind, remove: true as const },
+            { name, kind, value },
+          ];
+          await provider.writeItem(context(), PERSONAL_VAULT_ID, {
+            externalItemId: id,
+            name: item.name,
+            type: item.type,
+            websites: [],
+            fields: reverse ? fields.reverse() : fields,
+          });
+          const after = await listed(id);
+          expect(after.fields.map((field) => [field.externalFieldId, field.name])).toEqual(
+            item.fields.map((field) => [field.externalFieldId, field.name]),
+          );
+          const [stored] = await provider.readFields(context(), PERSONAL_VAULT_ID, id, [
+            externalFieldId,
+          ]);
+          expect(JSON.stringify(stored!.material)).toContain(
+            kind === "totp" ? "KBSWY3DPEHPK3PXP" : value,
+          );
+        }
+      }
+    }
   });
 
   test("the last of several changes to one field decides its name and value", async () => {

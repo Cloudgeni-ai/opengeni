@@ -902,9 +902,18 @@ describe("writes", () => {
       password.value = [...value];
       const before = structuredClone(record.data);
       for (const freed of [
-        { externalFieldId, name, kind: "concealed", remove: true },
-        { externalFieldId, name: "moved", renamed: true, kind: "concealed", value: "kept" },
-      ] as const) {
+        // A standard field can be removed and filled again; see the next test.
+        ...(externalFieldId === pin
+          ? [{ externalFieldId, name, kind: "concealed", remove: true } as const]
+          : []),
+        {
+          externalFieldId,
+          name: "moved",
+          renamed: true,
+          kind: "concealed",
+          value: "kept",
+        } as const,
+      ]) {
         const added = { name, kind: "concealed", value: "new" } as const;
         for (const fields of [
           [freed, added],
@@ -922,6 +931,65 @@ describe("writes", () => {
           expect(error.code).toBe("provider_conflict");
           expect(fake.records.get(login)!.data).toEqual(before);
         }
+      }
+    }
+  });
+
+  test("a standard field removed by id and added again in one write holds the new value", async () => {
+    const { fake, provider, rw, login } = await world();
+    const listed = async (id: string) =>
+      (await provider.listItems(ctx(), rw)).find((item) => item.externalItemId === id)!;
+    const card = await provider.writeItem(ctx(), rw, {
+      name: "Card",
+      type: "card",
+      websites: [],
+      fields: [
+        { name: "number", kind: "concealed", value: "4111111111111111" },
+        { name: "expiry month", kind: "text", value: "12" },
+        { name: "expiry year", kind: "text", value: "2030" },
+      ],
+    });
+    fake.records.get(login)!.data.notes = "old note";
+    const saves = [
+      [login, "username", "someone", "someone else"],
+      [login, "password", "new password", "newer password"],
+      [login, "notes", "new note", "newer note"],
+      [card.externalItemId, "number", "5555555555554444", "378282246310005"],
+      [card.externalItemId, "expiry month", "1", "11"],
+    ] as const;
+    for (const [id, name, first, second] of saves) {
+      for (const reverse of [false, true]) {
+        const value = reverse ? second : first;
+        const item = await listed(id);
+        const { externalFieldId, kind } = item.fields.find((field) => field.name === name)!;
+        const others = item.fields.filter((field) => field.name !== name && field.kind !== "file");
+        const read = async () =>
+          (
+            await provider.readFields(
+              ctx(),
+              rw,
+              id,
+              others.map((field) => field.externalFieldId),
+            )
+          ).map((field) => field.material);
+        const before = await read();
+        const fields = [
+          { externalFieldId, name, kind, remove: true as const },
+          { name, kind, value },
+        ];
+        await provider.writeItem(ctx(), rw, {
+          externalItemId: id,
+          name: item.name,
+          type: item.type,
+          websites: item.websites,
+          fields: reverse ? fields.reverse() : fields,
+        });
+        const after = await listed(id);
+        const field = after.fields.find((candidate) => candidate.name === name)!;
+        expect(field.externalFieldId).toBe(externalFieldId);
+        const [stored] = await provider.readFields(ctx(), rw, id, [externalFieldId]);
+        expect(stored!.material).toMatchObject({ value });
+        expect(await read()).toEqual(before);
       }
     }
   });

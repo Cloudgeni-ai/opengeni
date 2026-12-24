@@ -781,9 +781,10 @@ function setEntryValue(
 /**
  * Applies a field patch to a fetched record in place. Untouched fields are
  * preserved; custom fields can be removed, standard fields are emptied.
- * A field without an id is new: it fills an empty field of its name, but
- * never changes one that holds a value (that can be another mirrored field) or
- * that this write also changes or removes by its id.
+ * A field without an id is new: it fills an empty field of its name, or a
+ * standard one that this write removes by its id. It never changes one that
+ * keeps its value (that can be another mirrored field) or that this write also
+ * changes by its id.
  */
 export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void {
   const data = recordData(record);
@@ -793,8 +794,17 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   const marker = markerForPatch(data, item);
   const mapped = mapRecord(record).fields;
   const removals = new Set<number>();
-  const changedById = new Set(item.fields.map((field) => field.externalFieldId));
+  // Per field this write names by its id: whether its last change removes it.
+  const changedById = new Map<string, boolean>();
   for (const field of item.fields) {
+    if (field.externalFieldId) changedById.set(field.externalFieldId, field.remove === true);
+  }
+  // New fields go last, when the ones this write removes are empty.
+  const changes = [
+    ...item.fields.filter((field) => field.externalFieldId),
+    ...item.fields.filter((field) => !field.externalFieldId),
+  ];
+  for (const field of changes) {
     const standard = standardVaultFieldName(item.type, field.name);
     const target = field.externalFieldId
       ? mapped.find((candidate) => candidate.externalFieldId === field.externalFieldId)
@@ -815,8 +825,13 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
     }
     const source = target.source;
     if (source.kind === "file") unavailable("Keeper files cannot be changed from here");
+    // Removing a custom field takes its whole entry, so nothing can go in it.
+    const emptied =
+      changedById.get(target.externalFieldId) === true &&
+      !(source.kind === "field" && source.list === "custom" && !source.prop);
     if (
       !field.externalFieldId &&
+      !emptied &&
       (target.value !== "" || changedById.has(target.externalFieldId))
     ) {
       throw new VaultProviderError(

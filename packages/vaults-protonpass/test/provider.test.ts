@@ -836,7 +836,8 @@ describe("writes", () => {
       })),
     ]) {
       const error = await errorOf(provider.writeItem(ctx(), RW, item));
-      expect([item.name, error.code]).toEqual([item.name, "provider_unavailable"]);
+      const code = item.name.startsWith("ssh other") ? "provider_conflict" : "provider_unavailable";
+      expect([item.name, error.code]).toEqual([item.name, code]);
     }
     expect(fake.log()).toEqual([]);
   });
