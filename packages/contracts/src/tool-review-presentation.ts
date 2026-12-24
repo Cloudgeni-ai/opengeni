@@ -297,7 +297,12 @@ export function toolReviewFields(
     const original = toolReviewFields(args, { ...context, email: undefined });
     const fields = [
       ...email,
-      ...original.fields.filter((field) => !EMAIL_ARGUMENT_PATHS.has(field.path)),
+      ...original.fields.filter(
+        (field) =>
+          !EMAIL_ARGUMENT_PATHS.has(field.path) &&
+          // A review saved before the prepared email named it still shows the call's own.
+          (field.path !== "/replyTo" || !context.email?.replyTo?.trim()),
+      ),
     ];
     return {
       fields: fields.slice(0, 16),
@@ -788,7 +793,6 @@ const EMAIL_ARGUMENT_PATHS = new Set([
   "/to",
   "/cc",
   "/bcc",
-  "/replyTo",
   "/subject",
   "/body",
   "/textBody",
