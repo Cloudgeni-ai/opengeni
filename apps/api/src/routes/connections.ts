@@ -496,6 +496,18 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
               movesCredential(existing, payload))
           )
             throw new MissingPermissionRefusal("connections:write");
+          // The row is locked, so a caller who read an older version is told
+          // instead of overwriting the newer one. Model keys check their own.
+          if (
+            existing &&
+            payload.expectedVersion !== undefined &&
+            payload.expectedVersion !== existing.version &&
+            !workspaceProviderApiKeyConnectionKind(existing)
+          ) {
+            throw new HTTPException(409, {
+              message: "connection changed; reload before updating it",
+            });
+          }
           if (existing && isOpenGeniSlackBotConnection(existing)) {
             // The workspace Slack bot is workspace configuration, like its install.
             requireWorkspaceIntegrationAdministration(grant);

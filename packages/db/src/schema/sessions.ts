@@ -550,6 +550,12 @@ export const sessions = pgTable(
     contentArchiveStateIndex: index("sessions_content_archive_state_idx")
       .on(table.contentArchiveState, table.contentArchiveStartedAt)
       .where(sql`${table.contentArchiveState} is not null`),
+    // The idle archive lists live chats in this order and stops at its limit.
+    // Stored chats are not in it, so it stays small and changes only when a chat
+    // is created, archived or stored, not on ordinary activity.
+    archiveCandidates: index("sessions_archive_candidates_idx")
+      .on(table.archivedAt, table.createdAt, table.id)
+      .where(sql`${table.contentArchiveState} is null`),
     // The session-work reconciler's inventory finds requested compactions and
     // open input waits through this; both are rare at any moment.
     pendingSessionWork: index("sessions_pending_session_work_idx")
@@ -565,31 +571,24 @@ export const sessions = pgTable(
       table.workspaceId,
       table.createdAt,
     ),
-    // Model-facing monitoring pages use exact (timestamp,id) keysets. Keep the
-    // older prefix index during rolling deploys; these composites serve both
-    // deterministic traversal and updatedAfter change scans.
+    // Model-facing monitoring pages use exact (timestamp,id) keysets. Pages in
+    // activity order read session_event_cursors instead.
+    //
+    // Keep updated_at, activity_xid, status, active_turn_id and
+    // last_input_tokens out of every index here, also out of its condition
+    // (2145, 2209 to 2212). A turn changes them many times, and PostgreSQL can only
+    // update the row in place, without an entry in every index of the table,
+    // while no index contains a changed column. New pages keep a quarter free
+    // for those updates (fillfactor 75).
     workspaceCreatedId: index("sessions_workspace_created_id_idx").on(
       table.workspaceId,
       table.createdAt.desc(),
       table.id.desc(),
     ),
-    workspaceUpdatedId: index("sessions_workspace_updated_id_idx").on(
-      table.workspaceId,
-      table.updatedAt.desc(),
-      table.id.desc(),
-    ),
-    workspaceCreatorUpdatedId: index("sessions_workspace_creator_updated_id_idx").on(
+    workspaceCreator: index("sessions_workspace_creator_idx").on(
       table.workspaceId,
       table.createdByKind,
       table.createdBySubjectId,
-      table.updatedAt.desc(),
-      table.id.desc(),
-    ),
-    workspaceActivityXid: index("sessions_workspace_activity_xid_idx").on(
-      table.workspaceId,
-      table.activityXid.desc(),
-      table.updatedAt.desc(),
-      table.id.desc(),
     ),
     ownerOrganizationMembership: foreignKey({
       name: "sessions_owner_organization_membership_fk",

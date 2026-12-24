@@ -67,6 +67,36 @@ integration(
         ],
         pgEnv,
       );
+      // An index on a second disk, which a recovery server need not have.
+      const tablespace = join(root, "tablespace");
+      mkdirSync(tablespace, { mode: 0o700 });
+      invoke(
+        "psql",
+        ["-d", "source", "-c", `CREATE TABLESPACE second LOCATION '${tablespace}'`],
+        pgEnv,
+      );
+      invoke(
+        "psql",
+        [
+          "-d",
+          "source",
+          "-c",
+          "CREATE INDEX records_body ON records (md5(body)) TABLESPACE second",
+        ],
+        pgEnv,
+      );
+      const indexTablespace = (db: string) =>
+        invoke(
+          "psql",
+          [
+            "-d",
+            db,
+            "-Atc",
+            "SELECT coalesce(tablespace, 'default') FROM pg_indexes WHERE indexname = 'records_body'",
+          ],
+          pgEnv,
+        ).trim();
+      expect(indexTablespace("source")).toBe("second");
       const password = join(root, "restic-password");
       writeFileSync(password, "integration password\n", { mode: 0o600 });
       const services = join(root, "pg_service.conf");
@@ -131,6 +161,7 @@ integration(
       const restored = cli("restore", restoreArgs);
       expect(restored.stderr).toBe("");
       expect(restored.status).toBe(0);
+      expect(indexTablespace("recovery")).toBe("default");
       expect(
         invoke(
           "psql",
@@ -352,6 +383,7 @@ integration(
       const orderedRestore = cli("restore", orderedArgs);
       expect(orderedRestore.stderr).toBe("");
       expect(orderedRestore.status).toBe(0);
+      expect(indexTablespace("ordered")).toBe("default");
       const query = (db: string, sql: string) =>
         invoke("psql", ["-d", db, "-Atc", sql], pgEnv).trim();
       const fingerprint =

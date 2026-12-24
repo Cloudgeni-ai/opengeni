@@ -84,7 +84,7 @@ the rollout. TODO: relax the inert prefix only after forward-compatible
 readiness is already running in production, not when first deploying that fix.
 
 Only rolling migrations accepted by the concurrent-index or batched-backfill
-parser can be eligible. Non-unique concurrent indexes are eligible automatically.
+parser can be eligible. Non-unique concurrent indexes, and concurrent drops, are eligible automatically.
 A unique concurrent index or batched backfill needs `-- opengeni:post-release`;
 add it **only when the new code tolerates the index being absent or the backfill
 being incomplete**. Never mark ordinary DDL, tables, columns, grants, functions,
@@ -196,6 +196,10 @@ and parseable, but does not bound these waits. Ordinary migration DDL uses the
 runner's short lock waits (below). A failed or interrupted concurrent build is never
 treated as applied: the next attempt drops an invalid index concurrently and
 rebuilds it before the migration receipt is written. No reader is cancelled.
+To drop an index of a hot table, put `DROP INDEX CONCURRENTLY IF EXISTS` for that
+one index, without a schema, under the same directive. An ordinary `DROP INDEX`
+takes `ACCESS EXCLUSIVE` on the table, so traffic queues behind it while it waits
+for open transactions.
 
 **Ordinary migrations retry short lock waits.** An ordinary file runs as one
 transaction with its ledger row. Each lock waits at most 300 ms; a file that

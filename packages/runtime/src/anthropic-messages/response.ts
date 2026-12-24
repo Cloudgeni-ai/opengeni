@@ -134,16 +134,20 @@ export function anthropicResponse(
           ...(names.get(block.name)?.namespace
             ? { namespace: names.get(block.name)!.namespace }
             : {}),
-          arguments: JSON.stringify(
-            withLinkedReplyCitations(
-              names.get(block.name)?.name ?? block.name,
-              object(block.input),
-              () => [
-                ...(options.requestSearchResults?.() ?? []),
-                ...anthropicSearchResultSources(content.slice(0, index)),
-              ],
-            ),
-          ),
+          // A string is what Claude wrote when it was no JSON object.
+          arguments:
+            typeof block.input === "string"
+              ? block.input
+              : JSON.stringify(
+                  withLinkedReplyCitations(
+                    names.get(block.name)?.name ?? block.name,
+                    object(block.input),
+                    () => [
+                      ...(options.requestSearchResults?.() ?? []),
+                      ...anthropicSearchResultSources(content.slice(0, index)),
+                    ],
+                  ),
+                ),
           status: "completed",
         });
         break;

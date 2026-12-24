@@ -29,6 +29,7 @@ export const SESSION_HEADER_PARTS = [
   "agent",
   "model",
   "accessKey",
+  "neverArchive",
 ] as const;
 
 export type SessionHeaderPart = (typeof SESSION_HEADER_PARTS)[number];
