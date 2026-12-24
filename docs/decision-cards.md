@@ -31,7 +31,8 @@ several open cards knows which one was answered.
 | `away` | The person put it away until a time they chose. The agent is not told. |
 | `with_agent` | Answered; the turn that carries the answer has not ended. |
 | `done` | Answered, and that turn ended. `failed` says when it stopped without finishing. |
-| `withdrawn` | The agent took it back. |
+| `assumed` | Nobody answered, and the agent went on with what the card said it would. |
+| `withdrawn` | The agent took it back; `withdrawnBecause` says why. |
 
 `with_agent` and `done` are read from the turn, never stored, so they can't
 disagree with the chat. A queued answer the person deletes, or takes back to
@@ -55,6 +56,35 @@ can't help, answering again with a new id does.
 
 A queued answer the person takes back is deleted, also when the agent has posted
 the card again meanwhile.
+
+## Going on without an answer
+
+An agent that can carry on says so on the card: `assume` holds what it goes with
+(`pick`, and `choiceId` when that is one of the choices) and, when it wants, the
+time (`at`). A decision has to say what happens without an answer, in
+`ifYouWait` or `assume`.
+
+At `at` the server closes the card as `assumed` and wakes the agent with an
+update that repeats what to go with. Both happen in one transaction under the
+card's row lock, so an answer in the same second either comes first, and nothing
+is assumed, or is a correction. An agent that goes on earlier closes the card
+itself: `withdraw` with `chose`. The card then keeps `assumed`: what it went
+with, when, and whether that was `early`.
+
+The person can still answer an assumed card. Their answer reaches the chat as an
+ordinary message whose `modelContext` also says what the agent had gone on with.
+
+Time never gives permission. A card with a `draft` can't have `assume`, and the
+agent can't pass `chose` for one. An archived chat's cards wait until it is
+restored; a cancelled chat's close without waking anything. When the person has
+stopped the chat, the update waits and reaches the agent with its next turn.
+
+The worker asks for the cards that are due every ten seconds
+(`decision-card-assumptions`). The routine that lists them is installed without
+permission to run it, because the release before it would not start next to one
+that can run. Until a later release grants it, `post` refuses a card with `at`,
+so none promises a time that nothing keeps. The agent then leaves `at` out and
+closes the card itself.
 
 ## The order
 
@@ -133,8 +163,9 @@ back, and when a new version of it has a higher priority: once per revision
 (`decisionCardAlerts`). Everything else waits quietly in the stack, also when it
 lands first. A card the person put away alerts when it returns, whatever its
 priority. Changing only the priority alerts nobody. Answering, withdrawing or putting the
-card away drops an alert no phone has received, and rewording the card changes
-what that alert says. Just before it is sent, the alert is checked once more as
+card away drops an alert no phone has received. So does a priority that no longer
+calls for one, but not the alert of a card the person put away. Rewording the
+card changes what the alert says. Just before it is sent, the alert is checked once more as
 its person: a deleted chat, a workspace they left, or one that turned cards off
 sends nothing. An FYI never alerts. Something that can't wait for the person to
 look needs a call.
@@ -157,14 +188,30 @@ dates. Screens only draw it.
   screen and says so. The store binds an answer, a pick and spoken words to the
   version of the card the person had in front of them, and sends none of them
   for another; what they wrote or said stays on the card, unsent.
-- Unsent words belong to a card and stay on the device until the person sends or
-  erases them, or the card is finished: also when the app is closed, the card is
-  put away, or a button or somebody else answered it. Signing out of the phone
+- An answer that didn't count is always told: which card, what the person
+  answered, what happened instead, and their own words to copy. It stays until
+  they dismiss it. Where both don't fit, the next card waits behind it.
+- A press, a swipe or a key counts only on a card that had been in its place for
+  600 ms when it began. The second half of a double press answers nothing.
+- Words written on a card go along with whatever button answers it, and the line
+  with Undo says both. A person who has written "only after the backup" and
+  presses yes must not have said yes without it.
+- Until then they belong to the card and stay on the device until the person
+  erases them or the card is finished: also when the app is closed, the card is
+  put away, or somebody else answered it. Signing out of the phone
   app says how many cards have any, and deletes them.
 - The stack is read with the inbox. Where nobody has cards on, a timer asks only
   every five minutes, and a hint that something changed asks at once.
-- What isn't a card yet (tool approvals, questions, notifications) stays one tap
-  away and says so above the cards.
+- An agent's question, an approval, access it needs and a paused chat stand in the
+  stack in their chat's own form, with that form's buttons. An answer in either
+  place settles both. Approvals take buttons only, never a swipe or a key.
+- An email that waits for approval can be edited on its card. The person's version
+  goes out exactly as written, when the five seconds to undo are over. Until then
+  it is only in that window: closed before, nothing is sent and the card still
+  waits. If somebody else decided first, or the agent changed the email, the
+  person is told and keeps their words.
+- What isn't a card (finished replies, billing, notifications) stays one tap away
+  and says so above the cards. Nothing counts twice.
 
 The phone app's Inbox is the stack where cards are on
 (`packages/react-native/src/decision-cards/`, `apps/mobile/app/inbox.tsx`). A
@@ -172,6 +219,23 @@ swipe right gives the card's suggested answer and left its refusal; the drag
 runs on the UI thread. `react-native-gesture-handler` is a peer dependency of
 that entry point alone. `opengeni://lab-cards` shows the stack over fixture
 data, without a server.
+
+The web Inbox is the same stack
+(`packages/react/src/app/components/decision-cards/`,
+`apps/web/src/routes/inbox.tsx`), with the list beside the cards where there is
+room. It takes keys as well, but none while the person is writing or a dialog
+is open. A finger can swipe, a mouse can't, so text can be selected. The
+sidebar's Inbox count and the desktop app's Dock count are the decisions that
+wait, requests included, plus what isn't a card. The desktop app notifies on the same terms as
+a phone; a click on the notification opens the card. The ui-kit's "Decision
+cards" page shows every state over fixture data.
+
+A chat says in its own timeline what its agent asked and what the person
+answered (`packages/react/src/timeline/projection/decision-cards.ts`), on web and
+phone. The line opens the card while it still waits for the person reading it.
+
+One setting: a workspace admin turns cards on under the workspace's General
+settings.
 
 ## The agent's tool
 
@@ -185,9 +249,11 @@ person's own, and `list` gives the reason another agent changed it for. When a
 new or changed card is posted, `phoneAlerted` is true only if an alert is on its way to a phone of the
 person the agent works for.
 `list` returns the top of their cards from this workspace and the chat's own latest cards with their
-newest answers, long ones shortened, and counts what it leaves out. Every write
-is held to the turn that made the call, so an attempt that was replaced changes
-nothing.
+newest answers, long ones shortened, and counts what it leaves out. Questions,
+approvals, access and paused goals stand in the same list; `kind` tells them
+apart. `priority` moves one of them by its `cardId`, with a reason.
+`answer` refuses them: only the person answers those. Every write is held to the
+turn that made the call, so an attempt that was replaced changes nothing.
 
 `answer` records what the person told the agent in a message, for a card of its
 own chat or of another chat in the workspace. The answer is kept as the
@@ -197,7 +263,10 @@ agent can answer them. Reading and answering cards are no app actions either
 
 ## One stack for everything that needs the person
 
-Status: designed, not built. Everything here applies only where
+Status: cards an agent can go on without (`assume`) are built, and so are the
+list of everything that waits, its order and its alerts (`packages/db/src/decision-cards/requests.ts`)
+and what agents are told about it. Edited approvals and the apps are designed only.
+Everything here applies only where
 `decisionCardsEnabled` is on. Where it is off, the tools, instructions, model
 requests, events, API answers and packaged chat stay as they are. An embedding
 product that wants the stack asks for it in its own code; the packaged chat never
@@ -223,7 +292,9 @@ list below the stack.
 Only the first row is a decision card. The others are already inbox items
 (`needsYou`), and stay the only record of themselves: the stack reads them and
 shows them as cards. `GET /v1/decision-cards` returns them in the same list and
-order as cards, with `request` set:
+order as cards, with `request` set. Only a client that asks for them gets them
+(`?requests=true`), since an older one would answer a request as if it were a
+card:
 
 ```ts
 request: {
@@ -240,7 +311,8 @@ The app reads the rest where the chat reads it: the question from
 the frame, the order and Undo; the middle and the buttons are the same component
 as in the chat, so the two never say different things. An item leaves the stack
 when its record settles, whoever settled it and wherever: app, chat, Slack, a
-phone notification, voice or expiry.
+phone notification, voice or expiry. Only what still waits is listed; the app
+keeps what it saw settle under Earlier until it reads the list again.
 
 A chat that has another item in the stack doesn't show its paused goal as well.
 
@@ -248,21 +320,23 @@ A chat that has another item in the stack doesn't show its paused goal as well.
 
 The agent chooses, and both tools say when:
 
-- **It can go on:** a card. `assume` says what it goes with if nobody answers, and
-  when: `{ pick, choiceId?, at? }`. The card shows "Otherwise: A, today at 15:00".
-- **It must wait:** `request_human_input`. The turn stands still, as today.
+- **It can go on:** a card with `assume` (see "Going on without an answer"). It
+  shows "Otherwise: A, today at 15:00".
+- **It must wait:** `request_human_input`. The turn stands still, as today. Where
+  the chat's agent has `decision_card`, the question tool also says so and takes a
+  `priority` with a reason. A chat keeps the question tool its prompt epoch began
+  with (`question-tool-cards.ts` in the worker), so turning cards on or off never
+  costs a running chat its prompt cache.
+- **It is a password, key or code:** `request_human_input` with a secret question,
+  whether or not the agent can go on. A card's answer is a message in the chat.
 - **It no longer matters:** `withdraw` with `because`, one line the person can
   read under Earlier.
 
-At `at` the server closes the card as `assumed` and wakes the agent with an
-update that says what to go with. If the agent goes on earlier, it closes the card
-itself: `withdraw` with `chose`. Either way the card moves to Earlier with "Went
-with A" and a Change button. An answer given there reaches the chat as one message
-that says both what the agent had gone on with and what the person now chose.
+A card its agent went on without moves to Earlier with "Went with A" and a Change
+button.
 
-Time never gives permission. A card with a `draft` can't have `assume`, a tool
-call that needs approval still asks when the agent makes it, and an approval that
-runs out of time is a no.
+Time never gives permission here either: a tool call that needs approval still
+asks when the agent makes it, and an approval that runs out of time is a no.
 
 ### Approvals and email
 
@@ -298,23 +372,53 @@ card shows it as a reference, never the value behind it.
 
 A person may just write their answer in the chat. When a message of theirs starts
 a turn in a chat with waiting cards, the agent is told which they are (key and
-title only, after everything already sent to the model). It records the answer with their own
-words (`answer`, `theirWords`), and the card shows "Answered for you" with the quote and Take back. Take back makes
-the card wait again and tells the agent. No model reads replies to find questions:
-the tool text says that a decision belongs on a card, with a short mention in
-the reply.
+title only, at most five, after everything already sent to the model, and once for
+the same cards; `waiting-cards-line.ts` in the worker). A card's own answer doesn't
+count as such a message, and an FYI, another person's card and one posted after the
+message are not named. It records the answer with their own words (`answer`,
+`theirWords`). The card then stands under "Answered for you", with the quote and
+Take back. No model reads replies to find questions: the tool text says that a
+decision belongs on a card, with a short mention in the reply.
+
+**Take back** (`POST …/decision-cards/{cardId}/answers/{answerId}/take-back`) is for
+the person the agent answered for, and only for an answer an agent gave. In one
+transaction the card waits for them again where it stood, and its own chat gets a
+message that says to stop, undo what it did where that is safe and tell them what
+stays done. The answer stays on the card with `takenBackAt`, and `list` shows agents
+`theyTookBack`, so none records it again.
+
+- When the agent had gone on without an answer first, the card is back at what it
+  chose, and the person can change that.
+- When the time in `assume.at` passed meanwhile, the card waits without a time. The
+  agent has just been told to stop, so nothing goes on by itself.
+- The card alerts no phone: the person is looking at it.
+- Doing it again changes nothing. A card that has moved on since is refused with a
+  409 and the card as it is now. The apps then say what stands on it: a newer
+  answer, or that the agent changed the card or no longer needs it.
+- The message can be removed from the chat's queue before the agent reads it
+  (`taken_back_turn_id`). Nothing was taken back then: the card is answered again,
+  unless it was asked anew, answered or gone on with since. Taking it back once
+  more sends a new message.
 
 ### Order, alerts and the count
 
 Approvals, waiting questions and access start at priority 3: work stands still. The
 person can choose another. An agent can too, with a reason they see: on the
 question itself, and with `action priority` for another chat's item. The number is
-kept on the inbox item.
+kept beside the request (`decision_request_priorities`), one for everyone it asks
+and one for each person who chose their own. The choice ends with the request, so the next
+paused goal, or an approval whose call id comes back, starts at 3 again; for an
+account to connect it lasts until the account is connected, since every turn takes
+that card back and posts it again. The person puts a request away with the inbox's
+own snooze, through the same `PATCH` as a card.
 
-One rule alerts phones for all of them (`decisionCardAlerts`): priority 5 or 4, when
-it is new, comes back or got more pressing. An approval, or a question the turn
-waits on, also alerts at 3 when the person wrote in that chat during the last 30
-minutes: they are working with it, and it stands still. One item alerts once,
+One rule alerts phones for all of them: priority 5 or 4 when it is new. An
+approval, a question the turn waits on or an account to connect also alerts at 3
+when the person wrote, answered or approved something in that chat, or in the one
+that started it, during the last 30 minutes: they are working with it, and it
+stands still (`decisionRequestAlerts`). The alert is
+queued as before cards and checked against this rule just before it is sent. When
+one event asks several things, the most pressing decides. One item alerts once,
 whichever way it is shown.
 
 The badge counts what waits in the stack and needs an answer.

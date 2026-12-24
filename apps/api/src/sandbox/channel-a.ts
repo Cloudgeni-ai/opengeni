@@ -80,6 +80,7 @@ import {
   type RoutingSandboxSession,
   SandboxChannelAService,
   SandboxDirectOperationAbandonedError,
+  TurnSandboxCommandCancelledError,
   agentErrorToControlError,
   buildSelfhostedBackendSession,
   establishSandboxSessionFromEnvelope,
@@ -427,10 +428,12 @@ async function withChannelAOperation<T>(
       fileSystemAuthority.backendKind === "selfhosted"
         ? fileSystemAuthority.activeEpoch
         : (lease?.leaseEpoch ?? fileSystemAuthority.activeEpoch);
+    const operationSignal = operationSignalFor(ctx.waitSignal, budget);
     const service = new SandboxChannelAService({
       session: scopedSession as ChannelASession,
       workspaceRoot: fileSystemAuthority.root,
       leaseEpoch: fileSystemEpoch,
+      signal: operationSignal,
       ...(fileSystemAuthority.backendKind === "selfhosted"
         ? { providerPathMode: "workspace-relative" as const, fileReadScope: "machine" as const }
         : {}),
@@ -452,6 +455,10 @@ async function withChannelAOperation<T>(
         budget.trackControllerRequest,
         machineControllerFailures,
       ),
+    }).catch((error: unknown) => {
+      // A stopped Git read fails for the reason the request itself stopped.
+      if (error instanceof TurnSandboxCommandCancelledError) operationSignal.throwIfAborted();
+      throw error;
     });
     // The direct request has accepted the result in memory. Finalize every
     // Connected Machine backend the routing proxy reached so a mid-request

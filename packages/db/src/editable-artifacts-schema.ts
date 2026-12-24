@@ -130,6 +130,8 @@ export const editableArtifacts = pgTable(
       .default("workspace_shared"),
     /** The person who may change the audience; required for Only me. */
     ownerSubjectId: text("owner_subject_id"),
+    /** Kinds of content the Office import left out, as short codes; null when none. */
+    importLeftOut: jsonb("import_left_out").$type<readonly string[]>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

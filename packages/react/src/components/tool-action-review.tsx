@@ -37,6 +37,7 @@ import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import {
   REVIEW_CLAMP_LINES,
   reviewConsequenceIcon,
+  fitsBesideLabel,
   reviewFacts,
   reviewFieldLines,
   type ReviewConsequenceIcon,
@@ -56,6 +57,7 @@ import {
   DecisionButton,
   decisionCardClass,
   decisionCardPad,
+  useDecisionFrame,
 } from "./decision-card";
 import { useDecisionPress, useDecisionRequest } from "./decision-press";
 import { EditedText, EditNotes, EditReferences, EmailEditor } from "./tool-review-edit";
@@ -303,9 +305,13 @@ export function ToolReviewFrame({
   bare?: boolean | undefined;
 } & Omit<HTMLAttributes<HTMLElement>, "title">) {
   const waiting = tone === "waiting";
-  const fit = useContext(ReviewFit) && !bare;
+  const around = useDecisionFrame();
+  const frame = bare ? null : around;
+  // A frame scrolls the whole card under its buttons, title and all.
+  const fit = useContext(ReviewFit) && !bare && !frame;
   const stack = useContext(ApprovalStack);
   const chrome = bare ? null : stack;
+  const pad = frame?.pad ?? decisionCardPad;
   const hasFooter = Boolean(footer || chrome?.failure);
   return (
     <article
@@ -314,9 +320,10 @@ export function ToolReviewFrame({
       className={cn(
         "min-w-0 text-og-fg",
         fit && "flex min-h-0 flex-col",
+        frame && "flex flex-col",
         !bare &&
           (waiting
-            ? decisionCardClass
+            ? (frame?.surface ?? decisionCardClass)
             : "og-root @container/decision overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1"),
         rest.className,
       )}
@@ -326,7 +333,7 @@ export function ToolReviewFrame({
           "flex min-w-0 flex-col",
           fit && "shrink-0",
           fit && children && "pb-3",
-          bare ? "pb-1" : cn(decisionCardPad, "pt-3.5", !children && !hasFooter && "pb-4"),
+          bare ? "pb-1" : cn(pad, "pt-3.5", !children && !hasFooter && "pb-4"),
         )}
       >
         {/* The quiet status line: the state of the action and its account,
@@ -367,7 +374,11 @@ export function ToolReviewFrame({
         <h3
           tabIndex={-1}
           id={titleId}
-          className="m-0 mt-1 break-words text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden"
+          className={
+            frame
+              ? cn(frame.title, "mt-1")
+              : "m-0 mt-1 break-words text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden"
+          }
         >
           {title}
         </h3>
@@ -378,10 +389,7 @@ export function ToolReviewFrame({
         </ReviewScroller>
       ) : children ? (
         <div
-          className={cn(
-            "min-w-0",
-            bare ? "pt-2" : cn(decisionCardPad, "pt-3", !hasFooter && "pb-4"),
-          )}
+          className={cn("min-w-0", bare ? "pt-2" : cn(pad, "pt-3", !hasFooter && "pb-4"))}
           data-og-review-body=""
         >
           {children}
@@ -392,7 +400,7 @@ export function ToolReviewFrame({
           className={cn(
             "min-w-0",
             fit && "shrink-0",
-            bare ? "pt-3" : cn(decisionCardPad, "pb-3.5 pt-3"),
+            bare ? "pt-3" : (frame?.footer ?? cn(decisionCardPad, "pb-3.5 pt-3")),
           )}
         >
           {chrome?.failure ? <div className="mb-3">{chrome.failure}</div> : null}
@@ -467,6 +475,7 @@ function ReviewFacts({
   parts?: ReturnType<typeof editedToolReview>["parts"] | undefined;
 }) {
   const t = useOpenGeniText();
+  const framed = useDecisionFrame() !== null;
   const canOpen = Boolean(onViewDetails && review.detailsAvailable);
   const { selection, samples, moreSamples, sampleIcon, shown, hiddenFields, effects } = reviewFacts(
     canOpen ? review : { ...review, detailsAvailable: false },
@@ -583,7 +592,16 @@ function ReviewFacts({
       {shown.length > 0 ? (
         <dl className="m-0 min-w-0 space-y-3">
           {shown.map((field) => (
-            <div key={field.path} className="min-w-0" data-og-review-field="">
+            <div
+              key={field.path}
+              className={cn(
+                "min-w-0",
+                framed &&
+                  fitsBesideLabel(field) &&
+                  "grid grid-cols-[82px_minmax(0,1fr)] items-baseline gap-3 @max-[320px]/decision:block [&>dd]:mt-0",
+              )}
+              data-og-review-field=""
+            >
               <dt className="m-0 break-words text-og-xs text-og-fg-muted">{field.label}</dt>
               <dd className="m-0 mt-0.5 min-w-0 whitespace-pre-wrap break-words text-og-fg [overflow-wrap:anywhere]">
                 {field.protected ? (
@@ -849,6 +867,8 @@ export function ToolActionReviewCard({
   loading?: boolean | undefined;
 }) {
   const t = useOpenGeniText();
+  // In a frame only the buttons stay in sight; the rest is read in its place.
+  const frame = useDecisionFrame() !== null && !bare;
   // The host's words for the action, its fields, the reason and the button.
   const review = useMemo(() => wordedToolActionReview(savedReview, t), [savedReview, t]);
   const edit = useToolReviewEdit(savedReview, {
@@ -891,6 +911,35 @@ export function ToolActionReviewCard({
     ) : null;
   const reason = review.reason.trim();
   const declineOnly = actionable && !canApprove;
+  const lead =
+    detailsLink || reason || loading ? (
+      <>
+        {loading ? (
+          <span
+            role="status"
+            className="inline-flex min-w-0 items-center gap-1.5 text-og-xs text-og-fg-subtle"
+          >
+            <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-og-tw-spin" />
+            {t("approvalSurface.loadingActionDetails")}
+          </span>
+        ) : null}
+        {detailsLink}
+        {reason ? (
+          // Beside a lone Decline a plain reason is what the person
+          // reads, so it is the card's body text, not a quiet aside.
+          <span
+            className={cn(
+              "min-w-0 leading-relaxed",
+              declineOnly && reasonExplains(review)
+                ? "text-og-sm text-og-fg"
+                : "text-og-xs text-og-fg-muted",
+            )}
+          >
+            {reason}
+          </span>
+        ) : null}
+      </>
+    ) : null;
   return (
     <ToolReviewFrame
       tone={tone}
@@ -906,42 +955,7 @@ export function ToolActionReviewCard({
       data-review-status={review.status}
       footer={
         actionable ? (
-          <DecisionActions
-            pair
-            lead={
-              detailsLink || reason || loading ? (
-                <>
-                  {loading ? (
-                    <span
-                      role="status"
-                      className="inline-flex min-w-0 items-center gap-1.5 text-og-xs text-og-fg-subtle"
-                    >
-                      <LoaderCircleIcon
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 animate-og-tw-spin"
-                      />
-                      {t("approvalSurface.loadingActionDetails")}
-                    </span>
-                  ) : null}
-                  {detailsLink}
-                  {reason ? (
-                    // Beside a lone Decline a plain reason is what the person
-                    // reads, so it is the card's body text, not a quiet aside.
-                    <span
-                      className={cn(
-                        "min-w-0 leading-relaxed",
-                        declineOnly && reasonExplains(review)
-                          ? "text-og-sm text-og-fg"
-                          : "text-og-xs text-og-fg-muted",
-                      )}
-                    >
-                      {reason}
-                    </span>
-                  ) : null}
-                </>
-              ) : null
-            }
-          >
+          <DecisionActions pair lead={frame ? undefined : lead}>
             {canReject ? (
               <DeclineButton
                 busy={busy}
@@ -989,6 +1003,9 @@ export function ToolActionReviewCard({
         onViewDetails={loading ? undefined : onViewDetails}
       />
       {!actionable && detailsLink ? <div className="mt-2">{detailsLink}</div> : null}
+      {actionable && frame && lead ? (
+        <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
+      ) : null}
     </ToolReviewFrame>
   );
 }
@@ -1011,6 +1028,7 @@ export function ToolActionReviewDetails({
   const t = useOpenGeniText();
   const version = toolReviewDraftEdits(review.id);
   const ownVersion = review.status === "pending" && (!version.ok || version.edits !== null);
+  const frame = useDecisionFrame();
   // An update leads with what it changes; the values sent stay one tap away.
   const changes = initialPath === "" ? (review.changes ?? []) : [];
   const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
@@ -1070,13 +1088,20 @@ export function ToolActionReviewDetails({
   };
   return (
     <section
-      className="og-root mx-auto w-full max-w-3xl px-4 py-5 text-og-fg sm:px-6"
+      className={
+        frame
+          ? cn(frame.surface, frame.pad, "pt-1 pb-5")
+          : "og-root mx-auto w-full max-w-3xl px-4 py-5 text-og-fg sm:px-6"
+      }
       data-og-review-details=""
     >
       <button
         type="button"
         onClick={onBack}
-        className="mb-4 inline-flex min-h-11 items-center gap-2 rounded-og-md pr-2 text-og-sm text-og-fg-muted hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
+        className={cn(
+          "inline-flex min-h-11 items-center gap-2 rounded-og-md pr-2 text-og-sm text-og-fg-muted hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
+          frame ? "mb-1" : "mb-4",
+        )}
       >
         <ArrowLeftIcon className="size-4" aria-hidden="true" />
         {t("toolActionReview.backToReview")}
@@ -1085,7 +1110,10 @@ export function ToolActionReviewDetails({
         <h2
           ref={heading}
           tabIndex={-1}
-          className="m-0 min-w-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
+          className={
+            frame?.title ??
+            "m-0 min-w-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
+          }
         >
           {toolActionTitle(t, review.toolName) ?? review.title}
         </h2>

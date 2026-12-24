@@ -8,6 +8,7 @@ import {
   parseRangeAddress,
 } from "../spreadsheet-address";
 import type { CellValue } from "../spreadsheet-types";
+import { SpreadsheetSecurityError } from "../spreadsheet-xlsx-api";
 import { ADD_IMPORTED_MERGES } from "../spreadsheet/internal";
 import { SPREADSHEET_SNAPSHOT_LIMITS } from "../spreadsheet/serialized";
 import { assertRangesDoNotOverlap } from "../spreadsheet/snapshot-validation";
@@ -17,56 +18,134 @@ import {
   exportConditionalFormattings,
   importConditionalFormattings,
 } from "./conditional-formatting";
-import { exportDataValidations, importDataValidation } from "./data-validation";
+import { dataValidationReader, exportDataValidations } from "./data-validation";
 import { exportImages, importImages } from "./images";
 import { assertSafeFormula, securityError } from "./package-parts";
 import { exportTables, importTables } from "./tables";
+import { ImportedTextLimits } from "./text-limits";
+import type { InspectedRelationship } from "./xml-inspection";
 
 export async function createExcelWorkbook(): Promise<ExcelJS.Workbook> {
   const module = await import("exceljs");
   const runtime = (module.default ?? module) as unknown as {
     Workbook: new () => ExcelJS.Workbook;
   };
-  const workbook = new runtime.Workbook();
-  prepareExcelImport(workbook);
+  return new runtime.Workbook();
+}
+
+/** Loads a package that preflight accepted; every failure is a SpreadsheetSecurityError. */
+export async function loadExcelWorkbook(
+  bytes: Uint8Array,
+  relationships: readonly InspectedRelationship[],
+): Promise<ExcelJS.Workbook> {
+  const workbook = await createExcelWorkbook();
+  prepareExcelImport(workbook, relationships);
+  try {
+    await workbook.xlsx.load(bytes.buffer as Parameters<typeof workbook.xlsx.load>[0]);
+  } catch (error) {
+    if (error instanceof SpreadsheetSecurityError) throw error;
+    const failure = securityError(
+      "Spreadsheet parts are stored in an unsupported form",
+      "invalid-package",
+    );
+    Object.defineProperty(failure, "cause", { value: error, enumerable: false });
+    throw failure;
+  }
   return workbook;
 }
 
-const COMMENT_RELATIONSHIP = /\/relationships\/(?:comments|vmlDrawing)$/;
-
-type ExcelRelationship = { Type: string; Target: string };
+type ExcelRelationship = { Id: string; Type: string; Target: string };
 
 type ExcelPackageModel = {
   sheets?: Array<{ id: number }>;
   definedNames?: unknown[];
   worksheets: Array<{ id: number; mergeCells?: string[] }>;
+  workbookRels?: ExcelRelationship[] | undefined;
   worksheetRels: Record<string, ExcelRelationship[] | undefined>;
+  worksheetHash: Record<string, object | undefined>;
+  tables: Record<string, object | undefined>;
+  mediaIndex: Record<string, number | undefined>;
   drawings: Record<string, { anchors?: Array<{ picture?: object } | undefined> } | undefined>;
   drawingRels: Record<string, ExcelRelationship[] | undefined>;
+  styles?: { getStyleModel(id: number): Partial<ExcelJS.Style> | null } | undefined;
 };
+
+const DEFAULT_FONT = new WeakMap<ExcelJS.Workbook, Partial<ExcelJS.Font>>();
+
+/** The font of cells without a style of their own, in a workbook read from a file. */
+export function defaultExcelFont(workbook: ExcelJS.Workbook): Partial<ExcelJS.Font> | undefined {
+  return DEFAULT_FONT.get(workbook);
+}
 
 /** The merged ranges of a loaded workbook by sheet id, until importWorkbook applies them. */
 const PENDING_MERGES = new WeakMap<ExcelJS.Workbook, Map<number, string[]>>();
 
 /**
- * ExcelJS looks up worksheet parts by the literal relationship target Excel
- * writes, so the equally valid targets and prefixes openpyxl writes crash it.
+ * ExcelJS looks parts up by the literal relationship target Excel writes: other
+ * valid spellings of the same path crash it, or make it leave a sheet or picture
+ * out. Give it that spelling, and refuse a linked part it did not read.
  * It also expands names, sheet ids and merged ranges; none of that reaches the model.
  */
-function prepareExcelImport(workbook: ExcelJS.Workbook): void {
+function prepareExcelImport(
+  workbook: ExcelJS.Workbook,
+  inspected: readonly InspectedRelationship[],
+): void {
+  for (const { kind, targetPart } of inspected) {
+    // Without these parts ExcelJS turns text into numbers and dates into plain
+    // numbers. It finds them by exactly these names, in this capitalization.
+    if (
+      (kind === "sharedStrings" && targetPart !== "xl/sharedStrings.xml") ||
+      (kind === "styles" && targetPart !== "xl/styles.xml")
+    ) {
+      throw unreadPart(targetPart);
+    }
+  }
   const reader = workbook.xlsx as unknown as {
     reconcile: (model: ExcelPackageModel, options: unknown) => void;
   };
   const reconcile = reader.reconcile.bind(reader);
+  const resolved = new Map(
+    inspected.map((relationship) => [
+      relationshipKey(relationship.sourcePart, relationship.id),
+      relationship,
+    ]),
+  );
+  // Preflight reports a drawing's other content as opaque.
+  const pictureDrawings = new Set(
+    inspected.filter(({ kind }) => kind === "image").map(({ sourcePart }) => sourcePart),
+  );
   reader.reconcile = (model, options) => {
-    for (const [sheet, relationships] of Object.entries(model.worksheetRels)) {
-      model.worksheetRels[sheet] = relationships
+    const rewrite = (
+      sourcePart: string,
+      relationships: ExcelRelationship[] | undefined,
+      root: string,
+    ): ExcelRelationship[] | undefined =>
+      relationships?.flatMap((relationship) => {
+        const known = resolved.get(relationshipKey(sourcePart, relationship.Id));
+        if (!known) throw unreadPart(sourcePart);
         // Preflight already read the comments.
-        ?.filter((relationship) => !COMMENT_RELATIONSHIP.test(relationship.Type))
-        .map((relationship) => ({
-          ...relationship,
-          Target: relationship.Target.replace(/^\/xl\//, "../"),
-        }));
+        if (known.kind === "comments" || known.kind === "vmlDrawing") return [];
+        const target = `${root}${known.targetPart.replace(/^xl\//, "")}`;
+        if (
+          (known.kind === "worksheet" && !model.worksheetHash[known.targetPart]) ||
+          (known.kind === "table" && !model.tables[target]) ||
+          (known.kind === "drawing" &&
+            pictureDrawings.has(known.targetPart) &&
+            !Object.hasOwn(model.drawings, known.targetPart.slice("xl/drawings/".length, -4))) ||
+          (known.kind === "image" &&
+            model.mediaIndex[known.targetPart.replace(/^xl\/media\//, "")] === undefined)
+        ) {
+          throw unreadPart(known.targetPart);
+        }
+        return [{ ...relationship, Target: target }];
+      });
+
+    model.workbookRels = rewrite("xl/workbook.xml", model.workbookRels, "");
+    for (const [sheet, relationships] of Object.entries(model.worksheetRels)) {
+      model.worksheetRels[sheet] = rewrite(`xl/worksheets/sheet${sheet}.xml`, relationships, "../");
+    }
+    for (const [name, relationships] of Object.entries(model.drawingRels)) {
+      model.drawingRels[name] = rewrite(`xl/drawings/${name}.xml`, relationships, "../");
     }
     for (const [name, drawing] of Object.entries(model.drawings)) {
       if (drawing) continue;
@@ -80,6 +159,9 @@ function prepareExcelImport(workbook: ExcelJS.Workbook): void {
       // Preflight reports charts as opaque content.
       model.drawings[name] = { anchors: [] };
     }
+    // ExcelJS drops the style table once it has applied it to the cells.
+    const font = model.styles?.getStyleModel(0)?.font;
+    if (font) DEFAULT_FONT.set(workbook, font);
     assertPictureCount(model);
     // Names are not imported, and ExcelJS creates an object for every cell one covers.
     model.definedNames = [];
@@ -94,6 +176,18 @@ function prepareExcelImport(workbook: ExcelJS.Workbook): void {
     }
     PENDING_MERGES.set(workbook, merges);
   };
+}
+
+function relationshipKey(sourcePart: string, id: string): string {
+  return `${sourcePart.toLowerCase()}\u0000${id}`;
+}
+
+function unreadPart(partName: string): SpreadsheetSecurityError {
+  return securityError(
+    "Spreadsheet part has an unsupported name or form",
+    "invalid-package",
+    partName,
+  );
 }
 
 /** Sheets can share a drawing, and ExcelJS copies its pictures for each of them. */
@@ -121,14 +215,37 @@ export type ImportedLegacyComment = {
   text: string;
 };
 
-type SparseExcelRow = {
-  number: number;
-  height?: number;
+/** Reads cell values, joining each shared rich text once and counting all text. */
+function cellValueReader(limits: ImportedTextLimits): (value: ExcelJS.CellValue) => CellValue {
+  const richTexts = new Map<object, string>();
+  const seen = new Map<string, number>();
+  return (source) => {
+    const shared = source !== null && typeof source === "object" && "richText" in source;
+    let value = shared ? richTexts.get(source) : undefined;
+    if (value === undefined) {
+      const imported = importCellValue(source);
+      if (typeof imported !== "string") return imported;
+      value = imported;
+      if (shared) richTexts.set(source, value);
+    }
+    let bytes = seen.get(value);
+    const repeated = bytes !== undefined;
+    if (bytes === undefined) {
+      bytes = limits.bytesOf(value);
+      seen.set(value, bytes);
+    }
+    limits.add(repeated ? value.length : 0, bytes);
+    return value;
+  };
+}
+
+type SparseExcelRow = Pick<ExcelJS.Row, "number" | "height" | "hidden" | "outlineLevel"> & {
+  style?: Partial<ExcelJS.Style>;
   _cells: Array<ExcelJS.Cell | undefined>;
 };
 
 /** ExcelJS's own storage: arrays by row and column number, with holes for what is absent. */
-type SparseExcelSheet = {
+export type SparseExcelSheet = {
   _rows: Array<SparseExcelRow | undefined>;
   _merges: Record<string, { range: string }>;
 };
@@ -137,7 +254,7 @@ type SparseExcelSheet = {
  * The filled entries of a sparse array, in order. ExcelJS's own iteration and `model` visit
  * every index up to the last row or column, however few of them a sheet uses.
  */
-function presentEntries<T>(entries: ReadonlyArray<T | undefined>): T[] {
+export function presentEntries<T>(entries: ReadonlyArray<T | undefined>): T[] {
   const present: T[] = [];
   for (const [index, entry] of Object.entries(entries)) {
     // Leaves out a row without a number, as ExcelJS's own iteration does.
@@ -197,6 +314,8 @@ export function importWorkbook(
   legacyComments: readonly ImportedLegacyComment[] = [],
 ): Workbook {
   const workbook = Workbook.create();
+  const readCellValue = cellValueReader(new ImportedTextLimits("cells"));
+  const addDataValidation = dataValidationReader();
   workbook.transact(() => {
     for (const sourceSheet of source.worksheets) {
       const worksheet = workbook.worksheets.add(sourceSheet.name);
@@ -222,19 +341,18 @@ export function importWorkbook(
           // ExcelJS repeats a merge's value in every cell it covers; only its
           // first cell holds one, or a sum over the area counts it repeatedly.
           const content = cell.isMerged && cell.master !== cell ? null : cell.value;
-          const value = importCellValue(content);
           const formula = formulaOf(content);
           worksheet.setCell(
             rowIndex,
             columnIndex,
             {
-              value: formula ? null : value,
+              value: formula ? null : readCellValue(content),
               formula,
               format: importCellFormat(cell),
             },
             "content",
           );
-          importDataValidation(worksheet, rowIndex, columnIndex, cell.dataValidation);
+          addDataValidation(worksheet, rowIndex, columnIndex, cell.dataValidation);
         }
       }
 

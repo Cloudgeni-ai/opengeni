@@ -127,6 +127,7 @@ export const FORCE_RLS_TABLES = [
   "decision_card_places",
   "decision_card_settings",
   "decision_cards",
+  "decision_request_priorities",
   // 1871_deleted_session_usage_identity: turns of deleted sessions.
   "deleted_session_turns",
   // 1871_deleted_session_usage_identity: sessions a workspace deleted.
@@ -783,6 +784,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "decision_card_places",
   "decision_card_settings",
   "decision_cards",
+  "decision_request_priorities",
   "device_enrollment_requests",
   "document_bases",
   "document_chunks",

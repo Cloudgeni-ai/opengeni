@@ -1,4 +1,5 @@
 import type { InboxEntry, OpenGeniClient } from "@opengeni/sdk";
+import { approvableUnseen } from "@opengeni/sdk/tool-review-reach";
 
 import type { InboxAction } from "./inbox-model";
 
@@ -19,6 +20,14 @@ export async function actOnInboxItem(
   if (sessionId === null) return false;
   if (action.kind === "approve" || action.kind === "deny") {
     if (item.kind !== "approval") return false;
+    // The notification may have stood since before the action could be changed on
+    // its card, or before the agent changed it: asked again at the press.
+    if (action.kind === "approve" && !item.serverQuestion) {
+      const approvable = await client
+        .getToolActionReview(item.workspaceId, sessionId, item.sourceKey)
+        .then(approvableUnseen, () => false);
+      if (!approvable) return false;
+    }
     try {
       await client.sendApprovalDecision(item.workspaceId, sessionId, {
         approvalId: item.sourceKey,

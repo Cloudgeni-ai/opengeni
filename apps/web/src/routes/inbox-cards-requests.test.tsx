@@ -1,0 +1,508 @@
+// Questions and approvals in the stack: the deck with its real store, forms and
+// buttons over the sample server, which settles them as their chats would.
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { AppContextValue } from "@opengeni/react/app/app-context";
+import type { DecisionCardsFixtureScenario } from "@opengeni/react/testing/decision-cards";
+import { pressCardsAtOnce } from "../../../../packages/react/test/decision-cards-in-place";
+import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
+
+registerDom();
+pressCardsAtOnce();
+const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
+  await import("@tanstack/react-router");
+const { AppContext } = await import("@opengeni/react/app/app-context");
+const { DecisionDeck } = await import("@opengeni/react/app/components/decision-cards/deck");
+const { DecisionStackStore, decisionCardPriority } =
+  await import("@opengeni/react/decision-cards-model");
+const {
+  createDecisionCardsFixture,
+  DECISION_CARDS_FIXTURE_SUBJECT,
+  DECISION_CARDS_FIXTURE_WORKSPACES,
+} = await import("@opengeni/react/testing/decision-cards");
+await import("../navigation-host");
+const { clearToolReviewDrafts } =
+  await import("../../../../packages/react/src/tool-review-edit-model");
+const { clearUnsentToolReviews } =
+  await import("../../../../packages/react/src/tool-review-unsent-model");
+
+const animate = Element.prototype.animate;
+beforeEach(() => {
+  localStorage.clear();
+  clearToolReviewDrafts();
+  clearUnsentToolReviews();
+  Element.prototype.animate = function () {
+    const play = { onfinish: null as null | (() => void), cancel: () => undefined };
+    queueMicrotask(() => play.onfinish?.());
+    return play as unknown as Animation;
+  };
+});
+let close: (() => Promise<void>) | null = null;
+afterEach(async () => {
+  await close?.();
+  close = null;
+  Element.prototype.animate = animate;
+});
+
+const pass = (ms = 0) => actRun(() => new Promise((resolve) => setTimeout(resolve, ms)));
+
+async function until(what: () => boolean) {
+  for (let tries = 0; tries < 400 && !what(); tries += 1) await pass(25);
+  expect(what()).toBe(true);
+}
+
+const page = () => document.querySelector<HTMLElement>("[data-decision-deck]")!;
+const card = () =>
+  document.querySelector<HTMLElement>('[data-decision-card][data-mode="current"]')!;
+const heading = () => card()?.querySelector("h2, h3")?.textContent ?? null;
+
+const named = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>("button, [role=menuitemradio]")].filter(
+    (each) =>
+      !each.closest("[inert]") &&
+      (each.getAttribute("aria-label") ?? each.textContent?.trim()) === label,
+  );
+/** On screen, and not hidden behind the panel that took its place. */
+const offers = (label: string) =>
+  named(label).some(
+    (each) =>
+      !(card()?.dataset.panel === "true" && each.closest("[data-human-input-request], article")),
+  );
+const press = async (label: string) => {
+  await until(() => named(label).length > 0);
+  await actRun(() => named(label)[0]!.click());
+};
+
+const key = (name: string) =>
+  actRun(() => {
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }),
+    );
+  });
+
+/** A number and its word never part at the end of a line. */
+const waitingCount = (count: number) => `${count}\u00a0cards are waiting. Show all cards`;
+
+const words = () => document.querySelector<HTMLTextAreaElement>("[data-decision-card] textarea");
+const write = (value: string) =>
+  actRun(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      words(),
+      value,
+    );
+    // React loaded before this page existed, so it reads the field at a key.
+    words()!.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+  });
+
+const pick = async (label: string) => {
+  const choice = () =>
+    [...card().querySelectorAll("label")].find((each) => each.textContent?.includes(label));
+  await until(() => choice() !== undefined);
+  await actRun(() => choice()!.querySelector("input")!.click());
+};
+
+async function open(
+  scenario: DecisionCardsFixtureScenario,
+  prepare?: (client: ReturnType<typeof createDecisionCardsFixture>["client"]) => void,
+) {
+  const fixture = createDecisionCardsFixture({
+    scenario,
+    pictures: { "usage-a": "a.webp", "usage-b": "b.webp" },
+  });
+  prepare?.(fixture.client);
+  const context = {
+    client: fixture.client,
+    clientConfig: { voiceInput: { available: false }, mcpServers: [] },
+    accessContext: {
+      subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
+      workspaceGrants: [],
+      accountGrants: [],
+    },
+    workspaces: DECISION_CARDS_FIXTURE_WORKSPACES,
+  } as unknown as AppContextValue;
+  const store = new DecisionStackStore({
+    client: fixture.client,
+    subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
+  });
+  const router = createRouter({
+    routeTree: createRootRoute({
+      component: () => <DecisionDeck store={store} subjectId={DECISION_CARDS_FIXTURE_SUBJECT} />,
+    }),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  const view = await renderComponent(
+    // oxlint-disable-next-line react/jsx-no-constructed-context-values -- one stable fixture created outside React rendering
+    <AppContext.Provider value={context}>
+      <RouterProvider router={router} />
+    </AppContext.Provider>,
+  );
+  await actRun(() => store.start());
+  await until(() => card() !== null);
+  close = async () => {
+    store.stop();
+    await view.unmount();
+  };
+  return { ...fixture, store };
+}
+
+const APPROVE = "Send email";
+const MERGE = "Merge the fix for messages that vanish when a phone loses signal?";
+
+test("a question is answered on its card, and its chat gets the answer", async () => {
+  const { chatAnswers, answers } = await open("question");
+  await pick("The small one");
+  await press("Send answer");
+  await until(() => heading() === MERGE);
+  expect(page().textContent).toContain("You: The small one");
+  expect(chatAnswers).toEqual([]);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({ outcome: "answered" });
+  expect(answers).toEqual([]);
+});
+
+test("Undo brings the question back as it was, and nothing is sent", async () => {
+  const { chatAnswers, store } = await open("question");
+  await pick("The large one");
+  await press("Send answer");
+  await until(() => heading() === MERGE);
+  await press("Undo");
+  await until(() => heading() !== MERGE);
+  await until(() => named("Send answer").length > 0);
+  expect(store.getSnapshot().undoable).toBeNull();
+  expect(card().querySelector("input:checked")?.closest("label")?.textContent).toContain(
+    "The large one",
+  );
+  expect(chatAnswers).toEqual([]);
+});
+
+test("the agent may decide a question, from under its own buttons", async () => {
+  const { chatAnswers } = await open("question");
+  await press("Let the agent decide");
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({ outcome: "skipped", agentDecides: true });
+});
+
+test("an approval is given with its button only, never with a key or a swipe", async () => {
+  const { chatAnswers, store } = await open("approval");
+  await until(() => offers(APPROVE));
+  const before = heading();
+  for (const name of ["ArrowRight", "ArrowLeft", "Enter", "y", "1"]) await key(name);
+  const point = (type: string, x: number) =>
+    actRun(() => {
+      card().dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: x,
+          clientY: 300,
+          isPrimary: true,
+          pointerId: 1,
+          pointerType: "touch",
+        }),
+      );
+    });
+  await point("pointerdown", 40);
+  for (const x of [120, 220, 320]) await point("pointermove", x);
+  await pass(200);
+  await point("pointerup", 320);
+  await pass(50);
+  expect(heading()).toBe(before);
+  expect(store.getSnapshot().undoable).toBeNull();
+
+  await press(APPROVE);
+  await until(() => heading() === MERGE);
+  expect(page().textContent).toContain(`You: ${APPROVE}`);
+  expect(chatAnswers).toEqual([]);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({ decision: "approve" });
+});
+
+test("words begun on an approval stand where its buttons were, until sent or thrown away", async () => {
+  const { chatAnswers } = await open("approval");
+  await until(() => offers(APPROVE));
+  await press("Say what to change");
+  await until(() => words() !== null);
+  await write("Ask for three months.");
+  await key("Escape");
+  expect(words()?.value).toBe("Ask for three months.");
+  expect(offers(APPROVE)).toBe(false);
+
+  await press("Discard");
+  await until(() => offers(APPROVE));
+  expect(words()).toBeNull();
+
+  await press("Say what to change");
+  await until(() => words() !== null);
+  await write("Ask for three months.");
+  await press("Send");
+  await until(() => heading() === MERGE);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({ decision: "reject", message: "Ask for three months." });
+});
+
+/** The email's own text, open to be changed. */
+const message = () => [...card().querySelectorAll("textarea")].at(-1)!;
+const rewrite = (value: string) =>
+  actRun(() => {
+    message().focus();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      message(),
+      value,
+    );
+    message().dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+  });
+/** Changed in the card, and Send pressed. */
+const sendChanged = async (value: string) => {
+  await until(() => offers("Edit"));
+  await press("Edit");
+  await until(() => offers("Done"));
+  await rewrite(value);
+  await press(APPROVE);
+};
+const MINE = "Hi Ida,\n\nThree months, please. {{secret:Example/token}}\n\nIngrid ";
+
+test("an email changed on its card goes out as the person wrote it, after the time to undo", async () => {
+  const { chatAnswers } = await open("approval");
+  await sendChanged(MINE);
+  await until(() => heading() === MERGE);
+  expect(chatAnswers).toEqual([]);
+  await press("Undo");
+  // It waits again with their version, which nobody has sent.
+  await until(() => offers(APPROVE));
+  await until(() => card().textContent!.includes("You changed this email"));
+  expect(card().textContent).toContain("Three months, please.");
+
+  await press(APPROVE);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({
+    decision: "approve",
+    edits: { actionDigest: "digest", fields: { body: [{ text: MINE }] } },
+  });
+  await pass(600);
+  expect(chatAnswers).toHaveLength(1);
+  expect(page().textContent).not.toContain("wasn't sent");
+});
+
+test("access allowed since the card was read isn't asked for again, and the person's version is what goes out", async () => {
+  let allowed = false;
+  const { chatAnswers } = await open("approval", (client) => {
+    const read = client.getToolActionReview.bind(client);
+    client.getToolActionReview = async (...asked) => ({
+      ...(await read(...asked)),
+      ...(allowed
+        ? {}
+        : {
+            accessNeeded: {
+              connectionId: "connection-1",
+              providerDomain: "gmail.googleapis.com",
+              scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+              consent: "Google" as const,
+              product: "Gmail",
+              capability: "",
+            },
+          }),
+    });
+  });
+  await until(() => offers("Edit"));
+  allowed = true;
+  await sendChanged(MINE);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({
+    decision: "approve",
+    edits: { actionDigest: "digest", fields: { body: [{ text: MINE }] } },
+  });
+});
+
+test("a key, another card and a read leave what the person is changing alone", async () => {
+  const { store } = await open("approval");
+  await until(() => offers("Edit"));
+  await press("Edit");
+  await until(() => offers("Done"));
+  await rewrite(MINE);
+  await actRun(() => {
+    message().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  });
+  const mail = store.getSnapshot().current!.id;
+  await actRun(() => store.refresh());
+  await actRun(() => store.show("merge"));
+  await until(() => heading() === MERGE);
+  await actRun(() => store.show(mail));
+  await until(() => card().textContent!.includes("You changed this email"));
+  expect(card().textContent + (message()?.value ?? "")).toContain("Three months, please.");
+});
+
+test("approved elsewhere first: the person hears once that their version wasn't sent", async () => {
+  await open("email-elsewhere");
+  await sendChanged(MINE);
+  await until(() => page().textContent!.includes("Your version of this email wasn't sent"));
+  expect(page().textContent).toContain("The agent's version was approved first.");
+  expect(page().textContent).not.toContain("Your answer wasn't used");
+  expect(heading()).toBe(MERGE);
+  await press("Dismiss");
+  await until(() => named("Dismiss").length === 0);
+});
+
+test("a teammate's own version was approved first: the agent's doesn't count as sent", async () => {
+  const { chatAnswers } = await open("email-edited-elsewhere");
+  await until(() => offers(APPROVE));
+  await press(APPROVE);
+  await until(() => page().textContent!.includes("Your answer wasn't used"));
+  expect(page().textContent).toContain("Another version of it was approved first.");
+  expect(heading()).toBe(MERGE);
+  expect(chatAnswers).toEqual([]);
+});
+
+test("a teammate's own version was approved first: the person's doesn't count either", async () => {
+  await open("email-edited-elsewhere");
+  await sendChanged(MINE);
+  await until(() => page().textContent!.includes("Your version of this email wasn't sent"));
+  expect(page().textContent).toContain("Another version was approved first.");
+  expect(page().textContent).not.toContain("Your answer wasn't used");
+});
+
+test("the agent changed the email first: it waits again and offers the person's version", async () => {
+  const { chatAnswers, store } = await open("email-changed");
+  const mail = store.getSnapshot().current!.id;
+  await sendChanged(MINE);
+  await until(() => page().textContent!.includes("Your answer wasn't used"));
+  expect(page().textContent).toContain("Three months, please.");
+  expect(chatAnswers).toEqual([]);
+  await actRun(() => store.show(mail));
+  await until(() => card().textContent!.includes("You changed an earlier version of this email"));
+  await press("Use my changes");
+  await until(() => card().textContent!.includes("Three months, please."));
+  await press(APPROVE);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({
+    edits: { actionDigest: "digest-2", fields: { body: [{ text: MINE }] } },
+  });
+});
+
+test("one workspace alone, and back to all of them", async () => {
+  const { store } = await open("everything");
+  const all = store.getSnapshot().waiting.length;
+  await actRun(() => store.only(DECISION_CARDS_FIXTURE_WORKSPACES[1]!.id));
+  const { elsewhere, waiting } = store.getSnapshot();
+
+  expect(waiting.length + elsewhere).toBe(all);
+  expect(waiting.length).toBeLessThan(all);
+  const elsewhereButton = () =>
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
+      each.textContent?.includes(String(elsewhere)),
+    );
+  await press(waitingCount(waiting.length));
+  await until(() => elsewhereButton() !== undefined);
+  await actRun(() => elsewhereButton()!.click());
+  expect(store.getSnapshot()).toMatchObject({ only: null, elsewhere: 0 });
+});
+
+test("the person's own priority moves a card, and it stays on screen", async () => {
+  const { store } = await open("everything");
+  const moved = store.getSnapshot().waiting.find((each) => each.priorityReason)!;
+  await actRun(() => store.show(moved.id));
+  await until(() => heading() === moved.title);
+  const level = () => card().querySelector<HTMLElement>('[aria-label^="Priority: "]')!;
+  await actRun(() => {
+    level().focus();
+    level().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  // The agent that moved it said why.
+  await until(() => document.querySelector("[role=menu]") !== null);
+  expect(document.querySelector("[role=menu]")!.textContent).toContain(
+    `Moved by an agent: ${moved.priorityReason!.because}`,
+  );
+  await press("Good to know1");
+  await until(() => level()?.getAttribute("aria-label") === "Priority: Good to know");
+  expect(heading()).toBe(moved.title);
+  await until(() => document.querySelector("[role=menu]") === null);
+  // Now among the last, with the person's own level and no agent's reason.
+  const { waiting } = store.getSnapshot();
+  const at = waiting.findIndex((each) => each.id === moved.id);
+  expect(waiting[at]).toMatchObject({ priority: 1, priorityReason: null });
+  expect(waiting.slice(0, at).every((each) => decisionCardPriority(each) > 1)).toBe(true);
+});
+
+test("something pressing is told about without taking the screen", async () => {
+  const { postOnTop, store } = await open("everything");
+  const before = heading();
+  await actRun(async () => {
+    postOnTop();
+    await store.refresh();
+  });
+  const title = "Give the customer who waited two days their money back?";
+  expect(heading()).toBe(before);
+  expect(page().textContent).toContain(title);
+  const line = [...document.querySelectorAll<HTMLElement>("button")].find((each) =>
+    each.textContent?.includes(title),
+  )!;
+  await actRun(() => line.click());
+  await until(() => heading() === title);
+});
+
+test("what an agent went on without can still be changed, or left as it is", async () => {
+  const { answers, store } = await open("assumed");
+  const { settled } = store.getSnapshot();
+  const chosen = settled.find((each) => each.state === "assumed")!;
+  await actRun(() => store.change(chosen));
+  await until(() => heading() === chosen.title);
+  expect(card().textContent).toContain(chosen.assumed!.pick);
+  await press("Leave it");
+  await until(() => heading() === MERGE);
+  expect(answers).toEqual([]);
+
+  await actRun(() => store.change(chosen));
+  await until(() => heading() === chosen.title);
+  await pick("Session");
+  await press("Pick Session");
+  await until(() => heading() === MERGE);
+  await until(() => answers.length === 1);
+  const session = chosen.choices.find((each) => each.label === "Session")!;
+  expect(answers[0]).toMatchObject({ answer: "choice", choiceId: session.id });
+});
+
+test("what an agent answered for them stands apart, and one press takes it back", async () => {
+  const { store } = await open("answered-for-you");
+  const renew = "Renew nordfjell.com for two years instead of one?";
+  await press(waitingCount(8));
+  const list = () => document.querySelector('[role="dialog"]')!;
+  await until(() => list().textContent!.includes("Answered for you"));
+  expect(list().textContent).toContain("Two years. Do that with all of them");
+  await press(`Take back, ${renew}`);
+  // It is on screen again, and says what became of the answer.
+  await until(() => heading() === renew);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(card().textContent).toContain("You took back “Two years. Do that with all of them”");
+  expect(store.getSnapshot().forYou.map((each) => each.id)).toEqual(["lunch"]);
+});
+
+test("an agent that answered anew just before is told, and that can be taken back too", async () => {
+  await open("answered-anew");
+  const renew = "Renew nordfjell.com for two years instead of one?";
+  await press(waitingCount(8));
+  await until(() => document.querySelector('[role="dialog"]') !== null);
+  await press(`Take back, ${renew}`);
+  await until(() => document.body.textContent!.includes(`${renew}Answered for you: One year`));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(offers("Take back")).toBe(true);
+  expect(document.body.textContent).not.toContain("Check your connection");
+});
+
+test("an answer given while they read the card is told, with a way to take it back", async () => {
+  const { answerForThem, setOnline, store } = await open("one");
+  await actRun(async () => {
+    answerForThem("merge");
+    await store.refresh();
+  });
+  const told = "Answered for you: Merge";
+  await until(() => document.body.textContent!.includes(`${MERGE}${told}`));
+  setOnline(false);
+  await press("Take back");
+  // It says that it didn't work, and can be tried again.
+  await until(() => document.body.textContent!.includes("Couldn't take it back"));
+  setOnline(true);
+  await press("Take back");
+  await until(() => heading() === MERGE);
+  expect(offers("Take back")).toBe(false);
+  expect(card().textContent).toContain("You took back “Merge");
+});

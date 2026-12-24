@@ -69,11 +69,12 @@ const EMAIL = review("gmail_send_message", [field("to", "kari@example.com")]);
 async function notifying(
   read: () => Promise<unknown>,
   entry: object = approval,
-  { settle = true } = {},
+  { settle = true, cards = false } = {},
 ) {
   const seen = { decisions: [] as unknown[], opened: [] as string[], items: [] as unknown[] };
   const client = {
     listInbox: async () => inboxOf(seen.items),
+    listDecisionCards: async () => ({ enabled: cards, cards: [] }),
     getToolActionReview: read,
     sendApprovalDecision: async (_workspaceId: string, _sessionId: string, input: unknown) => {
       seen.decisions.push(input);
@@ -83,6 +84,7 @@ async function notifying(
     accounts: () => [{ id: "a", label: null }],
     client: async () => client,
     open: (_accountId, item) => seen.opened.push(item.id),
+    openCard: () => undefined,
     unauthorized: () => undefined,
     setBadge: () => undefined,
     readTimeoutMs: 20,
@@ -116,6 +118,35 @@ test("an action that reaches nobody is still approved from its notification", as
   await Bun.sleep(5);
   expect(seen.decisions).toEqual([{ approvalId: "a1", decision: "approve" }]);
   expect(seen.opened).toEqual([]);
+});
+
+test("an email the person may have changed on its card is never approved from its notification", async () => {
+  // Saving a draft nobody is named in yet reaches nobody.
+  const draft = review("gmail_create_draft", [
+    { ...field("textBody", "Hi"), path: "/$email/textBody", label: "Message" },
+  ]);
+  const editable = { kind: "email", to: [], cc: [], bcc: [], subject: [], body: [{ text: "Hi" }] };
+  await notifying(async () => ({ ...draft, editable }), approval, { cards: true });
+  expect(labels()).toEqual([["Open session", "Deny"]]);
+  // With decision cards off nothing can be changed, and the server offers no editable part.
+  FakeNotification.shown = [];
+  await notifying(async () => draft);
+  expect(labels()).toEqual([["Approve", "Deny"]]);
+});
+
+test("an old notification doesn't approve an email that can be changed by now", async () => {
+  const draft = review("gmail_create_draft", []);
+  let now: object = draft;
+  const { seen } = await notifying(async () => now);
+  expect(labels()).toEqual([["Approve", "Deny"]]);
+  now = {
+    ...draft,
+    editable: { kind: "email", to: [], cc: [], bcc: [], subject: [], body: [] },
+  };
+  FakeNotification.shown[0]!.press("Approve");
+  await Bun.sleep(5);
+  expect(seen.decisions).toEqual([]);
+  expect(seen.opened).toEqual(["approval"]);
 });
 
 for (const [name, read] of [

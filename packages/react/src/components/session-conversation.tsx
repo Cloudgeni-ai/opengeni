@@ -41,6 +41,7 @@ import {
   createWorkspaceRetainedArtifactLoader,
   createWorkspaceRetainedVideoLoader,
 } from "../timeline/retained-loaders";
+import { secretAnswerRefusalText } from "../human-input-model";
 import { useRealtimeVoiceModels } from "../hooks/use-realtime-voice-models";
 import type { SessionRealtimeControl } from "../realtime/realtime-control";
 import { EMBEDDED_GENIE_LOADING, type GenieLoadingOptions } from "../timeline/genie-loading";
@@ -1009,7 +1010,12 @@ function ConversationView({
                     }
                   }}
                   respondingRequestId={human.respondingRequestId}
-                  error={lateAnswers.cardError ? formatError(lateAnswers.cardError) : null}
+                  error={
+                    lateAnswers.cardError
+                      ? (secretAnswerRefusalText(lateAnswers.cardError) ??
+                        formatError(lateAnswers.cardError))
+                      : null
+                  }
                 />
               </OpenGeniLinkProvider>
               <ConversationChrome

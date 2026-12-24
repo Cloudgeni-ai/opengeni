@@ -1013,8 +1013,9 @@ const config = defineConfig({
               // split by route, they land in chunks that import each other and
               // some schemas run before the ones they read. The small
               // vocabularies beside them would otherwise be a request each.
+              // Workspace settings read the recording settings that way too.
               name: "contracts-index",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|session-activity|session-topology-primitives|workspace-busy-send|(?!(?:agent-config|presentation-artifact-commands)[\\/])[a-z-]+[\\/][a-z-]+)\.ts$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|recordings|session-activity|session-topology-primitives|workspace-busy-send|(?!(?:agent-config|presentation-artifact-commands)[\\/])[a-z-]+[\\/][a-z-]+)\.ts$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },

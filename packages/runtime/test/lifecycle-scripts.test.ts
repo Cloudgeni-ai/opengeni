@@ -380,6 +380,53 @@ describe("lifecycle scripts — real sh execution semantics", () => {
     }
   });
 
+  test("a refresh that replaces a chat's tokens leaves only the ones it writes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-replace-tokens-"));
+    try {
+      const home = join(root, "home");
+      const session = hostShellSession(home);
+      const sessions = join(home, ".opengeni", "git-credentials", "sessions");
+      const own = join(sessions, gitSessionKey("own-chat"));
+      const other = join(sessions, gitSessionKey("other-chat"));
+      const bindings = [
+        { provider: "gitlab" as const, credentialBindingId: "gitlab/app", token: "new-token" },
+      ];
+      const written = `${gitCredentialBindingHash("gitlab/app")}-token`;
+      const refresh = async (replaced: typeof bindings) =>
+        await refreshGitCredentialBindingTokenFiles(session as never, replaced, {
+          gitSessionKey: gitSessionKey("own-chat"),
+          replaceChatTokens: true,
+        });
+      const leaveOldFiles = () => {
+        for (const directory of [own, other]) {
+          mkdirSync(directory, { recursive: true });
+          for (const name of [written, "old-token", "old-token-missing", "old-token.tmp.12"]) {
+            writeFileSync(join(directory, name), "old");
+          }
+        }
+        writeFileSync(join(own, "http-broker.gitconfig"), "routes");
+      };
+
+      leaveOldFiles();
+      await refresh(bindings);
+      expect(readdirSync(own).sort()).toEqual([written, "http-broker.gitconfig"].sort());
+      expect(readFileSync(join(own, written), "utf8")).toBe("new-token");
+      expect(readdirSync(other)).toHaveLength(4);
+
+      leaveOldFiles();
+      await refresh([]);
+      expect(readdirSync(own)).toEqual(["http-broker.gitconfig"]);
+      expect(readdirSync(other)).toHaveLength(4);
+
+      // What it cannot remove fails the refresh, before it writes a token.
+      mkdirSync(join(own, "stuck-token"));
+      await expect(refresh(bindings)).rejects.toThrow();
+      expect(existsSync(join(own, written))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("a box that already holds the verified clone program re-runs setup in one command", async () => {
     const root = mkdtempSync(join(tmpdir(), "opengeni-staged-clone-"));
     try {

@@ -154,6 +154,11 @@ export function UserMessageRow({
     <div className={cn(enter && "animate-og-enter", "flex justify-end")}>
       <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
         <MessageSenderSlot item={item} />
+        {item.answersCard ? (
+          <p className="m-0 max-w-full truncate px-1 text-og-xs text-og-fg-subtle">
+            {t("timeline.decisionCard.answersCard", { title: item.answersCard })}
+          </p>
+        ) : null}
         {resources.some((resource) => resource.kind === "file") ? (
           <MessageAttachments resources={resources} className="justify-end" />
         ) : null}

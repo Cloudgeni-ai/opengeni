@@ -147,6 +147,22 @@ test("an email reaches its To, Cc and Bcc, and says its subject", () => {
   expect(approvalReach(review, t).complete).toBe(true);
 });
 
+test("a saved draft that sends its replies elsewhere says where, though the call names only the draft", () => {
+  const review = saved(
+    "send_draft",
+    { draftId: "r-1" },
+    gmail({ to: "kari@example.com", replyTo: "Ola <ola@example.net>", subject: "Lunch" }),
+  );
+  expect(lines(review)).toEqual([
+    ["To", "kari@example.com"],
+    ["Reply to", "Ola <ola@example.net>"],
+    ["Subject", "Lunch"],
+  ]);
+  expect(approvalReach(review, t).complete).toBe(true);
+  const cut = gmail({ to: "kari@example.com", replyTo: `${"a".repeat(5000)}@example.net` });
+  expect(approvalReach(saved("send_draft", { draftId: "r-1" }, cut), t).complete).toBe(false);
+});
+
 test("a recipient list that was cut names only whole recipients and is not complete", () => {
   const to = Array.from({ length: 400 }, (_, index) => `person${index}@example.com`);
   const review = saved("send_message", {}, gmail({ to: to.join(", "), subject: "Hi" }));

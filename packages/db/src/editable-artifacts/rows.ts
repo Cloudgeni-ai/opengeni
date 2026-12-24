@@ -10,6 +10,7 @@ export type ArtifactRow = {
   causal_frontier: unknown | null;
   state_hash: string;
   current_snapshot_id: string | null;
+  import_left_out: unknown | null;
   created_at: Date | string;
   updated_at: Date | string;
 };

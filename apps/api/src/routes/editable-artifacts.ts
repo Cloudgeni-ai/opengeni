@@ -218,6 +218,8 @@ const EditableArtifactResult = z
      * deployment. Empty when it can't be downloaded; absent from older servers.
      */
     exportFormats: z.array(EditableArtifactExportFormat).max(6).optional(),
+    /** Kinds of content the Office import left out; absent when none. */
+    importLeftOut: z.array(z.string().min(1).max(64)).min(1).max(32).optional(),
   })
   .strict();
 
@@ -572,7 +574,9 @@ export function registerEditableArtifactRoutes(
           message:
             error.code === "source_changed"
               ? "The workspace file changed during import."
-              : "The workspace file cannot be imported as this artifact modality.",
+              : `The workspace file cannot be imported as this artifact modality.${
+                  error.reason ? ` Reason: ${error.reason}` : ""
+                }`,
         });
       }
       throw editableArtifactHttpError(error);
@@ -1069,6 +1073,7 @@ function projectArtifact(
     visibility: audience.visibility,
     ownedByViewer: audience.ownedByViewer,
     ...(exportFormats ? { exportFormats: [...exportFormats] } : {}),
+    ...(artifact.importLeftOut ? { importLeftOut: [...artifact.importLeftOut] } : {}),
   });
   if (!parsed.success) throw new Error("Editable artifact application returned invalid metadata");
   return parsed.data;

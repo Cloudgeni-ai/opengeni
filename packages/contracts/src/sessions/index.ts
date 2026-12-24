@@ -138,6 +138,8 @@ export {
   HumanInputQuestionKind,
   HumanInputSecretSpec,
   HumanInputSecretAnswer,
+  HumanInputNewSecretsVault,
+  SECRET_ANSWER_NOT_SAVED_CODE,
   HumanInputSecretAnswerResult,
   HumanInputOption,
   type HumanInputQuestionFeatures,
@@ -155,6 +157,12 @@ export {
   withPublicApprovalFields,
 } from "./human-input";
 export { SessionTurnStatus, SessionTurnSource, SessionControlState } from "./lifecycle";
+export {
+  SessionListChatCount,
+  SessionListCounts,
+  type SessionListCountsRequest,
+  SessionListTreeCount,
+} from "./list-counts";
 export {
   type SessionSummary,
   SessionListTotals,

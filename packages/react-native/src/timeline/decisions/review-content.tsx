@@ -3,6 +3,7 @@ import {
   type ToolReviewEdit,
   type ToolReviewEmailField,
   editedToolReview,
+  fitsBesideLabel,
   reviewConsequenceIcon,
   reviewFacts,
   reviewFieldLines,
@@ -14,23 +15,31 @@ import {
 } from "@opengeni/react/approval-review-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { ToolActionReview } from "@opengeni/sdk";
-import { useEffect, useRef, useState } from "react";
-import { Text, TextInput, type TextStyle, View } from "react-native";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Text, TextInput, type TextStyle, useWindowDimensions, View } from "react-native";
 import { ClampedText, DecisionLink } from "../decision-card";
+import { useDecisionFrame } from "../decision-frame";
 import { Icon } from "../icon";
 import { LabelText } from "../label-text";
 import { withAlpha } from "../primitives";
-import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "../theme";
+import {
+  fontStyle,
+  useNativeTimelineTheme,
+  useTextFieldSelectionColors,
+  useTextLayoutKey,
+} from "../theme";
 import { RevealedMessage, useCaretInView } from "./caret-in-view";
 import { CONSEQUENCE_ICONS, SAMPLE_ICONS } from "./strip-parts";
 
 function useReviewText() {
   const theme = useNativeTimelineTheme();
+  const framed = useDecisionFrame() !== null;
   return {
+    framed,
     theme,
     c: theme.colors,
     small: { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 },
-    body: { ...fontStyle(theme), fontSize: theme.size.base, lineHeight: 20 },
+    body: { ...fontStyle(theme), fontSize: theme.size.base, lineHeight: framed ? 22 : 20 },
   };
 }
 
@@ -237,6 +246,27 @@ function NativeEditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: b
   );
 }
 
+/** A phone narrower than this breaks an address beside its label. */
+const ROOM_BESIDE_LABEL = 360;
+
+/** A value under its label, or beside it when both are short and there is room. */
+function Field(props: { label: ReactNode; beside: boolean; children: ReactNode }) {
+  if (!props.beside) {
+    return (
+      <View style={{ gap: 1 }}>
+        {props.label}
+        {props.children}
+      </View>
+    );
+  }
+  return (
+    <View style={{ flexDirection: "row", alignItems: "baseline", gap: 12 }}>
+      <View style={{ width: 82 }}>{props.label}</View>
+      <View style={{ flex: 1 }}>{props.children}</View>
+    </View>
+  );
+}
+
 /**
  * Everything of a review between its title and its buttons, with the fields to
  * edit it in while the person does. No frame and no scrolling of its own.
@@ -256,7 +286,9 @@ export function NativeReviewContent({
   actionable?: boolean | undefined;
 }) {
   const t = useOpenGeniText();
-  const { theme, c, small, body } = useReviewText();
+  const { framed, theme, c, small, body } = useReviewText();
+  const largest = useTextLayoutKey() === "accessibility";
+  const roomBeside = useWindowDimensions().width >= ROOM_BESIDE_LABEL && !largest;
   const { review, parts } = editedToolReview(t, saved, edit);
   const facts = reviewFacts(review);
   const consequence = review.consequence?.trim() || undefined;
@@ -374,8 +406,11 @@ export function NativeReviewContent({
       {facts.shown.length > 0 ? (
         <View style={{ gap: 12 }}>
           {facts.shown.map((field) => (
-            <View key={field.path} style={{ gap: 1 }}>
-              <Text style={{ ...small, color: c["fg-muted"] }}>{field.label}</Text>
+            <Field
+              key={field.path}
+              beside={framed && roomBeside && fitsBesideLabel(field)}
+              label={<Text style={{ ...small, color: c["fg-muted"] }}>{field.label}</Text>}
+            >
               {/* A long value shows its first lines, the rest one tap away. */}
               {field.protected ? (
                 <Text style={{ ...body, color: c["fg-muted"] }}>
@@ -388,7 +423,7 @@ export function NativeReviewContent({
                   reviewFieldLines(field),
                 )
               )}
-            </View>
+            </Field>
           ))}
           {facts.hiddenFields > 0 ? (
             <Text style={{ ...small, color: c["fg-muted"] }}>

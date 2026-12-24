@@ -8,6 +8,7 @@ import {
   sessionUsageLimitNotConfirmed,
 } from "../errors";
 import type { SessionDetailsResponse, SessionModelContextResponse } from "../model-context";
+import type { SessionListCountsRequest } from "../session-list-counts";
 import type {
   SessionMessagePreview,
   SessionMessagePreviewReference,
@@ -84,6 +85,16 @@ export type SessionListPageOptions = {
   siteAccessId?: string;
   /** Complete content-free totals for an authorized root page. */
   includeTotals?: boolean;
+  /**
+   * With `includeTotals` on the plain root page of active chats: what the
+   * chats add to the totals, `"all"` of them or the ones that changed, for a
+   * reader that keeps a `SessionListCountState`. The answer has `counts` in
+   * place of `totals`, and Site rows without status counts. Older servers, and
+   * pages with other filters, answer `totals` as if this were absent.
+   */
+  counts?: SessionListCountsRequest;
+  /** `children` leaves `treeStats` off top-level rows; a `SessionListCountState` knows them. */
+  treeStats?: "children";
   /** Filter attention rows before pagination. */
   needsYouOnly?: boolean;
   /** Only read-only sessions moved to the idle-session archive. */
@@ -679,6 +690,14 @@ export class SessionsApi extends SessionSharingApi {
       }
       if (options.pinsOnly) query.pinsOnly = "true";
       if (options.includeTotals) query.includeTotals = "true";
+      if (options.counts === "all") query.counts = "all";
+      else if (options.counts) {
+        query.counts = "changed";
+        query.countsAfter = options.counts.after;
+        if (options.counts.changed.length) query.countsChanged = options.counts.changed.join(",");
+        if (options.counts.trees.length) query.countsTrees = options.counts.trees.join(",");
+      }
+      if (options.treeStats) query.treeStats = options.treeStats;
       if (options.needsYouOnly) query.needsYouOnly = "true";
       if (options.contentArchivedOnly) query.contentArchivedOnly = "true";
       if (options.mineOnly) query.mineOnly = "true";
@@ -742,7 +761,11 @@ export class SessionsApi extends SessionSharingApi {
       if (unsupported) throw unsupportedSessionPage(unsupported);
       return { pinned: [], sessions: response, nextCursor: null };
     }
-    if (options.includeTotals && response.totals === undefined)
+    if (
+      options.includeTotals &&
+      response.totals === undefined &&
+      !(options.counts && response.counts)
+    )
       throw unsupportedSessionPage("complete session totals");
     if (options.needsYouOnly && response.needsYouOnly !== true)
       throw unsupportedSessionPage("attention session filtering");

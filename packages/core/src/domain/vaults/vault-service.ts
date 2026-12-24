@@ -43,7 +43,6 @@ import {
   type SessionSecretsView,
   type UpdateVaultItemRequest,
   type UpdateVaultRequest,
-  type VaultErrorCode,
   type VaultFieldInput,
   type VaultFieldKind,
   type VaultFieldVersionMeta,
@@ -94,6 +93,7 @@ import {
   type VaultItemWrite,
   type VaultRow,
 } from "@opengeni/db";
+import { CHOSEN_VAULT_UNUSABLE, vaultItemNamed } from "./new-secrets-vault";
 import {
   createProviderCallBudget,
   EMPTY_VAULT_PROVIDER_REGISTRY,
@@ -123,7 +123,9 @@ import {
   archiveProviderVaultItem,
   assertProviderVaultAccepts,
   assertProviderVaultReleases,
+  assertProviderVaultWritable,
   observeProviderItemVersion,
+  refuseHostedOnlyChanges,
   refuseProviderOperation,
   savedNotListedError,
   writeProviderVaultItem,
@@ -264,23 +266,6 @@ export interface VaultService {
 
 /** What the calling agent may do now, limited to the person its turn works for. */
 export type AgentVaultGrant = Pick<AccessGrant, "permissions" | "permissionMode">;
-
-/**
- * Failures raised only before anything was written: the chosen vault can't
- * take this save. A save with an unknown outcome, or one not listed yet,
- * keeps its own words.
- */
-const CHOSEN_VAULT_UNUSABLE: ReadonlySet<VaultErrorCode> = new Set([
-  "vault_read_only",
-  "vault_permission_denied",
-  "vault_operation_unsupported",
-  "encryption_key_missing",
-  "provider_auth_invalid",
-  "provider_auth_expired",
-  "provider_rate_limited",
-  "provider_unavailable",
-  "provider_locked",
-]);
 
 /** The save is refused, never sent to another vault: the person chose where new secrets go. */
 function chosenVaultUnusable(name: string, reason: string, cause?: VaultError): VaultError {
@@ -1205,11 +1190,13 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     input: SecretSaveInput,
   ): Promise<{ vault: VaultRow; existing: VaultItemRow | null; chosen: boolean }> {
     const choice = input.type === "passkey" ? null : fallback.newSecretsVault;
-    const existing = await itemNamed(context, fallback.id, input.item).catch((error: unknown) => {
-      // This chat's own list may leave the default vault out; the choice still counts.
-      if (choice && isVaultError(error) && error.code === "vault_not_found") return null;
-      throw error;
-    });
+    const existing = await vaultItemNamed(deps.db, context, fallback.id, input.item).catch(
+      (error: unknown) => {
+        // This chat's own list may leave the default vault out; the choice still counts.
+        if (choice && isVaultError(error) && error.code === "vault_not_found") return null;
+        throw error;
+      },
+    );
     if (existing || !choice) return { vault: fallback, existing, chosen: false };
     if (!choice.reachable)
       throw chosenVaultUnusable(
@@ -1220,20 +1207,11 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       );
     const vault = await getVault(deps.db, context, { vaultId: choice.id });
     if (vault.mode !== "read_write") throw chosenVaultUnusable(vault.name, "it is read-only");
-    return { vault, existing: await itemNamed(context, vault.id, input.item), chosen: true };
-  }
-
-  async function itemNamed(
-    context: VaultDbContext,
-    vaultId: string,
-    name: string,
-  ): Promise<VaultItemRow | null> {
-    const page = await listVaultItems(deps.db, context, {
-      vaultId,
-      q: name,
-      limit: VAULT_LIMITS.searchResultsMax,
-    });
-    return page.items.find((item) => secretNameKey(item.name) === secretNameKey(name)) ?? null;
+    return {
+      vault,
+      existing: await vaultItemNamed(deps.db, context, vault.id, input.item),
+      chosen: true,
+    };
   }
 
   return {
@@ -1343,6 +1321,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       const vault = await getVault(deps.db, context, { vaultId });
       if (vault.source !== "opengeni") {
         if (req.useOnly) refuseUseOnlyInProvider(vault);
+        assertProviderVaultWritable(vault);
+        refuseHostedOnlyChanges(vault, req, null);
         // W5: connected read-write vaults change through their provider.
         const itemId = await writeProviderVaultItem(providerWriteDeps(actor, workspaceId), {
           vault,
@@ -1384,6 +1364,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       if (existing.vaultSource !== "opengeni") {
         const vault = await getVault(deps.db, context, { vaultId: existing.vaultId });
         if (useOnly) refuseUseOnlyInProvider(vault);
+        assertProviderVaultWritable(vault);
+        refuseHostedOnlyChanges(vault, changes, existing);
         const updatedId = await writeProviderVaultItem(providerWriteDeps(actor, workspaceId), {
           vault,
           existing: {

@@ -211,9 +211,11 @@ test("listing known tools again writes none of them out", async () => {
 });
 
 test("the same tool on two servers keeps its own name", async () => {
-  const inner = listing(() => [definition("find")]);
+  // A tool no other test lists: what one of them made of "find" for "docs" can
+  // outlive the listed tool it came from, and then holds that one's schemas.
+  const inner = listing(() => [definition("rename")]);
   // Nothing else keeps the listed tool between listings; the process may drop it.
-  const listed = sharedJson(definition("find"));
+  const listed = sharedJson(definition("rename"));
   const [docs] = await prefixed(inner, "docs").listTools();
   const [files] = await prefixed(inner, "files").listTools();
   expect(docs!.name).not.toBe(files!.name);

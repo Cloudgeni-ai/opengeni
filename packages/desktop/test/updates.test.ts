@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 
 import { electronStub } from "./electron-stub";
@@ -167,6 +167,48 @@ describe("the Update button", () => {
       autoUpdater.finish = null;
     }
   });
+
+  for (const from of ["button", "menu"] as const) {
+    test(`a restart from the ${from} that doesn't happen tells the shell it isn't quitting`, async () => {
+      calls.length = 0;
+      autoUpdater.removeAllListeners();
+      autoUpdater.latest = "9.9.15";
+      const updates = new AppUpdates(
+        "Product",
+        { url: "https://updates.example.com/" },
+        "1.0.0",
+        () => {},
+        () => calls.push("beforeRestart"),
+        () => calls.push("restartFailed"),
+      );
+      await backgroundCheck(updates);
+      await settle();
+
+      const real = globalThis.setTimeout;
+      let later: (() => void) | null = null;
+      const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+        run: () => void,
+        milliseconds?: number,
+      ) => {
+        if (milliseconds === 20_000) later = run;
+        return real(() => undefined, 0);
+      }) as typeof setTimeout);
+      try {
+        if (from === "button") updates.install();
+        else updates.menuAction();
+      } finally {
+        timers.mockRestore();
+      }
+      expect(calls).toEqual(["beforeRestart", "quitAndInstall"]);
+      (later as (() => void) | null)?.();
+      expect(calls).toEqual(["beforeRestart", "quitAndInstall", "restartFailed"]);
+      expect(updates.pageState).toEqual({
+        kind: "ready",
+        version: "9.9.15",
+        restartWhenReady: false,
+      });
+    });
+  }
 
   test("a check that fails after asking doesn't restart the app at a later download", async () => {
     calls.length = 0;

@@ -38,7 +38,9 @@ export function importImages(
 ): void {
   for (const image of sourceSheet.getImages()) {
     const media = source.getImage(Number(image.imageId));
-    if (!media?.buffer || !["png", "jpeg", "gif"].includes(media.extension)) continue;
+    // ExcelJS keeps the file's own extension, which can be the shorter JPEG one.
+    const extension = media?.extension.toLowerCase().replace(/^jpg$/, "jpeg") ?? "";
+    if (!media?.buffer || !["png", "jpeg", "gif"].includes(extension)) continue;
     const range = image.range as unknown as {
       tl: ExcelAnchor;
       br?: ExcelAnchor;
@@ -62,7 +64,7 @@ export function importImages(
     );
     worksheet.images.add({
       blob: copyArrayBuffer(media.buffer),
-      contentType: media.extension === "jpeg" ? "image/jpeg" : `image/${media.extension}`,
+      contentType: `image/${extension}`,
       anchor: {
         from: {
           row: fromRow,

@@ -246,6 +246,10 @@
       "types": "./src/session-list-entries.ts",
       "default": "./src/session-list-entries.ts"
     },
+    "./session-list-counts": {
+      "types": "./src/session-list-counts.ts",
+      "default": "./src/session-list-counts.ts"
+    },
     "./package.json": "./package.json",
     "./teams": {
       "types": "./src/teams.ts",

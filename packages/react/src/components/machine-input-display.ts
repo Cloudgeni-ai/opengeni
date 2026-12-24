@@ -28,6 +28,26 @@ export const MACHINE_INPUT_META = (
 export const CANNOT_START = /^Worker \S+ can't start:\s*/;
 
 /**
+ * The model-facing notice that a decision card's time came without an answer
+ * (`packages/db/src/decision-cards/assume.ts`): the card's title, and what its
+ * agent goes on with. It wakes the agent as a wait that ran out.
+ */
+const UNANSWERED_CARD =
+  /^Nobody answered your decision card ("(?:[^"\\]|\\.)*") \(key "(?:[^"\\]|\\.)*"\) by [^,]+, so it closed with what you said you would go on with: ([\s\S]*)\. Carry on with that\. If they change it later, you get a message from them\.$/;
+
+export const isUnansweredCard = (member: Pick<MachineInputMember, "kind" | "summary">): boolean =>
+  member.kind === "session_wait_timeout" && UNANSWERED_CARD.test(member.summary);
+
+/** What happened, in a few words, for one member on its own. */
+export const machineInputMemberLabel = (
+  t: OpenGeniText,
+  member: Pick<MachineInputMember, "kind" | "summary">,
+): string =>
+  isUnansweredCard(member)
+    ? t("machineInputDisplay.nobodyAnswered")
+    : MACHINE_INPUT_META(t)[member.kind];
+
+/**
  * Collapsed landmark label for a coalesced machine-input batch.
  * Same-kind batches get a natural plural; mixed kinds stay short.
  * When every agent update's sender has a known title, the label names them
@@ -41,6 +61,7 @@ export function machineInputBatchLabel(
   if (members.length === 0) return t("machineInputDisplay.updates");
   const named = titleFor ? namedAgentBatchLabel(t, members, titleFor) : null;
   if (named) return named;
+  if (members.every(isUnansweredCard)) return t("machineInputDisplay.nobodyAnswered");
   const counts = new Map<MachineInputMember["kind"], number>();
   for (const member of members) {
     counts.set(member.kind, (counts.get(member.kind) ?? 0) + 1);
@@ -176,6 +197,8 @@ function namedAgentBatchLabel(
  * ID goes with its label ("Organisation: <id>"), so nothing dangles.
  */
 export function cleanMachineInputSummary(summary: string): string {
+  const [, title, pick] = UNANSWERED_CARD.exec(summary) ?? [];
+  if (title && pick) return `${JSON.parse(title) as string} · ${pick}`;
   return withoutInternalIds(
     summary
       .replace(/^\[[A-Z][A-Z _-]*(?:\s+\d+\/\d+)?\]\s*/, "")

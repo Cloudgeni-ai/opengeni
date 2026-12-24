@@ -63,6 +63,7 @@ export function siteToolConsentSummary(
     rows.push({ label: "To", value: email.to.trim() || "No recipients" });
     if (email.cc.trim()) rows.push({ label: "Cc", value: email.cc.trim() });
     if (email.bcc.trim()) rows.push({ label: "Bcc", value: email.bcc.trim() });
+    if (email.replyTo?.trim()) rows.push({ label: "Reply to", value: email.replyTo.trim() });
     rows.push({ label: "Subject", value: email.subject.trim() || "(No subject)" });
     if (email.attachments > 0)
       rows.push({
@@ -75,6 +76,7 @@ export function siteToolConsentSummary(
       ["cc", "Cc"],
       ["bcc", "Bcc"],
       ["recipients", "To"],
+      ["replyTo", "Reply to"],
     ] as const) {
       const value = listText(prompt.arguments[key]);
       if (value) rows.push({ label, value });

@@ -241,6 +241,8 @@ export function ItemEditorPage({
     })),
   );
   const [expires, setExpires] = useState(toDateInput(item?.expiresAt ?? null));
+  // A password manager has no place for an expiry date.
+  const expiryAllowed = vault.source === "opengeni";
   // One-way: a use-only item stays use-only. Hosted vaults only, since a
   // password manager keeps its values readable there.
   const alreadyUseOnly = item?.useOnly === true;
@@ -856,18 +858,20 @@ export function ItemEditorPage({
           <PlusIcon aria-hidden="true" />
           Add field
         </Button>
-        <Field
-          label="Expires"
-          optional
-          hint="Agents still get it after this date; it's marked Expired."
-        >
-          <TextInput
-            type="date"
-            value={expires}
-            onChange={(event) => setExpires(event.target.value)}
-            className="w-48"
-          />
-        </Field>
+        {expiryAllowed ? (
+          <Field
+            label="Expires"
+            optional
+            hint="Agents still get it after this date; it's marked Expired."
+          >
+            <TextInput
+              type="date"
+              value={expires}
+              onChange={(event) => setExpires(event.target.value)}
+              className="w-48"
+            />
+          </Field>
+        ) : null}
         {useOnlyAllowed ? (
           <div className="flex items-start justify-between gap-4">
             <label htmlFor={useOnlyId} className="flex min-w-0 flex-col gap-0.5">

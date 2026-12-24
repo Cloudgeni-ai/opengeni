@@ -22,6 +22,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import {
+  createFileRecordingChunkStore,
+  type RecordingFileSystem,
+} from "../src/recordings/file-store";
 
 const root = mkdtempSync(join(tmpdir(), "opengeni-photos-"));
 /** The app's own folder, which iOS gives a new name on every update. */
@@ -388,7 +392,29 @@ for (const status of [400, 403]) {
   });
 }
 
-test("a photo is let go once its meeting is gone, and kept while the phone can't tell", async () => {
+test("a photo the server refuses stays on the phone, also after the app opens again", async () => {
+  savedPhoto("a", "picture a");
+  const { client, meetings, images } = serverWithoutMeeting();
+  const recordings = () => createMemoryRecordingChunkStore();
+  for (let opened = 0; opened < 2; opened += 1) {
+    const app = await openApp();
+    const queue = app.meetingPhotoQueue("account");
+    // The meeting is gone: this phone has no recording of it either.
+    expect(await queue.send(app.meetingPhotoSender(client as never, recordings)!)).toBe(true);
+    expect(queue.photos().map((photo) => photo.failed)).toEqual([true]);
+    expect(kept()).toEqual(["a.jpg", "a.json"]);
+  }
+
+  // Opening the app tries once more, which sends it when the meeting is there.
+  meetings.add("rec");
+  const app = await openApp();
+  const queue = app.meetingPhotoQueue("account");
+  expect(await queue.send(app.meetingPhotoSender(client as never, recordings)!)).toBe(true);
+  expect(images).toEqual(["a"]);
+  expect(kept()).toEqual([]);
+});
+
+test("a photo is kept when its recording's details are damaged or can't be read", async () => {
   savedPhoto("a", "picture a");
   const { client } = serverWithoutMeeting();
   const app = await openApp();
@@ -399,9 +425,42 @@ test("a photo is let go once its meeting is gone, and kept while the phone can't
     },
   }))!;
   expect(await queue.send(unreadable)).toBe(false);
-  expect(kept()).toEqual(["a.jpg", "a.json"]);
+  expect(queue.photos()[0]?.failed).toBeFalsy();
 
-  const deleted = app.meetingPhotoSender(client as never, () => createMemoryRecordingChunkStore())!;
-  expect(await queue.send(deleted)).toBe(true);
-  expect(kept()).toEqual([]);
+  const damaged = createFileRecordingChunkStore({
+    fs: { readText: async () => '{"recordingId":"rec","crea' } as unknown as RecordingFileSystem,
+    root: "recordings",
+    sha256: async () => "",
+  });
+  expect(await queue.send(app.meetingPhotoSender(client as never, () => damaged)!)).toBe(true);
+  expect(queue.photos()[0]?.failed).toBe(true);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+});
+
+test("a photo is kept by a server that has no photos of meetings", async () => {
+  savedPhoto("a", "picture a");
+  const missing = async () => {
+    throw Object.assign(new Error("Not Found"), { status: 404 });
+  };
+  const app = await openApp();
+  const queue = app.meetingPhotoQueue("account");
+  const client = { createRecordingImage: missing, completeRecordingImage: missing };
+  const send = app.meetingPhotoSender(client as never, () => createMemoryRecordingChunkStore())!;
+  expect(await queue.send(send)).toBe(true);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+});
+
+test("photos only on this phone are counted, also those whose details can't be read", async () => {
+  const photos = await openApp();
+  expect(photos.unsentMeetingPhotos("account")).toBe(0);
+  savedPhoto("a", "picture a");
+  savedPhoto("b", "picture b", "image/png");
+  writeFileSync(
+    join(container, "Documents", "opengeni-meeting-images", "account", "b.json"),
+    "{ half",
+  );
+  expect(photos.unsentMeetingPhotos("account")).toBe(2);
+  expect(photos.unsentMeetingPhotos("other")).toBe(0);
+  photos.forgetMeetingPhotos("account");
+  expect(photos.unsentMeetingPhotos("account")).toBe(0);
 });

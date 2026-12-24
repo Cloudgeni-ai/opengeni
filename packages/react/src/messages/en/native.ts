@@ -139,6 +139,9 @@ export const nativeMessages = {
   "native.meetings.meetingView.aNewTranscriptFromTheAudio":
     "Makes a new transcript from the audio. Speaker names carry over.",
   "native.meetings.meetingView.delete": "Delete",
+  /** The question before deleting a meeting that this phone still holds photos for. */
+  "native.meetings.meetingView.deletesTheAudioAndUnsentPhotos":
+    "The audio, transcript, speaker names and photos that haven't been uploaded are deleted. This can't be undone.",
   "native.meetings.meetingView.makePrivate": "Make private",
   "native.meetings.meetingView.nameSpeaker": "Name speaker",
   /** Turns down, for now, remembering the voice of a speaker someone just named. */
@@ -208,8 +211,10 @@ export const nativeMessages = {
   "native.meetings.photos.addedAt": "Photo added at {time}",
   "native.meetings.photos.cameraIsOff": "Camera access is off",
   "native.meetings.photos.couldntAddThePhoto": "Couldn't add the photo",
+  "native.meetings.photos.itIsOnlyOnThisPhone": "It's only on this phone, so it can't be restored.",
   "native.meetings.photos.notNow": "Not now",
   "native.meetings.photos.photoAtTime": "Photo at {time}",
+  "native.meetings.photos.removeThisPhoto": "Remove this photo?",
   "native.meetings.photos.takePhoto": "Take a photo for the meeting",
   "native.meetings.photos.thePhotoIsTooLarge": "The photo is too large to add.",
   "native.meetings.photos.turnOnCameraAccess":
@@ -508,6 +513,8 @@ export const nativeMessages = {
   "native.timeline.messageTimeline.loadEarlierMessages": "Load earlier messages",
   "native.timeline.messageTimeline.retry": "Retry",
   "native.timeline.modelPicker.done": "Done",
+  "native.timeline.subscriptionAccount.label": "Account",
+  "native.timeline.subscriptionAccount.left": "{percent}% left",
   "native.timeline.previews.close": "Close",
   "native.timeline.previews.fullScreen": "Full screen",
   "native.timeline.previews.generationStoppedBeforeThePreview":

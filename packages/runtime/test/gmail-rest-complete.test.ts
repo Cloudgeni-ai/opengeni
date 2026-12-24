@@ -533,7 +533,7 @@ describe("Gmail complete mailbox operations", () => {
       attachments: [
         {
           file: { path: "pixel.bin", sha256: digest(bytes) },
-          filename: "世界.bin",
+          filename: "世界's (1).bin",
           inline: true,
           contentId: "pixel",
         },
@@ -542,7 +542,9 @@ describe("Gmail complete mailbox operations", () => {
     const parsed = await PostalMime.parse(encoded!);
     expect(parsed.subject).toBe("Hello 世界");
     expect(parsed.cc?.[0]).toMatchObject({ name: "Smith, Alice", address: "alice@example.test" });
-    expect(parsed.attachments[0]?.filename).toBe("世界.bin");
+    expect(parsed.attachments[0]?.filename).toBe("世界's (1).bin");
+    // Gmail shows a plain name beside the encoded one, so there is only one.
+    expect(encoded!.toString()).not.toMatch(/filename=/u);
     expect(parsed.attachments[0]?.contentId).toBe("<pixel>");
     expect(Buffer.from(parsed.attachments[0]!.content as ArrayBuffer)).toEqual(bytes);
   });
@@ -1120,6 +1122,37 @@ describe("Gmail review snapshots", () => {
       }),
     ).rejects.toThrow();
     expect(gets).toBe(2);
+  });
+  test("a review names every address, also from a repeated header, and where replies go", async () => {
+    const review = async (...lines: string[]) => {
+      const bytes = Buffer.from([...lines, "Subject: Review this draft", "", "Hello"].join("\r\n"));
+      const server = make(async () =>
+        Response.json({ id: "draft-1", message: { raw: b64(bytes) } }),
+      );
+      return (
+        await server.reviewContext("send_draft", {
+          draftId: "draft-1",
+          expectedContentSha256: digest(bytes),
+        })
+      ).email!;
+    };
+    expect(
+      await review(
+        "From: owner@example.test",
+        "To: first@example.test",
+        "To: second@example.test",
+        "Cc: third@example.test",
+        "Cc: fourth@example.test",
+        "Reply-To: elsewhere@example.test",
+      ),
+    ).toMatchObject({
+      to: "first@example.test, second@example.test",
+      cc: "third@example.test, fourth@example.test",
+      replyTo: "elsewhere@example.test",
+    });
+    expect(await review("From: owner@example.test", "To: first@example.test")).not.toHaveProperty(
+      "replyTo",
+    );
   });
   test("a reply's review names the message it answers from the mailbox, not from the call", async () => {
     const server = make(async (input, init) => {
