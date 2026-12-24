@@ -58,6 +58,8 @@ import {
 } from "../scheduled-task-account-audit";
 import {
   resolveScheduledTaskVisibility,
+  SCHEDULED_TASK_OWNERLESS_PRIVATE_CHAT_MESSAGE,
+  SCHEDULED_TASK_OWNERLESS_SHARE_MESSAGE,
   withScheduledTaskAudience,
 } from "../scheduled-task-audience";
 import {
@@ -171,6 +173,35 @@ export function scheduledTaskAuthorityUpdateForGrant(
 }
 
 /**
+ * Whether this edit only renames or pauses an automation nobody owns, whose
+ * chat became Only me. It can't be Only me itself, which needs a person, and
+ * its runs are refused in that chat: any other edit has to move it out, where
+ * the workspace sees it, so the same edit must choose that.
+ */
+function ownerlessLabelEditInOnlyMeChat(
+  existing: ScheduledTask,
+  shown: ScheduledTask,
+  payload: UpdateScheduledTaskPayload,
+  nextChatId: string | null | undefined,
+): boolean {
+  if (
+    existing.ownerSubjectId !== null ||
+    existing.visibility === "private" ||
+    shown.visibility !== "private" ||
+    payload.visibility === "private"
+  )
+    return false;
+  if (nextChatId !== (existing.targetSessionId ?? existing.reusableSessionId)) {
+    if (payload.visibility !== "workspace")
+      throw new HTTPException(422, { message: SCHEDULED_TASK_OWNERLESS_SHARE_MESSAGE });
+    return false;
+  }
+  if (ownerlessEditKind(payload) !== "label")
+    throw new HTTPException(422, { message: SCHEDULED_TASK_OWNERLESS_PRIVATE_CHAT_MESSAGE });
+  return true;
+}
+
+/**
  * The validated update for a schedule edit, including its audience: a schedule
  * that ends up posting into an Only me chat is Only me, one that leaves such a
  * chat stays Only me unless the edit shares it, and only its owner can change
@@ -189,13 +220,15 @@ export async function validatedScheduledTaskUpdate(
           update.reusableSessionId !== null
         ? input.existing.reusableSessionId
         : null;
-  const [shown] = await withScheduledTaskAudience(input.db, [input.existing]);
+  const [shown = input.existing] = await withScheduledTaskAudience(input.db, [input.existing]);
+  if (ownerlessLabelEditInOnlyMeChat(input.existing, shown, input.payload, targetSessionId))
+    return withScheduledTaskEventsUpdate(input, update);
   const visibility = await resolveScheduledTaskVisibility({
     db: input.db,
     settings: input.settings,
     grant: input.grant,
     requested: input.payload.visibility,
-    current: shown ?? input.existing,
+    current: shown,
     targetSessionId,
     ownerSubjectId: input.existing.ownerSubjectId,
   });
