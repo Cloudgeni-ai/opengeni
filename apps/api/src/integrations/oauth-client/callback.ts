@@ -1,5 +1,6 @@
 import type { Settings } from "@opengeni/config";
 import { type ConnectionMetadata, oauthSignInToFinishPath } from "@opengeni/contracts";
+import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
 import {
   KNOWN_OAUTH_PROVIDER_ERRORS,
   microsoftAdminConsentUrl,
@@ -668,7 +669,11 @@ async function completeMcpOAuthCallbackWithinDeadline(
                   id: connection.id,
                   version: connection.version,
                   providerId: current.providerId,
-                  label: state!.providerDomain,
+                  // Whose account it is, as the other ways to finish a setup name it.
+                  label: connectionAccountLabel(connection, connection.providerDomain).slice(
+                    0,
+                    256,
+                  ),
                   ownership: current.ownership,
                   status: connection.status === "needs_reauth" ? "auth_needed" : "connected",
                 },
