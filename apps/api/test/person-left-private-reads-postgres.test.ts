@@ -1,9 +1,11 @@
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { signDelegatedAccessToken, type AccessGrant, type Permission } from "@opengeni/contracts";
+import * as core from "@opengeni/core";
 import {
+  fileOwnerContextForAgent,
   resolveNewArtifactAudience,
   siteViewerForGrant,
   type ApiRouteDeps,
@@ -32,6 +34,7 @@ import {
   getGeneratedVideoArtifact,
   getSessionAgentMemoryState,
   initializeSessionStartAtomically,
+  listFilesForSubject,
   saveKnowledgeEntry,
   removeWorkspaceMember,
   savePersonalInstructions,
@@ -58,10 +61,15 @@ import { buildOpenGeniMcpServer } from "../src/mcp/server";
 // What an agent's own requests may read once the person its chat learns for has
 // lost access to the workspace. Real PostgreSQL under the restricted runtime
 // role and the request's own database identity, after the real commands.
+// Every request the agent makes to the API is refused then, because the person
+// holds nothing here any more (turn-person-permissions-postgres.test.ts). The
+// readers below that check hide their private things on their own.
 setDefaultTimeout(180_000);
 const SECRET = "person-left-test-secret";
 const PERSON_LEFT =
   "The person this task works for no longer has access to this workspace, so Knowledge can't be read or changed in this chat.";
+const refusal = (action: string) =>
+  `The person this turn works for doesn't have permission to ${action} in this workspace, so nothing was done. A workspace admin can change that. Don't retry it in this turn.`;
 const PERMISSIONS: Permission[] = [
   "documents:search",
   "documents:manage",
@@ -142,11 +150,7 @@ async function fixture(learnsFor: "the person" | "the workspace") {
     await shared.admin`insert into workspace_memberships
         (account_id, workspace_id, subject_id, role, permissions)
       values (${scope.accountId}, ${scope.workspaceId}, ${subjectId}, ${role},
-        ${shared.admin.json([
-          "sessions:read",
-          "sessions:control",
-          ...(role === "owner" ? ["workspace:admin"] : []),
-        ])})`;
+        ${shared.admin.json([...PERMISSIONS, ...(role === "owner" ? ["workspace:admin"] : [])])})`;
   const join = async (role: "owner" | "member") => {
     const subjectId = `user:${crypto.randomUUID()}`;
     const [personal] = await shared.admin`insert into workspaces
@@ -426,14 +430,15 @@ async function agentOf(input: {
     attemptId,
     executionGeneration: turn.executionGeneration,
   };
-  const grant: AccessGrant = {
+  // Made anew for each request, which holds it to what the person may do.
+  const newGrant = (): AccessGrant => ({
     accountId,
     workspaceId,
     subjectId: "worker:first-party-mcp",
-    permissions: PERMISSIONS,
+    permissions: [...PERMISSIONS],
     principalKind: "agent_attempt",
     metadata: claims,
-  };
+  });
   const workflowClient = {} as SessionWorkflowClient;
   const app = createApp({
     settings,
@@ -445,7 +450,7 @@ async function agentOf(input: {
   const authorization = `Bearer ${await signDelegatedAccessToken(SECRET, {
     accountId,
     workspaceId,
-    subjectId: grant.subjectId,
+    subjectId: "worker:first-party-mcp",
     permissions: PERMISSIONS,
     principalKind: "agent_attempt",
     ...claims,
@@ -454,14 +459,15 @@ async function agentOf(input: {
   const deps = { db: client.db, settings } as unknown as ApiRouteDeps;
   /** One tool call to a server built inside the request context the MCP route installs. */
   const callOn = async (
-    build: () => Pick<McpServer, "connect">,
+    build: (grant: AccessGrant) => Pick<McpServer, "connect">,
     name: string,
     args: Record<string, unknown>,
-  ) =>
-    await withAccessGrantSessionRlsContext(deps, grant, async () => {
+  ) => {
+    const grant = newGrant();
+    return await withAccessGrantSessionRlsContext(deps, grant, async () => {
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
       const mcp = new Client({ name: "person-left", version: "1" });
-      await build().connect(serverTransport);
+      await build(grant).connect(serverTransport);
       await mcp.connect(clientTransport);
       try {
         const result = await mcp.callTool({ name, arguments: args });
@@ -471,15 +477,29 @@ async function agentOf(input: {
         await mcp.close();
       }
     });
+  };
   return {
-    grant,
+    /**
+     * The same requests without the check that refuses them all, so that what
+     * the readers below it hide on their own can be seen.
+     */
+    belowTheCheck: async <T>(read: () => Promise<T>) => {
+      const check = spyOn(core, "limitGrantToTurnPerson").mockImplementation(() => undefined);
+      try {
+        return await read();
+      } finally {
+        check.mockRestore();
+      }
+    },
     /** What any first-party tool sees, in the request context the MCP route installs. */
-    within: async <T>(read: () => Promise<T>) =>
-      await withAccessGrantSessionRlsContext(deps, grant, read),
+    within: async <T>(read: (grant: AccessGrant) => Promise<T>) => {
+      const grant = newGrant();
+      return await withAccessGrantSessionRlsContext(deps, grant, async () => await read(grant));
+    },
     /** One knowledge tool call. */
     call: async (name: string, args: Record<string, unknown>) =>
       await callOn(
-        () => {
+        (grant) => {
           const server = new McpServer({ name: "person-left", version: "1" });
           registerKnowledgeEntryTools(server, deps, grant, sessionId);
           return server;
@@ -490,7 +510,7 @@ async function agentOf(input: {
     /** One call to a tool of the whole first-party server. */
     tool: async (name: string, args: Record<string, unknown>) =>
       await callOn(
-        () =>
+        (grant) =>
           buildOpenGeniMcpServer(
             { ...deps, bus: new MemoryEventBus(), workflowClient, objectStorage } as ApiRouteDeps,
             { ...grant, metadata: { ...claims, firstPartyMcpTools: [name] } },
@@ -498,6 +518,24 @@ async function agentOf(input: {
         name,
         args,
       ),
+    /** The files a tool's own read finds, below the check on the whole request. */
+    files: async () => {
+      const owner = await fileOwnerContextForAgent(deps, newGrant(), "files:read");
+      const { files } = await withSessionRlsActorContext(
+        owner,
+        async () =>
+          await listFilesForSubject(client.db, {
+            accountId,
+            workspaceId,
+            subjectId: "worker:first-party-mcp",
+            limit: 50,
+          }),
+      );
+      return files.map((file) => file.id).sort();
+    },
+    /** Whose the files are that the agent makes. */
+    makesFilesFor: async () =>
+      (await fileOwnerContextForAgent(deps, newGrant(), "files:upload")).privateFileOwnerSubjectId,
     /** One HTTP request through the whole API. */
     request: async (path: string, body?: unknown) => {
       const response = await app.request(`http://x/v1/workspaces/${workspaceId}${path}`, {
@@ -568,9 +606,8 @@ test.each(["suspend", "offboard", "remove"] as const)(
         { error: { code: "knowledge_unavailable", message: PERSON_LEFT } },
       ]);
     }
-    // The same over HTTP.
     const http = await agent.request("/knowledge/entries");
-    expect([http.status, http.text.includes(PERSON_LEFT)]).toEqual([403, true]);
+    expect([http.status, http.text.includes(refusal("search documents"))]).toEqual([403, true]);
   },
 );
 
@@ -612,22 +649,25 @@ test("a chat that learns for the workspace never saw personal Knowledge and goes
 });
 
 test.each(["suspend", "offboard", "remove"] as const)(
-  "after %s, their private files are neither listed nor named, and shared ones still are",
+  "after %s, no file is listed or opened for them, and a read below finds no private one",
   async (kind) => {
     const f = await fixture("the person");
     const { files, sessionId } = f;
     expect(await listed(f.agent)).toEqual(Object.values(files).sort());
+    expect(await f.agent.files()).toEqual(Object.values(files).sort());
 
     const agent = await f.leave(kind);
-    expect(await listed(agent)).toEqual([files.shared]);
-    const status = async (path: string, body?: unknown) => (await agent.request(path, body)).status;
-    expect(await status(`/files/${files.private}`)).toBe(404);
-    expect(await status(`/files/${files.private}/download-url`, {})).toBe(404);
-    expect(await status(`/files/${files.shared}`)).toBe(200);
-    expect(await status(`/files/${files.shared}/download-url`, {})).toBe(200);
-    // What they attached to this chat stays readable through the chat.
-    expect(await status(`/files/${files.attached}?sessionId=${sessionId}`)).toBe(200);
-    expect(await status(`/files/${files.private}?sessionId=${sessionId}`)).toBe(404);
+    for (const [path, body] of [
+      ["/files?limit=50"],
+      [`/files/${files.private}`],
+      [`/files/${files.private}/download-url`, {}],
+      [`/files/${files.shared}`],
+      [`/files/${files.attached}?sessionId=${sessionId}`],
+    ] as const) {
+      const { status, text } = await agent.request(path, body);
+      expect([path, status, text.includes(refusal("open files"))]).toEqual([path, 403, true]);
+    }
+    expect(await agent.files()).toEqual([files.shared]);
   },
 );
 
@@ -709,32 +749,27 @@ test("a tool finds none of their private files, generated media and screenshots 
   });
   expect(await found(agent, files.shared)).toEqual(there);
   // A screenshot's own route relies on PostgreSQL hiding the file.
-  const screenshot = async (from: Agent, id: string) =>
-    (await from.request(`/sessions/${f.sessionId}/artifacts/${id}`)).status;
-  expect([await screenshot(agent, files.private), await screenshot(agent, files.shared)]).toEqual([
-    404, 200,
-  ]);
+  const screenshots = async () => [
+    (await agent.request(`/sessions/${f.sessionId}/artifacts/${files.private}`)).status,
+    (await agent.request(`/sessions/${f.sessionId}/artifacts/${files.shared}`)).status,
+  ];
+  expect(await screenshots()).toEqual([403, 403]);
+  expect(await agent.belowTheCheck(screenshots)).toEqual([404, 200]);
 });
 
-test("a file the chat still makes is private to them, and can be finished", async () => {
+test("the chat uploads nothing for them, and what it still makes stays private to them", async () => {
   const f = await fixture("the person");
   const agent = await f.leave("suspend");
-  const begun = await agent.request("/files/uploads", {
+  const upload = await agent.request("/files/uploads", {
     filename: "result.txt",
     contentType: "text/plain",
     sizeBytes: 5,
   });
-  expect([begun.status, begun.text]).toEqual([201, expect.any(String)]);
-  const upload = JSON.parse(begun.text) as { uploadId: string; fileId: string };
-  const finished = await agent.request(`/files/uploads/${upload.uploadId}/complete`, {});
-  expect([finished.status, finished.text]).toEqual([200, expect.any(String)]);
-  const [row] = await shared.admin`select private_owner_subject_ids as owners, status
-    from files where id = ${upload.fileId}`;
-  expect(row).toEqual({ owners: [f.person.subjectId], status: "ready" });
-  expect(await listed(agent)).toEqual([f.files.shared]);
+  expect([upload.status, upload.text.includes(refusal("upload files"))]).toEqual([403, true]);
+  expect(await agent.makesFilesFor()).toBe(f.person.subjectId);
 });
 
-test("their personal Skills are gone from every read of saved preferences", async () => {
+test("their personal Skills are gone from every read of saved preferences, below the check too", async () => {
   const f = await fixture("the person");
   const { workspaceId, skills } = f;
   /** Which of the two each read answers with. */
@@ -771,7 +806,10 @@ test("their personal Skills are gone from every read of saved preferences", asyn
     content: allowed,
   });
   const gone = { theirs: 404, shared: 200 };
-  expect(await read(await f.leave("suspend"))).toEqual({
+  const agent = await f.leave("suspend");
+  const refused = { theirs: 403, shared: 403 };
+  expect(await read(agent)).toEqual({ list: [], summary: [], detail: refused, content: refused });
+  expect(await agent.belowTheCheck(async () => await read(agent))).toEqual({
     list: ["shared"],
     summary: ["shared"],
     detail: gone,
@@ -917,11 +955,26 @@ async function withAudiences(f: Fixture) {
     seen["private sources to add"] = String("readyToAdd" in sources);
     return seen;
   };
-  return { theirs, open, read };
+  /** Each of them asked for over HTTP is refused, the shared ones too. */
+  const refused = async (agent: Agent) => {
+    for (const path of [
+      "/scheduled-tasks",
+      `/scheduled-tasks/${open.taskId}`,
+      `/agents/${open.agentId}`,
+      `/event-sources/${open.sourceId}`,
+      `/published-artifacts/${open.siteId}`,
+      `/sessions/${f.sessionId}`,
+    ]) {
+      const { status, text } = await agent.request(path);
+      const says = text.includes("The person this turn works for doesn't have permission to ");
+      expect([path, status, says]).toEqual([path, 403, true]);
+    }
+  };
+  return { theirs, open, read, refused };
 }
 
 test.each(["suspend", "offboard"] as const)(
-  "after %s, their Only me schedules, agents, event sources and Sites are closed, the shared ones not",
+  "after %s, their Only me schedules, agents, event sources and Sites are closed, and below the check the shared ones are not",
   async (kind) => {
     const f = await fixture("the workspace");
     const things = await withAudiences(f);
@@ -929,7 +982,8 @@ test.each(["suspend", "offboard"] as const)(
     expect(new Set(Object.values(before))).toEqual(new Set(["PRIVATE+SHARED", "200", "true"]));
 
     const agent = await f.leave(kind);
-    const after = await things.read(agent);
+    await things.refused(agent);
+    const after = await agent.belowTheCheck(async () => await things.read(agent));
     const expected = Object.fromEntries(
       Object.entries(before).map(([at, value]) => [
         at,
@@ -961,7 +1015,8 @@ test("removed from only the workspace, a chat names none of their Only me schedu
   // Unlike the other two, this leaves their schedules active.
   await shared.admin`delete from workspace_memberships
     where workspace_id = ${f.workspaceId} and subject_id = ${f.person.subjectId}`;
-  const after = await things.read(f.agent);
+  await things.refused(f.agent);
+  const after = await f.agent.belowTheCheck(async () => await things.read(f.agent));
   expect([after[`/sessions/${f.sessionId}`], after["/sessions"]]).toEqual(["SHARED", "SHARED"]);
 });
 
@@ -1010,12 +1065,12 @@ test("what work that goes on makes from an Only me file of theirs stays theirs a
   const agent = await f.leave("suspend");
   // Made in a shared chat from an Only me file of theirs.
   const audience = await agent.within(
-    async () =>
+    async (grant) =>
       await resolveNewArtifactAudience({
         db: client.db,
         settings,
-        grant: agent.grant,
-        viewer: await siteViewerForGrant(client.db, agent.grant),
+        grant,
+        viewer: await siteViewerForGrant(client.db, grant),
         requested: undefined,
         sourceSessionId: f.sessionId,
         sourcePrivate: true,

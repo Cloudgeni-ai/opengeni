@@ -1,3 +1,4 @@
+import { assertDatabaseUrl } from "@opengeni/config";
 import postgres from "postgres";
 
 const sessionId = process.argv[2];
@@ -16,6 +17,7 @@ if (!databaseUrl) {
   process.exit(1);
 }
 
+assertDatabaseUrl(databaseUrl);
 const sql = postgres(databaseUrl, { max: 1 });
 try {
   const [session, wake, modes, connections, ledger, delegations, history, turns, failures] =

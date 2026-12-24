@@ -195,7 +195,7 @@ export function partDisposition(name: string): "modeled" | "opaque" | "reject" {
     /^xl\/tables\/[^/]+\.xml$/i.test(name) ||
     /^xl\/drawings\/[^/]+\.xml$/i.test(name) ||
     /^xl\/drawings\/_rels\/[^/]+\.xml\.rels$/i.test(name) ||
-    /^xl\/comments[^/]*\.xml$/i.test(name) ||
+    /^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i.test(name) ||
     /^xl\/drawings\/[^/]+\.vml$/i.test(name)
   ) {
     return "modeled";

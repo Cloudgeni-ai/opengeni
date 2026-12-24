@@ -7,10 +7,9 @@ import type {
 } from "@openai/agents";
 import { isRecord } from "@opengeni/contracts/values";
 import type { LazyToolRuntime } from "../lazy-tool-transport";
+import { beforeModelRequest, modelResponseSettlement } from "../model-call-lifecycle";
 import {
   applyPromptEpoch,
-  beforeModelRequest,
-  modelResponseSettlement,
   notifyModelRequestCapture,
   streamPreemptibleModelRequest,
 } from "../model-request-capture";
@@ -73,7 +72,7 @@ export class LazyToolModel implements Model {
       prepareLazyToolRequest(request, this.runtime),
       this.inner,
     );
-    rememberPreparedModelRequest(prepared);
+    await rememberPreparedModelRequest(prepared);
     const settleCapture = notifyModelRequestCapture(prepared);
     let response: ModelResponse;
     try {
@@ -113,7 +112,7 @@ export class LazyToolModel implements Model {
       prepareLazyToolRequest(request, this.runtime),
       this.inner,
     );
-    rememberPreparedModelRequest(prepared);
+    await rememberPreparedModelRequest(prepared);
     const settleCapture = notifyModelRequestCapture(prepared);
     let responseStartedPreparation = false;
     const decided = new EarlySearchDecisions(this.runtime, request.signal);

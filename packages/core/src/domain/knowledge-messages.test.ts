@@ -50,6 +50,14 @@ test("retains exact text with message identity and preserves the review receipt"
   });
   expect(save.mock.calls[0]?.[2].scope).toBeUndefined();
 });
+test("never cuts the title inside an emoji", async () => {
+  event.payload.text = `${"a".repeat(99)}😀 tail`;
+  await retainKnowledgeMessage({} as never, context);
+  expect(save.mock.calls[0]?.[2].entry).toMatchObject({
+    title: `Chat: ${"a".repeat(99)}`,
+    content: event.payload.text,
+  });
+});
 test("refuses foreign-session and non-user events without writing", async () => {
   event.sessionId = "private-foreign";
   expect(await retainKnowledgeMessage({} as never, context, "foreign-event")).toMatchObject({

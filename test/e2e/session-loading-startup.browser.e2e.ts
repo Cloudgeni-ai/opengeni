@@ -1260,6 +1260,10 @@ for (const width of [1280, 390]) {
         });
         const oldest = page.getByRole("button", { name: "Jump to start", exact: true });
         await oldest.click();
+        // "Jump to latest" already shows from the scroll up. Until the start
+        // page has landed it only scrolls back down, without the read this test
+        // is about to hold.
+        await transcript.getByText(state.session.initialMessage, { exact: true }).waitFor();
         await page.getByRole("button", { name: "Jump to latest", exact: true }).waitFor();
         state.gates.history = gate();
         await page.getByRole("button", { name: "Jump to latest", exact: true }).click();

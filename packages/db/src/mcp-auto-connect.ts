@@ -1,6 +1,7 @@
 import {
   McpAutoConnectRefusalReason,
-  OrganizationAccessPolicy,
+  readStoredOrganizationAccessPolicy,
+  type OrganizationAccessPolicy,
   type McpTrustedIssuerProvider,
   type McpTrustedIssuerStatus,
 } from "@opengeni/contracts";
@@ -12,6 +13,7 @@ import {
   withOrganizationAdministrator,
   type AuthorizeOrganizationConnectorAdministration,
 } from "./organization-connectors";
+import { organizationAccessJson } from "./mcp-oauth";
 import { nestedPostgresSqlState } from "./persistence-errors";
 
 /* ----------------------------------------------------------------------------
@@ -139,7 +141,7 @@ export async function createMcpTrustedIssuer(
         ) values (
           ${scope.accountId}::uuid, ${input.name}, ${input.provider}, ${input.issuer},
           ${input.jwksUri}, ${jsonOrNull(input.allowedClientIds)}::jsonb,
-          ${JSON.stringify(input.organizationAccess)}::jsonb, ${subjectId}, ${subjectId}
+          ${organizationAccessJson(input.organizationAccess)}::jsonb, ${subjectId}, ${subjectId}
         )
         on conflict (account_id, issuer) do nothing
         returning id`,
@@ -188,7 +190,7 @@ export async function updateMcpTrustedIssuer(
           organization_access = ${
             change.organizationAccess === undefined
               ? sql`organization_access`
-              : sql`${JSON.stringify(change.organizationAccess)}::jsonb`
+              : sql`${organizationAccessJson(change.organizationAccess)}::jsonb`
           },
           status = ${change.status === undefined ? sql`status` : sql`${change.status}`},
           updated_by_subject_id = ${subjectId},
@@ -462,7 +464,7 @@ export async function redeemMcpAssertion(
           limit 1
           for update`,
       );
-      const access = JSON.stringify(organizationAccess);
+      const access = organizationAccessJson(organizationAccess);
       let familyId: string;
       if (existing) {
         familyId = existing.family_id;
@@ -825,7 +827,7 @@ async function setTrustedIssuerConnectionAccess(
   trustedIssuerId: string,
   organizationAccess: OrganizationAccessPolicy,
 ): Promise<void> {
-  const access = JSON.stringify(organizationAccess);
+  const access = organizationAccessJson(organizationAccess);
   await tx.execute(sql`update mcp_oauth_access_tokens token
     set organization_access = ${access}::jsonb
     from mcp_oauth_refresh_tokens anchor
@@ -971,7 +973,7 @@ function mapTrust(row: TrustedIssuerRow): McpTrustedIssuerRecord {
     allowedClientIds: Array.isArray(row.allowed_client_ids)
       ? row.allowed_client_ids.filter((value): value is string => typeof value === "string")
       : null,
-    organizationAccess: OrganizationAccessPolicy.parse(row.organization_access),
+    organizationAccess: readStoredOrganizationAccessPolicy(row.organization_access),
     status: row.status === "disabled" ? "disabled" : "active",
     createdAt: new Date(row.created_at),
     updatedAt: new Date(row.updated_at),

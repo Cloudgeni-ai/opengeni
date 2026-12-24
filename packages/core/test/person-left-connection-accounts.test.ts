@@ -5,6 +5,7 @@
 // and the same chat with the person still there is the control.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import type { ResourceRef } from "@opengeni/contracts";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import {
@@ -49,8 +50,8 @@ afterAll(async () => {
 const work = ["child result", "child result of a turn that never started", "goal", "compaction"];
 
 /** A colleague's chat with the person's GitHub repository, their own mail
- * account and a shared wiki, where the person wrote last. */
-async function chat() {
+ * account and a shared wiki, where the person (or `sender`) wrote last. */
+async function chat(sender: "person" | "colleague" | "API key" = "person") {
   const sql = shared!.admin;
   const db = client!.db;
   const row = async (query: Promise<readonly unknown[]>) => ((await query)[0] as { id: string }).id;
@@ -175,22 +176,21 @@ async function chat() {
       },
     ],
   });
+  const attached = {
+    kind: "repository",
+    uri: repository.canonicalUrl,
+    ref: "main",
+    provider: "github",
+    connectionType: "github_personal",
+    credentialBindingId,
+    repositoryId: repository.repositoryId,
+    access: "write",
+  } satisfies ResourceRef;
   const { id: sessionId } = await createSession(db, {
     ...scope,
     subjectId: colleague.subjectId,
     initialMessage: "Start",
-    resources: [
-      {
-        kind: "repository",
-        uri: repository.canonicalUrl,
-        ref: "main",
-        provider: "github",
-        connectionType: "github_personal",
-        credentialBindingId,
-        repositoryId: repository.repositoryId,
-        access: "write",
-      },
-    ],
+    resources: [attached],
     tools: [
       { kind: "mcp", id: "mail" },
       { kind: "mcp", id: "wiki" },
@@ -231,19 +231,33 @@ async function chat() {
       .map(({ connectionId }) => connectionId)
       .sort(),
   });
-  const { turn: sent } = await acceptSessionUserMessageWithOutcome(
-    {
-      settings,
-      db,
-      bus: new MemoryEventBus(),
-      workflowClient: { wakeSessionWorkflow: async () => {} },
-      objectStorage: null,
-    },
-    { ...scope, subjectId, permissions: ["admin"], principalKind: "human_session" },
-    workspaceId,
-    sessionId,
-    { text: "Work", clientEventId: crypto.randomUUID(), delivery: "send" },
-  );
+  const send = async (message: { resources?: ResourceRef[]; delivery?: "send" | "steer" } = {}) =>
+    await acceptSessionUserMessageWithOutcome(
+      {
+        settings,
+        db,
+        bus: new MemoryEventBus(),
+        workflowClient: { wakeSessionWorkflow: async () => {} },
+        objectStorage: null,
+      },
+      sender === "API key"
+        ? {
+            ...scope,
+            subjectId: `api_key:${crypto.randomUUID()}`,
+            permissions: ["admin"],
+            principalKind: "api_key",
+          }
+        : {
+            ...scope,
+            subjectId: sender === "person" ? subjectId : colleague.subjectId,
+            permissions: ["admin"],
+            principalKind: "human_session",
+          },
+      workspaceId,
+      sessionId,
+      { text: "Work", clientEventId: crypto.randomUUID(), delivery: "send", ...message },
+    );
+  const { turn: sent } = await send();
   const first = await claim();
   const finish = async (started: boolean) => {
     for (const running of started ? [true, false] : [false])
@@ -332,7 +346,20 @@ async function chat() {
       }),
     ).toBe(true);
   const leave = { suspended: suspend, "removed from the workspace": remove };
-  return { subjectId, github: github.id, mail, wiki, first, claim, accounts, leaveBehind, leave };
+  return {
+    subjectId,
+    colleague: colleague.subjectId,
+    github: github.id,
+    mail,
+    wiki,
+    attached,
+    first,
+    send,
+    claim,
+    accounts,
+    leaveBehind,
+    leave,
+  };
 }
 
 describe.skipIf(!realDb)("work in a colleague's chat that uses a person's own repository", () => {
@@ -360,4 +387,45 @@ describe.skipIf(!realDb)("work in a colleague's chat that uses a person's own re
         expect(await w.accounts(turn.id)).toEqual({ own: [], connectors: [w.wiki] });
       }, 120_000);
   }
+
+  // The repository's owner is still here; someone else writes in the chat.
+  for (const kind of work) {
+    test(`${kind}: a colleague's message runs without the person's GitHub`, async () => {
+      const w = await chat("colleague");
+      const wikiOnly = { own: [], connectors: [w.wiki] };
+      expect(w.first.turn.initiatingHumanSubjectId).toBe(w.colleague);
+      expect(await w.accounts(w.first.turn.id)).toEqual(wikiOnly);
+      await w.leaveBehind(kind);
+      const { turn } = await w.claim();
+      expect(await w.accounts(turn.id)).toEqual(wikiOnly);
+    }, 120_000);
+  }
+
+  test("a message from an API key runs without the person's GitHub", async () => {
+    const w = await chat("API key");
+    expect(await w.accounts(w.first.turn.id)).toEqual({ own: [], connectors: [w.wiki] });
+  }, 120_000);
+
+  test("a colleague can steer, but not add a repository they can't use", async () => {
+    const w = await chat("colleague");
+    const steered = await w.send({ delivery: "steer" });
+    expect(await w.accounts(steered.turn.id)).toEqual({ own: [], connectors: [w.wiki] });
+    await expect(
+      w.send({
+        resources: [
+          {
+            ...w.attached,
+            repositoryId: "2",
+            uri: "https://github.com/octocat/another-repository",
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({
+      name: "PersonalGitHubAccountUnavailableError",
+      status: 422,
+      reason: "account_inactive",
+      message:
+        "A personal repository here was added with a GitHub account that isn't connected. Connect it, or leave the repository out.",
+    });
+  }, 120_000);
 });

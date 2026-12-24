@@ -31,6 +31,7 @@ export type SlackFileUploadProvider = {
     threadTimestamp: string;
     fileId: string;
     title: string;
+    beforeSend: () => Promise<void>;
   }): Promise<unknown>;
   reconcileFileUpload(input: {
     channelId: string;
@@ -132,7 +133,6 @@ export async function runSlackFileUpload(input: {
   }
 
   const id = requireFileId();
-  await checkpoint("completing");
   await input.provider.completeFileUpload({
     channelId: input.channelId,
     ...(input.privateRecipientSlackUserId
@@ -141,6 +141,9 @@ export async function runSlackFileUpload(input: {
     threadTimestamp: input.threadTimestamp,
     fileId: id,
     title: input.filename,
+    // Past this checkpoint an upload can only be reconciled, never sent. The
+    // provider takes it after its own refusals, so those stay retryable.
+    beforeSend: () => checkpoint("completing"),
   });
   await checkpoint("completed");
   return { slackFileId: id, replayed: false };

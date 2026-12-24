@@ -96,6 +96,7 @@ const cases: Array<[string, string, SessionAuthorizationOperation]> = [
   ["POST", "/stream-capabilities/acknowledge", "session.stream.acknowledge"],
   ["POST", "/viewers", "session.viewer.control"],
   ["POST", "/viewers/viewer/heartbeat", "session.viewer.control"],
+  ["POST", "/viewers/viewer/renew-streams", "session.viewer.control"],
   ["DELETE", "/viewers/viewer", "session.viewer.control"],
   ["POST", "/viewers/viewer/revoke", "session.viewer.control"],
   ["POST", "/fs/list", "session.files.read"],

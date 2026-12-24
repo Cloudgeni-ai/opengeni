@@ -19,6 +19,7 @@ import { ChevronDownIcon, CornerDownRightIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { PendingApproval } from "../../../approvals";
+import { AnswerNotUsedError } from "../../../answer-not-used";
 import type { HumanInputFormProps } from "../../../components/human-input-form";
 import { usePolledValue } from "../../../hooks/internal";
 import { useHumanInputRequests } from "../../../hooks/use-human-input";
@@ -92,6 +93,8 @@ export type DescendantRequestsProps = {
   allowedSaveTo?: HumanInputFormProps["allowedSaveTo"];
   /** Safety-net re-read of questions while shown (live hints drive the rest). */
   pollIntervalMs?: number | undefined;
+  /** An answer given here came too late; the host tells the person above its composer. */
+  onAnswerNotUsed?: ((error: AnswerNotUsedError) => void) | undefined;
   /** Asks a provider for access an action's account lacks, before approving it. */
   onAllowAccess?: ApprovalSurfaceProps["onAllowAccess"];
   /** Open browser or computer hand-offs of the waiting sub-sessions, read by the host. */
@@ -261,6 +264,7 @@ function DescendantRequestItem({
   allowedSaveTo,
   pollIntervalMs = DEFAULT_POLL_MS,
   onAllowAccess,
+  onAnswerNotUsed,
   onDismiss,
   interventions,
 }: DescendantRequestsProps & {
@@ -277,6 +281,14 @@ function DescendantRequestItem({
     events: NO_EVENTS,
     pollIntervalMs,
   });
+  // This card leaves with its question, so the page says it.
+  const { mutationError, clearMutationError } = humanInput;
+  const answerNotUsed = mutationError instanceof AnswerNotUsedError ? mutationError : null;
+  useEffect(() => {
+    if (!answerNotUsed || !onAnswerNotUsed) return;
+    onAnswerNotUsed(answerNotUsed);
+    clearMutationError();
+  }, [answerNotUsed, clearMutationError, onAnswerNotUsed]);
   // The SDK's event page read takes no abort signal; an unmounted item's
   // last read finishes and is dropped.
   const loadActivity = useCallback(async () => {
