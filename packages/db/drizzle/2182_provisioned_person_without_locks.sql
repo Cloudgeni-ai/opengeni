@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
--- A person who is already set up no longer takes row locks each time access is
--- resolved.
+-- With local access, a person who is already set up no longer takes row locks
+-- each time access is resolved.
 --
 -- ensure_managed_human_personal_workspace locked the Personal workspace and the
 -- organization membership FOR UPDATE on every call, until the caller's
@@ -8,13 +8,18 @@
 -- for the same person, so requests waited for each other in one line, each
 -- holding a database connection while it waited.
 --
--- The routine now first checks, without locks, exactly what the locked path
--- checks. If all of it holds there is nothing left to write and it returns the
--- same row. Anything else (first setup, an unfinished membership, a suspended
--- or revoked one, a wrong workspace, foreign access, a missing control row)
--- goes on to the locked path, which is unchanged and decides and reports as
--- before. No caller writes afterwards on the strength of those locks: they
--- read the person's current grants in later statements.
+-- For the local person the routine now first checks, without locks, exactly what
+-- the locked path checks. If all of it holds there is nothing left to write and
+-- it returns the same row. Anything else (first setup, an unfinished membership,
+-- a suspended or revoked one, a wrong workspace, foreign access, a missing
+-- control row) goes on to the locked path, which is unchanged and decides and
+-- reports as before. No caller writes afterwards on the strength of those locks:
+-- they read the person's current grants in later statements.
+--
+-- Managed people always take the locked path. Its insert also fires the seat
+-- trigger, which refuses while the person's account or organization is being
+-- deleted, and its lock waits for a suspension in progress. Neither exists for
+-- the local person.
 --
 -- Only the body changes; owner, grants, signature and search_path stay. Old and
 -- new releases call it the same way. To undo, take the inserted block out in a
@@ -30,9 +35,10 @@ DECLARE
   definition text := pg_catalog.pg_get_functiondef(routine);
   locked_path constant text := $locked$      SELECT * INTO workspace_row
       FROM workspaces candidate_workspace$locked$;
-  without_locks constant text := $block$      -- Already set up (2182): every check of the locked path below holds and
-      -- nothing is left to write, so take no row lock.
-      IF EXISTS (
+  without_locks constant text := $block$      -- The local person, already set up (2182): every check of the locked path
+      -- below holds and nothing is left to write, so take no row lock. A managed
+      -- person needs that path: its insert refuses during a deletion.
+      IF local_identity AND EXISTS (
         SELECT 1 FROM workspaces candidate_workspace
         WHERE candidate_workspace.id = p_personal_workspace_id
           AND candidate_workspace.account_id = p_account_id
