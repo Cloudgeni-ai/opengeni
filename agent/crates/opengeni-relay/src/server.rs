@@ -315,6 +315,11 @@ pub(crate) mod conn {
     /// these it would take the relay for dead, redial, and lose what is still buffered.
     const AGENT_PING_INTERVAL: Duration = Duration::from_secs(15);
 
+    /// How long a machine's socket must have nothing to read before the relay counts
+    /// everything the machine sent earlier as read. Longer than a round trip: after a
+    /// full receive buffer the machine first has to learn that there is room again.
+    const CAUGHT_UP_AFTER: Duration = Duration::from_secs(1);
+
     /// Run one relay connection: handshake (read open + authorize + attach + ack +
     /// replay) then splice until the socket closes.
     pub(crate) async fn run(socket: WebSocket, query: DialQuery, state: RelayState) {
@@ -470,7 +475,8 @@ pub(crate) mod conn {
     /// Step 4: splice until the socket closes. Outbound (the replayed tail, then peer →
     /// this side) and inbound (this side → peer) run independently, so a side that has
     /// to wait before it may send more still receives. The connection also ends when
-    /// its token expires without having been renewed. The socket is then dropped
+    /// its token expires without having been renewed; a machine's only once its earlier
+    /// output has been read (see [`expired`]). The socket is then dropped
     /// without a `StreamClose`: that would end the stream itself, while this side may
     /// connect again and resume.
     async fn splice(
@@ -499,6 +505,8 @@ pub(crate) mod conn {
         };
         let aborted = peer_rx.aborted();
         let answered = peer_rx.reporter();
+        // A viewer's connection ends at the expiry itself.
+        let (caught_up, is_caught_up) = watch::channel(role == Role::Client);
         let outbound = async {
             let mut unpinged = 0;
             for frame in replay {
@@ -547,7 +555,11 @@ pub(crate) mod conn {
             // counted in `opengeni_relay_unauthorized_drops_total` only.
             let mut warned_unauthorized = false;
             loop {
-                let item = ws_rx.next().await;
+                let item = if role == Role::Agent {
+                    next_tracked(ws_rx, &caught_up).await
+                } else {
+                    ws_rx.next().await
+                };
                 if matches!(item, Some(Ok(WsMessage::Pong(_)))) {
                     answered.progressed();
                 } else if !handle_inbound(item, &mut sender, query, state, &mut warned_unauthorized)
@@ -561,30 +573,57 @@ pub(crate) mod conn {
             () = outbound => {}
             () = inbound => {}
             () = aborted => {}
-            () = expired(expiry) => {
+            () = expired(expiry, is_caught_up, state.config.expired_backlog_limit) => {
                 tracing::info!(port = query.port, "relay: ending a connection whose token expired");
                 state.registry.metrics().record_expired_disconnect();
             }
         }
     }
 
-    /// Resolves once the connection's current token has expired. Read against the
-    /// wall clock at least once a minute, as the token's expiry is.
-    async fn expired(mut ends_at: watch::Receiver<Option<i64>>) {
+    /// The next item from a machine's socket, keeping `caught_up` current: true only
+    /// while the socket has had nothing to read for [`CAUGHT_UP_AFTER`].
+    async fn next_tracked(
+        ws_rx: &mut futures_util::stream::SplitStream<WebSocket>,
+        caught_up: &watch::Sender<bool>,
+    ) -> Option<Result<WsMessage, axum::Error>> {
+        if let Ok(item) = tokio::time::timeout(CAUGHT_UP_AFTER, ws_rx.next()).await {
+            return item;
+        }
+        caught_up.send_replace(true);
+        let item = ws_rx.next().await;
+        caught_up.send_replace(false);
+        item
+    }
+
+    /// Resolves once the connection's current token has expired and what its side sent
+    /// earlier has been read: a renewal sent in time may still wait behind output that
+    /// a slow viewer holds up. That wait ends `backlog_limit` after the expiry, however
+    /// much the side goes on sending. Until the expiry the wall clock is read at least
+    /// once a minute, as the token's expiry is.
+    async fn expired(
+        mut ends_at: watch::Receiver<Option<i64>>,
+        mut caught_up: watch::Receiver<bool>,
+        backlog_limit: Duration,
+    ) {
         const RECHECK: Duration = Duration::from_secs(60);
         loop {
             // A token is valid through the whole second it names.
-            let left = ends_at
-                .borrow_and_update()
-                .map(|exp| time_until(exp.saturating_add(1)));
-            let wait = match left {
-                Some(left) if left.is_zero() => return,
-                Some(left) => left.min(RECHECK),
-                None => RECHECK,
-            };
+            let end = ends_at.borrow_and_update().map(|exp| exp.saturating_add(1));
+            let left = end.map_or(RECHECK, time_until);
+            if !left.is_zero() {
+                tokio::select! {
+                    () = tokio::time::sleep(left.min(RECHECK)) => {}
+                    Ok(()) = ends_at.changed() => {}
+                }
+                continue;
+            }
+            let limit = i64::try_from(backlog_limit.as_secs()).unwrap_or(i64::MAX);
+            let left = end.map_or(Duration::ZERO, |end| time_until(end.saturating_add(limit)));
             tokio::select! {
-                () = tokio::time::sleep(wait) => {}
+                biased;
                 Ok(()) = ends_at.changed() => {}
+                () = async { let _ = caught_up.wait_for(|caught_up| *caught_up).await; } => return,
+                () = tokio::time::sleep(left) => return,
             }
         }
     }

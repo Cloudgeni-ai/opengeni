@@ -11,17 +11,25 @@ type ReadinessChecks = Record<"db" | "nats", ReadinessCheck> &
 
 type ReadinessCheckResult = { ok: boolean; error?: string };
 
+/** How long one probe waits for its checks. */
+export const READINESS_PROBE_TIMEOUT_MS = 2_000;
+
 /**
  * The catalog is the same for every probe until it changes: a pass stands as
  * long as the runtime posture's does, and a failure is never kept. Built once
  * per app; it reads `deps` only when a probe runs.
  */
 export function readinessCatalogCheck(deps: AppDependencies): () => Promise<void> {
-  const check = passCachedReadinessCheck(
-    () => resolveCatalogSettings(deps.readinessDb ?? deps.db, deps.settings),
-    RUNTIME_DATABASE_READINESS_TTL_MS,
-  );
+  const cached = (read: () => Promise<unknown>) =>
+    passCachedReadinessCheck(read, RUNTIME_DATABASE_READINESS_TTL_MS);
+  let check: (() => Promise<void>) | undefined;
   return async () => {
+    check ??= deps.readinessPool
+      ? // In a transaction, so an abandoned read is cancelled on the server too.
+        deps.readinessPool.check((db) =>
+          cached(() => db.transaction((tx) => resolveCatalogSettings(tx, deps.settings))),
+        )
+      : cached(() => resolveCatalogSettings(deps.readinessDb ?? deps.db, deps.settings));
     await check();
   };
 }
@@ -38,6 +46,8 @@ export function readinessChecks(
     db: async () => {
       if (deps.readinessChecks?.db) {
         await deps.readinessChecks.db();
+      } else if (deps.readinessPool) {
+        await deps.readinessPool.ping();
       } else {
         await database.execute(dbSql`select 1`);
       }

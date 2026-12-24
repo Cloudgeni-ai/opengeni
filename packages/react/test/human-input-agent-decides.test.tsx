@@ -283,7 +283,7 @@ describe("handing a sub-session's question to the agent", () => {
         request: request(),
       }),
     );
-    expect(mounted.container.textContent).toContain("You let the agent decide");
+    expect(mounted.container.textContent).toContain("Left to the agent");
     expect(mounted.container.textContent).toContain("Which branch should I deploy?");
     expect(mounted.container.textContent).toContain("Your agent is deciding");
 

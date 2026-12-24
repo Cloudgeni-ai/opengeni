@@ -800,6 +800,7 @@ export function updateRequest(
   let notes: unknown = cipher.notes ?? null;
   const fields = list(cipher.fields).map((field) => ({ ...field }));
   const removed = new Set<number>();
+  const givenNames = new Map<string, string>();
   const history = list(cipher.passwordHistory);
   const now = new Date().toISOString();
   let name: unknown = cipher.name;
@@ -829,12 +830,44 @@ export function updateRequest(
     throw new WriteRefused("provider_conflict", "Only Bitwarden logins have websites");
   }
 
-  for (const field of write.fields) {
+  /** A field this write removes leaves its name to a new one. */
+  const freeName = (id: string) => {
+    const freed = givenNames.get(id) ?? byId.get(id)?.name;
+    if (freed !== undefined) names.delete(nameKey(freed));
+  };
+
+  // The built-in fields and notes this write removes, by the names given for
+  // them. A new field of that name goes back in the same place, whatever its kind.
+  const freedPlaces = new Map<string, (value: string) => void>();
+  const removedNames = new Set(
+    write.fields
+      .filter((field) => field.externalFieldId !== undefined && field.remove)
+      .map((field) => nameKey(field.name)),
+  );
+  type Change = ProviderWriteItem["fields"][number];
+  const isAdded = (field: Change) => field.externalFieldId === undefined;
+  const returns = (field: Change) => removedNames.has(nameKey(field.name));
+
+  // New fields go last, when every name this write frees is free; those that
+  // take back such a name go before the others.
+  const changes = [
+    ...write.fields.filter((field) => !isAdded(field)),
+    ...write.fields.filter((field) => isAdded(field) && returns(field)),
+    ...write.fields.filter((field) => isAdded(field) && !returns(field)),
+  ];
+  for (const field of changes) {
     const id = field.externalFieldId;
     // Attachments are added, replaced and removed by the provider after this update.
     if (field.kind === "file" || id?.startsWith(ATTACHMENT_FIELD_PREFIX)) continue;
     if (id === undefined) {
       const wanted = nameKey(field.name);
+      const refill = freedPlaces.get(wanted);
+      if (refill) {
+        freedPlaces.delete(wanted);
+        names.add(wanted);
+        refill(field.value ?? "");
+        continue;
+      }
       if (names.has(wanted)) {
         throw new WriteRefused(
           "provider_conflict",
@@ -883,13 +916,21 @@ export function updateRequest(
     }
     const slot = slots.find((candidate) => candidate.id === id);
     if (slot) {
-      if (field.remove) setSlot(slot, null);
-      else if (field.value !== undefined) setSlot(slot, field.value);
+      if (field.remove) {
+        setSlot(slot, null);
+        freeName(id);
+        freedPlaces.set(nameKey(field.name), (value) => setSlot(slot, value));
+      } else if (field.value !== undefined) setSlot(slot, field.value);
       continue;
     }
     if (id === NOTES_FIELD_ID) {
-      if (field.remove) notes = null;
-      else if (field.value !== undefined) notes = encryptString(field.value, key);
+      if (field.remove) {
+        notes = null;
+        freeName(id);
+        freedPlaces.set(nameKey(field.name), (value) => {
+          notes = encryptString(value, key);
+        });
+      } else if (field.value !== undefined) notes = encryptString(field.value, key);
       continue;
     }
     const target = byId.get(id);
@@ -899,25 +940,80 @@ export function updateRequest(
     }
     if (field.remove) {
       removed.add(existing.index);
+      freeName(id);
       continue;
     }
     const entry = fields[existing.index]!;
     // A mirrored name keeps its number when same-named fields come and go, so
     // a name that differs only there is a rename only when the caller made it.
-    if (field.renamed || nameStem(field.name) !== nameStem(target.name)) {
-      names.delete(nameKey(target.name));
-      if (names.has(nameKey(field.name))) {
-        throw new WriteRefused(
-          "provider_conflict",
-          `The item already has a field named "${field.name}"`,
-        );
-      }
-      names.add(nameKey(field.name));
-      entry.name = encryptString(field.name, key);
+    // An earlier change of this write may have renamed the field already.
+    const renames = field.renamed || nameStem(field.name) !== nameStem(target.name);
+    const given = renames ? field.name : target.name;
+    if (renames && isItemTypeMarkerName(given)) {
+      throw new WriteRefused("provider_conflict", `"${given}" is reserved for the item type`);
     }
+    names.delete(nameKey(givenNames.get(id) ?? target.name));
+    if (names.has(nameKey(given))) {
+      throw new WriteRefused("provider_conflict", `The item already has a field named "${given}"`);
+    }
+    names.add(nameKey(given));
+    givenNames.set(id, given);
+    entry.name = renames ? encryptString(given, key) : list(cipher.fields)[existing.index]!.name;
     if (field.kind !== target.kind) entry.type = customType(field.kind);
     if (field.value !== undefined) entry.value = encryptString(field.value, key);
   }
+
+  // A custom field's id is its label and its place among those with the same
+  // label. A field given a label that another one keeps would swap ids with it,
+  // and a reference to one would read the other. Blank and linked fields are
+  // not listed, so nothing refers to them.
+  const before = [...custom.values()];
+  const labels = fields.map((field) => decryptOptional(field.name, key) ?? "");
+  labels.forEach((label, index) => {
+    if (removed.has(index) || label === before[index]?.name) return;
+    const keeps = (at: number) => !removed.has(at) && (!before[at] || byId.has(before[at].id));
+    if (labels.some((other, at) => at !== index && other === label && keeps(at))) {
+      throw new WriteRefused(
+        "provider_conflict",
+        `The item has another field labelled "${label}" in Bitwarden; use another name`,
+      );
+    }
+  });
+
+  // A field that keeps its label takes the id of an earlier one that loses it.
+  // When this write gives that one's name to another field, a reference to the
+  // name would read the field that moved up.
+  const given = new Set(
+    write.fields
+      .filter((field) => field.externalFieldId === undefined)
+      .map((field) => nameKey(field.name)),
+  );
+  for (const [id, newName] of givenNames) {
+    const { index, name: label } = custom.get(id)!;
+    if (labels[index] !== label) given.add(nameKey(newName));
+  }
+  const seen = new Map<string, number>();
+  labels.forEach((label, index) => {
+    if (removed.has(index)) return;
+    const occurrence = seen.get(label) ?? 0;
+    seen.set(label, occurrence + 1);
+    const own = before[index];
+    const id = customFieldId(label, occurrence);
+    if (!own || own.name !== label || own.id === id || !byId.has(own.id)) return;
+    // The mirror can know the removed field by another number than this read.
+    const reused = [
+      byId.get(id)?.name,
+      ...write.fields
+        .filter((field) => field.externalFieldId === id && field.remove)
+        .map((field) => field.name),
+    ].find((old) => old !== undefined && given.has(nameKey(old)));
+    if (reused !== undefined) {
+      throw new WriteRefused(
+        "provider_conflict",
+        `The item has another field labelled "${label}" in Bitwarden, so "${reused}" can't be used again in the same save; use another name`,
+      );
+    }
+  });
 
   // The item's type and category, where its cipher type does not say them.
   const marker = markerFor(write);

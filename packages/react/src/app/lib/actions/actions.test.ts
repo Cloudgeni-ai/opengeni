@@ -634,3 +634,35 @@ describe("pane moves", () => {
     expect(moves.some((action) => action.available(single, null))).toBe(false);
   });
 });
+
+describe("never archive automatically", () => {
+  const action = appActions().find((candidate) => candidate.id === "chat.neverArchive")!;
+  const chat = { id: "chat" } as SessionListRow;
+  function envWith(state: boolean | null) {
+    const saved: boolean[] = [];
+    const env = {
+      ops: {
+        neverArchive: () => state,
+        setNeverArchive: async (_chat: SessionListRow, never: boolean) => void saved.push(never),
+      },
+    } as unknown as ActionEnv;
+    return { env, saved };
+  }
+
+  test("one run turns it on, and the next one says it turns it off", async () => {
+    const off = envWith(false);
+    expect(actionTitle(action, off.env, chat)).toBe("Never archive automatically");
+    await action.run(off.env, chat);
+    expect(off.saved).toEqual([true]);
+    const on = envWith(true);
+    expect(actionTitle(action, on.env, chat)).toBe("Turn off “Never archive automatically”");
+    await action.run(on.env, chat);
+    expect(on.saved).toEqual([false]);
+  });
+
+  test("it is hidden where the choice does not apply", () => {
+    expect(action.available(envWith(false).env, chat)).toBe(true);
+    expect(action.available(envWith(null).env, chat)).toBe(false);
+    expect(action.available(envWith(false).env, null)).toBe(false);
+  });
+});

@@ -106,7 +106,9 @@ Errors and unrecognized result shapes are returned unchanged.
 
 `get_message` preserves all root headers and MIME part metadata, including
 `partId`, charset/disposition headers, attachment IDs and Content-ID. External
-text body parts are retrieved and decoded in their declared charset. Body text
+text body parts are retrieved. Gmail converts text to UTF-8 but keeps the
+original charset header, so bodies are read as UTF-8 first and in their declared
+charset only when they aren't. An unreadable byte becomes U+FFFD. Body text
 projections are bounded to 256 Ki characters each and explicitly report
 `contentTruncated` and `decodingErrors`. Download the original message or a body
 part when exact or omitted data is needed.

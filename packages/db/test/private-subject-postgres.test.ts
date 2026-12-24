@@ -27,7 +27,6 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("private-subject");
   if (!acquired) throw new Error("Real PostgreSQL is required");
   shared = acquired;
-  await shared.admin.unsafe(`alter extension pgcrypto set schema ${shared.schema}`);
   client = createDb(shared.appUrl, { searchPath: shared.schema });
 }, 600_000);
 afterAll(async () => {

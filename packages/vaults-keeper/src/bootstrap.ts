@@ -1,3 +1,4 @@
+import { cutText } from "@opengeni/vaults";
 import { VaultProviderError } from "./contract";
 import {
   KEEPER_DEFAULT_ALLOWED_HOSTS,
@@ -103,7 +104,7 @@ export async function bootstrapKeeperConfiguration(
         const secrets = await keeper.sdk.getSecrets2(keeper.options);
         keeper.tracker.mutating = false;
         const title = secrets.appData?.title;
-        accountName = typeof title === "string" && title.trim() ? title.trim().slice(0, 200) : null;
+        accountName = typeof title === "string" && title.trim() ? cutText(title.trim(), 200) : null;
       },
     });
   } catch (error) {

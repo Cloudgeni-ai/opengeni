@@ -2728,6 +2728,71 @@ describe("Opengeni's own events (migration 1105)", () => {
     expect(sharedOf.get(madePrivate)).toBe(false);
   });
 
+  test("a read looks up the new facts among the stored events, however many are stored", async () => {
+    const space = await workspace();
+    const source = await listen(space);
+    const report = await chat(space, space.subjectId);
+    const recording = async (title: string) =>
+      await createRecording(client.db, {
+        accountId: space.accountId,
+        workspaceId: space.workspaceId,
+        subjectId: space.subjectId,
+        recordingId: crypto.randomUUID(),
+        title,
+        visibility: "workspace",
+        tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+      });
+    await append(report, space, "turn.completed", { output: "Delivered" });
+    await recording("Delivered");
+    const window = {
+      workspaceId: space.workspaceId,
+      sourceId: source.id,
+      subjectId: space.subjectId,
+      position: { since: new Date(Date.now() - 10 * 60_000), afterXact: "0", legacySince: null },
+      limit: 100,
+    };
+    const store = async (ids: string[]) =>
+      await shared!.admin`
+        insert into inbound_events (account_id, workspace_id, source_id, type, occurred_at, summary,
+          external_id)
+        select ${space.accountId}::uuid, ${space.workspaceId}::uuid, ${source.id}::uuid, 'x', now(),
+          'x', id from unnest(${ids}::text[]) id`;
+    const delivered = [
+      ...(await listWorkspaceActivityEventsForSource(client.db, window)).events,
+      ...(await listWorkspaceRecordingEventsForSource(client.db, window)).events,
+    ];
+    expect(delivered.length).toBeGreaterThan(1);
+    await store([
+      ...delivered.map(({ id }) => id),
+      ...Array.from({ length: 3_000 }, () => crypto.randomUUID()),
+    ]);
+    await shared!.admin`vacuum (analyze) inbound_events`;
+    await append(report, space, "turn.failed", { code: "model_error", error: "New" });
+    await recording("New");
+
+    for (const list of [
+      listWorkspaceActivityEventsForSource,
+      listWorkspaceRecordingEventsForSource,
+    ]) {
+      const { events, read } = await client.db.transaction(async (tx) => {
+        const rowsRead = async () => {
+          const [row] = await rawRows<{ rows: string }>(
+            tx as never,
+            sql`select pg_stat_get_xact_tuples_returned('inbound_events'::regclass) as rows`,
+          );
+          return Number(row!.rows);
+        };
+        const before = await rowsRead();
+        const found = await list(tx as never, window);
+        return { events: found.events, read: (await rowsRead()) - before };
+      });
+      expect(events).toHaveLength(1);
+      expect(delivered.map(({ id }) => id)).not.toContain(events[0]!.id);
+      // Reading the stored events through would be 3,000.
+      expect(read).toBeLessThan(100);
+    }
+  });
+
   test("a private event makes its run owner-only; other readers of the history see only which event", async () => {
     const space = await workspace();
     const bob = await member(space);
