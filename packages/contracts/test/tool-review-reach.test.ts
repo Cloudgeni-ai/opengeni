@@ -400,6 +400,8 @@ test("the fields decide when a name can be read both ways", () => {
       { ref: "1", recipient_id: "u1" },
       { ref: "1", phone_number: "+4712345678" },
       { ref: "1", message: "On our way" },
+      { customer_id: "c1", template_id: "t1" },
+      { ref: "1", blocks: [{ type: "section" }, { type: "divider" }] },
     ])
       expect([toolName, args, unseen(args)]).toEqual([toolName, args, false]);
     // A field the review leaves out may be the one that says it.

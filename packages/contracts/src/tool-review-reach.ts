@@ -111,6 +111,8 @@ const MAY_REACH_OUT = new RegExp(
 /** A recipient, a number to call or a message's text: the call reaches someone. */
 const REACHING_FIELD =
   /^((to)?phone(number)?s?|tonumbers?|(e?mail|message|text|sms)?(message|text|body|content|html|markdown))$/;
+/** "user_id", "customerIds": somebody, named by an ID. */
+const SOMEBODY_ID = new RegExp(`^${SOMEBODY}ids?$`);
 /** Before it, another verb: "cancel schedule message", "get call participants", "rename text channel". */
 const OTHER_VERB =
   /(^| )(un)?(add|archive|assign|block|buy|cancel|check|close|configure|copy|count|create|deactivate|delete|describe|disable|download|edit|enable|export|fetch|find|generate|get|hide|import|join|label|leave|link|list|lock|log|lookup|mark|merge|modify|move|mute|open|order|parse|patch|pin|port|provision|purchase|read|register|release|remove|rename|restore|save|search|select|set|sort|star|stop|store|subscribe|sync|tag|track|undo|update|upload|upsert|validate|verify|view)( |$)/;
@@ -203,13 +205,15 @@ const BODY_NAMES_PEOPLE =
 function actionReach(review: ToolActionReview): ToolReach | null {
   const name = review.toolName ?? "";
   if (!GENERIC_CHANGE.test(name)) {
-    // A field the review leaves out may be the one that says it.
+    // A field the review leaves out or cuts may be the one that says it.
     const namesSomeone =
       review.moreFields > 0 ||
-      review.fields.some((entry) =>
-        [MAIN_PEOPLE_FIELD, EMAIL_FIELD, REACHING_FIELD].some((field) =>
-          field.test(fieldName(entry)),
-        ),
+      review.fields.some(
+        (entry) =>
+          entry.truncated ||
+          [MAIN_PEOPLE_FIELD, EMAIL_FIELD, REACHING_FIELD, SOMEBODY_ID].some((field) =>
+            field.test(fieldName(entry)),
+          ),
       );
     return toolReach(name, { namesSomeone });
   }
