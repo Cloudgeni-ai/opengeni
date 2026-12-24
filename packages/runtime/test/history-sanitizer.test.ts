@@ -1,3 +1,4 @@
+import { azureModelRequestPolicy } from "../src/model-provider-request-policy";
 import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import {
@@ -6,7 +7,6 @@ import {
   MODEL_TIMELINE_ANNOTATIONS_FIELD,
 } from "@opengeni/contracts";
 import {
-  computerCallNormalizingFetch,
   elideSupersededViewImagePairs,
   extractOpenSuffixMembers,
   normalizeComputerCallActions,
@@ -15,7 +15,6 @@ import {
   rewriteComputerCallsToActionsOnly,
   rewriteEmptyComputerCallOutputImageUrls,
   sanitizeHistoryItemsForModel,
-  serializedRunStateHasOpaqueProviderArtifact,
 } from "../src/history-sanitizer";
 
 // The legible "screen capture failed" error card the wire-level backstop now
@@ -398,62 +397,6 @@ describe("rewriteComputerCallsToActionsOnly", () => {
   });
 });
 
-describe("computerCallNormalizingFetch", () => {
-  test("rewrites a both-fields computer_call request body to actions-only on the wire", async () => {
-    let seenBody: string | undefined;
-    const base = (async (_url: unknown, init?: { body?: unknown }) => {
-      seenBody = init?.body as string;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-
-    const wrapped = computerCallNormalizingFetch(base);
-    const originalBody = JSON.stringify({
-      input: [
-        {
-          type: "computer_call",
-          call_id: "cu_1",
-          action: { type: "screenshot" },
-          actions: [{ type: "screenshot" }],
-        },
-      ],
-    });
-    await wrapped("https://aoai/openai/v1/responses", { method: "POST", body: originalBody });
-
-    expect(seenBody).toBeDefined();
-    const sent = JSON.parse(seenBody as string);
-    const cc = sent.input[0];
-    expect("action" in cc).toBe(false);
-    expect(cc.actions).toEqual([{ type: "screenshot" }]);
-  });
-
-  test("forwards a non-computer_call request untouched (same init reference)", async () => {
-    let seenInit: unknown;
-    const base = (async (_url: unknown, init?: unknown) => {
-      seenInit = init;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-
-    const wrapped = computerCallNormalizingFetch(base);
-    const init = { method: "POST", body: JSON.stringify({ input: [{ type: "message" }] }) };
-    await wrapped("https://aoai/openai/v1/responses", init);
-    // No computer_call → original init forwarded by reference (untouched).
-    expect(seenInit).toBe(init);
-  });
-
-  test("forwards non-string / streaming bodies untouched", async () => {
-    let seenInit: unknown;
-    const base = (async (_url: unknown, init?: unknown) => {
-      seenInit = init;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-
-    const wrapped = computerCallNormalizingFetch(base);
-    const init = { method: "GET" };
-    await wrapped("https://aoai/openai/v1/responses", init);
-    expect(seenInit).toBe(init);
-  });
-});
-
 describe("rewriteEmptyComputerCallOutputImageUrls", () => {
   // ROOT CAUSE: when an action (click/type/scroll/drag) times out at the 15 s
   // yield window, the retired desktop adapter threw; agents-core
@@ -635,47 +578,9 @@ describe("rewriteEmptyComputerCallOutputImageUrls", () => {
   });
 });
 
-describe("computerCallNormalizingFetch — empty image_url backstop (action-timeout 400)", () => {
-  test("patches an empty image_url on a computer_call_output before sending to provider", async () => {
-    // The exact scenario: action timed out → SDK set image_url:"" → Azure would 400.
-    // The wrapping fetch must replace it with the placeholder so Azure accepts it.
-    let seenBody: string | undefined;
-    const base = (async (_url: unknown, init?: { body?: unknown }) => {
-      seenBody = init?.body as string;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-
-    const wrapped = computerCallNormalizingFetch(base);
-    const originalBody = JSON.stringify({
-      input: [
-        {
-          type: "computer_call_output",
-          call_id: "cu_timeout",
-          output: { type: "computer_screenshot", image_url: "" },
-        },
-      ],
-    });
-    await wrapped("https://aoai/openai/v1/responses", { method: "POST", body: originalBody });
-
-    expect(seenBody).toBeDefined();
-    const sent = JSON.parse(seenBody as string);
-    const out = sent.input[0].output;
-    expect(out.image_url).toBe(FAILURE_CARD);
-    // The type field is preserved.
-    expect(out.type).toBe("computer_screenshot");
-  });
-
-  test("applies both rewrites in one pass: actions-only + empty image_url fix", async () => {
-    // A body that has both problems: a computer_call with both fields AND a
-    // computer_call_output with an empty image_url. Both are fixed in one parse.
-    let seenBody: string | undefined;
-    const base = (async (_url: unknown, init?: { body?: unknown }) => {
-      seenBody = init?.body as string;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-
-    const wrapped = computerCallNormalizingFetch(base);
-    const originalBody = JSON.stringify({
+describe("the Azure request policy", () => {
+  test("sends actions-only computer calls and a placeholder for an empty screenshot", () => {
+    const body = {
       input: [
         {
           type: "computer_call",
@@ -689,18 +594,16 @@ describe("computerCallNormalizingFetch — empty image_url backstop (action-time
           output: { type: "computer_screenshot", image_url: "" },
         },
       ],
-    });
-    await wrapped("https://aoai/openai/v1/responses", { method: "POST", body: originalBody });
-
-    expect(seenBody).toBeDefined();
-    const sent = JSON.parse(seenBody as string);
-    // computer_call → actions-only
-    const cc = sent.input[0];
-    expect("action" in cc).toBe(false);
-    expect(cc.actions).toEqual([{ type: "click", x: 10, y: 20 }]);
-    // computer_call_output → placeholder
-    const out = sent.input[1].output;
-    expect(out.image_url).toBe(FAILURE_CARD);
+    };
+    const before = structuredClone(body);
+    const sent = azureModelRequestPolicy({ path: "/responses", body } as never)
+      ?.body as typeof body;
+    const [call, result] = sent.input;
+    expect("action" in call!).toBe(false);
+    expect(call!.actions).toEqual([{ type: "click", x: 10, y: 20 }]);
+    expect(result!.output).toEqual({ type: "computer_screenshot", image_url: FAILURE_CARD });
+    // The caller's body stays as it was.
+    expect(body).toEqual(before);
   });
 });
 
@@ -839,7 +742,7 @@ describe("projectRejectedProviderArtifactsFromSerializedRunState", () => {
     expect(projectRejectedProviderArtifactsFromSerializedRunState(sentinel)).toBe(sentinel);
   });
 
-  test("opaque detection reads only SDK history locations, not nested tool payload data", () => {
+  test("reads only SDK history locations, not nested tool payload data", () => {
     const nestedData = JSON.stringify({
       originalInput: [
         {
@@ -854,8 +757,7 @@ describe("projectRejectedProviderArtifactsFromSerializedRunState", () => {
       generatedItems: [],
       modelResponses: [],
     });
-    expect(serializedRunStateHasOpaqueProviderArtifact(nestedData)).toBe(false);
-    expect(serializedRunStateHasOpaqueProviderArtifact(fullBlob())).toBe(true);
+    expect(projectRejectedProviderArtifactsFromSerializedRunState(nestedData)).toBe(nestedData);
   });
 });
 
