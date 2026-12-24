@@ -915,6 +915,21 @@ describe("XLSX security preflight", () => {
     ]);
   }, 30_000);
 
+  // The shape Excel writes after formatting whole columns or a whole sheet.
+  test("imports several sheets whose formatting covers every column", async () => {
+    const body =
+      '<cols><col min="1" max="1" width="30" customWidth="1"/>' +
+      '<col min="2" max="16384" width="12" style="0" customWidth="1"/></cols><sheetData>' +
+      '<row r="1" spans="1:2"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row></sheetData>';
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsxWithSheets(Array.from({ length: 12 }, () => body)),
+    );
+    expect(imported.worksheets.items).toHaveLength(12);
+    for (const sheet of imported.worksheets.items) {
+      expect(sheet.getRange("A1:B1").values).toEqual([[1, 2]]);
+    }
+  }, 30_000);
+
   test("imports a sheet that uses only its last row and column", async () => {
     const imported = await SpreadsheetFile.importXlsx(
       await xlsxWithSheets([
