@@ -20,13 +20,6 @@ export function browserSecureContextIssue(
   return null;
 }
 
-export function shouldShowSecureContextWarning(
-  productAccessMode: ProductAccessMode,
-  environment: BrowserSecurityEnvironment = globalThis,
-): boolean {
-  return productAccessMode !== "managed" && browserSecureContextIssue(environment) !== null;
-}
-
 export function SecureContextWarning({
   productAccessMode,
 }: {

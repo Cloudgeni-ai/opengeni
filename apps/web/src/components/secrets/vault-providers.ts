@@ -446,11 +446,6 @@ export function connectionAttention(
   return null;
 }
 
-/** Setup saved the access but couldn't finish checking it; linking waits for Finish connecting. */
-export function isPending(connection: Pick<VaultConnection, "verificationStatus">): boolean {
-  return connection.verificationStatus === "pending";
-}
-
 /**
  * A verify that came back still pending, as the error its code describes,
  * so callers show the same copy as for any other provider refusal.
