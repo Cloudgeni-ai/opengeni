@@ -15,6 +15,7 @@ omitted fields can carry inheritance or authority semantics. See
 `docs/mcp-surfaces.md` for schema and validation-error boundaries.
 
 - **A tool closure holds what it calls, never the definition.** A turn prepares hundreds of tools in several steps, and each step copies the definition. A closure that mentions `definition`, or a step's whole `input`, keeps that copy alive until the turn ends. Take `execute`, `lifecycle` or `identity` out first and close over those.
+- **A listed tool is one object per process.** Every running turn holds the definitions of all its tools, a few megabytes, and nearly all turns have the same ones. `sharedJson` in `packages/tool-gateway/src/shared-json.ts` gives everyone who parsed the same JSON the same deeply frozen object; it holds nothing alive and is found only by the exact text, so nobody receives a definition they did not already have. Whatever a turn makes of a definition (a name, an account line, a changed schema) goes through `sharedJsonFrom` with a recipe that names everything it depends on. Never change a definition or schema in place, and never copy one per turn.
 
 ## Selecting and starting servers
 

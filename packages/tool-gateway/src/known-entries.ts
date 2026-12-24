@@ -6,6 +6,7 @@ import {
   type ToolGatewayCatalogEntry as ToolGatewayCatalogEntryValue,
 } from "@opengeni/contracts";
 import { canonicalJsonText, compareCanonicalStrings } from "./canonical-json";
+import { deepFreeze, isJson, isPlainObject } from "./shared-json";
 
 /**
  * Tool definitions, validated once per process.
@@ -169,27 +170,4 @@ function isEntryJson(input: unknown): boolean {
     if (value !== undefined && !isJson(value)) return false;
   }
   return true;
-}
-
-function isJson(value: unknown): boolean {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value)) {
-    // By index: `every` would skip the holes of a sparse array.
-    for (let index = 0; index < value.length; index += 1) if (!isJson(value[index])) return false;
-    return true;
-  }
-  return isPlainObject(value) && Object.values(value).every(isJson);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function deepFreeze<Value>(value: Value): Value {
-  if (value === null || typeof value !== "object") return value;
-  for (const child of Object.values(value)) deepFreeze(child);
-  return Object.freeze(value);
 }
