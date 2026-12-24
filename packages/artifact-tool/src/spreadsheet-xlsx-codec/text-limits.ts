@@ -4,9 +4,11 @@ import { securityError } from "./package-parts";
 /** Characters of all copies of a cell text after the first, whether the file shares them or not. */
 const MAX_REPEATED_CELL_CHARACTERS = 32_000_000;
 /** The same for data validation rules, which ordinary drop-down columns repeat on every row. */
-const MAX_REPEATED_RULE_CHARACTERS = 64_000_000;
-/** UTF-8 bytes of all text, first copies included. */
-const MAX_TEXT_BYTES = 64 * 1024 * 1024;
+const MAX_REPEATED_RULE_CHARACTERS = 128_000_000;
+/** UTF-8 bytes of all cell text, first copies included. */
+const MAX_CELL_TEXT_BYTES = 64 * 1024 * 1024;
+/** The same for data validation rules. */
+const MAX_RULE_TEXT_BYTES = 128 * 1024 * 1024;
 
 export type TextSize = { characters: number; bytes: number };
 
@@ -16,16 +18,20 @@ export type TextSize = { characters: number; bytes: number };
  */
 export class ImportedTextLimits {
   private readonly maxRepeatedCharacters: number;
+  private readonly maxBytes: number;
   private repeatedCharacters = 0;
   private bytes = 0;
 
   constructor(private readonly content: "cells" | "data validation rules") {
-    this.maxRepeatedCharacters =
-      content === "cells" ? MAX_REPEATED_CELL_CHARACTERS : MAX_REPEATED_RULE_CHARACTERS;
+    const cells = content === "cells";
+    this.maxRepeatedCharacters = cells
+      ? MAX_REPEATED_CELL_CHARACTERS
+      : MAX_REPEATED_RULE_CHARACTERS;
+    this.maxBytes = cells ? MAX_CELL_TEXT_BYTES : MAX_RULE_TEXT_BYTES;
   }
 
   bytesOf(text: string): number {
-    return boundedUtf8ByteLength(text, MAX_TEXT_BYTES);
+    return boundedUtf8ByteLength(text, this.maxBytes);
   }
 
   add(repeatedCharacters: number, bytes: number): void {
@@ -37,7 +43,7 @@ export class ImportedTextLimits {
       );
     }
     this.bytes += bytes;
-    if (this.bytes > MAX_TEXT_BYTES) {
+    if (this.bytes > this.maxBytes) {
       throw securityError(
         `This workbook is too large: its ${this.content} hold too much text`,
         "limit-exceeded",

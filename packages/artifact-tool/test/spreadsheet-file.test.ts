@@ -99,15 +99,15 @@ describe("XLSX codec", () => {
       }
       return new Uint8Array(await source.xlsx.writeBuffer());
     };
-    const imported = await SpreadsheetFile.importXlsx(await workbookOf(1_000));
+    const imported = await SpreadsheetFile.importXlsx(await workbookOf(1_700));
     const rules = imported.worksheets.getItem("S").dataValidations.all();
-    expect(rules).toHaveLength(1_000);
+    expect(rules).toHaveLength(1_700);
     expect(rules[19]!.config.rule).toMatchObject({
       type: "list",
       values: ["Yes", "No"],
       prompt: "p".repeat(20_000),
     });
-    await expect(SpreadsheetFile.importXlsx(await workbookOf(1_700))).rejects.toMatchObject({
+    await expect(SpreadsheetFile.importXlsx(await workbookOf(3_300))).rejects.toMatchObject({
       code: "limit-exceeded",
       message: "This workbook is too large: its data validation rules repeat too much text",
     });
