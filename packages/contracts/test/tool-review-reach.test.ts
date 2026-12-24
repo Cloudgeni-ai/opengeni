@@ -192,3 +192,82 @@ test("a calendar call with fields left out may hide a guest; other actions stay 
   expect(approvableUnseen(meeting)).toBe(false);
   expect(approvableUnseen(saved("create_issue", many))).toBe(true);
 });
+
+test("a call that changes an event nobody read is held back, whatever its server calls it", () => {
+  const generic = (method: string, path: string, body = {}) =>
+    ["call_change_operation", { method, path, body }] as const;
+  for (const [toolName, args] of [
+    ["me_events_event_cancel", { path: { "event-id": "m1" }, body: { Comment: "Sorry" } }],
+    ["me_updateevents", { path: { "event-id": "m1" }, body: { subject: "New" } }],
+    ["me_deleteevents", { path: { "event-id": "m1" } }],
+    ["me_events_event_accept", { path: { "event-id": "m1" }, body: { SendResponse: true } }],
+    generic("POST", "/me/events/m1/cancel"),
+    generic("PATCH", "/me/events/m1", { subject: "New" }),
+    generic("DELETE", "/me/events/m1"),
+    ["update_event", { eventId: "e1", notificationLevel: "ALL" }],
+    ["update_event", { eventId: "e1", title: "New" }],
+    ["events_patch", { id: "e1", sendUpdates: "all" }],
+    ["cancel_event", { eventId: "e1" }],
+    ["cancel_meeting", { meeting_id: "m1" }],
+  ] as const) {
+    const review = saved(toolName, args);
+    expect([toolName, args, toolReviewReach(review).complete, approvableUnseen(review)]).toEqual([
+      toolName,
+      args,
+      false,
+      false,
+    ]);
+  }
+});
+
+test("a change that says it notifies nobody is complete in its row, but not approved unseen", () => {
+  for (const [toolName, args] of [
+    ["update_event", { eventId: "e1", notificationLevel: "NONE" }],
+    ["me_events_event_decline", { path: { "event-id": "m1" }, body: { SendResponse: false } }],
+  ] as const) {
+    const review = saved(toolName, args);
+    expect([toolName, toolReviewReach(review).complete]).toEqual([toolName, true]);
+    expect([toolName, approvableUnseen(review)]).toEqual([toolName, false]);
+  }
+});
+
+test("a generic call that sends is read by its path", () => {
+  for (const path of [
+    "/me/messages/AAMk1/send",
+    "/me/messages/AAMk1/replyAll",
+    "/chats/1/messages",
+  ]) {
+    const review = saved("call_change_operation", { method: "POST", path, body: {} });
+    expect([path, approvableUnseen(review)]).toEqual([path, false]);
+  }
+  const folder = { method: "POST", path: "/me/mailFolders", body: { displayName: "Receipts" } };
+  expect(approvableUnseen(saved("call_change_operation", folder))).toBe(true);
+});
+
+test("invites and shares are recognised by any usual name, and look-alikes are not", () => {
+  const held = [
+    "add_user_to_team",
+    "add_team_membership",
+    "permissions_create",
+    "invitations_create",
+    "grant_access",
+    "create_shared_link",
+    "invite_member_and_list_members",
+    "add_remove_members",
+  ];
+  const free = [
+    "update_market_share",
+    "add_member_field",
+    "create_permission_set",
+    "disable_invite_link",
+    "delete_shared_link",
+    "list_members",
+    "create_access_token",
+    "create_or_update_file",
+    "update_event_type",
+    "delete_meeting_notes",
+  ];
+  const unseen = (toolName: string) => approvableUnseen(saved(toolName, { id: "1" }));
+  expect(held.filter(unseen)).toEqual([]);
+  expect(free.filter((toolName) => !unseen(toolName))).toEqual([]);
+});
