@@ -9,28 +9,43 @@ import {
   type RunCredentialCommandSession,
 } from "@opengeni/runtime/sandbox";
 import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
+import { sleep } from "./sandbox-provision";
 
-export const RUN_CREDENTIAL_FILES_NOT_REMOVED_CODE = "run_credential_files_not_removed";
+/** Tries of the check and removal before the turn stops. Each try waits up to
+ * 30 seconds for the pointer lock, which a background renewal may hold for up
+ * to 60. */
+const WITHDRAWAL_ATTEMPTS = 3;
+const WITHDRAWAL_RETRY_DELAY_MS = 500;
 
 /**
- * The sandbox answered but did not remove an earlier turn's credential files
- * (a program made them root's, or its disk is read-only), so the turn stops
- * before it runs anything there. The next turn tries again. No answer from the
- * sandbox is not this error and keeps its own recovery.
+ * The sandbox answered, but an earlier turn's credential files are still there
+ * (a program made them root's, or its disk is read-only), or it could not say
+ * whether any are. The turn runs nothing there, and the next turn tries again.
+ * No answer from the sandbox is not this error and keeps its own recovery.
  */
 export class RunCredentialFilesNotRemovedError extends Error {
   override readonly name = "RunCredentialFilesNotRemovedError";
+  readonly code: "run_credential_files_not_removed" | "run_credential_files_not_checked";
 
-  constructor(cause: unknown) {
+  constructor(found: boolean, cause: unknown) {
     super(
-      "Sign-in files from an earlier turn couldn't be removed from the workspace machine, so this turn stopped. Retry, or start a new chat if it keeps failing.",
+      `${
+        found
+          ? "Sign-in files from an earlier turn couldn't be removed from the workspace machine"
+          : "The workspace machine couldn't be checked for sign-in files from an earlier turn"
+      }, so nothing was run there. Retry, or start a new chat if it keeps failing.`,
       { cause },
     );
+    this.code = found ? "run_credential_files_not_removed" : "run_credential_files_not_checked";
   }
 }
 
 /** What happened to files an earlier turn left. */
-export type EarlierRunCredentialOutcome = "removed" | "kept_for_command" | "refused";
+export type EarlierRunCredentialOutcome =
+  | "removed"
+  | "kept_for_command"
+  | "refused"
+  | "check_failed";
 
 export type WithdrawEarlierRunCredentials = (
   session: RunCredentialCommandSession,
@@ -47,7 +62,8 @@ export type WithdrawEarlierRunCredentials = (
  * command of this session runs on the box, the files such a command keeps
  * after a normal turn end stay (clearRunCredentialsExceptLive), unless
  * `keepForRunningCommands` is false. Every failure is thrown, so the turn never
- * runs commands beside files it could not remove. An attempt repeats its setup
+ * runs commands beside files it could not remove; a command the sandbox
+ * answered but did not complete is tried again first. An attempt repeats its setup
  * for each model stream; a box is checked once, or until the files kept for a
  * running command are gone too.
  */
@@ -66,44 +82,60 @@ export function createEarlierRunCredentialWithdrawal(deps: {
   commandRunner: () => RunCredentialCommandRunner | undefined;
   onOutcome: (outcome: EarlierRunCredentialOutcome) => void;
   hasRunningCommand?: typeof sessionHasRunningBackgroundCommandOnBox;
+  sleep?: (ms: number) => Promise<void>;
 }): WithdrawEarlierRunCredentials {
   let settledBox: string | null = null;
   let keptBox: string | null = null;
+  /** Resolves to whether files stay for a running command. */
+  const removeFiles = async (
+    session: RunCredentialCommandSession,
+    sandbox: ResumedTurnSandbox,
+  ): Promise<boolean> => {
+    const sandboxGroupId = deps.sandboxGroupId();
+    const inUse =
+      deps.keepForRunningCommands &&
+      sandboxGroupId !== null &&
+      (await (deps.hasRunningCommand ?? sessionHasRunningBackgroundCommandOnBox)(deps.db, {
+        accountId: deps.accountId,
+        workspaceId: deps.workspaceId,
+        sessionId: deps.sessionId,
+        sandboxGroupId,
+        leaseEpoch: sandbox.leaseEpoch,
+        providerInstanceId: sandbox.established.instanceId,
+      }));
+    const clear = inUse ? clearRunCredentialsExceptLive : clearRunCredentials;
+    await deps.runWorkspaceMutation(sandbox, "runCredentialClear", () =>
+      clear(session, deps.sessionId, deps.commandRunner()),
+    );
+    return inUse;
+  };
   return async (session, sandbox) => {
     const { instanceId, backendId } = sandbox.established;
     // A Connected Machine holds no credential files of ours.
     if (backendId === "selfhosted") return;
     const box = `${sandbox.leaseEpoch}:${instanceId}`;
     if (settledBox === box) return;
-    try {
-      if (await runCredentialFilesRemain(session, deps.sessionId, deps.commandRunner())) {
-        const sandboxGroupId = deps.sandboxGroupId();
-        const inUse =
-          deps.keepForRunningCommands &&
-          sandboxGroupId !== null &&
-          (await (deps.hasRunningCommand ?? sessionHasRunningBackgroundCommandOnBox)(deps.db, {
-            accountId: deps.accountId,
-            workspaceId: deps.workspaceId,
-            sessionId: deps.sessionId,
-            sandboxGroupId,
-            leaseEpoch: sandbox.leaseEpoch,
-            providerInstanceId: instanceId,
-          }));
-        const clear = inUse ? clearRunCredentialsExceptLive : clearRunCredentials;
-        await deps.runWorkspaceMutation(sandbox, "runCredentialClear", () =>
-          clear(session, deps.sessionId, deps.commandRunner()),
-        );
-        if (inUse) {
+    for (let attempt = 1; ; attempt += 1) {
+      let found = false;
+      try {
+        found = await runCredentialFilesRemain(session, deps.sessionId, deps.commandRunner());
+        if (!found) break;
+        if (await removeFiles(session, sandbox)) {
           if (keptBox !== box) deps.onOutcome("kept_for_command");
           keptBox = box;
           return;
         }
         deps.onOutcome("removed");
+        break;
+      } catch (error) {
+        if (!(error instanceof RunCredentialCommandFailedError)) throw error;
+        if (attempt < WITHDRAWAL_ATTEMPTS) {
+          await (deps.sleep ?? sleep)(WITHDRAWAL_RETRY_DELAY_MS);
+          continue;
+        }
+        deps.onOutcome(found ? "refused" : "check_failed");
+        throw new RunCredentialFilesNotRemovedError(found, error);
       }
-    } catch (error) {
-      if (!(error instanceof RunCredentialCommandFailedError)) throw error;
-      deps.onOutcome("refused");
-      throw new RunCredentialFilesNotRemovedError(error);
     }
     settledBox = box;
   };

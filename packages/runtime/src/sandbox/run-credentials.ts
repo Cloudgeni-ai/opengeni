@@ -531,13 +531,15 @@ async function runCredentialCommand(
    * `timeout` runs nothing and the command fails.
    */
   deadlineSeconds?: number,
+  /** For a POSIX script that must also run on an image without `bash`. */
+  posixShell = false,
 ): Promise<string> {
   const marked = `set +x\nset -eu\n${cmd}\nprintf '\\n${COMMAND_OK_MARKER}\\n'`;
   const shell = 'env -u BASH_ENV bash --noprofile --norc -c "$_opengeni_command"';
   const args: ExecCommandArgs = {
     cmd:
       deadlineSeconds === undefined
-        ? `set +x\nenv -u BASH_ENV bash --noprofile --norc -c ${shellQuote(marked)}`
+        ? `set +x\n${posixShell ? "sh" : "env -u BASH_ENV bash --noprofile --norc"} -c ${shellQuote(marked)}`
         : [
             "set +x",
             `_opengeni_command=${shellQuote(marked)}`,
@@ -1144,7 +1146,7 @@ function reopenCredentialFolders(root: string): string[] {
  * them, are in this session's folder. Read-only and without the pointer lock.
  * A folder that can't be opened or listed counts as holding some, and so does
  * any answer that doesn't say none remain. The CLI wrappers and pointers hold no
- * credential and don't count.
+ * credential and don't count. Runs on an image without `bash`.
  */
 export async function runCredentialFilesRemain(
   session: RunCredentialCommandSession,
@@ -1154,21 +1156,25 @@ export async function runCredentialFilesRemain(
   const root = runCredentialRoot(sessionId);
   const folder = shellQuote(root);
   const versions = shellQuote(`${root}/versions`);
-  const output = await runCredentialCommand(
-    session,
-    [
-      "remain=",
-      // A parent that belongs to another user never held files of ours.
-      `if [ -O ${RUN_CREDENTIALS_DIRECTORY} ] && [ ! -x ${RUN_CREDENTIALS_DIRECTORY} ]; then remain=1; fi`,
-      `if [ -d ${folder} ] && [ ! -x ${folder} ]; then remain=1; fi`,
-      `if [ -d ${versions} ]; then`,
-      `  entries=$(ls -A -- ${versions} 2>/dev/null) || remain=1`,
-      '  [ -z "$entries" ] || remain=1',
-      "fi",
-      `[ ! -e ${shellQuote(azureCliConfigDirectory(root))} ] || remain=1`,
-      `[ -n "$remain" ] || printf '\\n%s\\n' ${NONE_REMAIN_MARKER}`,
-    ].join("\n"),
-    commandRunner,
+  const output = await withSandboxOperationPurpose("run_credentials", () =>
+    runCredentialCommand(
+      session,
+      [
+        "remain=",
+        // A parent that belongs to another user never held files of ours.
+        `if [ -O ${RUN_CREDENTIALS_DIRECTORY} ] && [ ! -x ${RUN_CREDENTIALS_DIRECTORY} ]; then remain=1; fi`,
+        `if [ -d ${folder} ] && [ ! -x ${folder} ]; then remain=1; fi`,
+        `if [ -d ${versions} ]; then`,
+        `  entries=$(ls -A -- ${versions} 2>/dev/null) || remain=1`,
+        '  [ -z "$entries" ] || remain=1',
+        "fi",
+        `[ ! -e ${shellQuote(azureCliConfigDirectory(root))} ] || remain=1`,
+        `[ -n "$remain" ] || printf '\\n%s\\n' ${NONE_REMAIN_MARKER}`,
+      ].join("\n"),
+      commandRunner,
+      undefined,
+      true,
+    ),
   );
   return !output.split(/\r?\n/u).includes(NONE_REMAIN_MARKER);
 }

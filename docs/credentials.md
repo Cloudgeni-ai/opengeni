@@ -382,11 +382,18 @@ other command (`earlier-run-credentials.ts` in
 `apps/worker/src/activities/agent-turn/`). That turn sends one read-only
 command to look for files and writes only when it finds some; a turn that uses
 no sandbox starts none for this. When files are there and the sandbox refuses to
-remove them, the turn stops before it runs any command, with
-`run_credential_files_not_removed`; the next message tries again, and a new chat
-gets its own sandbox by default. A sandbox that doesn't answer keeps its
-ordinary recovery. `opengeni_run_credential_leftover_removals_total` counts the
-outcomes (`removed`, `kept_for_command`, `refused`). Limits that remain:
+remove them after three tries, the turn runs no command and stops with
+`run_credential_files_not_removed`. When the check itself keeps failing, the
+code is `run_credential_files_not_checked`. The next message tries again, and a
+new chat gets its own sandbox by default. A sandbox that doesn't answer keeps
+its ordinary recovery. `opengeni_run_credential_leftover_removals_total` counts
+the outcomes (`removed`, `kept_for_command`, `refused`, `check_failed`).
+
+With lazy sandbox start, a first use by the patch or image tool gets the error
+as its result; the turn stops at its first shell command. Nothing runs in the
+sandbox in between.
+
+Limits that remain:
 
 - While a background command of the same chat runs on that box, or a person's
   terminal of that chat is open there, the turn keeps what a normal turn end

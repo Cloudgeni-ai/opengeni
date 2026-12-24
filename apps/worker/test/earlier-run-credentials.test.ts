@@ -94,6 +94,7 @@ function withdrawal(
     onOutcome: (outcome) => {
       outcomes.push(outcome);
     },
+    sleep: async () => undefined,
     hasRunningCommand: async (_db, query) => {
       queries.push(query);
       if (options.running instanceof Error) throw options.running;
@@ -284,7 +285,7 @@ describe("withdrawing the credential files an earlier turn left", () => {
     );
     expect(failure).toEqual({
       error:
-        "Sign-in files from an earlier turn couldn't be removed from the workspace machine, so this turn stopped. Retry, or start a new chat if it keeps failing.",
+        "Sign-in files from an earlier turn couldn't be removed from the workspace machine, so nothing was run there. Retry, or start a new chat if it keeps failing.",
       code: "run_credential_files_not_removed",
       retryable: false,
     });
@@ -292,6 +293,52 @@ describe("withdrawing the credential files an earlier turn left", () => {
     const next = withdrawal(sessionId);
     await next.withdraw(box as never, sandboxOf(box));
     expect(next.outcomes).toEqual(["removed"]);
+    expect(await runCredentialFilesRemain(box as never, sessionId)).toBe(false);
+  });
+
+  test("a check that fails for a moment does not stop the turn", async () => {
+    const sessionId = crypto.randomUUID();
+    const box = await makeBox();
+    let failures = 2;
+    const flaky = {
+      exec: async (args: { cmd: string }) =>
+        failures-- > 0 ? { exitCode: 137, output: "Killed" } : await box.exec(args),
+    } as never;
+    const check = withdrawal(sessionId);
+    await check.withdraw(flaky, sandboxOf(flaky));
+    expect(check.outcomes).toEqual([]);
+  });
+
+  test("a check that keeps failing says so, not that files remain", async () => {
+    const killed = { exec: async () => ({ exitCode: 137, output: "Killed" }) } as never;
+    const check = withdrawal(crypto.randomUUID());
+    const error = await check.withdraw(killed, sandboxOf(killed)).then(
+      () => null,
+      (thrown: unknown) => thrown,
+    );
+    expect(check.outcomes).toEqual(["check_failed"]);
+    expect(agentRunFailurePayload(error)).toEqual({
+      error:
+        "The workspace machine couldn't be checked for sign-in files from an earlier turn, so nothing was run there. Retry, or start a new chat if it keeps failing.",
+      code: "run_credential_files_not_checked",
+      retryable: false,
+    });
+  });
+
+  test("a removal that fails for a moment is tried again", async () => {
+    const sessionId = crypto.randomUUID();
+    const box = await makeBox();
+    await leaveFiles(box, sessionId);
+    let refusals = 1;
+    const busy = {
+      exec: async (args: { cmd: string }) =>
+        args.cmd.includes("rm -rf") && refusals-- > 0
+          ? { exitCode: 1, output: "" }
+          : await box.exec(args),
+    } as never;
+    const check = withdrawal(sessionId);
+    await check.withdraw(busy, sandboxOf(busy));
+    expect(check.outcomes).toEqual(["removed"]);
     expect(await runCredentialFilesRemain(box as never, sessionId)).toBe(false);
   });
 

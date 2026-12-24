@@ -963,8 +963,9 @@ async function prepareRunCredentialsObserved(
           help: "Credential files an earlier turn left in a sandbox, by what the next turn did with them.",
           labels: { outcome },
         });
-        if (outcome === "refused") {
+        if (outcome === "refused" || outcome === "check_failed") {
           observability.warn("Credential files of an earlier turn could not be removed", {
+            outcome,
             sessionId: input.sessionId,
             turnId: attempt.turnId,
           });

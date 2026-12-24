@@ -430,6 +430,25 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(await runCredentialFilesRemain(echoing as never, crypto.randomUUID())).toBe(true);
   });
 
+  test("the check runs on an image without bash", async () => {
+    const noBash = mkdtempSync(join(tmpdir(), "opengeni-no-bash-"));
+    try {
+      for (const tool of ["sh", "ls", "env"]) symlinkSync(Bun.which(tool)!, join(noBash, tool));
+      const box = {
+        exec: async (args: { cmd: string }) => {
+          const ran = spawnSync(join(noBash, "sh"), ["-c", args.cmd], {
+            encoding: "utf8",
+            env: { PATH: noBash },
+          });
+          return { exitCode: ran.status, output: ran.stdout + ran.stderr };
+        },
+      };
+      expect(await runCredentialFilesRemain(box as never, crypto.randomUUID())).toBe(false);
+    } finally {
+      rmSync(noBash, { recursive: true, force: true });
+    }
+  });
+
   // Root opens every folder whatever its mode.
   test.skipIf(process.getuid?.() === 0)(
     "finds and removes files in folders a command closed to its own user",
