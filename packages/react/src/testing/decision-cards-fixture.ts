@@ -45,6 +45,7 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "approval",
   // An email somebody else sends, or whose text changes, while the person has it.
   "email-elsewhere",
+  "email-edited-elsewhere",
   "email-changed",
   // Two in a row, for a press that comes twice.
   "approvals",
@@ -761,6 +762,7 @@ export function createDecisionCardsFixture(options: {
       actionDigest: digest,
       revision: "1",
       status: asked(id) ? "pending" : "approved",
+      ...(!asked(id) && scenario === "email-edited-elsewhere" ? { edited: true } : {}),
       ...toolReviewAction("send_message", REPLY_ARGUMENTS, REPLY_CONTEXT),
       accountLabel: REPLY_CONTEXT.accountLabel,
       samples: [],
@@ -800,7 +802,7 @@ export function createDecisionCardsFixture(options: {
     sendApprovalDecision: async (_workspaceId, _sessionId, decision) => {
       await wait(300);
       if (!online) throw offline();
-      if (scenario === "email-elsewhere") {
+      if (scenario === "email-elsewhere" || scenario === "email-edited-elsewhere") {
         cards = cards.filter((card) => card.request?.sourceKey !== decision.approvalId);
       }
       if (scenario === "email-changed" && digest === "digest") digest = "digest-2";

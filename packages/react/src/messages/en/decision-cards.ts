@@ -68,6 +68,7 @@ export const decisionCardsMessages = {
   "decisionCards.lostAgentAnswered": "An agent answered it for you first: “{said}”",
   "decisionCards.lostAnswered": "Someone answered it first: “{said}”",
   "decisionCards.lostApproved": "It was approved first.",
+  "decisionCards.lostApprovedEdited": "Another version of it was approved first.",
   "decisionCards.lostChanged": "The agent changed the card first. It waits for you again.",
   "decisionCards.lostDeclined": "It was declined first.",
   "decisionCards.lostExpired": "Its time ran out first, so the agent went on.",

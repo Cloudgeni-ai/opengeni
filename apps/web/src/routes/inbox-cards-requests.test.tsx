@@ -309,6 +309,24 @@ test("approved elsewhere first: the person hears once that their version wasn't 
   await until(() => named("Dismiss").length === 0);
 });
 
+test("a teammate's own version was approved first: the agent's doesn't count as sent", async () => {
+  const { chatAnswers } = await open("email-edited-elsewhere");
+  await until(() => offers(APPROVE));
+  await press(APPROVE);
+  await until(() => page().textContent!.includes("Your answer wasn't used"));
+  expect(page().textContent).toContain("Another version of it was approved first.");
+  expect(heading()).toBe(MERGE);
+  expect(chatAnswers).toEqual([]);
+});
+
+test("a teammate's own version was approved first: the person's doesn't count either", async () => {
+  await open("email-edited-elsewhere");
+  await sendChanged(MINE);
+  await until(() => page().textContent!.includes("Your version of this email wasn't sent"));
+  expect(page().textContent).toContain("Another version was approved first.");
+  expect(page().textContent).not.toContain("Your answer wasn't used");
+});
+
 test("the agent changed the email first: it waits again and offers the person's version", async () => {
   const { chatAnswers, store } = await open("email-changed");
   const mail = store.getSnapshot().current!.id;

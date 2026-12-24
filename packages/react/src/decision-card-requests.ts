@@ -84,7 +84,8 @@ export type DecisionCardRequestOutcome =
 /** What was answered, before it is put in words. */
 export type DecisionCardRequestAnswered =
   | { questions: readonly HumanInputQuestion[]; response: HumanInputResponse }
-  | { decision: "approve" | "reject" };
+  /** `edited`: what was approved is somebody's own version, not the agent's. */
+  | { decision: "approve" | "reject"; edited?: true };
 
 /** What became of a request; null while it still waits. */
 export async function readDecisionCardRequestOutcome(
@@ -102,11 +103,13 @@ export async function readDecisionCardRequestOutcome(
     return { kind: "answered", by, answer: { questions, response } };
   }
   if (kind !== "approval") return { kind: "gone" };
-  const { status } = await client.getToolActionReview(workspaceId, sessionId, sourceKey);
-  return approvalOutcome(status);
+  return approvalOutcome(await client.getToolActionReview(workspaceId, sessionId, sourceKey));
 }
 
-function approvalOutcome(status: ToolActionReview["status"]): DecisionCardRequestOutcome | null {
+function approvalOutcome({
+  edited,
+  status,
+}: Pick<ToolActionReview, "edited" | "status">): DecisionCardRequestOutcome | null {
   switch (status) {
     case "pending":
       return null;
@@ -116,7 +119,11 @@ function approvalOutcome(status: ToolActionReview["status"]): DecisionCardReques
     case "partial":
     case "unknown":
     case "failed":
-      return { kind: "answered", by: null, answer: { decision: "approve" } };
+      return {
+        kind: "answered",
+        by: null,
+        answer: { decision: "approve", ...(edited ? { edited } : {}) },
+      };
     case "rejected":
       return { kind: "answered", by: null, answer: { decision: "reject" } };
     case "expired":
@@ -278,7 +285,10 @@ export function isOwnOutcome(
 ): boolean {
   if (outcome.kind !== "answered") return false;
   const { answer, by } = outcome;
-  if ("decision" in answer) return move.kind === "approval" && move.decision === answer.decision;
+  // An edited version was never what they approved here: their own is told apart before this.
+  if ("decision" in answer) {
+    return move.kind === "approval" && move.decision === answer.decision && !answer.edited;
+  }
   return (
     move.kind === "question" &&
     by === subjectId &&

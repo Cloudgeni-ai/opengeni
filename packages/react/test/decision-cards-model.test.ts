@@ -97,6 +97,8 @@ function server(cards: DecisionCard[]) {
     /** The chats' own questions and approvals, by id. */
     questions: new Map<string, SessionHumanInputRequest>(),
     reviews: new Map<string, ToolActionReview["status"]>(),
+    /** Approved in somebody's own version. */
+    edited: new Set<string>(),
     /** What the chats got, with the id each was sent under. */
     responses: [] as { response: SubmitHumanInputResponseRequest; id: string | undefined }[],
     decisions: [] as Record<string, unknown>[],
@@ -176,7 +178,10 @@ function server(cards: DecisionCard[]) {
       return event(options.clientEventId);
     },
     getToolActionReview: async (_w: string, _s: string, id: string) =>
-      ({ status: state.reviews.get(id) ?? "unavailable" }) as ToolActionReview,
+      ({
+        status: state.reviews.get(id) ?? "unavailable",
+        ...(state.edited.has(id) ? { edited: true } : {}),
+      }) as ToolActionReview,
     sendApprovalDecision: async (_w: string, _s: string, decision: Record<string, unknown>) => {
       state.decisions.push(decision);
       if (state.failures.length > 0) throw state.failures.shift();
@@ -1536,6 +1541,21 @@ describe("questions and approvals in the stack", () => {
     other.leaves("call-mail");
     await pass(DECISION_CARD_UNDO_MS);
     expect(lostIn(late)).toEqual([["Question mail?", "Don't send", "It was approved first.", ""]]);
+  });
+
+  test("an approval doesn't count when somebody's own version was approved first", async () => {
+    const api = mixed();
+    const store = await open(api);
+    store.show("mail");
+    store.move(store.getSnapshot().current!, send);
+    api.reviews.set("call-mail", "approved");
+    api.edited.add("call-mail");
+    api.leaves("call-mail");
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(store)).toEqual([
+      ["Question mail?", "Send", "Another version of it was approved first.", ""],
+    ]);
+    expect(store.getSnapshot().settled.map(({ id }) => id)).not.toContain("mail");
   });
 
   test("what an answer says, and which way its card leaves", () => {
