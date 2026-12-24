@@ -2,9 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { act, useState } from "react";
 
 import { ChatComposer } from "../src/components/chat-composer";
-import { composerKeySubmitMode, isHardwareKeyboardKey } from "../src/components/composer";
+import { composerKeySubmitMode, isHardwareKeyboardKey } from "../src/components/composer/keyboard";
 import * as Composer from "../src/composer";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import { promptSendDestination } from "../src/session-status-model";
 import type { EffectiveSessionControl } from "@opengeni/sdk";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";

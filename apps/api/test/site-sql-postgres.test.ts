@@ -31,12 +31,9 @@ import { createApp, type AppDependencies } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
 import { signSiteDbRequest } from "../src/site-sql/gateway";
-import {
-  dropSiteSqlDatabases,
-  siteSqlAudienceRefusal,
-  siteSqlLimits,
-  siteSqlTransport,
-} from "../src/site-sql/service";
+import { dropSiteSqlDatabases } from "../src/site-sql/manage";
+import { siteSqlAudienceRefusal, siteSqlTransport } from "../src/site-sql/access";
+import { siteSqlLimits } from "../src/site-sql/limits";
 
 const SECRET = "site-sql-gateway-secret-0123456789abcdef";
 const ORIGIN = "https://internal.sites.test";
@@ -1048,6 +1045,87 @@ async function connectAgentTools(
   };
   return { session, grant, mcp, callTool };
 }
+
+test("app_data_set_audience sets only who the database is for and never turns it on", async () => {
+  const f = await fixture();
+  const siteId = await f.publish("Audience only");
+  const { mcp, callTool } = await agentTools(f, {
+    tools: [...SQL_TOOLS, "app_data_set_audience"],
+  });
+  const row = async () =>
+    (
+      await shared.admin<Array<{ enabled: boolean; audience: string | null }>>`
+        select enabled, audience from site_sql_databases where site_id = ${siteId}`
+    )[0] ?? null;
+  try {
+    // No database yet: the audience tool creates none and says how to start one.
+    const missing = await callTool("app_data_set_audience", {
+      siteId,
+      target: "sql",
+      audience: "members",
+    });
+    expect(missing.isError).toBe(true);
+    expect(JSON.stringify(missing.value)).toContain("app_sql_enable");
+    expect(await row()).toBeNull();
+
+    const enabled = await callTool("app_sql_enable", { siteId, enabled: true });
+    expect(enabled.isError, JSON.stringify(enabled.value)).toBe(false);
+    const disabled = await callTool("app_sql_enable", { siteId, enabled: false });
+    expect(disabled.isError, JSON.stringify(disabled.value)).toBe(false);
+    // Never set: it reads as for everyone the app reaches.
+    expect(await row()).toEqual({ enabled: false, audience: null });
+
+    // Narrowing a turned-off database keeps it off.
+    const narrowed = await callTool("app_data_set_audience", {
+      siteId,
+      target: "sql",
+      audience: "members",
+    });
+    expect(narrowed.isError, JSON.stringify(narrowed.value)).toBe(false);
+    expect(narrowed.value).toEqual({ target: "sql", audience: "members" });
+    expect(await row()).toEqual({ enabled: false, audience: "members" });
+
+    // Widening while it holds no rows is allowed.
+    const widened = await callTool("app_data_set_audience", {
+      siteId,
+      target: "sql",
+      audience: "app",
+    });
+    expect(widened.value).toEqual({ target: "sql", audience: "app" });
+    expect(await row()).toEqual({ enabled: false, audience: "app" });
+
+    // Once members-only data is in it, widening is refused and nothing changes.
+    await callTool("app_data_set_audience", { siteId, target: "sql", audience: "members" });
+    await callTool("app_sql_enable", { siteId, enabled: true });
+    const migrated = await callTool("app_sql_migrate", {
+      siteId,
+      name: "init",
+      sql: "CREATE TABLE notes (note TEXT NOT NULL);",
+    });
+    expect(migrated.isError, JSON.stringify(migrated.value)).toBe(false);
+    const imported = await callTool("app_sql_import", {
+      siteId,
+      format: "json",
+      table: "notes",
+      rows: [{ note: "kept for members" }],
+    });
+    expect(imported.isError, JSON.stringify(imported.value)).toBe(false);
+    const refused = await callTool("app_data_set_audience", {
+      siteId,
+      target: "sql",
+      audience: "app",
+    });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.value)).toContain("audience_locked");
+    expect(await row()).toEqual({ enabled: true, audience: "members" });
+
+    // A target names the database or one collection; anything else is refused.
+    const vague = await callTool("app_data_set_audience", { siteId, audience: "members" });
+    expect(vague.isError).toBe(true);
+  } finally {
+    await mcp.close();
+  }
+}, 120_000);
 
 test("an agent acting for the owner manages Site SQL with the tools", async () => {
   const f = await fixture();

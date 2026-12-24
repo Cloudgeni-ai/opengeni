@@ -212,8 +212,8 @@ export type {
 export {
   CODEX_REALTIME_INITIAL_ITEMS_MAX_COUNT,
   CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS,
-} from "./codex-realtime-v3-wire";
-export type { CodexRealtimeInitialItem } from "./codex-realtime-v3-wire";
+} from "@opengeni/contracts/codex-realtime-v3";
+export type { CodexRealtimeInitialItem } from "@opengeni/contracts/codex-realtime-v3";
 
 export type {
   ActivateCodexRealtimeConnectionRequest,

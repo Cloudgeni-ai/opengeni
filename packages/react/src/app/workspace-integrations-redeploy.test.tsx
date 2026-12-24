@@ -12,7 +12,9 @@ import type { ClientConfig } from "@opengeni/sdk";
 import { OpenGeniApiError, type OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 
 import { actRun, flush, registerDom, renderHook } from "../../test/render-hook";
-import { createSlackLinkPrepareController, useAppState, type AppStateHost } from "./app-state";
+import { createSlackLinkPrepareController } from "./app-state/slack-link";
+import { useAppState } from "./app-state";
+import { type AppStateHost } from "./app-state/types";
 import type { AppContextValue } from "./app-context";
 import { configurePageAppHost } from "./lib/app-host";
 import { browserPage, type NavigationHost } from "./lib/navigation";

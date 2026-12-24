@@ -23,18 +23,17 @@ import type {
   InteractionIntervention,
 } from "@opengeni/contracts";
 import { OpenGeniApiError, type InteractionTransport } from "@opengeni/sdk";
+import { INTERACTION_ATTEMPT_TOOL_NAMES } from "../src/interaction-tools/tool-names";
+import { BROWSER_OPEN_RESULT_GUIDANCE } from "../src/interaction-tools/schemas/browser-pages";
+import { createInteractionAttemptToolDefinitions } from "../src/interaction-tools";
 import {
-  INTERACTION_ATTEMPT_TOOL_NAMES,
-  BROWSER_OPEN_RESULT_GUIDANCE,
-  createInteractionAttemptToolDefinitions,
   interactionRequestNeedingCurrentTarget,
-  launchCarrier,
-  launchReceiptOnAppWindow,
-  nativeCuaSchema,
-  openComputerAppWindow,
   readInteractionRequestTarget,
-  type UserSetupCardPoster,
-} from "../src/interaction-tools";
+} from "../src/interaction-tools/request-target";
+import { launchCarrier, launchReceiptOnAppWindow } from "../src/interaction-tools/open-computer";
+import { nativeCuaSchema } from "../src/interaction-tools/tools/native-computer";
+import { openComputerAppWindow } from "../src/interaction-tools/computer-apps";
+import { type UserSetupCardPoster } from "../src/interaction-tools/setup-refusals";
 import { computerObservationText } from "../src/computer-model-text";
 import { MCP_MAX_TOOL_RESULT_BYTES, mcpSerializedSizeBytes } from "../src/mcp-network";
 

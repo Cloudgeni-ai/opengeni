@@ -469,12 +469,9 @@ form: every curated Definition today is oauth2-only and already reviewed
 (Official), so starting or adding an account is a single click that redirects
 straight to the provider's own consent screen - that screen is the disclosure,
 not a local step. `apps/web/src/components/capabilities/use-api-integration-accounts.tsx`
-mints and preserves the exact instance key across a failed-start retry, owns
-the OAuth return path (`apiIntegrationOAuthReturnPath`/`pendingApiIntegrationOAuth`,
-matched by `definitionId` in the URL so one shared effect handles every
-provider's return regardless of how many rows are on screen), and performs
-callback preview/install for that exact instance before folding it into its
-provider row's Connected accounts block. A local step exists only for an
+mints and preserves the exact instance key across a failed-start retry; the API
+finishes the installation in the OAuth callback, and the account then shows in
+its provider row's Connected accounts block. A local step exists only for an
 *uncurated* Connector whose `oauth2` is not yet reviewed: one line naming the
 domain, rendered by the shared `quick-connect-dialog.tsx` described above.
 
@@ -517,7 +514,10 @@ the sign-in. The result is an ordinary encrypted `oauth2` Connection
 (`metadata.credentialRole: "custom_api_oauth"`) bound to the app
 (`oauth_client` source `custom_api_app` with the app's `generation`,
 docs/remote-mcp-credentials.md, "Which client a refresh uses") without a copy
-of its secret. Refresh uses the existing token broker with the app's current
+of its secret, and with the token URL only in that binding (the credential's
+`token_endpoint` is the non-URL `opengeni:custom-api-app`), so a release that
+predates the binding never attempts its refresh (see there). Refresh uses the
+existing token broker with the app's current
 client, the scopes the server granted at sign-in (`refresh_scope`: the token
 response's `scope`, or the requested scopes when it omits one, as RFC 6749
 section 5.1 reads; it wins over the API document's declared scopes on the

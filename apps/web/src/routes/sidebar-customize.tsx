@@ -703,6 +703,7 @@ const NAV_ENTRY_LABELS: Record<SidebarNavEntry, string> = {
   meetings: "Meetings",
   artifacts: "Artifacts",
   apps: "Apps",
+  // Retired: kept only so a saved choice stays valid; not offered below.
   get_started: "Get started",
 };
 

@@ -13,7 +13,7 @@ use tokio::time::{Instant, sleep};
 
 use compute_protocol::fleet::Ruling;
 
-use super::{Command, Handle, HostError, Lease, Origin, ReleaseOnDrop};
+use super::{Command, Going, Handle, HostError, Lease, Origin, ReleaseOnDrop};
 use crate::fleet::{Admission, LeaseGate};
 use crate::observe::{Observer, TraceContext};
 use crate::protocol::{HostStatus, Id, SandboxConfig};
@@ -182,24 +182,25 @@ impl Handle {
     /// `awake`, and returns once this host no longer has it; see
     /// [`crate::protocol::Request::HandOff`].
     pub async fn hand_off(&self, id: Id, owner: OwnerEpoch, awake: bool) -> Result<(), HostError> {
-        self.hand_off_keeping(id, owner, awake, false).await
+        let going = Going {
+            awake,
+            ..Going::default()
+        };
+        self.hand_off_as(id, owner, going).await
     }
 
-    /// [`Self::hand_off`], keeping its memory even while it is idle with
-    /// `keep_memory`.
-    pub async fn hand_off_keeping(
+    /// [`Self::hand_off`], as `going` says.
+    pub async fn hand_off_as(
         &self,
         id: Id,
         owner: OwnerEpoch,
-        awake: bool,
-        keep_memory: bool,
+        going: Going,
     ) -> Result<(), HostError> {
         self.fleet_only("hand off")?;
         self.send_naming_owner(|reply| Command::HandOff {
             id,
             owner,
-            awake,
-            keep_memory,
+            going,
             reply,
         })
         .await?

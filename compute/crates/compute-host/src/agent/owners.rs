@@ -9,7 +9,7 @@
 //! can come between the check and the act.
 //!
 //! A hand-off keeps nothing on disk until its last step: for a while (see
-//! [`HostConfig::hand_off_unwakeable`]) the sandbox takes no wake, and
+//! [`super::HostConfig::hand_off_unwakeable`]) the sandbox takes no wake, and
 //! once its latest state is archived and its VM gone, one record write
 //! begins a removal that keeps the store's copy, which a restarted agent
 //! finishes. An agent that restarts before that write has handed nothing
@@ -30,7 +30,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use compute_core::{Host, Input, Level, SandboxId};
+use compute_core::{CreateRoom, Host, Input, Level, SandboxId};
 use compute_engine::{Engine, Readable};
 use compute_protocol::fleet::{Ruling, Verdict};
 use tokio::sync::oneshot;
@@ -42,12 +42,14 @@ use crate::protocol::{Id, SandboxConfig};
 use crate::state::{Change, Disk, Record};
 use crate::store::{Claimed, MadeAt, Owned, OwnerEpoch, Stamp, Store};
 
-#[cfg(doc)]
-use super::HostConfig;
 use super::disk::{AfterReading, Room, unwanted};
 use super::remove::unmake;
 use super::{Command, Event, HostAgent, HostError, Reply};
 use crate::fleet::Admission;
+
+mod leaving;
+
+pub(super) use leaving::HandOffTerms;
 
 /// What waits for a sandbox's copy here to go: an adopt of a later
 /// ownership, which then goes on.
@@ -67,23 +69,54 @@ pub(super) struct Then {
 /// Hand-offs under way, with who waits for each.
 pub(super) type HandOffs = HashMap<SandboxId, HandOff>;
 
+/// How a hand-off takes its sandbox; see
+/// [`crate::protocol::Request::HandOff`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what a hand-off's request says, each read on its own"
+)]
+pub struct Going {
+    /// Even while it is awake.
+    pub awake: bool,
+    /// With its memory, even while it is idle.
+    pub keep_memory: bool,
+    /// Off a host on its way out.
+    pub leaving: bool,
+    /// Only if nothing of it is left to store.
+    pub once_stored: bool,
+}
+
+impl Going {
+    /// Whether it empties a host on its way out, so that wakes wait for it
+    /// longer ([`super::HostConfig::leaving_unwakeable`]).
+    fn empties(self) -> bool {
+        self.leaving && self.awake
+    }
+}
+
 /// One hand-off under way: since when, and who waits for it.
 #[derive(Debug, Default)]
 pub(super) struct HandOff {
     /// When it began; `None` only for one taken out of the map empty.
     since: Option<Instant>,
+    /// Whether one that asked for it empties this host
+    /// ([`Going::empties`]).
+    empties: bool,
     waiters: Vec<Reply<()>>,
 }
 
 impl HandOff {
-    fn new(reply: Reply<()>) -> Self {
+    fn new(going: Going, reply: Reply<()>) -> Self {
         Self {
             since: Some(Instant::now()),
+            empties: going.empties(),
             waiters: vec![reply],
         }
     }
 
-    fn push(&mut self, reply: Reply<()>) {
+    fn join(&mut self, going: Going, reply: Reply<()>) {
+        self.empties |= going.empties();
         self.waiters.push(reply);
     }
 }
@@ -186,10 +219,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             Command::HandOff {
                 id,
                 owner,
-                awake,
-                keep_memory,
+                going,
                 reply,
-            } => self.hand_off(id, owner, (awake, keep_memory), reply),
+            } => self.hand_off(id, owner, going, reply),
             Command::Reconcile { rulings, reply } => self.reconcile(rulings, reply),
             Command::Owned {
                 owner,
@@ -574,7 +606,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     }
 
     /// Hands sandbox `id`, held under `owner`, off, even while it is awake
-    /// with `awake`; see [`crate::protocol::Request::HandOff`].
+    /// with [`Going::awake`]; see [`crate::protocol::Request::HandOff`].
     ///
     /// It is sent unfenced, so it keeps the barrier [`Self::owned`] keeps:
     /// while a create, adopt or change of owner may yet land, or a removal
@@ -591,15 +623,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     /// record stay recorded: one renewed after a hand-off that did not
     /// finish holds it again.
     ///
-    /// With `keep_memory`, an idle one goes with its programs too, decided
-    /// by how it is now.
-    pub(super) fn hand_off(
-        &mut self,
-        id: Id,
-        owner: OwnerEpoch,
-        (awake, keep_memory): (bool, bool),
-        reply: Reply<()>,
-    ) {
+    /// With [`Going::keep_memory`], an idle one goes with its programs too,
+    /// decided by how it is now. With [`Going::once_stored`], it goes only
+    /// if nothing of it is left to store ([`leaving`]).
+    pub(super) fn hand_off(&mut self, id: Id, owner: OwnerEpoch, going: Going, reply: Reply<()>) {
         if self.blocked.contains_key(&id.0) {
             let _ = reply.send(Err(self.blocked_error(id)));
             return;
@@ -609,11 +636,13 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             return;
         }
         let Some(record) = self.records.get(id) else {
-            let _ = reply.send(Err(if self.destroying.contains_key(&id.0) {
-                HostError::Busy(id)
+            let _ = reply.send(if self.destroying.contains_key(&id.0) {
+                Err(HostError::Busy(id))
+            } else if self.hand_off_terms.finished(id.0, owner) {
+                Ok(())
             } else {
-                HostError::NotFound(id)
-            }));
+                Err(HostError::NotFound(id))
+            });
             return;
         };
         let held = record.owner();
@@ -658,7 +687,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             return;
         }
         if let Some(waiting) = self.handing_off.get_mut(&id.0) {
-            waiting.push(reply);
+            waiting.join(going, reply);
             return;
         }
         // A restart under way ends its programs where it is; it is handed
@@ -674,25 +703,23 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         // Held, or asked to wake (perhaps still retrying), it is wanted
         // awake here: only a hand-off asked to go awake takes it.
         let wanted = view.wants_awake;
-        if (wanted || view.runs()) && !awake {
-            let _ = reply.send(Err(HostError::Awake(id)));
+        let in_use = wanted || view.runs();
+        let stored = view.step.is_none() && view.state.level >= Level::Archived;
+        if let Err(error) = self.may_go(id, going, in_use, stored) {
+            let _ = reply.send(Err(error));
             return;
         }
         // One in use goes with its programs, which wake on the host it
         // goes to. An idle one goes as its rules say: one whose memory is
         // not kept has its VM ended, and its files alone go.
-        match self.request_sleep(id, Level::Archived, keep_memory || wanted || view.runs()) {
+        let with_memory = going.keep_memory || in_use;
+        match self.request_sleep(id, Level::Archived, with_memory) {
             Ok(Room::Now) => {}
             Ok(Room::AfterReading) => {
                 // Only the next disk reading can tell whether its save
                 // fits: nothing of it has changed, and the hand-off is
                 // asked again then.
-                self.after_reading(AfterReading::HandOff(
-                    id,
-                    owner,
-                    (awake, keep_memory),
-                    reply,
-                ));
+                self.after_reading(AfterReading::HandOff(id, owner, going, reply));
                 return;
             }
             Err(error) => {
@@ -710,8 +737,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             }
             self.input(Input::LetGo { sandbox: id.0 });
         }
-        self.handing_off.insert(id.0, HandOff::new(reply));
-        self.tell_link(id);
+        self.begin_hand_off(id, going, stored, reply);
         self.continue_hand_off(id);
     }
 
@@ -726,10 +752,15 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 
     /// Lets a wake of sandbox `id` through a hand-off under way: refused
     /// while the hand-off is younger than
-    /// [`HostConfig::hand_off_unwakeable`], and later cancelling it, as an
-    /// agent restart before its last step does. Its waiters hear why; the
-    /// wake that follows cancels any archive under way, and the sandbox
-    /// runs again here from its local copy.
+    /// [`super::HostConfig::hand_off_unwakeable`], or
+    /// [`super::HostConfig::leaving_unwakeable`] for one that empties a
+    /// host on its way out, and later cancelling it, as an agent restart
+    /// before its last step does. Its waiters hear why; the wake that
+    /// follows cancels any archive under way, and the sandbox runs again
+    /// here from its local copy. While the host has no room for that wake
+    /// it is refused as before: it could only be told the host is full, and
+    /// the hand-off, which takes the sandbox to a host with room, would
+    /// have to store its copy all over again.
     pub(super) fn wake_past_hand_off(&mut self, id: Id) -> Result<(), HostError> {
         let Some(hand_off) = self.handing_off.get(&id.0) else {
             return Ok(());
@@ -737,7 +768,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         let ran = hand_off
             .since
             .map_or(Duration::ZERO, |since| since.elapsed());
-        if ran < self.hand_off_unwakeable {
+        if ran < self.hand_off_terms.unwakeable(hand_off.empties)
+            || matches!(self.core.wake_room(self.now(), id.0), CreateRoom::Short(..))
+        {
             return Err(HostError::HandingOff(id));
         }
         tracing::warn!(
@@ -777,8 +810,15 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             return;
         }
         slot.hand_off = true;
-        slot.removers
-            .extend(self.handing_off.remove(&id.0).unwrap_or_default());
+        if let Some(record) = self.records.get(id) {
+            self.hand_off_terms.note(id.0, record.owner());
+        }
+        let hand_off = self.handing_off.remove(&id.0).unwrap_or_default();
+        if let Some(since) = hand_off.since {
+            let took_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+            tracing::info!(%id, took_ms, "sandbox handed off");
+        }
+        slot.removers.extend(hand_off);
         self.input(Input::Remove { sandbox: id.0 });
     }
 

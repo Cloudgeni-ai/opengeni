@@ -10,13 +10,13 @@
  * persisted refresh and fences quota observations.
  */
 import { sql } from "drizzle-orm";
+import { subscriptionModelListNames, subscriptionTurnCatalogEntries } from "./known-model-list";
 import { recordSubscriptionUsageReading, withSubscriptionUsageReading } from "./usage-reading";
 import type { SubscriptionCoreOperationLeaseRef } from "./operations";
 
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 
 import {
-  modelServiceTierCatalogEntry,
   readTurnExecutionPolicyV1,
   EMPTY_SUBSCRIPTION_PERSONAL_AUTHORITY_V2,
   SubscriptionPersonalAuthorityV2,
@@ -56,7 +56,6 @@ import {
   acquireSubscriptionTurnLease,
   advanceSubscriptionBindingCacheClock,
   assertSubscriptionTurnLeaseCurrent,
-  decodeSubscriptionQuota,
   isSubscriptionSessionBindingRollingConflict,
   persistSubscriptionCoreRefreshWithPlan,
   readSubscriptionSessionBinding,
@@ -65,6 +64,7 @@ import {
   writeSubscriptionSessionBinding,
   type SubscriptionSessionBinding,
 } from "../subscription-core-repository";
+import { decodeSubscriptionQuota } from "./quota-codec";
 
 import {
   decodeSubscriptionCoreCredential,
@@ -78,6 +78,11 @@ import {
   type SubscriptionCoreProvider,
 } from "./provider";
 import { projectSubscriptionCoreWait, type SubscriptionCoreWaitPresentation } from "./wait-reason";
+import {
+  countedSubscriptionTurnRefusalsSql,
+  firstTurnRefusalEvidenceSql,
+  nextTurnRefusalEvidenceSql,
+} from "./turn-refusals";
 
 /** The exact accepted turn plus its immutable v2 authority, read once per attempt. */
 export type SubscriptionCoreTurnIdentity = SubscriptionCoreAcceptedTurnIdentity & {
@@ -704,15 +709,15 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     // An Ultrafast turn needs an account that offers the model at that tier;
     // an observed list records it next to the slug.
     const requiredCatalogEntries =
-      upstreamModelId === null
+      upstreamModelId === null || policy.kind !== "valid"
         ? null
-        : policy.kind === "valid" && policy.policy.latencyMode === "ultrafast"
-          ? [upstreamModelId, modelServiceTierCatalogEntry(upstreamModelId, "ultrafast")]
-          : [upstreamModelId];
+        : subscriptionTurnCatalogEntries(policy.policy);
     const providerConnections = worldInput.connections.filter(
       (connection) => connection.provider === providerId,
     );
-    // A fresh catalog routes the turn to the accounts that list its model.
+    // A fresh catalog routes the turn to the accounts that list its model. An
+    // account whose list is due but named the model within the hour counts as
+    // listing it (known-model-list.ts); one whose due list lacks it is unknown.
     // When no account lists it, the catalog cannot choose, and its silence is
     // ambiguous: the plan may lack the model, a rollout may be in progress, or
     // the provider may hide it from this client version. This turn has no
@@ -724,7 +729,18 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     const catalogDecides =
       upstreamModelId !== null &&
       providerConnections.some(
-        (connection) => connection.observedModelSlugs?.includes(upstreamModelId) === true,
+        (connection) =>
+          connection.observedModelSlugs?.includes(upstreamModelId) === true ||
+          (connection.lastObservedModelSlugs != null &&
+            connection.modelCatalogObservedAt != null &&
+            subscriptionModelListNames(
+              {
+                slugs: connection.lastObservedModelSlugs,
+                observedAt: connection.modelCatalogObservedAt,
+              },
+              [upstreamModelId],
+              worldInput.now,
+            )),
       );
     const input: PlacementInput = {
       ...worldInput,
@@ -1645,15 +1661,14 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
           ${identity.accountId}::uuid, ${identity.workspaceId}::uuid, ${identity.sessionId}::uuid,
           ${identity.turnId}::uuid, ${lease.connectionId}::uuid, ${providerId}, ${failure.kind},
           ${JSON.stringify(failure.evidence ?? {})}::jsonb
+            || ${firstTurnRefusalEvidenceSql(identity, failure.kind)}
         )
         on conflict (workspace_id, turn_id, connection_id) do update
           set failure_kind = excluded.failure_kind,
               -- Every refusal of this turn by this connection is counted, so
               -- the per-turn failover bound covers alternating accounts too.
-              recovery_evidence = excluded.recovery_evidence || jsonb_build_object(
-                'refusals',
-                coalesce((subscription_turn_failures.recovery_evidence->>'refusals')::integer, 1) + 1
-              )
+              recovery_evidence = excluded.recovery_evidence
+                || ${nextTurnRefusalEvidenceSql(identity, failure.kind)}
           where subscription_turn_failures.account_id = excluded.account_id
         returning turn_id::text as turn_id`,
       );
@@ -1663,10 +1678,13 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
   }
 
   /**
-   * How many times connections refused this exact turn (each failure receipt
-   * counts its refusals). The in-turn failover bound reads it after recording
-   * the refusal it is settling. Null when the turn is not visible or the gate
-   * is off, which callers treat as "do not fail over".
+   * How many times connections refused this exact turn since its model last
+   * answered, apart from the accounts that were out of capacity and are held
+   * back for it (`settleSubscriptionTurnCapacityRefusal`): a turn may outlive
+   * any number of those, and placement answers "wait" once none is left. The
+   * in-turn failover bound reads it after recording the refusal it is
+   * settling. Null when the turn is not visible or the gate is off, which
+   * callers treat as "do not fail over".
    */
   async function countSubscriptionCoreTurnRefusals(
     db: Database,
@@ -1675,7 +1693,8 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     const access = await withSubscriptionCoreAcceptedTurn(db, identity, async (tx) => {
       const [row] = await rawRows<{ refusals: number | string | null }>(
         tx,
-        sql`select coalesce(sum(coalesce((recovery_evidence->>'refusals')::integer, 1)), 0) as refusals
+        sql`select coalesce(sum(${countedSubscriptionTurnRefusalsSql(identity)}), 0)
+          as refusals
         from subscription_turn_failures
         where account_id = ${identity.accountId}::uuid
           and workspace_id = ${identity.workspaceId}::uuid

@@ -1,32 +1,32 @@
 //! Requests from handles, checked against each sandbox's generation.
 
+mod status;
+
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use compute_core::{
-    CreateRoom, DiskSpace, HoldId, Host, Input, Level, Priority, SandboxId, Size, SleepPolicy, Step,
+    CreateRoom, DiskSpace, HoldId, Host, Input, Level, Priority, Size, SleepPolicy,
 };
 use compute_engine::Engine;
 
-use crate::layout::{Images, Paths, sync_parent};
+use crate::layout::{Copying, Images, Paths, is_unshared, sync_parent};
 use crate::observe::Cause;
 use crate::pool::{Shape, Sources, Start, Template, first_files};
-use crate::protocol::{
-    BlockedSandbox, CapacityStatus, CpuStatus, DiskStatus, FailedStep, HostStatus, Id,
-    MemoryStatus, SandboxConfig, SandboxStatus, SleepConfig, step_name,
-};
+use crate::protocol::{Id, SandboxConfig, SleepConfig};
 use crate::rootfs::Missing;
 use crate::state::{Change, Identity, Record, check_generation};
 use crate::step::images_of;
 use crate::store::{OwnerEpoch, Store};
 
 use super::disk::{AfterReading, Room, unwanted};
+use super::first_files::{FirstFiles, Unshared};
 use super::holds::{Write, hold_id};
 use super::observe::{By, Why};
 use super::remove::unmake;
-use super::{Command, Event, HostAgent, HostError, Reply, Slot, Waiter, Woke, unix_ms_now};
+use super::{Command, Event, HostAgent, HostError, Reply, Waiter, Woke, unix_ms_now};
 
 /// Replies to `reply` once the write in `outcome` has made a change
 /// durable, or with why the change was refused or could not be kept.
@@ -47,18 +47,51 @@ fn answer_once_written<T: Send + 'static>(outcome: Result<(Write, T), HostError>
     }
 }
 
+/// How a create ended that failed with `error` before it made anything.
+fn nothing_made<V>(id: Id, ordinal: u32, error: HostError, reply: Reply<()>) -> Event<V> {
+    Event::Prepared {
+        id,
+        ordinal,
+        result: Err(error),
+        reply,
+        stale: None,
+        left: None,
+    }
+}
+
+/// Makes the disk of the new sandbox at `paths` as long as `config` asks
+/// for, and says how long it is. A copy of a template is as long as the
+/// template's, which its memory image says the guest's disk is: the first
+/// wake tells the guest it grew (see `Step::restore`). Blocks.
+fn disk_length(paths: &Paths, config: &SandboxConfig) -> io::Result<u64> {
+    let copied = std::fs::metadata(&paths.disk)?.len();
+    super::disk::lengthen(&paths.disk, config.disk_bytes(copied))
+}
+
+/// Notes in a new sandbox's `record` what its files start as. One started
+/// from a template holds a memory image of a guest that never ran as it:
+/// its first wake restores it, and it learns which sandbox it is from the
+/// restore notice.
+fn started(record: &mut Record, start: Start) {
+    if start == Start::Template {
+        record.image = true;
+        record.identity = Identity::Pending;
+    }
+}
+
 /// Makes a new sandbox's directory and first files, from `template` where
-/// one fits. Blocks.
+/// one fits, its disk made as `copying` says. Blocks.
 pub(super) fn new_files(
     paths: &Paths,
     base: &Path,
     template: Option<(&Template, &Sources)>,
+    copying: Copying,
 ) -> io::Result<Start> {
     // The directory must be new: one already there belongs to a sandbox
     // this agent does not know, and is left alone.
     std::fs::create_dir(&paths.dir)?;
     std::fs::create_dir(&paths.jail)?;
-    let start = first_files(paths, &images_of(paths), base, template)?;
+    let start = first_files(paths, &images_of(paths), base, template, copying)?;
     // The record, written next, vouches for these: their directory entries
     // must outlast a crash first, all the way up to the one in the
     // sandboxes' directory.
@@ -788,7 +821,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         if let Some(image) = config.image.filter(|image| !self.rootfs.has(*image)) {
             // Back from a disk reading, the image may have gone meanwhile:
             // the room is checked again, its own hold given back, before
-            // it is held for the fetch.
+            // it is held for the fetch. How long its disk will be is only
+            // known once the store told the image's size; the fetch checks
+            // that before it starts (see [`Self::image_sized`]).
             if let Err(error) = self.room_for(
                 id,
                 self.size(&config, None),
@@ -809,7 +844,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         // booked from before the copy until a reading shows them, and must
         // fit together with its first wake.
         let template_disk = template.as_ref().map(|t| t.disk());
-        let disk = self.first_files_disk(shape.image, template_disk.as_deref());
+        let FirstFiles { disk, copying } = self.first_files(shape.image, template_disk.as_deref());
         match self.room_for(id, self.size(&config, None), policy, false, disk) {
             Ok(Room::Now) => {}
             Ok(Room::AfterReading) => {
@@ -864,7 +899,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         record.first_wake_by_ms = Some(by_ms);
         // Made here from nothing the store holds of it.
         record.only_copy = true;
-        self.prepare(record, template, reply);
+        self.prepare(record, template, copying, reply);
     }
 
     /// Books what new sandbox `id`'s first wake takes of memory and
@@ -910,6 +945,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             | AfterReading::Claimed(..)
             | AfterReading::Fetch(..)
             | AfterReading::Sleep(..)
+            | AfterReading::Ready(..)
             | AfterReading::HandOff(..)
             | AfterReading::Grow(..) => None,
         });
@@ -934,8 +970,16 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 
     /// Makes the files of the new sandbox `record` describes in the
     /// background, from `template` if it has one, its disk as long as it
-    /// asks for, then records it; [`Event::Prepared`] says how it went.
-    fn prepare(&self, mut record: Record, template: Option<Arc<Template>>, reply: Reply<()>) {
+    /// asks for and made as `copying` says, then records it;
+    /// [`Event::Prepared`] says how it went, or [`Event::Unshared`] that
+    /// it could not be made so.
+    fn prepare(
+        &self,
+        mut record: Record,
+        template: Option<Arc<Template>>,
+        copying: Copying,
+        reply: Reply<()>,
+    ) {
         let (id, ordinal) = (record.id, record.ordinal);
         let image = record.config.image;
         let sized = record.config.clone();
@@ -958,14 +1002,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                             error: "it was removed before the create could copy it".into(),
                         };
                         tracing::warn!(%id, %missing, "a create's image is gone");
-                        let _ = events.send(Event::Prepared {
-                            id,
-                            ordinal,
-                            result: Err(missing.into()),
-                            reply,
-                            stale: None,
-                            left: None,
-                        });
+                        let _ = events.send(nothing_made(id, ordinal, missing.into(), reply));
                         return;
                     };
                     Some(held)
@@ -977,16 +1014,11 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             let from = template.clone();
             let prepared = tokio::task::spawn_blocking(move || {
                 let warm = from.as_deref().zip(sources.as_deref());
-                let start = new_files(&paths, &first, warm)?;
+                let start = new_files(&paths, &first, warm, copying)?;
                 if let (Some(net), Some(link)) = (&networks, &link) {
                     net.ensure(link)?;
                 }
-                // A copy of a template is as long as the template's, which
-                // its memory image says the guest's disk is: the first wake
-                // tells the guest it grew (see `Step::restore`).
-                let copied = std::fs::metadata(&paths.disk)?.len();
-                let length = super::disk::lengthen(&paths.disk, sized.disk_bytes(copied))?;
-                Ok((start, length))
+                Ok((start, disk_length(&paths, &sized)?))
             })
             .await
             .unwrap_or_else(|error| Err(io::Error::other(error)));
@@ -995,19 +1027,17 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 Ok((Start::Stale, _)) => template,
                 _ => None,
             };
+            let unshared = prepared
+                .as_ref()
+                .err()
+                .filter(|error| is_unshared(error))
+                .map(|error| (error.to_string(), record.config.clone(), record.owner()));
             // The record goes last: a directory without one is an
             // unfinished creation and is cleaned up on recovery.
             let result = match prepared {
                 Ok((start, disk_bytes)) => {
                     record.allocation.disk_bytes = Some(disk_bytes);
-                    // A sandbox started from a template holds a memory image
-                    // of a guest that never ran as it: its first wake
-                    // restores it.
-                    // It learns which sandbox it is from the restore notice.
-                    if start == Start::Template {
-                        record.image = true;
-                        record.identity = Identity::Pending;
-                    }
+                    started(&mut record, start);
                     records
                         .insert(record)
                         .await
@@ -1016,14 +1046,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     tracing::error!(%id, "a directory for a new sandbox already exists; refusing it");
-                    let _ = events.send(Event::Prepared {
-                        id,
-                        ordinal,
-                        result: Err(HostError::Exists(id)),
-                        reply,
-                        stale,
-                        left: None,
-                    });
+                    let error = HostError::Exists(id);
+                    let _ = events.send(nothing_made(id, ordinal, error, reply));
                     return;
                 }
                 Err(error) => Err(HostError::Io(error.to_string())),
@@ -1035,137 +1059,26 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     .err()
                     .map(|error| error.to_string()),
             };
-            let _ = events.send(Event::Prepared {
-                id,
-                ordinal,
-                result,
-                reply,
-                stale,
-                left,
+            let _ = events.send(match (unshared, left) {
+                (Some((error, config, owner)), None) => Event::Unshared(Box::new(Unshared {
+                    id,
+                    ordinal,
+                    config,
+                    owner,
+                    error,
+                    reply,
+                })),
+                (_, left) => Event::Prepared {
+                    id,
+                    ordinal,
+                    result,
+                    reply,
+                    stale,
+                    left,
+                },
             });
         });
     }
-
-    pub(super) fn status(&self) -> HostStatus {
-        let mut sandboxes: Vec<SandboxStatus> = self
-            .slots
-            .iter()
-            .filter_map(|(id, slot)| self.sandbox_status(*id, slot))
-            .collect();
-        sandboxes.sort_by_key(|sandbox| sandbox.id);
-        let steps = Step::ALL
-            .iter()
-            .map(|step| {
-                let mut stats = self.stats[step.index()];
-                stats.in_flight = self.core.in_flight(*step);
-                (step_name(*step).to_owned(), stats)
-            })
-            .collect();
-        #[cfg(target_os = "linux")]
-        let store_stalled_ms = self
-            .fetcher
-            .as_ref()
-            .and_then(|fetcher| fetcher.stalled_for())
-            .map(|stalled| u64::try_from(stalled.as_millis()).unwrap_or(u64::MAX));
-        #[cfg(not(target_os = "linux"))]
-        let store_stalled_ms = None;
-        HostStatus {
-            sandboxes,
-            steps,
-            available_memory: self.available_memory,
-            reclaimable_memory: self.core.reclaimable_memory(self.now()),
-            blocked: self
-                .blocked
-                .iter()
-                .map(|(id, problem)| BlockedSandbox {
-                    id: Id(*id),
-                    problem: problem.clone(),
-                    frozen_owner_epoch: self.frozen_owner(*id).map(|owner| owner.0),
-                })
-                .collect(),
-            capacity: self.core.capacity().map(|capacity| CapacityStatus {
-                total: capacity.budget,
-                reserved: capacity.reserved,
-                occupied: capacity.occupied,
-                free: capacity.free(),
-                awake: capacity.awake,
-            }),
-            cpu: self.core.cpu_capacity().map(|cpu| CpuStatus {
-                total: cpu.budget,
-                reserved: cpu.reserved,
-                free: cpu.free(),
-                vcpus: cpu.vcpus,
-            }),
-            disk: self.core.disk().map(|disk| {
-                let free = disk.free();
-                DiskStatus {
-                    available: disk.available.bytes,
-                    booked: disk.booked.bytes,
-                    reserve: disk.reserve.bytes,
-                    free: free.bytes,
-                    reclaimable: self.core.reclaimable_disk(self.now()),
-                    inodes_available: disk.available.inodes,
-                    inodes_booked: disk.booked.inodes,
-                    inodes_free: free.inodes,
-                }
-            }),
-            templates: {
-                let mut templates = self
-                    .warm
-                    .as_ref()
-                    .map(|warm| warm.pool.status())
-                    .unwrap_or_default();
-                self.ready.status(&mut templates, &self.ready_usage());
-                templates
-            },
-            store_stalled_ms,
-            unseen_activity: self.unseen_activity,
-            about: self.about.clone(),
-        }
-    }
-    /// One sandbox's state, as status reports it.
-    fn sandbox_status(&self, id: SandboxId, slot: &Slot<E::Vm>) -> Option<SandboxStatus> {
-        let view = self.core.sandbox(id)?;
-        let record = self.records.get(Id(id));
-        Some(SandboxStatus {
-            id: Id(id),
-            generation: record.as_ref().map_or(0, |record| record.generation),
-            owner_epoch: record
-                .as_ref()
-                .map_or(OwnerEpoch::FIRST.0, |record| record.owner_epoch),
-            revision: record.as_ref().map_or(0, |record| record.revision),
-            level: view.state.level.into(),
-            durability: view.state.durability.into(),
-            backed_up_ms: record.as_ref().and_then(|record| record.backed_up_ms),
-            memory_saved: view.state.keeps_programs(),
-            step: view.step.map(|step| step_name(step).to_owned()),
-            holds: view.holds,
-            launches: slot.launches,
-            resident_bytes: slot
-                .vm
-                .as_ref()
-                .and_then(|live| self.engine.resident_bytes(&live.vm).ok()),
-            unsavable: view.unsavable,
-            broken: view.broken,
-            waiting_for_room: self.core.room_needed(id),
-            paused_for_memory: view.paused_for_memory,
-            balloon_bytes: (view.balloon > 0).then_some(view.balloon),
-            memory: slot
-                .vm
-                .as_ref()
-                .and_then(|live| self.engine.memory_stats(&live.vm).ok())
-                .map(memory_status),
-            failed_step: slot.failed.as_ref().map(|(step, error)| FailedStep {
-                step: step_name(*step).to_owned(),
-                error: error.clone(),
-            }),
-        })
-    }
-}
-
-/// What the API reports of a VM cgroup's memory counters.
-fn memory_status(stats: compute_engine::MemoryStats) -> MemoryStatus {
-    MemoryStatus::new(stats.zswpout, stats.zswpin, stats.pressure_some_avg10)
 }
 
 /// The refusal of a sleep, or hand-off, that needs sandbox `id`'s VM

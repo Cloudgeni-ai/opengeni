@@ -14,11 +14,11 @@ import {
   SESSION_EVENT_BROWSER_PENDING_MAX_COUNT,
   boundBrowserSessionEventWindow,
   appendBrowserSessionEventWindow,
-  type UseSessionEventsResult,
-  useSessionEvents,
-} from "../src/hooks/use-session-events";
+} from "../src/hooks/use-session-events/browser-window";
+import { type UseSessionEventsResult } from "../src/hooks/use-session-events/types";
+import { useSessionEvents } from "../src/hooks/use-session-events";
 import { buildTimeline, type TimelineItem } from "../src/timeline";
-import { timelineQuestionPlacement } from "../src/timeline/projection";
+import { timelineQuestionPlacement } from "../src/timeline/projection/human-input";
 import { TIMELINE_TURN_ANCHOR_EVENT_TYPES } from "../src/hooks/latest-question";
 import {
   OpenGeniApiError,

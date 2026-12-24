@@ -18,7 +18,7 @@ never exposes Nango's whole catalog or Nango's own MCP server.
 | Nango HTTP client, webhooks | `packages/capabilities/src/nango.ts`                                                                |
 | Switch, usage, export (DB)  | `packages/db/drizzle/1406_nango_integrations.sql`, `packages/db/src/nango-integrations.ts`          |
 | Credential resolution       | `packages/db/src/connection-token-resolver.ts`                                                      |
-| Catalog and projection      | `packages/core/src/domain/nango-integrations.ts`, `packages/core/src/domain/capabilities.ts`        |
+| Catalog and projection      | `packages/core/src/domain/nango-integrations.ts`, `packages/core/src/domain/capabilities/`        |
 | Sharing, release, sweep     | `packages/core/src/domain/nango-connection-sharing.ts`, `apps/worker/src/activities/nango-connection-sweep.ts` |
 | Proxy transport             | `packages/runtime/src/nango-transport.ts`                                                           |
 | Google bridges              | `gmail-rest-mcp.ts`, `google-calendar-rest-mcp.ts`, `drive-mcp.ts`, `drive-nango-read-tools.ts`     |
@@ -285,6 +285,8 @@ signature).
   their bytes. `download_file_content` saves the file to the agent's files
   when the chat has them; otherwise it returns base64 only up to 1 MiB.
   `create_file` and `copy_file` are not offered under Nango.
+  `get_file_permissions` reads up to 20 pages; a list it cannot return
+  whole starts with `incomplete: true` and a note.
 - Config-only integrations (LinkedIn, X, future ones): the in-process Nango
   tools bridge lists the integration's deployed Nango actions (name,
   description, input schema), filtered by `definition.tools.allow`, and runs

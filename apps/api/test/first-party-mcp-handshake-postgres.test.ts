@@ -105,7 +105,11 @@ function mcpRequest(url: string, body: unknown, authorization?: string): Request
 }
 
 async function fixture(
-  options: { pooled?: boolean; sessionAuthorization?: SessionAuthorizationPort } = {},
+  options: {
+    pooled?: boolean;
+    sessionAuthorization?: SessionAuthorizationPort;
+    metadata?: Record<string, unknown>;
+  } = {},
 ) {
   const settings = testSettings({
     productAccessMode: "managed",
@@ -130,7 +134,7 @@ async function fixture(
     initialMessage: "handshake",
     resources: [],
     tools: [],
-    metadata: {},
+    metadata: options.metadata ?? {},
     model: settings.openaiModel,
     reasoningEffort: "medium",
     latencyMode: "standard",
@@ -320,6 +324,50 @@ describe("first-party MCP tool listing", () => {
     expect(decisions).toEqual(["session.first_party_mcp.call"]);
     expect(listed.status).toBe(404);
     expect(JSON.stringify(listed.body)).not.toContain('"tools"');
+  });
+
+  test("only a ready-made agent's setup chat lists and runs its plan tool", async () => {
+    const toolNames = (body: Record<string, unknown> | null) =>
+      (body!.result as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name);
+    const savePlan = {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "agent_setup_plan_save", arguments: { plan: "  Triage new issues.  " } },
+    };
+    const choice = { when: { kind: "manual" }, tools: [] };
+
+    const setup = await fixture({
+      metadata: { agentSetup: { v: 1, templateKey: "triage", choice } },
+    });
+    const setupAuth = await setup.bearer();
+    const setupTools = toolNames((await setup.post(listTools, setupAuth)).body);
+    expect(setupTools).toContain("agent_setup_plan_save");
+    const saved = await setup.post(savePlan, setupAuth);
+    expect(saved.status).toBe(200);
+    const result = saved.body!.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(result.isError ?? false, JSON.stringify(result)).toBe(false);
+    expect(JSON.parse(result.content[0]!.text)).toEqual({
+      plan: "Triage new issues.",
+      revision: 1,
+    });
+    const [row] = await shared.admin<{ plan: string }[]>`
+      select metadata -> 'agentSetup' ->> 'plan' as plan from sessions where id = ${setup.sessionId}`;
+    expect(row?.plan).toBe("Triage new issues.");
+
+    for (const metadata of [{}, { agentSetup: { v: 1, describe: "An agent", choice } }]) {
+      const other = await fixture({ metadata });
+      const otherAuth = await other.bearer();
+      const listed = toolNames((await other.post(listTools, otherAuth)).body);
+      expect(listed).not.toContain("agent_setup_plan_save");
+      // Everything else is the same as in the setup chat.
+      expect(setupTools.filter((name) => name !== "agent_setup_plan_save")).toEqual(listed);
+      const refused = await other.post(savePlan, otherAuth);
+      expect(JSON.stringify(refused.body)).not.toContain('"revision"');
+      expect((refused.body!.result as { isError?: boolean } | undefined)?.isError ?? true).toBe(
+        true,
+      );
+    }
   });
 });
 

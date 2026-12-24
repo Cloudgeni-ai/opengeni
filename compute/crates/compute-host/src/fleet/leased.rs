@@ -20,8 +20,8 @@ use super::LeaseGate;
 use crate::lanes::Lanes;
 use crate::protocol::{Id, ImageId};
 use crate::store::{
-    Archive, Claimed, FetchInto, FetchedMemory, Owned, OwnerEpoch, Receipt, SavedFiles, Stamp,
-    Store,
+    Archive, Claimed, DiskChunks, FetchInto, FetchedMemory, ImageSize, JailedFile, Owned,
+    OwnerEpoch, Receipt, SavedFiles, Stamp, Store,
 };
 
 /// `S`, refusing to start an archive while `gate` is closed.
@@ -60,6 +60,16 @@ impl<S: Store> Store for Leased<S> {
         self.store.archive(id, save, files, cancel).await
     }
 
+    async fn unchanged_chunks(
+        &self,
+        disk: &JailedFile,
+        image: &Path,
+        hold: impl Send + 'static,
+        cancel: &CancellationToken,
+    ) -> Option<DiskChunks> {
+        self.store.unchanged_chunks(disk, image, hold, cancel).await
+    }
+
     async fn verify(&self, id: Id, receipt: &Receipt) -> Result<bool, EngineError> {
         self.store.verify(id, receipt).await
     }
@@ -76,8 +86,8 @@ impl<S: Store> Store for Leased<S> {
         self.store.claim(id, own).await
     }
 
-    async fn image_len(&self, image: ImageId) -> Result<Option<u64>, EngineError> {
-        self.store.image_len(image).await
+    async fn image_size(&self, image: ImageId) -> Result<Option<ImageSize>, EngineError> {
+        self.store.image_size(image).await
     }
 
     async fn fetch_image(
@@ -125,7 +135,10 @@ mod tests {
         let image = directory.put_rootfs(&file).await.unwrap();
         let leased = Leased::new(directory, LeaseGate::new(boot_now()));
         assert!(!leased.gate.is_open());
-        assert_eq!(leased.image_len(image).await.unwrap(), Some(8));
+        assert_eq!(
+            leased.image_size(image).await.unwrap(),
+            Some(ImageSize::dense(8))
+        );
         let copy = dir.path().join("copy.ext4");
         assert!(leased.fetch_image(image, &copy, None).await.unwrap());
         assert_eq!(std::fs::read(&copy).unwrap(), b"an image");

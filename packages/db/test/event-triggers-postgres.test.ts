@@ -1,3 +1,4 @@
+import { ownPrivateSubject } from "../src/private-subject";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -13,7 +14,6 @@ import {
   appendSessionEvents,
   BODY_HASH_DEDUPE_WINDOW_MS,
   bootstrapWorkspace,
-  bindGitHubInstallationRepositories,
   claimEventTriggerDispatch,
   createAgent,
   createDb,
@@ -49,6 +49,7 @@ import {
   recordScheduledTaskAdmissionRefusal,
   pruneEventIntake,
   recordEventDelivery,
+  recordEventDeliveryInTransaction,
   recordEventOccurrenceStartFailure,
   rearmScheduledTaskEvents,
   resolveEventIngressRoute,
@@ -68,6 +69,7 @@ import {
 import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { migrate } from "../src/migrate";
+import { bindGitHubInstallationRepositories } from "./helpers/workspace-rows";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;
@@ -1361,6 +1363,485 @@ describe("dispatch", () => {
   });
 });
 
+// inc-prod-api-readiness-20261222: every delivery rewrote its source's row
+// (and its automations' settings rows) and held those locks until it
+// committed, so a burst of deliveries to one source ran one at a time and
+// queued up on the database pool.
+describe("concurrent deliveries to one source", () => {
+  /** Deliver inside a transaction that stays open until `release` is called. */
+  async function heldDelivery(space: Space, sourceId: string) {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let recorded!: () => void;
+    const delivered = new Promise<void>((resolve) => (recorded = resolve));
+    const body = new TextEncoder().encode("{}");
+    const done = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.transaction(async (tx) => {
+        await recordEventDeliveryInTransaction(tx, {
+          accountId: space.accountId,
+          workspaceId: space.workspaceId,
+          sourceId,
+          status: "accepted",
+          reason: null,
+          dedupeKey: `webhook-id:${crypto.randomUUID()}`,
+          body,
+          bodyBytes: body.byteLength,
+          bodySha256: createHash("sha256").update(body).digest("hex"),
+          headers: {},
+          events: [event("held", { subject: `held-${crypto.randomUUID()}` })],
+          match,
+          settleMs: 0,
+        });
+        recorded();
+        await released;
+      }),
+    );
+    await Promise.race([delivered, done]);
+    return { release, done };
+  }
+
+  /** Whether `work` finishes within `ms` (it keeps running either way). */
+  async function finishesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), ms)));
+    try {
+      return await Promise.race([work.then(() => true as const), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function armed(space: Space) {
+    const source = await webhookSource(space);
+    const automation = await task(space);
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: automation.id,
+      triggers: [{ sourceId: source.id, ...everything }],
+    });
+    return { source, automation };
+  }
+
+  async function lastDeliveryAt(space: Space, sourceId: string): Promise<number | null> {
+    const at = (await getEventSource(client.db, space.workspaceId, sourceId))?.lastDeliveryAt;
+    return at ? at.getTime() : null;
+  }
+
+  test("a delivery doesn't wait for another delivery to the same source to commit", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const held = await heldDelivery(space, source.id);
+    try {
+      expect(await finishesWithin(deliver(space, source.id, [event("a")]), 3_000)).toBe(true);
+    } finally {
+      held.release();
+      await held.done;
+    }
+  });
+
+  test("deliveries that queue events for the same due automation don't wait for each other", async () => {
+    const space = await workspace();
+    // Two sources, so the deliveries share only the automation's settings row.
+    const source = await webhookSource(space);
+    const other = await webhookSource(space);
+    const automation = await task(space);
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: automation.id,
+      triggers: [
+        { sourceId: source.id, ...everything },
+        { sourceId: other.id, ...everything },
+      ],
+    });
+    await deliver(space, source.id, [event("first")]);
+    const due = (await settings(space, automation.id))?.dispatch_due_at;
+    expect(due).toBeTruthy();
+    const held = await heldDelivery(space, source.id);
+    try {
+      const next = deliver(space, other.id, [event("next", { subject: "deploy-2" })]);
+      expect(await finishesWithin(next, 3_000)).toBe(true);
+      expect((await next).matchedTaskIds).toEqual([automation.id]);
+    } finally {
+      held.release();
+      await held.done;
+    }
+    // Already due: the deliveries left the due time as it was.
+    expect((await settings(space, automation.id))?.dispatch_due_at).toEqual(due);
+    expect(await inboxStatuses(space, automation.id)).toEqual(["pending", "pending", "pending"]);
+  });
+
+  test("a claim that clears the due time while a delivery runs never strands its events", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("first")]);
+    expect((await settings(space, automation.id))?.dispatch_due_at).toBeTruthy();
+    // A dispatcher holds the automation (as claimEventTriggerDispatch does), has
+    // already read the inbox, and is about to clear the due time.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const claimHolds = new Promise<void>((resolve) => (locked = resolve));
+    const claim = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.transaction(async (tx) => {
+        await tx.execute(
+          sql`select task_id from scheduled_task_event_settings
+            where task_id = ${automation.id} for update`,
+        );
+        locked();
+        await released;
+        await tx.execute(
+          sql`update scheduled_task_event_settings set dispatch_due_at = null
+            where task_id = ${automation.id}`,
+        );
+      }),
+    );
+    await claimHolds;
+    const delivery = deliver(space, source.id, [event("during", { subject: "deploy-2" })]);
+    const delivered = { settled: false };
+    void delivery.finally(() => (delivered.settled = true));
+    // The delivery reaches the settings row and waits for the claim.
+    for (let waited = 0; waited < 2_000 && !delivered.settled; waited += 50) {
+      const [waiting] = await shared!.admin<{ count: number }[]>`
+        select count(*)::int as count from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`;
+      if (waiting!.count > 0) break;
+      await Bun.sleep(50);
+    }
+    release();
+    await claim;
+    await delivery;
+    // The claim never saw this delivery's event, so the delivery made it due again.
+    const due = (await settings(space, automation.id))?.dispatch_due_at;
+    expect(due).toBeTruthy();
+    expect(new Date(due!).getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+  });
+
+  test("an API-funded delivery and a claim lock an automation's rows in the same order", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("first")]);
+    // A claim locks the settings row, then its occurrence's foreign key locks
+    // the task row (as claimEventTriggerDispatch does).
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const claimHolds = new Promise<void>((resolve) => (locked = resolve));
+    const claim = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.transaction(async (tx) => {
+        await tx.execute(
+          sql`select task_id from scheduled_task_event_settings
+            where task_id = ${automation.id} for update`,
+        );
+        locked();
+        await released;
+        await tx.execute(
+          sql`select id from scheduled_tasks where id = ${automation.id} for key share`,
+        );
+      }),
+    );
+    await claimHolds;
+    // The first API-funded delivery also marks the automation as API use.
+    const delivery = recordEventDelivery(client.db, {
+      accountId: space.accountId,
+      workspaceId: space.workspaceId,
+      sourceId: source.id,
+      status: "accepted",
+      reason: null,
+      dedupeKey: `test:${crypto.randomUUID()}`,
+      body: null,
+      bodyBytes: 2,
+      bodySha256: createHash("sha256").update("{}").digest("hex"),
+      headers: {},
+      events: [event("during", { subject: "deploy-2" })],
+      match,
+      settleMs: 0,
+      billingOrigin: "api",
+    });
+    const delivered = { settled: false };
+    void delivery.finally(() => (delivered.settled = true)).catch(() => {});
+    for (let waited = 0; waited < 2_000 && !delivered.settled; waited += 50) {
+      const [waiting] = await shared!.admin<{ count: number }[]>`
+        select count(*)::int as count from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`;
+      if (waiting!.count > 0) break;
+      await Bun.sleep(50);
+    }
+    release();
+    // Neither side is chosen as a deadlock victim.
+    const [claimed, recorded] = await Promise.allSettled([claim, delivery]);
+    expect(claimed.status).toBe("fulfilled");
+    expect(recorded.status).toBe("fulfilled");
+    const [origin] = await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      rawRows<{ billing_origin: string | null }>(
+        scoped,
+        sql`select billing_origin from scheduled_tasks where id = ${automation.id}::uuid`,
+      ),
+    );
+    expect(origin?.billing_origin).toBe("api");
+  });
+
+  // inc-prod-event-first-billing-lock-20261224: the inbox row's foreign key
+  // shares a lock on the task row, and marking the task as API use locked the
+  // row against those shares, so first deliveries waited for each other.
+  describe("the first API-funded deliveries to an automation", () => {
+    const deliverApi = (space: Space, sourceId: string, subject: string) =>
+      recordEventDelivery(client.db, {
+        accountId: space.accountId,
+        workspaceId: space.workspaceId,
+        sourceId,
+        status: "accepted",
+        reason: null,
+        dedupeKey: `test:${subject}`,
+        body: null,
+        bodyBytes: 2,
+        bodySha256: createHash("sha256").update("{}").digest("hex"),
+        headers: {},
+        events: [event("deploy.finished", { subject })],
+        match,
+        settleMs: 0,
+        billingOrigin: "api",
+      });
+
+    /**
+     * Start `work` while a dispatcher's claim holds the automation, one after
+     * the other once the one before waits for a lock, then let the claim end.
+     */
+    async function duringClaim(
+      space: Space,
+      automation: ScheduledTask,
+      work: Array<() => Promise<unknown>>,
+    ) {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let locked!: () => void;
+      const claimHolds = new Promise<void>((resolve) => (locked = resolve));
+      const claim = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+        scoped.transaction(async (tx) => {
+          await tx.execute(
+            sql`select task_id from scheduled_task_event_settings
+              where task_id = ${automation.id} for update`,
+          );
+          locked();
+          await released;
+          await tx.execute(
+            sql`select id from scheduled_tasks where id = ${automation.id} for key share`,
+          );
+        }),
+      );
+      await claimHolds;
+      const started: Promise<unknown>[] = [];
+      try {
+        for (const start of work) {
+          const one = start();
+          one.catch(() => {});
+          started.push(one);
+          let waiting = 0;
+          for (let waited = 0; waited < 5_000 && waiting < started.length; waited += 25) {
+            await Bun.sleep(25);
+            const [row] = await shared!.admin<{ count: number }[]>`
+              select count(*)::int as count from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'`;
+            waiting = row!.count;
+          }
+          expect(waiting).toBe(started.length);
+        }
+      } finally {
+        release();
+      }
+      const results = await Promise.allSettled([claim, ...started]);
+      // Nobody is chosen as a deadlock victim.
+      expect(results.map((result) => result.status)).toEqual(results.map(() => "fulfilled"));
+    }
+
+    async function billingOrigin(space: Space, taskId: string) {
+      const [row] = await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+        rawRows<{ billing_origin: string | null }>(
+          scoped,
+          sql`select billing_origin from scheduled_tasks where id = ${taskId}::uuid`,
+        ),
+      );
+      return row?.billing_origin;
+    }
+
+    const others: Array<[string, null | ((space: Space, taskId: string) => Promise<unknown>)]> = [
+      ["each other", null],
+      [
+        "an edit",
+        (space, taskId) =>
+          updateScheduledTask(client.db, space.workspaceId, taskId, { name: "Renamed" }),
+      ],
+      ["a delete", (space, taskId) => deleteScheduledTask(client.db, space.workspaceId, taskId)],
+    ];
+    for (const alreadyDue of [false, true]) {
+      for (const [name, other] of others) {
+        test(`don't deadlock with ${name} when it is ${alreadyDue ? "already" : "not yet"} due`, async () => {
+          const space = await workspace();
+          const { source, automation } = await armed(space);
+          if (alreadyDue) await deliver(space, source.id, [event("first")]);
+          await duringClaim(space, automation, [
+            () => deliverApi(space, source.id, "a"),
+            () => deliverApi(space, source.id, "b"),
+            ...(other ? [() => other(space, automation.id)] : []),
+          ]);
+          expect(await billingOrigin(space, automation.id)).toBe("api");
+          expect(await inboxStatuses(space, automation.id)).toEqual(
+            Array.from({ length: alreadyDue ? 3 : 2 }, () => "pending"),
+          );
+        });
+      }
+    }
+
+    test("a burst queues every event once and marks only the automations it starts", async () => {
+      const space = await workspace();
+      const source = await webhookSource(space);
+      const agentId = crypto.randomUUID();
+      const fired = [await task(space), await task(space, { agentId }), await task(space)];
+      // Same agent as an older automation, so its events never start this one.
+      const skipped = await task(space, { agentId });
+      const quiet = await task(space);
+      for (const [automation, type] of [
+        ...[...fired, skipped].map((value) => [value, "deploy.finished"] as const),
+        [quiet, "deploy.started"] as const,
+      ]) {
+        await setScheduledTaskEvents(client.db, {
+          ...space,
+          taskId: automation.id,
+          triggers: [{ sourceId: source.id, ...everything, eventTypes: [type] }],
+        });
+      }
+      const other = await workspace();
+      const elsewhere = await armed(other);
+      const subjects = Array.from({ length: 16 }, (_, index) => `deploy-${index}`);
+      // Each one twice: the second is a repeat of the same delivery.
+      const recorded = await Promise.all(
+        [...subjects, ...subjects].map((subject) => deliverApi(space, source.id, subject)),
+      );
+      expect(recorded.filter((entry) => entry.duplicate).length).toBe(subjects.length);
+      for (const automation of fired) {
+        expect((await inboxStatuses(space, automation.id)).length).toBe(subjects.length);
+        expect(await billingOrigin(space, automation.id)).toBe("api");
+      }
+      for (const automation of [skipped, quiet]) {
+        expect(await inboxStatuses(space, automation.id)).toEqual([]);
+        expect(await billingOrigin(space, automation.id)).toBeNull();
+      }
+      expect(await billingOrigin(other, elsewhere.automation.id)).toBeNull();
+    });
+  });
+
+  test("an earlier release's delivery and this one lock a source's rows in the same order", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("first")]);
+    // Quiet for a while: the next delivery refreshes the source and moves the due time.
+    await withWorkspaceRls(client.db, space.workspaceId, async (scoped) => {
+      await scoped.execute(
+        sql`update event_sources set last_delivery_at = null where id = ${source.id}::uuid`,
+      );
+      await scoped.execute(
+        sql`update scheduled_task_event_settings set dispatch_due_at = null
+          where task_id = ${automation.id}::uuid`,
+      );
+    });
+    // An earlier release's delivery writes the settings row, then the source row.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const oldHolds = new Promise<void>((resolve) => (locked = resolve));
+    const old = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.transaction(async (tx) => {
+        await tx.execute(
+          sql`update scheduled_task_event_settings set dispatch_due_at = now()
+            where task_id = ${automation.id}::uuid`,
+        );
+        locked();
+        await released;
+        await tx.execute(
+          sql`update event_sources set last_delivery_at = now() where id = ${source.id}::uuid`,
+        );
+      }),
+    );
+    await oldHolds;
+    const delivery = deliver(space, source.id, [event("during", { subject: "deploy-2" })]);
+    const delivered = { settled: false };
+    void delivery.finally(() => (delivered.settled = true)).catch(() => {});
+    for (let waited = 0; waited < 2_000 && !delivered.settled; waited += 50) {
+      const [waiting] = await shared!.admin<{ count: number }[]>`
+        select count(*)::int as count from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`;
+      if (waiting!.count > 0) break;
+      await Bun.sleep(50);
+    }
+    release();
+    // Neither side is chosen as a deadlock victim.
+    const [older, newer] = await Promise.allSettled([old, delivery]);
+    expect(older.status).toBe("fulfilled");
+    expect(newer.status).toBe("fulfilled");
+    expect((await settings(space, automation.id))?.dispatch_due_at).toBeTruthy();
+  });
+
+  test("an earlier due time still moves the automation's due time forward", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.execute(
+        sql`update scheduled_task_event_settings set quiet_seconds = 30
+          where task_id = ${automation.id}`,
+      ),
+    );
+    await deliver(space, source.id, [event("first")]);
+    const first = new Date((await settings(space, automation.id))!.dispatch_due_at!).getTime();
+    await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.execute(
+        sql`update scheduled_task_event_settings set dispatch_due_at = now() + interval '1 hour'
+          where task_id = ${automation.id}`,
+      ),
+    );
+    await deliver(space, source.id, [event("second")]);
+    const second = new Date((await settings(space, automation.id))!.dispatch_due_at!).getTime();
+    expect(Math.abs(second - first)).toBeLessThan(10_000);
+  });
+
+  test("the source's last delivery time is kept to the minute, never waiting on its row", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    expect(await lastDeliveryAt(space, source.id)).toBeNull();
+    await deliver(space, source.id, [event("a")]);
+    const first = await lastDeliveryAt(space, source.id);
+    expect(first).not.toBeNull();
+    await deliver(space, source.id, [event("b")]);
+    expect(await lastDeliveryAt(space, source.id)).toBe(first);
+    await shared!.admin`update event_sources set last_delivery_at = now() - interval '2 minutes'
+      where id = ${source.id}`;
+    const stale = await lastDeliveryAt(space, source.id);
+    await deliver(space, source.id, [event("c")]);
+    expect(await lastDeliveryAt(space, source.id)).toBeGreaterThan(stale! + 60_000);
+    // A source edit holding its row doesn't hold deliveries back: they skip the refresh.
+    await shared!.admin`update event_sources set last_delivery_at = now() - interval '2 minutes'
+      where id = ${source.id}`;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const editHolds = new Promise<void>((resolve) => (locked = resolve));
+    const edit = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.transaction(async (tx) => {
+        await tx.execute(
+          sql`update event_sources set name = 'Deploys (renamed)' where id = ${source.id}`,
+        );
+        locked();
+        await released;
+      }),
+    );
+    await editHolds;
+    try {
+      expect(await finishesWithin(deliver(space, source.id, [event("d")]), 3_000)).toBe(true);
+    } finally {
+      release();
+      await edit;
+    }
+  });
+});
+
 describe("one run per subject, after a quiet period (migration 1873)", () => {
   async function armed(
     space: Space,
@@ -2289,7 +2770,10 @@ describe("Opengeni's own events (migration 1105)", () => {
     const history = mixed.summaries;
     const owner = space.subjectId;
     expect(
-      eventSummariesForReader(history, { ownerSubjectId: owner, readerSubjectId: bob }),
+      eventSummariesForReader(history, {
+        ownerSubjectId: owner,
+        readerSubjectId: ownPrivateSubject(bob),
+      }),
     ).toEqual([
       expect.objectContaining({
         type: "recording.transcript.ready",
@@ -2302,9 +2786,10 @@ describe("Opengeni's own events (migration 1105)", () => {
       expect.objectContaining({ subject: "Standup", summary: "Transcript ready: Standup" }),
     ]);
     expect(
-      eventSummariesForReader(history, { ownerSubjectId: owner, readerSubjectId: owner }).map(
-        (summary) => summary.subject,
-      ),
+      eventSummariesForReader(history, {
+        ownerSubjectId: owner,
+        readerSubjectId: ownPrivateSubject(owner),
+      }).map((summary) => summary.subject),
     ).toEqual(["Salary talk", "Standup"]);
     // A key or service reading the history is not the owner either.
     expect(
@@ -2314,14 +2799,16 @@ describe("Opengeni's own events (migration 1105)", () => {
     // History stored before ownerOnly was stated keeps This workspace events from others.
     const legacy = history.map(({ ownerOnly: _, ...rest }) => rest);
     expect(
-      eventSummariesForReader(legacy, { ownerSubjectId: owner, readerSubjectId: bob }).map(
-        (summary) => summary.subject,
-      ),
+      eventSummariesForReader(legacy, {
+        ownerSubjectId: owner,
+        readerSubjectId: ownPrivateSubject(bob),
+      }).map((summary) => summary.subject),
     ).toEqual([null, null]);
     expect(
-      eventSummariesForReader(legacy, { ownerSubjectId: owner, readerSubjectId: owner }).map(
-        (summary) => summary.subject,
-      ),
+      eventSummariesForReader(legacy, {
+        ownerSubjectId: owner,
+        readerSubjectId: ownPrivateSubject(owner),
+      }).map((summary) => summary.subject),
     ).toEqual(["Salary talk", "Standup"]);
 
     const sharedOnly = await occurrenceOf([transcriptReady("Retro", "workspace", 1)]);

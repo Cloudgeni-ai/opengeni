@@ -8,6 +8,7 @@ on:
       - "test/e2e/compact-session-view.browser.e2e.ts"
       - "test/e2e/fixtures/session-list-read-probe.ts"
       - "packages/react/src/app/components/rail/session-list.tsx"
+      - "packages/react/src/app/components/rail/session-list/**"
       - "packages/react/src/app/lib/session-list-invalidation.tsx"
       - "packages/react/src/hooks/internal.ts"
       - "packages/react/src/hooks/use-workspace-sessions.ts"

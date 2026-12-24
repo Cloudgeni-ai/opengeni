@@ -38,7 +38,7 @@ Then open the smallest source files that answer the question:
 
 - API routes: `apps/api/src/routes/`, plus `apps/api/src/app.ts` and `apps/api/src/index.ts`.
 - Core domain/access/billing helpers: `packages/core/src/` (`access/`, `domain/`, `billing/`, and `dependencies.ts`). These moved out of `apps/api`; API routes are HTTP adapters over `@opengeni/core`.
-- Public shapes: `packages/contracts/src/index.ts`, especially workspace, access, billing, usage, session, file, document, schedule, and MCP contracts.
+- Public shapes: the domain folders in `packages/contracts/src/`, especially workspace, access, billing, usage, session, file, document, schedule, and MCP contracts.
 - Organization API-key policy/preset normalization and all/selected shared-workspace scope:
   `packages/contracts/src/organization-access.ts`, then `packages/core/src/access/`
   and `apps/api/src/routes/api-keys.ts`. Explicit policies have exact grants;
@@ -56,11 +56,11 @@ Then open the smallest source files that answer the question:
   them as a parallel framework. Historical tables are not executable authority.
   The request-time gateway uses native connections with live caller checks, not
   fabricated sessions. See `docs/remote-mcp-credentials.md` for cutover status.
-- Config/env: `packages/config/src/index.ts`, `.env.example`, `README.md`, `AGENTS.md`.
+- Config/env: `packages/config/src/settings/`, `.env.example`, `README.md`, `AGENTS.md`.
 - Run lifecycle / goals / memory: `docs/run-lifecycle.md`, `docs/goals.md`, plus `apps/worker/src/workflows/session.ts` and `apps/worker/src/activities/agent-turn/`.
 - Feature subsystems: `docs/secrets.md` (vaults, `{{secret:…}}` references and delivery), `docs/capabilities.md` (Plugins, Skills, and the MCP catalog), and `docs/design/automations-and-events.md` (event sources and event-triggered scheduled tasks).
 - Feedback: `docs/feedback.md`, `apps/api/src/routes/feedback.ts`, and `packages/db/src/feedback.ts` own authenticated general comments and session/turn ratings, separate from agent context.
-- Database/state: `packages/db/src/schema.ts`, `packages/db/src/index.ts`, `packages/db/drizzle/`.
+- Database/state: `packages/db/src/schema.ts`, the domain folders in `packages/db/src/` (`sessions/`, `sandbox/`, `workspaces/`, ...), `packages/db/drizzle/`.
 - Subscription policy and lifecycle: `packages/subscriptions/` and
   `packages/db/src/subscription-core/`, with provider bindings registered in
   `subscription-core-providers.ts`. Session account choice has one transaction
@@ -77,11 +77,11 @@ Then open the smallest source files that answer the question:
   `packages/db/src/session-background-commands.ts` before diagnosing retention.
 - Parallel title cleanup settles completed results and their separate Codex
   custody before failure recovery; pending/unknown requests remain fenced.
-- Startup telemetry: `apps/worker/src/observability-metrics.ts` separates blocking
+- Startup telemetry: `apps/worker/src/observability-metrics/` separates blocking
   preparation from background MCP work. Phase durations can overlap; use durable
   milestones for elapsed startup latency. Runtime stream initialization is not
   the provider wire-dispatch milestone. See `docs/run-lifecycle.md`.
-- Runtime/sandbox/tools: `packages/runtime/src/index.ts` is the public agent-loop facade;
+- Runtime/sandbox/tools: `packages/runtime/src/index.ts` is the public agent-loop facade over `agent/` (building the agent), `runs/` (running a turn), `tools/`, `mcp/`, `compaction/`, `repositories/`, `git/` and `sandbox-setup/`;
   synchronous filesystem completion is owned by `sandbox/synchronous-command.ts`,
   with pre-Start SDK stream capture in `sandbox/native-synchronous-collection.ts`.
   Inspect provider-owned trusted pages, routing capture/settlement and
@@ -110,8 +110,8 @@ Then open the smallest source files that answer the question:
   new Slack sessions. The worker renders those modes and the Knowledge destination
   in governance; source text and feedback cannot widen policy or access. Older
   Slack sessions can retain their stored explicit-save restriction.
-- GitHub integration: `apps/api/src/routes/github.ts`, shared workspace filtering in `apps/api/src/github-access.ts`, allowlist sync with GitHub (webhooks and listings) in `apps/api/src/github-installation-sync.ts`, `packages/github/src/index.ts`, and the binding/allowlist helpers plus tables in `packages/db/src/index.ts` / `schema.ts`.
-- Connected Machine (bring-your-own-compute / the `selfhosted` backend): API routes `apps/api/src/routes/machines.ts` and `apps/api/src/routes/enrollments.ts`; services `apps/api/src/sandbox/machines.ts` and `apps/api/src/sandbox/enrollment.ts`; the machine-primary turn branch in `apps/worker/src/activities/agent-turn/sandbox-establish.ts` and the clone-guard in `packages/runtime/src/index.ts`; the runtime session at `packages/runtime/src/sandbox/selfhosted/`; the on-machine agent + relay in the `agent/` Rust crate; public behavior in `docs/connected-machines.md`; opt-in UI at the `@opengeni/react/machines` subpath.
+- GitHub integration: `apps/api/src/routes/github.ts`, shared workspace filtering in `apps/api/src/github-access.ts`, allowlist sync with GitHub (webhooks and listings) in `apps/api/src/github-installation-sync.ts`, `packages/github/src/index.ts`, and the binding/allowlist helpers plus tables in `packages/db/src/github/installations.ts` / `schema.ts`.
+- Connected Machine (bring-your-own-compute / the `selfhosted` backend): API routes `apps/api/src/routes/machines.ts` and `apps/api/src/routes/enrollments.ts`; services `apps/api/src/sandbox/machines.ts` and `apps/api/src/sandbox/enrollment.ts`; the machine-primary turn branch in `apps/worker/src/activities/agent-turn/sandbox-establish.ts` and the clone-guard in `packages/runtime/src/repositories/git-connection.ts`; the runtime session at `packages/runtime/src/sandbox/selfhosted/`; the on-machine agent + relay in the `agent/` Rust crate; public behavior in `docs/connected-machines.md`; opt-in UI at the `@opengeni/react/machines` subpath.
 - Web usage examples: `apps/web/src/api.ts`, `packages/react/src/app/types.tsx` (the shared session app layer under `packages/react/src/app/`), relevant UI components.
 - TypeScript SDK: `packages/sdk/src/` (typed client, SSE streaming core with reconnect/replay-by-sequence, proxy re-streaming helpers) and `packages/sdk/README.md`.
 - React hooks + styled components: `packages/react/src/` (hooks on the SDK, timeline projection, ChatComposer/MessageTimeline/SessionStatus/FleetTile, CSS-variable design tokens in `packages/react/styles/`) and `packages/react/README.md`; runnable harness under `packages/react/demo/`.
@@ -170,7 +170,7 @@ Keep these boundaries explicit:
   `Authorization` header. The optional deployment shared key uses
   `x-opengeni-access-key`.
 - Billing, Stripe, prepaid credits, entitlements, usage, and limits belong in billing/access modules. Core route/domain code should check local providers/interfaces, not call Stripe directly.
-- Customer OpenAI/Azure model keys use encrypted shared workspace Connections, with model identity bound to the exact connection and version. Discover the contract in `packages/contracts/src/direct-model-provider.ts` and execution loader in `packages/db/src/index.ts`; never fall back to deployment keys. See `docs/model-providers.md`.
+- Customer OpenAI/Azure model keys use encrypted shared workspace Connections, with model identity bound to the exact connection and version. Discover the contract in `packages/contracts/src/direct-model-provider.ts` and execution loader in `packages/db/src/connections/credentials.ts`; never fall back to deployment keys. See `docs/model-providers.md`.
 - Product access mode (`local`, `configured`, `managed`) is separate from deployment/infrastructure profile (`azure-managed`, existing services, local Kubernetes, previews, and so on).
 - RLS is defense-in-depth. Do not claim RLS-backed isolation from app-level checks alone; verify policies with a non-owner DB role and current workspace/account settings.
 
@@ -214,7 +214,7 @@ Keep these concepts straight while working:
 
 For architecture, documentation, implementation, debugging, or operational work, create a current picture from code:
 
-1. Read `AGENTS.md` and `README.md` for operator intent and warnings.
+1. Read `AGENTS.md` and `README.md` for operator intent and warnings, then the file in `docs/rules/` for the area you change.
 2. Read contracts for names and public shapes.
 3. Read API routes for current endpoints and behavior.
 4. Read DB schema and event append/list code for durable state and ordering.
@@ -346,8 +346,8 @@ The executable contract is `.github/workflows/source-admission.yml` plus
 `scripts/check-source-admission.mjs`: freeze-head admission applies only to
 `hotfix/*` PRs into `production`. Ordinary PRs into `main` use focused CI
 without that workflow. Immutable stale-event hotfix heads remain admissible
-while protected `production` advances. `AGENTS.md` owns the full repository
-delivery invariant.
+while protected `production` advances. `docs/rules/delivery.md` owns the full
+repository delivery invariant.
 
 After edits, run the smallest relevant verification first, then broader checks if behavior crosses boundaries. Common checks are:
 
@@ -544,7 +544,7 @@ Use careful wording:
 - "Agents SDK runs in worker activities" if runtime calls remain in worker activity code.
 - "Sandbox backend is pluggable" if backend selection and SDK client wiring remain configurable.
 - "MCP tools are pluggable" if MCP server config and tool refs remain.
-- "The first-party docs MCP exposes Knowledge retrieval tools" only after verifying the `docs` allowed tool list in `packages/config/src/index.ts`.
+- "The first-party docs MCP exposes Knowledge retrieval tools" only after verifying the `docs` allowed tool list in `packages/config/src/mcp/first-party-server.ts`.
 
 Avoid absolute claims until verified in current code:
 

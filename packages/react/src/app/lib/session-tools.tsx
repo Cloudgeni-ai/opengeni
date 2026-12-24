@@ -102,6 +102,7 @@ const FIRST_PARTY_ACTION_LABELS: Partial<Record<FirstPartyMcpToolName, string>> 
   session_links_remove: "Remove a link",
   notify_user: "Notify you",
   call_user: "Call you",
+  decision_card: "Ask you with a decision card",
   notification_withdraw: "Withdraw a notification",
   inbox_tidy: "Tidy your inbox",
   set_other_session_title: "Rename another session",
@@ -118,6 +119,18 @@ const FIRST_PARTY_ACTION_LABELS: Partial<Record<FirstPartyMcpToolName, string>> 
 // before that chunk does, depending on which route a visitor opens first.
 let allFirstPartySessionToolOptions: Array<{ id: FirstPartyMcpToolName; name: string }> | undefined;
 
+/**
+ * Tools only a ready-made agent's setup chat gets (it saves its plan), never
+ * anyone's pick. Listed here rather than read from the contracts' tool
+ * authorization table, which would load that table on every page; a test
+ * keeps the two the same.
+ */
+export const SETUP_CHAT_ONLY_FIRST_PARTY_MCP_TOOLS: ReadonlySet<FirstPartyMcpToolName> = new Set([
+  "agent_setup_plan_save",
+]);
+const pickableFirstPartyMcpTools = () =>
+  FIRST_PARTY_MCP_TOOL_NAMES.filter((name) => !SETUP_CHAT_ONLY_FIRST_PARTY_MCP_TOOLS.has(name));
+
 export function clientFirstPartyMcpToolPolicy(config: Pick<ClientConfig, "firstPartyMcpTools">): {
   default: FirstPartyMcpToolName[];
   allowed: FirstPartyMcpToolName[];
@@ -125,7 +138,7 @@ export function clientFirstPartyMcpToolPolicy(config: Pick<ClientConfig, "firstP
   return (
     config.firstPartyMcpTools ?? {
       default: [...DEFAULT_FIRST_PARTY_MCP_TOOLS],
-      allowed: [...FIRST_PARTY_MCP_TOOL_NAMES],
+      allowed: pickableFirstPartyMcpTools(),
     }
   );
 }
@@ -133,7 +146,7 @@ export function clientFirstPartyMcpToolPolicy(config: Pick<ClientConfig, "firstP
 export function firstPartySessionToolOptionsFor(
   allowed: readonly FirstPartyMcpToolName[] | undefined,
 ): Array<{ id: FirstPartyMcpToolName; name: string }> {
-  allFirstPartySessionToolOptions ??= FIRST_PARTY_MCP_TOOL_NAMES.map((id) => ({
+  allFirstPartySessionToolOptions ??= pickableFirstPartyMcpTools().map((id) => ({
     id,
     name: FIRST_PARTY_ACTION_LABELS[id] ?? firstPartyToolLabel(id),
   }));
@@ -212,30 +225,6 @@ export function buildOpenGeniUiTools(
   selectedMcpServerIds: Iterable<string>,
 ): ToolRef[] {
   return buildTools(existing, [...selectableSessionMcpServerIds(selectedMcpServerIds)]);
-}
-
-function canonicalToolIds(tools: ToolRef[]): string[] {
-  return [...new Set(tools.map((tool) => `${tool.kind}:${tool.id}`))].sort();
-}
-
-/**
- * Materialize the picker's selection only when it narrows/pins the inherited
- * baseline. `undefined` is the wire-level omitted-tools contract.
- */
-export function toolsForPolicySelection(input: {
-  existing?: ToolRef[] | undefined;
-  selectedMcpServerIds: Iterable<string>;
-  baselineMcpServerIds: Iterable<string>;
-  forceExplicit?: boolean | undefined;
-}): ToolRef[] | undefined {
-  const selected = buildOpenGeniUiTools(input.existing, input.selectedMcpServerIds);
-  if (input.forceExplicit === true) {
-    return selected;
-  }
-  const baseline = buildOpenGeniUiTools(undefined, input.baselineMcpServerIds);
-  return canonicalToolIds(selected).join("\u0000") === canonicalToolIds(baseline).join("\u0000")
-    ? undefined
-    : selected;
 }
 
 /** Canonical persisted new-session policy, including the omitted/explicit bit. */

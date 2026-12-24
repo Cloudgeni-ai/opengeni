@@ -23,7 +23,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import { validateIncidentTelemetrySystemUpdateAuthority } from "../src/activities/incident-telemetry-authority";
 import type { ActivityServices } from "../src/activities/types";
 import { scheduledAlertOccurrenceIdentity } from "../src/scheduled-alert-occurrence";
@@ -782,7 +782,7 @@ describe("scheduled alert canonical responder session (real PostgreSQL)", () => 
           (select coalesce(jsonb_agg(to_jsonb(value) order by value.id), '[]'::jsonb)
              from (select * from scheduled_task_runs where workspace_id = ${workspaceId}) value) as runs,
           (select coalesce(jsonb_agg(to_jsonb(value) order by value.id), '[]'::jsonb)
-             from (select id, status, last_sequence, first_party_mcp_tools,
+             from (select id, status, first_party_mcp_tools,
                           tool_policy_version, updated_at
                      from sessions where workspace_id = ${workspaceId}) value) as sessions,
           (select coalesce(jsonb_agg(to_jsonb(value) order by value.id), '[]'::jsonb)

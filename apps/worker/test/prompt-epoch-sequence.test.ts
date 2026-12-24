@@ -63,6 +63,8 @@ type State = {
   tools: string[];
   /** Tools whose parameters have a second, optional property (a changed shape). */
   reshaped?: string[];
+  /** Tools a release gave one more optional argument. */
+  extended?: string[];
   goal: string | null;
 };
 
@@ -82,7 +84,7 @@ function skill(index: number, description = `Guidance for area ${index}.`): Skil
   };
 }
 
-function renderTool(name: string, release: number, reshaped = false) {
+function renderTool(name: string, release: number, reshaped = false, extended = false) {
   return {
     type: "function",
     name,
@@ -91,11 +93,12 @@ function renderTool(name: string, release: number, reshaped = false) {
       type: "object",
       properties: {
         input: { type: "string", description: `The ${name} input (release ${release}).` },
-        ...(reshaped
+        ...(reshaped || extended
           ? { limit: { type: "integer", description: `At most (release ${release}).` } }
           : {}),
       },
-      required: ["input"],
+      // A call the earlier definition allowed can now be refused.
+      required: reshaped ? ["input", "limit"] : ["input"],
       additionalProperties: false,
     },
     strict: true,
@@ -157,6 +160,11 @@ function session(options: { promptEpochs: boolean }) {
   const binding = (state: State) => {
     turnNumber += 1;
     const suffix = String(turnNumber).padStart(12, "0");
+    const modelKey = promptEpochModelKey({
+      providerId: "provider",
+      upstreamModelId: state.model,
+      wireApi: "responses",
+    });
     return createPromptEpochBinding({
       db: {} as never,
       accountId: "00000000-0000-4000-8000-000000000001",
@@ -165,11 +173,7 @@ function session(options: { promptEpochs: boolean }) {
       turnId: `00000000-0000-4000-8001-${suffix}`,
       executionGeneration: 1,
       attemptId: `00000000-0000-4000-8002-${suffix}`,
-      modelKey: promptEpochModelKey({
-        providerId: "provider",
-        upstreamModelId: state.model,
-        wireApi: "responses",
-      }),
+      modelKey,
       sessionInstructions: state.sessionInstructions?.trim() ?? "",
       skills: promptEpochSkillVersions(state.skills),
       // The database's settle and read (packages/db/src/session-prompt-epochs.ts):
@@ -191,7 +195,7 @@ function session(options: { promptEpochs: boolean }) {
         epochs.set(key(input.modelKey), epoch);
         return epoch;
       },
-      read: async (_db, input) => epochs.get(key(input.modelKey)) ?? null,
+      read: async () => epochs.get(key(modelKey)) ?? null,
       // Replaces the live epoch's tools when it still holds the expected ones.
       extend: async (_db, input) => {
         const stored = epochs.get(key(input.modelKey));
@@ -273,7 +277,14 @@ function session(options: { promptEpochs: boolean }) {
       modelSettings: {},
       tools: [...state.tools]
         .sort()
-        .map((name) => renderTool(name, state.release, state.reshaped?.includes(name))),
+        .map((name) =>
+          renderTool(
+            name,
+            state.release,
+            state.reshaped?.includes(name),
+            state.extended?.includes(name),
+          ),
+        ),
       outputType: "text",
       handoffs: [],
       tracing: false,
@@ -587,6 +598,11 @@ describe("prompt epochs over a long chat", () => {
         toolsChange: true,
       },
       { label: "another release", change: (s) => ({ ...s, release: 3 }) },
+      {
+        // Every call the earlier definition allowed still runs, so nothing is sent again.
+        label: "a release adds an optional argument to a tool",
+        change: (s) => ({ ...s, extended: ["read_file"] }),
+      },
       {
         // What the running tool accepts changed: the one break no epoch can avoid.
         label: "a tool's parameters change shape",

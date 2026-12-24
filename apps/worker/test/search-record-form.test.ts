@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { expect, spyOn, test } from "bun:test";
 import * as db from "@opengeni/db";
 import { prepareRunInput, type OpenGeniRuntime } from "@opengeni/runtime";
@@ -57,6 +58,7 @@ test("turn input sends earlier searches in the form the turn settles on", async 
   };
   const run = (history: Array<Record<string, unknown>>, searchRecords: TurnSearchRecords) =>
     turnInput({} as db.Database, runtime, {}, trigger, {
+      toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
       turnId: crypto.randomUUID(),
       providerApi: "responses",
       fileAuthority: { accountId: crypto.randomUUID(), subjectId: null },

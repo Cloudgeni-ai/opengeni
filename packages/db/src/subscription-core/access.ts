@@ -27,6 +27,11 @@ import {
   setSubscriptionAdministrationSubject,
 } from "./account-administrator";
 import { resolveSubscriptionConnectionId } from "../subscription-core-repository";
+import type { DisconnectAuditActor } from "../disconnect-audit";
+import {
+  auditSubscriptionCoreAccessChange,
+  auditSubscriptionCoreWorkspaceRemoval,
+} from "./access-audit";
 import {
   subscriptionCoreConnectionKind,
   subscriptionCoreProviderId,
@@ -72,6 +77,9 @@ export type SubscriptionCoreAccess = {
   peopleSupported: boolean;
   personalSharingSupported?: boolean;
 };
+
+/** Who asked for a change: it is audited in the transaction that makes it. */
+export type SubscriptionCoreAccessAudit = { audit?: DisconnectAuditActor | null | undefined };
 
 /** A requested access policy names a workspace outside the organization's shared workspaces. */
 export class SubscriptionCoreAccessWorkspaceNotInOrganizationError extends Error {
@@ -337,6 +345,7 @@ export async function removeSubscriptionCoreConnectionFromWorkspace(
   db: Database,
   provider: SubscriptionCoreProvider,
   target: SubscriptionCoreAccessTarget & { workspaceId: string },
+  options: SubscriptionCoreAccessAudit = {},
 ): Promise<true | null> {
   const providerId = subscriptionCoreProviderId(provider);
   return await withSubscriptionCoreAccessScope(db, target, async (tx) => {
@@ -346,9 +355,10 @@ export async function removeSubscriptionCoreConnectionFromWorkspace(
       connectionId: target.connectionId,
     });
     if (!connectionId) return null;
-    const [serving] = await rawRows<{ id: string }>(
+    const [serving] = await rawRows<{ id: string; managed_by_workspace_id: string }>(
       tx,
-      sql`select connection.id::text as id
+      sql`select connection.id::text as id,
+          connection.managed_by_workspace_id::text as managed_by_workspace_id
         from subscription_connections connection
         join subscription_connection_workspaces assignment
           on assignment.account_id = connection.account_id
@@ -372,6 +382,13 @@ export async function removeSubscriptionCoreConnectionFromWorkspace(
         returning assignment.workspace_id::text as workspace_id`,
     );
     if (removed.length === 0) throw new SubscriptionCoreAccessForbiddenError();
+    if (options.audit)
+      await auditSubscriptionCoreWorkspaceRemoval(tx, provider, options.audit, {
+        accountId: target.accountId,
+        workspaceId: target.workspaceId,
+        connectionId,
+        managedByWorkspaceId: serving.managed_by_workspace_id,
+      });
     return true;
   });
 }
@@ -600,12 +617,17 @@ async function chosenPeople(tx: Database, accountId: string, connectionId: strin
  * In a workspace, the models of the workspace's own connection change, and a
  * non-null `allowedWorkspaces` sets the other workspaces it serves: its
  * administrators remove any of them and add ones they also administer.
+ *
+ * With `options.audit`, a save that changes any of it writes one
+ * `subscription_connection.access_changed` entry with what it was before and
+ * after, in the same transaction.
  */
 export async function updateSubscriptionCoreConnectionAccess(
   db: Database,
   provider: SubscriptionCoreProvider,
   target: SubscriptionCoreAccessTarget,
   policy: SubscriptionCoreAccessPolicy,
+  options: SubscriptionCoreAccessAudit = {},
 ): Promise<SubscriptionCoreAccess | null> {
   const people = policy.allowedPeople ?? null;
   if (
@@ -629,9 +651,11 @@ export async function updateSubscriptionCoreConnectionAccess(
       "An account limited to people cannot also be given to workspaces",
     );
   return await withSubscriptionCoreAccessScope(db, target, async (tx) => {
+    let sharedPersonal: { allowedModels: string[] | null; version: number } | null = null;
     if (policy.sharePersonal) {
       try {
-        if (!(await personalSharing(tx, provider, target, policy.version))) return null;
+        sharedPersonal = await personalSharing(tx, provider, target, policy.version);
+        if (!sharedPersonal) return null;
       } catch (error) {
         if (nestedPostgresSqlState(error) === "22023")
           throw new SubscriptionCoreAccessInvalidError(
@@ -660,6 +684,21 @@ export async function updateSubscriptionCoreConnectionAccess(
     )
       return null;
     const id = current.id;
+    // Read with the row locked, at the version the form read.
+    const before =
+      options.audit && !sharedPersonal ? await projection(tx, provider, target, current) : null;
+    const saved = async (connection: AccessRow): Promise<SubscriptionCoreAccess> => {
+      const after = await projection(tx, provider, target, connection);
+      if (options.audit)
+        await auditSubscriptionCoreAccessChange(tx, provider, options.audit, {
+          accountId: target.accountId,
+          workspaceId: target.workspaceId,
+          connectionId: id,
+          before: before ?? { personalAccount: true, ...sharedPersonal! },
+          after,
+        });
+      return after;
+    };
     const models = textArray(policy.allowedModels);
     const ownWorkspaceId = target.workspaceId;
     if (ownWorkspaceId !== null) {
@@ -679,7 +718,7 @@ export async function updateSubscriptionCoreConnectionAccess(
           id,
           policy.allowedWorkspaces,
         );
-      return await projection(tx, provider, target, updated);
+      return await saved(updated);
     }
 
     const shared = await organizationSharedWorkspaceIds(tx, target.accountId);
@@ -771,6 +810,6 @@ export async function updateSubscriptionCoreConnectionAccess(
     await tx.execute(sql`select opengeni_private.set_subscription_core_reach(
       ${subscriptionCoreProviderId(provider)}, ${target.accountId}::uuid, ${id}::uuid,
       ${reach.sharedWorkspaces}::boolean, ${reach.personalWorkspaces}::boolean)`);
-    return await projection(tx, provider, target, updated);
+    return await saved(updated);
   });
 }

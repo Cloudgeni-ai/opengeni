@@ -22,6 +22,7 @@ import {
   type AppPackageInstallResponse,
   type AppPackageProblem,
   type SiteDataAccessMode,
+  type SiteDataAudience,
   type SiteSqlValue,
   type SiteDataWriteOperation,
   type ToolGatewayIdentity,
@@ -45,7 +46,6 @@ import {
   WorkspaceArtifactOperationError,
   WorkspaceArtifactOwnerRequiredError,
 } from "@opengeni/db";
-import { errorMessage } from "@opengeni/contracts/values";
 import { createHash } from "node:crypto";
 import { ApiHttpError } from "../http/api-error";
 import { siteDataHttpError } from "../routes/site-data";
@@ -63,16 +63,16 @@ import { siteSqlGatewayConfig, siteSqlOffered } from "../site-sql/gateway";
 import {
   defineSiteSqlQuery,
   describeSiteSql,
-  exportSiteSql,
-  importSiteSql,
   inspectSiteSql,
   migrateSiteSql,
   setSiteSqlSettings,
-  SiteSqlError,
-} from "../site-sql/service";
+} from "../site-sql/manage";
+import { exportSiteSql, importSiteSql } from "../site-sql/transfer";
+import { SiteSqlError } from "../site-sql/access";
 import { connectorToolIdentities, readSiteToolAccountInventory } from "../site-tool-routing";
 import { readSiteAssetBundle, storeSiteAssetFiles } from "../site-assets";
 import { siteToolDataSources, siteToolDataTarget } from "../site-tool-data";
+import { packageServerReachesSharedAccounts, withInferredAudiences } from "./audience";
 import { prepareWorkspaceArtifactPublication } from "../site-uploads";
 import { siteSqlInsertStatements } from "../site-sql/format";
 import { readWorkspaceArtifactContent } from "../workspace-artifact-content";
@@ -82,13 +82,15 @@ import { appSyncHooks, syncName } from "./syncs";
 import { exportPackageExtras } from "./installed";
 import { applyPackageSkills, planPackageSkills, type PackageSkillWriter } from "./skills";
 import { addPackageAutomations } from "./automations";
-import { AppServerChecksUnavailableError, readAppServerBundle } from "../app-server/service";
+import { AppServerChecksUnavailableError } from "../app-server/tool-routes";
+import { readAppServerBundle } from "../app-server/publish";
 import {
   checkPackageServerCode,
   exportPackageServerCode,
   parseAppPackageWithServer,
   storePackageServerCode,
 } from "./server";
+import { AppPackageError, reason } from "./errors";
 
 /**
  * App packages: export an app (a Site) with its definitions as one file, and
@@ -99,16 +101,6 @@ import {
  * can't be installed is reported and the rest still installs. See
  * docs/app-packages.md.
  */
-
-export class AppPackageError extends Error {
-  constructor(
-    readonly code: "validation" | "too_large" | "unavailable",
-    message: string,
-  ) {
-    super(message);
-    this.name = "AppPackageError";
-  }
-}
 
 /** Package, Site, Site Data and Site SQL failures in the public error envelope; null for others. */
 export function appPackageHttpError(error: unknown): ApiHttpError | null {
@@ -142,18 +134,6 @@ export function appPackageHttpError(error: unknown): ApiHttpError | null {
   if (error instanceof WorkspaceArtifactOperationError)
     return new ApiHttpError(422, { code: "validation_failed", message: error.message });
   return null;
-}
-
-export function reason(error: unknown, context: string): string {
-  if (
-    error instanceof SiteDataError ||
-    error instanceof SiteSqlError ||
-    error instanceof AppPackageError ||
-    error instanceof WorkspaceArtifactOperationError
-  )
-    return error.message;
-  console.warn(`[app-packages] ${context} failed`, { error: errorMessage(error) });
-  return "Something went wrong on our side";
 }
 
 export function jsonBytes(value: unknown): number {
@@ -236,6 +216,7 @@ export async function exportAppPackage(
         accessMode: collection.accessMode,
         privateRecords: collection.privateRecords,
         guestAccess: collection.guestAccess,
+        audience: collection.audience,
         jsonSchema: collection.jsonSchema,
         indexedFields: collection.indexedFields,
         uniqueFields: collection.uniqueFields,
@@ -252,6 +233,7 @@ export async function exportAppPackage(
         description: query.description,
         maxRows: query.maxRows,
       })),
+      audience: sql.audience,
     },
     syncs,
     ...(sidebar.length > 0 ? { sidebar } : {}),
@@ -276,8 +258,10 @@ export async function exportAppPackage(
     collections: data.collections.map((collection) => ({
       name: collection.name,
       accessMode: collection.accessMode,
+      audience: collection.audience ?? "app",
     })),
     sqlExists: sql.enabled || sql.migrations.length > 0,
+    sqlAudience: sql.audience ?? "app",
     notExported,
     budget: Math.min(APP_PACKAGE_DEMO_MAX_BYTES, APP_PACKAGE_MAX_BYTES - jsonBytes(pkg)),
   });
@@ -392,8 +376,13 @@ async function exportDemoData(
   appId: string,
   demo: AppPackageExportRequest["demoData"],
   context: {
-    collections: ReadonlyArray<{ name: string; accessMode: SiteDataAccessMode }>;
+    collections: ReadonlyArray<{
+      name: string;
+      accessMode: SiteDataAccessMode;
+      audience: SiteDataAudience;
+    }>;
     sqlExists: boolean;
+    sqlAudience: SiteDataAudience;
     notExported: AppPackageProblem[];
     budget: number;
   },
@@ -412,6 +401,9 @@ async function exportDemoData(
     ).map((source) => source.target),
   );
   const HOLDS_TOOL_DATA = "It holds data from a connected account, so it stays in this workspace";
+  // Members-only data may come from the workspace's shared accounts, so it
+  // stays in the workspace (docs/app-server-code.md, "Data from shared accounts").
+  const MEMBERS_ONLY = "It is for workspace members only, so it stays in this workspace";
   const records: Record<string, AppPackageDemoRecord[]> = {};
   const names = context.collections.map((collection) => collection.name);
   for (const name of selected(demo, "collections", names)) {
@@ -432,6 +424,10 @@ async function exportDemoData(
     }
     if (toolData.has(siteToolDataTarget("collection", name))) {
       notExported.push({ part: "demo_data", name, reason: HOLDS_TOOL_DATA });
+      continue;
+    }
+    if (collection.audience === "members") {
+      notExported.push({ part: "demo_data", name, reason: MEMBERS_ONLY });
       continue;
     }
     try {
@@ -487,6 +483,10 @@ async function exportDemoData(
         notExported.push({ part: "demo_data", name, reason: HOLDS_TOOL_DATA });
         continue;
       }
+      if (context.sqlAudience === "members") {
+        notExported.push({ part: "demo_data", name, reason: MEMBERS_ONLY });
+        continue;
+      }
       try {
         const exported = await exportSiteSql(deps, grant, appId, {
           format: "json",
@@ -494,9 +494,15 @@ async function exportDemoData(
           maxBytes: Math.max(1, Math.min(budget, 4 * 1024 * 1024)),
         });
         const parsed = JSON.parse(exported.content) as {
-          tables: Record<string, { rows: unknown[] }>;
+          tables: Record<
+            string,
+            { generatedColumns?: string[]; rows: Array<Record<string, unknown>> }
+          >;
         };
         const rows = parsed.tables[name]?.rows ?? [];
+        // The installed app's database computes these again and refuses them in an INSERT.
+        for (const column of parsed.tables[name]?.generatedColumns ?? [])
+          for (const row of rows) delete row[column];
         const kept: AppPackageSqlRow[] = [];
         let invalid = false;
         for (const row of rows) {
@@ -696,7 +702,13 @@ export async function installAppPackage(
       "too_large",
       `This package is over ${APP_PACKAGE_MAX_BYTES / (1024 * 1024)} MB`,
     );
-  const { package: pkg, problems, serverInvalid } = parseAppPackageWithServer(input.package);
+  const parsed = parseAppPackageWithServer(input.package);
+  const { problems, serverInvalid } = parsed;
+  // A package from before audiences keeps its shared-account data to members.
+  const pkg = withInferredAudiences(
+    parsed.package,
+    packageServerReachesSharedAccounts(parsed.package.app.server),
+  );
   const notInstalled: AppPackageProblem[] = [...problems];
   if (serverInvalid)
     notInstalled.push({
@@ -846,7 +858,9 @@ export async function installAppPackage(
     }
   }
 
-  // 3. The app database: migrations in order, then named queries.
+  // 3. The app database: migrations in order, then named queries. It is
+  // created only for them (an audience alone creates no database), with
+  // the package's audience set in the same change that turns it on.
   const wantsDemo = input.demoData !== false && pkg.demoData !== undefined;
   const sqlRows = wantsDemo ? (pkg.demoData?.sqlRows ?? {}) : {};
   const needsSql =
@@ -860,7 +874,10 @@ export async function installAppPackage(
       });
     } else {
       try {
-        await setSiteSqlSettings(deps, grant, app.id, { enabled: true });
+        await setSiteSqlSettings(deps, grant, app.id, {
+          enabled: true,
+          ...(pkg.sql.audience ? { audience: pkg.sql.audience } : {}),
+        });
         sqlReady = true;
       } catch (error) {
         notInstalled.push({ part: "sql", reason: reason(error, "turning on the database") });

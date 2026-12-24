@@ -1,12 +1,13 @@
 import type { AccessGrant, WorkspaceArtifactVisibility } from "@opengeni/contracts";
 import {
   getVisibleSessionAudience,
+  type AudienceSubjects,
   type Database,
   type WorkspaceArtifactViewer,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import type { PrivacySettings } from "../application/organization-privacy";
-import { mayStartOnlyMe, scheduledTaskViewerSubjectForGrant } from "./scheduled-task-audience";
+import { audienceSubjectsForGrant, mayStartOnlyMe } from "./scheduled-task-audience";
 
 /**
  * A Site, document, spreadsheet or presentation has an audience, like a chat
@@ -32,16 +33,19 @@ export const SITE_PRIVATE_OWNER_MESSAGE = artifactPrivateOwnerMessage("app");
 export const SITE_PRIVATE_DISABLED_MESSAGE = "Only me is turned off for this organization.";
 
 /**
- * The person a request reads Sites and documents as: the human caller, or the
- * human an exact agent attempt acts for. Keys, services and runs without a
- * person see workspace ones only.
+ * Who a request about Sites and documents comes from. What it reads follows
+ * `privateSubject`; what it makes belongs to `subjectId`, the person, also
+ * after they left, so work that goes on never turns shared or ownerless.
  */
-export async function siteViewerForGrant(
-  db: Database,
-  grant: AccessGrant,
-): Promise<WorkspaceArtifactViewer> {
-  const subjectId = await scheduledTaskViewerSubjectForGrant(db, grant);
-  return { subjectId };
+export type SiteViewer = WorkspaceArtifactViewer & AudienceSubjects;
+
+/**
+ * The viewer of a request: the human caller, or the human an exact agent
+ * attempt acts for. Keys, services, runs without a person and runs for someone
+ * who left see workspace ones only.
+ */
+export async function siteViewerForGrant(db: Database, grant: AccessGrant): Promise<SiteViewer> {
+  return await audienceSubjectsForGrant(db, grant);
 }
 
 function stored(visibility: WorkspaceArtifactVisibility): "user_private" | "workspace_shared" {
@@ -75,7 +79,7 @@ export async function resolveNewArtifactAudience(input: {
   db: Database;
   settings: PrivacySettings;
   grant: AccessGrant;
-  viewer: WorkspaceArtifactViewer;
+  viewer: SiteViewer;
   requested: WorkspaceArtifactVisibility | undefined;
   sourceSessionId: string | null;
   /** Made from something already Only me to this person, such as their file. */
@@ -120,7 +124,7 @@ export async function resolveNewSiteAudience(input: {
   db: Database;
   settings: PrivacySettings;
   grant: AccessGrant;
-  viewer: WorkspaceArtifactViewer;
+  viewer: SiteViewer;
   requested: WorkspaceArtifactVisibility | undefined;
   sourceSessionId: string | null;
 }): Promise<{
@@ -141,7 +145,7 @@ export async function resolveArtifactAudienceChange(input: {
   db: Database;
   settings: PrivacySettings;
   grant: AccessGrant;
-  viewer: WorkspaceArtifactViewer;
+  viewer: SiteViewer;
   requested: WorkspaceArtifactVisibility;
   noun: ArtifactAudienceNoun;
 }): Promise<"user_private" | "workspace_shared"> {
@@ -161,7 +165,7 @@ export async function resolveSiteAudienceChange(input: {
   db: Database;
   settings: PrivacySettings;
   grant: AccessGrant;
-  viewer: WorkspaceArtifactViewer;
+  viewer: SiteViewer;
   requested: WorkspaceArtifactVisibility;
 }): Promise<"user_private" | "workspace_shared"> {
   return await resolveArtifactAudienceChange({ ...input, noun: "app" });

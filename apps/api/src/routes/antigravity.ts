@@ -349,6 +349,7 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
       ...scope,
       connectionId,
       ...body,
+      audit: disconnectAuditActor(c, { subjectId: scope.subjectId }),
     });
     const result = mutation.result;
     if (result.kind === "not_found")

@@ -1790,14 +1790,23 @@ export class MeetingDetection {
         if (event) this.receive(event);
       }
     });
-    child.on("error", (error) => this.options.log("Meeting detection: its helper failed.", error));
-    child.on("exit", (code, signal) => {
-      if (this.child !== child) return;
+    const ended = () => {
+      if (this.child !== child) return false;
       this.child = null;
       this.watching = false;
-      this.options.log(`Meeting detection: its helper exited (${signal ?? code}).`);
       this.prompter.observe([], this.now());
       this.scheduleRestart();
+      return true;
+    };
+    child.on("error", (error) => {
+      this.options.log("Meeting detection: its helper failed.", error);
+      // It never started, so no "exit" follows.
+      if (child.pid === undefined) ended();
+    });
+    child.on("exit", (code, signal) => {
+      if (ended()) {
+        this.options.log(`Meeting detection: its helper exited (${signal ?? code}).`);
+      }
     });
   }
 

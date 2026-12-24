@@ -1,21 +1,19 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+import { readFile } from "node:fs/promises";
 import { acquireOwnerMigratedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
+import { loadRuntimePostureBaseline } from "../../../scripts/runtime-posture-baseline";
 import { createDb } from "../src/database";
 import {
   readOrganizationSignupUseCase,
   recordOrganizationSignupUseCase,
   setOrganizationSignupUseCase,
 } from "../src/organization-signup-use-cases";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 const migration = new URL("../drizzle/1007_signup_use_case_current.sql", import.meta.url);
 const TABLE = "organization_signup_current_use_cases";
@@ -44,7 +42,11 @@ postgresTest(
     if (!owned) throw new Error("PostgreSQL verification requires the Docker fixture");
     let client: ReturnType<typeof createDb> | undefined;
     const repoRoot = new URL("../../..", import.meta.url).pathname;
-    const oldRoot = await mkdtemp(`${repoRoot}/.signup-current-old-runtime-`);
+    const mainCommit = execFileSync("git", ["rev-parse", "origin/main"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    }).trim();
+    const previous = await loadRuntimePostureBaseline(repoRoot, mainCommit);
     try {
       await migrate(owned.ownerUrl);
       await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
@@ -130,31 +132,16 @@ postgresTest(
       ).toEqual([]);
       // The release before this one inspects the same catalog and does not
       // know the table: its forward-compatible readiness must accept it.
-      for (const name of ["runtime-posture.ts", "role-relationships.ts", "provision-roles.ts"]) {
-        await writeFile(
-          `${oldRoot}/${name}`,
-          execFileSync("git", ["show", `origin/main:packages/db/src/${name}`], { cwd: repoRoot }),
-        );
-      }
-      await writeFile(
-        `${oldRoot}/runtime-posture-legacy-routines.json`,
-        execFileSync(
-          "git",
-          ["show", "origin/main:packages/db/src/runtime-posture-legacy-routines.json"],
-          { cwd: repoRoot },
-        ),
-      );
-      const old = await import(pathToFileURL(`${oldRoot}/runtime-posture.ts`).href);
       expect(
         mentionsTable(
-          old.evaluateRuntimeDatabasePosture(
-            await old.inspectRuntimeDatabasePosture(client.db, options),
+          previous.module.evaluateRuntimeDatabasePosture(
+            await previous.module.inspectRuntimeDatabasePosture(client.db, options),
             options,
           ),
         ),
       ).toEqual([]);
     } finally {
-      await rm(oldRoot, { recursive: true, force: true });
+      await previous.cleanup();
       await client?.close();
       await owned.release();
     }

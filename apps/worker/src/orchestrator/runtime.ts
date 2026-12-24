@@ -3,6 +3,7 @@ import {
   ORCHESTRATOR_WAKE_DISPATCHER,
   ORCHESTRATOR_WORKFLOWS,
 } from "@opengeni/core";
+import { TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS } from "@opengeni/core/workflow-activity-options";
 import { Client as TemporalClient, Connection, type WorkflowClient } from "@temporalio/client";
 import type { NativeConnection } from "@temporalio/worker";
 import type { Observability } from "@opengeni/observability";
@@ -69,7 +70,7 @@ import type {
   TurnTaskQueueIdentity,
   TurnTaskQueueReadOptions,
   TurnTaskQueueStats,
-} from "../observability-metrics";
+} from "../observability-metrics/turn-queue";
 import { createPostgresTurnTaskQueueStatsReader } from "../turn-task-queue-reader";
 import { combineWorkerRunTargets, type WorkerRunTarget } from "../worker-service-lifecycle";
 import { resolveWorkerShutdownTiming, type WorkerShutdownTiming } from "../worker-shutdown";
@@ -97,8 +98,6 @@ export function orchestratorEnginePoolMax(
     ? settings.orchestratorControlPoolMax
     : settings.orchestratorTurnPoolMax;
 }
-/** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
-const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
 const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_temporal_owned_work";
 /** The drain gauge stops counting Temporal Schedules here (it only needs to reach 0). */
 const TEMPORAL_SCHEDULE_COUNT_CAP = 10_000;
@@ -640,7 +639,7 @@ async function createActiveOrchestratorWorkerRuntime(
         primaryFor: routing.primaryFor,
         temporalQuietMs:
           Math.max(
-            TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS,
+            TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
             resolveWorkerShutdownTiming("turn", settings).processExitDeadlineMs,
           ) + 60_000,
         ...(observability ? { observability } : {}),

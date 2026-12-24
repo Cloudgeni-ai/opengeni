@@ -9,7 +9,7 @@ import {
   machineOpSessionEventFor,
   makeMachineOpObserver,
   selfhostedOpObserverForMetrics,
-} from "../src/observability-metrics";
+} from "../src/observability-metrics/runtime-hooks";
 
 function obs(over: Partial<SelfhostedOpObservation>): SelfhostedOpObservation {
   return { op: "exec", outcome: "ok", healed: false, retries: 0, durationMs: 1, ...over };

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Model, ModelRequest, ModelResponse } from "@openai/agents";
 import {
+  PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT,
   applyPromptEpochPrefix,
   extendPromptEpochTools,
   promptEpochPrefix,
@@ -72,8 +73,7 @@ describe("applyPromptEpochPrefix", () => {
 
   test("a tool whose parameters changed shape is sent as it now is", () => {
     const changed = fn("search", "Search. (v2)", {
-      query: { type: "string" },
-      limit: { type: "integer" },
+      query: { type: "array", items: { type: "string" } },
     });
     const applied = applyPromptEpochPrefix(
       request("x", [fn("read_file", "Read a file. (v2)", { path: { type: "string" } }), changed]),
@@ -87,17 +87,62 @@ describe("applyPromptEpochPrefix", () => {
     expect(applied.tools[1]).toBe(changed as never);
   });
 
-  test("new tools follow the epoch's tools; tools that are gone are not sent", () => {
+  test("new tools follow the epoch's tools; a gone function tool is still sent, a hosted one is not", () => {
     const added = fn("deploy", "Deploy.");
     const applied = applyPromptEpochPrefix(
       request("x", [added, fn("search", "Search. (v2)", { query: { type: "string" } })]),
       EPOCH,
     );
-    expect(applied.tools.map((tool) => (tool as { name: string }).name)).toEqual([
-      "search",
-      "deploy",
+    expect(JSON.stringify(applied.tools)).toBe(
+      JSON.stringify([
+        fn("read_file", "Read a file. (v1)", {
+          path: { type: "string", description: "Path (v1)" },
+        }),
+        fn("search", "Search. (v1)", { query: { type: "string" } }),
+        added,
+      ]),
+    );
+  });
+
+  test("a gone tool is not sent beside another tool with its name, or without its settings", () => {
+    const names = (epoch: PromptEpochPrefix, tools: unknown[]) =>
+      applyPromptEpochPrefix(request("x", tools), epoch).tools.map((tool) => [
+        tool.type,
+        (tool as { name: string }).name,
+      ]);
+    const hosted = { type: "hosted_tool", name: "search", providerData: {} };
+    expect(names(EPOCH, [hosted])).toEqual([
+      ["function", "read_file"],
+      ["hosted_tool", "search"],
     ]);
-    expect((applied.tools[0] as { description: string }).description).toBe("Search. (v1)");
+    // An epoch from before settings were recorded cannot repeat the exact tool.
+    const earlier = {
+      ...EPOCH,
+      tools: EPOCH.tools.map(({ settings: _settings, ...tool }) => tool),
+    };
+    expect(names(earlier, [])).toEqual([]);
+    // A request that still has the tools completes it.
+    const completed = extendPromptEpochTools(
+      earlier.tools,
+      promptEpochPrefix(
+        request("x", [
+          fn("read_file", "Read a file. (v2)", { path: { type: "string" } }),
+          fn("search", "Search. (v2)", { query: { type: "string" } }),
+        ]),
+      ).tools,
+    )!;
+    expect(completed).toEqual(EPOCH.tools);
+  });
+
+  test("gone tools never take a request past the most tools a provider accepts", () => {
+    const many = Array.from({ length: PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT - 2 }, (_, index) =>
+      fn(`tool_${index}`, "A tool."),
+    );
+    expect(applyPromptEpochPrefix(request("x", many), EPOCH).tools).toHaveLength(
+      PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT,
+    );
+    const more = [...many, fn("one_more", "A tool.")];
+    expect(applyPromptEpochPrefix(request("x", more), EPOCH).tools).toHaveLength(more.length);
   });
 
   test("a request rendered without instructions keeps none", () => {
@@ -137,6 +182,14 @@ describe("applyPromptEpochPrefix", () => {
     ).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, async () => null)).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, undefined)).toBe(fresh);
+    // Names an earlier request kept are not carried over to it.
+    let kept: ReadonlySet<string> = new Set(["gone"]);
+    await resolvePromptEpoch(
+      fresh,
+      async () => null,
+      (names) => (kept = names),
+    );
+    expect([...kept]).toEqual([]);
   });
 });
 
@@ -168,6 +221,52 @@ describe("a tool whose parameters only widen keeps the epoch's text", () => {
     );
   });
 
+  test("a new optional argument keeps the epoch's text and parameters", () => {
+    const v2 = fn("debug", "Read diagnostics, also after a time. (v2)", {
+      after: { type: "integer", description: "New." },
+      ...kinds(["console", "download"], 2),
+    });
+    expect(widenedPromptEpochSchema(v2.parameters, v1.parameters)).toBe(true);
+    // An argument the current tool no longer has is another shape.
+    expect(widenedPromptEpochSchema(v1.parameters, v2.parameters)).toBe(false);
+    const applied = applyPromptEpochPrefix(request("x", [v2]), epoch);
+    expect(JSON.stringify(applied.tools)).toBe(JSON.stringify([v1]));
+    expect(extendPromptEpochTools(epoch.tools, promptEpochPrefix(request("x", [v2])).tools)).toBe(
+      null,
+    );
+  });
+
+  test("a new property is another shape where its name was an ordinary value before", () => {
+    const text = { type: "string" };
+    const object = (extra: Record<string, unknown>, properties: Record<string, unknown>) => ({
+      type: "object",
+      ...extra,
+      properties,
+    });
+    const gains = (extra: Record<string, unknown>, before: Record<string, unknown> = { a: text }) =>
+      widenedPromptEpochSchema(
+        object(extra, { ...before, b: { type: "integer" } }),
+        object(extra, before),
+      );
+    for (const extra of [{}, { additionalProperties: false }, { additionalProperties: true }]) {
+      expect(gains(extra)).toBe(true);
+    }
+    expect(gains({ additionalProperties: false }, {})).toBe(true);
+    // Free-form objects: any name was already allowed, with any or a given type.
+    expect(gains({}, {})).toBe(false);
+    expect(gains({ additionalProperties: text })).toBe(false);
+    expect(gains({ patternProperties: { "^b": text } })).toBe(false);
+    expect(gains({ required: ["b"] })).toBe(false);
+    // Nested in a list, a new optional property still only widens.
+    const list = (items: unknown) => ({ type: "array", items });
+    expect(
+      widenedPromptEpochSchema(
+        list(object({}, { a: text, b: text })),
+        list(object({}, { a: text })),
+      ),
+    ).toBe(true);
+  });
+
   test("anything else changes the shape", () => {
     const changed = (properties: Record<string, unknown>) =>
       fn("debug", "Read diagnostics. (v2)", properties).parameters;
@@ -177,8 +276,12 @@ describe("a tool whose parameters only widen keeps the epoch's text", () => {
       changed(kinds(["console"], 2)),
       changed(kinds(["console", "download"], 1)),
       changed({ ...base, limit: { type: "integer", minimum: 2, maximum: 100 } }),
-      // A new property, a changed type or a new keyword.
-      changed({ ...base, after: { type: "integer" } }),
+      // A new required property, a renamed one, a changed type or a new keyword.
+      {
+        ...(changed({ ...base, after: { type: "integer" } }) as Record<string, unknown>),
+        required: ["after"],
+      },
+      changed({ kinds: base.kinds, max: base.limit }),
       changed({ ...base, limit: { type: "number", minimum: 1, maximum: 100 } }),
       changed({ ...base, limit: { type: "integer", minimum: 1, maximum: 100, multipleOf: 2 } }),
     ]) {
@@ -186,6 +289,34 @@ describe("a tool whose parameters only widen keeps the epoch's text", () => {
       const applied = applyPromptEpochPrefix(request("x", [{ ...v1, parameters }]), epoch);
       expect((applied.tools[0] as { parameters: unknown }).parameters).toBe(parameters);
     }
+  });
+
+  test("an equal schema widens whatever its key order, without being rebuilt", () => {
+    const reordered = {
+      additionalProperties: false,
+      required: [],
+      properties: kinds(["console", "download"], 2),
+      type: "object",
+    };
+    expect(widenedPromptEpochSchema(reordered, v1.parameters)).toBe(true);
+    // Every request compares every tool with its epoch, so an unchanged one
+    // is read once: rebuilding it without annotations reads its keys again.
+    let listed = 0;
+    const counted = new Proxy(structuredClone(v1.parameters), {
+      ownKeys: (target) => {
+        listed += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+    expect(widenedPromptEpochSchema(counted, v1.parameters)).toBe(true);
+    expect(listed).toBe(1);
+    // An undeclared key is not an equal one, though both read as undefined.
+    expect(
+      widenedPromptEpochSchema(
+        { type: "string", enum: undefined, format: "date" },
+        { type: "string", format: "date", minLength: 1 },
+      ),
+    ).toBe(false);
   });
 
   test("only schema keywords widen, never literal values or property names", () => {
@@ -206,7 +337,7 @@ describe("a tool whose parameters only widen keeps the epoch's text", () => {
     expect(
       widenedPromptEpochSchema(
         schema({ enum: { type: "string" }, maxItems: { type: "integer" } }),
-        schema({ enum: { type: "string" } }),
+        schema({ enum: { type: "string" }, maxItems: { type: "number" } }),
       ),
     ).toBe(false);
     // Under anyOf and inside properties, an enum still widens.
@@ -319,8 +450,7 @@ describe("extendPromptEpochTools", () => {
 
   test("replaces in place a tool whose parameters changed shape", () => {
     const changed = fn("search", "Search. (v2)", {
-      query: { type: "string" },
-      limit: { type: "integer" },
+      query: { type: "array", items: { type: "string" } },
     });
     const fresh = promptEpochPrefix(request("x", [changed]));
     const extended = extendPromptEpochTools(EPOCH.tools, fresh.tools)!;
@@ -360,6 +490,7 @@ describe("extendPromptEpochTools", () => {
     );
     expect(sentLater.slice(0, sentFirst.length)).toEqual(sentFirst);
     expect(names(sentLater.map((tool) => JSON.parse(tool) as { name: string }))).toEqual([
+      "read_file",
       "search",
       "zeta",
       "alpha",
@@ -400,7 +531,7 @@ describe("the model wrapper", () => {
     );
     expect(seen[0]?.instructions).toBe("You are helpful. (v2)");
     expect(sent[0]?.systemInstructions).toBe("You are helpful. (v1)");
-    expect((sent[0]!.tools[0] as { description: string }).description).toBe("Search. (v1)");
+    expect((sent[0]!.tools[1] as { description: string }).description).toBe("Search. (v1)");
     const checkpoint = preparedCompactionRequest(agent);
     expect(checkpoint.systemInstructions).toBe("You are helpful. (v1)");
     expect(JSON.stringify(checkpoint.tools)).toBe(JSON.stringify(sent[0]?.tools));

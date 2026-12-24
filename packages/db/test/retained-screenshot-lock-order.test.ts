@@ -6,7 +6,10 @@ const repoRoot = resolve(import.meta.dir, "../../..");
 
 describe("retained screenshot prepare lock order", () => {
   test("takes the canonical event-write prefix before inserting the artifact", () => {
-    const source = readFileSync(join(repoRoot, "packages/db/src/index.ts"), "utf8");
+    const source = readFileSync(
+      join(repoRoot, "packages/db/src/files/retained-screenshots.ts"),
+      "utf8",
+    );
     const start = source.indexOf("export async function prepareRetainedScreenshotArtifact");
     const end = source.indexOf("export async function settleRetainedScreenshotArtifactReady");
     expect(start).toBeGreaterThan(-1);

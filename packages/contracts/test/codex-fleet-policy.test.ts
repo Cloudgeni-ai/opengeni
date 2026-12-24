@@ -7,8 +7,6 @@ import {
   createCodexFleetReplayRecordV1,
   effectiveCodexFleetCacheStateV1,
   evaluateCodexFleetDecisionV1,
-  readCodexFleetReplayRecordV1,
-  replayCodexFleetDecisionV1,
   type CodexFleetCandidateV1,
   type CodexFleetDecisionInputV1,
   type CodexFleetPolicyConfigV1,
@@ -125,14 +123,8 @@ describe("Codex fleet deterministic replay", () => {
     expect(right.input).toEqual(left.input);
     expect(right.inputFingerprint).toBe(left.inputFingerprint);
     expect(right.decisionFingerprint).toBe(left.decisionFingerprint);
-    expect(replayCodexFleetDecisionV1(left)).toEqual({
-      matches: true,
-      policyFingerprintMatches: true,
-      inputFingerprintMatches: true,
-      decisionFingerprintMatches: true,
-      recordedDecisionFingerprintMatches: true,
-      decision: left.decision,
-    });
+    // Evaluating the recorded input again gives the recorded decision.
+    expect(evaluateCodexFleetDecisionV1(left.input, left.policy)).toEqual(left.decision);
   });
 
   test("uses explicit code-unit ordering for mixed case, punctuation, prefixes, and ties", () => {
@@ -248,74 +240,6 @@ describe("Codex fleet deterministic replay", () => {
     expect(stderr).toBe("");
     expect(exitCode).toBe(0);
     expect(JSON.parse(stdout)).toEqual(expected);
-  });
-
-  test("detects input tampering and rejects an inconsistent recorded decision", () => {
-    const record = createCodexFleetReplayRecordV1(input([candidate("c00"), candidate("c01")]));
-    record.input.candidates[0]!.activeLeaseCount = 10;
-
-    const replay = replayCodexFleetDecisionV1(record);
-    expect(replay.matches).toBe(false);
-    expect(replay.inputFingerprintMatches).toBe(false);
-    expect(replay.decisionFingerprintMatches).toBe(false);
-    expect(replay.recordedDecisionFingerprintMatches).toBe(true);
-
-    const truncationTamper = createCodexFleetReplayRecordV1(input([candidate("c00")]));
-    truncationTamper.truncatedCandidateCount = 1;
-    expect(replayCodexFleetDecisionV1(truncationTamper)).toMatchObject({
-      matches: false,
-      inputFingerprintMatches: false,
-    });
-
-    const malformed = createCodexFleetReplayRecordV1(input([candidate("c00"), candidate("c01")]));
-    malformed.decision.selectedCandidateKey = "c99";
-    expect(() => replayCodexFleetDecisionV1(malformed)).toThrow("internally inconsistent");
-  });
-
-  test("strict reader rejects unknown fields, weak digests, and malformed decisions", () => {
-    const record = createCodexFleetReplayRecordV1(input([candidate("c00")]));
-    expect(readCodexFleetReplayRecordV1(record)).toEqual(record);
-
-    expect(() =>
-      readCodexFleetReplayRecordV1({
-        ...record,
-        privateCredentialId: "must-not-pass",
-      }),
-    ).toThrow("missing or unknown fields");
-    expect(() => readCodexFleetReplayRecordV1({ ...record, inputFingerprint: "deadbeef" })).toThrow(
-      "lowercase SHA-256",
-    );
-    expect(() =>
-      readCodexFleetReplayRecordV1({
-        ...record,
-        decision: { ...record.decision, selectedCandidateKey: "c99" },
-      }),
-    ).toThrow("internally inconsistent");
-    expect(() =>
-      readCodexFleetReplayRecordV1({
-        ...record,
-        decision: {
-          ...record.decision,
-          scores: record.decision.scores.map((score) => ({
-            ...score,
-            eligible: true,
-            rejectionReason: "quota_ceiling",
-          })),
-        },
-      }),
-    ).toThrow("score is internally inconsistent");
-    expect(() =>
-      readCodexFleetReplayRecordV1({
-        ...record,
-        decision: {
-          ...record.decision,
-          scores: [
-            ...record.decision.scores,
-            { ...record.decision.scores[0]!, candidateKey: "c99" },
-          ],
-        },
-      }),
-    ).toThrow("not a bounded array");
   });
 
   test("bounds snapshots, reports truncation, and retains the current affinity candidate", () => {

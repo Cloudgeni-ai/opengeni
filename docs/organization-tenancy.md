@@ -497,7 +497,7 @@ is added. Workspace deletion and access-management routes do not use this
 exception. The web's matching owner affordance uses the current server-issued
 membership tuple; it is not API authorization.
 
-`getWorkspaceGrant` (`packages/db/src/index.ts`) is a bare
+`getWorkspaceGrant` (`packages/db/src/workspaces/people.ts`) is a bare
 `workspace_memberships` join. Because a managed personal workspace deliberately
 has no row there, it returns `null` for the one human who always belongs. Any
 seam that re-derives "does this subject still hold workspace authority here"
@@ -507,7 +507,7 @@ from that join denies the owner inside their own private workspace.
 (`packages/db/src/workspace-authority.ts`) models both halves - the membership
 row whose owning organization membership is active, and the active
 organization membership whose `personal_workspace_id` pointer is exactly this
-workspace. `namedSubjectHasLiveWorkspaceAuthority` (`packages/db/src/index.ts`)
+workspace. `namedSubjectHasLiveWorkspaceAuthority` (`packages/db/src/workspaces/authority.ts`)
 is the exported scope-setting wrapper over that canonical implementation.
 Predicate-style authority probes should use the appropriate variant rather
 than re-deriving the rule.
@@ -657,13 +657,14 @@ of this connection change. They deny the owner rather than leaking to anyone
 else, so each is a broken feature, not an authority hole:
 
 - `listWorkspaceMembers` / `listWorkspacesForSubject`
-  (`packages/db/src/index.ts`) - empty roster; the workspace-list fallback is
+  (`packages/db/src/workspace-membership-access.ts`,
+  `packages/db/src/workspaces/workspaces.ts`) - empty roster; the workspace-list fallback is
   latent only because `managedPersonalWorkspacePermissions` carries
   `workspace:read`.
 - `withCodexAppsRequestAuthorization`, `designateCodexAppsCredential`,
-  `clearCodexAppsCredential` (`packages/db/src/index.ts`) and
+  `clearCodexAppsCredential` and
   `resolveCodexAppsCredentialIdForRun`
-  (`packages/core/src/domain/capabilities.ts`) - Codex Apps designation and
+  (`packages/core/src/domain/capabilities/`) - Codex Apps designation and
   execution.
 - SQL seams without the personal-workspace disjunct: the xAI subscription
   authority views/functions in 0234. Migration 0303 repairs
@@ -699,7 +700,11 @@ capability with a fixed schema-plus-`pg_catalog` search path, PUBLIC execution
 revoked, and explicit `opengeni_app` EXECUTE. Its transaction-local RLS marker,
 exact account/subject binding to the existing managed-human owner membership,
 deterministic workspace identity, control-row validation, and row lock make
-first, repeated, and concurrent provisioning converge. Suspended or revoked
+first, repeated, and concurrent provisioning converge. For the local person who
+is already set up it makes the same checks without a row lock and writes nothing
+(migration 2182): with local access every unsigned request makes this call for
+that one person, and the requests must not wait for each other. A managed person
+always takes the locks, since that path also refuses during a deletion. Suspended or revoked
 memberships, foreign accounts, wrong subjects/workspaces, an unexpected
 persisted workspace membership on the personal workspace, and malformed
 subjects fail closed. The app
@@ -782,10 +787,13 @@ The managed-human API surface is:
 - `DELETE /v1/organizations/:organizationId/workspaces/:workspaceId` for the
   same quiescence-fenced deletion used by a direct workspace administrator,
   after a transaction-scoped organization owner/admin check that excludes
-  Personal workspaces; and
+  Personal workspaces. The person is set for that check only, so the deletion
+  also waits for work in private chats the administrator can't open; and
 - `GET|PATCH /v1/organizations/:organizationId/retention-policy`.
 
-Workspace deletion is a hard delete, not an archive or retirement command.
+Workspace deletion is a hard delete, not an archive or retirement command. The
+workspace's stored files go with it, shortly after the commit; a person's
+private files stay ([Site Data](site-data.md#workspace-deletion)).
 Both workspace DELETE routes return `409` when retained audit or other linked
 records prevent deletion; the transaction rolls back and no external schedule
 cleanup runs. Keep that workspace and use the existing key-revocation,
@@ -1707,15 +1715,38 @@ whose access is one workspace. Such a token's `api_keys:manage` and
 for workspace keys), so it gives no key those powers. An agent or personal key
 acting as such a person also stays within its own access setting. A change never takes away what the
 key already had, but it can't reach further than before, so renaming or
-narrowing a key always works. If the key's access (or its holder's role)
+narrowing a key works, unless the caller is itself limited to selected
+workspaces and the key reaches others. If the key's access (or its holder's role)
 changes while the server checks an update, the update is refused with 409;
 retrying it checks again. The refusal (403)
 names what was withheld. Anything holding the owner's literal `account:admin`
 (the owner signed in, and agents given the owner's administration, which
-setup flows use to mint full keys) and organization keys are unaffected; the
-owner's personal key or connected agent without it stays within its own
-access setting: an explicit key keeps its exact policy
+setup flows use to mint full keys) gives any permission, but an agent or
+personal key limited to selected workspaces gives it only to keys for those
+workspaces, never a full key. An organization key changes other keys the same
+way: one limited to selected workspaces changes only keys that stay in them. The
+owner's personal key or connected agent without `account:admin` stays within
+its own access setting: an explicit key keeps its exact policy
 ceiling, and a full key holds key administration only the owner gives.
+
+A credential limited to selected workspaces (an organization key, a personal
+key or a connected agent) stays inside them on organization routes too
+(`credentialWorkspaceLimit` in `@opengeni/core`). It changes only what reaches
+no further than those workspaces, both before and after the change: webhooks,
+credential providers, connectors, model connection access, organization vaults,
+the Slack and Teams bots' reach, organization API keys and service accounts. It
+may always rename, narrow or revoke itself. A limited personal key or agent also
+manages only those workspaces, their members and budgets, and invites people
+only to them, as members. Console, tool servers, moving running chats,
+organization membership, and saving organization Skills and documents cover every
+workspace, so they need a credential for every workspace. A person signed in,
+and a change they confirm in their own chat, are not limited this way. A chat
+message sent with a limited credential passes on neither app-action changes nor
+organization administration.
+
+Organization settings that aren't about which workspaces something reaches
+(name, retention, privacy, residency, single sign-on, model providers) follow
+organization administration alone, as does saving organization Knowledge entries.
 
 A chat agent's token carries the chat's permissions to organization routes
 too, so organization powers in a chat's agent permissions (`account:read`,
@@ -1852,12 +1883,19 @@ personal-resource grants, fences membership-owned sessions, terminally cancels
 their nonterminal work, and cancels shared-session work whose frozen initiating
 human is the suspended subject. Active realtime modes owned by that subject are
 ended with `authority_revoked`; their connections close and the durable workflow
-wake makes teardown repairable.
+wake makes teardown repairable. Afterwards, an agent's message or Steer sent for
+them is refused, like a message of their own: it is new direction in their name.
+Work already accepted that still names them, such as a child's result or a goal
+in a colleague's chat, runs without their own connections.
 Session, workspace-control, combined live, and interaction SSE connections
 re-resolve the current human access projection before every emitted frame and
 also on the bounded idle timer. A buffered or replayed event therefore fails
 closed after suspension or offboarding instead of retaining the grant captured
 when the HTTP request began.
+A chat that lost a turn this way and has no active one is `queued` while
+somebody else's turn waits there, else `idle` (migration 2170), and records
+`session.status.changed` when that is a change. Offboarding and removal from a
+workspace do the same.
 Reactivation restores only active organization and personal-workspace access,
 never old grants.
 Removing one workspace membership (migration 0278) is the same canonical
@@ -1882,7 +1920,8 @@ with its observed authorization revision, and the session tenancy
 epoch/visibility/owner frozen at admission. `turn` actors copy the accepted
 turn's frozen snapshot; `direct` (API request) actors resolve the request
 principal's grant through the tenant-fenced
-`resolve_workspace_writer_grant_identity` SECURITY DEFINER seam; retained
+`resolve_workspace_writer_grant_identity` SECURITY DEFINER seam (it finds the
+membership for an owner without BYPASSRLS only since migration 2121); retained
 processes inherit their parent admission's tuple verbatim. A revoked or
 suspended grant fences a NEW direct mutation immediately
 (`authority_revoked`), and a pre-0277 row with no tenancy half fences a
@@ -1953,6 +1992,24 @@ carries credentials, and a failed audit insert rolls the disconnect back.
 System revocations (refresh failures, setup rollbacks, deletion cascades) are
 not person-initiated disconnects and are not recorded this way.
 
+Changes to who may use a model subscription account are audited the same way
+(`packages/db/src/subscription-core/access-audit.ts`), with the same acting
+person or principal, `source` and agent session, in the transaction that makes
+the change. `subscription_connection.access_changed` records a save of what an
+account serves: its ownership and managing workspace, workspaces, Personal
+workspaces, chosen people and models, each before and after. `all` means every
+one, including any added later; a list means exactly those. It also covers a
+person sharing their own account, the organization taking over a workspace's
+account, and a workspace that stops using another workspace's account: that
+entry belongs to the workspace that stopped and names only it and the managing
+workspace. `subscription_connection.enabled_changed` records an account turned
+on or off for new work, a person's own included. The entry's workspace is the
+one whose route made the change, and null for the organization's route. Entries
+hold identifiers only: never credentials, account labels, email addresses or
+the ids of Personal workspaces an account reaches. A save that changes nothing,
+or is refused or out of date, writes nothing, and a failed audit insert rolls
+the change back.
+
 Signed object-storage URLs are the remaining deliberately-bounded bearer
 surface: provider-native signing has no revocation, so revocation prevents
 NEW mints immediately (every mint is route-time authorized against live
@@ -1986,11 +2043,38 @@ before external bytes are touched. The operator then deletes only those
 prepared objects and records separate content-free completion receipts; a
 provider failure retries only unfinished obligations, and every resume must
 present the same frozen bucket before deletion. The closed inventory
-covers Files, session recordings, browser-state uploads/artifacts,
-transcription and video staging objects, workspace artifact/editable blobs, and
-workspace-capture manifest/tree/blob payloads. Provider-native sandbox
+covers Files, session and other recordings, browser-state uploads/artifacts,
+video staging objects, app pages with their source, assets and server files,
+app uploads and exports, Site Data files, editable-document blobs, feedback
+screenshots, and workspace-capture manifest/tree/blob payloads. Account
+deletion reads the same inventory (`workspace_stored_objects_v1`). An archived
+chat's objects go through the archive deletion queue. Provider-native sandbox
 checkpoints remain under their surviving global GC authority. Unknown resource
-kinds or malformed/unrepresentable storage facts fail closed. Membership,
+kinds or malformed/unrepresentable storage facts fail closed.
+
+Outside the personal workspace the deletion takes the member's documents,
+connections (with the authority snapshots issued for them), vaults, including a
+vault synced through one of those connections, and sandbox environments. It
+revokes and clears their machines, and empties their subscriptions the way a
+disconnect does: the row stays, because usage, limits and turns of the whole
+organization refer to it. A file in a shared workspace goes only when the member
+uploaded it, it belongs to one of their documents and nothing else refers to it:
+no attachment, message, draft, schedule, avatar or Knowledge source. A file
+without a recorded uploader stays, and so does one that somebody starts to use
+while the deletion waits for it. An unsent draft counts when its author is a
+member, or has a chat or a file in that workspace. An
+editable-document object that another workspace stored under the same content
+key stays. Turns, usage and billing records are not changed.
+
+The preview, the claim, the deletion and the check afterwards read the same
+lists, with access to every row they name whether or not the database owner has
+`BYPASSRLS`. After deleting, the lists are read again. If anything is left,
+finalization is undone and fails with constraint `retention_deletion_incomplete`,
+and the sweep reports the kinds and numbers; fix the cause and run it again. A
+deletion that an earlier release finalized is checked the same way before it
+completes, and a new run continues it.
+
+Membership,
 lifecycle, grant/authority, cleanup-obligation, deletion-receipt, and event
 evidence is retained.
 
@@ -2015,8 +2099,8 @@ wrapped `organization_membership_command_0263`, and the 0275
 ... FOR UPDATE` and took the canonical per-workspace prefix
 (`workspace_inference_controls FOR SHARE` -> `workspaces FOR KEY SHARE`) only
 afterwards. An ordinary workspace writer is forced into the opposite order and
-cannot avoid it: it locks its own `workspaces` row first - AGENTS.md's canonical
-event-write prefix - and only then reaches `managed_accounts` _implicitly_, through
+cannot avoid it: it locks its own `workspaces` row first - the canonical
+event-write prefix in `docs/rules/run-lifecycle.md` - and only then reaches `managed_accounts` _implicitly_, through
 the account foreign-key check of a row it inserts. `sessions`,
 `session_events`, `session_turns`, `session_goals`, and
 `session_system_updates` all reference `managed_accounts`, and an FK check takes
@@ -2057,9 +2141,29 @@ advisory 'organization-membership:<organization id>'
        workspace_inference_controls FOR SHARE
        workspaces FOR KEY SHARE
   -> organization_memberships FOR UPDATE (UUID ordered)
-  -> sessions FOR NO KEY UPDATE -> session_turns FOR UPDATE
-  -> session_turn_attempts FOR UPDATE
+  -> sessions FOR NO KEY UPDATE -> session_event_cursors FOR UPDATE
+  -> session_turns FOR UPDATE -> session_turn_attempts FOR UPDATE
 ```
+
+Migration 2120 added the event cursors to that list. Until then a teardown
+reached the cursor only at its first event, after it had locked the turns and
+attempts. A stream-delta append holds its session only `FOR KEY SHARE`, which
+`FOR NO KEY UPDATE` does not conflict with, then the cursor, and then waits for
+the turn, so removing, suspending or offboarding a member with a streaming turn
+deadlocked (40P01). Three other writers had the same inversion and take the
+cursor early too: `change_connected_machine_audience`, whose interruption holds
+the attempt through its foreign key; `setActiveSandbox`, when an agent moves its
+own turn to a personal machine and the admission check holds both rows; and the
+work-claim writers, whose authority check holds both before they update the
+session.
+
+The sessions in that list include the ones the member only has a voice call in.
+A call's heartbeat and end lock session -> `session_realtime_modes`, so since
+migration 2122 the preparation seam locks those sessions too, before the command
+locks the calls. The same goes for machines: `setActiveSandbox` and attempt claim
+lock session -> `enrollments`, so changing a Connected Machine's audience and
+removing the machine lock the sessions that use it first, after the tenancy
+fences of the workspaces those sessions are in and in UUID order.
 
 The 0345 session-tenancy cutover extends the same prefix to every privileged
 membership lifecycle entry point, including the preparation seam and the
@@ -3154,7 +3258,7 @@ The workspace-writer lane is scoped to the API-direct surface on purpose: that
 is where the fence is a deliberate, observable refusal of a caller's request.
 The worker's turn-admission lane does not raise it at all (it accepts a
 recorded-but-legacy initiator by design), and the retained-process promotion
-path in `apps/worker/src/sandbox-routing.ts` collapses every promotion fence
+path in `apps/worker/src/sandbox-routing/` collapses every promotion fence
 into one durable-output rejection without discriminating the code, so counting
 there would need a separate change to that fence's contract.
 

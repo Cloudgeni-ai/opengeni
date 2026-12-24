@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useState } from "react";
-import type { ComposerState } from "../../hooks/use-composer";
+import type { ComposerState } from "../../hooks/use-composer/types";
 import { getComposerSendBlocker, type ComposerSendBlocker } from "./composer-send-blocking";
 
 /** What else an open chat's Send waits on, apart from its model choice. */

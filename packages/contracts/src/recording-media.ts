@@ -9,6 +9,16 @@ import { resolveWorkspaceRecordingSettings } from "./recordings";
 
 /** Audio of a recording from one time to another, for models that take audio input. */
 export const RECORDING_AUDIO_TOOL_NAME = "recording_audio" as const;
+/**
+ * SDK file names survive both inline history and retained receipts, but
+ * disappear when Responses gets input_audio. Version the excerpt here, at
+ * creation, so adding an audio route never expands an older omitted file.
+ * Not an authority check: only the built-in tool may create these blocks.
+ */
+export const RECORDING_AUDIO_V2_FILENAMES = {
+  "audio/mpeg": "recording-excerpt-v2.mp3",
+  "audio/wav": "recording-excerpt-v2.wav",
+} as const;
 /** Frames of a recording at one moment, or every n seconds across a stretch. */
 export const RECORDING_FRAMES_TOOL_NAME = "recording_frames" as const;
 export const RECORDING_MEDIA_TOOL_NAMES = [

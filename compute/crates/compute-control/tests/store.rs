@@ -11,11 +11,14 @@ use std::future::Future;
 use compute_control::e2b::lifecycle::{OnTimeout, Record, State};
 use compute_control::store::SlotClaims as _;
 use compute_control::store::{
-    Admission, AgentRef, Collector, Found, Gone, HostRow, Import, Imported, Inserted, LifecycleRow,
-    Linked, MemoryStore, PointerRow, PostgresStore, RequestRow, SandboxRow, Spec, Store,
-    TEMPLATE_PREFIX, TemplateRow, Write, replace_lifecycle,
+    Admission, AgentRef, Arriving, Collector, Found, Gone, HostRow, Import, Imported, Inserted,
+    LifecycleRow, Linked, MemoryStore, PointerRow, PostgresStore, RequestRow, SandboxRow, Spec,
+    Store, TEMPLATE_PREFIX, TemplateRow, Write, replace_lifecycle,
 };
-use compute_fleet::{HostId, HostState, OwnerEpoch, Ownership, SandboxId, Sends, Stamp};
+use compute_fleet::{
+    AnsweredAt, Demand, HostId, HostState, Offers, OwnerEpoch, Ownership, Prefer, SandboxId, Sends,
+    Stamp,
+};
 use compute_protocol::fleet::{Boot, Capacity, Held, HostInfo, Register, Renew, Report, Verdict};
 use compute_protocol::host::{Id, ImageId, SandboxConfig, SleepConfig};
 
@@ -39,6 +42,9 @@ fn capacity() -> Capacity {
         guest: None,
         memory_free_mib: 1024,
         memory_reclaimable_mib: 0,
+        paused_holding_commands: 0,
+        paused_holding_memory_mib: 0,
+        paused_holding_save_mib: 0,
         cpu_millis: 4000,
         cpu_free_millis: 4000,
         vcpus_awake: 0,
@@ -862,11 +868,21 @@ async fn draining_owner<S: Store>(store: S) {
     elsewhere.ownership = moving.ownership.give(live).set;
     assert_eq!(store.replace(&elsewhere).await.unwrap(), Write::Done);
 
-    // What it owns stays its own, written as ever, until handed off.
+    // What it owns stays its own, written as ever, until handed off, but
+    // is not given to it anew: not even its own sandbox, from the archive.
+    let mut confirmed = kept.clone();
+    confirmed.sends.landed = Some((
+        kept.ownership.epoch,
+        AnsweredAt {
+            host_epoch: None,
+            seq: 1,
+        },
+    ));
+    assert_eq!(store.replace(&confirmed).await.unwrap(), Write::Done);
+    kept = store.sandbox(kept.id).await.unwrap().unwrap();
     let mut again = kept.clone();
     again.ownership = kept.ownership.give(draining).set;
-    assert_eq!(store.replace(&again).await.unwrap(), Write::Done);
-    kept = store.sandbox(kept.id).await.unwrap().unwrap();
+    assert_eq!(store.replace(&again).await.unwrap(), Write::OwnerLost);
     let mut handed_off = kept.clone();
     handed_off.ownership = kept.ownership.release().set;
     assert_eq!(store.replace(&handed_off).await.unwrap(), Write::Done);
@@ -900,6 +916,32 @@ async fn draining_owner<S: Store>(store: S) {
 #[tokio::test]
 async fn a_draining_host_keeps_its_sandboxes_but_is_given_none() {
     each(draining_owner, draining_owner).await;
+}
+
+async fn drained_once<S: Store>(store: S) {
+    let (one, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let (two, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let first = store.try_drain(one).await.unwrap().expect("none runs");
+    assert!(
+        store.try_drain(one).await.unwrap().is_none(),
+        "one at a time"
+    );
+    let other = store.try_drain(two).await.unwrap();
+    assert!(other.is_some(), "another host's is its own");
+    drop(first);
+    // Postgres lets go once it sees the connection closed.
+    for _ in 0..100 {
+        if store.try_drain(one).await.unwrap().is_some() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("a finished drain keeps the next from starting");
+}
+
+#[tokio::test]
+async fn one_drain_of_a_host_runs_at_a_time() {
+    each(drained_once, drained_once).await;
 }
 
 async fn leader_drained<S: Store>(store: S) {
@@ -978,6 +1020,97 @@ async fn leader_drained<S: Store>(store: S) {
 #[tokio::test]
 async fn the_leaders_drain_is_noted_with_when_it_began() {
     each(leader_drained, leader_drained).await;
+}
+
+/// A place for a sandbox of its own, asked for by the wake `by`.
+fn place(by: u64) -> Arriving {
+    Arriving {
+        sandbox: Id(SandboxId(u128::from(random()))),
+        memory_mib: 0,
+        cpu_millis: 0,
+        disk_mib: 0,
+        until_ms: now_ms() + 60_000,
+        by,
+    }
+}
+
+async fn places_kept<S: Store>(store: S) {
+    let name = name();
+    let (host, _) = registered(&store, &register(&name, random(), Vec::new())).await;
+    // The host reports 1024 MiB: room for two of these.
+    let demand = Demand {
+        memory_mib: 256,
+        memory_max_mib: 512,
+        cpu_millis: 100,
+        vcpus: 1,
+        disk_mib: 100,
+        reach: Offers::NONE,
+        prefer: Prefer::Any,
+    };
+    let (first, second, third) = (place(1), place(2), place(3));
+    let keep =
+        async |place: &Arriving, now: u64| store.keep_place(host, &demand, *place, now).await;
+    // Asked for at once, as through several replicas: as many as fit.
+    let (one, two, three) = tokio::join!(
+        keep(&first, now_ms()),
+        keep(&second, now_ms()),
+        keep(&third, now_ms())
+    );
+    let kept: Vec<bool> = [one, two, three]
+        .into_iter()
+        .map(|kept| kept.unwrap().is_some())
+        .collect();
+    assert_eq!(kept.iter().filter(|kept| **kept).count(), 2, "{kept:?}");
+    let row = row_of(&store, host).await;
+    assert_eq!(row.arriving.len(), 2);
+    assert!(row.arriving.iter().all(|place| place.memory_mib == 512));
+    let (held, other) = (row.arriving[0], row.arriving[1]);
+    let refused = [&first, &second, &third]
+        .into_iter()
+        .find(|place| {
+            row.arriving
+                .iter()
+                .all(|kept| kept.sandbox != place.sandbox)
+        })
+        .unwrap();
+
+    // One asked for again by another wake is that wake's to give up.
+    let again = Arriving { by: 7, ..held };
+    let changed = keep(&again, now_ms()).await.unwrap().unwrap().changed;
+    assert!(changed > row.changed, "replicas read it");
+    store.give_up_place(held.sandbox, held.by).await.unwrap();
+    assert_eq!(row_of(&store, host).await.arriving.len(), 2);
+    store.give_up_place(held.sandbox, 7).await.unwrap();
+    let row = row_of(&store, host).await;
+    assert_eq!(row.arriving, [other]);
+    assert!(row.changed > changed);
+    assert!(keep(refused, now_ms()).await.unwrap().is_some());
+
+    // The host going away and back, and what it reports, leave them be.
+    back_after_a_fence(&store, &name, host).await;
+    assert_eq!(row_of(&store, host).await.arriving.len(), 2);
+
+    // One that ended is room again; a draining host keeps no more.
+    store
+        .end_place(other.sandbox, now_ms() + 1000)
+        .await
+        .unwrap();
+    assert!(keep(&held, now_ms()).await.unwrap().is_none());
+    assert!(keep(&held, now_ms() + 2000).await.unwrap().is_some());
+    assert!(
+        store
+            .set_state(host, HostState::Live, HostState::Draining)
+            .await
+            .unwrap()
+    );
+    assert!(keep(&held, now_ms()).await.unwrap().is_none());
+}
+
+/// A host keeps places for sandboxes on their way there, no more than it
+/// has room for, whoever asks.
+#[tokio::test]
+async fn a_host_keeps_no_more_places_than_it_has_room_for() {
+    each(places_kept, places_kept).await;
 }
 
 async fn taken_back_slow<S: Store>(store: S) {
@@ -1930,6 +2063,7 @@ async fn memory_only_signals_survive_upgrade_and_old_writers_still_work() {
     client.batch_execute(&format!("create schema {schema};
         create table {schema}.compute_schema(one boolean primary key default true, version integer not null);
         insert into {schema}.compute_schema(version) values(14);
+        create table {schema}.compute_hosts(id bigint primary key);
         create table {schema}.compute_capacity_requests(demand_key text primary key, base bigint not null, host_mib bigint not null, memory_mib bigint not null, expires timestamptz not null)" )).await.unwrap();
     client.execute(&insert, &[&"before"]).await.unwrap();
     let scoped = format!("{url} options='-c search_path={schema}'");
@@ -2150,7 +2284,7 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     drop(again);
     client
         .batch_execute(&format!("drop schema {schema} cascade"))
@@ -3564,4 +3698,51 @@ where
 async fn a_fleets_pointers_are_imported_once_no_earlier_host_can_write_them() {
     importing(MemoryStore::new()).await;
     own_schema(importing).await;
+}
+
+/// A standby asks for the lead every second, for as long as another replica
+/// leads: it must not open a connection for each question.
+#[tokio::test]
+async fn a_standby_asks_for_the_lead_on_the_connection_it_has() {
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (watcher, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let standby_name = format!("standby-{}", random());
+    let mut config: tokio_postgres::Config = url.parse().unwrap();
+    config.application_name(&standby_name);
+    let standby = PostgresStore::connect_with(config, None, 1).await.unwrap();
+    let leader = PostgresStore::connect(&url, None, 1).await.unwrap();
+    let connections = async || -> Vec<i32> {
+        let statement = "select pid from pg_stat_activity where application_name = $1";
+        let rows = watcher.query(statement, &[&standby_name]).await.unwrap();
+        rows.iter().map(|row| row.get(0)).collect()
+    };
+
+    let lead = leader.try_lead().await.unwrap().expect("no one else leads");
+    let before = connections().await;
+    assert_eq!(before.len(), 1);
+    for _ in 0..5 {
+        assert!(standby.try_lead().await.unwrap().is_none());
+        assert_eq!(connections().await, before);
+    }
+
+    // The leader's connection ends: the same standby leads, and what it leads
+    // with is no longer the pool's to hand to a request.
+    drop(lead);
+    let mut taken = None;
+    for _ in 0..100 {
+        taken = standby.try_lead().await.unwrap();
+        if taken.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let mut taken = taken.expect("the standby leads once the leader is gone");
+    standby.renewals().await.unwrap();
+    assert!(standby.leads(&mut taken).await);
+    assert_eq!(connections().await.len(), 2);
 }

@@ -4,7 +4,7 @@ import * as database from "@opengeni/db";
 import { AnthropicRequestError } from "@opengeni/runtime";
 import { GitHubRestAuthorityError } from "@opengeni/runtime/github-rest-mcp";
 import * as parentWake from "../src/activities/parent-wake";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 
 // The idle compaction checkpoint after a person's turn failed while preparing
 // its tools ("Personal GitHub delegation is unavailable"). The generic failure

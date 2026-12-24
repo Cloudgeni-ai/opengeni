@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { sandboxArchiveCaptureTimeoutMs, sandboxLifecycleTransitionWaitMs } from "@opengeni/config";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
 import type { ActivityServices } from "../src/activities/types";
@@ -12,7 +13,7 @@ import {
   assertSandboxReaperActivityTimeout,
   sandboxDrainTiming,
 } from "../src/sandbox-reaper-timeout";
-import { sandboxDrainCaptureId } from "../src/activities/sandbox-lease";
+import { sandboxDrainCaptureId } from "../src/activities/sandbox-lease/drain-capture";
 import {
   SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS,
   SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS,
@@ -29,6 +30,7 @@ import {
   sandboxLifecycleTaskQueue,
   SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
 } from "../src/sandbox-reaper-contract";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 describe("sandbox reaper per-box timeout contract", () => {
   test("normal captures use the short per-box activity", () => {
@@ -123,18 +125,15 @@ describe("sandbox reaper per-box timeout contract", () => {
   });
 
   test("every lifecycle caller reaches both deadline-aware database wait loops", () => {
-    const callerFiles = [
-      "../../../packages/core/src/sandbox/routing.ts",
-      "../src/sandbox-routing.ts",
-      "../src/sandbox-resume.ts",
-      "../src/activities/rig-verification.ts",
-      "../src/activities/agent-turn/sandbox-runtime.ts",
-      "../../../apps/api/src/sandbox/channel-a.ts",
-      "../../../apps/api/src/sandbox/viewer.ts",
-    ];
-    const callerSources = callerFiles.map((path) =>
-      readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8"),
-    );
+    const callerSources = [
+      "packages/core/src/sandbox/routing",
+      "apps/worker/src/sandbox-routing",
+      "apps/worker/src/sandbox-resume",
+      "apps/worker/src/activities/rig-verification",
+      "apps/worker/src/activities/agent-turn/sandbox-runtime",
+      "apps/api/src/sandbox/channel-a",
+      "apps/api/src/sandbox/viewer",
+    ].map(moduleSource);
     const waitCallCount = callerSources.reduce(
       (count, source) =>
         count + (source.match(/captureWaitMs: sandboxLifecycleTransitionWaitMs\(/gu)?.length ?? 0),
@@ -142,10 +141,13 @@ describe("sandbox reaper per-box timeout contract", () => {
     );
     expect(waitCallCount).toBe(9);
 
-    const dbSource = readFileSync(
-      fileURLToPath(new URL("../../../packages/db/src/index.ts", import.meta.url)),
-      "utf8",
+    const dbSandboxDirectory = fileURLToPath(
+      new URL("../../../packages/db/src/sandbox/", import.meta.url),
     );
+    const dbSource = readdirSync(dbSandboxDirectory)
+      .filter((name) => name.endsWith(".ts"))
+      .map((name) => readFileSync(join(dbSandboxDirectory, name), "utf8"))
+      .join("\n");
     expect(dbSource.match(/archive_capture_deadline_at - clock_timestamp\(\)/gu)).toHaveLength(2);
     expect(
       dbSource.match(/new SandboxTransitionWaitBudget\(captureWaitMs, startedAt\)/gu),
@@ -263,10 +265,7 @@ describe("sandbox reaper per-box timeout contract", () => {
       fileURLToPath(new URL("../src/internal-maintenance.ts", import.meta.url)),
       "utf8",
     );
-    const activitySource = readFileSync(
-      fileURLToPath(new URL("../src/activities/sandbox-lease.ts", import.meta.url)),
-      "utf8",
-    );
+    const activitySource = moduleSource("apps/worker/src/activities/sandbox-lease");
 
     expect(SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS).toBe(5 * 60_000);
     expect(SANDBOX_REAPER_ACTIVITY_HEARTBEAT_INTERVAL_MS).toBe(5_000);

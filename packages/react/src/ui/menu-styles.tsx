@@ -13,6 +13,13 @@ export const MENU_SURFACE_CLASS =
   "rounded-og-tw-2xl border border-og-border bg-og-surface-1 p-1.5 text-og-fg shadow-og-md";
 
 /**
+ * Keeps a submenu on screen when neither side of its row has room, as on a
+ * phone: it moves over the row by the width that doesn't fit.
+ */
+export const SUBMENU_FIT_CLASS =
+  "data-[side=right]:[translate:min(0px,calc(var(--radix-dropdown-menu-content-available-width)-100%))] data-[side=left]:[translate:max(0px,calc(100%-var(--radix-dropdown-menu-content-available-width)))]";
+
+/**
  * One row: 32px (44px on coarse pointers), 10px radius, 16px icons in
  * `fg-muted`, a 14/400 `fg` label. Highlight and disabled states come from
  * `MENU_ITEM_STATE_CLASS` (Radix items) or `MENU_BUTTON_STATE_CLASS` (buttons).

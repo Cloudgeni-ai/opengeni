@@ -3,7 +3,8 @@
 //! before they wrote anything, and wakes from object storage that write
 //! their local copy before and after the guest runs; and work outside any
 //! sandbox that writes too: new sandboxes' first files, booked as writes,
-//! and spare VMs filling. After every decision the core's disk bookings
+//! and spare VMs filling; and new sandboxes whose disk is a clone, which
+//! books no first files. After every decision the core's disk bookings
 //! must cover what an independent model says may still be written, plus
 //! what was written since the last reading.
 
@@ -11,8 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use compute_core::{
-    Action, At, DiskPolicy, DiskSpace, Durability, Failure, HoldId, Host, HostPolicy, Input, Level,
-    OpId, Outcome, Priority, SandboxId, Size, SleepPolicy, SleepRules, State, Step, StepLimits,
+    Action, At, CreateRoom, DiskPolicy, DiskSpace, Durability, Failure, HoldId, Host, HostPolicy,
+    Input, Level, OpId, Outcome, Priority, SandboxId, Size, SleepPolicy, SleepRules, State, Step,
+    StepLimits,
 };
 
 const GIB: u64 = 1 << 30;
@@ -39,6 +41,8 @@ impl Rng {
 #[derive(Debug)]
 struct Model {
     size: Size,
+    /// Whether the host may save it unasked, and so books its save.
+    saves: bool,
     /// What its disk may still grow by.
     headroom: u64,
     /// A wake from object storage writes its local copy.
@@ -66,6 +70,11 @@ struct Sim {
     unread: u64,
     models: BTreeMap<SandboxId, Model>,
     outside: BTreeMap<SandboxId, Outside>,
+    /// New sandboxes let in, their disks being cloned: from then on each
+    /// may come to write over all of its disk.
+    creating: BTreeMap<SandboxId, Size>,
+    /// How many were let in, and how many were not.
+    creates: (u64, u64),
     running: BTreeMap<OpId, (SandboxId, Step)>,
     removed: BTreeSet<SandboxId>,
     wakes: u64,
@@ -94,6 +103,8 @@ impl Sim {
             unread: 0,
             models: BTreeMap::new(),
             outside: BTreeMap::new(),
+            creating: BTreeMap::new(),
+            creates: (0, 0),
             running: BTreeMap::new(),
             removed: BTreeSet::new(),
             wakes: 0,
@@ -130,6 +141,7 @@ impl Sim {
                 sandbox,
                 Model {
                     size,
+                    saves: true,
                     headroom: disk,
                     hydrating: false,
                     fetched: 0,
@@ -198,12 +210,19 @@ impl Sim {
                 work.remaining / MIB
             ));
         }
+        for (id, size) in &self.creating {
+            owed += size.disk;
+            detail.push(format!("new {}: owes {} MiB", id.0, size.disk / MIB));
+        }
         for (id, model) in &self.models {
             let Some(view) = self.host.sandbox(*id) else {
                 continue;
             };
             let before = owed;
-            if view.state.level.has_process() && view.state.durability == Durability::Volatile {
+            if model.saves
+                && view.state.level.has_process()
+                && view.state.durability == Durability::Volatile
+            {
                 owed += model.size.save;
             }
             if view.state.level == Level::Running || view.step.is_some_and(Step::wakes) {
@@ -257,8 +276,96 @@ impl Sim {
         self.send(inputs);
     }
 
+    /// A sandbox there is or was: one of the first ten, or one made since.
     fn pick(&mut self) -> SandboxId {
-        SandboxId(u128::from(self.rng.below(10)))
+        let ids: Vec<SandboxId> = self
+            .models
+            .keys()
+            .chain(self.removed.iter())
+            .copied()
+            .collect();
+        ids[usize::try_from(self.rng.below(ids.len() as u64)).unwrap()]
+    }
+
+    /// A new sandbox is let in if its first wake fits, with no bytes for
+    /// its first files since its disk is a clone; or one let in has its
+    /// files made, and is woken.
+    fn create_step(&mut self) {
+        let policy = SleepPolicy::NEVER;
+        if let Some((sandbox, size)) = self.creating.pop_first() {
+            self.models.insert(
+                sandbox,
+                Model {
+                    size,
+                    saves: false,
+                    headroom: size.disk,
+                    hydrating: false,
+                    fetched: 0,
+                },
+            );
+            self.send(vec![
+                Input::Writes {
+                    key: sandbox,
+                    disk: DiskSpace::default(),
+                },
+                Input::Add {
+                    sandbox,
+                    state: State::new(Level::Saved, Durability::Local, false),
+                    policy,
+                    size,
+                    last_activity: self.now,
+                },
+                Input::Hold {
+                    sandbox,
+                    hold: HoldId(1),
+                    until: None,
+                    priority: Priority::Interactive,
+                },
+            ]);
+            return;
+        }
+        let sandbox = SandboxId(1000 + u128::from(self.creates.0));
+        let size = Size {
+            request: GIB,
+            limit: GIB,
+            cpu: 0,
+            vcpus: 0,
+            save: GIB,
+            disk: (1 + self.rng.below(4)) * GIB,
+            fetch: 0,
+        };
+        let files = DiskSpace {
+            bytes: 0,
+            inodes: 32,
+        };
+        let room = self
+            .host
+            .create_room(self.now, sandbox, size, policy, false, files);
+        if room != CreateRoom::Fits {
+            self.creates.1 += 1;
+            return;
+        }
+        self.creates.0 += 1;
+        self.creating.insert(sandbox, size);
+        self.send(vec![
+            Input::Writes {
+                key: sandbox,
+                disk: files,
+            },
+            Input::Creating {
+                sandbox,
+                size,
+                policy,
+                remote: false,
+                until: self.now + Duration::from_secs(3600),
+            },
+        ]);
+        // Nothing lets in more than the drive holds.
+        let disk = self.host.disk().unwrap();
+        assert!(
+            disk.booked.bytes + disk.reserve.bytes <= disk.available.bytes,
+            "let in past the drive: {disk:?}"
+        );
     }
 
     fn step(&mut self) {
@@ -313,6 +420,7 @@ impl Sim {
                 self.send(vec![Input::Remove { sandbox: id }]);
             }
             65..75 => self.outside_step(),
+            75..79 => self.create_step(),
             _ => self.finish_one(),
         }
         self.now = self.now + Duration::from_millis(self.rng.below(3000));
@@ -424,7 +532,7 @@ fn booking(key: SandboxId, spare: bool, disk: DiskSpace) -> Input {
 
 #[test]
 fn bookings_cover_every_write_still_to_come() {
-    let (mut wakes, mut checkpoints) = (0, 0);
+    let (mut wakes, mut checkpoints, mut creates) = (0, 0, (0, 0));
     for seed in 0..300 {
         let mut sim = Sim::new(seed);
         for _ in 0..1_500 {
@@ -432,7 +540,9 @@ fn bookings_cover_every_write_still_to_come() {
         }
         wakes += sim.wakes;
         checkpoints += sim.checkpoints;
+        creates = (creates.0 + sim.creates.0, creates.1 + sim.creates.1);
     }
     assert!(wakes > 3_000, "only {wakes} wakes");
     assert!(checkpoints > 400, "only {checkpoints} checkpoints");
+    assert!(creates.0 > 300 && creates.1 > 300, "{creates:?} creates");
 }

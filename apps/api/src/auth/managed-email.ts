@@ -19,6 +19,40 @@ const CAPTURE_MAX_MESSAGES = 250;
 const CAPTURE_TTL_MS = 15 * 60 * 1000;
 const PROVIDER_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
+/**
+ * The provider refused this recipient address; sending it again cannot help.
+ * A `failed` result with this errorClass is permanent.
+ */
+export const MANAGED_EMAIL_RECIPIENT_REFUSED = "recipient_refused";
+/** The provider throttled the send (HTTP 429); a later attempt may succeed. */
+export const MANAGED_EMAIL_PROVIDER_THROTTLED = "provider_throttled";
+/**
+ * Resend's 429 for a used-up daily or monthly sending quota: unlike a rate
+ * limit, a retry within minutes cannot help. Kept as the provider's own
+ * errorClass with the old outcome_unknown status.
+ */
+export const MANAGED_EMAIL_PROVIDER_QUOTA_EXCEEDED: ReadonlySet<string> = new Set([
+  "daily_quota_exceeded",
+  "monthly_quota_exceeded",
+]);
+
+/**
+ * Resend request fields a refusal may name. Resend names the refused field in
+ * its error message (for example "Invalid `to` field."); only a name on this
+ * list is ever kept from that provider-controlled text, never the text itself.
+ */
+const RESEND_ERROR_FIELDS: ReadonlySet<string> = new Set([
+  "to",
+  "from",
+  "subject",
+  "html",
+  "text",
+  "reply_to",
+  "tags",
+  "scheduled_at",
+]);
+const RESEND_ERROR_MESSAGE_SCAN_LIMIT = 1_024;
+
 /** Where managed email reports misconfiguration and failed deliveries. */
 export type ManagedEmailObservability = Pick<
   ReturnType<typeof createObservability>,
@@ -28,7 +62,12 @@ export type ManagedEmailObservability = Pick<
 type UndeliveredResult = Exclude<ManagedEmailDeliveryResult, { status: "sent" }>;
 
 /** What the provider itself answered, when it answered. */
-type ProviderAnswer = { statusCode: number | null; errorName: string | null };
+type ProviderAnswer = {
+  statusCode: number | null;
+  errorName: string | null;
+  /** Resend only: the allowlisted request field its refusal named. */
+  errorField?: string | null;
+};
 
 type ReportedProvider = "resend" | "ses" | "smtp" | "none";
 const PROVIDER_LABEL: Record<Exclude<ReportedProvider, "none">, string> = {
@@ -163,6 +202,9 @@ class ResendManagedEmailTransport implements ManagedEmailTransport {
   }
 
   async send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult> {
+    if (reservedRecipientDomain(message.to)) {
+      return refuseReservedRecipient(this.observability, "resend", message.kind);
+    }
     const { result, providerAnswer } = await this.deliver(message);
     if (result.status !== "sent") {
       reportUndeliveredManagedEmail(this.observability, {
@@ -198,7 +240,8 @@ class ResendManagedEmailTransport implements ManagedEmailTransport {
         return { result: { status: "sent", providerMessageId: result.data?.id ?? null } };
       }
       const statusCode = "statusCode" in result.error ? Number(result.error.statusCode) : NaN;
-      const providerAnswer = {
+      const errorField = resendErrorField(result.error.message);
+      const providerAnswer: ProviderAnswer = {
         // A transport failure inside the SDK reports a null status.
         statusCode:
           Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599
@@ -210,7 +253,26 @@ class ResendManagedEmailTransport implements ManagedEmailTransport {
           PROVIDER_ERROR_NAME_PATTERN.test(result.error.name)
             ? result.error.name
             : null,
+        errorField,
       };
+      if ((statusCode === 400 || statusCode === 422) && errorField === "to") {
+        return {
+          result: { status: "failed", errorClass: MANAGED_EMAIL_RECIPIENT_REFUSED },
+          providerAnswer,
+        };
+      }
+      if (
+        statusCode === 429 &&
+        (providerAnswer.errorName === null ||
+          !MANAGED_EMAIL_PROVIDER_QUOTA_EXCEEDED.has(providerAnswer.errorName))
+      ) {
+        // A rate limit. Kept outcome_unknown, as before: only the class is
+        // normalized. A used-up quota keeps its own class below.
+        return {
+          result: { status: "outcome_unknown", errorClass: MANAGED_EMAIL_PROVIDER_THROTTLED },
+          providerAnswer,
+        };
+      }
       return {
         result: clearProviderRefusal(statusCode)
           ? {
@@ -305,6 +367,10 @@ export function createManagedEmailTransport(
       settings.sesRegion,
       settings.sesConfigurationSet,
       observability,
+      {
+        skipReservedRecipients:
+          !settings.sesEndpointUrl || sesEndpointIsAws(settings.sesEndpointUrl),
+      },
     );
   }
   if (settings.managedEmailDelivery === "smtp") {
@@ -373,7 +439,17 @@ export class SesManagedEmailTransport implements ManagedEmailTransport {
     region: string,
     private readonly configurationSet: string | undefined,
     private readonly observability: ManagedEmailObservability,
-    private readonly options: { retryDelaysMs?: readonly number[]; now?: () => number } = {},
+    private readonly options: {
+      retryDelaysMs?: readonly number[];
+      now?: () => number;
+      /**
+       * Refuse reserved recipient domains without calling SES. Set for the
+       * real SES endpoint, including a VPC interface endpoint, which can never
+       * deliver to them; left off for any other custom endpoint (a local SES
+       * emulator may accept them).
+       */
+      skipReservedRecipients?: boolean;
+    } = {},
   ) {
     this.idempotency = {
       // SES has no idempotency keys, so a send SES may have accepted is never
@@ -389,6 +465,9 @@ export class SesManagedEmailTransport implements ManagedEmailTransport {
   async send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult> {
     if (message.from !== this.sender) {
       return { status: "failed", errorClass: "sender_changed" };
+    }
+    if (this.options.skipReservedRecipients && reservedRecipientDomain(message.to)) {
+      return refuseReservedRecipient(this.observability, "ses", message.kind);
     }
     const now = this.options.now ?? Date.now;
     const key = message.idempotencyKey;
@@ -474,7 +553,10 @@ function sesDeliveryResult(answer: SesSendResult): ManagedEmailDeliveryResult {
       };
     case "answered":
       // SES rejects a throttled send without accepting it.
-      return clearProviderRefusal(answer.statusCode) || answer.statusCode === 429
+      if (answer.statusCode === 429) {
+        return { status: "failed", errorClass: MANAGED_EMAIL_PROVIDER_THROTTLED };
+      }
+      return clearProviderRefusal(answer.statusCode)
         ? {
             status: "failed",
             errorClass: boundedErrorClass(answer.errorName ?? "", "provider_refused"),
@@ -517,12 +599,91 @@ export function managedEmailSenderDomain(sender: string): string | null {
 }
 
 /**
+ * Whether an address is on a domain reserved for documentation and testing
+ * (RFC 2606 and RFC 6761): the `.test`, `.example`, `.invalid` and
+ * `.localhost` top-level domains, and example.com, example.net and
+ * example.org with their subdomains. No public mail provider can deliver
+ * there. Other domains, including unparseable ones, are left to the provider.
+ */
+export function reservedRecipientDomain(address: string): boolean {
+  const domain = managedEmailSenderDomain(address);
+  if (!domain) return false;
+  return (
+    /(?:^|\.)(?:test|example|invalid|localhost)$/.test(domain) ||
+    /(?:^|\.)example\.(?:com|net|org)$/.test(domain)
+  );
+}
+
+/**
+ * Whether a configured SES endpoint is AWS's own (for example a VPC interface
+ * endpoint), which can never deliver to reserved domains, rather than an
+ * emulator. An unparseable URL counts as not AWS, keeping today's behaviour.
+ */
+export function sesEndpointIsAws(endpointUrl: string): boolean {
+  try {
+    const host = new URL(endpointUrl).hostname.toLowerCase().replace(/\.$/, "");
+    return /\.amazonaws\.com(?:\.cn)?$/.test(host);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The request field a Resend refusal names, when it is on the allowlist.
+ * Resend quotes the field in backticks; nothing else from its message (which
+ * can contain the recipient address) is ever returned.
+ */
+export function resendErrorField(message: unknown): string | null {
+  if (typeof message !== "string") return null;
+  for (const match of message
+    .slice(0, RESEND_ERROR_MESSAGE_SCAN_LIMIT)
+    .matchAll(/`([a-z_]{1,32})`/g)) {
+    const field = match[1]!;
+    if (RESEND_ERROR_FIELDS.has(field)) return field;
+  }
+  return null;
+}
+
+/** Whether a Resend refusal is about the sender address or its domain. */
+function resendSenderRefusal(answer: ProviderAnswer | undefined): boolean {
+  if (!answer) return false;
+  return (
+    answer.errorField === "from" ||
+    answer.errorName === "invalid_from_address" ||
+    // Resend answers 403 validation_error for an unverified sending domain;
+    // its other 403 (invalid_api_key) is about the key, not the sender.
+    (answer.statusCode === 403 && answer.errorName === "validation_error")
+  );
+}
+
+/** A reserved recipient domain: refused without contacting the provider. */
+function refuseReservedRecipient(
+  observability: ManagedEmailObservability,
+  provider: Exclude<ReportedProvider, "none" | "smtp">,
+  kind: ManagedEmailMessage["kind"],
+): ManagedEmailDeliveryResult {
+  observability.warn(
+    `Managed ${kind} email not sent: the recipient is on a domain reserved for documentation and testing (RFC 2606, RFC 6761)`,
+    {
+      errorClass: "ManagedEmailDeliveryError",
+      deliveryOutcome: "failed",
+      deliveryErrorClass: MANAGED_EMAIL_RECIPIENT_REFUSED,
+      emailKind: kind,
+      emailProvider: provider,
+      reservedRecipientDomain: true,
+    },
+  );
+  return { status: "failed", errorClass: MANAGED_EMAIL_RECIPIENT_REFUSED };
+}
+
+/**
  * One structured error per undelivered managed email: its kind, outcome and
  * errorClass, the provider's HTTP status (or SMTP reply code) and error name,
- * the sender domain and, for SMTP, the message's own Message-ID. Recipients,
- * bodies, links, tokens, provider message text, the API key and the SMTP
- * password are never logged. The facts are also in the message text, because
- * unstructured logging prints only the message.
+ * for Resend the allowlisted request field it refused, the sender domain and,
+ * for SMTP, the message's own Message-ID. Recipients, bodies, links, tokens,
+ * provider message text, the API key and the SMTP password are never logged.
+ * The facts are also in the message text, because unstructured logging prints
+ * only the message.
  */
 function reportUndeliveredManagedEmail(
   observability: ManagedEmailObservability,
@@ -540,6 +701,7 @@ function reportUndeliveredManagedEmail(
   const senderDomain = managedEmailSenderDomain(input.sender);
   const builtInSender = input.sender === DEFAULT_MANAGED_EMAIL_FROM;
   const answer = input.providerAnswer;
+  const errorField = answer?.errorField ?? null;
   const parts = [
     `Managed ${input.kind} email ${input.result.status} (${input.result.errorClass})`,
     input.provider === "none"
@@ -549,7 +711,7 @@ function reportUndeliveredManagedEmail(
           ? `${PROVIDER_LABEL.smtp} answered ${answer.statusCode}`
           : `${PROVIDER_LABEL.smtp} gave no reply code`
         : answer
-          ? `${PROVIDER_LABEL[input.provider]} answered ${answer.statusCode ?? "without a status"} ${answer.errorName ?? "without an error name"}`
+          ? `${PROVIDER_LABEL[input.provider]} answered ${answer.statusCode ?? "without a status"} ${answer.errorName ?? "without an error name"}${errorField ? ` on field ${errorField}` : ""}`
           : `${PROVIDER_LABEL[input.provider]} gave no answer`,
     `sender domain ${senderDomain ?? "unparseable"}`,
   ];
@@ -561,7 +723,12 @@ function reportUndeliveredManagedEmail(
   }
   const sesHint = input.provider === "ses" ? sesFixHint(input.sesAnswer) : null;
   if (sesHint) parts.push(sesHint);
-  if (builtInSender && input.provider === "resend" && input.result.status === "failed") {
+  if (
+    builtInSender &&
+    input.provider === "resend" &&
+    input.result.status === "failed" &&
+    resendSenderRefusal(answer)
+  ) {
     parts.push(
       "this is the built-in default sender, which Resend accepts only on an account that verified its domain; set OPENGENI_EMAIL_FROM to a sender on a domain verified in your Resend account",
     );
@@ -574,6 +741,7 @@ function reportUndeliveredManagedEmail(
     emailProvider: input.provider,
     ...(answer?.statusCode != null ? { status: answer.statusCode } : {}),
     ...(answer?.errorName ? { providerErrorName: answer.errorName } : {}),
+    ...(errorField ? { providerErrorField: errorField } : {}),
     ...(senderDomain ? { senderDomain } : {}),
     ...(input.messageId ? { emailMessageId: input.messageId } : {}),
     builtInSender,

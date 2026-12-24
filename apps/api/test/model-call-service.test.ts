@@ -7,7 +7,11 @@ import {
   withOrganizationAzureOpenAICatalogProvider,
 } from "@opengeni/config";
 import { ModelCallError } from "@opengeni/core";
-import { InferenceRegionRestrictedError, SingleModelCallUnsupportedError } from "@opengeni/runtime";
+import {
+  AnthropicSchemaEnforcementError,
+  InferenceRegionRestrictedError,
+  SingleModelCallUnsupportedError,
+} from "@opengeni/runtime";
 import {
   assertModelSupportsRequest,
   codexIncludedUsageAvailable,
@@ -102,6 +106,19 @@ describe("publicModelCallError", () => {
     ) as ModelCallError;
     expect(credential.status).toBe(502);
     expect(credential.message).not.toContain("sk-secret");
+  });
+
+  test("a structured output that never matched its schema says so", () => {
+    expect(
+      publicModelCallError(
+        new AnthropicSchemaEnforcementError({ detail: "stop_reason schema_enforcement_failed" }),
+      ),
+    ).toMatchObject({
+      status: 502,
+      type: "api_error",
+      code: "schema_enforcement_failed",
+      message: "The model could not produce output that matches the requested schema.",
+    });
   });
 
   test("a disconnected subscription asks for reconnection", () => {

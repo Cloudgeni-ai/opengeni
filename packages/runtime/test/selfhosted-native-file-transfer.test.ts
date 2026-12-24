@@ -7,10 +7,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ControlRequest, ControlResponse } from "@opengeni/agent-proto";
 import { applyDiff } from "@openai/agents";
-import {
-  buildSelfhostedBackendSession,
-  setSelfhostedApplyDiff,
-} from "../src/sandbox/selfhosted/session";
+import { buildSelfhostedBackendSession } from "../src/sandbox/selfhosted/session/client";
+import { setSelfhostedApplyDiff } from "../src/sandbox/selfhosted/session/apply-diff";
 import { NatsControlRpc } from "../src/sandbox/selfhosted/control-rpc";
 
 const binary =

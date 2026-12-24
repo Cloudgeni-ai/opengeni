@@ -9,7 +9,7 @@ import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/sessio
 import {
   createModelResponseEventState,
   processModelResponseTerminalEvent,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/response-terminal";
 useNoSessionUsageLimitForFakeDatabases();
 
 // A deployment-paid (credit-billed) turn that ran OpenAI's hosted web search
@@ -113,8 +113,6 @@ async function settleResponse(
     externallyBilled,
     chargesOpenGeniCredits: !externallyBilled,
     countsTowardTokenCap: !externallyBilled,
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     emittedSourceKeys: new Set(),
     renewLease: async () => undefined,
     leaseLost: () => false,

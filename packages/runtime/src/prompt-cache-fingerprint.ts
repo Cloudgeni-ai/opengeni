@@ -4,7 +4,7 @@ import {
   PROMPT_CACHE_DIGEST_HEX_LENGTH,
   type PromptCacheRequestFingerprint,
 } from "@opengeni/contracts";
-import { SUMMARY_PREFIX } from "./context-compaction";
+import { SUMMARY_PREFIX } from "./compaction/constants";
 import { replayableJsonBodySource } from "./replayable-json-body";
 
 /**

@@ -22,6 +22,8 @@ const READ_FROM_RECORDS = [
 /** The read answers with fields of the same names in another shape: a diff would show changes that aren't. */
 const SHAPE_DIFFERS = [
   "replacePersonalGitHubRepositorySelections",
+  // The read answers { setup: { choice, revision, … } }; the update sends { expectedRevision, choice }.
+  "updateAgentSetup",
   "updateCompanyProfile",
   "updateGitHubActionPolicy",
   "updateOpenGeniSlackChannelRoutes",
@@ -94,11 +96,13 @@ const NO_RECORD_READ = [
   "setOrganizationCompatibleEndpointModelListPrice",
   "setOrganizationCompatibleEndpointModelReasoning",
   "setOrganizationDeploymentModelListPrice",
+  "setOrganizationProviderCustomModelDefinition",
   "setOrganizationProviderCustomModelListPrice",
   "setOrganizationSuperGrokAccountAllocator",
   "setOrganizationSuperGrokRotationSettings",
   "setSuperGrokAccountAllocator",
   "setSuperGrokRotationSettings",
+  "setWorkspaceCustomModelDefinition",
   "setWorkspaceDefaultRig",
   "setWorkspaceModelKeyListPrice",
   "transitionGoogleDriveLifecycle",

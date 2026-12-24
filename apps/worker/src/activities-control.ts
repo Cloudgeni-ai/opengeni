@@ -7,22 +7,23 @@ import { createBrowserDeadlineCheckpointActivities } from "./activities/browser-
 import { createBackgroundCommandCredentialActivities } from "./activities/background-command-credentials";
 import { createDocumentActivities } from "./activities/documents";
 import { createFileUploadReaperActivities } from "./activities/file-upload-reaper";
-import { createRecordingActivities } from "./activities/recordings";
+import { createRecordingActivities } from "./activities/recordings/activities";
 import { createBrowserRecordingActivities } from "./activities/browser-recordings";
 import { createGoalActivities } from "./activities/goals";
 import { createModelCallFactReconcilerActivities } from "./activities/model-call-fact-reconciler";
 import { createNangoConnectionSweepActivities } from "./activities/nango-connection-sweep";
 import { createOrgAgentPublishMoveActivities } from "./activities/org-agent-publish-move";
 import { createRetainedScreenshotMaintenanceActivities } from "./activities/retained-screenshot-reaper";
-import { createRigVerificationActivities } from "./activities/rig-verification";
+import { createRigVerificationActivities } from "./activities/rig-verification/activities";
 import { createSandboxLeaseActivities } from "./activities/sandbox-lease";
-import { createScheduledTaskActivities } from "./activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "./activities/scheduled-tasks/activities";
 import { createSiteAuthMaintenanceActivities } from "./activities/site-auth-maintenance";
 import { createSessionStateActivities } from "./activities/session-state";
 import { createSessionArchiveActivities } from "./activities/session-archive";
 import { createSessionStorageActivities } from "./activities/session-storage";
 import { createTurnTimingProfileActivities } from "./activities/turn-timing-profiles";
 import type { ActivityDependencies, ControlActivityServices } from "./activities/types";
+import { startOnce } from "./start-once";
 import { createWorkflowWakeActivities } from "./activities/workflow-wake";
 
 function createControlActivityServices(
@@ -66,15 +67,12 @@ export function createControlActivitiesFromServices(
 
 export function createControlActivities(dependencies: ActivityDependencies = {}) {
   const services = createControlActivityServices(dependencies);
-  let documentServicesPromise: Promise<import("@opengeni/documents").DocumentServices> | null =
-    null;
-  const resolveDocumentServices = async () => {
-    documentServicesPromise ??= dependencies.documentServices
-      ? Promise.resolve(dependencies.documentServices)
-      : import("@opengeni/documents").then(async ({ createDocumentServices }) =>
-          createDocumentServices((await services()).settings),
-        );
-    return await documentServicesPromise;
-  };
+  const resolveDocumentServices = startOnce(
+    async (): Promise<import("@opengeni/documents").DocumentServices> => {
+      if (dependencies.documentServices) return dependencies.documentServices;
+      const { createDocumentServices } = await import("@opengeni/documents");
+      return createDocumentServices((await services()).settings);
+    },
+  );
   return createControlActivitiesFromServices(services, resolveDocumentServices);
 }

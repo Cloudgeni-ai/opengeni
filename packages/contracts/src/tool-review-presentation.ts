@@ -295,11 +295,14 @@ export function toolReviewFields(
   if (context?.email) {
     const email = toolReviewFields(context.email);
     const original = toolReviewFields(args, { ...context, email: undefined });
+    const html = differingHtmlMessage(context.email);
     const fields = [
       ...email.fields
         .filter(
           (field) =>
-            field.path !== "/contentSha256" && field.path !== "/htmlBody" && field.preview !== "",
+            field.path !== "/contentSha256" &&
+            (field.path !== "/htmlBody" || html !== undefined) &&
+            field.preview !== "",
         )
         .map((field) => ({
           ...field,
@@ -312,6 +315,9 @@ export function toolReviewFields(
                   .join(", ")
                   .slice(0, 240),
               }
+            : {}),
+          ...(field.path === "/htmlBody" && html
+            ? { label: "HTML message", preview: html.preview, truncated: html.truncated }
             : {}),
         })),
       ...original.fields.filter(
@@ -570,8 +576,9 @@ function linkTarget(raw: string): string | undefined {
  * destination the shown preview doesn't show in full is listed first: one
  * after the cut, one in markup the reader misjudges, one past the read limit.
  * However long the message, a person never approves a link they can't see.
+ * `spaceCells` also keeps the words of side-by-side table cells apart.
  */
-function plainText(content: string, contentType: unknown): ApiReading {
+function plainText(content: string, contentType: unknown, spaceCells = false): ApiReading {
   if (typeof contentType !== "string" || contentType.toLowerCase() !== "html")
     return { text: content };
   const html = content.slice(0, HTML_READ_LIMIT);
@@ -647,6 +654,7 @@ function plainText(content: string, contentType: unknown): ApiReading {
     else if (!closing && name === "br") block(LINE_BREAK);
     else if (/^(div|li|tr|ul|ol|table|section|article|header|footer)$/.test(name))
       block(BLOCK_BREAK);
+    else if (spaceCells && /^(td|th|dt|dd|dl|hr|pre|center)$/.test(name)) out += " ";
   }
   out += html.slice(index);
   closeLink();
@@ -691,6 +699,108 @@ function plainText(content: string, contentType: unknown): ApiReading {
     fitted: true,
     truncated: preview !== text || more > 0,
     targets: [...targets],
+    whole: text,
+  };
+}
+
+// Markup that only lays words out. Anything else (pictures, style sheets, form
+// fields, hidden or struck text, comments that some mail apps show) can make a
+// message read differently from its words.
+const PLAIN_HTML_TAG =
+  /^(html|head|body|meta|p|div|span|br|hr|a|b|strong|i|em|u|h[1-6]|ul|ol|li|dl|dt|dd|blockquote|pre|code|table|thead|tbody|tfoot|tr|td|th|font|center|small)$/;
+const PLAIN_HTML_ATTRIBUTE = /^(href|target|rel|lang|class|id|align|valign|charset|role)$/;
+const PLAIN_HTML_NUMBER = /^(border|cellpadding|cellspacing|colspan|rowspan)$/;
+const PLAIN_KEYWORD_STYLE = /^(font-weight|font-style|text-align|vertical-align|border-collapse)$/;
+const PLAIN_LENGTH_STYLE = /^(margin|padding)(-(top|right|bottom|left))?$/;
+// A negative or large length can move text out of sight or over other text.
+const SMALL_LENGTH =
+  /^(auto|0|\d{1,2}(\.\d{1,4})?(px|pt)|[0-4]?(\.\d{1,4})?(em|rem|ex)|\d(\.\d{1,4})?%)$/i;
+// Fonts that show letters as letters; others may show them as symbols.
+const PLAIN_FONT =
+  /^(-apple-system|aptos|arial|arial black|blinkmacsystemfont|calibri|cambria|consolas|courier|courier new|garamond|georgia|google sans|helvetica|helvetica neue|inherit|inter|lato|menlo|monaco|monospace|open sans|roboto|sans-serif|segoe ui|serif|system-ui|tahoma|times|times new roman|trebuchet ms|ui-monospace|ui-sans-serif|ui-serif|verdana)$/i;
+const HTML_DOCTYPE = /<!doctype html>/iy;
+
+function plainFonts(value: string): boolean {
+  return value.split(",").every((font) =>
+    PLAIN_FONT.test(
+      font
+        .trim()
+        .replace(/^(["'])(.*)\1$/, "$2")
+        .trim(),
+    ),
+  );
+}
+
+/** Whether a style declaration only spaces words or picks an ordinary font. */
+function plainStyle(declaration: string): boolean {
+  const colon = declaration.indexOf(":");
+  const property = declaration.slice(0, Math.max(0, colon)).trim().toLowerCase();
+  const value = declaration.slice(colon + 1).trim();
+  if (property === "font-family") return plainFonts(value);
+  if (PLAIN_KEYWORD_STYLE.test(property)) return /^([a-z-]+|[1-9]00)$/i.test(value);
+  return (
+    PLAIN_LENGTH_STYLE.test(property) &&
+    value.split(/\s+/).every((length) => SMALL_LENGTH.test(length))
+  );
+}
+
+/** Whether nothing but the words of an HTML message decides how it reads. */
+function plainHtml(html: string): boolean {
+  for (let index = html.indexOf("<"); index >= 0; index = html.indexOf("<", index)) {
+    HTML_DOCTYPE.lastIndex = HTML_TAG.lastIndex = index;
+    const doctype = HTML_DOCTYPE.exec(html);
+    if (doctype) {
+      index += doctype[0].length;
+      continue;
+    }
+    const tag = HTML_TAG.exec(html);
+    if (!tag || !PLAIN_HTML_TAG.test(tag[2]!.toLowerCase())) return false;
+    index += tag[0].length;
+    for (const [, rawName = "", rawValue = ""] of tag[3]!.matchAll(HTML_ATTRIBUTE)) {
+      const name = rawName.toLowerCase();
+      const value = /^["']/.test(rawValue) ? rawValue.slice(1, -1) : rawValue;
+      if (name === "style") {
+        const declarations = decodeHTMLAttribute(value)
+          .split(";")
+          .map((declaration) => declaration.trim())
+          .filter(Boolean);
+        if (!declarations.every(plainStyle)) return false;
+      } else if (name === "face") {
+        if (!plainFonts(decodeHTMLAttribute(value))) return false;
+      } else if (PLAIN_HTML_NUMBER.test(name)) {
+        if (!/^\d{0,2}$/.test(value)) return false;
+      } else if (name === "dir" ? !/^(ltr|auto)$/i.test(value) : !PLAIN_HTML_ATTRIBUTE.test(name))
+        return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * What an email's HTML part says, unless it surely reads like its plain text
+ * part. Most mail apps show the HTML part, so a person approving the email
+ * must see it; a link whose address the plain text leaves out counts as a
+ * difference, and so does markup that can change how the same words read.
+ */
+function differingHtmlMessage(email: {
+  textBody: string;
+  htmlBody: string;
+}): { preview: string; truncated: boolean } | undefined {
+  if (!email.htmlBody.trim()) return undefined;
+  const reading = plainText(email.htmlBody, "html", true);
+  const words = (value: string) => value.replace(INVISIBLE, "").replace(/\s+/g, " ").trim();
+  const sameWords =
+    email.htmlBody.length <= HTML_READ_LIMIT &&
+    words(reading.whole ?? "") === words(email.textBody) &&
+    (reading.targets ?? []).every((target) => showsTarget(email.textBody, target));
+  if (sameWords && plainHtml(email.htmlBody)) return undefined;
+  const text = reading.text || "No readable text";
+  return {
+    // Said first, because the words alone would look like a repeat.
+    preview: sameWords
+      ? `Same words, but pictures, styling or hidden parts can make it look different.\n\n${text}`
+      : text,
+    truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,
   };
 }
 
@@ -781,6 +891,8 @@ type ApiReading = {
   truncated?: boolean;
   /** Every link target in an HTML message, in order. */
   targets?: string[];
+  /** An HTML message's text before it was cut to its preview. */
+  whole?: string;
 };
 
 /** A message body: its text and how it is written ({ content, contentType }). */

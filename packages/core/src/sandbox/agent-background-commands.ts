@@ -175,6 +175,13 @@ export function agentBackgroundCommandDeps(
         backgroundChildrenStopped: command.backgroundChildrenStopped,
         ...(command.failure ? { failure: command.failure } : {}),
       });
+      // First, so a wait on the command ends now: the exchange below may take
+      // seconds, and its failure must not suppress committed events.
+      if (settlement && bus) {
+        await bus
+          .publish(args.workspaceId, args.sessionId, settlement.events)
+          .catch(() => undefined);
+      }
       if (command.outputReceipt && command.outcome === "exited" && command.exitCode !== null) {
         await recordConnectedCommandOutputConsumption(db, {
           accountId: args.accountId,
@@ -206,11 +213,6 @@ export function agentBackgroundCommandDeps(
             controlRpc: new NatsControlRpc(async () => bus.getRequestConnection()),
             controlTimeoutMs: CONNECTED_OUTPUT_RELEASE_TIMEOUT_MS,
           }).catch(() => undefined);
-      }
-      if (settlement && bus) {
-        await bus
-          .publish(args.workspaceId, args.sessionId, settlement.events)
-          .catch(() => undefined);
       }
       if (settlement) await signalBackgroundCommandWakes(settlement.wakes, args.wake);
     },

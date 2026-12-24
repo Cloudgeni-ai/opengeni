@@ -308,12 +308,21 @@ export type AppServerGatewayRunRequest = {
   versionId: string;
   digest: string;
   main: string;
-  /** The code, path -> UTF-8 source in base64 (the gateway caches the loaded isolate by app, version and digest). */
-  modules: Record<string, string>;
+  /**
+   * The code, path -> UTF-8 source in base64 (the gateway caches the loaded
+   * isolate by app, version and digest). Left out when the gateway may still
+   * hold this version's code: a gateway that doesn't answers 409 with
+   * `APP_SERVER_CODE_REQUIRED_CODE` without running anything, and the API
+   * sends the run again with it.
+   */
+  modules?: Record<string, string>;
   context: AppServerRunContext;
   request: { method: string; path: string; headers: Array<[string, string]>; bodyBase64: string };
   limits: { timeoutMs: number; cpuMs: number; responseBytes: number };
 };
+
+/** The gateway's 409 error code for a run that left out code the gateway doesn't hold. */
+export const APP_SERVER_CODE_REQUIRED_CODE = "code_required" as const;
 
 /** Gateway -> API: how the run ended. */
 export type AppServerGatewayRunResult = {
@@ -334,8 +343,6 @@ export const APP_SERVER_HOST_OPERATIONS = [
   "data.write",
   "fetch",
 ] as const;
-export type AppServerHostOperation = (typeof APP_SERVER_HOST_OPERATIONS)[number];
-
 export const AppServerHostRequest = z
   .object({
     op: z.enum(APP_SERVER_HOST_OPERATIONS),

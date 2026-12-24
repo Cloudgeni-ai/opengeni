@@ -230,36 +230,6 @@ export async function completeSelfServiceOrganizationSetupWithSignupNetwork(
   });
 }
 
-export async function ensureOrganizationUserSetupIntent(
-  db: Database,
-  input: {
-    organizationId: string;
-    actorSubjectId: string;
-    invitationId: string;
-    tokenDigest: string;
-    expiresAt: string;
-  },
-): Promise<{ status: "pending" | "completed" }> {
-  return await withRlsContext(
-    db,
-    { accountId: input.organizationId, workspaceId: null },
-    async (scopedDb) => {
-      await setSubjectRlsContext(scopedDb, input.actorSubjectId);
-      const [row] = await rawRows<{ result: unknown }>(
-        scopedDb,
-        sql`select ensure_organization_user_setup_intent(
-          ${JSON.stringify(input)}::jsonb
-        ) as result`,
-      );
-      const result = row?.result as { status?: unknown } | undefined;
-      if (result?.status !== "pending" && result?.status !== "completed") {
-        throw new Error("Organization user setup intent returned an invalid result");
-      }
-      return { status: result.status };
-    },
-  );
-}
-
 export type OrganizationUserSetupDeliveryClaim =
   | {
       claimed: false;

@@ -60,13 +60,10 @@ import { useLiquidGlass } from "./scroll-edge";
 import { KeyboardLiftColumn, useNativeKeyboardFrame } from "./keyboard-frame";
 import { TurnFeedbackButtons, useTurnRatings, type TurnFeedbackTarget } from "./feedback";
 import { Button } from "./controls";
-import {
-  ApprovalStrip,
-  HumanInputCard,
-  useApprovalStripCollapse,
-  type ApprovalStripProps,
-  type HumanInputCardProps,
-} from "./decisions";
+import { ApprovalStrip } from "./decisions";
+import { HumanInputCard, type HumanInputCardProps } from "./decisions/question-card";
+import { useApprovalStripCollapse } from "./decisions/strip-parts";
+import { type ApprovalStripProps } from "./decisions/messages";
 import { NativeMessageAttachments } from "./message-attachments";
 import { QueueDock } from "./queue-dock";
 import {
@@ -83,7 +80,8 @@ import type {
   ChatSession as Session,
   SessionBackgroundCommand,
 } from "@opengeni/sdk";
-import { MessageTimeline, type NativeMessageTimelineProps } from "./message-timeline";
+import { MessageTimeline } from "./message-timeline";
+import { type NativeMessageTimelineProps } from "./message-timeline/types";
 import { useNativeInChatConnect, type NativeInChatConnectOptions } from "./in-chat-connect";
 import {
   personalMachineUseIntent,
@@ -124,6 +122,7 @@ export interface NativeSessionScreenProps extends Omit<
           SessionComposerProps,
           | "renderLeading"
           | "options"
+          | "optionsPending"
           | "header"
           | "placeholder"
           | "onAttach"
@@ -466,6 +465,8 @@ function SessionScreenBody({
   );
   const status = controller.sessionStatus;
   const paused = queue.effectiveControl?.state === "paused";
+  // Known without a layout, so the composer makes the card's room at once.
+  const approvalsShown = approvals.length > 0 && approvalsDecidable(status);
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
   const busy =
     composer.sending || composer.pausing || composer.resuming || composer.stopping === true;
@@ -633,6 +634,7 @@ function SessionScreenBody({
         />
         {(renderComposer ?? renderSharedComposer)({
           floating: true,
+          aboveVisible: approvalsShown,
           // The timeline draws the scroll-edge fade under its floating controls.
           scrollEdge: false,
           // The lifted room already clears the keyboard.
@@ -677,6 +679,7 @@ function SessionScreenBody({
           onPasteImages: (files) => void attachments.addFiles(files),
           renderLeading: composerSlots?.renderLeading,
           options: composerSlots?.options,
+          optionsPending: composerSlots?.optionsPending,
           placeholder: composerSlots?.placeholder,
           bottomInset: bottomInset,
           keyboardBottomOffset: keyboardBottomOffset,
@@ -758,7 +761,7 @@ function SessionScreenBody({
                 onReviewAnnotations={setQueuedReview}
               />
               {/* The pause's other approvals stay up while a decision resumes the turn. */}
-              {approvals.length > 0 && approvalsDecidable(status) ? (
+              {approvalsShown ? (
                 <ApprovalStrip
                   approvals={approvals}
                   collapsed={approvalsFolded}

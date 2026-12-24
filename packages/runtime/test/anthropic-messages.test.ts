@@ -3,15 +3,18 @@ import { Agent, Runner, tool, setTracingDisabled, type ModelRequest } from "@ope
 import { z } from "zod";
 import { configuredProviders, type ResolvedModelProvider } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
 import {
-  AnthropicMessagesModel,
+  AnthropicContextWindowError,
   AnthropicProviderRejection,
-  anthropicMessages,
-  anthropicResponse,
-  anthropicSse,
-  buildAnthropicRequest,
-} from "../src/anthropic-messages";
+  AnthropicSchemaEnforcementError,
+} from "../src/anthropic-messages/errors";
+import { anthropicMessages } from "../src/anthropic-messages/messages";
+import { anthropicResponse } from "../src/anthropic-messages/response";
+import { anthropicSse } from "../src/anthropic-messages/sse";
+import { buildAnthropicRequest } from "../src/anthropic-messages/request";
 import { isModelCallFetch } from "../src/model-provider-transport";
+import { classifyModelProviderFailure } from "../src/model-provider-failure";
 import { AnthropicRequestError } from "../src/anthropic-request-error";
 import {
   isProviderStreamFailure,
@@ -20,10 +23,8 @@ import {
 } from "../src/provider-stream-failure";
 import { projectHistoryForProvider } from "../src/provider-history-adapter";
 import { MultiProviderModelProvider } from "../src/model-provider-routing";
-import {
-  buildCompactionReplacementHistory,
-  EmptyCompactionSummaryError,
-} from "../src/context-compaction";
+import { buildCompactionReplacementHistory } from "../src/compaction/replacement";
+import { EmptyCompactionSummaryError } from "../src/compaction/errors";
 import { skillCatalogContextItem, workspaceGovernanceContextItem } from "@opengeni/contracts";
 
 setTracingDisabled(true);
@@ -79,6 +80,73 @@ test.each(["low", "medium", "high", "xhigh", "max"] as const)(
       expect(body.thinking).toEqual({ type: "adaptive", display: "summarized" });
       expect(body.output_config.effort).toBe(effort);
       expect(body.max_tokens).toBe(128_000);
+    }
+  },
+);
+
+test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+  "%s sends adaptive thinking, its efforts, 128K output and the 1M and thinking-binding betas",
+  async (id) => {
+    const send = async (model: string, kind: "api-key" | "oauth", req: ModelRequest) => {
+      let body: any;
+      let betas: string[] = [];
+      const bound = new AnthropicMessagesModel(
+        {
+          ...provider,
+          anthropic: {
+            auth: kind,
+            cacheTtl: "5m",
+            maxOutputTokens: 128_000,
+            streamIdleTimeoutMs: 600_000,
+            ...(kind === "oauth"
+              ? {
+                  identity: {
+                    accountUuid: "10000000-0000-4000-8000-000000000001",
+                    deviceId: "a".repeat(64),
+                  },
+                }
+              : {}),
+          },
+        },
+        model,
+        (async (_url, init) => {
+          body = JSON.parse(String(init?.body));
+          betas = (new Headers(init?.headers).get("anthropic-beta") ?? "").split(",");
+          return Response.json(response([{ type: "text", text: "Done" }]));
+        }) as typeof fetch,
+      );
+      await bound.getResponse(req);
+      return { body, betas };
+    };
+    for (const kind of ["api-key", "oauth"] as const) {
+      for (const effort of ["low", "medium", "high", "xhigh", "max"] as const) {
+        const req = request([
+          { role: "user", content: "Plan" },
+          { role: "assistant", content: "Starting" },
+          { role: "user", content: "Continue" },
+          { role: "system", content: "A background check finished." },
+        ] as ModelRequest["input"]);
+        req.modelSettings = { reasoning: { effort } };
+        const { body, betas } = await send(id, kind, req);
+        expect(body.model).toBe(id);
+        expect(body.thinking).toEqual({
+          type: "adaptive",
+          display: "summarized",
+          block_binding: { prefix_mismatch_behavior: "drop_block" },
+        });
+        expect(body.output_config).toEqual({ effort });
+        expect(body.max_tokens).toBe(128_000);
+        expect(body.messages.some((message: any) => message.role === "system")).toBe(true);
+        expect(betas).toContain("context-1m-2025-08-07");
+        expect(betas).toContain("thinking-binding-controls-2026-08-01");
+        expect(betas).toContain("mid-conversation-system-2026-04-07");
+        expect(betas.includes("oauth-2025-04-20")).toBe(kind === "oauth");
+        // The 5.5 sibling's request differs only in the model id (a
+        // subscription body also carries random request identifiers).
+        const sibling = await send(id.replace("5-6", "5-5"), kind, req);
+        expect(sibling.betas).toEqual(betas);
+        if (kind === "api-key") expect({ ...sibling.body, model: id }).toEqual(body);
+      }
     }
   },
 );
@@ -1018,7 +1086,7 @@ describe("Claude full-history Messages adapter", () => {
 
   test("output-limit and paused tool calls are still refused, with the response shape as detail", async () => {
     const { agentRunFailurePayload } =
-      await import("../../../apps/worker/src/activities/agent-turn/errors");
+      await import("../../../apps/worker/src/activities/agent-turn/errors/failure-payload");
     const call = { type: "tool_use", id: "x", name: "run", input: {} };
     for (const stop of ["max_tokens", "pause_turn"]) {
       const model = new AnthropicMessagesModel(provider, "claude", (async () =>
@@ -1357,6 +1425,121 @@ test("an empty refusal is a terminal policy rejection in the JSON response", asy
   expect(error.message).not.toContain("synthetic-private-value");
 });
 
+test("a structured output that never matched its schema fails with its own error", async () => {
+  const { agentRunFailurePayload } =
+    await import("../../../apps/worker/src/activities/agent-turn/errors/failure-payload");
+  const partial = { type: "text", text: '{"name": "private-partial' };
+  const stop = "schema_enforcement_failed";
+  const bodies: Record<string, () => Response> = {
+    json: () => Response.json(response([partial], stop), { headers: { "request-id": "req_test" } }),
+    empty: () => Response.json(response([], stop), { headers: { "request-id": "req_test" } }),
+    stream: () => stream(events([partial], stop)),
+    // The block that failed its schema can stay open on a stream.
+    openBlock: () =>
+      stream(events([partial], stop).filter((event: any) => event.type !== "content_block_stop")),
+  };
+  for (const [name, answer] of Object.entries(bodies)) {
+    let requests = 0;
+    const model = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () => {
+      requests++;
+      return answer();
+    }) as typeof fetch);
+    const req = request();
+    req.outputType = {
+      type: "json_schema",
+      name: "person",
+      strict: true,
+      schema: {
+        type: "object",
+        properties: { name: { type: "string" } },
+        required: ["name"],
+        additionalProperties: false,
+      },
+    };
+    const streamed = name === "stream" || name === "openBlock";
+    const error = await (streamed ? collect(model, req) : model.getResponse(req)).catch(
+      (caught) => caught,
+    );
+    expect(error).toBeInstanceOf(AnthropicSchemaEnforcementError);
+    expect(error).toMatchObject({
+      code: "anthropic_schema_enforcement_failed",
+      requestId: "req_test",
+      detail: `stop_reason ${stop}; blocks ${name === "empty" ? "none" : "text"}`,
+    });
+    expect(requests).toBe(1);
+    const payload = agentRunFailurePayload(error);
+    expect(payload).toMatchObject({
+      error: "Claude could not produce output that matches the requested schema",
+      code: "anthropic_schema_enforcement_failed",
+      retryable: false,
+      requestId: "req_test",
+    });
+    expect(JSON.stringify(payload)).not.toContain("private-partial");
+  }
+  // Any other unknown stop reason keeps the generic error.
+  const other = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () =>
+    Response.json(response([partial], "future_reason"))) as typeof fetch);
+  const error = await other.getResponse(request()).catch((caught) => caught);
+  expect(error).not.toBeInstanceOf(AnthropicSchemaEnforcementError);
+  expect(error.message).toBe("Claude response did not finish: future_reason");
+});
+
+test.each([false, true])(
+  "an answer that reached the end of the context window is an overflow (stream=%s)",
+  async (streamed) => {
+    const stop = "model_context_window_exceeded";
+    for (const content of [[], [{ type: "text", text: "private-partial" }]]) {
+      let requests = 0;
+      const model = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () => {
+        requests++;
+        return streamed ? stream(events(content, stop)) : Response.json(response(content, stop));
+      }) as typeof fetch);
+      const error = await (
+        streamed ? collect(model, request()) : model.getResponse(request())
+      ).catch((caught) => caught);
+      expect(error).toBeInstanceOf(AnthropicContextWindowError);
+      expect(error.message).not.toContain("private-partial");
+      expect(classifyModelProviderFailure(error)).toMatchObject({
+        failureClass: "context_overflow",
+      });
+      expect(requests).toBe(1);
+    }
+  },
+);
+
+test.each([true, false])(
+  "a tool call cut off by the context window is an overflow (block closed=%s)",
+  async (closed) => {
+    const [start, open, close, , stop] = events(
+      [{ type: "tool_use", id: "toolu_cut", name: "write", input: {} }],
+      "model_context_window_exceeded",
+    );
+    const model = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () =>
+      stream([
+        start,
+        open,
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '{"path":"private-partial' },
+        },
+        ...(closed ? [close] : []),
+        {
+          type: "message_delta",
+          delta: { stop_reason: "model_context_window_exceeded" },
+          usage: { output_tokens: 9 },
+        },
+        stop,
+      ])) as typeof fetch);
+    const error = await collect(model, request()).catch((caught) => caught);
+    expect(error).toBeInstanceOf(AnthropicContextWindowError);
+    expect(JSON.stringify(error)).not.toContain("private-partial");
+    expect(classifyModelProviderFailure(error)).toMatchObject({
+      failureClass: "context_overflow",
+    });
+  },
+);
+
 test.each([false, true])(
   "the Agents SDK cannot execute a tool from refused output (stream=%s)",
   async (streamed) => {
@@ -1626,7 +1809,7 @@ test("forced tool selection suppresses incompatible adaptive thinking", () => {
 
 test("HTTP and SSE rate limits preserve retry timing without leaking response data", async () => {
   const { providerRetryAfterMs } =
-    await import("../../../apps/worker/src/activities/agent-turn/errors");
+    await import("../../../apps/worker/src/activities/agent-turn/errors/provider-errors");
   for (const streamed of [false, true]) {
     const headers = { "retry-after": "120", "set-cookie": "private-cookie" };
     const model = new AnthropicMessagesModel(provider, "claude-test", (async () =>
@@ -1717,7 +1900,7 @@ test("stream authentication failures remain permanent rather than becoming retry
 
 test("HTTP and SSE provider type/message reach turn.failed detail without retaining the body or request", async () => {
   const { agentRunFailurePayload } =
-    await import("../../../apps/worker/src/activities/agent-turn/errors");
+    await import("../../../apps/worker/src/activities/agent-turn/errors/failure-payload");
   for (const streamed of [false, true]) {
     const envelope = {
       type: "error",
@@ -1757,7 +1940,7 @@ test("HTTP and SSE provider type/message reach turn.failed detail without retain
 
 test("provider diagnostics are UTF-8 bounded and malformed/non-JSON bodies retain status only", async () => {
   const { agentRunFailurePayload } =
-    await import("../../../apps/worker/src/activities/agent-turn/errors");
+    await import("../../../apps/worker/src/activities/agent-turn/errors/failure-payload");
   for (const body of [
     JSON.stringify({ error: { type: "invalid_request_error", message: "💥".repeat(4000) } }),
     "private HTML error",

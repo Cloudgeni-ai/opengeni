@@ -5,7 +5,7 @@ enforcement, and what changed from the original proposal.
 
 ### Implemented turn-time boundary (M3)
 
-`resolveAgentToolFamilies` in `packages/contracts/src/agent-config.ts` is the
+`resolveAgentToolFamilies` in `packages/contracts/src/agent-config/` is the
 shared gate for configured sessions. Worker preparation filters Skill tools,
 model listing, first-party selections and built-in files/docs servers; runtime
 construction filters human input, hosted search and image/video tools. SuperGrok
@@ -68,7 +68,7 @@ showed the consequences:
 - Nobody can see the effective tool set or prompt; agents asked the model.
 - About 9k tokens of fixed system text (the operational contract in
   `packages/runtime/src/operational-instructions.ts` plus CORE in
-  `packages/runtime/src/index.ts`) describe goals, Knowledge, subagents, Sites,
+  `packages/runtime/src/agent/session-instructions.ts`) describe goals, Knowledge, subagents, Sites,
   artifacts, and Connected Machines whether or not the session has them.
 - Workspace `agentInstructions` (the white-label identity) is silently ignored once any
   instruction policy is active (`governance-model.ts` →
@@ -201,7 +201,7 @@ Rules:
    names a setup tool only when the agent has it.
 2. **Selectable capabilities** (each owns its tools and, where it has one, its
    prompt module). The single source of truth is the registry in
-   `packages/contracts/src/agent-config.ts`; a test maps every first-party tool.
+   `packages/contracts/src/agent-config/`; a test maps every first-party tool.
 
 | Capability | Tools | In `"none"` |
 | --- | --- | --- |
@@ -244,7 +244,7 @@ Rules:
 
 The current system text is the operational contract
 (`packages/runtime/src/operational-instructions.ts`, ~28.8k chars), CORE
-(`coreInstructions()` in `packages/runtime/src/index.ts`, ~5.9k), and the default
+(`coreInstructions()` in `packages/runtime/src/agent/session-instructions.ts`, ~5.9k), and the default
 template (`DEFAULT_AGENT_INSTRUCTIONS` in `packages/config/src/index.ts`, ~1.4k).
 Read in full, it falls into four buckets:
 
@@ -384,7 +384,7 @@ privacy semantics are unchanged.
   correct for a per-tenant workspace and is documented as part of the boundary.
 - **Knowledge scope already follows privacy.** Private tasks author personal
   Knowledge and shared tasks author workspace Knowledge (CORE text and the
-  learning-scope derivation in `packages/core/src/domain/sessions.ts`), so
+  learning-scope derivation in `packages/core/src/domain/sessions/`), so
   `memoryScope` adds nothing and is retired as a derived value.
 - **Existing white-label templates.** Workspaces whose `agentInstructions`
   replaced the whole default template (including its `{{core}}` marker) are read

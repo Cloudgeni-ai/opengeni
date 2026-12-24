@@ -6,7 +6,7 @@ import {
   classifyProviderAccountRefusalResponse,
   classifyProviderQuotaError,
 } from "../src/provider-quota";
-import { CompactionProviderResponseError } from "../src/context-compaction";
+import { CompactionProviderResponseError } from "../src/compaction/errors";
 
 const BYOK_MESSAGE =
   "No endpoints found that can be served by your own provider keys. This workspace is restricted to BYOK capacity and has no provider key eligible for this request. Add provider keys at https://openrouter.ai/workspaces/default/byok";

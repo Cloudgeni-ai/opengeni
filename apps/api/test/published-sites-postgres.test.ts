@@ -45,7 +45,6 @@ import {
   replacePersonalGitHubRepositorySelections,
   readSitePlatformTotals,
   readSessionUsageLimit,
-  recordSitePlatformUsage,
   releaseSiteRuntimeConversationStart,
   reserveSiteRuntimeConversationWork,
   settleSiteRuntimeConversationSpend,
@@ -77,6 +76,7 @@ import {
   SITE_EFFECT_CONCURRENCY,
   sitePublishingEffects,
 } from "../src/site-publishing/service";
+import { recordSitePlatformUsage } from "../../../packages/db/test/helpers/workspace-rows";
 
 // Published Sites run the real management, sign-in and site-runtime routes
 // against PostgreSQL as the restricted application role. The gateway is played
@@ -3388,8 +3388,8 @@ test("a viewer's own conversation serves the composer draft, queue and human-inp
   expect(code(missingRequest)).not.toBe("site_operation_unsupported");
 
   // A reconnecting stream resumes after the gateway-forwarded Last-Event-ID.
-  const firstEventId = async (headers: Record<string, string> = {}) => {
-    const response = await f.gatewayRaw(site.host, "GET", `${conversation}/events/stream`, {
+  const firstEventId = async (headers: Record<string, string> = {}, query = "") => {
+    const response = await f.gatewayRaw(site.host, "GET", `${conversation}/events/stream${query}`, {
       visitor,
       headers,
     });
@@ -3414,6 +3414,9 @@ test("a viewer's own conversation serves the composer draft, queue and human-inp
   const fromStart = await firstEventId();
   expect(fromStart).not.toBeNull();
   expect(await firstEventId({ "last-event-id": String(fromStart) })).toBeGreaterThan(fromStart!);
+  expect(await firstEventId({ "last-event-id": String(fromStart) }, "?after=0")).toBeGreaterThan(
+    fromStart!,
+  );
 }, 60_000);
 
 test("a viewer's event stream and pages carry only the Site-safe projection", async () => {

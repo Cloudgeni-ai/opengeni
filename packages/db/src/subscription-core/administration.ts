@@ -29,7 +29,8 @@ import {
   subscriptionConnectionEffectiveLastError,
   subscriptionConnectionEffectiveStatus,
 } from "../subscription-core-repository";
-import { organizationAdministeredConnection } from "./access";
+import { organizationAdministeredConnection, type SubscriptionCoreAccessAudit } from "./access";
+import { auditSubscriptionCoreEnabledChange } from "./access-audit";
 import { SubscriptionCoreError } from "./errors";
 import {
   lockSubscriptionSettings,
@@ -835,18 +836,31 @@ function wakeFor(
  * conflicting stale version returns the current one. A connection has one
  * switch (D-50): organization administrators may toggle any shared
  * connection, a workspace's administrators their workspace's own (the
- * connection write policy decides).
+ * connection write policy decides). With `audit`, a change writes one
+ * `subscription_connection.enabled_changed` entry in the same transaction.
  */
 export async function setSubscriptionCoreAllocator(
   db: Database,
   provider: SubscriptionCoreProvider,
-  input: SubscriptionCoreAdministration & {
-    connectionId: string;
-    enabled: boolean;
-    expectedVersion: number;
-  },
+  input: SubscriptionCoreAdministration &
+    SubscriptionCoreAccessAudit & {
+      connectionId: string;
+      enabled: boolean;
+      expectedVersion: number;
+    },
 ): Promise<{ result: SubscriptionCoreAllocatorResult; wake: SubscriptionCoreWake | null }> {
   return await withAdministration(db, input, async (tx) => {
+    const changed = async (id: string, ownership: "personal" | "shared", version: number) => {
+      if (input.audit)
+        await auditSubscriptionCoreEnabledChange(tx, provider, input.audit, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          connectionId: id,
+          ownership,
+          enabled: input.enabled,
+          version,
+        });
+    };
     const personal = await managePersonalConnection(
       tx,
       provider,
@@ -856,6 +870,8 @@ export async function setSubscriptionCoreAllocator(
       input.enabled,
       input.expectedVersion,
     );
+    if (personal?.kind === "updated")
+      await changed(personal.id, "personal", Number(personal.allocatorVersion));
     if (personal)
       return {
         result: { ...personal, allocatorUpdatedAt: date(personal.allocatorUpdatedAt) },
@@ -916,6 +932,7 @@ export async function setSubscriptionCoreAllocator(
     }
     // The update policy hides a connection this subject may not manage.
     if (!updated) return { result: { kind: "not_found" }, wake: null };
+    await changed(current.id, "shared", Number(updated.allocator_version));
     return {
       result: projection(
         "updated",

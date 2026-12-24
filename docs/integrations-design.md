@@ -18,7 +18,7 @@ Three layers, kept distinct throughout this doc:
 
 ## 2. The `connections` model
 
-One table is the spine for all external credentials, declared in `packages/db/src/schema.ts` following house style (camelCase fields → snake_case columns, `accountId` + `workspaceId` on every workspace-scoped table for RLS), with SQL migration `0039_connections.sql` in `packages/db/drizzle/` including the standard `ENABLE`/`FORCE ROW LEVEL SECURITY` + `workspace_isolation` policy via `opengeni_private.workspace_rls_visible(account_id, workspace_id)` and a `current_schema()` guard (embed-schema compatible).
+One table is the spine for all external credentials, declared in `packages/db/src/schema/connections.ts` following house style (camelCase fields → snake_case columns, `accountId` + `workspaceId` on every workspace-scoped table for RLS), with SQL migration `0039_connections.sql` in `packages/db/drizzle/` including the standard `ENABLE`/`FORCE ROW LEVEL SECURITY` + `workspace_isolation` policy via `opengeni_private.workspace_rls_visible(account_id, workspace_id)` and a `current_schema()` guard (embed-schema compatible).
 
 ```
 connections
@@ -140,8 +140,9 @@ reports `not_authorized`.
 proves which flow a callback belongs to, not who opened the consent link, so a
 person could otherwise start a Gmail connection and send the provider's consent
 link to someone else, whose mailbox would then land in the starter's
-workspace. MCP OAuth (including the Gmail, Drive and Calendar connectors) and
-Integration Definition OAuth therefore sign a `browserProof` into their state
+workspace. MCP OAuth (including the Gmail, Drive and Calendar connectors),
+Integration Definition OAuth, the Slack bot install, Fiken, social accounts and
+the GitHub App's owner sign-in therefore sign a `browserProof` into their state
 (`apps/api/src/integrations/oauth-browser-binding.ts`):
 
 - `cookie`: a start from a signed-in browser sets a random HttpOnly,
@@ -152,7 +153,7 @@ Integration Definition OAuth therefore sign a `browserProof` into their state
 - `session`: the desktop app's consent finishes in the person's own browser,
   and a native app credential arrives as a bearer, so neither can carry the
   cookie. That callback browser must be signed in to Opengeni as the starter.
-  When it is not signed in at all, the callback (MCP OAuth, provider OAuth or
+  When it is not signed in at all, the callback (any of the flows above, or
   Nango connect) consumes nothing and sends the browser to
   `/connect-continue?next=<the same callback>`: the auth gate asks for one
   sign-in, then the page replays the callback, which now finishes. A browser
@@ -190,7 +191,9 @@ attempt is claimed, nonce consumed or code exchanged, so the starter can still
 finish. A refused MCP callback returns to Opengeni's own integrations page
 rather than an external `returnUrl`; a refused provider connect attempt returns
 to the attempt's `returnUrl`, which for a signed-in starter is on this
-deployment. A state minted before the proof existed is
+deployment. A refused GitHub App sign-in shows its own page. GitHub's install
+stage links nothing and only leads to the owner sign-in, so it carries no check
+of its own. A state minted before the proof existed is
 honoured for its ten-minute life during a rolling deploy.
 
 Connect attempts started by a signed-in person (browser session or native app
@@ -211,7 +214,7 @@ and [Google Drive](google-drive.md).
 
 ## 3. Credential encryption
 
-Reuse the existing AES-256-GCM envelope: `encryptEnvironmentValue`/`decryptEnvironmentValue` in `packages/db/src/environment-crypto.ts` (current lossless format `v2:<base64 iv>:<base64 ciphertext||tag>`, with historical `v1` reads retained), keyed by `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` via `environmentsEncryptionKeyBytes` in `packages/config/src/index.ts`. No new key. Unlike capability headers (per-header ciphertext map), `connections.credential_encrypted` stores **one JSON bundle**:
+Reuse the existing AES-256-GCM envelope: `encryptEnvironmentValue`/`decryptEnvironmentValue` in `packages/db/src/environment-crypto.ts` (current lossless format `v2:<base64 iv>:<base64 ciphertext||tag>`, with historical `v1` reads retained), keyed by `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` via `environmentsEncryptionKeyBytes` in `packages/config/src/settings/environment-access.ts`. No new key. Unlike capability headers (per-header ciphertext map), `connections.credential_encrypted` stores **one JSON bundle**:
 
 ```json
 {
@@ -232,7 +235,7 @@ The single seam where a connection becomes request-auth material. Two halves:
 
 **DB-backed resolver** (mirrors the Codex pattern in `packages/db/src/codex-token-resolver.ts` exactly): decrypt-read accessor scoped for run use; refresh via OAuth `refresh_token` grant against the stored AS token endpoint; **`(id, version)` CAS** on write with `version + 1` (losers of a cross-process race re-read and adopt the winner's tokens — refresh tokens rotate and can be one-time-use); process-local single-flight keyed `id:version`.
 
-**Runtime injection** — a custom `fetch` on `MCPServerStreamableHttp`, NOT static `requestInit.headers`. Rationale: `mcpServerRequestInit` in `packages/runtime/src/index.ts` is awaited once at construction, so static headers cannot refresh mid-run; the SDK's custom-fetch seam is already proven by the Codex Apps sanitizing fetch. Contract:
+**Runtime injection** — a custom `fetch` on `MCPServerStreamableHttp`, NOT static `requestInit.headers`. Rationale: `mcpServerRequestInit` in `packages/runtime/src/mcp/request-auth.ts` is awaited once at construction, so static headers cannot refresh mid-run; the SDK's custom-fetch seam is already proven by the Codex Apps sanitizing fetch. Contract:
 
 ```ts
 type ResolveConnectionCredentialResult =
@@ -256,7 +259,7 @@ type ResolveConnectionCredentialResult =
     };
 ```
 
-`PrepareToolsOptions` gains `resolveCredential` and `onAuthNeeded`; `prepareAgentTools` composes a broker fetch for servers carrying a `connectionRef`: resolve → inject headers → on 401 force-refresh once and retry → on 403 `insufficient_scope` emit `auth_needed` (§6). Wired from the worker (`apps/worker/src/activities/agent-turn/tool-environment.ts`) alongside `onRuntimeEvent`.
+`PrepareToolsOptions` gains `resolveCredential` and `onAuthNeeded`; `prepareAgentTools` composes a broker fetch for servers carrying a `connectionRef`: resolve → inject headers → on 401 force-refresh once and retry → on 403 `insufficient_scope` emit `auth_needed` (§6). Wired from the worker (`apps/worker/src/activities/agent-turn/tool-environment/`) alongside `onRuntimeEvent`.
 
 Broker rules:
 
@@ -264,7 +267,7 @@ Broker rules:
 - Failure is data, not throw: `auth_needed` flows into §6; a dead credential is user-recoverable, never a turn crash.
 - Every resolve updates `last_used_at` and emits an audit record (connection id, run id, outcome — never token material).
 - 403 step-up must NOT poison good credentials: `insufficient_scope` does not flip status to `needs_reauth`; only an unusable refresh grant does.
-- Settings carry only `connectionRef` (non-secret pointer); the `mcpServers` entry schema in `packages/config/src/index.ts` gains an optional `connectionRef { connectionId?, providerDomain, kind?, scopes?, resource?, subjectScope? }`.
+- Settings carry only `connectionRef` (non-secret pointer); the `mcpServers` entry schema in `packages/config/src/settings/schema.ts` gains an optional `connectionRef { connectionId?, providerDomain, kind?, scopes?, resource?, subjectScope? }`.
 
 The broker passes resolved connection credentials directly to the outbound request rather than deliberately copying them into session configuration, events, run state, or Temporal inputs. Opengeni does not heuristically scan or rewrite arbitrary provider, user, agent, or tool content if that content contains credential-shaped text; internal persisted and model-visible data remains exact.
 
@@ -476,11 +479,11 @@ MCP server settings entries carry the optional `connectionRef` (§4). Behavior w
 - **Tool call time:** the call short-circuits before any network I/O; a `tool.auth_needed` session event is published, and the model receives an MCP error result (`isError: true`, "Authentication required — a connection link was posted to the session") so it can adapt. The turn continues; **this is not a `session.requiresAction` pause** (approval gates persist run state and block; a missing connection is a tool-level condition). If product later wants blocking OAuth, that's an explicit extension.
 - **Connect/tools-list time:** credential-backed servers are best-effort: publish the authorization-needed event and skip the unavailable server while the turn continues. The Gmail REST bridge preserves the broker's reason at startup as well as tool-call time. Ambient startup notices remain in diagnostics to avoid repeated consent prompts during unrelated work. When a needed personal integration lacks tools, the agent can post an authorization request. Connect uses the initiating user's own account; sharing a conversation never grants another participant access to it. Concrete tool-call authority failures resolve by exact server identity.
 
-Event: `"tool.auth_needed"` added to `SessionEventType` in `packages/contracts/src/index.ts` AND the hand-written mirror in `packages/sdk/src/types.ts` (parity test pins them), plus the structural flush set in `apps/worker/src/activities/streaming.ts` so the chip appears promptly. Payload: `{ serverId, toolName?, providerDomain, connectionId?, reason, scopes?, resource?, authorizationUrl?, subjectId? }` — no verifiers, secrets, or raw provider responses; `authorizationUrl` only when free of secret material. Timeline projection (`packages/react/src/timeline/projection.ts`) renders a waiting-tone notice with a Connect action; copy is plain language (provider name + "needs a connection"/"needs additional access") — no kind enums, no "CIMD"/"DCR", no status slugs.
+Event: `"tool.auth_needed"` added to `SessionEventType` in `packages/contracts/src/sessions/event-types.ts` AND the hand-written mirror in `packages/sdk/src/types.ts` (parity test pins them), plus the structural flush set in `apps/worker/src/activities/streaming.ts` so the chip appears promptly. Payload: `{ serverId, toolName?, providerDomain, connectionId?, reason, scopes?, resource?, authorizationUrl?, subjectId? }` — no verifiers, secrets, or raw provider responses; `authorizationUrl` only when free of secret material. Timeline projection (`packages/react/src/timeline/projection.ts`) renders a waiting-tone notice with a Connect action; copy is plain language (provider name + "needs a connection"/"needs additional access") — no kind enums, no "CIMD"/"DCR", no status slugs.
 
 ## 7. Access control
 
-New permissions `connections:read` (metadata/status only — never secrets) and `connections:write` (create/update/delete/revoke/start-OAuth), added in all three places the permission registry lives: `Permission` in `packages/contracts/src/index.ts`, `KNOWN_PERMISSIONS` in `packages/sdk/src/types.ts`, `allWorkspacePermissions` in `packages/db/src/index.ts` (SDK parity/coverage tests enforce this). `workspace:admin` implies both, per `hasPermission` semantics in `packages/core/src/access/index.ts`.
+New permissions `connections:read` (metadata/status only — never secrets) and `connections:write` (create/update/delete/revoke/start-OAuth), added in all three places the permission registry lives: `Permission` in `packages/contracts/src/permissions.ts`, `KNOWN_PERMISSIONS` in `packages/sdk/src/types.ts`, `allWorkspacePermissions` in `packages/db/src/workspaces/authority.ts` (SDK parity/coverage tests enforce this). `workspace:admin` implies both, per `hasPermission` semantics in `packages/core/src/access/index.ts`.
 
 Subject-ownership is enforced in helper predicates + domain logic (DB RLS is account/workspace-scoped and cannot see the caller subject): readers see shared rows plus their own subject rows; admins may revoke subject-owned rows but not use them or read beyond provider + status; the broker re-checks at resolve time.
 
@@ -499,7 +502,7 @@ Route module `registerConnectionRoutes` in a new `apps/api/src/routes/` file, re
 - `POST /v1/workspaces/:workspaceId/connections/oauth/start` — `connections:write`; runs DISCOVER+REGISTER, mints signed state, returns the browser authorize URL.
 - `GET /v1/integrations/oauth/callback` and `GET /v1/integrations/oauth/client-metadata.json` — added to the exact-path public exemptions in `apps/api/src/http/auth.ts` (alongside the GitHub callbacks). Only these two paths; no broad `/v1/integrations/*` exemption.
 
-Config additions in `packages/config/src/index.ts`: `integrationsEnabled` (`EnvBoolean.default(false)`, env `OPENGENI_INTEGRATIONS_ENABLED`), `integrationsStateSecret` (required when enabled outside local dev), `integrationsAllowPrivateNetworkTargets` (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, default false), and `integrationsOauthClientsJson` (`OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON`, operator pre-registered clients keyed by AS issuer/URL; each entry may set `sendResourceParameter: false`). Boot validation: enabled + managed mode ⇒ `publicBaseUrl` present and HTTPS.
+Config additions in `packages/config/src/settings/integration-fields.ts`: `integrationsEnabled` (`EnvBoolean.default(false)`, env `OPENGENI_INTEGRATIONS_ENABLED`), `integrationsStateSecret` (required when enabled outside local dev), `integrationsAllowPrivateNetworkTargets` (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, default false), and `integrationsOauthClientsJson` (`OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON`, operator pre-registered clients keyed by AS issuer/URL; each entry may set `sendResourceParameter: false`). Boot validation: enabled + managed mode ⇒ `publicBaseUrl` present and HTTPS.
 
 ## 9. UX surfaces (built in I3; contract fixed here)
 
@@ -527,7 +530,7 @@ the current DNS/IP/SSRF and redirect policy. Auth-gated rows carry one of:
 
 | Site                                                        | Plan                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `capability_installations.config.headersEncrypted`          | Kept for legacy/static header installs. New installs set `config.connectionRef` (validated against workspace + subject policy in `packages/core/src/domain/capabilities.ts`, stripped from untrusted caller config like the reserved header keys). `EnabledMcpCapabilityServer` + `listEnabledMcpCapabilityServers` + `settingsWithMcpCapabilityServers` in `packages/db/src/index.ts` pass the ref through without decrypting; an item with `authModel` satisfies its requirement with either headers or a ref. Backfill decided in I6 with reasons logged. |
+| `capability_installations.config.headersEncrypted`          | Kept for legacy/static header installs. New installs set `config.connectionRef` (validated against workspace + subject policy in `packages/core/src/domain/capabilities/runtime-servers.ts`, stripped from untrusted caller config like the reserved header keys). `EnabledMcpCapabilityServer` + `listEnabledMcpCapabilityServers` + `settingsWithMcpCapabilityServers` in `packages/db/src/capabilities/mcp-servers.ts` and `packages/core/src/domain/capabilities/runtime-servers.ts` pass the ref through without decrypting; an item with `authModel` satisfies its requirement with either headers or a ref. Backfill decided in I6 with reasons logged. |
 | `github_installations` + `github_installation_repositories` | The current workspace binding plus repository allowlist becomes `kind: 'app_install'` in I6; installation-token minting moves behind the broker. One GitHub installation may have independent bindings in multiple workspaces. Unchanged until then.                                                                                                                                                                                                                                                                                                         |
 | `codex_subscription_credentials`                            | Stays separate (account-level rotation semantics, own resolver). Not a goal of this program.                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | First-party delegated bearer                                | Unchanged — identity plumbing, not an external credential.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -566,4 +569,4 @@ Landmines (from the I0 fit audit — respect these):
 - Better Auth/`pg` must stay in `apps/api/src/auth` (workspace-billing static guard).
 - Static-header capability path keeps working unchanged; `connectionRef` is additive.
 - Migration follows the RLS + `current_schema()` policy-guard pattern; prefer targeted grants over `IN SCHEMA public`.
-- `packages/db/src/schema.ts` and `packages/config/src/index.ts` are large shared contracts: narrow edits, no reordering.
+- `packages/db/src/schema/` and `packages/config/src/settings/schema.ts` are large shared contracts: narrow edits, no reordering.

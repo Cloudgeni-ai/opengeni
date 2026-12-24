@@ -10,6 +10,8 @@ import {
   getSession,
   getSessionForSubject,
   effectiveSessionPolicyQuery,
+  readEffectiveSessionPolicies,
+  recentSessionPolicyQuery,
   listSessionEntriesForSubject,
   listSessionsForSubject,
   withWorkspaceSubjectRls,
@@ -339,7 +341,8 @@ type SyntheticEvent = {
   type: "turn.queued" | "turn.started" | "session.model_settings.updated";
 };
 
-/** Synthetic history from the harness administrator, writer triggers off. */
+/** Synthetic history from the harness administrator, writer triggers off. The
+ * turns differ in effort and latency too, from each other and from the chat. */
 async function insertHistory(
   grant: { accountId: string; workspaceId: string },
   turns: SyntheticTurn[],
@@ -355,7 +358,9 @@ async function insertHistory(
           sandbox_backend, resources, tools, metadata, started_at, finished_at
         ) select turn.id, ${grant.accountId}::uuid, ${grant.workspaceId}::uuid, turn.session_id,
           gen_random_uuid(), 'synthetic', 'completed', turn.source, turn.position,
-          repeat('prompt ', 200), turn.model, 'medium', 'standard', 'none', '[]'::jsonb,
+          repeat('prompt ', 200), turn.model,
+          case when turn.position % 2 = 0 then 'high' else 'low' end,
+          case when turn.position % 3 = 0 then 'standard' else 'fast' end, 'none', '[]'::jsonb,
           '[]'::jsonb, '{}'::jsonb, now(), now()
         from unnest(
           ${turns.map((turn) => turn.id)}::uuid[], ${turns.map((turn) => turn.sessionId)}::uuid[],
@@ -378,19 +383,22 @@ async function insertHistory(
   await shared.admin`analyze session_turns`;
 }
 
-/** Plan statistics of one effective-policy read under the caller's RLS. */
+/** Plan statistics of one effective-policy statement under the caller's RLS. */
 async function explainEffectivePolicy(
   grant: { workspaceId: string; subjectId: string },
   sessionId: string,
   mode: "force_generic_plan" | "force_custom_plan",
+  statement:
+    | typeof effectiveSessionPolicyQuery
+    | typeof recentSessionPolicyQuery = effectiveSessionPolicyQuery,
 ) {
-  const query = effectiveSessionPolicyQuery(client.db, grant.workspaceId, [sessionId]).toSQL();
+  const query = statement(client.db, grant.workspaceId, [sessionId]).toSQL();
   return await withWorkspaceSubjectRls(
     client.db,
     grant.workspaceId,
     grant.subjectId,
     async (tx) => {
-      const [row] = await effectiveSessionPolicyQuery(tx, grant.workspaceId, [sessionId]);
+      const [row] = await statement(tx, grant.workspaceId, [sessionId]);
       await tx.execute(sql.raw(`set local plan_cache_mode = ${mode}`));
       await tx.execute(sql.raw(`prepare effective_policy_walk as ${query.sql}`));
       try {
@@ -411,7 +419,7 @@ async function explainEffectivePolicy(
           const node = value as Record<string, unknown>;
           if (
             node["Relation Name"] === "session_turns" &&
-            String(node["Alias"]).startsWith("candidate")
+            (String(node["Alias"]).startsWith("candidate") || node["Alias"] === "turn")
           ) {
             turnProbes += Number(node["Actual Loops"] ?? 0);
           }
@@ -622,12 +630,26 @@ test("the bounded read picks the same turn as the full walk for any history", as
       }
     }
   }
+  // A person's turn accepted before the write and queued again after it: its
+  // first acceptance counts, so it does not bring its own settings back.
+  for (const source of ["user", "api"]) {
+    const session = await policySession(grant);
+    sessions.push(session.id);
+    const id = crypto.randomUUID();
+    turns.push({ id, sessionId: session.id, source, model: `requeued-${source}` });
+    for (const [index, type] of (
+      ["turn.queued", "session.model_settings.updated", "turn.queued", "turn.started"] as const
+    ).entries()) {
+      const turnId = type === "session.model_settings.updated" ? null : id;
+      events.push({ sessionId: session.id, turnId, sequence: 1000 + index, type });
+    }
+  }
   await insertHistory(grant, turns, events);
 
   // The rule itself, applied to the whole history of each session.
   const turnById = new Map(turns.map((turn) => [turn.id, turn]));
   const expected = new Map<string, string>();
-  let personApiFallbacks = 0;
+  const unsettledByRecentStarts = new Set<string>();
   for (const sessionId of sessions) {
     const own = events.filter((event) => event.sessionId === sessionId);
     const boundary = Math.max(
@@ -655,7 +677,7 @@ test("the bounded read picks the same turn as the full walk for any history", as
     const chosen = starts.find(eligible);
     // Sessions the newest starts cannot answer: the person/API turn read does.
     if (boundary >= 0 && starts.length > 16 && !starts.slice(0, 16).some(eligible)) {
-      personApiFallbacks += 1;
+      unsettledByRecentStarts.add(sessionId);
     }
     expected.set(sessionId, chosen ? turnById.get(chosen.turnId!)!.model : "stored-model");
   }
@@ -663,11 +685,20 @@ test("the bounded read picks the same turn as the full walk for any history", as
   const fallbacks = [...expected.values()].filter((model) => model === "stored-model").length;
   expect(fallbacks).toBeGreaterThan(0);
   expect(fallbacks).toBeLessThan(sessions.length);
-  expect(personApiFallbacks).toBeGreaterThan(0);
+  expect(unsettledByRecentStarts.size).toBeGreaterThan(0);
+  expect(unsettledByRecentStarts.size).toBeLessThan(sessions.length);
   for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
-    const { current, previous } = await currentAndPreviousPolicies(grant, sessions, mode);
+    const { current, previous, read, undecided } = await currentAndPreviousPolicies(
+      grant,
+      sessions,
+      mode,
+    );
     // The statement this replaced, run on the same rows: same turn everywhere.
     expect(current).toEqual(previous);
+    // So does the read that asks for the newest starts alone first, and it
+    // needs the full statement for exactly the sessions those cannot settle.
+    expect(read).toEqual(previous);
+    expect(undecided).toEqual(unsettledByRecentStarts);
     expect(new Map([...current].map(([id, policy]) => [id, policy.model]))).toEqual(expected);
   }
 }, 180_000);
@@ -722,12 +753,94 @@ test("a long API-driven chat after a settings write is not read turn by turn", a
         "effective-policy-person-heavy",
         JSON.stringify({ mode, limit, blocks: measured.blocks }),
       );
-      const { current, previous } = await currentAndPreviousPolicies(
+      const { current, previous, read } = await currentAndPreviousPolicies(
         chat.grant,
         [chat.session.id],
         mode,
       );
       expect(current).toEqual(previous);
+      expect(read).toEqual(previous);
+    }
+  }
+}, 180_000);
+
+test("the newest starts settle an ordinary chat in one small statement", async () => {
+  const grant = await policyWorkspace("Policy recent starts");
+  const history = async (runsAfterPerson: number, settingsWrite: boolean) => {
+    const session = await policySession(grant);
+    const turns: SyntheticTurn[] = [];
+    const events: SyntheticEvent[] = [];
+    let sequence = 1000;
+    const add = (source: string, model: string) => {
+      const id = crypto.randomUUID();
+      turns.push({ id, sessionId: session.id, source, model });
+      events.push(
+        { sessionId: session.id, turnId: id, sequence: sequence++, type: "turn.queued" },
+        { sessionId: session.id, turnId: id, sequence: sequence++, type: "turn.started" },
+      );
+    };
+    for (let index = 0; index < 1500; index += 1) add("scheduled_task", "older-model");
+    if (settingsWrite) {
+      events.push({
+        sessionId: session.id,
+        turnId: null,
+        sequence: sequence++,
+        type: "session.model_settings.updated",
+      });
+    }
+    add("user", "person-model");
+    for (let index = 0; index < runsAfterPerson; index += 1) add("goal", "automated-model");
+    await insertHistory(grant, turns, events);
+    return session.id;
+  };
+  const cases = [
+    // [runs after the person's turn, settings write, model, effort, settled by the newest starts]
+    [0, false, "person-model", "low", true],
+    [3, false, "automated-model", "high", true],
+    [15, true, "person-model", "low", true],
+    [16, true, "person-model", "low", false],
+  ] as const;
+  for (const [runs, write, model, reasoningEffort, settled] of cases) {
+    const sessionId = await history(runs, write);
+    for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
+      const measured = await explainEffectivePolicy(
+        grant,
+        sessionId,
+        mode,
+        recentSessionPolicyQuery,
+      );
+      expect(measured.row).toMatchObject({
+        undecided: !settled,
+        model: settled ? model : "stored-model",
+      });
+      expect(measured.turnProbes).toBeLessThanOrEqual(16);
+      // The same bound as the full statement: 1,500 older starts stay unread.
+      expect(measured.blocks).toBeLessThan(300);
+    }
+    const driver = (client.db as unknown as { $client: postgres.Sql }).$client;
+    const debug = driver.options.debug;
+    const queries: string[] = [];
+    driver.options.debug = (_id, query) => {
+      queries.push(query);
+    };
+    try {
+      const [read] = await withWorkspaceSubjectRls(
+        client.db,
+        grant.workspaceId,
+        grant.subjectId,
+        (tx) => readEffectiveSessionPolicies(tx, grant.workspaceId, [sessionId, sessionId]),
+      );
+      expect(read).toEqual({
+        id: sessionId,
+        model,
+        reasoningEffort,
+        latencyMode: "fast",
+      });
+      expect(queries.filter((query) => query.includes('"latest_started_policy"'))).toHaveLength(
+        settled ? 1 : 2,
+      );
+    } finally {
+      driver.options.debug = debug;
     }
   }
 }, 180_000);
@@ -762,7 +875,10 @@ async function currentAndPreviousPolicies(
       const current = byId(await effectiveSessionPolicyQuery(tx, grant.workspaceId, sessionIds));
       const previousRows = await tx.execute(previousPolicyStatement(grant.workspaceId, sessionIds));
       const previous = byId(previousRows as unknown as Array<PolicyColumns & { id: string }>);
-      return { current, previous };
+      const read = byId(await readEffectiveSessionPolicies(tx, grant.workspaceId, sessionIds));
+      const recent = await recentSessionPolicyQuery(tx, grant.workspaceId, sessionIds);
+      const undecided = new Set(recent.filter((row) => row.undecided).map((row) => row.id));
+      return { current, previous, read, undecided };
     },
   );
 }

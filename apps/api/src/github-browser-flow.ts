@@ -47,9 +47,10 @@ export function continuedGitHubBrowserGrantClaims(
 
 /**
  * GitHub may return only to the session that initiated setup, or to the
- * same workspace's Get started or Enable page (their Connect step returns to
- * the step it came from). This rejects absolute/protocol-relative URLs and
- * paths for another workspace before the value is signed into provider state.
+ * same workspace's Get started, Enable or agents setup page, or one agent's
+ * page (their Connect step returns to the step it came from). This rejects
+ * absolute/protocol-relative URLs and paths for another workspace before the
+ * value is signed into provider state.
  */
 export function githubSessionReturnPath(
   value: string | undefined | null,
@@ -61,11 +62,24 @@ export function githubSessionReturnPath(
   const parsed = new URL(value, "https://opengeni.local");
   const workspacePrefix = `/workspaces/${encodeURIComponent(workspaceId)}`;
   const sessionPrefix = `${workspacePrefix}/sessions/`;
-  const setupPages = [`${workspacePrefix}/get-started`, `${workspacePrefix}/enable`];
+  const setupPages = [
+    `${workspacePrefix}/get-started`,
+    `${workspacePrefix}/enable`,
+    `${workspacePrefix}/agents/setup`,
+  ];
+  const agentPrefix = `${workspacePrefix}/agents/`;
+  const agentId = parsed.pathname.startsWith(agentPrefix)
+    ? parsed.pathname.slice(agentPrefix.length)
+    : "";
+  const isAgentPage = agentId.length > 0 && !agentId.includes("/");
   if (
     parsed.origin !== "https://opengeni.local" ||
     parsed.pathname.startsWith("//") ||
-    !(parsed.pathname.startsWith(sessionPrefix) || setupPages.includes(parsed.pathname))
+    !(
+      parsed.pathname.startsWith(sessionPrefix) ||
+      setupPages.includes(parsed.pathname) ||
+      isAgentPage
+    )
   ) {
     return null;
   }

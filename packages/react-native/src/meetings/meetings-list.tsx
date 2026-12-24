@@ -62,6 +62,11 @@ export type MeetingsListProps = {
    */
   liveTranscriptDefault?: boolean;
   /**
+   * Whether the recorder's errors may name transcription models and their
+   * providers. Pass the same value to `useMeetingView`. Default: true.
+   */
+  showTranscriptionModels?: boolean;
+  /**
    * Shown instead of the recorder, for a host where recording is turned off.
    * The list of meetings still shows.
    */
@@ -110,6 +115,7 @@ export function MeetingsList({
   externalRef = null,
   liveTranscript = true,
   liveTranscriptDefault,
+  showTranscriptionModels = true,
   recordingOff,
   header,
   renderEmpty,
@@ -205,6 +211,7 @@ export function MeetingsList({
         <RecorderCard
           recorder={recorder}
           externalRef={externalRef}
+          showTranscriptionModels={showTranscriptionModels}
           liveTranscript={
             liveTranscript && liveModel
               ? {
@@ -421,10 +428,12 @@ function StatusText(props: { label: string; color: string; spinning?: boolean })
 function RecorderCard({
   recorder,
   externalRef,
+  showTranscriptionModels,
   liveTranscript,
 }: {
   recorder: MeetingRecorder;
   externalRef: string | null;
+  showTranscriptionModels: boolean;
   /** Offer the live preview, switched on or off to start with. */
   liveTranscript: { defaultOn: boolean; usdPerHour: number | null } | null;
 }) {
@@ -433,7 +442,7 @@ function RecorderCard({
   const c = theme.colors;
   const live = recorder.state === "recording" || recorder.state === "paused";
   const busy = recorder.state === "starting" || recorder.state === "stopping";
-  const line = phoneUploadLine(msg, recorder);
+  const line = phoneUploadLine(msg, recorder, showTranscriptionModels);
   const [liveChoice, setLiveChoice] = useState<boolean | null>(null);
   const liveOn = liveTranscript ? (liveChoice ?? liveTranscript.defaultOn) : false;
 
@@ -449,7 +458,7 @@ function RecorderCard({
   if (recorder.supported && (live || busy)) {
     return (
       <View style={{ marginTop: 8 }}>
-        <LiveRecorderCard recorder={recorder}>
+        <LiveRecorderCard recorder={recorder} showTranscriptionModels={showTranscriptionModels}>
           <ImportedUploads recorder={recorder} />
         </LiveRecorderCard>
       </View>
@@ -565,7 +574,7 @@ function RecorderCard({
           <ImportAudio recorder={recorder} externalRef={externalRef} />
         </>
       )}
-      <RecorderErrorNote recorder={recorder} />
+      <RecorderErrorNote recorder={recorder} showTranscriptionModels={showTranscriptionModels} />
       {!recorder.error && line && recorder.upload ? (
         <Text
           style={{

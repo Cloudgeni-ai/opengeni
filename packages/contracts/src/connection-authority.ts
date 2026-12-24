@@ -1,7 +1,8 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-import { ConnectionKind, SessionTenancyVisibility } from "./index";
+import { ConnectionKind } from "./connections/connections";
+import { SessionTenancyVisibility } from "./access/user-resources";
 
 export const ConnectionAuthoritySelectionSource = /* @__PURE__ */ defineSchema(() =>
   z.enum(["explicit_workspace", "sender"]),
@@ -123,6 +124,8 @@ export const ConnectionUseDenialReason = /* @__PURE__ */ defineSchema(() =>
     "session_visibility_changed",
     "session_authority_epoch_changed",
     "accepted_attempt_authority_required",
+    "accepted_account_binding_required",
+    "accepted_account_binding_changed",
     "accepted_snapshot_digest_changed",
     "connection_missing",
     "connection_identity_changed",
@@ -205,29 +208,3 @@ export const ConnectionUseAttribution = /* @__PURE__ */ defineSchema(() =>
   }).superRefine(refineConnectionUseAttribution),
 );
 export type ConnectionUseAttribution = z.infer<typeof ConnectionUseAttribution>;
-
-export const ConnectionUseAuditFact = /* @__PURE__ */ defineSchema(() =>
-  ConnectionUseAttributionFields.extend({
-    outcome: z.enum(["authorized", "denied"]),
-    denialReason: ConnectionUseDenialReason.nullable(),
-    occurredAt: primitives.string.datetime({ offset: true }),
-  }).superRefine((value, context) => {
-    refineConnectionUseAttribution(value, context);
-    if ((value.outcome === "denied") !== (value.denialReason !== null)) {
-      context.addIssue({
-        code: "custom",
-        path: ["denialReason"],
-        message: "only denied connection use carries a denial reason",
-      });
-    }
-  }),
-);
-export type ConnectionUseAuditFact = z.infer<typeof ConnectionUseAuditFact>;
-
-export const ConnectionUseAuthorizationResult = /* @__PURE__ */ defineSchema(() =>
-  z.discriminatedUnion("status", [
-    z.object({ status: z.literal("authorized"), attribution: ConnectionUseAttribution }).strict(),
-    z.object({ status: z.literal("denied"), reason: ConnectionUseDenialReason }).strict(),
-  ]),
-);
-export type ConnectionUseAuthorizationResult = z.infer<typeof ConnectionUseAuthorizationResult>;

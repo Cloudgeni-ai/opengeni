@@ -35,12 +35,10 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  createSandboxLeaseActivities,
-  type HistoricalModalSandboxLifecycleProbeFn,
-} from "../src/activities/sandbox-lease";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import { type HistoricalModalSandboxLifecycleProbeFn } from "../src/activities/sandbox-lease/types";
 import type { ActivityServices } from "../src/activities/types";
-import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const EPOCH = 41;
 const MODAL_PROVIDER_BINDING = {

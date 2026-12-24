@@ -301,21 +301,58 @@ function collectFunctionInfo(
   });
 }
 
+/** Path helpers a file declares: function name to the `/v1/...` text it returns. */
+function pathHelpers(program: Node): Map<string, string> {
+  // Only a single literal return qualifies as a file-level path helper.
+  // Unknown or computed helpers must not invent an SDK-reachable route.
+  const helpers = new Map<string, string>();
+  for (const statement of program.body as Node[]) {
+    const node = (statement.declaration ?? statement) as Node;
+    if (node.type !== "FunctionDeclaration" || !node.id) continue;
+    const statements = (node.body as Node).body as Node[];
+    if (statements.length !== 1 || statements[0]!.type !== "ReturnStatement") continue;
+    const argument = statements[0]!.argument as Node | null;
+    const text = argument ? literalString(argument) : null;
+    if (text?.startsWith("/v1/")) helpers.set(String((node.id as Node).name), text);
+  }
+  return helpers;
+}
+
 export function extractSdkMethods(files: readonly string[]): SdkMethod[] {
   const methods: SdkMethod[] = [];
-  for (const file of files) {
+  const parsed = new Map(files.map((file) => [file, parse(file)]));
+  const helpers = new Map([...parsed].map(([file, { program }]) => [file, pathHelpers(program)]));
+  // Callers know a method of an @internal base class by the client that inherits it.
+  const internal = new Set<string>();
+  const extendedBy = new Map<string, string>();
+  for (const [file, { program, comments }] of parsed) {
     const source = readFileSync(file, "utf8");
-    const { program, comments } = parse(file);
-    // Only a single literal return qualifies as a file-level path helper.
-    // Unknown or computed helpers must not invent an SDK-reachable route.
-    const fileBindings = new Map<string, string>();
+    for (const statement of program.body as Node[]) {
+      const declaration = (statement.declaration ?? statement) as Node;
+      if (declaration.type !== "ClassDeclaration" || !declaration.id) continue;
+      const name = String((declaration.id as Node).name);
+      if (/@internal\b/.test(jsdocBefore(comments, statement.start, source))) internal.add(name);
+      const base = declaration.superClass as Node | null;
+      if (base?.type === "Identifier") extendedBy.set(String(base.name), name);
+    }
+  }
+  const publicClass = (name: string): string => {
+    const heir = internal.has(name) ? extendedBy.get(name) : undefined;
+    return heir ? publicClass(heir) : name;
+  };
+  for (const [file, { program, comments }] of parsed) {
+    const source = readFileSync(file, "utf8");
+    const fileBindings = new Map(helpers.get(file));
+    // A helper another SDK file declares names the same path where it is imported.
     for (const node of program.body as Node[]) {
-      if (node.type !== "FunctionDeclaration" || !node.id) continue;
-      const statements = (node.body as Node).body as Node[];
-      if (statements.length !== 1 || statements[0]!.type !== "ReturnStatement") continue;
-      const argument = statements[0]!.argument as Node | null;
-      const text = argument ? literalString(argument) : null;
-      if (text?.startsWith("/v1/")) fileBindings.set(String((node.id as Node).name), text);
+      if (node.type !== "ImportDeclaration") continue;
+      const declaring = resolveModule(file, String((node.source as Node).value));
+      const imported = declaring ? helpers.get(declaring) : undefined;
+      if (!imported?.size) continue;
+      for (const specifier of node.specifiers as Node[]) {
+        const text = imported.get(String((specifier.imported as Node | undefined)?.name));
+        if (text) fileBindings.set(String((specifier.local as Node).name), text);
+      }
     }
     const add = (name: string, fn: Node, docStart: number) => {
       const method: SdkMethod = {
@@ -331,7 +368,7 @@ export function extractSdkMethods(files: readonly string[]): SdkMethod[] {
     };
     walk(program, (node) => {
       if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
-        const className = String((node.id as Node | null)?.name ?? "anonymous");
+        const className = publicClass(String((node.id as Node | null)?.name ?? "anonymous"));
         for (const member of ((node.body as Node).body as Node[]) ?? []) {
           const key = member.key as Node | undefined;
           const memberName = key?.type === "Identifier" ? String(key.name) : null;
@@ -890,15 +927,20 @@ function memberSignature(member: Node): string {
       rest: parameter.type === "RestElement",
     };
   });
-  return JSON.stringify({
-    kind: String(member.kind ?? "property"),
-    static: member.static === true,
-    optional: member.optional === true,
-    readonly: member.readonly === true,
-    generics: signatureType(fn?.typeParameters ?? null),
-    parameters,
-    result: signatureType(fn?.returnType ?? member.typeAnnotation ?? null),
-  } satisfies MemberSignature);
+  return JSON.stringify(
+    JSON.parse(
+      JSON.stringify({
+        kind: String(member.kind ?? "property"),
+        static: member.static === true,
+        optional: member.optional === true,
+        readonly: member.readonly === true,
+        generics: signatureType(fn?.typeParameters ?? null),
+        parameters,
+        result: signatureType(fn?.returnType ?? member.typeAnnotation ?? null),
+      } satisfies MemberSignature),
+      withoutRelativeImports,
+    ),
+  );
 }
 
 type ClassDefinition = { file: string; name: string; declaration: Node };
@@ -919,12 +961,15 @@ export function sdkClassSurface(
     return parsed;
   };
   for (const file of files) {
-    for (const statement of module(file).program.body as Node[]) {
+    const { program, comments } = module(file);
+    const source = readFileSync(file, "utf8");
+    for (const statement of program.body as Node[]) {
       const declaration = (statement.declaration ?? statement) as Node;
       if (
         statement.type === "ExportNamedDeclaration" &&
         declaration.type === "ClassDeclaration" &&
-        declaration.id
+        declaration.id &&
+        !/@internal\b/.test(jsdocBefore(comments, statement.start, source))
       ) {
         definitions.push({ file, name: String((declaration.id as Node).name), declaration });
       }
@@ -1094,9 +1139,26 @@ export function sdkClassSurface(
   };
 }
 
+/** `import("./types").Name` names the same type as `Name`: a file's own path is not public. */
+function withoutRelativeImports(_key: string, value: unknown): unknown {
+  const node = value as {
+    type?: string;
+    source?: { value?: string };
+    qualifier?: { type?: string };
+    typeArguments?: unknown;
+  } | null;
+  if (node?.type !== "TSImportType" || node.qualifier?.type !== "Identifier") return value;
+  if (!node.source?.value?.startsWith(".")) return value;
+  return {
+    type: "TSTypeReference",
+    ...(node.typeArguments ? { typeArguments: node.typeArguments } : {}),
+    typeName: node.qualifier,
+  };
+}
+
 function signatureCompatible(previous: string, candidate: string): boolean {
-  const before = JSON.parse(previous) as MemberSignature;
-  const after = JSON.parse(candidate) as MemberSignature;
+  const before = JSON.parse(previous, withoutRelativeImports) as MemberSignature;
+  const after = JSON.parse(candidate, withoutRelativeImports) as MemberSignature;
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const contains = (container: unknown, contained: unknown): boolean => {
     const node = container as { type?: string; types?: unknown[] } | null;

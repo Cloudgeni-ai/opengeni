@@ -1,11 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
 import { SparseSpreadsheetCellIndex } from "../src/components/artifacts/spreadsheet-canvas";
-import {
-  SpreadsheetProjectionGrid,
-  type SpreadsheetDimensionCommit,
-  type SpreadsheetGridProjection,
-} from "../src/components/artifacts/spreadsheet-grid";
+import { SpreadsheetProjectionGrid } from "../src/components/artifacts/spreadsheet-grid/projection-grid";
+import { type SpreadsheetDimensionCommit } from "../src/components/artifacts/spreadsheet-grid";
+import { type SpreadsheetGridProjection } from "../src/components/artifacts/spreadsheet-grid/types";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
 
 registerDom();

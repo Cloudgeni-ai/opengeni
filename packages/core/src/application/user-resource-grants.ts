@@ -10,6 +10,7 @@ import { connectionAccountLabel } from "@opengeni/contracts/connection-account-l
 import { PERSONAL_INTEGRATION_SETUP_PERMISSION } from "@opengeni/contracts/personal-integration-setup";
 import type { Settings } from "@opengeni/config";
 import {
+  countOwnMachineChats,
   isSubjectOwnPersonalWorkspace,
   issueSelfUserResourceGrant,
   listEnabledMcpCapabilityServers,
@@ -19,6 +20,7 @@ import {
   listSelfUserResourceAuthorities,
   nestedPostgresSqlState,
   revokeSelfUserResourceGrant,
+  type OwnMachineChats,
   type UserResourceAuthoritySummary,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
@@ -31,8 +33,9 @@ import {
 } from "../access";
 import type { AppDependencies } from "../dependencies";
 import { releaseAdmissionBlocksAfterAccessChange } from "./admission-release";
-import { buildCapabilityCatalog, enableCapability } from "../domain/capabilities";
-import { listOwnConnectionMetadata } from "../domain/personal-connection-delegations";
+import { buildCapabilityCatalog } from "../domain/capabilities/catalog";
+import { enableCapability } from "../domain/capabilities/enable";
+import { listOwnConnectionMetadata } from "../domain/own-connection-metadata";
 import {
   loginConnectorEndpoint,
   loginConnectorTurnedOn,
@@ -581,6 +584,51 @@ async function readOwnResourceHere(
   return off.has(input.resourceId) ? { ...here, connectorOff: true } : here;
 }
 
+/**
+ * The chats here that stop when you turn your own machine off in this
+ * workspace. Null when the machine isn't yours or can't be read here, so
+ * nobody is told "none" by mistake.
+ */
+export async function countOwnMachineChatsHere(
+  deps: OwnAuthorityReader,
+  authorization: AccessGrantAuthorization,
+  workspaceId: string,
+  enrollmentId: string,
+): Promise<OwnMachineChats | null> {
+  const input = { resourceKind: "connected_machine" as const, resourceId: enrollmentId };
+  requireOwnerAuthority(authorization, workspaceId, LIST_PERMISSIONS.connected_machine);
+  const authority = await findOwnAuthority(deps, authorization, workspaceId, input);
+  if (!authority) return null;
+  const owner = {
+    accountId: authorization.grant.accountId,
+    subjectId: authorization.grant.subjectId,
+  };
+  const now = Date.now();
+  let sandboxId: string | null = null;
+  // As naming it does: where this workspace doesn't list it, the workspace it
+  // was connected from does.
+  for (const from of new Set([workspaceId, authority.originWorkspaceId ?? workspaceId])) {
+    try {
+      const enrollments = await listEnrollments(deps.db, { ...owner, workspaceId: from });
+      sandboxId = enrollments.find((each) => each.id === enrollmentId)?.sandboxId ?? null;
+    } catch (error) {
+      if (nestedPostgresSqlState(error) !== "42501") throw error;
+    }
+    if (sandboxId) break;
+  }
+  if (!sandboxId) return null;
+  return await countOwnMachineChats(deps.db, {
+    workspaceId,
+    subjectId: owner.subjectId,
+    sandboxId,
+    allowedSessionIds: authority.grants.flatMap((grant) =>
+      grant.targetWorkspaceId === workspaceId && grant.targetSessionId && liveGrant(grant, now)
+        ? [grant.targetSessionId]
+        : [],
+    ),
+  });
+}
+
 /** One of your own things as one workspace sees it. */
 export type OwnResourceInWorkspace = OwnResourceInput &
   OwnResourceHere & {
@@ -773,7 +821,9 @@ export class OwnResourceAlwaysOnError extends Error {
  * Turn your own login, plan or machine on or off for your own messages in
  * this workspace. On is one standing grant (a machine gets one per chat
  * context, as connecting it does); off takes back every standing grant here.
- * Grants for one chat are left alone. Returns the new state.
+ * Turning a machine off also ends what single chats here were allowed, and
+ * turning it on again doesn't give that back (migration 2168). A login's or
+ * plan's grants for one chat are left alone. Returns the new state.
  *
  * A login is one switch: where this workspace hasn't turned on the connector
  * it signs in to, turning it on turns that connector on here too, for each
@@ -845,16 +895,28 @@ export async function setOwnResourceHere(
     }
     await startMessagesWaitingForGrant(deps, { ...owner, sessionId: null });
   } else if (!input.on) {
-    const live = standing.filter((grant) => liveGrant(grant, now));
-    for (const grant of live) {
-      await revokeSelfUserResourceGrant(deps.db, { ...owner, grantId: grant.grantId });
-    }
-    // A machine is on by default in your Personal workspace and where it was
-    // connected. With nothing to take back there, a standing grant is
-    // recorded and taken back at once, so the workspace remembers it is off.
-    if (machine && live.length === 0 && onHere(authority, workspaceId, kind, personal, now)) {
-      const recorded = await issue("user_private");
-      await revokeSelfUserResourceGrant(deps.db, { ...owner, grantId: recorded.grantId });
+    // A standing grant given while this runs (a move onto the machine, the
+    // switch in another tab) would keep it on: read again and take that back
+    // too. Bounded, so two people-driven switches can't chase each other.
+    let current: UserResourceAuthoritySummary | null = authority;
+    for (let pass = 0; pass < 3 && current; pass += 1) {
+      const at = Date.now();
+      const live = standingGrants(current, workspaceId, kind).filter((grant) =>
+        liveGrant(grant, at),
+      );
+      const on = onHere(current, workspaceId, kind, personal, at);
+      if (live.length === 0 && !(machine && on)) break;
+      for (const grant of live) {
+        await revokeSelfUserResourceGrant(deps.db, { ...owner, grantId: grant.grantId });
+      }
+      // A machine is on by default in your Personal workspace and where it was
+      // connected. With nothing to take back there, a standing grant is
+      // recorded and taken back at once, so the workspace remembers it is off.
+      if (live.length === 0) {
+        const recorded = await issue("user_private");
+        await revokeSelfUserResourceGrant(deps.db, { ...owner, grantId: recorded.grantId });
+      }
+      current = await findOwnAuthority(deps, authorization, workspaceId, input);
     }
   }
 

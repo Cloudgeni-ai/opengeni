@@ -8,7 +8,7 @@ import {
   CommandSupervisionReceipt,
   ModalRouterProviderCommand,
 } from "@opengeni/contracts";
-import type { ChannelAExecArgs } from "../channel-a";
+import type { ChannelAExecArgs } from "../channel-a/types";
 import type { ProviderCommandOutput } from "../provider-command-session";
 import {
   admittedCommandSupervisionReady,

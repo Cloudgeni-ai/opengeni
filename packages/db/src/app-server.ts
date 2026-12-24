@@ -5,6 +5,7 @@ import type {
   AppServerTrigger,
   ToolGatewayIdentity,
 } from "@opengeni/contracts";
+import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability";
 import {
   rawRows,
   withoutSessionRlsActor,
@@ -12,7 +13,14 @@ import {
   withWorkspaceRls,
   type Database,
 } from "./database";
+import { DatabaseTransactionError } from "./persistence-errors";
 import * as schema from "./schema";
+import type { SiteDataSite } from "./site-data";
+import {
+  recordSitePlatformUsageInTransaction,
+  type SitePlatformUsageRecord,
+} from "./site-platform";
+import { storedText } from "./stored-text";
 
 /**
  * App server code (migration 1554, docs/app-server-code.md): the runs log
@@ -56,7 +64,11 @@ function toRun(record: RunRecord): AppServerRun {
   };
 }
 
-const clip = (text: string, max: number) => (text.length <= max ? text : text.slice(0, max));
+/** What a failed write logs: the error's class and its database cause, never SQL or values. */
+function failureFacts(error: unknown): Record<string, unknown> {
+  const message = errorCauseMessage(error);
+  return { ...errorCauseAttributes(error), ...(message ? { message } : {}) };
+}
 
 export type AppServerRunStart = {
   id: string;
@@ -74,7 +86,13 @@ export type AppServerRunFinish = {
   siteId: string;
   status: "ok" | "error";
   httpStatus: number | null;
+  /** The whole run, as recorded and shown. */
   durationMs: number;
+  /**
+   * How long the code may have run, metered as server_run_ms (at most
+   * durationMs); 0 when the gateway never ran it.
+   */
+  ranMs: number;
   error: string | null;
   logs: string;
 };
@@ -121,30 +139,103 @@ export async function startAppServerRun(
       sql`insert into app_server_runs (id, account_id, workspace_id, site_id, version_id, trigger,
           target, status, duration_ms, viewer_subject_id, sync_run_id)
         values (${run.id}, ${scope.accountId}, ${scope.workspaceId}, ${run.siteId}, ${run.versionId},
-          ${run.trigger}, ${clip(run.target, 600)}, 'running', 0, ${run.viewerSubjectId}, ${run.syncRunId ?? null})`,
+          ${run.trigger}, ${storedText(run.target, 600)}, 'running', 0, ${run.viewerSubjectId}, ${run.syncRunId ?? null})`,
     );
     return "started";
   });
 }
 
-/** End a run. Rows past the retention window in this workspace are pruned on the way. */
+/**
+ * End a run and meter it under the workspace's Site platform usage (its run
+ * time, its calls back to Opengeni and its fetch bytes so far), once: only
+ * the call that moves the run off `running` meters it. Rows past the
+ * retention window in this workspace are pruned on the way. Returns the
+ * workspace's platform usage after, or null when the run had already ended
+ * or used nothing to meter (a run refused before its code ran writes no usage).
+ *
+ * The run's end never depends on its metering: when the one transaction that
+ * ends, meters and prunes fails, the run is ended again with its metering in
+ * a savepoint and no prune (the next run prunes). The `running` guard makes
+ * that safe after a first attempt that did commit (its COMMIT reply lost):
+ * the run is no longer `running`, so it is neither ended nor metered twice.
+ * Usage goes unrecorded only when its write fails in both attempts, and that
+ * is logged with the amounts. A first attempt that never got a connection
+ * isn't repeated: admission already retried it.
+ */
 export async function finishAppServerRun(
   db: Database,
   scope: Scope,
   run: AppServerRunFinish,
   keptDays: number,
-): Promise<void> {
-  await withRlsContext(db, scope, async (tx) => {
-    await rawRows(
+): Promise<SitePlatformUsageRecord | null> {
+  try {
+    return await endAppServerRun(db, scope, run, keptDays);
+  } catch (error) {
+    if (error instanceof DatabaseTransactionError && error.stage === "admission") throw error;
+    console.warn("[app-server] ending a run again, its metering kept apart", {
+      runId: run.id,
+      siteId: run.siteId,
+      workspaceId: scope.workspaceId,
+      ...failureFacts(error),
+    });
+    return await endAppServerRun(db, scope, run, null);
+  }
+}
+
+/** One attempt: `keptDays` null is the retry, metering in a savepoint and pruning nothing. */
+async function endAppServerRun(
+  db: Database,
+  scope: Scope,
+  run: AppServerRunFinish,
+  keptDays: number | null,
+): Promise<SitePlatformUsageRecord | null> {
+  return await withRlsContext(db, scope, async (tx) => {
+    const [ended] = await rawRows<{
+      duration_ms: number | string;
+      host_calls: number | string;
+      outbound_bytes: number | string;
+    }>(
       tx,
       sql`update app_server_runs set status = ${run.status},
           http_status = ${run.httpStatus !== null && run.httpStatus >= 100 && run.httpStatus <= 599 ? run.httpStatus : null},
           duration_ms = ${Math.max(0, Math.round(run.durationMs))},
-          error = ${run.error === null ? null : clip(run.error, 2000)},
-          logs = ${clip(run.logs, 8000)}
+          error = ${run.error === null ? null : storedText(run.error, 2000)},
+          logs = ${storedText(run.logs, 8000)}
         where id = ${run.id} and workspace_id = ${scope.workspaceId} and site_id = ${run.siteId}
-          and status = 'running'`,
+          and status = 'running'
+        returning duration_ms, host_calls, outbound_bytes`,
     );
+    const metered = ended
+      ? {
+          serverRunMs: Math.min(Number(ended.duration_ms), Math.max(0, Math.round(run.ranMs))),
+          serverHostCalls: Number(ended.host_calls),
+          serverOutboundBytes: Number(ended.outbound_bytes),
+        }
+      : null;
+    const change = metered && Object.values(metered).some((amount) => amount > 0) ? metered : null;
+    if (keptDays === null) {
+      if (!change) return null;
+      try {
+        return await tx.transaction(
+          async (savepoint) =>
+            await recordSitePlatformUsageInTransaction(
+              savepoint as unknown as Database,
+              scope,
+              change,
+            ),
+        );
+      } catch (error) {
+        console.error("[app-server] a run ended without its usage recorded", {
+          runId: run.id,
+          siteId: run.siteId,
+          workspaceId: scope.workspaceId,
+          ...change,
+          ...failureFacts(error),
+        });
+        return null;
+      }
+    }
+    const usage = change ? await recordSitePlatformUsageInTransaction(tx, scope, change) : null;
     // Bounded: a few old rows per run at most, using the (workspace, created_at) index.
     await rawRows(
       tx,
@@ -154,6 +245,34 @@ export async function finishAppServerRun(
             and created_at < now() - make_interval(days => ${keptDays})
           order by created_at limit 50)`,
     );
+    return usage;
+  });
+}
+
+/**
+ * Add one fetch's bytes (sent and received) to a run. A run still going
+ * meters them when it ends; for a run that has already ended (the fetch
+ * outlived it) they are metered here, at once. Returns the workspace's
+ * platform usage when metered here, else null.
+ */
+export async function addAppServerRunOutboundBytes(
+  db: Database,
+  scope: Scope,
+  input: { runId: string; siteId: string; bytes: number },
+): Promise<SitePlatformUsageRecord | null> {
+  const bytes = Math.max(0, Math.trunc(input.bytes));
+  if (bytes === 0 || !UUID.test(input.runId)) return null;
+  return await withRlsContext(db, scope, async (tx) => {
+    const [row] = await rawRows<{ status: string }>(
+      tx,
+      sql`update app_server_runs set outbound_bytes = outbound_bytes + ${bytes}
+        where id = ${input.runId} and workspace_id = ${scope.workspaceId}
+          and site_id = ${input.siteId}
+        returning status`,
+    );
+    if (row?.status === "running") return null;
+    // Ended (or pruned): the run was already metered, so these bytes are metered now.
+    return await recordSitePlatformUsageInTransaction(tx, scope, { serverOutboundBytes: bytes });
   });
 }
 
@@ -434,4 +553,117 @@ async function turnPerson(
       );
     }),
   );
+}
+
+/**
+ * One version's server code granted to the app's own principal (migration
+ * 2088, docs/app-server-code.md, "Authority"). A grant names the code by its
+ * digest (main, files, egress, secrets and tools), so a changed version
+ * needs a grant of its own, and belongs to the workspace: it stays when the
+ * person who granted it leaves.
+ */
+export type AppServerGrant = {
+  digest: string;
+  /**
+   * The connector (canonical server id) each declared tool's server id
+   * resolved to when it was granted, so a declared personal account route
+   * still runs on the workspace's shared account of the same connector.
+   */
+  toolConnectors: Record<string, string>;
+  grantedBySubjectId: string;
+  grantedAt: Date;
+};
+
+type GrantRow = {
+  digest: string;
+  tool_connectors: Record<string, string> | null;
+  granted_by_subject_id: string;
+  granted_at: Date | string;
+};
+
+const toGrant = (row: GrantRow): AppServerGrant => ({
+  digest: row.digest,
+  toolConnectors:
+    row.tool_connectors && typeof row.tool_connectors === "object" ? row.tool_connectors : {},
+  grantedBySubjectId: row.granted_by_subject_id,
+  grantedAt: row.granted_at instanceof Date ? row.granted_at : new Date(row.granted_at),
+});
+
+export async function getAppServerGrant(
+  db: Database,
+  scope: Scope,
+  siteId: string,
+  digest: string,
+): Promise<AppServerGrant | null> {
+  return await withRlsContext(db, scope, async (tx) => {
+    const [row] = await rawRows<GrantRow>(
+      tx,
+      sql`select digest, tool_connectors, granted_by_subject_id, granted_at from app_server_grants
+        where workspace_id = ${scope.workspaceId} and site_id = ${siteId} and digest = ${digest}`,
+    );
+    return row ? toGrant(row) : null;
+  });
+}
+
+/** Grant one version's code; an existing grant of the same code stays as it was. */
+export async function recordAppServerGrant(
+  db: Database,
+  scope: Scope,
+  input: {
+    siteId: string;
+    digest: string;
+    toolConnectors: Record<string, string>;
+    grantedBySubjectId: string;
+  },
+): Promise<AppServerGrant> {
+  return await withRlsContext(db, scope, async (tx) => {
+    await rawRows(
+      tx,
+      sql`insert into app_server_grants
+          (account_id, workspace_id, site_id, digest, tool_connectors, granted_by_subject_id)
+        values (${scope.accountId}, ${scope.workspaceId}, ${input.siteId}, ${input.digest},
+          ${JSON.stringify(input.toolConnectors)}::jsonb, ${input.grantedBySubjectId.slice(0, 1024)})
+        on conflict (workspace_id, site_id, digest) do nothing
+        returning digest`,
+    );
+    const [row] = await rawRows<GrantRow>(
+      tx,
+      sql`select digest, tool_connectors, granted_by_subject_id, granted_at from app_server_grants
+        where workspace_id = ${scope.workspaceId} and site_id = ${input.siteId}
+          and digest = ${input.digest}`,
+    );
+    return toGrant(row!);
+  });
+}
+
+/** The app itself as its own server code reaches it, whoever may see it. */
+export async function getAppServerSite(
+  db: Database,
+  scope: Scope,
+  siteId: string,
+): Promise<SiteDataSite | null> {
+  return await withRlsContext(db, scope, async (tx) => {
+    const [row] = await rawRows<{
+      id: string;
+      title: string;
+      status: "active" | "archived";
+      visibility: "workspace_shared" | "user_private";
+      owner_subject_id: string | null;
+      created_by_subject_id: string | null;
+    }>(
+      tx,
+      sql`select id, title, status, visibility, owner_subject_id, created_by_subject_id
+        from workspace_artifacts where workspace_id = ${scope.workspaceId} and id = ${siteId}`,
+    );
+    return row
+      ? {
+          id: row.id,
+          title: row.title,
+          status: row.status,
+          visibility: row.visibility,
+          ownerSubjectId: row.owner_subject_id,
+          createdBySubjectId: row.created_by_subject_id,
+        }
+      : null;
+  });
 }

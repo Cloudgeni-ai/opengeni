@@ -7,7 +7,7 @@ import type { AccessContext, ChatSession as Session } from "@opengeni/sdk";
 import { forwardRef, useEffect } from "react";
 
 import type { AppContextValue } from "../src/app/app-context";
-import type { AppStateHost } from "../src/app/app-state";
+import type { AppStateHost } from "../src/app/app-state/types";
 import * as LinkedPanel from "../src/app/components/session/linked-panel";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";

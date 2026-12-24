@@ -1,4 +1,4 @@
-import { formatClockTime } from "../lib/format";
+import { formatClockTime } from "../lib/clock-time";
 import { formatElapsed } from "./turn-summary-model";
 import type { NoticeItem } from "./types";
 import { durationBetween } from "./work-presentation";

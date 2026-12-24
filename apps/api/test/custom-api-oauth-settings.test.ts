@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { parseIntegrationsOauthClientsJson, type Settings } from "@opengeni/config";
 import { SaveCustomApiOAuthAppRequest } from "@opengeni/contracts";
 import {
+  CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
   decryptEnvironmentValue,
   formEncodedBasicAuthorization,
   type StoredCustomApiOAuthApp,
@@ -18,7 +19,7 @@ import {
   customApiProviderDomain,
   idTokenIdentity,
 } from "../src/integrations/custom-api-oauth";
-import { mcpResourceParameterSupported } from "../src/integrations/oauth-client";
+import { mcpResourceParameterSupported } from "../src/integrations/oauth-client/client-registration";
 import { DEFAULT_OAUTH_PROFILE } from "../src/integrations/oauth-profiles";
 
 const KEY = randomBytes(32).toString("base64");
@@ -200,7 +201,6 @@ describe("RFC 8707 resource parameter", () => {
   test("a custom API credential records whether refresh sends it, and never the client secret", () => {
     const token = { accessToken: "a", tokenType: "Bearer", expiresAt: null, scopes: [] };
     const app = {
-      tokenUrl: "https://login.example.com/token",
       clientId: "client",
       scopes: ["api://x/read", "offline_access"],
       sendResourceParameter: false,
@@ -210,11 +210,14 @@ describe("RFC 8707 resource parameter", () => {
     expect(bundle).toMatchObject({
       resource_parameter_supported: false,
       client_id: "client",
-      token_endpoint: "https://login.example.com/token",
       refresh_scope: "api://x/read offline_access",
     });
     // Refresh reads the app's current secret (oauth_client custom_api_app).
     expect(bundle).not.toHaveProperty("client_secret");
+    // Only the binding names the token endpoint; the credential's is not a
+    // URL, so a release that reads no binding never tries a refresh without
+    // the app's secret.
+    expect(bundle.token_endpoint).toBe(CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT);
     expect(bundle).not.toHaveProperty("resource");
     expect(
       customApiCredentialBundle(

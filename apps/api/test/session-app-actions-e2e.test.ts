@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { AccessGrant } from "@opengeni/contracts";
-import { turnAppActionGrant } from "@opengeni/core";
+import type { AccessContext, AccessGrant } from "@opengeni/contracts";
+import { type AccessGrantAuthorization, turnAppActionGrant } from "@opengeni/core";
 import {
   beginConnectorActionExecution,
   claimSessionWorkForAttempt,
@@ -21,11 +21,14 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 
+import { authorizationContexts } from "../../../packages/core/src/access/access-context";
+import { delegatedHumanContexts } from "../../../packages/core/src/access/delegated-human";
 import { createApp } from "../src/app";
 import {
   createSessionAdminReach,
   registerSessionAdminAccessTools,
 } from "../src/mcp/session-admin-access-tools";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL, without full access: an
    ordinary chat a person started reads what they can see at once, and a change
@@ -75,6 +78,7 @@ describe("app actions in an ordinary chat end to end", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Maja Berg", email, password: "password1234" }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const [authUser] = await shared.admin<
       { id: string }[]
@@ -263,6 +267,21 @@ describe("app actions in an ordinary chat end to end", () => {
       await shared.admin`
         select id from organization_membership_invitations where account_id = ${organizationId}`;
 
+    // Their decision cards are neither read nor answered this way.
+    for (const id of [
+      "listDecisionCards",
+      "answerDecisionCard",
+      "GET /v1/decision-cards",
+      "POST /v1/workspaces/:workspaceId/decision-cards/:cardId/answers",
+    ]) {
+      const cards = await call({
+        id,
+        pathParameters: { workspaceId, cardId: crypto.randomUUID() },
+        body: { answerId: crypto.randomUUID(), revision: 1, answer: "yes" },
+      });
+      expect([id, cards.isError]).toEqual([id, true]);
+    }
+
     // A change nobody confirmed never runs, even when called directly.
     const unconfirmed = await call(invite);
     expect(unconfirmed.isError).toBe(true);
@@ -350,6 +369,42 @@ describe("app actions in an ordinary chat end to end", () => {
     await embedded.allow("call-embed-invite", ownerInvite);
     const embeddedInvite = await embedded.call(ownerInvite);
     expect(textOf(embeddedInvite)).toStartWith("Nothing was run: this chat was opened through");
+    // A token that holds organization administration still reads what it covers.
+    const console_ = {
+      id: "listConsoleSessions",
+      pathParameters: { organizationId },
+      query: {},
+    };
+    const administrator = { ...embedToken, permissions: ["workspace:admin"] } as AccessGrant;
+    const sentWith = async (workspaceIds: string[] | null) => {
+      const authorization: AccessGrantAuthorization = {
+        ...embedAuthorization,
+        grant: administrator,
+        accountGrant: { ...embedAuthorization.accountGrant, permissions: ["account:admin"] },
+      };
+      const context = {} as AccessContext;
+      authorizationContexts.set(authorization, context);
+      delegatedHumanContexts.set(context, {
+        organizationId,
+        subjectId,
+        permissions: ["account:admin"],
+        workspaceScope: workspaceIds ? { kind: "selected", workspaceIds } : { kind: "all" },
+      });
+      return await chatTurn(
+        turnAppActionGrant({
+          grant: administrator,
+          authorization,
+          delegatedSignInChangesEnabled: false,
+          workspaceSettings: false,
+        }),
+      );
+    };
+    const throughToken = await sentWith(null);
+    expect(JSON.parse(textOf(await throughToken.call(console_)))).toMatchObject({ status: 200 });
+    // One limited to selected workspaces doesn't.
+    const throughLimited = await sentWith([workspaceId]);
+    expect(JSON.parse(textOf(await throughLimited.call(console_)))).toMatchObject({ status: 403 });
+    expect(JSON.parse(textOf(await call(console_)))).toMatchObject({ status: 200 });
     expect(await invitations()).toHaveLength(1);
 
     // A deployment that opted its embeds in shows the card, but a confirmed

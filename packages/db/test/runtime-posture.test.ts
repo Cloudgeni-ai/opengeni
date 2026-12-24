@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 import {
-  evaluateRuntimeDatabasePosture,
   FORCE_RLS_TABLES,
   NON_RLS_RUNTIME_TABLES,
   PROTECTED_NO_DIRECT_DML_TABLES,
-  RUNTIME_ALLOWANCE_PRIVATE_TABLES,
   RUNTIME_DML_TABLES,
   RUNTIME_FULL_DML_TABLES,
   RUNTIME_READ_INSERT_TABLES,
@@ -14,27 +13,36 @@ import {
   RUNTIME_READ_UPDATE_DELETE_TABLES,
   RUNTIME_READ_UPDATE_TABLES,
   RUNTIME_TABLE_PRIVILEGES,
+} from "../src/runtime-posture/tables";
+import { RUNTIME_ALLOWANCE_PRIVATE_TABLES } from "../src/runtime-posture/private-tables";
+import {
   RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES,
   RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES,
   RUNTIME_TARGET_SCHEMA_INVOKER_ROUTINES,
   RUNTIME_TARGET_SCHEMA_PUBLIC_POLICY_PREDICATE_ROUTINES,
+} from "../src/runtime-posture/target-schema-routines";
+import {
   SUBSCRIPTION_AUTHORITY_COMPAT_OWNER_ROUTINES,
   SUBSCRIPTION_AUTHORITY_FENCE_OWNER_ROUTINES,
   SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES,
   SUBSCRIPTION_CORE_PRECURSOR_OWNER_ROUTINES,
   SUBSCRIPTION_M3_OWNER_ONLY_PRIVATE_ROUTINES,
   SUBSCRIPTION_M3_PRECURSOR_PRIVATE_ROUTINES,
+  SUBSCRIPTION_CODEX_TWIN_PRIVATE_ROUTINES,
+} from "../src/runtime-posture/subscription-objects";
+import {
   SANDBOX_FILE_PUBLICATION_RUNTIME_ROUTINES,
   ARTIFACT_PIN_RUNTIME_ROUTINES,
   SCHEDULED_SLACK_BOT_MESSAGE_RUNTIME_ROUTINES,
   ORGANIZATION_SIGNUP_USE_CASE_RUNTIME_ROUTINES,
   SLACK_FILE_UPLOAD_OPERATIONS_TABLE,
-  SUBSCRIPTION_CODEX_TWIN_PRIVATE_ROUTINES,
+} from "../src/runtime-posture/authority-routines";
+import {
   type RuntimeDatabasePosture,
   type RuntimeDatabasePostureOptions,
   type RuntimePrivateTablePosture,
   type RuntimeTablePosture,
-} from "../src/runtime-posture";
+} from "../src/runtime-posture/types";
 // Namespace access for the owner-routine lists, which other open PRs import
 // by name in the list above: a merge must not duplicate an imported binding.
 import * as runtimePosture from "../src/runtime-posture";
@@ -665,11 +673,11 @@ function safePosture(): RuntimeDatabasePosture {
         configuration: ["search_path=pg_catalog, public, pg_temp"],
       },
       // 1917 reads only workspaces and organization_memberships, present in
-      // every current posture, and creates it without runtime EXECUTE.
+      // every current posture; 2149 grants it to the runtime.
       {
         name: "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
         owner: "opengeni_migrator",
-        execute: false,
+        execute: true,
         publicExecute: false,
         securityDefiner: true,
         triggerCallable: false,
@@ -1187,6 +1195,30 @@ describe("runtime database posture evaluator", () => {
     expect(missing()).toEqual([]);
     posture.tables.push({ ...posture.tables[0]!, name: "codex_turn_source_bindings" });
     expect(missing()).toHaveLength(2);
+  });
+
+  test("the first Knowledge store's routines may disappear only with all of its tables", () => {
+    const posture = safePosture();
+    const signatures = [
+      "knowledge_entry_confirm_legacy(uuid, uuid, jsonb, jsonb)",
+      "knowledge_source_sync_lock_authority(uuid, uuid, uuid)",
+    ];
+    posture.targetRoutines = posture.targetRoutines.filter(
+      (routine) => !signatures.includes(routine.name),
+    );
+    const missing = () =>
+      evaluateRuntimeDatabasePosture(posture, {
+        ...options,
+        targetSchemaCapabilityRoutines: signatures,
+      }).filter((violation) => signatures.some((signature) => violation.includes(signature)));
+    const retired: readonly string[] = runtimePosture.RETIRING_FEATURE_TABLES.scopedKnowledge;
+    posture.tables = posture.tables.filter((table) => !retired.includes(table.name));
+    expect(missing()).toEqual([]);
+    for (const name of retired) {
+      posture.tables.push({ ...posture.tables[0]!, name });
+      expect(missing()).toHaveLength(2);
+      posture.tables.pop();
+    }
   });
 
   test("a provider's legacy tables are read-only once its receipt exists", () => {
@@ -3496,7 +3528,7 @@ describe("runtime database posture evaluator", () => {
       (table) => table.name === "company_brain_preference_proposal_receipts",
     )!.owner = "another_owner";
     expect(evaluateRuntimeDatabasePosture(split, options)).toContain(
-      `target-schema runtime capability ${routineName} authority table owners do not match: company_brain_preference_proposal_receipts=another_owner, knowledge_change_proposals=opengeni_migrator, knowledge_claim_evidence=opengeni_migrator, knowledge_claim_reviews=opengeni_migrator, knowledge_claims=opengeni_migrator, preference_registry_events=opengeni_migrator, preference_registry_preferences=opengeni_migrator, preference_registry_revisions=opengeni_migrator, session_attempt_interruptions=opengeni_migrator, session_turn_attempts=opengeni_migrator, session_turns=opengeni_migrator, sessions=opengeni_migrator, workspaces=opengeni_migrator`,
+      `target-schema runtime capability ${routineName} authority table owners do not match: company_brain_preference_proposal_receipts=another_owner, preference_registry_events=opengeni_migrator, preference_registry_preferences=opengeni_migrator, preference_registry_revisions=opengeni_migrator, session_attempt_interruptions=opengeni_migrator, session_turn_attempts=opengeni_migrator, session_turns=opengeni_migrator, sessions=opengeni_migrator, workspaces=opengeni_migrator`,
     );
 
     const invalidRoutine = safePosture();
@@ -4402,6 +4434,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
   });
   const deferredTables = [
     "scheduled_task_event_settings",
+    "scheduled_task_event_inbox",
     "event_deliveries",
     "inbound_events",
     "recording_transcript_versions",
@@ -4429,6 +4462,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "sandbox_session_envelopes",
     "retired_session_sandbox_groups",
     "audit_events",
+    "decision_card_alerts",
     "session_events",
     "session_attempt_model_context_snapshots",
     "session_attempt_tool_catalogs",
@@ -4489,6 +4523,13 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "activity_usage_hours",
     "activity_dirty_hours",
     "activity_scopes",
+    "activity_seed",
+    "subscription_pool_notices",
+    "subscription_pool_notice_sweep",
+    "usage_allowance_pending",
+    "usage_allowance_fold_state",
+    "usage_allowance_balance_checks",
+    "usage_allowance_balance_rounds",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4533,7 +4574,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       /event_ingress_routes|runtime definer/.test(violation),
     );
 
-  test("Activity accepts the original schema and future grants, never orphaned functions", () => {
+  test("Activity requires grants on the expanded schema and rejects orphaned functions", () => {
     const posture = eventPosture(true);
     const activity = posture.privateRoutines.filter(
       (entry) => entry.name.includes("activity_") && entry.name.includes("hours_v1("),
@@ -4541,7 +4582,14 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     expect(activity).toHaveLength(3);
     expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
     for (const entry of activity) entry.execute = false;
-    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+    const degraded = activity.map(
+      (entry) => `runtime role lacks EXECUTE on private routine ${entry.name}`,
+    );
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual(degraded);
+    expect(runtimePosture.classifyRuntimeDatabasePosture(posture, eventOptions)).toEqual({
+      fatal: [],
+      degraded,
+    });
     posture.privateTables = posture.privateTables.filter(
       (table) => !table.name.startsWith("activity_"),
     );
@@ -4568,6 +4616,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     }
     expect(runtimePosture.RUNTIME_DEFINER_ROUTINES).toEqual([
       "list_due_event_trigger_tasks_v1(integer)",
+      "list_due_event_trigger_tasks_v2(integer)",
+      "sync_decision_card_pushes_v1(uuid)",
       "prune_event_intake_v1(integer, integer, integer)",
       "list_stalled_recording_work_v1(integer)",
       "list_due_mcp_event_subscriptions_v1(integer)",
@@ -4604,6 +4654,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "sandbox_fleet_warm_boxes_v1()",
       "discard_refused_session_create_v1(uuid, uuid)",
       "sync_subscription_relogin_notice_v1(uuid)",
+      "claim_subscription_pool_notice_sweep_v1(integer)",
+      "sync_subscription_pool_notice_v1(uuid, text, text, uuid, uuid[], text, timestamp with time zone, timestamp with time zone, text, text, text, jsonb)",
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "sync_scheduled_task_blocker_inbox_notice_v1(uuid)",
@@ -4629,6 +4681,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
+      "check_usage_allowance_balances_v1(integer, integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4639,20 +4692,15 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "end_agent_call_rings_v1(uuid)",
       "discard_refused_session_create_v1(uuid, uuid)",
       "sync_subscription_relogin_notice_v1(uuid)",
+      "claim_subscription_pool_notice_sweep_v1(integer)",
+      "sync_subscription_pool_notice_v1(uuid, text, text, uuid, uuid[], text, timestamp with time zone, timestamp with time zone, text, text, text, jsonb)",
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "summarize_automation_inventory_v1()",
-      "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
-      "maintain_activity_hours_v1()",
-      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
-      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
-      "observe_sandbox_archive_objects_v1(jsonb, bigint)",
-      "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
-      "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
-      "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
-      "prune_sandbox_archive_retirements_v1(bigint, integer)",
-      "sandbox_archive_retirement_summary_v1(bigint, integer)",
+      "list_due_event_trigger_tasks_v2(integer)",
+      "sync_decision_card_pushes_v1(uuid)",
+      "check_usage_allowance_balances_v1(integer, integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -4757,6 +4805,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
+      "sync_decision_card_pushes_v1(uuid)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);
@@ -4773,7 +4822,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
         entry.name !== "ring_agent_call_v1(uuid, boolean)" &&
         entry.name !== "end_agent_call_rings_v1(uuid)" &&
         entry.name !== "sync_subscription_relogin_notice_v1(uuid)" &&
-        entry.name !== "deliver_app_notification_v1(uuid)",
+        entry.name !== "deliver_app_notification_v1(uuid)" &&
+        entry.name !== "sync_decision_card_pushes_v1(uuid)",
     );
     expect(eventViolations(beforeOutbox)).toEqual([]);
     const beforeRecordings = eventPosture(false);

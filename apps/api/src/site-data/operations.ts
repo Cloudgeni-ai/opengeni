@@ -1,10 +1,6 @@
 import { outsideAgentReach, type ApiRouteDeps } from "@opengeni/core";
-import {
-  requireToolDataReader,
-  resetToolData,
-  siteToolDataTarget,
-  toolDataReaderOf,
-} from "../site-tool-data";
+import { requireAppDataReader } from "../app-data-audience";
+import { resetToolData, siteToolDataTarget, toolDataReaderOf } from "../site-tool-data";
 import type {
   SiteDataCollectionDefinitionRequest,
   SiteDataDescribeResponse,
@@ -19,6 +15,7 @@ import {
   SiteDataError,
   SITE_DATA_MAX_BATCH,
   type SiteDataBadgeRule,
+  type SiteDataAudience,
   type SiteDataFile,
   type SiteDataRecord,
   type SiteDataTouchedRecord,
@@ -260,6 +257,7 @@ export async function defineSiteDataCollection(
         ? {}
         : { privateRecords: definition.privateRecords }),
       ...(definition.guestAccess === undefined ? {} : { guestAccess: definition.guestAccess }),
+      ...(definition.audience === undefined ? {} : { audience: definition.audience }),
       ...(definition.jsonSchema === undefined ? {} : { jsonSchema: definition.jsonSchema }),
       ...(definition.indexedFields ? { indexedFields: definition.indexedFields } : {}),
       ...(definition.uniqueFields ? { uniqueFields: definition.uniqueFields } : {}),
@@ -269,6 +267,23 @@ export async function defineSiteDataCollection(
     },
     access.limits,
   );
+}
+
+/**
+ * Set only who a collection is for (docs/app-server-code.md, "Data from
+ * shared accounts"): narrowing to members works at any time, widening to app
+ * only while it holds no records. No other setting is read or written back.
+ */
+export async function setSiteDataCollectionAudience(
+  deps: SiteDataDeps,
+  grant: SiteDataAuthority,
+  siteId: string,
+  name: string,
+  audience: SiteDataAudience,
+) {
+  const access = await resolveSiteDataAccess(deps, grant, siteId, { management: true });
+  await consume(access, "write", 1);
+  return access.store.setCollectionAudience(access.caller, name, audience);
 }
 
 export async function deleteSiteDataCollection(
@@ -311,16 +326,28 @@ async function resetCollectionToolData(deps: SiteDataDeps, access: SiteDataAcces
  * Mark the Site watched by a live connection and return its change number
  * and the collections this caller may read (live hints name only those).
  */
-/** Stored shared-account tool data is read only by members who may use it (site-tool-data.ts). */
+/**
+ * Stored shared-account tool data is read only by members who may use it
+ * (site-tool-data.ts), and a members-only collection only by live members
+ * (app-data-audience.ts).
+ */
 async function requireCollectionReader(
   deps: SiteDataDeps,
   access: SiteDataAccess,
   collection: string,
 ): Promise<void> {
-  await requireToolDataReader(deps, {
-    scope: { accountId: access.caller.accountId, workspaceId: access.caller.workspaceId },
+  const scope = { accountId: access.caller.accountId, workspaceId: access.caller.workspaceId };
+  const found =
+    typeof collection === "string"
+      ? await access.store.getCollection({ ...scope, siteId: access.site.id }, collection)
+      : null;
+  await requireAppDataReader(deps, {
+    scope,
     siteId: access.site.id,
     target: siteToolDataTarget("collection", collection),
+    // A missing collection fails in the store as it always did.
+    audience: found?.audience ?? "app",
+    name: collection,
     reader: toolDataReaderOf(access),
   });
 }
@@ -455,7 +482,9 @@ export function parseSiteDataCsv(
       throw new SiteDataError("validation", `Import at most ${maxRows - 1} records at a time`);
     rows.push(row);
   };
-  for (let index = 0; index < text.length; index += 1) {
+  // Spreadsheet programs start a UTF-8 file with a byte-order mark; it is not
+  // part of the first column's name.
+  for (let index = text.startsWith("\uFEFF") ? 1 : 0; index < text.length; index += 1) {
     const char = text[index]!;
     if (quoted) {
       if (char === '"') {

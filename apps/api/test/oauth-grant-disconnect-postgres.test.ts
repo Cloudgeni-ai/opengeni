@@ -4,6 +4,7 @@ import {
   createConnection,
   createDb,
   createManagedOrganization,
+  CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
   decryptEnvironmentValue,
   encryptEnvironmentValue,
   GOOGLE_OAUTH_GRANT_FAMILY,
@@ -17,6 +18,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
 import { GOOGLE_OAUTH_REVOKE_URL } from "../src/integrations/oauth-grant-revocation";
 import { GOOGLE_SUBJECT_KEY } from "../src/integrations/oauth-profiles";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* Disconnecting a Google OAuth connection ends the grant at Google and leaves
    no Google tokens in the revoked row, even when Google is unreachable. The
@@ -97,6 +99,7 @@ async function signedInPerson(): Promise<Person> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ name: "Ada", email, password }),
   });
+  await settleDeferredManagedAuthEmails();
   await shared.admin`update auth_users set email_verified = true where email = ${email}`;
   const signin = await app.request("/v1/auth/sign-in/email", {
     method: "POST",
@@ -267,6 +270,40 @@ describe("Google OAuth disconnect", () => {
     const stored = await storedCredential(connection.id);
     expect(stored.status).toBe("revoked");
     expect(stored.plain).toContain("google-refresh-secret");
+  });
+
+  test("a custom API sign-in at Google, whose binding alone names the token endpoint, is revoked there", async () => {
+    const person = await signedInPerson();
+    const clientId = "custom-api-app.apps.googleusercontent.com";
+    const connection = await createConnection(client.db, {
+      accountId: person.accountId,
+      workspaceId: person.workspaceId,
+      subjectId: person.subjectId,
+      providerDomain: "api.internal.example",
+      kind: "oauth2",
+      // As custom API sign-in stores it: no real token endpoint in the credential.
+      credentialEncrypted: encryptEnvironmentValue(
+        encryptionKey,
+        JSON.stringify({
+          access_token: "google-access-secret",
+          refresh_token: "google-refresh-secret",
+          token_type: "Bearer",
+          client_id: clientId,
+          token_endpoint: CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
+        }),
+      ),
+      oauthClient: {
+        source: "custom_api_app",
+        providerDomain: "api.internal.example",
+        appGeneration: randomUUID(),
+        clientId,
+        tokenEndpoint: GOOGLE_TOKEN_ENDPOINT,
+      },
+      metadata: { credentialRole: "custom_api_oauth" },
+      createdBySubjectId: person.subjectId,
+    });
+    await disconnect(person, connection.id);
+    expect(revokedAtGoogle()).toEqual(["google-refresh-secret"]);
   });
 
   test("keeps the grant at Google while another live connection of the account may use it", async () => {

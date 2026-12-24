@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { BrowserCdpConnection } from "../src/cdp-driver";
+import type { BrowserCdpConnection } from "../src/cdp-driver/types";
 import { HEADLESS_SHELL_VERSION } from "../src/headless-shell";
 import {
   captureHeadlessSessionCookies,
@@ -168,11 +168,14 @@ describe("private headless session-cookie state", () => {
         expect(String(error)).not.toContain(secret);
       }
     }
+    let malformed: unknown;
     try {
       decodeHeadlessSessionCookies(Buffer.from(`{"value":"${secret}"`));
     } catch (error) {
-      expect(String(error)).not.toContain(secret);
+      malformed = error;
     }
+    expect(malformed).toBeInstanceOf(Error);
+    expect(String(malformed)).not.toContain(secret);
   });
   test("checks restored host/path/partition attributes instead of accepting silent cookie conversion", async () => {
     await expect(

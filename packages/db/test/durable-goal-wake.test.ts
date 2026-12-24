@@ -354,7 +354,7 @@ describe("durable active-goal wake", () => {
       shared.admin`select * from session_workflow_wake_outbox where session_id = ${ctx.session.id}`;
     const wakeBefore = await readWake();
     const [sessionBefore] =
-      await shared.admin`select last_sequence from sessions where id = ${ctx.session.id}`;
+      await shared.admin`select last_sequence from session_event_cursors where session_id = ${ctx.session.id}`;
     expect(before?.autoContinuations).toBe(1);
     let validations = 0;
     const validate = async (
@@ -389,7 +389,7 @@ describe("durable active-goal wake", () => {
     ).toEqual(before);
     expect(await readWake()).toEqual(wakeBefore);
     const [sessionAfter] =
-      await shared.admin`select last_sequence from sessions where id = ${ctx.session.id}`;
+      await shared.admin`select last_sequence from session_event_cursors where session_id = ${ctx.session.id}`;
     expect(sessionAfter).toEqual(sessionBefore);
     const resumed = await setSessionGoalStatusWithEvent(
       client.db,
@@ -3826,6 +3826,37 @@ describe("session-level wait_for_input", () => {
     expect(replay.events).toEqual([]);
   });
 
+  test("a stored receipt never answers for a wait its turn no longer holds", async () => {
+    const ctx = await runningGoalFixture();
+    await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
+    const operationKey = crypto.randomUUID();
+    await wait(ctx, { timeoutSeconds: 600, operationKey });
+    await shared.admin`
+      update sessions set input_wait_turn_id = null, input_wait_until = null,
+        input_wait_reason = null, input_wait_set_at = null
+      where workspace_id = ${ctx.grant.workspaceId!} and id = ${ctx.session.id}`;
+    const again = await wait(ctx, { timeoutSeconds: 600, operationKey });
+    expect(again).toMatchObject({ replay: false, waitTurnId: ctx.turn.id });
+    expect(again.events.map((event) => event.type)).toEqual(["session.wait.started"]);
+    expect(await waitColumns(ctx)).toMatchObject({
+      input_wait_turn_id: ctx.turn.id,
+      input_wait_until: new Date(again.deadlineAt),
+    });
+    // The renewed wait's own retry replays its receipt.
+    expect(await wait(ctx, { timeoutSeconds: 600, operationKey })).toMatchObject({
+      replay: true,
+      deadlineAt: again.deadlineAt,
+    });
+    await settleIdle(ctx);
+    await shared.admin`
+      update sessions set input_wait_turn_id = null, input_wait_until = null,
+        input_wait_reason = null, input_wait_set_at = null
+      where workspace_id = ${ctx.grant.workspaceId!} and id = ${ctx.session.id}`;
+    // A finished turn cannot register one, so its late retry fails.
+    await expect(wait(ctx, { timeoutSeconds: 600, operationKey })).rejects.toThrow();
+    expect((await waitColumns(ctx)).input_wait_turn_id).toBeNull();
+  });
+
   test("a replacement attempt replays the original wait instead of moving its deadline", async () => {
     const ctx = await runningGoalFixture();
     await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
@@ -4767,7 +4798,7 @@ describe("input-aware continuation cap and idle backoff", () => {
     // The session sequence advanced past every appended event, so later
     // writers cannot collide with the resume fact.
     const [session] = await shared.admin<Array<{ last_sequence: number | string }>>`
-      select last_sequence from sessions where id = ${ctx.session.id}`;
+      select last_sequence from session_event_cursors where session_id = ${ctx.session.id}`;
     expect(Number(session!.last_sequence)).toBe(
       Math.max(...submitted.events.map((event) => event.sequence)),
     );
@@ -4991,7 +5022,7 @@ describe("input-aware continuation cap and idle backoff", () => {
       last_continuation_turn_id: null,
     });
     const [session] = await shared.admin<Array<{ last_sequence: number | string }>>`
-      select last_sequence from sessions where id = ${ctx.session.id}`;
+      select last_sequence from session_event_cursors where session_id = ${ctx.session.id}`;
     expect(Number(session!.last_sequence)).toBe(events[1]!.sequence);
     // The pending message is real model input for the next evaluation.
     expect((await materializeWith(ctx, { defaultMaxAutoContinuations: 1 })).action).toBe("queue");
@@ -5035,7 +5066,7 @@ describe("input-aware continuation cap and idle backoff", () => {
       last_continuation_turn_id: null,
     });
     const [session] = await shared.admin<Array<{ last_sequence: number | string }>>`
-      select last_sequence from sessions where id = ${ctx.session.id}`;
+      select last_sequence from session_event_cursors where session_id = ${ctx.session.id}`;
     expect(Number(session!.last_sequence)).toBe(events[events.length - 1]!.sequence);
     // The Steer is the authoritative next direction; no continuation is synthesized beside it.
     expect((await materializeWith(ctx, { defaultMaxAutoContinuations: 1 })).action).toBe("queue");

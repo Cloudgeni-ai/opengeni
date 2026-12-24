@@ -1,4 +1,4 @@
-import type { FirstPartyMcpToolName } from "./index";
+import type { FirstPartyMcpToolName } from "./tools/first-party-tools";
 import type { Permission } from "./permissions";
 
 export type FirstPartyToolAuthorization = {
@@ -9,6 +9,12 @@ export type FirstPartyToolAuthorization = {
    * the session has full access. Never carried into a child's selection.
    */
   personSessionRequired?: true;
+  /**
+   * Registered only in a ready-made agent's guided setup chat, whatever the
+   * selection, and never in any other chat. Never carried into a child's
+   * selection.
+   */
+  setupChatRequired?: true;
   allOf?: readonly Permission[];
   anyOf?: readonly Permission[];
 };
@@ -31,6 +37,7 @@ export const FIRST_PARTY_TOOL_AUTHORIZATION = {
   notification_withdraw: { sessionRequired: true, allOf: ["sessions:control"] },
   inbox_tidy: { sessionRequired: true, allOf: ["sessions:control"] },
   call_user: { sessionRequired: true, allOf: ["sessions:control"] },
+  decision_card: { sessionRequired: true, allOf: ["sessions:control"] },
   goal_set: { sessionRequired: true, allOf: ["goals:manage"] },
   goal_update: { sessionRequired: true, allOf: ["goals:manage"] },
   goal_progress: { sessionRequired: true, allOf: ["goals:manage"] },
@@ -150,6 +157,8 @@ export const FIRST_PARTY_TOOL_AUTHORIZATION = {
   session_human_input_respond: { sessionRequired: true, allOf: ["sessions:control"] },
   set_other_session_title: { allOf: ["sessions:control"] },
   bot_template_save: { sessionRequired: true, allOf: ["sessions:create"] },
+  // Saves its own setup chat's plan; Turn on, by the person, applies it.
+  agent_setup_plan_save: { sessionRequired: true, setupChatRequired: true },
   interaction_discover: { sessionRequired: true, allOf: ["sessions:read"] },
   browser_open: { sessionRequired: true, allOf: ["sessions:control"] },
   browser_tabs: { sessionRequired: true, allOf: ["sessions:control"] },
@@ -314,6 +323,7 @@ export const FIRST_PARTY_TOOL_AUTHORIZATION = {
   artifacts_restore: { sessionRequired: true, allOf: ["artifacts:publish"] },
   app_data_describe: { sessionRequired: true, allOf: ["artifacts:read"] },
   app_data_define_collection: { sessionRequired: true, allOf: ["artifacts:publish"] },
+  app_data_set_audience: { sessionRequired: true, allOf: ["artifacts:publish"] },
   app_data_query: { sessionRequired: true, allOf: ["artifacts:read"] },
   app_data_write: { sessionRequired: true, allOf: ["artifacts:publish"] },
   app_data_import: { sessionRequired: true, allOf: ["artifacts:publish"] },
@@ -442,4 +452,14 @@ export function permissionsRequiredByFirstPartyTools(
     for (const permission of policy.anyOf ?? []) required.add(permission);
   }
   return [...required];
+}
+
+/**
+ * A tool only a ready-made agent's setup chat lists (`setupChatRequired`). It
+ * is never part of any session's selection, so no other chat's tools, prompt
+ * or tool router change because it exists.
+ */
+export function isSetupChatFirstPartyMcpTool(name: FirstPartyMcpToolName): boolean {
+  const policy: FirstPartyToolAuthorization | undefined = FIRST_PARTY_TOOL_AUTHORIZATION[name];
+  return policy?.setupChatRequired === true;
 }

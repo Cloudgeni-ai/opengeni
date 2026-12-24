@@ -6,7 +6,7 @@ import {
   type SessionRemovedRepository,
 } from "@opengeni/contracts";
 import { and, desc, eq, inArray, like, or } from "drizzle-orm";
-import { type Database, withRlsContext, withWorkspaceRls } from "./database";
+import { type Database, withRlsContext, withWorkspaceRls, readInRlsContext } from "./database";
 import * as schema from "./schema";
 
 /**
@@ -61,19 +61,9 @@ export async function getSessionGitHubGatewayState(
  * waiting, approved or declined keeps its id, so running the same command
  * again after approval executes it; once it ran (or its outcome is unknown),
  * the same request again is a new round that is decided afresh.
- */
-export async function githubGatewayApprovalIdForRequest(
-  db: Database,
-  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
-  digest: string,
-): Promise<string> {
-  return (await githubGatewayApprovalForRequest(db, input, digest)).approvalId;
-}
-
-/**
- * Like `githubGatewayApprovalIdForRequest`, plus the policy action the reused
- * request was recorded under (null for a new round). Running it again must
- * use that action: whether a request counts as sensitive can depend on
+ *
+ * `toolName` is the policy action the reused request was recorded under (null
+ * for a new round). Running it again must use that action: whether a request counts as sensitive can depend on
  * lookups that differ between tries.
  */
 export async function githubGatewayApprovalForRequest(
@@ -130,7 +120,7 @@ export async function listTurnGitHubGatewayApprovals(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
 ): Promise<GitHubGatewayApproval[]> {
-  return await withRlsContext(db, input, async (scoped) => {
+  return await readInRlsContext(db, input, async (scoped) => {
     const rows = await scoped
       .select({
         approvalId: schema.connectorActionRequests.approvalId,

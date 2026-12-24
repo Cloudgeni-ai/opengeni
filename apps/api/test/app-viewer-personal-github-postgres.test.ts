@@ -8,14 +8,17 @@ import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config"
 import type { AccessGrant, Permission } from "@opengeni/contracts";
 import {
   accessGrantAuthorizationFromContext,
+  mcpAccountRouteId,
   type AccessGrantAuthorization,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
+  createConnection,
   createDb,
   createWorkspaceArtifact,
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
+  getConnectionMetadata,
   getPersonalGitHubRepositorySelectionState,
   persistProviderOAuthConnection,
   replacePersonalGitHubRepositorySelections,
@@ -23,11 +26,22 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { testSettings } from "@opengeni/testing/settings";
 import { readPersonalGitHubToolsAuthority } from "../src/personal-github-tools";
+import { appServerPrincipalGrant } from "../src/app-server/authority";
+import { routeAppServerTool } from "../src/app-server/tool-routes";
+import { callAppSyncToolThroughGateway } from "../src/app-sync/tool-routes";
+import { disconnectPersonalGitHub } from "../src/integrations/personal-github";
 import { markToolData, requireToolDataReader, siteToolDataTarget } from "../src/site-tool-data";
 import { readSiteToolAccountInventory } from "../src/site-tool-routing";
 import {
+  approveWorkspaceToolGatewayCall,
+  callWorkspaceToolGateway,
+} from "../src/workspace-tool-gateway/call";
+import { prepareWorkspaceToolGatewayForGrant } from "../src/workspace-tool-gateway/prepare";
+import {
+  approveWorkspaceToolTarget,
   describeWorkspaceSiteToolReadiness,
   describeWorkspaceSiteToolSetup,
   invokeWorkspaceToolTarget,
@@ -417,6 +431,91 @@ describe("Your GitHub tools in an app", () => {
     expect(f.github).toEqual([]);
   });
 
+  for (const route of ["complete", "targeted"] as const)
+    test(`an approval doesn't carry over to another GitHub account (${route} gateway)`, async () => {
+      if (!shared) return;
+      const f = await fixture();
+      const { grant, authorization } = f.owner;
+      const request = () => ({
+        identity: tool,
+        operationId: crypto.randomUUID(),
+        arguments: { repository: "Cloudgeni-ai/opengeni-ops", limit: 1 },
+      });
+      const ask = async (connectionId: string) =>
+        await updateConnectorToolPermissionPolicies(f.db, {
+          ...grant,
+          connectionId,
+          serverId: tool.serverId,
+          toolNames: [tool.toolName],
+          policy: "ask",
+        });
+      const withGateway = async <T>(
+        run: (
+          prepared: Awaited<ReturnType<typeof prepareWorkspaceToolGatewayForGrant>>,
+        ) => Promise<T>,
+      ) => {
+        const prepared = await prepareWorkspaceToolGatewayForGrant(f.deps, grant, [tool]);
+        try {
+          return await run(prepared);
+        } finally {
+          await prepared.close();
+        }
+      };
+      const approve = async (call: ReturnType<typeof request>) =>
+        route === "targeted"
+          ? await approveWorkspaceToolTarget(f.deps, authorization, call, human)
+          : await withGateway((prepared) =>
+              approveWorkspaceToolGatewayCall(prepared, grant, f.db, {
+                ...call,
+                catalogDigest: prepared.toolGatewayCatalog.digest,
+              }),
+            );
+      const run = async (call: ReturnType<typeof request>, approvalToken: string) =>
+        route === "targeted"
+          ? await invokeWorkspaceToolTarget(
+              f.deps,
+              authorization,
+              { ...call, target: { identity: tool }, approvalToken },
+              human,
+            )
+          : await withGateway((prepared) =>
+              callWorkspaceToolGateway(
+                prepared,
+                grant,
+                { ...call, catalogDigest: prepared.toolGatewayCatalog.digest, approvalToken },
+                f.db,
+              ),
+            );
+
+      const first = await f.connectYourGitHub(f.owner, "benyhh", "owner-token", "write");
+      await ask(first.connectionId);
+      const approved = request();
+      expect(
+        JSON.stringify(await run(approved, (await approve(approved)).approvalToken)),
+      ).toContain("deploy for Bearer owner-token");
+
+      const pending = request();
+      const { approvalToken } = await approve(pending);
+      const current = await getConnectionMetadata(
+        f.db,
+        f.workspaceId,
+        first.connectionId,
+        f.owner.subjectId,
+      );
+      await disconnectPersonalGitHub(f.deps, {
+        workspaceId: f.workspaceId,
+        subjectId: f.owner.subjectId,
+        connectionId: first.connectionId,
+        payload: { expectedVersion: current!.version, idempotencyKey: crypto.randomUUID() },
+      });
+      const second = await f.connectYourGitHub(f.owner, "other-gh", "carol-token", "write");
+      expect(second.connectionId).not.toBe(first.connectionId);
+      await ask(second.connectionId);
+      f.github.length = 0;
+      expect(await failure(run(pending, approvalToken))).toMatchObject({ status: 409 });
+      expect(f.github.filter((sent) => sent.path.endsWith("/actions/runs"))).toEqual([]);
+    });
+
   test("a connection GitHub stopped accepting is offered Reconnect, not Connect", async () => {
     if (!shared) return;
     const f = await fixture();
@@ -441,6 +540,25 @@ describe("Your GitHub tools in an app", () => {
     ]);
     expect(await failure(f.invoke(f.owner))).toBeDefined();
     expect(f.github).toEqual([]);
+  });
+
+  test("app server code's principal server:<appId> reaches no one's own account", async () => {
+    if (!shared) return;
+    const f = await fixture();
+    await f.connectYourGitHub(f.owner, "benyhh", "owner-token", "write");
+    await f.connectYourGitHub(f.colleague, "colleague", "colleague-token", "read");
+    // The owner's own routing reaches their own GitHub ...
+    const own = await readSiteToolAccountInventory(f.deps, f.owner.grant);
+    expect(own.accounts.some((account) => account.connector === "Your GitHub")).toBe(true);
+    // ... while the app's server code principal, routed by the real gateway
+    // inventory as a workspace service, reaches no one's own account.
+    const principal = appServerPrincipalGrant(
+      { accountId: f.accountId, workspaceId: f.workspaceId },
+      f.site.siteArtifactId,
+    );
+    expect(principal.subjectId).toBe(`server:${f.site.siteArtifactId}`);
+    const server = await readSiteToolAccountInventory(f.deps, principal);
+    expect(server.accounts).toEqual([]);
   });
 
   test("a configured server with the reserved id stays as configured", async () => {
@@ -507,5 +625,151 @@ describe("Your GitHub tools in an app", () => {
     const off = await fixture({ offered: false });
     const inventory = await readSiteToolAccountInventory(off.deps, off.owner.grant);
     expect(inventory.canonical.has("github_personal")).toBe(false);
+  });
+});
+
+// Server code's tool calls through the real workspace tool gateway as the
+// app's principal `server:<appId>`: only the provider is a test server.
+describe("app server code calls through the tool gateway as server:<appId>", () => {
+  const probe = { serverId: "shared-probe", toolName: "search_documents" };
+  const personalProbe = { serverId: "personal-probe", toolName: "search_documents" };
+
+  test("reaches the workspace's shared account, and no one's own account", async () => {
+    if (!shared) return;
+    const sharedProvider = startTestMcpServer({
+      validateAuthorization: (header) => header === "Bearer shared-token",
+    });
+    const personalProvider = startTestMcpServer({
+      validateAuthorization: (header) => header === "Bearer personal-token",
+    });
+    try {
+      const sharedHost = new URL(sharedProvider.url).hostname;
+      const f = await fixture({
+        mcpServers: [
+          {
+            id: probe.serverId,
+            url: sharedProvider.url,
+            cacheToolsList: false,
+            connectionRef: {
+              providerDomain: sharedHost,
+              kind: "api_key",
+              subjectScope: "workspace",
+            },
+          },
+          {
+            id: personalProbe.serverId,
+            url: personalProvider.url,
+            cacheToolsList: false,
+            connectionRef: {
+              providerDomain: "personal.example.test",
+              kind: "api_key",
+              subjectScope: "subject",
+            },
+          },
+        ],
+      });
+      const key = environmentsEncryptionKeyBytes(f.settings)!;
+      // The workspace's shared account (no owner).
+      const connect = async (input: {
+        subjectId: null;
+        host: string;
+        url: string;
+        token: string;
+      }) => {
+        const [row] = await shared!.admin<{ id: string }[]>`
+          insert into connections (
+            account_id, workspace_id, origin_workspace_id, subject_id, provider_domain, kind,
+            credential_encrypted, status, metadata
+          ) values (
+            ${f.accountId}, ${f.workspaceId}, ${f.workspaceId}, ${input.subjectId}, ${input.host},
+            'api_key',
+            ${encryptEnvironmentValue(key, JSON.stringify({ headers: { Authorization: `Bearer ${input.token}` } }))},
+            'active', ${shared!.admin.json({ mcpUrl: input.url })}
+          ) returning id`;
+        return row!.id;
+      };
+      const sharedConnection = await connect({
+        subjectId: null,
+        host: sharedHost,
+        url: sharedProvider.url,
+        token: "shared-token",
+      });
+      // A person's own account, created as them.
+      await createConnection(f.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspaceId,
+        subjectId: f.colleague.subjectId,
+        providerDomain: "personal.example.test",
+        kind: "api_key",
+        credentialEncrypted: encryptEnvironmentValue(
+          key,
+          JSON.stringify({ headers: { Authorization: "Bearer personal-token" } }),
+        ),
+        metadata: { mcpUrl: personalProvider.url },
+        createdBySubjectId: f.colleague.subjectId,
+      });
+      await f.connectYourGitHub(f.owner, "benyhh", "owner-token", "write");
+
+      const principal = appServerPrincipalGrant(
+        { accountId: f.accountId, workspaceId: f.workspaceId },
+        f.site.siteArtifactId,
+      );
+      expect(principal.subjectId).toBe(`server:${f.site.siteArtifactId}`);
+      const inventory = await readSiteToolAccountInventory(f.deps, principal);
+      const declared = [probe, personalProbe, tool];
+
+      // Positive: routed to the shared account's route and called through
+      // the gateway as the app, with the shared account's credential.
+      const identity = routeAppServerTool(inventory, declared, probe);
+      expect(identity).toEqual({
+        serverId: mcpAccountRouteId(probe.serverId, sharedConnection),
+        toolName: probe.toolName,
+      });
+      const result = (await callAppSyncToolThroughGateway({
+        deps: f.deps as never,
+        grant: principal,
+        identity,
+        arguments: { query: "deploys" },
+      })) as { isError?: boolean };
+      expect(result.isError).not.toBe(true);
+      expect(sharedProvider.calls).toHaveLength(1);
+
+      // Negative: a person's own accounts get no route, and calling their
+      // routes through the gateway as the app reaches no provider.
+      const personal = await failure(
+        (async () => routeAppServerTool(inventory, declared, personalProbe))(),
+      );
+      expect(JSON.stringify(personal)).toContain("shared_account_required");
+      const github = await failure((async () => routeAppServerTool(inventory, declared, tool))());
+      expect(JSON.stringify(github)).toContain("tool_acts_as_person");
+      const own = await readSiteToolAccountInventory(f.deps, f.colleague.grant);
+      const colleagueRoute = own.accounts.find(
+        (account) => account.canonicalServerId === personalProbe.serverId,
+      );
+      for (const direct of [
+        ...(colleagueRoute
+          ? [{ serverId: colleagueRoute.serverId, toolName: personalProbe.toolName }]
+          : []),
+        personalProbe,
+        tool,
+      ]) {
+        const refused = await failure(
+          callAppSyncToolThroughGateway({
+            deps: f.deps as never,
+            grant: principal,
+            identity: direct,
+            arguments: { query: "deploys", repository: "Cloudgeni-ai/opengeni-ops" },
+          }),
+        );
+        expect(refused, JSON.stringify(direct)).toBeDefined();
+      }
+      expect(colleagueRoute?.shared).toBe(false);
+      expect(personalProvider.calls).toHaveLength(0);
+      expect(f.github).toEqual([]);
+      expect(sharedProvider.calls).toHaveLength(1);
+    } finally {
+      sharedProvider.close();
+      personalProvider.close();
+    }
   });
 });

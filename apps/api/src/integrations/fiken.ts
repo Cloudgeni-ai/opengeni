@@ -1,5 +1,5 @@
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
-import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client/acquisition";
 import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import { safeReturnPath } from "./oauth-return-path";
 import type { ApiRouteDeps } from "@opengeni/core";
@@ -13,6 +13,7 @@ import {
   FIKEN_PROVIDER_DOMAIN,
   FikenOAuthStartResponse,
   FikenInstallRequest,
+  oauthSignInToFinishPath,
   type AccessGrant,
   type ConnectionMetadata,
   type FikenCompanySummary,
@@ -49,12 +50,17 @@ import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import { HTTPException } from "hono/http-exception";
 import { connectOwnerStateFields, personalOwnerVerifiedInState } from "../connection-ownership";
 import {
+  oauthCallbackBrowserOutcome,
+  oauthStateBrowserBinding,
+  type OAuthCallbackBrowser,
+  type OAuthStateBrowserBinding,
+} from "./oauth-browser-binding";
+import {
   integrationBaseUrl,
   oauthStateFailureReturn,
-  oauthStateTtlMs,
-  requireIntegrationsStateSecret,
   workspaceIntegrationsPath,
-} from "./oauth-client";
+} from "./oauth-client/state";
+import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
 
 const FIKEN_API_BASE = "https://api.fiken.no/api/v2";
 const FIKEN_TIMEOUT_MS = 15_000;
@@ -389,6 +395,7 @@ export class FikenClient {
     private readonly context: FikenContext,
     private readonly fetchImpl: FetchLike = fetch,
     private readonly authorizeProviderRequest?: FikenProviderAuthorization,
+    private readonly onAccountUse?: (account: string) => void,
   ) {
     this.expectedConnectionVersion = connection.version;
     // OAuth-kind connections refresh through the generic broker; route that
@@ -731,6 +738,7 @@ export class FikenClient {
       }
       const result = await serializedPerConnection(this.connection.id, async () => {
         const authority = await this.currentAuthority(this.expectedConnectionVersion);
+        this.onAccountUse?.(`${this.connection.id}:${authority.authorityGeneration}`);
         const credential = await this.credentialFor(operation, url.toString());
         await this.currentAuthority(credential.connectionVersion, authority.authorityGeneration);
         // The adapter callback is a fallible preflight. The canonical
@@ -947,6 +955,7 @@ export function createFikenClient(
     authorizeProviderRequest?: FikenProviderAuthorization;
   },
   resolved: Awaited<ReturnType<typeof resolveFikenConnectionForTool>>,
+  onAccountUse?: (account: string) => void,
 ): FikenClient {
   return new FikenClient(
     deps.db,
@@ -956,6 +965,7 @@ export function createFikenClient(
     resolved.context,
     deps.fikenFetch,
     deps.authorizeProviderRequest,
+    onAccountUse,
   );
 }
 
@@ -1075,6 +1085,14 @@ export class FikenOAuthCallbackError extends Error {
 
 const FIKEN_OAUTH_STATE_KIND = "fiken_oauth";
 
+/** Fiken sent the browser back without an authorization. */
+function fikenNotAuthorized(error: string | undefined): FikenOAuthCallbackError {
+  if (!error) return new FikenOAuthCallbackError("missing_code");
+  return new FikenOAuthCallbackError(
+    error === "access_denied" ? "provider_denied" : "provider_error",
+  );
+}
+
 type FikenOAuthState = {
   externalContinuation?: ExternalActorContinuation;
   connectAttemptId?: string;
@@ -1090,7 +1108,7 @@ type FikenOAuthState = {
   connectionVersion?: number;
   nonce: string;
   iat: number;
-};
+} & Partial<OAuthStateBrowserBinding>;
 
 function requireFikenOAuthSettings(settings: Settings): {
   clientId: string;
@@ -1119,6 +1137,8 @@ export async function startFikenOAuth(
     payload: FikenOAuthStartRequest;
     externalContinuation?: ExternalActorContinuation;
     connectAttemptId?: string;
+    /** How the callback proves it finishes in the starter's browser (oauth-browser-binding.ts). */
+    browserBinding: OAuthStateBrowserBinding;
   },
 ): Promise<FikenOAuthStartResponse> {
   await withOrganizationIntegrationAcquisition(deps.db, input, ["fiken"], async () => {});
@@ -1141,6 +1161,7 @@ export async function startFikenOAuth(
     returnPath: safeReturnPath(
       input.payload.returnPath ?? workspaceIntegrationsPath(input.workspaceId),
     ),
+    ...input.browserBinding,
     ...(input.connectAttemptId ? { connectAttemptId: input.connectAttemptId } : {}),
     ...(input.externalContinuation
       ? {
@@ -1178,6 +1199,8 @@ export async function completeFikenOAuthCallback(
     code?: string | undefined;
     state?: string | undefined;
     error?: string | undefined;
+    /** What the callback request proves about its browser; see oauth-browser-binding.ts. */
+    browser?: OAuthCallbackBrowser | undefined;
     requestUrl: string;
   },
 ): Promise<{ redirectTo: string; exactReturn?: boolean }> {
@@ -1191,6 +1214,17 @@ export async function completeFikenOAuthCallback(
   try {
     fullState = await resolveOAuthStateReference(deps.db, deps.settings, input.state);
     state = readFikenOAuthState(fullState, deps.settings);
+    // Before any attempt is claimed: a consent finished in someone else's
+    // browser leaves the starter's attempt untouched.
+    const browser = oauthCallbackBrowserOutcome(
+      state,
+      input.browser,
+      Boolean(input.code && !input.error),
+    );
+    if (browser === "sign_in")
+      return { redirectTo: `${returnBaseUrl}${oauthSignInToFinishPath(input.requestUrl)}` };
+    if (browser === "browser_mismatch") throw new FikenOAuthCallbackError("browser_mismatch");
+    if (browser === "not_authorized") throw fikenNotAuthorized(input.error);
     if (state.connectAttemptId) {
       const stored = await getConnectAttempt(deps.db, state, state.connectAttemptId);
       if (stored.attempt.providerId !== "fiken-oauth" || stored.attempt.ownership !== "workspace")
@@ -1248,14 +1282,7 @@ export async function completeFikenOAuthCallback(
       });
       return { redirectTo: exactReturnUrl!, exactReturn: true };
     }
-    if (input.error) {
-      throw new FikenOAuthCallbackError(
-        input.error === "access_denied" ? "provider_denied" : "provider_error",
-      );
-    }
-    if (!input.code) {
-      throw new FikenOAuthCallbackError("missing_code");
-    }
+    if (input.error || !input.code) throw fikenNotAuthorized(input.error);
     await withOrganizationIntegrationAcquisition(deps.db, state, ["fiken"], async () => {});
     const fiken = requireFikenOAuthSettings(deps.settings);
     const key = requireEnvironmentEncryption(deps.settings);
@@ -1520,6 +1547,7 @@ function readFikenOAuthState(raw: string | undefined, settings: Settings): Fiken
     // failing closed in a Personal workspace.
     personalOwnerVerified: personalOwnerVerifiedInState(payload),
     returnPath: required(payload.returnPath),
+    ...oauthStateBrowserBinding(payload),
     ...(typeof payload.connectAttemptId === "string"
       ? { connectAttemptId: required(payload.connectAttemptId) }
       : {}),

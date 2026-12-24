@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import ExcelJS from "exceljs";
 
 import {
   SpreadsheetFidelityError,
@@ -13,6 +14,123 @@ describe("XLSX codec", () => {
     const imported = await SpreadsheetFile.importXlsx(exported);
     expect(imported.worksheets.items.map((sheet) => sheet.name)).toEqual(["Sheet1"]);
     expect([...imported.worksheets.getItem("Sheet1").cellEntries()]).toEqual([]);
+  });
+
+  test("keeps carriage returns, control characters and literal escapes in cell text", async () => {
+    const texts = [
+      "a\r\nb",
+      "tab\there\nnext",
+      "x\u0001\u007fy",
+      "id_x0041_z",
+      "_x000d_",
+      "_x_x0042_",
+      "end\ufffe\uffff",
+    ];
+    const workbook = Workbook.create();
+    const sheet = workbook.worksheets.add("S");
+    sheet.getRange("A1:G1").values = [texts];
+    sheet.getRange("A3:G4").values = [texts, texts];
+    sheet.tables.add("A3:G4", true, "Texts");
+    const exported = await SpreadsheetFile.exportXlsx(workbook);
+    const imported = await SpreadsheetFile.importXlsx(exported);
+    expect(imported.worksheets.getItem("S").getRange("A1:G1").values).toEqual([texts]);
+    expect(imported.worksheets.getItem("S").getRange("A3:G4").values).toEqual([texts, texts]);
+  });
+
+  test("imports a sheet without a saved view", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    for (let row = 1; row <= 4; row += 1) sheet.getCell(`A${row}`).value = row;
+    sheet.fillFormula("B1:B4", "A1*2", [2, 4, 6, 8]);
+    const bytes = new Uint8Array(await source.xlsx.writeBuffer());
+
+    const imported = await SpreadsheetFile.importXlsx(new Blob([bytes]));
+    const range = imported.worksheets.getItem("S").getRange("B1:B4");
+    expect(range.values).toEqual([[2], [4], [6], [8]]);
+  });
+
+  test("imports the package layout openpyxl writes", async () => {
+    const { default: JSZip } = await import("jszip");
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    sheet.addTable({
+      name: "T1",
+      ref: "A1",
+      headerRow: true,
+      columns: [{ name: "Item" }, { name: "Cost" }],
+      rows: [["Pen", 3]],
+    });
+    sheet.getCell("D1").note = "Check this";
+    const imageId = source.addImage({ base64: ONE_PIXEL_PNG, extension: "png" });
+    sheet.addImage(imageId, { tl: { col: 5, row: 1 }, ext: { width: 4, height: 4 } });
+    const zip = await JSZip.loadAsync(await source.xlsx.writeBuffer());
+    const read = async (name: string) => await zip.file(name)!.async("string");
+
+    // Targets start at the package root, comments have their own folder and
+    // drawings use the default namespace.
+    const comments = await read("xl/comments1.xml");
+    zip.remove("xl/comments1.xml");
+    zip.file("xl/comments/comment1.xml", comments);
+    zip.file(
+      "[Content_Types].xml",
+      (await read("[Content_Types].xml")).replace("/xl/comments1.xml", "/xl/comments/comment1.xml"),
+    );
+    const workbookRels = "xl/_rels/workbook.xml.rels";
+    zip.file(workbookRels, (await read(workbookRels)).replaceAll('Target="', 'Target="/xl/'));
+    const sheetRels = "xl/worksheets/_rels/sheet1.xml.rels";
+    zip.file(
+      sheetRels,
+      (await read(sheetRels))
+        .replace("../comments1.xml", "../comments/comment1.xml")
+        .replaceAll('Target="../', 'Target="/xl/'),
+    );
+    const withDrawing = async (picture: boolean) => {
+      zip.file(
+        "xl/drawings/drawing1.xml",
+        '<wsDr xmlns="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>',
+      );
+      if (!picture) {
+        zip.file(
+          "xl/drawings/_rels/drawing1.xml.rels",
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>',
+        );
+      }
+      return await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    };
+
+    await expect(SpreadsheetFile.importXlsx(await withDrawing(true))).rejects.toMatchObject({
+      name: "SpreadsheetSecurityError",
+      entryName: "xl/drawings/drawing1.xml",
+    });
+    const imported = await SpreadsheetFile.importXlsx(await withDrawing(false));
+    const importedSheet = imported.worksheets.getItem("S");
+    expect(importedSheet.getRange("A1:B2").values).toEqual([
+      ["Item", "Cost"],
+      ["Pen", 3],
+    ]);
+    expect(importedSheet.tables.items.map((table) => table.name)).toEqual(["T1"]);
+    expect(imported.toJSON().comments.map((thread) => thread.comments[0]?.text)).toEqual([
+      "Check this",
+    ]);
+  });
+
+  test("imports a merged value once", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    sheet.getCell("A1").value = 5;
+    sheet.getCell("A1").font = { bold: true };
+    sheet.mergeCells("A1:B2");
+    sheet.getCell("D1").value = { formula: "SUM(A1:B2)", result: 5 };
+    const bytes = new Uint8Array(await source.xlsx.writeBuffer());
+
+    const imported = await SpreadsheetFile.importXlsx(new Blob([bytes]));
+    const importedSheet = imported.worksheets.getItem("S");
+    expect(importedSheet.getRange("A1:D2").values).toEqual([
+      [5, null, null, 5],
+      [null, null, null, null],
+    ]);
+    expect(importedSheet.cellData(1, 1).format.font?.bold).toBe(true);
+    expect([...importedSheet.mergeRegions()]).toHaveLength(1);
   });
 
   test("round-trips formulas, styles, structure, tables, validation, and images", async () => {

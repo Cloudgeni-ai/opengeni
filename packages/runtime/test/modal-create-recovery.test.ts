@@ -3,7 +3,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   findModalProviderCreateReceipt,
   terminateModalSandboxById,
-} from "../src/sandbox/providers/modal";
+} from "../src/sandbox/providers/modal/lifecycle";
 
 const settings = testSettings({ modalEnvironment: "fixture" });
 const operationId = "11111111-1111-4111-8111-111111111111";

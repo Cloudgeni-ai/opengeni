@@ -84,16 +84,9 @@ A changed boundary returns
 source version for the same target with different content or confidence
 returns `WORKSPACE_INSTRUCTION_POLICY_ONBOARDING_PROPOSAL_CONFLICT`.
 
-A *different baseline* is deliberately not a conflict. One knowledge proposal
-may own more than one inactive instruction-policy proposal, at most one per
-baseline activation version. This exists for a single case: the head moved
-after a human already confirmed a rule, and `remember_confirm` rebaselines onto
-the current head rather than discarding their answer. The successor reuses the
-exact immutable source facts, so the human's confirmation - which is bound to
-the knowledge proposal ID, not the instruction-policy proposal - still
-describes precisely what activates. Activation resolves the live head first and
-selects the proposal bound to it; when no candidate matches, the stale boundary
-is raised so the confirm path can rebaseline again.
+A *different baseline* is deliberately not a conflict: one source may own more
+than one inactive instruction-policy proposal, at most one per baseline
+activation version.
 
 Empty and oversized content use the typed `..._EMPTY` and `..._OVERSIZED`
 responses. Exact operation replay returns the original proposal; changed input
@@ -108,28 +101,13 @@ revision has the same tenant, target, actor, content fingerprint, and exact
 `onboarding` provenance. Proposal creation never writes a head or activation
 event, and there is intentionally no proposal activation endpoint.
 
-## Knowledge-backed inactive proposals
+## Drafts from old Knowledge proposals
 
-The governed Company Brain write adapter reuses the same immutable proposal and
-inactive-revision lifecycle for workspace-scoped Knowledge evidence. It requires
-an exact `knowledge_change_proposals` row, exact supporting claim/evidence,
-explicit target, and caller-supplied active-head revision/version baseline. Its
-draft records `knowledge_proposal` provenance with the Knowledge proposal UUID
-as source ID; the proposal source version is the exact content hash.
-
-Because it inherits that lifecycle, it also inherits the per-baseline proposal
-identity described above: one Knowledge proposal may own more than one inactive
-instruction-policy proposal, at most one per baseline activation version, which
-is what lets `remember_confirm` rebaseline a human's confirmation onto a head
-that moved underneath it.
-
-Migration `0255_company_brain_governed_write_proposals.sql` extends the existing
-database validator to require that the Knowledge proposal has workspace scope,
-the same workspace, `instruction_policy` target kind, exact normalized target
-key, `proposed` status, and the same content hash as the inactive draft. The
-original onboarding branch remains unchanged. This adapter has no API route and
-cannot write a head or activation event; activation and rollback remain in the
-existing authenticated human lifecycle.
+Revisions with `knowledge_proposal` provenance come from the first Knowledge
+store, which made inactive drafts from its own proposals. Existing drafts,
+activations and their history stay readable, and an automatic activation can
+still be undone. Since migration 2152 the database accepts new proposals only
+with `onboarding` provenance.
 
 ## Activation, conflicts, and rollback
 
@@ -460,7 +438,9 @@ person starting a turn in a shared chat). The item says the text has the
 authority of that person's own requests and that a workspace rule wins on
 conflict, which the agent then says. Personal text cannot open or close an
 Opengeni context block (`<opengeni_` is escaped). It is bounded by its own
-8,000 characters.
+8,000 characters. Once the person was removed from the workspace, suspended or
+revoked, a turn that still names them reads no text, as if they had none, and
+the agent's tools refuse to read or change it; the saved text itself is kept.
 
 They are preferences, not secrets: in a chat others can open, they can read
 the text there like the rest of the chat's context. When another member starts
@@ -512,7 +492,7 @@ the separate 131,072-byte prompt-composition bound is unchanged.
 
 | Author | Surface | Limit |
 | --- | --- | --- |
-| Agent | `instruction_policy_save` supplied text and resulting instruction; legacy `remember`/proposal/promotion paths | `WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS` (262,144; agent compatibility export aliases it) |
+| Agent | `instruction_policy_save` supplied text and resulting instruction; legacy `remember`/proposal paths | `WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS` (262,144; agent compatibility export aliases it) |
 | Agent | `remember` lane `preference`, `preference_propose`, `task_note_promote_preference` | `AGENT_AUTHORED_PREFERENCE_CONTENT_MAX_CHARS` (1,200) |
 | Human | Workspace State editor, HTTP/SDK policy routes | `WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS` (262,144) |
 
@@ -524,16 +504,7 @@ cannot grow the stored instruction past the common limit and no path truncates
 content. Rolling migration `0584_agent_instruction_size_parity.sql` updates the
 database check without changing exact edits, authorization, review, CAS,
 operation identity or the activation-preservation fence. Old applications may
-still enforce 600 characters until their binaries are upgraded. Task-note
-promotion is bounded in
-[`packages/db/src/company-brain-governed-writes.ts`](../packages/db/src/company-brain-governed-writes.ts)
-instead, because there the content is the note rather than a request field: a
-note is bounded only by `TASK_NOTE_TEXT_MAX_BYTES` and promotion lands in exactly
-the same destination materialization as a direct proposal, so without a check
-there the note would be a way around the cap. The promotion is rejected rather
-than truncated, before any evidence, claim, or proposal row is written; the note
-bytes stay exact evidence, and a convergent replay of a promotion that was
-already accepted is not re-checked.
+still enforce 600 characters until their binaries are upgraded.
 
 The human limit is deliberately unchanged: somebody editing a charter in the UI
 is making a deliberate, visible choice, and lowering their limit would reject

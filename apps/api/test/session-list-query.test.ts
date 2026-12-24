@@ -1,5 +1,36 @@
 import { describe, expect, test } from "bun:test";
-import { sessionListQuery } from "../src/routes/sessions";
+import { sessionListQuery, sessionProjectChatsQuery } from "../src/routes/sessions/list-query";
+
+describe("project chats query", () => {
+  const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+
+  test("takes 1 to 40 projects, each once, and 1 to 5 chats of each", () => {
+    expect(sessionProjectChatsQuery({ channelIds: id(171) })).toEqual({
+      channelIds: [id(171)],
+      limit: 5,
+    });
+    expect(
+      sessionProjectChatsQuery({
+        channelIds: `${id(171)},${id(1)},${id(171).toUpperCase()}`,
+        limit: "4",
+      }),
+    ).toEqual({ channelIds: [id(171), id(1)], limit: 4 });
+    const forty = Array.from({ length: 40 }, (_, index) => id(index));
+    expect(sessionProjectChatsQuery({ channelIds: forty.join(",") }).channelIds).toEqual(forty);
+    for (const query of [
+      {},
+      { channelIds: "" },
+      { channelIds: `${id(1)},` },
+      { channelIds: "project-1" },
+      { channelIds: [...forty, id(40)].join(",") },
+      { channelIds: id(1), limit: "0" },
+      { channelIds: id(1), limit: "6" },
+      { channelIds: id(1), limit: "1.5" },
+      { channelIds: id(1), limit: "many" },
+    ])
+      expect(() => sessionProjectChatsQuery(query as Record<string, string>)).toThrow();
+  });
+});
 
 describe("session list sorting and archive query", () => {
   test("validates root totals and acknowledges attention as a page filter", () => {

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
@@ -205,6 +206,77 @@ describe("model history readers", () => {
         await shared.admin`alter table session_history_items alter column item set not null`;
       }
     }
+  });
+
+  /**
+   * The aliases a text gives the table, that it then reads the mirror through.
+   * Drizzle's `item` is item_ordered, so in the source only an `item` that SQL
+   * goes on with counts.
+   */
+  function mirrorReads(source: string, then = ""): string[] {
+    const text = source.replace(/--.*$/gm, "").replace(/\$\{[^{}]*\}/g, "");
+    const aliases = new Set(["session_history_items"]);
+    for (const match of text.matchAll(/\bsession_history_items\s+(?:as\s+)?([a-z_]\w*)/gi))
+      aliases.add(match[1]!);
+    return [...aliases].filter((alias) => new RegExp(`\\b${alias}\\.item\\b${then}`).test(text));
+  }
+
+  test("nothing in the database reads the jsonb mirror", async () => {
+    expect(
+      mirrorReads("select history.item ->> 'a' from session_history_items history where true"),
+    ).toEqual(["history"]);
+    const routines = await shared.admin<
+      { name: string; definition: string; fires: boolean }[]
+    >`select routine.oid::regprocedure::text as name,
+        pg_get_functiondef(routine.oid) as definition,
+        exists (select 1 from pg_trigger hook where hook.tgfoid = routine.oid
+          and hook.tgrelid = 'session_history_items'::regclass) as fires
+      from pg_proc routine
+      join pg_namespace space on space.oid = routine.pronamespace
+      where space.nspname not in ('pg_catalog', 'information_schema')
+        and routine.prokind in ('f', 'p')`;
+    const reading = routines.filter(
+      ({ definition, fires }) =>
+        (definition.includes("session_history_items") && mirrorReads(definition).length > 0) ||
+        (fires && /\b(?:NEW|OLD)\.item\b/.test(definition)),
+    );
+    // The trigger that fills the mirror and the fence for a writer that sets it.
+    expect(reading.map((routine) => routine.name).sort()).toEqual([
+      "opengeni_private.fence_legacy_lossless_content_update()",
+      "sync_session_history_items_ordered()",
+    ]);
+    // Views, policies, indexes, constraints and trigger column lists. PostgreSQL
+    // 18 also stores NOT NULL as a constraint.
+    const depending = await shared.admin<{ name: string }[]>`
+      select pg_describe_object(dependency.classid, dependency.objid, dependency.objsubid) as name
+      from pg_depend dependency
+      join pg_attribute attribute on attribute.attrelid = dependency.refobjid
+        and attribute.attnum = dependency.refobjsubid
+      where dependency.refclassid = 'pg_class'::regclass
+        and dependency.refobjid = 'session_history_items'::regclass and attribute.attname = 'item'
+        and not exists (select 1 from pg_constraint required
+          where dependency.classid = 'pg_constraint'::regclass
+            and required.oid = dependency.objid and required.contype = 'n')
+      order by 1`;
+    expect(depending.map((row) => row.name)).toEqual([
+      "trigger a_sync_ordered_model_history on table session_history_items",
+      "trigger session_history_items_lossless_legacy_update_fence on table session_history_items",
+      "trigger session_history_items_tool_call_id on table session_history_items",
+    ]);
+  });
+
+  test("no SQL in the source reads the jsonb mirror", async () => {
+    const root = new URL("../../../", import.meta.url).pathname;
+    const reading: string[] = [];
+    for (const pattern of ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts", "scripts/**/*.ts"]) {
+      for await (const path of new Bun.Glob(pattern).scan({ cwd: root })) {
+        if (path.includes("node_modules")) continue;
+        const source = await readFile(`${root}${path}`, "utf8");
+        if (!source.includes("session_history_items")) continue;
+        if (mirrorReads(source, "\\s*(?:->|@>|#>|::|`)").length > 0) reading.push(path);
+      }
+    }
+    expect(reading).toEqual([]);
   });
 
   // A context clear is the latest turn-less row equal to the marker as a JSON

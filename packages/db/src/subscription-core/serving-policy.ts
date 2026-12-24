@@ -17,6 +17,7 @@ import {
   type TurnAttemptFenceRejectReason,
 } from "../session-attempt-fence";
 import { sessionHistoryItems, sessionTurns } from "../schema";
+import { countedSubscriptionTurnRefusalsSql } from "./turn-refusals";
 
 type TurnScope = { accountId: string; workspaceId: string; sessionId: string; turnId: string };
 export const SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT = 4;
@@ -248,13 +249,13 @@ export async function stageSubscriptionCorePendingServingPolicyTx(
 
 /** The turn fence and scoped RLS are already held. Do not use per-provider
  * helpers: a provider hold must not erase its existing refusals from D-39.
- * B1's public all-provider counting read can share this aggregation later.
  */
 async function servingRefusalsTx(tx: Database, input: TurnScope): Promise<number> {
   const [row] = await rawRows<{ refusals: number | string }>(
     tx,
     sql`
-    select coalesce(sum(coalesce((recovery_evidence->>'refusals')::integer, 1)), 0) as refusals
+    select coalesce(sum(${countedSubscriptionTurnRefusalsSql(input)}), 0)
+      as refusals
     from subscription_turn_failures where account_id = ${input.accountId}::uuid
       and workspace_id = ${input.workspaceId}::uuid and session_id = ${input.sessionId}::uuid
       and turn_id = ${input.turnId}::uuid`,

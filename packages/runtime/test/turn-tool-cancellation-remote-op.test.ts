@@ -15,20 +15,18 @@ import {
   InMemoryOpStreamTransport,
   type FakeOpScript,
 } from "../src/sandbox/selfhosted/op-testing";
-import { OP_STREAM_EARLY_YIELD_GRACE_MS } from "../src/sandbox/selfhosted/op-stream";
+import { OP_STREAM_EARLY_YIELD_GRACE_MS } from "../src/sandbox/selfhosted/op-stream/types";
+import { SELFHOSTED_BACKGROUND_MAX_YIELD_MS } from "../src/sandbox/selfhosted/session/constants";
+import { SelfhostedSession } from "../src/sandbox/selfhosted/session";
 import {
-  SELFHOSTED_BACKGROUND_MAX_YIELD_MS,
-  SelfhostedSession,
   type SelfhostedBackgroundCommandAdoption,
   type SelfhostedSessionDeps,
-} from "../src/sandbox/selfhosted/session";
+} from "../src/sandbox/selfhosted/session/types";
 import { SandboxChannelAService } from "../src/sandbox/channel-a";
 import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
-import {
-  COMMAND_FINISH_FLOOR_MS,
-  createTurnToolCancellationController,
-  TurnSandboxCommandCancelledError,
-} from "../src/sandbox/turn-tool-cancellation";
+import { COMMAND_FINISH_FLOOR_MS } from "../src/sandbox/turn-tool-cancellation/model-wait";
+import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
+import { TurnSandboxCommandCancelledError } from "../src/sandbox/turn-tool-cancellation/types";
 
 const WORKSPACE = "remote-custody-workspace";
 const AGENT = "remote-custody-agent";
@@ -468,6 +466,57 @@ describe("remote synchronous command custody", () => {
       expect(rig.runner.starts).toHaveLength(1);
     } finally {
       cancellationAvailable = true;
+      await rig.session.cancelExecCommand(opId);
+    }
+  });
+
+  test("a failed hand-off on a machine that went away ends the call and does not hold the turn open", async () => {
+    let offline = false;
+    const adoptions: SelfhostedBackgroundCommandAdoption[] = [];
+    const rig = makeRig({
+      beforeRequest: async () => {
+        if (!offline) return;
+        await Bun.sleep(5);
+        throw machineOfflineError();
+      },
+      defaultScript: () => ({ frames: [], live: true, holdUntilCancel: true }),
+      sessionDeps: {
+        execTimeoutMs: 0,
+        adoptBackgroundCommand: async (input) => {
+          adoptions.push(input);
+          if (adoptions.length === 1) {
+            offline = true;
+            throw new Error("adoption did not commit");
+          }
+          return { commandId: "55555555-5555-4555-8555-555555555555" };
+        },
+      },
+    });
+    const controller = createTurnToolCancellationController();
+    const opId = "handoff_offline:0";
+    try {
+      const call = sdkExec(controller, rig.session).invoke(
+        {} as never,
+        JSON.stringify({ cmd: "long running command", yield_time_ms: 1 }),
+        {
+          toolCall: {
+            type: "function_call",
+            callId: "handoff_offline",
+            name: "exec_command",
+            arguments: "{}",
+          },
+        },
+      );
+      const result = await Promise.race([call, Bun.sleep(4_000).then(() => "still waiting")]);
+      expect(result).not.toBe("still waiting");
+      expect(result).toContain("offline");
+      // The command may still run there, so stopping it is left to the durable record.
+      expect(adoptions).toHaveLength(2);
+      expect(adoptions[1]).toMatchObject({ abandoned: true });
+      expect(await remainsPending(controller.waitForQuiescence())).toBe(false);
+      expect(rig.runner.starts.map((start) => start.opId)).toEqual([opId]);
+    } finally {
+      offline = false;
       await rig.session.cancelExecCommand(opId);
     }
   });

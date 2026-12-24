@@ -1,5 +1,75 @@
 # @opengeni/db
 
+## 6.61.1
+
+### Patch Changes
+
+- e4c9e6f: Migration 2088 no longer stops schedule and artifact traffic while it runs. Its backfill set seven FORCE-RLS tables (including `scheduled_tasks`, `workspace_artifacts` and `workspace_artifact_versions`) to `NO FORCE ROW LEVEL SECURITY` and held their `ACCESS EXCLUSIVE` locks for the whole scan. On a database that has not applied 2088 yet, the runner now runs `2092_app_data_audience_schema.sql` (2088's schema alone, idempotent) in its place through the new `SUPERSEDED_MIGRATIONS` map; 2093-2099 add owner-only policies, 2100 sets the audiences in batches of 500 with only row locks, 2101 checks that every target the previous release restricts is members-only with its marker, and 2102-2108 drop the policies and the temporary flag. A database that already ran 2088 is left as it was and ends in the same schema. Databases migrated with 6.61.0's package already ran the original 2088; anyone still to apply it should upgrade to this release first.
+  - @opengeni/antigravity-subscription@6.61.1
+  - @opengeni/codemode@6.61.1
+  - @opengeni/codex@6.61.1
+  - @opengeni/config@6.61.1
+  - @opengeni/contracts@6.61.1
+  - @opengeni/network@6.61.1
+  - @opengeni/observability@6.61.1
+  - @opengeni/subscriptions@6.61.1
+  - @opengeni/vaults@6.61.1
+  - @opengeni/xai-subscription@6.61.1
+
+## 6.61.0
+
+### Minor Changes
+
+- b6c33b5: App collections and an app's SQL database now declare an `audience`: `app` (everyone the app reaches) or `members` (only signed-in, live members of the app's workspace). A target whose audience was never set (every existing one, and one created by a client that sends none) reads as `app` and is left out of `audience` in responses. Data from the workspace's shared accounts, written by a shared app sync or by server code with tools or secrets, can be written only into `members` targets, checked in the write's own transaction (`audience_too_broad`). Clients that never set an audience keep working: a shared sync's first run makes a target never set `members` (under its row lock, right before its first page is stored), as the previous release restricted a shared sync's target, so creating, retargeting and running shared syncs need no audience. Saving a sync narrows nothing, so a failed save or a sync the scheduler refuses leaves its target as it was; a target set to `app` explicitly (by a manager, a package or the API) is refused, never narrowed. A `members` target widens to `app` only while it holds no data (`audience_locked`). The audience is an additional limit: the stored tool data marks in `site_tool_data_sources` and their reader rule (members who may use the connector, `secrets:use` for vault data) still apply to every read, so no one sees more than before. Migration 2088 sets `members` on every target the previous release had marked or a live shared sync fills. See "Data from shared accounts" in docs/app-server-code.md.
+
+  - New first-party tool `app_data_set_audience` (`target`: `sql` or `collection:<name>`, `audience`) changes only a target's audience, under that target's own row lock, so a concurrent edit of its other settings is never overwritten; it never turns the SQL database on or creates it. `app_data_define_collection` and `app_sql_enable` keep their inputs. Over HTTP, `SiteDataCollectionDefinitionRequest` takes an optional `audience`, and `SiteSqlSettingsRequest` takes an optional `audience` beside `enabled`, which stays required; an omitted `audience` keeps the current one, and a settings change sets both together or not at all, including when it creates the database. Collection and Site SQL describe responses report the audience when one was set (absent, from a target never set or an older server, means `app`).
+  - App packages export each audience that was set. A package from before audiences installs or upgrades with `members` on each target it fills with shared-account data (a shared sync of a connected tool, or server code with tools or secrets), so its syncs install as before; an audience a package states is set as stated (a stated `app` is explicit, so a shared sync into it is not installed). Limiting an existing target in an upgrade is a destructive change.
+  - App server code runs on the app's own principal `server:<appId>`, owned by the workspace. Each version's code (by digest) is granted to it once, by the person who made the version current under the same checks a publish makes (`app_server_grants`); a granted version keeps running when that person leaves. The tool gateway sees the principal as a workspace service, so it reaches only accounts shared with the whole workspace.
+  - A data sync of the app's own server code stores the code's answer as the code's own writes: into a `members` target when the version that ran has tools or vault secrets, otherwise into any target the sync may write; migration 2088 also sets `members` on a live server-code sync's target when the app's current code has tools or secrets.
+  - The publication readiness warning `site_data_members_only` names `members` targets that hold no connector data; `tool_data_members_only` still names those that do.
+  - Rolling deploy: run migration 2088, then roll the API. Older and newer API pods coexist: triggers keep a marker row for each `members` target, which older pods read as vault data (members who may use secrets: stricter, never looser), and a mark an older pod writes makes its target `members`. No secret or configuration changes.
+  - `@opengeni/react` labels `app_data_set_audience` steps in the timeline, lists a database audience change in an app package upgrade plan (`plan.sqlAudience.current` is null while none was chosen), and, going back to a saved state that leaves nothing to restore (its audiences are kept) and has no conflict or destructive entry, offers an explicit **Move past it** so going back again reaches the one before, and shows "Version 1.0.0 → without a number" when going back takes a package version away; `@opengeni/runtime`'s bundled sites references describe audiences and shared syncs, with a prompt changelog entry.
+  - Widening a `members` target changes only its audience: the target's stored tool data sources (marks, live shared syncs and deleted ones until a reset) still restrict reads to members who may use the connector; a manager resets the data to clear them.
+  - `AppPackageUpgradeRequest` takes an optional `skipPrevious` (a saved state id, instead of `package` or `previous`): it moves past a saved state that would change nothing now, rechecked on the server, and only marks it gone back to; it never applies it, and is refused (409) when going back to it would change the app. Older servers refuse it (422).
+
+- c979328: App server code usage is now recorded per workspace and month: `server_run_ms` (wall-clock time the code may have run; a run refused or failed before the gateway ran its code adds nothing), `server_host_calls` and `server_outbound_bytes`. `GET /v1/workspaces/:workspaceId/site-platform-usage` reports them in a new optional `recorded` list (`{ meter, used }`), apart from `meters`, which is unchanged, so older clients show exactly what they did; workspace usage shows them in their own row, "Not charged" in shadow and credits mode. They have no allowance or price, are never charged or refused, and don't count toward the platform brake; who may run server code is unchanged. Migration 2087 adds the counters and keeps them in step when any writer, an older release's included, rolls a workspace's usage into a new month. The API no longer sends an app's code with every run: the gateway keeps the code of recent runs and answers 409 `code_required` for code it doesn't hold, and the API then sends the run again with it (a gateway from before this change gets the code again only after its pre-run 400 `invalid_request`, and with every run for five minutes once that resend ran).
+- e78588c: OpenAI-compatible endpoints (workspace and organization) take two optional request options: `authHeader` (`authorization_bearer`, the default, or `api_key_header` to send the key as `api-key`) and `apiVersion` (a validated `api-version` query parameter on every request). Both are additive; an endpoint without them behaves as before. Migration 2080 adds the two nullable organization endpoint columns.
+
+  The Azure OpenAI connection accepts the resource endpoints Azure AI Foundry shows (`RESOURCE.cognitiveservices.azure.com`, `RESOURCE.services.ai.azure.com`, optionally with a project path) and stores them as the resource's v1 endpoint. A Foundry inference base URL ending in `/models` keeps that path.
+
+  Organization Azure OpenAI accounts can sign in with the host's managed identity: `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` (user-assigned through `AZURE_CLIENT_ID`, system-assigned otherwise). There is no fallback to another credential, and startup refuses the setting without `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true`. `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` limits the deployment's identity to named Azure OpenAI resources, checked on save and on every request. A managed identity endpoint that refuses the identity (400, 401 or 403, such as a wrong `AZURE_CLIENT_ID`; a 404 stays temporary because the instance metadata service answers 404 while it updates) is now a non-retryable rejection: setup answers 422 and runs fail as unavailable instead of being retried.
+
+- e0a076c: Members can sign in to a custom API (one created from an OpenAPI document or GraphQL endpoint) with their own account instead of pasting a token. A workspace administrator sets up the API's OAuth 2.0 sign-in app once per provider domain: authorization and token URLs, client ID, a client secret that is encrypted and never returned, the scopes, and whether to send the RFC 8707 `resource` parameter (off by default). A member then signs in with an explicit Only me or workspace choice, and the result is an ordinary OAuth Connection that refreshes through the existing token broker with the app's current client: a rotated secret applies without a new sign-in, and removing the app makes members sign in again. New routes: `GET`, `PUT` and `DELETE /v1/workspaces/:workspaceId/integrations/custom-oauth-apps[/:providerDomain]` and `POST /v1/workspaces/:workspaceId/integrations/custom-oauth/start`, with matching SDK functions on the `@opengeni/sdk/custom-api-oauth` entry point, each taking the client first (`listCustomApiOAuthApps`, `saveCustomApiOAuthApp`, `deleteCustomApiOAuthApp`, `startCustomApiOAuth`). Operator OAuth clients in `OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON` may now set `sendResourceParameter: false` to stop sending `resource` for MCP sign-ins through that client. Nothing existing changes.
+
+### Patch Changes
+
+- ec86ecf: Speed up Usage → Activity by reading summaries for complete UTC days and hours. Partial periods and recent corrections still use the original records.
+- 03ad2ad: Recording app server code usage never keeps a run from being recorded as ended. If the usage write fails, the run is ended again with its usage written in a savepoint: a write that fails once is recorded on that second attempt, and a run is never metered twice. If both attempts fail, the run still ends and the unrecorded amounts are logged. A run that used nothing writes no usage. NUL characters in a run's logs, error or target are dropped before it is stored, since they would fail the write.
+- b4ecf03: Console now reads active session and end-user counts and the last activity time from the same event cursor as the session list, so they stay current when an event no longer updates the session row.
+- 9327051: A custom API sign-in keeps its token endpoint only in its `custom_api_app` binding; the credential stores the non-URL `opengeni:custom-api-app` instead, and the binding is matched against the credential alone. A release from before custom API sign-in (after a rollback, or an older worker during an update) then cannot try to refresh the Connection without the app's secret, which made the server refuse the refresh and every member sign in again, nor send the refresh token to a token endpoint written into the Connection's metadata; it leaves the Connection active until a release that knows the binding refreshes it. A new sign-in no longer carries a client ID or token endpoint over from the Connection's metadata.
+- afce87f: The API integration preview now warns when the selected sign-in lacks a scope the API requires, naming the missing scopes. Install already refused such a Connection; the setup dialog now says why before the person picks tools, and that an admin may need to add the scopes to the sign-in app.
+- c8e46bb: Anthropic model-context snapshots no longer store a second copy of their instructions and tools. The writer stores where the request body holds each field, only when the body parses as a JSON object and the locator reproduces the exact value; hydrated snapshots are unchanged.
+- f7df82d: Concurrent retries of the same browser session creation now return the same browser instead of sometimes failing with a database error.
+- 1c5b98f: Concurrent saves of the same Slack shared-task origin now return the same record instead of sometimes failing with a database error.
+- 6796821: Startup and readiness checks no longer require the unused `github_webhook_delivery_states` table (migration 2011, replaced by 2023), so a later release can drop it. The schema is unchanged.
+- d8cff18: Workspace archive retirement can now run. Migration 2081 grants the runtime the six retirement routines that 2036 created withheld, so the sandbox reaper's sweep works in `preview` and `enforce` instead of reporting itself unavailable, and `bun run operator:sandbox-archive-retirement-dry-run` and `bun run operator:sandbox-archive-retirement-summary` run as the runtime from an API pod. Retirement stays off by default (`OPENGENI_SANDBOX_ARCHIVE_RETIREMENT=off`); the grant enables nothing by itself.
+- Updated dependencies [b6c33b5]
+- Updated dependencies [c979328]
+- Updated dependencies [e78588c]
+- Updated dependencies [2b3ea24]
+- Updated dependencies [6058c5a]
+- Updated dependencies [e0a076c]
+  - @opengeni/contracts@6.61.0
+  - @opengeni/config@6.61.0
+  - @opengeni/network@6.61.0
+  - @opengeni/codex@6.61.0
+  - @opengeni/codemode@6.61.0
+  - @opengeni/observability@6.61.0
+  - @opengeni/vaults@6.61.0
+  - @opengeni/xai-subscription@6.61.0
+  - @opengeni/antigravity-subscription@6.61.0
+  - @opengeni/subscriptions@6.61.0
+
 ## 6.60.0
 
 ### Minor Changes

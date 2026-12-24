@@ -7,10 +7,8 @@ import {
   MCP_TOOL_CALL_OUTCOMES,
 } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  initializeWorkerOutcomeMetrics,
-  runtimeMetricsHooksForObservability,
-} from "../src/observability-metrics";
+import { initializeWorkerOutcomeMetrics } from "../src/observability-metrics/worker-outcomes";
+import { runtimeMetricsHooksForObservability } from "../src/observability-metrics/runtime-hooks";
 
 test("every model and MCP call exports measured spans under the physical attempt", async () => {
   const bodies: any[] = [];

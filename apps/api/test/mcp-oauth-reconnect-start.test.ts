@@ -57,7 +57,7 @@ mock.module("@opengeni/network", () => ({
   }),
 }));
 
-const { startMcpOAuth } = await import("../src/integrations/oauth-client");
+const { startMcpOAuth } = await import("../src/integrations/oauth-client/start");
 
 async function reconnect(input: { mcpUrl: string; catalogDomain: string }): Promise<unknown> {
   try {

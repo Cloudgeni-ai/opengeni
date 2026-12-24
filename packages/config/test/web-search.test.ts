@@ -10,7 +10,8 @@ import {
   resolveWebSearchProvider,
   webSearchCallPricing,
   webSearchCreditMicros,
-  webSearchEnvironmentVariables,
+  webSearchProviderApiKeyEnv,
+  webSearchProviderBaseUrlEnv,
   webSearchProviderConfig,
   webSearchToolPlan,
   type WebSearchSettings,
@@ -19,6 +20,25 @@ import {
 const base: WebSearchSettings = { webSearchEnabled: true };
 const keys = (entries: Record<string, string>): WebSearchSettings["webSearchProviderCredentials"] =>
   Object.fromEntries(Object.entries(entries).map(([id, apiKey]) => [id, { apiKey }]));
+
+/** Every environment variable that configures provider web search. */
+const WEB_SEARCH_ENVIRONMENT_VARIABLES = [
+  "OPENGENI_WEB_SEARCH_PROVIDER",
+  "OPENGENI_WEB_FETCH_PROVIDER",
+  "OPENGENI_WEB_SEARCH_PREFER",
+  "OPENGENI_WEB_SEARCH_PRICING_JSON",
+  "OPENGENI_WEB_SEARCH_REQUEST_TIMEOUT_MS",
+  ...WEB_SEARCH_PROVIDER_IDS.flatMap((id) => [
+    webSearchProviderApiKeyEnv(id),
+    webSearchProviderBaseUrlEnv(id),
+  ]),
+  // Earlier single-provider names, still honoured.
+  "OPENGENI_WEB_SEARCH_API_KEY",
+  "OPENGENI_WEB_SEARCH_BASE_URL",
+  "OPENGENI_WEB_FETCH_API_KEY",
+  "OPENGENI_WEB_FETCH_BASE_URL",
+  "OPENGENI_WEB_SEARCH_PROVIDER_MODE",
+];
 
 describe("web search provider catalog", () => {
   test("every provider can search or fetch and has a price source", () => {
@@ -30,24 +50,16 @@ describe("web search provider catalog", () => {
     }
   });
 
-  test("lists every per-provider variable", () => {
-    const names = webSearchEnvironmentVariables();
-    expect(names).toContain("OPENGENI_WEB_TINYFISH_API_KEY");
-    expect(names).toContain("OPENGENI_WEB_SEARXNG_BASE_URL");
-    expect(names).toContain("OPENGENI_WEB_SEARCH_PREFER");
-    expect(new Set(names).size).toBe(names.length);
-  });
-
   test("the deployment generator passes every variable through", () => {
     const deployment = readFileSync(
-      new URL("../../deployment/src/index.ts", import.meta.url),
+      new URL("../../deployment/src/environment-names.ts", import.meta.url),
       "utf8",
     );
     const passthrough = /WEB_SEARCH_PROVIDER_PASSTHROUGH_ENV[^=]*=\s*\[([^\]]*)\]/u.exec(
       deployment,
     )?.[1];
     const listed = [...(passthrough ?? "").matchAll(/"([A-Z0-9_]+)"/gu)].map((match) => match[1]);
-    expect(new Set(listed)).toEqual(new Set(webSearchEnvironmentVariables()));
+    expect(new Set(listed)).toEqual(new Set(WEB_SEARCH_ENVIRONMENT_VARIABLES));
   });
 });
 

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { InteractionDefiniteDriverError } from "@opengeni/interaction";
-import { scrollRefusal } from "../src/cdp-driver";
+import { scrollRefusal } from "../src/cdp-driver/page-errors";
 
 test("a refused scroll is a definite refusal named by the browser's reply", () => {
   const refusal = (message: string) => {

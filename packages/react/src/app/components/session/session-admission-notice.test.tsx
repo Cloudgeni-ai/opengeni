@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { moduleSource } from "../../../../../testing/src/module-source";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ChatSession as Session } from "@opengeni/sdk";
 import { act } from "react";
@@ -235,6 +236,29 @@ describe("session admission notice", () => {
     queuedTurnBlocked: false,
   };
 
+  test("a machine turned off here says so, and still offers Allow", async () => {
+    await render({
+      machineAccess: { ...ownMachine, turnedOffHere: true },
+      onAllowMachine: async () => {},
+    });
+    expect(container.textContent).toContain("Machine turned off");
+    expect(container.textContent).toContain("“My machine” is turned off in this workspace");
+    expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+      "Allow for this chat",
+    ]);
+  });
+
+  test("someone else reads that it is turned off and who can allow it, with no button", async () => {
+    await render({
+      session: session("personal_resource_grant_required"),
+      machineAccess: { ...ownMachine, isOwner: false, turnedOffHere: true },
+      onAllowMachine: async () => {},
+    });
+    expect(container.textContent).toContain("“My machine” is turned off in this workspace");
+    expect(container.textContent).toContain("Only Sam can allow it.");
+    expect(container.querySelector("button")).toBeNull();
+  });
+
   test("a paused owner reads one consistent line: it starts when the chat is resumed", async () => {
     await render({ paused: true, machineAccess: ownMachine, onAllowMachine: async () => {} });
     expect(container.textContent).toContain(
@@ -276,7 +300,7 @@ describe("session admission notice", () => {
   });
 
   test("route: the shared line follows the heads-up's rule, and the heads-up steps aside only for it", async () => {
-    const route = await Bun.file(`${import.meta.dir}/../../routes/session.tsx`).text();
+    const route = moduleSource("packages/react/src/app/routes/session.tsx");
     expect(route).toContain("sharedChat={sharedChat}");
     // While the owner is asked to allow the machine, the notice carries the
     // shared line, so the composer heads-up doesn't repeat it.
@@ -594,7 +618,7 @@ describe("session admission notice", () => {
   });
 
   test("route's Try again uses the fenced Resume; Allow issues only this chat's grant", async () => {
-    const route = await Bun.file(`${import.meta.dir}/../../routes/session.tsx`).text();
+    const route = moduleSource("packages/react/src/app/routes/session.tsx");
     const wiring = route.slice(
       route.indexOf("<SessionAdmissionNotice"),
       route.indexOf("<SessionChrome"),

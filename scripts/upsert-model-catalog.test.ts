@@ -359,6 +359,102 @@ describe("model catalog operator CLI", () => {
     }
   }, 180_000);
 
+  test("stores a catalog without model definitions in the shape releases before them read", async () => {
+    const shared = await acquireSharedTestDatabase("model-catalog-upsert-rollback-shape");
+    if (!shared && requireRealDatabase) {
+      throw new Error("model catalog rollback-shape test requires real PostgreSQL");
+    }
+    if (!shared) return;
+    const directory = await mkdtemp(join(tmpdir(), "opengeni-model-catalog-shape-"));
+    const file = join(directory, "catalog.json");
+    const schema = `catalog_shape_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const env = operatorTestEnv({
+      OPENGENI_MIGRATIONS_DATABASE_URL: shared?.adminUrl,
+      OPENGENI_DB_SCHEMA: schema,
+    });
+    const upsert = (expectedVersion: number) => {
+      const result = Bun.spawnSync(
+        [
+          process.execPath,
+          "scripts/upsert-model-catalog.ts",
+          "--file",
+          file,
+          "--expected-version",
+          String(expectedVersion),
+        ],
+        { cwd: repoRoot, env, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(result.stderr.toString()).toBe("");
+      expect(result.exitCode).toBe(0);
+      return result.stdout.toString();
+    };
+    const stored = async () =>
+      (
+        await shared.admin.unsafe<Array<{ version: number; document: Record<string, unknown> }>>(
+          `select version::int as version, document from "${schema}".deployment_model_catalog`,
+        )
+      )[0]!;
+    const legacy = {
+      schemaVersion: 1,
+      defaultModel: "gpt-5.6-luna",
+      builtInModels: ["gpt-5.6-luna", "gpt-5.6-sol"],
+      modelNotes: {},
+    };
+    try {
+      await shared.admin.unsafe(`create schema "${schema}"`);
+      await shared.admin.unsafe(`
+        create table "${schema}".deployment_model_catalog (
+          singleton boolean primary key check (singleton),
+          document jsonb not null,
+          version bigint not null,
+          updated_at timestamptz not null
+        )
+      `);
+      // Exactly what the release before live definitions stored for this file.
+      const previousRelease = JSON.stringify({
+        ...legacy,
+        registryProviders: [],
+        gatewayModels: [],
+        openrouterModels: [],
+        opperModels: [],
+      });
+      await shared.admin.unsafe(
+        `insert into "${schema}".deployment_model_catalog values (true, '${previousRelease}'::jsonb, 1, now())`,
+      );
+      await writeFile(file, JSON.stringify(legacy));
+      // Re-storing it changes nothing, so older readers keep reading it.
+      expect(upsert(1)).toContain("Model catalog unchanged; version 1.");
+      expect(Object.keys((await stored()).document).sort()).toEqual([
+        "builtInModels",
+        "defaultModel",
+        "gatewayModels",
+        "modelNotes",
+        "openrouterModels",
+        "opperModels",
+        "registryProviders",
+        "schemaVersion",
+      ]);
+
+      await writeFile(
+        file,
+        JSON.stringify({ ...legacy, modelDefinitions: { "gpt-5.6-sol": { label: "Sol (live)" } } }),
+      );
+      expect(upsert(1)).toContain("Model catalog updated; version 2.");
+      expect((await stored()).document.modelDefinitions).toEqual({
+        "gpt-5.6-sol": { label: "Sol (live)" },
+      });
+
+      // Removing every definition makes the catalog readable by older releases again.
+      await writeFile(file, JSON.stringify({ ...legacy, modelDefinitions: {} }));
+      expect(upsert(2)).toContain("Model catalog updated; version 3.");
+      expect((await stored()).document).not.toHaveProperty("modelDefinitions");
+    } finally {
+      await shared.admin.unsafe(`drop schema if exists "${schema}" cascade`).catch(() => undefined);
+      await rm(directory, { recursive: true, force: true });
+      await shared.release();
+    }
+  }, 180_000);
+
   test("fails cleanly instead of waiting indefinitely on the operator lock", async () => {
     const shared = await acquireSharedTestDatabase("model-catalog-upsert-lock-timeout");
     if (!shared && requireRealDatabase) {

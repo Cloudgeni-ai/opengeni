@@ -9,21 +9,20 @@ import {
   type ModelResponse,
   type StreamEvent,
   type Tool,
-  Usage,
 } from "@openai/agents";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import { z } from "zod";
+import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
 import {
-  LazyToolModelProvider,
   LazyToolRuntime,
   createResolveMissingFunctionTool,
-  expandInteractionFamilyDisclosures,
   installLazyToolRuntime,
-  restoreGenericDispatchHistoryItems,
-  transformGenericDispatchResponse,
 } from "../src/lazy-tool-transport";
-import { anthropicMessages } from "../src/anthropic-messages";
+import { storedOutputItem } from "./response-output";
+import { expandInteractionFamilyDisclosures } from "../src/lazy-tool-transport/family-disclosures";
+import { restoreGenericDispatchHistoryItems } from "../src/lazy-tool-transport/dispatch-history";
+import { anthropicMessages } from "../src/anthropic-messages/messages";
 import { baseModelInputFilterForSettings } from "../src/model-input";
 import { modelRequestPolicyForProvider } from "../src/model-provider-request-policy";
 import {
@@ -495,25 +494,20 @@ describe("a generic declaration after a switch to native search", () => {
   }
 
   /** A weather tool loaded by exact name on a generic route, as that route recorded it. */
-  function genericLoad(invokeOnly: boolean): Array<Record<string, unknown>> {
+  async function genericLoad(invokeOnly: boolean): Promise<Array<Record<string, unknown>>> {
     const runtime = new LazyToolRuntime("generic_dispatch", new Set());
     runtime.refresh([interactionTool(WEATHER, [])]);
     const args = { query: "", names: [WEATHER] };
-    const marked = transformGenericDispatchResponse(
+    const marked = (await storedOutputItem(
       {
-        usage: new Usage(),
-        output: [
-          {
-            type: "function_call",
-            callId: "load-1",
-            name: "tool_search",
-            arguments: JSON.stringify(args),
-            status: "completed",
-          },
-        ],
+        type: "function_call",
+        callId: "load-1",
+        name: "tool_search",
+        arguments: JSON.stringify(args),
+        status: "completed",
       },
       runtime,
-    ).output[0] as unknown as Record<string, unknown> & {
+    )) as unknown as Record<string, unknown> & {
       providerData: Record<string, Record<string, unknown>>;
     };
     const { invokeOnly: _invokeOnly, ...earlier } = marked.providerData["opengeni.lazy_search.v1"]!;
@@ -570,7 +564,7 @@ describe("a generic declaration after a switch to native search", () => {
   }
 
   test("the tool_invoke-only text becomes a native tool_search load on the Responses wire", async () => {
-    const { body, developer } = await nativeRequest(genericLoad(true));
+    const { body, developer } = await nativeRequest(await genericLoad(true));
     // This request searches natively and has no tool_invoke function.
     const tools = body.tools as Array<Record<string, unknown>>;
     expect(tools.some((entry) => entry.type === "tool_search")).toBe(true);
@@ -583,7 +577,7 @@ describe("a generic declaration after a switch to native search", () => {
   });
 
   test("a declaration recorded under the earlier text is sent as recorded", async () => {
-    const { developer } = await nativeRequest(genericLoad(false));
+    const { developer } = await nativeRequest(await genericLoad(false));
     expect(developer).toHaveLength(1);
     expect(developer[0]).toContain("Call one by its name, or through tool_invoke");
   });
@@ -659,7 +653,7 @@ describe("a generic declaration after a switch to native search", () => {
   }
 
   test("with the router off, a Chat request that declares the tool says to call it by name", async () => {
-    const { toolNames, messages } = await routerOffChatRequest(genericLoad(true), [WEATHER]);
+    const { toolNames, messages } = await routerOffChatRequest(await genericLoad(true), [WEATHER]);
     expect(toolNames).toEqual([WEATHER]);
     expect(messages).toContain(`These tools are now available: ${WEATHER}. Call them by name.`);
     expect(messages).not.toContain("tool_invoke:");
@@ -667,14 +661,16 @@ describe("a generic declaration after a switch to native search", () => {
   });
 
   test("with the router off, a declaration of tools the request does not declare is left out", async () => {
-    const { toolNames, messages } = await routerOffChatRequest(genericLoad(true), ["other__tool"]);
+    const { toolNames, messages } = await routerOffChatRequest(await genericLoad(true), [
+      "other__tool",
+    ]);
     expect(toolNames).toEqual(["other__tool"]);
     expect(messages).not.toContain("These tools are now available");
     expect(messages).not.toContain("Do not call one by its own name");
   });
 
   test("with the router off, a declaration recorded under the earlier text is sent as recorded", async () => {
-    const { messages } = await routerOffChatRequest(genericLoad(false), [WEATHER]);
+    const { messages } = await routerOffChatRequest(await genericLoad(false), [WEATHER]);
     expect(messages).toContain("Call one by its name, or through tool_invoke");
   });
 });

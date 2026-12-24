@@ -1,10 +1,12 @@
-import { standardVaultFieldName, vaultItemCategoryToken } from "@opengeni/contracts";
+import { standardVaultFieldName, VAULT_LIMITS, vaultItemCategoryToken } from "@opengeni/contracts";
 import {
-  VAULT_TYPE_MARKER_FIELD,
   decodeItemTypeMarker,
   encodeItemTypeMarker,
   isItemTypeMarkerName,
+  nameKey,
   providerUsernameHint,
+  uniqueName,
+  VAULT_TYPE_MARKER_FIELD,
 } from "@opengeni/vaults";
 import {
   type ProviderFieldMeta,
@@ -68,10 +70,6 @@ export function itemKindForCategory(category: string): {
   return { type: "note", category: vaultItemCategoryToken(category) };
 }
 
-export function itemTypeForCategory(category: string): VaultItemType {
-  return itemKindForCategory(category).type;
-}
-
 /**
  * The 1Password category an item is stored as, and whether its Opengeni
  * category needs the `opengeni.type` marker field because 1Password has no
@@ -93,10 +91,6 @@ export function categoryForItem(
   if (exact) return { category: exact[0], marker: null };
   const plain = CATEGORY_KINDS.find(([, kindType]) => kindType === type)!;
   return { category: plain[0], marker: encodeItemTypeMarker({ type, category: category ?? null }) };
-}
-
-export function categoryForItemType(type: VaultItemType): string {
-  return categoryForItem(type, null).category;
 }
 
 export function fieldKindForSdkType(fieldType: string): VaultFieldKind | null {
@@ -123,38 +117,6 @@ function sdkTypeForKind(kind: VaultFieldKind): string {
     "provider_unavailable",
     "Writing file fields to 1Password from here is not supported yet",
   );
-}
-
-// Mirrors contracts isValidSecretName (Q-10): no / { } # \ or control chars,
-// trimmed, 1..120 chars, not "id:…"; field names additionally may not be "otp".
-// eslint-disable-next-line no-control-regex
-const FORBIDDEN_NAME_CHARS = /[/{}#\\\u0000-\u001f\u007f]/g;
-
-export function nameKey(name: string): string {
-  return name.normalize("NFC").trim().toLowerCase();
-}
-
-export function safeSecretName(raw: string, fallback: string): string {
-  let name = raw.replace(FORBIDDEN_NAME_CHARS, "-").trim().slice(0, 120).trim();
-  if (!name) name = fallback.replace(FORBIDDEN_NAME_CHARS, "-").trim().slice(0, 120) || "item";
-  if (/^id:/i.test(name)) name = `id-${name.slice(3)}`;
-  return name;
-}
-
-function safeFieldName(raw: string, fallback: string): string {
-  const name = safeSecretName(raw, fallback);
-  return nameKey(name) === "otp" ? "otp-code" : name;
-}
-
-/** Appends " (2)", " (3)" … so names are unique case-insensitively. */
-export function uniqueName(name: string, taken: Set<string>): string {
-  let candidate = name;
-  for (let n = 2; taken.has(nameKey(candidate)); n += 1) {
-    const suffix = ` (${n})`;
-    candidate = `${name.slice(0, 120 - suffix.length)}${suffix}`;
-  }
-  taken.add(nameKey(candidate));
-  return candidate;
 }
 
 export type MappedField =
@@ -196,6 +158,34 @@ function fieldExternalId(field: SdkItemField, duplicateIds: Set<string>): string
     : field.id;
 }
 
+// Saved references select an item and a field by name (`vault/item/field`).
+// The mirror names new fields from this listing, keeps a mirrored field's name
+// only while its listed name stays in the same family ("pin", "pin (2)"; since
+// migration 2133, before it each name went to the field listed under it), and
+// orders items by these names before it numbers new items. Names therefore
+// stay exactly what earlier versions listed: U+0080-U+009F are kept here, and
+// the mirror turns them into "-" and de-duplicates afterwards. Replacing them
+// here first, as the shared `safeSecretName` and `safeFieldName` do, renumbers
+// such fields and reorders such items, so a saved reference could read a
+// different field or item after a sync, or after a deploy or rollback between
+// versions.
+// oxlint-disable-next-line no-control-regex
+const LISTED_NAME_FORBIDDEN_CHARS = /[/{}#\\\u0000-\u001f\u007f]/g;
+
+function listedName(raw: string, fallback: string): string {
+  const max = VAULT_LIMITS.nameMaxChars;
+  let name = raw.replace(LISTED_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max).trim();
+  if (!name)
+    name = fallback.replace(LISTED_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max) || "item";
+  if (/^id:/i.test(name)) name = `id-${name.slice(3)}`;
+  return name;
+}
+
+function listedFieldName(raw: string, fallback: string): string {
+  const name = listedName(raw, fallback);
+  return nameKey(name) === "otp" ? "otp-code" : name;
+}
+
 /** Deterministic projection of an item's fields; values are never copied out. */
 export function mapItemFields(item: SdkItem): MappedField[] {
   const seen = new Set<string>();
@@ -216,7 +206,7 @@ export function mapItemFields(item: SdkItem): MappedField[] {
       source: "field",
       field,
       externalFieldId,
-      name: uniqueName(safeFieldName(field.title, field.id), taken),
+      name: uniqueName(listedFieldName(field.title, field.id), taken),
       kind,
     });
     // 1Password derives an SSH key's public key and fingerprint; both read as text.
@@ -255,7 +245,7 @@ export function mapItemFields(item: SdkItem): MappedField[] {
       source: "file",
       file: file.attributes,
       externalFieldId: `${FILE_FIELD_PREFIX}${file.attributes.id}`,
-      name: uniqueName(safeFieldName(file.attributes.name, file.attributes.id), taken),
+      name: uniqueName(listedFieldName(file.attributes.name, file.attributes.id), taken),
       kind: "file",
     });
   }
@@ -279,7 +269,7 @@ export function toProviderItemMeta(item: SdkItem, archived = false): ProviderIte
   const typed = marker && marker.type === itemKind.type ? marker : itemKind;
   return {
     externalItemId: item.id,
-    name: safeSecretName(item.title, item.id),
+    name: listedName(item.title, item.id),
     type: typed.type,
     ...(typed.category ? { category: typed.category } : {}),
     username: providerUsernameHint(
@@ -529,6 +519,25 @@ export type OnePasswordFileChange =
   | { kind: "delete"; sectionId: string; fieldId: string }
   | { kind: "replaceDocument"; name: string; content: Uint8Array };
 
+/**
+ * A write names the field it changes by id. Without one the field is new, so a
+ * field already listed under its name is another one: a mirrored field keeps
+ * its name when same-named fields come and go (migration 2133).
+ */
+function nameInUse(name: string): VaultProviderError {
+  return new VaultProviderError(
+    "provider_conflict",
+    `The item already has a field named "${name}"; sync the vault and change that field, or use another name`,
+  );
+}
+
+function fieldNotFound(field: WriteField): VaultProviderError {
+  return new VaultProviderError(
+    "provider_not_found",
+    `The item no longer has the field "${field.name}"; sync the vault and try again`,
+  );
+}
+
 /** Plans a write's file changes against the current item, before anything is sent. */
 export function planFileChanges(item: SdkItem, write: ProviderWriteItem): OnePasswordFileChange[] {
   const mapped = mapItemFields(item);
@@ -536,22 +545,15 @@ export function planFileChanges(item: SdkItem, write: ProviderWriteItem): OnePas
   const attach: OnePasswordFileChange[] = [];
   const remove: OnePasswordFileChange[] = [];
   for (const field of write.fields) {
-    const target =
-      (field.externalFieldId
-        ? mapped.find((candidate) => candidate.externalFieldId === field.externalFieldId)
-        : undefined) ??
-      (field.kind === "file"
-        ? mapped.find((candidate) => nameKey(candidate.name) === nameKey(field.name))
-        : undefined);
-    if (target && target.source !== "file") {
-      if (field.kind === "file") {
-        throw new VaultProviderError(
-          "provider_conflict",
-          `The item already has a field named "${field.name}"`,
-        );
-      }
-      continue;
+    const target = field.externalFieldId
+      ? mapped.find((candidate) => candidate.externalFieldId === field.externalFieldId)
+      : undefined;
+    if (field.kind === "file" && target?.source !== "file") {
+      if (field.externalFieldId) throw target ? nameInUse(field.name) : fieldNotFound(field);
+      if (mapped.some((candidate) => nameKey(candidate.name) === nameKey(field.name)))
+        throw nameInUse(field.name);
     }
+    if (target && target.source !== "file") continue;
     if (!target) {
       if (field.kind !== "file" || field.remove) continue;
       const file = requireFile(field);
@@ -606,7 +608,8 @@ export function planFileChanges(item: SdkItem, write: ProviderWriteItem): OnePas
 /**
  * Applies a field patch to a freshly read item (get → patch → put). File
  * fields are left to `planFileChanges`; a new file field's section is added
- * here so the file can be attached to it.
+ * here so the file can be attached to it. A field with an id changes that
+ * field only, and one without never changes a field that holds a value.
  */
 export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
   const own = itemKindForCategory(item.category);
@@ -629,12 +632,29 @@ export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
     websites: toWebsites(item.category, write.websites, item.websites),
   };
   setMarker(next, storedAs.marker);
+  // Ids are matched against the item as read: removing a field can shorten the
+  // id of another one that shared its 1Password id.
+  const listed = mapItemFields(next);
   for (const field of write.fields) {
-    const mapped = mapItemFields(next);
-    const target =
-      (field.externalFieldId
-        ? mapped.find((candidate) => candidate.externalFieldId === field.externalFieldId)
-        : undefined) ?? mapped.find((candidate) => nameKey(candidate.name) === nameKey(field.name));
+    const target = field.externalFieldId
+      ? listed.find((candidate) => candidate.externalFieldId === field.externalFieldId)
+      : mapItemFields(next).find((candidate) => nameKey(candidate.name) === nameKey(field.name));
+    // `planFileChanges` refuses a file field that is gone. Notes always exist,
+    // empty ones are only not listed.
+    const notes = field.externalFieldId
+      ? field.externalFieldId === NOTES_FIELD_ID
+      : target
+        ? target.source === "notes"
+        : isNotesField(next.category, field);
+    if (field.externalFieldId && !target && !notes && field.kind !== "file")
+      throw fieldNotFound(field);
+    // Both are skipped below; a new field of that name would be lost.
+    if (
+      !field.externalFieldId &&
+      ((target?.source === "file" && field.kind !== "file") ||
+        (target?.source === "sshDetail" && write.externalItemId))
+    )
+      throw nameInUse(field.name);
     if (target?.source === "file" || (!target && field.kind === "file")) {
       if (!target && !field.remove) ensureOpengeniSection(next);
       continue;
@@ -643,14 +663,14 @@ export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
     // Derived from the private key by 1Password; never stored separately.
     if (target?.source === "sshDetail" || (!target && isDerivedSshField(next.category, field)))
       continue;
-    if (field.remove) {
-      if (!target) continue;
-      if (target.source === "notes") next.notes = "";
-      else next.fields = next.fields.filter((candidate) => candidate !== target.field);
+    if (!field.externalFieldId && (notes ? next.notes : target)) throw nameInUse(field.name);
+    if (notes) {
+      next.notes = field.remove ? "" : requireValue(field);
       continue;
     }
-    if (target?.source === "notes" || (!target && isNotesField(next.category, field))) {
-      next.notes = requireValue(field);
+    if (field.remove) {
+      if (target?.source === "field")
+        next.fields = next.fields.filter((candidate) => candidate !== target.field);
       continue;
     }
     if (target?.source === "field") {

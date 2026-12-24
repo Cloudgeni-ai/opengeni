@@ -42,6 +42,7 @@ import {
   workspaceSessionToolPolicyContext,
 } from "../src";
 import { mcpAccountBindingsFromVisibleConnections } from "../src/domain/mcp-account-bindings";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 let available = true;
 let shared: SharedTestDatabase | null = null;
@@ -959,8 +960,8 @@ describe("subject-owned capability connection references", () => {
     });
   });
 
-  test("does not publish Personal Slack as a built-in catalog capability", async () => {
-    const source = await Bun.file(new URL("../src/domain/capabilities.ts", import.meta.url)).text();
+  test("does not publish Personal Slack as a built-in catalog capability", () => {
+    const source = moduleSource("packages/core/src/domain/capabilities");
     expect(source).not.toContain('id: "mcp:personal-slack"');
     expect(source).not.toContain("personalSlackMcpCatalogItem");
   });

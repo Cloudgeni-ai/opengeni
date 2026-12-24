@@ -15,16 +15,32 @@ export function useSubscriptionCatalog(
     ownerKey: string;
     catalog: BillingSubscriptionCatalog | null;
     error: unknown;
-  }>({ ownerKey: "", catalog: null, error: null });
+    retrying: boolean;
+  }>({ ownerKey: "", catalog: null, error: null, retrying: false });
   const [revision, setRevision] = useState(0);
   const hasPlan = Boolean(plan);
+  // A plan change (an upgrade, a downgrade taking effect) reads the catalog
+  // again: it carries what this organization pays on its plan.
+  const planKey = plan?.key ?? null;
   useEffect(() => {
     let active = true;
-    setState({ ownerKey, catalog: null, error: null });
+    // The same organization keeps its catalog, or its error, on screen while
+    // it is read again.
+    setState((previous) =>
+      previous.ownerKey === ownerKey
+        ? previous
+        : { ownerKey, catalog: null, error: null, retrying: false },
+    );
     if (!hasPlan) return;
     void client.getBillingSubscriptionPlans({ accountId }).then(
       (catalog) => {
-        if (active) setState({ ownerKey, catalog: catalog.plan ? catalog : null, error: null });
+        if (active)
+          setState({
+            ownerKey,
+            catalog: catalog.plan ? catalog : null,
+            error: null,
+            retrying: false,
+          });
       },
       (error: unknown) => {
         if (active)
@@ -32,16 +48,22 @@ export function useSubscriptionCatalog(
             ownerKey,
             catalog: null,
             error: apiErrorFacts(error).status === 404 ? null : error,
+            retrying: false,
           });
       },
     );
     return () => {
       active = false;
     };
-  }, [client, accountId, ownerKey, hasPlan, revision]);
+  }, [client, accountId, ownerKey, hasPlan, planKey, revision]);
   return {
     catalog: hasPlan && state.ownerKey === ownerKey ? state.catalog : null,
     error: hasPlan && state.ownerKey === ownerKey ? state.error : null,
-    retry: () => setRevision((value) => value + 1),
+    /** Try again is reading; the error stays on screen until it settles. */
+    retrying: state.retrying,
+    retry: () => {
+      setState((previous) => ({ ...previous, retrying: true }));
+      setRevision((value) => value + 1);
+    },
   };
 }

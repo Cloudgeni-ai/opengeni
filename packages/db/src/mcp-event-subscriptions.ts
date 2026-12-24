@@ -7,7 +7,7 @@ import {
   recordEventDeliveryInTransaction,
   type RecordEventDeliveryInput,
   type RecordEventDeliveryResult,
-} from "./event-triggers";
+} from "./event-triggers/deliveries";
 import * as schema from "./schema";
 
 // Migration 0932. One MCP Events subscription per (source, event name,
@@ -586,26 +586,5 @@ export async function listMcpEventStreamKeys(
         order by stream_key limit 50`,
     );
     return rows.map((row) => row.stream_key);
-  });
-}
-
-/** The subscriptions of one source, for its owner's view of what it listens to. */
-export async function listMcpEventSubscriptionsForSource(
-  db: Database,
-  workspaceId: string,
-  sourceId: string,
-): Promise<McpEventSubscriptionRecord[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scoped) => {
-    const rows = await scoped
-      .select()
-      .from(schema.mcpEventSubscriptions)
-      .where(
-        and(
-          eq(schema.mcpEventSubscriptions.workspaceId, workspaceId),
-          eq(schema.mcpEventSubscriptions.sourceId, sourceId),
-        ),
-      )
-      .orderBy(schema.mcpEventSubscriptions.eventName, schema.mcpEventSubscriptions.id);
-    return rows.map(mapSubscription);
   });
 }

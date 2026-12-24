@@ -6,31 +6,6 @@ import { subscriptionFailureText } from "./subscription-failure-text";
 import { type OpenGeniText } from "../messages/runtime";
 import { formatDate, relativeTimeSpan } from "../ui/time-format";
 
-const clockTimeFormatters = new Map<string, Intl.DateTimeFormat>();
-function clockTimeFormatter(locale: string | undefined): Intl.DateTimeFormat {
-  const key = locale ?? "";
-  let formatter = clockTimeFormatters.get(key);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat(locale, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-    clockTimeFormatters.set(key, formatter);
-  }
-  return formatter;
-}
-
-/** Local finished-at stamp for message footers: "Aug 2, 3:42 PM" / locale-equivalent. */
-export function formatClockTime(t: OpenGeniText, iso: string): string {
-  const then = new Date(iso);
-  if (Number.isNaN(then.getTime())) {
-    return "";
-  }
-  return clockTimeFormatter(t.locale).format(then);
-}
-
 /**
  * Compact relative time for dense rows, on the same rule as the long form
  * (`ui/time-format`): "now" under a minute, "7m", "3h", calendar days "2d" up
@@ -718,6 +693,7 @@ const DIAGNOSTIC_FAILURE_CODES: ReadonlySet<string> = new Set([
   "pre_claim_failure",
   "interrupted_turn_retired",
   "worker_death_redispatch_exhausted",
+  "attempt_returned_exhausted",
   "sandbox_command_observation_unavailable",
   "sandbox_command_start_outcome_unknown",
   "sandbox_materialization_verification_failed",
@@ -872,4 +848,7 @@ const CODED_FAILURE_TEXT: Readonly<
   subscription_core_unsupported: subscriptionFailureText,
   codex_usage_limit_reached: subscriptionFailureText,
   codex_included_usage_exhausted: subscriptionFailureText,
+  // The recorded text keeps the limit's value; it stays behind Details.
+  monthly_agent_run_limit: (t) => t("lib.format.monthlyAgentRunLimitReached"),
+  monthly_token_limit: (t) => t("lib.format.monthlyTokenLimitReached"),
 };

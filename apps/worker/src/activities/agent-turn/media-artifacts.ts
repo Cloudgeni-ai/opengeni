@@ -12,7 +12,7 @@ import {
 } from "@opengeni/runtime";
 import { retainedImageWorkspaceQuotaBytes, type Settings } from "@opengeni/config";
 import type { RetainedSessionScreenshotKind } from "@opengeni/contracts";
-import type { ResumedTurnSandbox } from "../../sandbox-resume";
+import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
 import type { SharedActivityServices } from "../types";
 import {
   assertGeneratedImageHistoryRetained,
@@ -26,17 +26,21 @@ import {
 import {
   collectRetainedScreenshotReceipts,
   compactRetainedScreenshotRunState,
+} from "../retained-screenshots/run-state";
+import {
   materializeRetainedScreenshotHistory,
-  omitOlderHistoryImages,
   retainComputerScreenshot,
+  unavailableRetainedSessionImage,
+} from "../retained-screenshots/history";
+import { omitOlderHistoryImages } from "../retained-screenshots/history-omission";
+import {
   toolOutputContainsInlineImage,
   typedScreenshotFromToolOutput,
-  unavailableRetainedSessionImage,
   type RetainedImageReceipts,
-} from "../retained-screenshots";
+} from "../retained-screenshots/inline-images";
 import { objectStorageForSandboxDownloads } from "./file-resources";
 import { resolveShellPlacement } from "./shell-placement";
-import type { TurnEventPublisher } from "./model-usage";
+import type { TurnEventPublisher } from "./model-usage/events";
 
 export type NativeImageGenerationRetention = {
   providerId: string;
@@ -72,7 +76,7 @@ export class TurnMediaArtifacts {
   readonly retainedScreenshotReceiptsByCallId = new Map<string, RetainedImageReceipts>();
   modelCanReceiveRetainedSessionImages = true;
   /** Recording audio excerpts are inlined only where the turn's model and route take audio. */
-  modelCanReceiveRetainedAudio = false;
+  recordingAudioReplay: boolean | "v2" = false;
   readonly generatedImageReceiptsByProviderItemId = new Map<string, GeneratedImageReceipt>();
   readonly generatedImageReceiptsCreatedThisTurn = new Map<string, GeneratedImageReceipt>();
   private generatedImageMaterializationCache: {
@@ -361,7 +365,7 @@ export class TurnMediaArtifacts {
       objectStorage: this.deps.objectStorage,
       workspaceId: this.deps.workspaceId,
       sessionId: this.deps.sessionId,
-      audioInput: this.modelCanReceiveRetainedAudio,
+      audioInput: this.recordingAudioReplay,
       // Older images become a note on how to see them again; receipts above
       // still come from the complete history.
       history: omitOlderHistoryImages(history, { omit: options.historyImagesToOmit }),

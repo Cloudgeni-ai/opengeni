@@ -12,7 +12,12 @@ import {
   type CodexWebSocketLike,
   type ResponsesWebSocketEndpoint,
 } from "../src/responses-websocket";
-import { parseCodexUsageHeaders } from "../src/fetch";
+import { codexSubscriptionFetch, parseCodexUsageHeaders } from "../src/fetch";
+import {
+  codexRequestStorage,
+  createCodexTurnState,
+  type CodexRequestContext,
+} from "../src/request-context";
 import { normalizeCodexRequestBody } from "../src/normalize";
 import {
   markResponsesPrefixReady,
@@ -505,6 +510,42 @@ test("the turn's routing token comes back as a header but never splits or reache
   expect(socket.headers["x-codex-turn-state"]).toBeUndefined();
   expect(socket.sent.every((message) => !("x-codex-turn-state" in message))).toBe(true);
   expect(httpCalls).toEqual([]);
+  socket.close();
+});
+
+test("a routing token that arrives after the first event is kept for the turn's later requests", async () => {
+  const { transport, sockets } = harness();
+  const turnState = createCodexTurnState();
+  const context: CodexRequestContext = {
+    clientVersion: "test",
+    getToken: async () => ({ accessToken: "A", chatgptAccountId: "acct_1", isFedramp: false }),
+    refresh: async () => ({ accessToken: "A", chatgptAccountId: "acct_1", isFedramp: false }),
+    resolveModel: (slug) => slug,
+    turnState,
+  };
+  const pending = codexRequestStorage.run(context, () =>
+    codexSubscriptionFetch(transport)("https://chatgpt.example/backend-api/responses", request()),
+  );
+  const socket = await nextSend(() => sockets[0]);
+  socket.emit({ type: "response.created", response: { id: "r1" } });
+  const response = await pending;
+  expect(turnState.current).toBeNull();
+  socket.emit({ type: "codex.response.metadata", headers: { "x-codex-turn-state": "turn-a" } });
+  socket.emit({
+    type: "response.completed",
+    response: { id: "r1", status: "completed", output: [] },
+  });
+  await response.text();
+  expect(turnState.current).toEqual({ token: "turn-a", accountId: "acct_1" });
+  // Compaction leaves the turn's socket and is routed by the token.
+  let sent: string | null = null;
+  await codexRequestStorage.run(context, () =>
+    codexSubscriptionFetch(async (_url, init) => {
+      sent = new Headers(init?.headers).get("x-codex-turn-state");
+      return new Response("{}", { status: 400 });
+    })("https://chatgpt.example/backend-api/responses", request()),
+  );
+  expect(sent as string | null).toBe("turn-a");
   socket.close();
 });
 

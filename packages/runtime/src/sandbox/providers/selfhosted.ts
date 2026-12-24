@@ -21,7 +21,8 @@ import {
   type ControlRpc,
   type NatsRequestConnection,
 } from "../selfhosted/control-rpc";
-import { SelfhostedSandboxClient, type SelfhostedRelayConfig } from "../selfhosted/session";
+import { SelfhostedSandboxClient } from "../selfhosted/session/client";
+import { type SelfhostedRelayConfig } from "../selfhosted/session/types";
 import type { ProviderRegistration } from "./types";
 
 /**

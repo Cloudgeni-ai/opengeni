@@ -29,6 +29,7 @@ import { requestBodyText } from "../../../packages/runtime/src/replayable-json-b
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../src/activities/agent-turn/agent-build";
+import { plainAgentBuildReads } from "./fixtures/early-answers";
 import {
   reasoningSummaryForTurn,
   textVerbosityForTurn,
@@ -297,7 +298,7 @@ function fencedPublisher(accept: boolean, stored: SessionEvent[]) {
     observability: {},
     activityContext: null,
     heartbeatDetails: {},
-    eventing: { heartbeatsReleased: false },
+    eventing: {},
     TurnAttemptFencedError,
     createTurnEventPublisher,
     recordSessionEventAppendLatency: noop,
@@ -423,7 +424,6 @@ async function buildWorkerAgent(
       governance: input.governance,
       layout: input.layout,
     })),
-    spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
   ];
   try {
     const deps: Partial<BuildTurnAgentDeps> = {
@@ -438,6 +438,7 @@ async function buildWorkerAgent(
         trigger: { kind: "next" },
       },
       db: {} as BuildTurnAgentDeps["db"],
+      turnStartReads: plainAgentBuildReads(),
       runtime: {
         buildAgent: (runSettings: Settings, resources, options) =>
           buildOpenGeniAgent(runSettings, resources, {

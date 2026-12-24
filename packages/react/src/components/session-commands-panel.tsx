@@ -2,7 +2,7 @@ import { ChevronRightIcon, Loader2Icon, SquareIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { SessionBackgroundCommand } from "@opengeni/sdk";
 import type { UseSessionBackgroundCommandsResult } from "../hooks/use-session-background-commands";
-import { formatClockTime } from "../lib/format";
+import { formatClockTime } from "../lib/clock-time";
 import { useErrorMessage } from "../lib/error-message";
 import { useOpenGeniText } from "../messages/runtime";
 

@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { ownPrivateSubject } from "@opengeni/db";
 import {
   agentEditableBy,
   agentManageableBy,
   agentViewerCanMakePrivate,
+  agentVisibleTo,
   type AgentViewer,
 } from "../src/domain/agents";
 
@@ -10,10 +12,14 @@ import {
 // can edit" set to everyone, so may anyone in its workspace who can start
 // chats. Who can use or edit it, and deleting it, stay with creator and admins.
 
-const creator: AgentViewer = { subjectId: "user:alice", admin: false, contributor: true };
-const member: AgentViewer = { subjectId: "user:bob", admin: false, contributor: true };
-const reader: AgentViewer = { subjectId: "user:carol", admin: false, contributor: false };
-const admin: AgentViewer = { subjectId: "user:admin", admin: true, contributor: true };
+const person = (subjectId: string) => ({
+  subjectId,
+  privateSubject: ownPrivateSubject(subjectId),
+});
+const creator: AgentViewer = { ...person("user:alice"), admin: false, contributor: true };
+const member: AgentViewer = { ...person("user:bob"), admin: false, contributor: true };
+const reader: AgentViewer = { ...person("user:carol"), admin: false, contributor: false };
+const admin: AgentViewer = { ...person("user:admin"), admin: true, contributor: true };
 
 function agent(
   editAccess: "creator_and_admins" | "everyone",
@@ -55,5 +61,13 @@ describe("agent edit access", () => {
   test("a missing setting reads as creator and admins", () => {
     const { editAccess: _ignored, ...legacy } = agent("everyone");
     expect(agentEditableBy(member, legacy)).toBe(false);
+  });
+
+  test("work that goes on after the owner left doesn't see their Only me agent, only shared ones", () => {
+    const leftover: AgentViewer = { ...creator, privateSubject: null };
+    expect(agentVisibleTo(creator, agent("everyone", "private"))).toBe(true);
+    expect(agentVisibleTo(leftover, agent("everyone", "private"))).toBe(false);
+    expect(agentManageableBy(leftover, agent("everyone", "private"))).toBe(false);
+    expect(agentVisibleTo(leftover, agent("everyone"))).toBe(true);
   });
 });

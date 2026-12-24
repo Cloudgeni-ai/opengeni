@@ -12,6 +12,7 @@ import {
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import type { PromptEpochBinding } from "./prompt-epoch";
+import type { TurnStartReads } from "./turn-start-reads";
 import {
   appendSessionInstructions,
   appendWorkspaceMemory,
@@ -56,25 +57,25 @@ import type {
 import {
   recordContextCompaction,
   recordContextCompactionStarted,
-} from "../../observability-metrics";
+} from "../../observability-metrics/compaction";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { type SessionEvent } from "@opengeni/contracts";
 import { sessionStartedUnattended } from "./unattended";
 
 import { promptCacheKeyForTurn } from "./prompt-cache-key";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
 import {
-  safeErrorDiagnostic,
   compactionFailureProviderMessage,
   compactionFailureTurnEventPayload,
   isCompactionSummaryFailure,
-  shouldRecoverCompactionProviderFailure,
-} from "./errors";
+} from "./errors/compaction";
+import { shouldRecoverCompactionProviderFailure } from "./errors/compaction-recovery";
 import {
   createCompactionModelUsageEventState,
   processCompactionModelUsageEvent,
-  servedRouteProcessingResidency,
-} from "./model-usage";
+} from "./model-usage/auxiliary-calls";
+import { servedRouteProcessingResidency } from "./model-usage/settlement";
 import { waitForTurnOperation } from "./sandbox-provision";
 import { recordProviderRecoveryOutcome } from "./provider-recovery-metrics";
 
@@ -206,6 +207,7 @@ export type PostAgentCompactionDeps = CompactionPrepDeps & {
   agent: ReturnType<ActivityServices["runtime"]["buildAgent"]>;
   /** The session's prompt epoch, whose system prompt a summarizer request repeats. */
   promptEpoch?: PromptEpochBinding;
+  compactionRequest: TurnStartReads["compactionRequest"];
 };
 
 export type PostAgentCompactionOk = {
@@ -387,8 +389,6 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       countsTowardTokenCap: billingState.countsTowardTokenCap,
       ...(billingState.isByokTurn !== undefined ? { byok: billingState.isByokTurn } : {}),
       turnAttemptId: input.attemptId,
-      servingCredentialId: providerTurn.effectiveCodexCredentialId,
-      priorSessionCredentialId: providerTurn.priorSessionCodexCredentialId,
       subscriptionConnectionId: subscriptionCoreTurnOf(providerTurn)?.connectionId ?? null,
       emittedSourceKeys: emittedModelUsageSourceKeys,
       renewLease: () => leases.renewServing("model_usage"),
@@ -430,6 +430,9 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
         client: route.client,
         provider: route.provider,
         model: turnExecutionPolicy.upstreamModelId,
+        ...(route.configured.claudeProfile
+          ? { claudeProfile: route.configured.claudeProfile }
+          : {}),
         maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
         ...(cancellationSignal ? { signal: cancellationSignal } : {}),
         onUsage: (usage) => recordCompactionUsage(usage, route),
@@ -494,6 +497,7 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       const measure = createAnthropicCompactionSizer(
         resolvedModel.provider,
         turnExecutionPolicy.upstreamModelId,
+        resolvedModel.configured.claudeProfile,
       );
       summarize.measureInputBytes = (s, items) =>
         measure(items, {
@@ -635,7 +639,7 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     // Withdrawn between the read and the locked settlement: keep working.
     if (settled === "pending_steer_withdrawn") return null;
     if (!settled) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "steer_handover_refused" });
     }
     // Metrics currently group user-directed supersession with cancellation;
     // the durable turn outcome remains the precise `superseded` truth.
@@ -771,7 +775,12 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
             ...(landmark.requestConsumed ? {} : { consumeRequestedCompactionFailure: true }),
           }))
         ) {
-          return { exit: claimedResult({ status: "cancelled" }) };
+          return {
+            exit: claimedResult({
+              status: "cancelled",
+              exitReason: "compaction_failure_settlement_refused",
+            }),
+          };
         }
         control.turnMetricOutcome = "failed";
         control.activityStatus = "idle";
@@ -802,7 +811,9 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "compaction_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -852,6 +863,7 @@ export async function runPostAgentCompaction(
     media,
     agent,
     promptEpoch,
+    compactionRequest,
   } = deps;
 
   // A summarizer request that sends the system prompt itself repeats the
@@ -876,11 +888,7 @@ export async function runPostAgentCompaction(
   }
 
   if (compactionOnlyTurn) {
-    const requestTrigger = await sessionCompactionRequestTrigger(
-      db,
-      input.workspaceId,
-      input.sessionId,
-    );
+    const requestTrigger = await compactionRequest.take();
     const requested = requestTrigger !== null;
     let outcome: Awaited<ReturnType<typeof maybeCompactContext>> | null = null;
     if (
@@ -989,7 +997,12 @@ export async function runPostAgentCompaction(
             ...(landmark.requestConsumed ? {} : { consumeRequestedCompactionFailure: true }),
           }))
         ) {
-          return { exit: claimedResult({ status: "cancelled" }) };
+          return {
+            exit: claimedResult({
+              status: "cancelled",
+              exitReason: "compaction_failure_settlement_refused",
+            }),
+          };
         }
         control.turnMetricOutcome = "failed";
         control.activityStatus = "idle";
@@ -1020,7 +1033,9 @@ export async function runPostAgentCompaction(
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "compaction_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1031,8 +1046,7 @@ export async function runPostAgentCompaction(
     preparedPortable ||
     (remoteCompactionRequester && session.codexCompactionMode === "remote_v2")
   ) {
-    const forced =
-      (await sessionCompactionRequestTrigger(db, input.workspaceId, input.sessionId)) !== null;
+    const forced = (await compactionRequest.take()) !== null;
     const thresholdTokens = compactionThresholdTokens(eventing.modelRunSettings);
     if (
       forced ||
@@ -1073,7 +1087,7 @@ export async function runPostAgentCompaction(
       // Operator /compact (the slash command) sets a durable request flag;
       // observe it without consuming it so a failed/stale attempt cannot
       // lose the request. The replacement transaction clears it on success.
-      forcedTrigger = await sessionCompactionRequestTrigger(db, input.workspaceId, input.sessionId);
+      forcedTrigger = await compactionRequest.take();
       const outcome = await waitForTurnOperation(
         maybeCompactContext(
           db,
@@ -1191,7 +1205,12 @@ export async function runPostAgentCompaction(
             : {}),
         }))
       ) {
-        return { exit: claimedResult({ status: "cancelled" }) };
+        return {
+          exit: claimedResult({
+            status: "cancelled",
+            exitReason: "compaction_failure_settlement_refused",
+          }),
+        };
       }
       control.turnMetricOutcome = "failed";
       control.activityStatus = "idle";

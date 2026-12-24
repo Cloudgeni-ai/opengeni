@@ -15,10 +15,12 @@ import {
 } from "@opengeni/contracts";
 import {
   accountScopedApiKeyWorkspaceAuthority,
+  credentialWorkspaceLimit,
   accessGrantAuthorizationFromContext,
   holdsOrganizationAdministration,
   requireOrganizationAdministrationStamp,
   requireAccessContext,
+  requireReachWithinLimit,
   requireCanonicalLocalAccountAdministrator,
   type AccessGrantAuthorization,
   type ApiRouteDeps,
@@ -41,7 +43,9 @@ import {
   rotateOrganizationWebhookSecret,
   updateOrganizationWebhook,
   upsertOrganizationCredentialProvider,
+  withAccountRls,
   withCredentialProviderConfigurationLock,
+  type Database,
   type OrganizationCredentialProviderRow,
   type OrganizationWebhookRow,
 } from "@opengeni/db";
@@ -51,7 +55,6 @@ import { z } from "zod";
 import { organizationApiKeyAccess, requireOrganizationApiKeyControlPermission } from "./api-keys";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import {
-  integrationBody as body,
   integrationDeliveryProjection as deliveryProjection,
   integrationProviderFields,
   integrationRouteConfiguration,
@@ -59,6 +62,7 @@ import {
   isIntegrationAgent,
   newIntegrationSecret,
 } from "./workspace-integrations";
+import { integrationBody as body } from "./integration-body";
 
 /**
  * The organization's owner or an admin, signed in as themselves (or a verified
@@ -183,6 +187,59 @@ export function registerOrganizationIntegrationRoutes(app: Hono, deps: ApiRouteD
     );
     return { accountId, subjectId };
   };
+  /**
+   * The same, for a change: a webhook receives chat events and a credential
+   * provider answers for chats, so a key or agent limited to selected
+   * workspaces only changes one that stays inside them, before and after.
+   */
+  const changeScope = async (c: Context) => {
+    const { accountId, subjectId, context } = await requireOrganizationIntegrationScope(
+      c,
+      deps,
+      c.req.param("organizationId"),
+    );
+    const limit = credentialWorkspaceLimit(context);
+    const requireWebhook = (webhook: Pick<OrganizationWebhookRow, "allowedWorkspaceIds">) =>
+      requireReachWithinLimit(limit, webhook.allowedWorkspaceIds, "This webhook");
+    const requireProvider = (
+      provider: Pick<
+        OrganizationCredentialProviderRow,
+        "allowedWorkspaceIds" | "allowPersonalWorkspaces"
+      >,
+    ) =>
+      requireReachWithinLimit(
+        limit,
+        provider.allowPersonalWorkspaces ? null : provider.allowedWorkspaceIds,
+        "This credential provider",
+      );
+    return {
+      target: { accountId, subjectId },
+      requireWebhook,
+      requireProvider,
+      /** Change one webhook, held still while a limited credential's reach is checked. */
+      webhook: async <T>(webhookId: string, change: (db: Database) => Promise<T>): Promise<T> => {
+        if (limit.kind === "all") return await change(deps.db);
+        return await withAccountRls(deps.db, accountId, async (tx) => {
+          const existing = await getOrganizationWebhook(
+            tx,
+            { accountId, webhookId },
+            { forUpdate: true },
+          );
+          if (existing) requireWebhook(existing);
+          return await change(tx);
+        });
+      },
+      /** The same for the credential provider, under its configuration lock. */
+      provider: async <T>(change: (db: Database) => Promise<T>): Promise<T> => {
+        if (limit.kind === "all") return await change(deps.db);
+        return await withCredentialProviderConfigurationLock(deps.db, { accountId }, async (tx) => {
+          const existing = await getOrganizationCredentialProvider(tx, { accountId });
+          if (existing) requireProvider(existing);
+          return await change(tx);
+        });
+      },
+    };
+  };
   const { requireKey, requireDeployableUrl: requireUrl } = integrationRouteConfiguration(
     deps,
     "organization",
@@ -204,7 +261,7 @@ export function registerOrganizationIntegrationRoutes(app: Hono, deps: ApiRouteD
     );
   });
   app.put(`${base}/credential-provider`, async (c) => {
-    const target = await scope(c);
+    const { target, requireProvider } = await changeScope(c);
     const request = await body(c, PutOrganizationCredentialProviderRequest, 422);
     requireUrl(request.url);
     const {
@@ -214,6 +271,14 @@ export function registerOrganizationIntegrationRoutes(app: Hono, deps: ApiRouteD
     } = await withPickedWorkspaces(() =>
       withCredentialProviderConfigurationLock(deps.db, target, async (tx) => {
         const existing = await getOrganizationCredentialProvider(tx, target);
+        if (existing) requireProvider(existing);
+        requireProvider({
+          allowPersonalWorkspaces: request.allowPersonalWorkspaces ?? false,
+          allowedWorkspaceIds:
+            request.allowedWorkspaceIds === undefined
+              ? (existing?.allowedWorkspaceIds ?? null)
+              : request.allowedWorkspaceIds,
+        });
         const secret = existing ? undefined : newIntegrationSecret("ogcp");
         const row = await upsertOrganizationCredentialProvider(tx, {
           accountId: target.accountId,
@@ -240,16 +305,19 @@ export function registerOrganizationIntegrationRoutes(app: Hono, deps: ApiRouteD
     );
   });
   app.delete(`${base}/credential-provider`, async (c) => {
-    await deleteOrganizationCredentialProvider(deps.db, await scope(c));
+    const { target, provider } = await changeScope(c);
+    await provider((db) => deleteOrganizationCredentialProvider(db, target));
     return c.body(null, 204);
   });
   app.post(`${base}/credential-provider/rotate-secret`, async (c) => {
-    const target = await scope(c);
+    const { target, provider } = await changeScope(c);
     const secret = newIntegrationSecret("ogcp");
-    const row = await rotateOrganizationCredentialProviderSecret(deps.db, {
-      ...target,
-      secretEncrypted: encrypted(secret),
-    });
+    const row = await provider((db) =>
+      rotateOrganizationCredentialProviderSecret(db, {
+        ...target,
+        secretEncrypted: encrypted(secret),
+      }),
+    );
     if (!row) throw new HTTPException(404, { message: "Credential provider not found" });
     return c.json(
       RotateOrganizationCredentialProviderSecretResponse.parse({
@@ -265,8 +333,9 @@ export function registerOrganizationIntegrationRoutes(app: Hono, deps: ApiRouteD
     );
   });
   app.post(`${base}/webhooks`, async (c) => {
-    const target = await scope(c);
+    const { target, requireWebhook } = await changeScope(c);
     const request = await body(c, CreateOrganizationWebhookRequest, 422);
+    requireWebhook({ allowedWorkspaceIds: request.allowedWorkspaceIds ?? null });
     requireUrl(request.url);
     const secret = newIntegrationSecret("whsec");
     try {
@@ -303,43 +372,50 @@ export function registerOrganizationIntegrationRoutes(app: Hono, deps: ApiRouteD
     return c.json(webhookProjection(row));
   });
   app.patch(`${base}/webhooks/:webhookId`, async (c) => {
-    const target = await scope(c);
+    const { target, requireWebhook, webhook } = await changeScope(c);
     const request = await body(c, UpdateOrganizationWebhookRequest, 422);
     if (request.url) requireUrl(request.url);
+    const { allowedWorkspaceIds } = request;
+    if (allowedWorkspaceIds !== undefined) requireWebhook({ allowedWorkspaceIds });
+    const id = webhookId(c);
     const row = await withPickedWorkspaces(() =>
-      updateOrganizationWebhook(deps.db, {
-        accountId: target.accountId,
-        webhookId: webhookId(c),
-        ...(request.url !== undefined ? { url: request.url } : {}),
-        ...(request.eventTypes !== undefined ? { eventTypes: request.eventTypes } : {}),
-        ...(request.enabled !== undefined ? { enabled: request.enabled } : {}),
-        ...(request.description !== undefined ? { description: request.description } : {}),
-        ...(request.workspaceFilter !== undefined
-          ? { workspaceFilter: request.workspaceFilter }
-          : {}),
-        ...(request.allowedWorkspaceIds !== undefined
-          ? { allowedWorkspaceIds: request.allowedWorkspaceIds }
-          : {}),
-      }),
+      webhook(id, (db) =>
+        updateOrganizationWebhook(db, {
+          accountId: target.accountId,
+          webhookId: id,
+          ...(request.url !== undefined ? { url: request.url } : {}),
+          ...(request.eventTypes !== undefined ? { eventTypes: request.eventTypes } : {}),
+          ...(request.enabled !== undefined ? { enabled: request.enabled } : {}),
+          ...(request.description !== undefined ? { description: request.description } : {}),
+          ...(request.workspaceFilter !== undefined
+            ? { workspaceFilter: request.workspaceFilter }
+            : {}),
+          ...(allowedWorkspaceIds !== undefined ? { allowedWorkspaceIds } : {}),
+        }),
+      ),
     );
     if (!row) throw new HTTPException(404, { message: "Webhook not found" });
     return c.json(webhookProjection(row));
   });
   app.delete(`${base}/webhooks/:webhookId`, async (c) => {
-    const target = await scope(c);
-    if (!(await deleteOrganizationWebhook(deps.db, { ...target, webhookId: webhookId(c) }))) {
+    const { target, webhook } = await changeScope(c);
+    const id = webhookId(c);
+    if (!(await webhook(id, (db) => deleteOrganizationWebhook(db, { ...target, webhookId: id })))) {
       throw new HTTPException(404, { message: "Webhook not found" });
     }
     return c.body(null, 204);
   });
   app.post(`${base}/webhooks/:webhookId/rotate-secret`, async (c) => {
-    const target = await scope(c);
+    const { target, webhook } = await changeScope(c);
     const secret = newIntegrationSecret("whsec");
-    const row = await rotateOrganizationWebhookSecret(deps.db, {
-      ...target,
-      webhookId: webhookId(c),
-      secretEncrypted: encrypted(secret),
-    });
+    const id = webhookId(c);
+    const row = await webhook(id, (db) =>
+      rotateOrganizationWebhookSecret(db, {
+        ...target,
+        webhookId: id,
+        secretEncrypted: encrypted(secret),
+      }),
+    );
     if (!row) throw new HTTPException(404, { message: "Webhook not found" });
     return c.json(
       RotateOrganizationWebhookSecretResponse.parse({
@@ -359,14 +435,17 @@ export function registerOrganizationIntegrationRoutes(app: Hono, deps: ApiRouteD
     );
   });
   app.post(`${base}/webhooks/:webhookId/deliveries/:deliveryId/redeliver`, async (c) => {
-    const target = await scope(c);
-    const id = z.string().uuid().safeParse(c.req.param("deliveryId"));
-    if (!id.success) throw new HTTPException(404, { message: "Delivery not found" });
-    const row = await redeliverOrganizationWebhookDelivery(deps.db, {
-      ...target,
-      webhookId: webhookId(c),
-      deliveryId: id.data,
-    });
+    const { target, webhook } = await changeScope(c);
+    const deliveryId = z.string().uuid().safeParse(c.req.param("deliveryId"));
+    if (!deliveryId.success) throw new HTTPException(404, { message: "Delivery not found" });
+    const id = webhookId(c);
+    const row = await webhook(id, (db) =>
+      redeliverOrganizationWebhookDelivery(db, {
+        ...target,
+        webhookId: id,
+        deliveryId: deliveryId.data,
+      }),
+    );
     if (!row)
       throw new HTTPException(409, {
         message: "Only a delivered or failed delivery can be redelivered",

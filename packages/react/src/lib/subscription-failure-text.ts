@@ -1,6 +1,6 @@
 import { modelDisplayName } from "@opengeni/sdk/model-display";
 import { type OpenGeniText } from "../messages/runtime";
-import { formatClockTime } from "./format";
+import { formatClockTime } from "./clock-time";
 
 /*
  * Subscription and provider-capacity outcomes, worded on the client from

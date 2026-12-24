@@ -3,7 +3,6 @@ import {
   createDb,
   createOrganizationInvitation,
   ensureManagedAccessForUserWithOrganizationMemberships,
-  ensureOrganizationUserSetupIntent,
   listSelfOrganizationMemberships,
   type DbClient,
 } from "@opengeni/db";
@@ -22,6 +21,8 @@ import {
   PublicSetupRateLimiter,
   registerManagedOnboardingRoutes,
 } from "../src/routes/managed-onboarding";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
+import { ensureOrganizationUserSetupIntent } from "../../../packages/db/test/helpers/workspace-rows";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -354,6 +355,7 @@ describe("managed organization onboarding", () => {
         password,
       }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signup.status).toBe(200);
     const [beforeOrganization] = await shared.admin<Array<{ count: number }>>`
       select count(*)::int as count from managed_accounts account
@@ -585,6 +587,7 @@ describe("managed organization onboarding", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Example Tester", email, password: "password1234" }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signup.status).toBe(200);
     expect(sent).not.toContain("email_verification");
     const cookie = signup.headers
@@ -630,6 +633,7 @@ describe("managed organization onboarding", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Mary Jackson", email, password: "password1234" }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signup.status).toBe(200);
     expect(
       signup.headers.getSetCookie().some((value) => value.includes("better-auth.session_token=")),

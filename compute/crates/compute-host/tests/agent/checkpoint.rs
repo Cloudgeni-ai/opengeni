@@ -504,6 +504,45 @@ async fn a_running_command_does_not_hold_up_a_checkpoint() {
     one.assert_clean();
 }
 
+/// A checkpoint whose upload takes several times as long as a sandbox may be
+/// quiet finishes while the host is short of memory all along: a sandbox
+/// whose guest runs a quiet command is in use, so pressure does not make
+/// its checkpoint give way (ADR 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_checkpoint_of_a_quiet_command_finishes_under_steady_memory_pressure() {
+    let Some(dir) = shared_extents() else {
+        return;
+    };
+    let root = Lab::root_in(&dir);
+    let mut config = Lab::config(&root, super::commands::policy());
+    config.restore_notice_port = Some(53);
+    let store = Slow {
+        inner: Directory::new(root.join("shelf")),
+        delay: super::commands::BUSY_GRACE * 4,
+    };
+    let one = Lab::launch(root, Arc::default(), Delays::default(), config, store).await;
+    let sandbox = id(7);
+    let rules = SleepConfig {
+        checkpoint_every_ms: CHECKPOINTED.checkpoint_every_ms,
+        ..super::commands::SLEEPS_LATE
+    };
+    one.create(sandbox, rules).await;
+    assert_eq!(one.run(sandbox, &["start-command"]).await, ["ok"]);
+    let written = unix_ms();
+    *one.world.memory_room.lock().unwrap() = Some(0);
+    let done = checkpointed_since(&one, sandbox, written).await;
+    assert_eq!(done.level, LevelName::Running);
+    let status = one.status().await;
+    let (_, checkpoints) = status
+        .steps
+        .iter()
+        .find(|(name, _)| name == "checkpoint")
+        .expect("checkpoint statistics");
+    assert_eq!(checkpoints.cancelled, 0, "{checkpoints:?}");
+    *one.world.memory_room.lock().unwrap() = None;
+    one.assert_clean();
+}
+
 /// A guest working on its own throughout a checkpoint whose upload takes
 /// longer than its pause delay is not taken for idle: it runs on once the
 /// checkpoint ends, and sleeps only once it goes quiet.
@@ -610,6 +649,52 @@ async fn a_host_whose_files_share_no_extents_takes_no_checkpoints() {
     );
     assert!(!shelf.join(sandbox.to_string()).exists());
     lab.assert_clean();
+}
+
+/// A sandbox in use on a host it is to leave is checkpointed at once, not
+/// at its next interval, so little of it is left to store when it goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_in_use_that_is_to_leave_is_checkpointed_at_once() {
+    let Some(dir) = shared_extents() else {
+        return;
+    };
+    let (one, _two) = hosts_in(&dir, Delays::default()).await;
+    let sandbox = id(12);
+    one.create(
+        sandbox,
+        SleepConfig {
+            checkpoint_every_ms: Some(3_600_000),
+            ..NEVER
+        },
+    )
+    .await;
+    one.run(sandbox, &["set kept"]).await;
+    let asked = unix_ms();
+    let refused = one
+        .client
+        .call(&Request::HandOff {
+            id: sandbox,
+            owner_epoch: 1,
+            awake: false,
+            keep_memory: true,
+            leaving: true,
+            once_stored: true,
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            &refused,
+            Reply::Error {
+                code: ErrorCode::Busy,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    let copied = checkpointed_since(&one, sandbox, asked).await;
+    assert_eq!(copied.level, LevelName::Running, "it ran on");
+    one.assert_clean();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -9,7 +9,7 @@ import {
   writeSessionContentBlobs,
 } from "./session-content-blobs";
 import { fromPostgresLosslessJson, LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import {
   redactJsonText,
   redactJsonValue,

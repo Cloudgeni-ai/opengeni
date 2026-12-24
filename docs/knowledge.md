@@ -12,6 +12,21 @@ choice independently of existing governance. See
 [durable context write routing](company-brain-write-routing.md#behavior-is-not-a-knowledge-fact)
 for scope, mixed requests, and truthful save confirmations.
 
+## Drafting Knowledge from selected sources
+
+Open **Knowledge → ⋯ → Preview Knowledge curator** to inspect the ready-made
+agent before adding it. Once a curator is available, **Open Knowledge curator**
+in the same menu takes you to that agent. Connect missing sources in
+**Capabilities → Connections**. In its chat, name the pages or files and the audience.
+For example, ask it to draft onboarding notes for your team from two specific
+Confluence pages. The template asks for a sourced draft and confirmation before
+saving. It also offers an optional weekly report about possible duplicates and
+outdated workspace entries. Adding the agent does not start a schedule.
+
+These are editable agent instructions. The actual controls on reads and saves
+are the source permissions, chat access and Agent learning policy. Use
+**Review first** when proposed changes must remain inactive until reviewed.
+
 ## Sources, records and storage
 
 Agents encounter information through chat attachments, user messages, connected
@@ -235,18 +250,35 @@ receives a compact copy, projected in the worker at the per-caller seam
 (`projectAttemptToolResultForCaller` with
 `packages/runtime/src/knowledge-model-projection.ts`), never in the API tool.
 Search returns discovery cards: entry `id`, title, kind, scope, revision outcome,
-and at most 200 Unicode code points of the best content excerpt (or preview when
-there is no excerpt). Nondefault archive/change state is preserved. Search mode,
-fallback reason and a non-null pagination cursor remain visible. Use
-`knowledge_get` to read full text, revision IDs for citations, and the current
-version before updating. A snippet is a relevance hint, not the complete finding.
+and a snippet of the best content excerpt (or the preview when there is no
+excerpt). The excerpt is one whole index chunk (up to 1,200 characters). The
+first cards of a response show it whole, up to 1,200 Unicode code points each,
+until the response has spent 2,400 code points on such snippets; every later
+card shows its first 200 code points. A shortened snippet ends at a word
+boundary (text without a space within 40 code points of the limit is cut at the
+limit) and the card says `truncated: true`; a card without it shows the whole
+excerpt or preview the search returned, which is still only part of a longer
+entry. A snippet is always the exact start of its excerpt, so its offset stays
+true. Nondefault archive/change state is preserved. Search mode, fallback reason
+and a non-null pagination cursor remain visible. Use `knowledge_get` to read
+full text, revision IDs for citations, and the current version before updating.
 Pending results remain explicitly `outcome: "pending"`.
+
+The sizes come from `scripts/knowledge-retrieval-eval/card-budget.ts`, which
+reprojects saved search responses under candidate budgets. On the 50-question
+synthetic eval (deterministic embeddings, first five results), cards that show
+at least half of the expected passage went from 27% to 92% of the questions
+whose entry was returned in keyword mode, and from 35% to 68% in hybrid mode;
+the median model copy grew from about 1,130 to 1,580 tokens (keyword) and from
+540 to 930 (hybrid). Longer snippets past the first two results, or longer
+`more` snippets, added no coverage there. This was not yet checked on the BEIR
+datasets or with a real embedding model.
 
 A card also says where in the entry its passage is. When the snippet comes from
 a matching passage that does not start the entry, the card carries `at`, the
 passage's character offset, which `knowledge_get` accepts as `offset`. Up to two
 further matching passages follow in `more` as `{ at, snippet }` (at most 120
-code points each); a passage that overlaps one already shown is left out,
+code points each, cut and marked `truncated` the same way); a passage that overlaps one already shown is left out,
 because neighbouring index chunks share text. A snippet taken from the start of
 the entry or from the preview has no `at`.
 
@@ -767,14 +799,45 @@ future workflow exception on its chat or scheduled task in Agent learning.
 Already accepted legacy confirmations still use their original immutable proof.
 
 Pending native instruction proposals remain attached to their original inactive
-revisions. Already answered exact instruction confirmations can recover once
-through their original lifecycle. Old pending workspace preference proposals
+revisions. Chats that saved the old `remember_confirm` tool still list it, but it
+no longer finishes anything: it answers that the confirmation is unavailable. Old
+pending workspace preference proposals
 become inactive Skill folder revisions linked to the unchanged original revision;
 the converted folder needs normal Skill review, not the old text-only confirmation.
 
 Workspace State and guidance OKF export use bounded canonical published metadata,
 not old Memory counts. They are not full-content Knowledge exports. Original file
 downloads and entry/history reads retain their ordinary permission checks.
+
+### Documents imported by the old Google Drive source sync
+
+Files that the removed source sync imported from Google Drive stayed unreadable,
+and Knowledge entries made from them followed the source's access, because only
+the sync knew who could open the originals. Migration 2152 removes that rule
+together with the reads of the old tables. An installation that still has such
+files or entries stops at 2152 with their number, and nothing changes.
+
+To continue, decide who may read them. Archive the entries and delete the
+documents that not everyone in their workspace may see. Then let the rest follow
+the ordinary access rules, as the owner of the database's tables:
+
+```sql
+BEGIN;
+ALTER TABLE knowledge_entries NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_document_versions NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_document_versions
+  DISABLE TRIGGER knowledge_document_versions_immutable;
+UPDATE knowledge_entries SET legacy_document_version_id = NULL
+WHERE legacy_document_version_id IS NOT NULL;
+UPDATE knowledge_document_versions SET file_id = NULL WHERE file_id IS NOT NULL;
+ALTER TABLE knowledge_document_versions
+  ENABLE TRIGGER knowledge_document_versions_immutable;
+ALTER TABLE knowledge_document_versions FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_entries FORCE ROW LEVEL SECURITY;
+COMMIT;
+```
+
+Run the migrations again afterwards.
 
 ## Code ownership
 

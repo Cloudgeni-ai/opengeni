@@ -70,7 +70,7 @@ import {
 import { selfhostedFaultContext } from "../src/sandbox/selfhosted/fault-rendering";
 import { applyDiff } from "@openai/agents";
 import { Manifest } from "@openai/agents/sandbox";
-import { setSelfhostedApplyDiff } from "../src/sandbox/selfhosted/session";
+import { setSelfhostedApplyDiff } from "../src/sandbox/selfhosted/session/apply-diff";
 import { fileContentDigest } from "../src/sandbox/selfhosted/file-transfer";
 import { FakeOpRunner, InMemoryOpStreamTransport } from "../src/sandbox/selfhosted/op-testing";
 

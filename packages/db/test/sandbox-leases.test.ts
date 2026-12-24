@@ -31,7 +31,6 @@ import {
   failSandboxRematerialization,
   failWarmingToCold,
   getMaterializedSandboxFileResources,
-  heartbeatLeaseHolder,
   heartbeatLeaseHolderStatus,
   markSandboxFileResourcesMaterialized,
   markSandboxCheckpointArtifactDeletePending,
@@ -49,8 +48,6 @@ import {
   releaseSandboxLeaseReaperHold,
   reapStaleLeaseHolders,
   reapStaleLeaseHoldersGlobal,
-  reArmDrainingLease,
-  reinstateTurnLeaseHolder,
   releaseWorkspaceArchiveCapture,
   releaseLeaseHolder,
   replaceWorkspaceArchiveCaptureAfterProof,
@@ -255,6 +252,13 @@ async function readRow(workspaceId: string, groupId: string) {
     | undefined;
 }
 
+/** Whether the beat extended the lease: false for a stale epoch, a rotation or a lost holder. */
+async function heartbeatLeaseHolder(
+  ...input: Parameters<typeof heartbeatLeaseHolderStatus>
+): Promise<boolean> {
+  return (await heartbeatLeaseHolderStatus(...input)).leaseExtended;
+}
+
 async function assertExpiredDrainFence(
   ids: {
     accountId: string;
@@ -289,15 +293,6 @@ async function assertExpiredDrainFence(
       and l.sandbox_group_id = ${ids.groupId}
       and h.holder_id = ${`successor-${suffix}`}`;
   expect(successorHolder?.n).toBe(0);
-
-  // The standalone re-arm seam honors the same attributed-drain fence.
-  const explicitRearm = await reArmDrainingLease(db, {
-    accountId: ids.accountId,
-    workspaceId: ids.workspaceId,
-    sandboxGroupId: ids.groupId,
-    leaseTtlMs: 45_000,
-  });
-  expect(explicitRearm.rearmed).toBe(false);
 
   // Late old-creator callbacks cannot commit or retire the attributed provider.
   const lateCommit = await commitWarmingToWarm(db, {
@@ -3503,14 +3498,17 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       idleGraceMs: 0,
     });
 
-    expect(
-      await reArmDrainingLease(db, {
-        accountId,
-        workspaceId,
-        sandboxGroupId: groupId,
-        leaseTtlMs: 45_000,
-      }),
-    ).toEqual({ rearmed: true });
+    const admission = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
+      accountId,
+      workspaceId,
+      sandboxGroupId: groupId,
+      kind: "turn",
+      holderId: "stable-identity-successor",
+      backend: "runloop",
+      leaseTtlMs: 45_000,
+    });
+    expect(admission.role).toBe("rearmed");
     expect((await readLease(db, workspaceId, groupId))?.liveness).toBe("warm");
   }, 60_000);
 
@@ -3568,14 +3566,6 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (admission.role === "fenced") {
       expect(admission.reason).toBe("provider_recovery_in_progress");
     }
-    expect(
-      await reArmDrainingLease(db, {
-        accountId,
-        workspaceId,
-        sandboxGroupId: groupId,
-        leaseTtlMs: 45_000,
-      }),
-    ).toEqual({ rearmed: false });
 
     await admin`
       update sandbox_leases set resume_state = ${admin.json({
@@ -3598,14 +3588,6 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       role: "fenced",
       reason: "provider_recovery_in_progress",
     });
-    expect(
-      await reArmDrainingLease(db, {
-        accountId,
-        workspaceId,
-        sandboxGroupId: groupId,
-        leaseTtlMs: 45_000,
-      }),
-    ).toEqual({ rearmed: false });
   }, 60_000);
 
   test("(3-availability) a stale envelope identity cannot re-arm another attributed instance", async () => {
@@ -3658,14 +3640,6 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (admission.role === "fenced") {
       expect(admission.reason).toBe("provider_recovery_in_progress");
     }
-    expect(
-      await reArmDrainingLease(db, {
-        accountId,
-        workspaceId,
-        sandboxGroupId: groupId,
-        leaseTtlMs: 45_000,
-      }),
-    ).toEqual({ rearmed: false });
   }, 60_000);
 
   test("(3-availability) persisted provider identity without authoritative instance fails closed", async () => {
@@ -3698,14 +3672,6 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       role: "fenced",
       reason: "provider_recovery_in_progress",
     });
-    expect(
-      await reArmDrainingLease(db, {
-        accountId,
-        workspaceId,
-        sandboxGroupId: groupId,
-        leaseTtlMs: 45_000,
-      }),
-    ).toEqual({ rearmed: false });
   }, 60_000);
 
   test("(3-availability) the providerless backend can re-arm without an instance identity", async () => {
@@ -8785,7 +8751,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
 
     // Rotation requested: the holder stays alive (last_heartbeat_at advances),
-    // the lease TTL is NOT extended, and the boolean form still says false.
+    // the lease TTL is NOT extended.
     await admin`
       update sandbox_leases set rotation_requested_at = now(), rotation_reason = 'provider_deadline'
       where id = ${leaseId}`;
@@ -8801,7 +8767,6 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const after = await holderRow();
     expect(after.last_heartbeat_at.getTime()).toBeGreaterThan(before.last_heartbeat_at.getTime());
     expect(after.expires_at.getTime()).toBe(before.expires_at.getTime());
-    expect(await heartbeatLeaseHolder(db, { ...base, expectedEpoch: epoch })).toBe(false);
 
     // Draining at the same epoch: alive holder, liveness fence.
     await admin`update sandbox_leases set liveness = 'draining' where id = ${leaseId}`;
@@ -8939,116 +8904,5 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
     expect((await readRow(workspaceId, groupId))?.liveness).toBe("draining");
     expect(await drainable()).toBe(true);
-  }, 60_000);
-
-  test("(2d) reinstateTurnLeaseHolder restores only the exact live attempt holder at the established epoch/instance", async () => {
-    if (!available) return;
-    const { accountId, workspaceId, groupId } = await freshWorkspace();
-    const sessionId = crypto.randomUUID();
-    const live = await seedLiveCanonicalAttempt({ accountId, workspaceId, groupId, sessionId });
-    await acquireLease(db, {
-      computePolicy: "unbounded_test_fixture",
-      accountId,
-      workspaceId,
-      sandboxGroupId: groupId,
-      kind: "turn",
-      holderId: live.holderId,
-      subjectId: sessionId,
-      backend: "modal",
-      leaseTtlMs: 45_000,
-    });
-    const committed = await commitWarmingToWarm(db, {
-      accountId,
-      workspaceId,
-      sandboxGroupId: groupId,
-      expectedEpoch: 0,
-      instanceId: "box-reinstate",
-      leaseTtlMs: 45_000,
-    });
-    const leaseId = committed.lease!.id;
-    const epoch = committed.lease!.leaseEpoch;
-    await admin`
-      update sandbox_leases set rotation_requested_at = now(), rotation_reason = 'provider_deadline'
-      where id = ${leaseId}`;
-    const input = {
-      accountId,
-      workspaceId,
-      sandboxGroupId: groupId,
-      sessionId,
-      attemptId: live.attemptId,
-      expectedEpoch: epoch,
-      expectedInstanceId: "box-reinstate",
-      leaseTtlMs: 45_000,
-    };
-    const holderCount = async () =>
-      Number(
-        (
-          await admin<{ n: number }[]>`
-            select count(*)::int as n from sandbox_lease_holders
-            where lease_id = ${leaseId} and holder_id = ${live.holderId}`
-        )[0]!.n,
-      );
-
-    expect((await reinstateTurnLeaseHolder(db, input)).status).toBe("present");
-
-    // Lost holder on a still-warm lease (another holder kept it warm): put back.
-    await admin`delete from sandbox_lease_holders where lease_id = ${leaseId}`;
-    expect(await holderCount()).toBe(0);
-    const reinstated = await reinstateTurnLeaseHolder(db, input);
-    expect(reinstated.status).toBe("reinstated");
-    expect(await holderCount()).toBe(1);
-    expect(await readRow(workspaceId, groupId)).toMatchObject({
-      liveness: "warm",
-      turn_holders: 1,
-      refcount: 1,
-    });
-
-    // Lost holder that already dropped the lease to draining (rotation grace is
-    // zero): re-armed to warm under the same epoch, like a late arrival.
-    await releaseLeaseHolder(db, {
-      accountId,
-      workspaceId,
-      sandboxGroupId: groupId,
-      kind: "turn",
-      holderId: live.holderId,
-      idleGraceMs: 45_000,
-    });
-    expect((await readRow(workspaceId, groupId))?.liveness).toBe("draining");
-    const rearmed = await reinstateTurnLeaseHolder(db, input);
-    expect(rearmed.status).toBe("reinstated");
-    expect(rearmed.status === "reinstated" && rearmed.lease.liveness).toBe("warm");
-    expect(await readRow(workspaceId, groupId)).toMatchObject({
-      liveness: "warm",
-      lease_epoch: epoch,
-      turn_holders: 1,
-    });
-
-    // Exact fences: another epoch or instance is never touched.
-    expect(
-      (await reinstateTurnLeaseHolder(db, { ...input, expectedEpoch: epoch + 1 })).status,
-    ).toBe("lease_fenced");
-    expect(
-      (await reinstateTurnLeaseHolder(db, { ...input, expectedInstanceId: "box-other" })).status,
-    ).toBe("lease_fenced");
-    // A capture/teardown claim owns the lease: never re-arm behind it. (The
-    // 0184 teardown marker is the rolling projection of a draining capture
-    // claim that old and new admission both honor.)
-    await admin`update sandbox_leases set rotation_reason = 'teardown_claim' where id = ${leaseId}`;
-    expect((await reinstateTurnLeaseHolder(db, input)).status).toBe("capture_in_progress");
-    await admin`update sandbox_leases set rotation_reason = 'provider_deadline' where id = ${leaseId}`;
-    // A superseded attempt has no holder to restore.
-    await admin.begin(async (tx) => {
-      await tx`
-        update session_turn_attempts set
-          state = 'closed', outcome = 'interrupted_recoverable',
-          closed_at = now(), quiesced_at = now(), updated_at = now()
-        where id = ${live.attemptId}`;
-      await tx`
-        update session_turns set status = 'recovering', active_attempt_id = null, updated_at = now()
-        where workspace_id = ${workspaceId} and id = ${live.turnId}`;
-      await tx`delete from sandbox_lease_holders where lease_id = ${leaseId}`;
-    });
-    expect((await reinstateTurnLeaseHolder(db, input)).status).toBe("attempt_fenced");
-    expect(await holderCount()).toBe(0);
   }, 60_000);
 });

@@ -6,6 +6,9 @@ import {
   checkoutTabReturnUrl,
   planCheckoutReturnUrl,
   readCheckoutPageReturn,
+  rememberCheckoutPageReturn,
+  rememberedCheckoutPageReturn,
+  forgetCheckoutPageReturn,
   startCreditCheckout,
   waitForActivePlan,
   waitForCheckoutCredits,
@@ -139,6 +142,37 @@ describe("credit checkout", () => {
     expect(read("checkoutReturn=success&checkoutPlan=pro")).toBeNull();
     expect(read("checkoutReturn=success&checkoutAccount=a&checkoutPlan=")).toBeNull();
     expect(read("checkoutReturn=success&checkoutAccount=a&checkoutPlan=<b>")).toBeNull();
+  });
+
+  test("onboarding's return to a picked agent's guided setup is remembered at launch and confirmed", () => {
+    const setup = "https://app.test/workspaces/ws/agents/setup?template=optimizer";
+    try {
+      // A plan bought on the model step after picking Optimizer.
+      const plan = planCheckoutReturnUrl(setup, "account-1", "pro");
+      rememberCheckoutPageReturn(new URL(plan).search);
+      expect(readCheckoutPageReturn(rememberedCheckoutPageReturn()!)).toEqual({
+        outcome: "plan",
+        accountId: "account-1",
+        planKey: "pro",
+      });
+      // Credits: Stripe fills in its session id.
+      const credits = checkoutPageReturnUrl(setup, "account-1", "success").replace(
+        "{CHECKOUT_SESSION_ID}",
+        "cs_test_123",
+      );
+      expect(new URL(credits).searchParams.get("template")).toBe("optimizer");
+      rememberCheckoutPageReturn(new URL(credits).search);
+      expect(readCheckoutPageReturn(rememberedCheckoutPageReturn()!)).toEqual({
+        outcome: "success",
+        accountId: "account-1",
+        checkoutSessionId: "cs_test_123",
+      });
+      // A cancel returns to onboarding's own page, with nothing to confirm.
+      rememberCheckoutPageReturn("?mode=signup");
+      expect(rememberedCheckoutPageReturn()).toBeNull();
+    } finally {
+      forgetCheckoutPageReturn();
+    }
   });
 
   test("waits through another plan, an unpaid plan, the old plan's credit and dropped requests", async () => {

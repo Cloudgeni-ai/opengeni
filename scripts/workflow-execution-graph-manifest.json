@@ -30,7 +30,7 @@
     },
     {
       "path": ".github/workflows/browser-engine-pins.yml",
-      "sha256": "decc84aa96743f1a79ba1621ee7b00b62ab9b21a0a375139b1fa7006ecc5b8c1"
+      "sha256": "6a7aa2c8db6074f2cc03c9181613041d28588bc1ddac7b67daee47d4bd2dedc5"
     },
     {
       "path": ".github/workflows/ci-browser-acceptance.yml",
@@ -46,15 +46,15 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "e5e27f31977fe8ef1989b5d6f58062b6e2bda701613ddf6e8c2969db90b9595d"
+      "sha256": "6f5e249b667d74b8444d829086ea770e9b85e8c99f430c19da75e3955f75dcc6"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
-      "sha256": "79e62308e7addd3147835abe9a6c5c874ac7e6fe4dac5933c09e9ebbd94b35fa"
+      "sha256": "bed97482b9ba2af12105e4db225554d3e7c93ce93e38960e2f02a558e79be08a"
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "f22047244443d9d3685b0652b912cd26f7181d220e56b9e8123952a9e3ed0ddb"
+      "sha256": "d6e679d99481bc5d9ddfaa1030b0b4df50a36c7a85918e9a6ee733ea44876669"
     },
     {
       "path": ".github/workflows/compute-release.yml",
@@ -67,6 +67,10 @@
     {
       "path": ".github/workflows/desktop-e2e.yml",
       "sha256": "574176ad44c69831ee617230032d11b66e89dec36cd03cc5361c166c2d5b4314"
+    },
+    {
+      "path": ".github/workflows/desktop-floating-windows.yml",
+      "sha256": "4483ecbeee7e5b9ad9b27e149e928bee60df06e1211f946a7bfd5180e55fb33e"
     },
     {
       "path": ".github/workflows/local-startup.yml",
@@ -102,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "c033764b8ad8156f4625152a96e34f1599ff9f019d809a869030a9b40943a9b6"
+      "sha256": "09fdfb267782c22daa7f2efcf5e4067fae2cef11ba1d23f1e6c640a5df090c83"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -118,7 +122,7 @@
     },
     {
       "path": ".github/workflows/publish-canary-chart.yml",
-      "sha256": "42fbdafcf799237f43d5178a1c94c00dc2ef2a0c74cc5a7a4602f5c3c2b99b83"
+      "sha256": "46bb4fbc95ddb5cd74d5db6ba9a99436d0e7e28025e0c2d68ee468fffa01fa7f"
     },
     {
       "path": ".github/workflows/publish-canary.yml",
@@ -130,7 +134,7 @@
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
-      "sha256": "b6ba0bc81d2080460ea22173995f6d826b815d1e2fb5e82940d6c0416bfb3d26"
+      "sha256": "06e931f88c4457d351c0f4446b62bee19d59974834e139cd860082d54f2e718e"
     },
     {
       "path": ".github/workflows/publish-packages.yml",
@@ -162,11 +166,11 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "10d5b93f9d0c2c5a18bda22ae5ed2582b8e5af88efaff6ff89597427ba569e40"
+      "sha256": "c7d2ac8bbd9da09b22a3e326eaa675db5f72f838e0faac07a261d0342d8b154d"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "e4914ce20f2e6fc119b29416334cd06421a2eab07ff54404e389b7c5d09a4acd"
+      "sha256": "971be75da1de21bfb79bf13a602d28577d5c538dc6b5ce4acb6fce798f527867"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -178,7 +182,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "5ef04fd68194eb8a99871de1af3adeb60b3399c9288afafe66771b25a3416843"
+      "sha256": "7a3ffb570001d25c7d740f01f0d1fe87cde9368ec97d040aa9d841dc571c4c5e"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
@@ -186,7 +190,7 @@
     },
     {
       "path": ".github/workflows/runtime-posture-compatibility.yml",
-      "sha256": "cd469ebb6ed69b4ab63bfb0bc3741f286fe5e0030f07323ae0cbf54e145e339b"
+      "sha256": "c8b16ae747a1facf79b7bfa09a49017ab4c207b7cec7c6bed443701ec695ebfe"
     },
     {
       "path": ".github/workflows/seal-release-head.yml",
@@ -206,7 +210,7 @@
     },
     {
       "path": ".github/workflows/xai-client-version-pin.yml",
-      "sha256": "66d8de1cc031507abdaaed9529d891b50bdc6ce26db3e3c0d6ed7821635c2da0"
+      "sha256": "22176170ba86bdfc6a223e33e6c2dfed70afb24c50e1c8482fb9d98fb8989b4e"
     }
   ],
   "actions": [
@@ -703,7 +707,7 @@
       "workflow": ".github/workflows/browser-engine-pins.yml",
       "job": "update",
       "step": "Open or update the pull request",
-      "sha256": "e746e24a954f5bc5c6b02bde17de14bb76ac3aa66fab4143f59b9b75566e2c0f"
+      "sha256": "6412f92e59c1db245974871f7abdb6dd01beae15796cd95d8a4701bb493a613f"
     },
     {
       "workflow": ".github/workflows/browser-engine-pins.yml",
@@ -1153,7 +1157,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "plan",
       "step": "Build fail-closed impact plan",
-      "sha256": "35a42403ab27cb83e7bbea0752ac44833416fd0ec57fc9641e4c1b0f822e49a3"
+      "sha256": "575d706ae5ae15b713f947fedb5da71f8c437bc1535bc2d75e30e25d29c0affc"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1600,6 +1604,30 @@
       "sha256": "13753204e14b60ac778c84fa19b0c08b7a529710253a322d3ef40f64119448fa"
     },
     {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Bundle the test",
+      "sha256": "e63c58a7aae98af3ceb4628cd728ae613d693a3883e5362e5931d855d6eddcec"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Install Electron",
+      "sha256": "0bc897e4c4b889a978d12765a117c16e32bf33d0d104f080b29a53cd94de4596"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Press every button, show after show (Linux)",
+      "sha256": "78e000e8bbd5392d952a639d0001eb0f3f8d85fedafa78f49357cb780ec46a16"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Press every button, show after show (Windows)",
+      "sha256": "4a492ac56d9e7d0d5961f1ca524f2ef2a2abb03739ce8049602525ac49b6d608"
+    },
+    {
       "workflow": ".github/workflows/main-approval-superseded.yml",
       "job": "superseded",
       "step": "Cancel superseded parked or not-started main CI runs",
@@ -1740,6 +1768,12 @@
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "fast",
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "35cadd7168d3251bbc6af70f4dafba6f8055ef1f4c481406f403be3173f6dcc4"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "fast",
       "step": "Fast lint gate",
       "sha256": "d5782d2936c1af91b374c32dba950ef4ccae16fa4fbcf9f1c2692e0d3d1b142a"
     },
@@ -1776,6 +1810,12 @@
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "b248a4b4f482725874124cbb7d7f844ebc44f6de704b79a9d7672e91c589e304"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "plan",
       "step": "Plan all affected files",
       "sha256": "e8660efb3e02d939e0ed980a16f9445058a77590fdbc41230865ceb332920ff9"
     },
@@ -1796,6 +1836,12 @@
       "job": "ready",
       "step": "Require all selected hosted work",
       "sha256": "e3da2c4a4651bb6bc21b40b50b2e6514a702d5e9b5e7bc50a593cfa94b40c0d5"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "shared",
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "a2b451c1b1cc8cb29b85baa6162ed1eb45e4295c1170d94e1dcb0ee900da0c4c"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
@@ -2916,6 +2962,12 @@
     {
       "workflow": ".github/workflows/runtime-posture-compatibility.yml",
       "job": "compatibility",
+      "step": "Start PostgreSQL",
+      "sha256": "cfed5977bf99125b85e8215cd4e6ddc24df1b56cfa07711b5103724fdc7b4b25"
+    },
+    {
+      "workflow": ".github/workflows/runtime-posture-compatibility.yml",
+      "job": "compatibility",
       "step": "Unit regressions and baseline validation",
       "sha256": "df1c3c249feaa261b1447215d1d76fbd344eeeab531733ca43c256171b9cf3f5"
     },
@@ -2959,7 +3011,7 @@
       "workflow": ".github/workflows/xai-client-version-pin.yml",
       "job": "update",
       "step": "Open or update the pull request",
-      "sha256": "3388010dbc150ba94b52342b9aaacf120e550c5c9581c2030ed0c0014e9f4b0f"
+      "sha256": "04d2e7be31df9e52d48a99f884f3c9155e9dbc610648bc9e3e447cecdadaa0ea"
     },
     {
       "workflow": ".github/workflows/xai-client-version-pin.yml",

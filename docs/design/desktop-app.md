@@ -55,7 +55,9 @@ The web app detects the desktop bridge and switches to a desktop layout:
 
 - every page of the web app, settings included, stays in the window: it is
   already signed in, and keeping one surface costs no extra code. Settings…
-  (⌘,) opens the workspace settings in the window;
+  (⌘,) opens the workspace settings in the window, and pressed again leaves
+  them: back to the page they were opened from, like the back link in Settings.
+  With the window hidden or behind another app it only shows Settings;
 - the top of the sidebar leaves room for the traffic lights and is a window
   drag region; the sidebar background is transparent so vibrancy shows through;
 - accounts, sign-out and "Use this computer" go through the bridge; links to

@@ -10,3 +10,4 @@ export * from "./settlement";
 export * from "./adapter";
 export * from "./wait-presentation";
 export * from "./pool-usage";
+export * from "./pool-notice";

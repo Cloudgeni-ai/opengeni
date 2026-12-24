@@ -1,9 +1,10 @@
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
-import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client/acquisition";
 import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import { parseSocialOauthClientsJson, type Settings } from "@opengeni/config";
 import {
   OAuthStartResponse,
+  oauthSignInToFinishPath,
   type SocialConnection,
   type SocialOAuthProviderId,
   type SocialOAuthStartRequest,
@@ -33,14 +34,19 @@ import {
   personalOwnerVerifiedInState,
 } from "../connection-ownership";
 import { ApiHttpError } from "../http/api-error";
+import {
+  oauthCallbackBrowserOutcome,
+  oauthStateBrowserBinding,
+  type OAuthCallbackBrowser,
+  type OAuthStateBrowserBinding,
+} from "./oauth-browser-binding";
 import { requireConnectOwnerAuthority } from "@opengeni/core";
 import {
   integrationBaseUrl,
   oauthStateFailureReturn,
-  oauthStateTtlMs,
-  requireIntegrationsStateSecret,
   workspaceIntegrationsPath,
-} from "./oauth-client";
+} from "./oauth-client/state";
+import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
 
 // Reddit requires a descriptive, stable User-Agent on every request (token
 // endpoint included) and throttles generic ones; X tolerates any.
@@ -130,6 +136,8 @@ type SocialOAuthDeps = {
   settings: Settings;
   observability?: Observability | undefined;
   providerFetch?: SocialProviderFetch | undefined;
+  /** See `McpServerOptions.onAccountUse`. */
+  onAccountUse?: ((account: string) => void) | undefined;
 };
 
 function socialProviderFetch(
@@ -159,6 +167,8 @@ export type SocialOAuthStartContext = {
   personalOwnershipAllowed: boolean;
   requestUrl: string;
   payload: SocialOAuthStartRequest;
+  /** How the callback proves it finishes in the starter's browser (oauth-browser-binding.ts). */
+  browserBinding: OAuthStateBrowserBinding;
 };
 
 type SocialOAuthStatePayload = {
@@ -176,7 +186,7 @@ type SocialOAuthStatePayload = {
   returnPath: string;
   nonce: string;
   iat: number;
-};
+} & Partial<OAuthStateBrowserBinding>;
 
 export function socialOAuthClientFor(
   settings: Settings,
@@ -228,6 +238,7 @@ export async function startSocialOAuth(
     scopes,
     ...(verifier && key ? { encryptedPkceVerifier: encryptEnvironmentValue(key, verifier) } : {}),
     returnPath,
+    ...context.browserBinding,
   });
   // Only a short signed reference goes to the provider (oauth-state-reference.ts).
   const state = await referenceOAuthState(deps.db, settings, {
@@ -267,6 +278,8 @@ export async function completeSocialOAuthCallback(
     code?: string | undefined;
     state?: string | undefined;
     error?: string | undefined;
+    /** What the callback request proves about its browser; see oauth-browser-binding.ts. */
+    browser?: OAuthCallbackBrowser | undefined;
     requestUrl: string;
   },
 ): Promise<{ redirectTo: string; exactReturn?: boolean }> {
@@ -286,7 +299,20 @@ export async function completeSocialOAuthCallback(
       redirectTo: callbackReturnPath(failure.returnPath, "error", { reason: failure.reason }),
     };
   }
-  if (state.connectAttemptId) return completeSocialConnect(deps, state, input);
+  // Before any attempt is claimed: a consent finished in someone else's browser
+  // leaves the starter's attempt untouched.
+  const browser = oauthCallbackBrowserOutcome(
+    state,
+    input.browser,
+    Boolean(input.code && !input.error),
+  );
+  if (browser === "sign_in") return { redirectTo: oauthSignInToFinishPath(input.requestUrl) };
+  if (browser === "browser_mismatch")
+    return {
+      redirectTo: callbackReturnPath(state.returnPath, "error", { reason: "browser_mismatch" }),
+    };
+  if (state.connectAttemptId && browser === "accepted")
+    return completeSocialConnect(deps, state, input);
   // Provider denial / missing code: report before burning the single-use
   // nonce so a user who cancelled at the provider can retry the same flow
   // within the state TTL.
@@ -554,6 +580,13 @@ async function completeSocialConnect(
   return { redirectTo: stored.returnUrl, exactReturn: true };
 }
 
+export type SocialAccess = {
+  connection: SocialConnection;
+  bundle: SocialCredentialBundle;
+  /** The stored form of `bundle`, to tell whether the connection still holds it. */
+  credentialEncrypted: string;
+};
+
 /**
  * Resolves a usable access token for a social connection, refreshing (and
  * persisting the rotated bundle) when the stored token is near expiry. Marks
@@ -563,7 +596,7 @@ async function completeSocialConnect(
 export async function freshSocialAccessToken(
   deps: SocialOAuthDeps,
   ref: { workspaceId: string; connectionId: string; subjectId?: string | null },
-): Promise<{ connection: SocialConnection; bundle: SocialCredentialBundle }> {
+): Promise<SocialAccess> {
   const { db, settings } = deps;
   const loaded = await loadSocialConnectionCredential(
     db,
@@ -582,15 +615,20 @@ export async function freshSocialAccessToken(
       `Social connection ${ref.connectionId} has no stored OAuth credential; reconnect it via the social OAuth flow`,
     );
   }
+  deps.onAccountUse?.(socialAccountKey(loaded.connection));
   const key = requireEnvironmentEncryption(settings);
   const bundle = parseSocialCredentialBundle(
     decryptEnvironmentValue(key, loaded.credentialEncrypted),
   );
   if (!socialTokenNeedsRefresh(bundle, new Date())) {
-    return { connection: loaded.connection, bundle };
+    return {
+      connection: loaded.connection,
+      bundle,
+      credentialEncrypted: loaded.credentialEncrypted,
+    };
   }
   if (!bundle.refreshToken) {
-    await markNeedsReauth(deps, ref);
+    await markNeedsReauth(deps, ref, loaded.credentialEncrypted);
     throw new Error(
       `Social connection ${ref.connectionId} token expired and no refresh token is stored; reconnect it`,
     );
@@ -631,10 +669,15 @@ export async function freshSocialAccessToken(
         decryptEnvironmentValue(key, reloaded.credentialEncrypted),
       );
       if (!socialTokenNeedsRefresh(winner, new Date())) {
-        return { connection: reloaded.connection, bundle: winner };
+        deps.onAccountUse?.(socialAccountKey(reloaded.connection));
+        return {
+          connection: reloaded.connection,
+          bundle: winner,
+          credentialEncrypted: reloaded.credentialEncrypted,
+        };
       }
     }
-    await markNeedsReauth(deps, ref);
+    await markNeedsReauth(deps, ref, loaded.credentialEncrypted);
     throw new Error(
       `Social connection ${ref.connectionId} token refresh was rejected; reconnect it (${errorMessage(error)})`,
       { cause: error },
@@ -650,26 +693,36 @@ export async function freshSocialAccessToken(
     ...(token.expiresAt ? { expiresAt: token.expiresAt } : {}),
     ...(token.scope ? { scope: token.scope } : bundle.scope ? { scope: bundle.scope } : {}),
   };
+  const credentialEncrypted = encryptEnvironmentValue(key, JSON.stringify(refreshed));
   const connection =
     (await updateSocialConnectionCredential(db, {
       workspaceId: ref.workspaceId,
       connectionId: ref.connectionId,
       ...(ref.subjectId !== undefined ? { subjectId: ref.subjectId } : {}),
-      credentialEncrypted: encryptEnvironmentValue(key, JSON.stringify(refreshed)),
+      // A reconnect or disconnect that finished meanwhile stays as it is.
+      expectedCredentialEncrypted: loaded.credentialEncrypted,
+      credentialEncrypted,
       status: "connected",
       tokenMetadata: publicTokenMetadata(refreshed),
     })) ?? loaded.connection;
-  return { connection, bundle: refreshed };
+  return { connection, bundle: refreshed, credentialEncrypted };
+}
+
+// A person's X or Reddit row is reused when they connect another account.
+function socialAccountKey(connection: SocialConnection): string {
+  return `${connection.id}:${connection.externalAccountId ?? connection.accountHandle}`;
 }
 
 export async function markNeedsReauth(
   deps: SocialOAuthDeps,
   ref: { workspaceId: string; connectionId: string; subjectId?: string | null },
+  expectedCredentialEncrypted: string,
 ): Promise<void> {
   await updateSocialConnectionCredential(deps.db, {
     workspaceId: ref.workspaceId,
     connectionId: ref.connectionId,
     ...(ref.subjectId !== undefined ? { subjectId: ref.subjectId } : {}),
+    expectedCredentialEncrypted,
     status: "needs_reauth",
   });
 }
@@ -914,6 +967,7 @@ function readSocialOAuthState(
     returnPath: safeReturnPath(
       typeof payload.returnPath === "string" ? payload.returnPath : "/integrations",
     ),
+    ...oauthStateBrowserBinding(payload),
     nonce: requiredStateString(payload.nonce, "nonce"),
     iat,
   };

@@ -62,11 +62,65 @@ export const SetupGuardrail = /* @__PURE__ */ defineSchema(() =>
 );
 export type SetupGuardrail = z.output<typeof SetupGuardrail>;
 
+/** The clouds a workspace cloud identity can be for (Settings > Advanced > Cloud identities). */
+const SetupSourceCloud = /* @__PURE__ */ defineSchema(() => z.enum(["aws", "azure", "gcp"]));
+
+/**
+ * One kind of data a ready-made agent's job looks at ("Cloud costs", "Logs
+ * and traces"), offered as its own group in guided setup. Each provider is a
+ * connection found in the catalog by its domain, like `connections`; one the
+ * viewer's catalog doesn't offer isn't shown. `clouds` names the clouds whose
+ * workspace cloud identity gives the same data through the cloud's own CLI:
+ * an agent uses the workspace's default identity unless it pins another.
+ * Display only: choosing a provider adds it to the agent's tools.
+ */
+export const SetupSource = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** As people say it: "Cloud costs". */
+      label: z.string().trim().min(1).max(40),
+      /** One short line: what it uses them for. */
+      why: z.string().trim().min(1).max(160),
+      /** Provider domains to offer, most common first. */
+      providers: z
+        .array(
+          z
+            .string()
+            .trim()
+            .toLowerCase()
+            .regex(/^[a-z0-9.-]+\.[a-z]{2,}$/u),
+        )
+        .max(12)
+        .default([]),
+      /**
+       * Words for other tools that fit (`grafana`, `datadog`): a connection
+       * already connected here whose name or domain has one shows with this
+       * source. Never offered when it isn't connected; no catalog entry needed.
+       */
+      matches: z.array(z.string().trim().toLowerCase().min(2).max(40)).max(16).default([]),
+      clouds: z.array(SetupSourceCloud).max(3).default([]),
+    })
+    .strict(),
+);
+export type SetupSource = z.output<typeof SetupSource>;
+
+/**
+ * What a reviewing agent posts of the findings it verifies: only Critical
+ * ones, Critical and Bug ones (no nits), or all of them. It reviews as
+ * thoroughly either way.
+ */
+export const AgentSetupPosts = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["critical", "bugs", "all"]),
+);
+export type AgentSetupPosts = z.infer<typeof AgentSetupPosts>;
+
 /** The optional, display-and-readiness facts of a ready-made item. */
 export const ReadyMadeSetup = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       connections: z.array(SetupConnection).max(8).default([]),
+      /** The kinds of data its job looks at, each with the providers that have it. */
+      sources: z.array(SetupSource).max(4).default([]),
       /**
        * Whether it works in repositories of its own (the agent's
        * Repositories): "required" when its work is always on code, so it
@@ -90,12 +144,17 @@ export const ReadyMadeSetup = /* @__PURE__ */ defineSchema(() =>
       firstMessage: z.string().trim().min(1).max(2000).nullable().default(null),
       /** One small first job to suggest at the end of Enable. */
       firstJob: z.string().trim().min(1).max(200).nullable().default(null),
+      /**
+       * What it posts by default, when guided setup lets the person choose.
+       * Only for agents whose Instructions rate findings Critical, Bug and
+       * Nit, describe a Nits block, and post exactly this level unprompted
+       * (for `bugs`, "Leave nits out."). Null: no choice offered.
+       */
+      posts: AgentSetupPosts.nullable().default(null),
     })
     .strict(),
 );
 export type ReadyMadeSetup = z.output<typeof ReadyMadeSetup>;
-export type ReadyMadeSetupInput = z.input<typeof ReadyMadeSetup>;
-
 /** What the readiness check knows about one connection, for the viewer. */
 export const SetupConnectionState = /* @__PURE__ */ defineSchema(() =>
   z.object({

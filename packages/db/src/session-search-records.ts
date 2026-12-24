@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { withWorkspaceRls, type Database } from "./database";
+import { withWorkspaceRls, type Database, readInWorkspace } from "./database";
 import * as schema from "./schema";
 
 /**
@@ -11,7 +11,7 @@ export async function sessionSearchRecordsAsInput(
   workspaceId: string,
   sessionId: string,
 ): Promise<boolean> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select({ value: schema.sessions.searchRecordsAsInput })
       .from(schema.sessions)

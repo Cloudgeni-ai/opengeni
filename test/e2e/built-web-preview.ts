@@ -1,0 +1,69 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { freePort } from "@opengeni/testing/compose";
+import { runCommand, startProcess } from "@opengeni/testing/process";
+
+const webRoot = `${new URL("../..", import.meta.url).pathname}/apps/web`;
+
+/** How long building a preview and starting its server may take. */
+export const BUILT_WEB_PREVIEW_TIMEOUT_MS = 150_000;
+
+export type BuiltWebPreview = { url: string; stop: () => Promise<void> };
+
+/**
+ * Builds one of the web app's preview pages and serves the result. Against the
+ * dev server a page loads thousands of modules, the first time while the server
+ * still transforms them, which takes longer than a test waits on a busy runner.
+ * It is a development build unless asked otherwise, so React's warnings still
+ * reach the console.
+ */
+export async function startBuiltWebPreview(input: {
+  /** Vite config under apps/web; its `build.rolldownOptions.input` names the page. */
+  config: string;
+  /** The page's path under apps/web. */
+  page: string;
+  /**
+   * "production" is what people get. A click that renders a long list again
+   * takes about a quarter of the time there, which counts in a test with many.
+   */
+  mode?: "development" | "production";
+  port?: number;
+}): Promise<BuiltWebPreview> {
+  const mode = input.mode ?? "development";
+  const port = input.port ?? (await freePort());
+  const url = `http://127.0.0.1:${port}/${input.page}`;
+  const outDir = await mkdtemp(join(tmpdir(), "opengeni-web-preview-"));
+  const removeBuild = () => rm(outDir, { recursive: true, force: true });
+  const vite = (command: "build" | "preview", ...args: string[]) => [
+    ...["bun", "run", "vite", command, ".", "--config", input.config, "--outDir", outDir],
+    ...args,
+  ];
+  try {
+    const build = await runCommand(
+      vite("build", "--mode", mode, "--minify", "false", "--emptyOutDir"),
+      { cwd: webRoot, env: { NODE_ENV: mode }, timeoutMs: 90_000 },
+    );
+    if (build.exitCode !== 0) {
+      throw new Error(`Building ${input.page} failed:\n${build.stdout}\n${build.stderr}`);
+    }
+    const server = await startProcess(
+      vite("preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"),
+      {
+        cwd: webRoot,
+        ready: async () => (await fetch(url).catch(() => null))?.ok === true,
+        timeoutMs: 45_000,
+      },
+    );
+    return {
+      url,
+      stop: async () => {
+        await server.stop();
+        await removeBuild();
+      },
+    };
+  } catch (error) {
+    await removeBuild();
+    throw error;
+  }
+}
