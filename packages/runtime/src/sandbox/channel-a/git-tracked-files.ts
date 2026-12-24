@@ -55,9 +55,10 @@ export function sectionsAreInFileOrder(
 }
 
 /** The files of a patch that may lack some of the listed files, found by their
- * header. Expects Git's standard `a/` and `b/` prefixes. Null means the file
- * must be read alone: the patch is complete, but has no lines for the file or
- * other lines than Git counted. */
+ * header. Expects Git's standard `a/` and `b/` prefixes. With one section per
+ * file, a section headed by an unlisted name is found by its place. Null means
+ * the file must be read alone: the patch is complete, but has no lines for the
+ * file or other lines than Git counted. */
 export function matchSectionsToFiles(input: {
   stats: readonly NumstatEntry[];
   sections: readonly string[];
@@ -74,7 +75,14 @@ export function matchSectionsToFiles(input: {
     if (same) same.push(section);
     else byHeader.set(header, [section]);
   }
-  const ownSections = input.stats.map((stat) => byHeader.get(sectionHeader(stat)));
+  const headers = input.stats.map(sectionHeader);
+  const ownSections = headers.map((header) => byHeader.get(header));
+  if (!input.patchCut && input.sections.length === input.stats.length) {
+    const listed = new Set(headers);
+    for (const [index, section] of input.sections.entries()) {
+      if (!listed.has(section.slice(0, section.indexOf("\n")))) ownSections[index] ??= [section];
+    }
+  }
   return input.stats.map((stat, index) => {
     const own = ownSections[index];
     const status = input.statuses.get(stat.newPath) ?? "modified";

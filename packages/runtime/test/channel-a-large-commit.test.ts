@@ -384,18 +384,17 @@ test("a custom diff command that names other files is not read file by file", as
 }, 60_000);
 
 test("a small file keeps its lines when a large one is shown under its name", async () => {
-  const files = (content: string) => [
-    { path: "d/x", content: lines(20_000, content) },
-    { path: "x", content: `${content}\n` },
-  ];
-  const repo = repository(files("old"), files("new"));
-  const script = join(temporary("bin"), "diff");
-  writeFileSync(
-    script,
-    '#!/bin/sh\nname=$(basename "$1")\necho "diff --git a/$name b/$name"\ndiff -u "$2" "$5"\nexit 0\n',
+  const repo = repository(
+    [
+      { path: "d/x", content: lines(20_000, "old") },
+      { path: "x", content: "old\n" },
+    ],
+    [
+      { path: "d/x", content: lines(20_000, "new") },
+      { path: "x", content: "new\n" },
+    ],
   );
-  chmodSync(script, 0o755);
-  Bun.spawnSync(["git", "config", "diff.external", script], { cwd: repo });
+  Bun.spawnSync(["git", "config", "diff.external", baseNameDiff()], { cwd: repo });
   const [large, small] = (await viewer(repo).show({ maxBytesPerFile: 5_000 })).files;
   expect(large).toMatchObject({ path: "d/x", truncated: true, hunks: [] });
   expect(small).toMatchObject({ path: "x", truncated: false });
@@ -404,6 +403,51 @@ test("a small file keeps its lines when a large one is shown under its name", as
     "new",
   ]);
 });
+
+test("two files shown under one name do not make every file be read alone", async () => {
+  const moved = lines(1_000, "moved");
+  const files = (content: string) => [
+    ...Array.from({ length: 150 }, (_, index) => ({
+      path: `d/f${String(index).padStart(3, "0")}`,
+      content: `${content} ${index}\n`,
+    })),
+    { path: "f000", content: `${content} root\n` },
+  ];
+  const repo = repository(
+    [...files("old"), { path: "old name", content: `${moved}last\n` }],
+    [...files("new"), { path: "old name" }, { path: "new name", content: `${moved}changed\n` }],
+  );
+  Bun.spawnSync(["git", "config", "diff.external", baseNameDiff()], { cwd: repo });
+  const { show, seen } = viewer(repo);
+  const shown = (await show()).files;
+  expect(seen.calls).toBeLessThan(10);
+  expect(
+    shown.map((file) => [
+      file.path,
+      ...file.hunks.flatMap((hunk) =>
+        hunk.lines.filter(({ type }) => type !== "context").map(({ text }) => text),
+      ),
+    ]),
+  ).toEqual([
+    ...files("new").map(({ path, content }) => [
+      path,
+      content.trim().replace("new", "old"),
+      content.trim(),
+    ]),
+    ["new name", "last", "changed"],
+  ]);
+}, 60_000);
+
+/** A custom diff command that prints only a file's base name in its header. */
+function baseNameDiff(): string {
+  const script = join(temporary("bin"), "diff");
+  writeFileSync(
+    script,
+    '#!/bin/sh\nname=$(basename "$1")\necho "diff --git a/$name b/$name"\ndiff -u "$2" "$5"\nexit 0\n',
+  );
+  chmodSync(script, 0o755);
+  return script;
+}
 
 test("a submodule does not get the lines of a file that became a symlink", async () => {
   const repo = repository([{ path: "z-link", content: "was a file\n" }]);
