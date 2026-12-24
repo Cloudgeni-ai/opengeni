@@ -43,7 +43,11 @@ type SweptShortage = {
   workspaceId: string;
   shortage: Omit<SubscriptionShortageTold, "key">;
 };
+/** An organization whose accounts couldn't be read in time. */
+type SweptTooSlow = { accountId: string; timedOut: true };
+type Swept = SweptPool | SweptShortage | SweptTooSlow;
 
+/** For one call, which takes some of the organizations. */
 const SWEEP_TIMEOUT_MS = 30_000;
 const WEEK_MS = 7 * 24 * 3_600_000;
 /** Reads a shared workspace's pool as nobody in particular: it has no personal accounts. */
@@ -87,6 +91,12 @@ const earliest = (times: readonly (number | null)[]) => {
   return known.length === 0 ? null : Math.min(...known);
 };
 
+/** When capacity returns: where it has run out already, if it has anywhere. */
+function capacityReturnsAt(pools: readonly SubscriptionShortagePool[]): number | null {
+  const dry = pools.filter((pool) => pool.state === "dry");
+  return earliest((dry.length > 0 ? dry : pools).map((pool) => pool.returnsAt));
+}
+
 /** "Design, Sales and 3 more"; `total` counts the workspaces the reader isn't in too. */
 function workspaceNames(names: readonly string[], total: number): string {
   // A long name is shortened, so that a few of them fit one line of a notice.
@@ -123,7 +133,7 @@ export function subscriptionPoolNoticeText(input: {
     0,
     120,
   );
-  const returnsAt = earliest(pools.map((pool) => pool.returnsAt));
+  const returnsAt = capacityReturnsAt(pools);
   const returns = returnsAt === null ? null : noticeTime(returnsAt);
   const back =
     returns === null
@@ -217,12 +227,7 @@ async function syncShortage(
   let facts: Record<string, unknown> = {};
   if (low) {
     const pools = Object.values(low.pools);
-    const seen = new Set(
-      low.swept.flatMap(
-        ({ recipients }) =>
-          recipients.find(({ workspaceId }) => workspaceId === person.workspaceId)?.sees ?? [],
-      ),
-    );
+    const seen = new Set(pools.flatMap((pool) => pool.sees));
     const used = new Set(pools.flatMap((pool) => pool.workspaceIds));
     const names = new Map(
       low.swept.flatMap(({ workspaces }) => workspaces.map(({ id, name }) => [id, name] as const)),
@@ -237,7 +242,7 @@ async function syncShortage(
     const next = [...pools].sort((left, right) => left.runsOutAt - right.runsOutAt);
     state = pools.some((pool) => pool.state === "dry") ? "dry" : "running_out";
     runsOutAt = next[0]!.runsOutAt;
-    returnsAt = earliest(pools.map((pool) => pool.returnsAt));
+    returnsAt = capacityReturnsAt(pools);
     connectionIds = [...new Set(pools.flatMap((pool) => pool.connectionIds))];
     text = subscriptionPoolNoticeText({
       provider: person.provider,
@@ -301,8 +306,8 @@ function toldPool(
 /**
  * Tell people about the pools that are on course to run out, update what was told and
  * close what no longer holds. Each person gets one notice per shortage: the low pools of a
- * provider that share accounts. At most one process does it per period. The forecast is
- * the one the Models page shows, read the same way; it takes two weeks of readings, so
+ * provider that share accounts. It is done once per period, some organizations at a time,
+ * so that what one of them needs doesn't keep the others waiting. The forecast is the one the Models page shows, read the same way; it takes two weeks of readings, so
  * pools that a few readings already rule out are not read.
  */
 export async function sweepSubscriptionPoolNotices(
@@ -311,20 +316,52 @@ export async function sweepSubscriptionPoolNotices(
     periodSeconds: number;
     providers: readonly Provider[];
     now?: () => number;
+    claimTimeoutMs?: number;
     onError?: (error: unknown, accountId: string) => void;
   },
-): Promise<{ pools: number; forecasts: number; opened: number }> {
-  const [claim] = await withDatabaseStatementTimeout(db, SWEEP_TIMEOUT_MS, (bounded) =>
-    rawRows<{ swept: Array<SweptPool | SweptShortage> | null }>(
-      bounded,
-      sql`select opengeni_private.claim_subscription_pool_notice_sweep_v1(
-        ${input.periodSeconds}::integer) as swept`,
-    ),
+): Promise<SweepResult> {
+  const result = { pools: 0, forecasts: 0, opened: 0 };
+  for (;;) {
+    const swept = await claimSweep(db, input);
+    if (swept === null) return result;
+    await tellSwept(db, input, swept, result);
+  }
+}
+
+type SweepInput = Parameters<typeof sweepSubscriptionPoolNotices>[1];
+type SweepResult = { pools: number; forecasts: number; opened: number };
+
+/** The next organizations of this period's check, or null when there are none. */
+async function claimSweep(db: Database, input: SweepInput): Promise<Swept[] | null> {
+  const [claim] = await withDatabaseStatementTimeout(
+    db,
+    input.claimTimeoutMs ?? SWEEP_TIMEOUT_MS,
+    (bounded) =>
+      rawRows<{ swept: Swept[] | null }>(
+        bounded,
+        sql`select opengeni_private.claim_subscription_pool_notice_sweep_v1(
+          ${input.periodSeconds}::integer) as swept`,
+      ),
   );
-  const swept = claim?.swept ?? [];
-  const pools = swept.filter((entry): entry is SweptPool => !("shortage" in entry));
+  return claim?.swept ?? null;
+}
+
+async function tellSwept(
+  db: Database,
+  input: SweepInput,
+  swept: readonly Swept[],
+  result: SweepResult,
+): Promise<void> {
+  for (const entry of swept) {
+    if ("timedOut" in entry) {
+      input.onError?.(new Error("Reading the accounts took too long"), entry.accountId);
+    }
+  }
+  const pools = swept.filter(
+    (entry): entry is SweptPool => "connections" in entry && !("shortage" in entry),
+  );
   const shortages = swept.filter((entry): entry is SweptShortage => "shortage" in entry);
-  const result = { pools: pools.length, forecasts: 0, opened: 0 };
+  result.pools += pools.length;
 
   type Person = {
     accountId: string;
@@ -359,7 +396,8 @@ export async function sweepSubscriptionPoolNotices(
   for (const pool of pools) {
     if (!input.providers.includes(pool.provider)) continue;
     const told = toldPool(pool, shortages, clock());
-    let low: Omit<SubscriptionShortagePool, "connectionIds" | "workspaceIds"> | null = told ?? null;
+    let low: Omit<SubscriptionShortagePool, "connectionIds" | "workspaceIds" | "sees"> | null =
+      told ?? null;
     try {
       low = await lowPool(db, pool, told, clock(), result);
     } catch (error) {
@@ -367,7 +405,7 @@ export async function sweepSubscriptionPoolNotices(
       input.onError?.(error, pool.accountId);
     }
     if (!low) continue;
-    for (const { workspaceId } of pool.recipients) {
+    for (const { workspaceId, sees } of pool.recipients) {
       const person = personFor(pool, workspaceId);
       person.swept.set(pool.poolKey, pool);
       person.pools[pool.poolKey] = {
@@ -376,6 +414,7 @@ export async function sweepSubscriptionPoolNotices(
         returnsAt: low.returnsAt,
         connectionIds: pool.connections.map(({ id }) => id),
         workspaceIds: pool.workspaces.map(({ id }) => id),
+        sees,
       };
     }
   }
@@ -394,7 +433,6 @@ export async function sweepSubscriptionPoolNotices(
       input.onError?.(error, person.accountId);
     }
   }
-  return result;
 }
 
 /** Whether a pool is low now, and until when: null when there is nothing to tell. */
@@ -404,11 +442,14 @@ async function lowPool(
   told: SubscriptionShortagePool | undefined,
   now: number,
   counted: { forecasts: number },
-): Promise<Omit<SubscriptionShortagePool, "connectionIds" | "workspaceIds"> | null> {
+): Promise<Omit<SubscriptionShortagePool, "connectionIds" | "workspaceIds" | "sees"> | null> {
   const active = pool.connections.filter((connection) => connection.active);
-  // Still used up, as told: nothing changes until an account's week ends.
+  // Still used up, as told: nothing changes until an account's week ends. Another set of
+  // accounts returns at another time.
   const stillDry =
     told?.state === "dry" &&
+    told.connectionIds.length === pool.connections.length &&
+    pool.connections.every(({ id }) => told.connectionIds.includes(id)) &&
     active.length > 0 &&
     active.every(({ usedPercent, resetsAt }) => (usedPercent ?? 0) >= 100 && (resetsAt ?? 0) > now);
   if (stillDry) return told;

@@ -83,7 +83,9 @@ capacity returns and what to do; its first opening also sends one phone push.
 A pool is an exact set of accounts, so workspaces that share most of their accounts are
 different pools in one shortage. Each person gets one notice per shortage: their low
 pools of one provider that share accounts, with the first time any of them runs out. A
-pool that joins later updates the notice without another push. A shortage lasts at most
+pool that joins later updates the notice without another push. When a workspace the
+reader is in runs out, the notice is visible and unread again, also after a dismissal,
+once for each workspace in a shortage and never with a push. A shortage lasts at most
 until the latest refill among the pools it opened with; what is low after that is a new
 notice, and what is low again before it reopens the old one. A pool's notice goes to the
 people who connected the accounts while they can still manage them, otherwise to the
@@ -94,7 +96,9 @@ The notice changes in place when a time moves by at least an hour and a quarter 
 time left, says so when a pool has run out, and closes when capacity returns or the
 runout moves more than twelve hours away. Five-hour limits alone never open one. A few
 readings per account rule out the pools that cannot run out soon, so only the others
-cost the two weeks of history. In `packages/subscriptions`,
+cost the two weeks of history. A check takes up to 100 organizations at a time. When a
+batch takes longer than 30 seconds, the next one is smaller, and an organization that is
+too slow alone is logged and left out until the next check. In `packages/subscriptions`,
 `decideSubscriptionPoolNotice` holds the policy for a pool and
 `planSubscriptionShortages` how pools become shortages;
 `opengeni_private.subscription_pool_notices` holds what each person was last told.

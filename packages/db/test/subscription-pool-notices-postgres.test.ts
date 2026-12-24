@@ -255,10 +255,16 @@ async function markUsed(org: Org, workspaceId: string, provider: "claude" | "cod
       1, 1, 0, 0, 0, 1, 1, now(), now(), gen_random_uuid(), false)`;
 }
 
-/** One check, as the worker runs it, whenever the last one was. */
-async function sweep() {
+/** The next check starts a new round, whenever the last one was. */
+async function due(batchSize: number) {
   await shared.admin`
-    update opengeni_private.subscription_pool_notice_sweep set claimed_at = '-infinity'`;
+    update opengeni_private.subscription_pool_notice_sweep
+    set claimed_at = '-infinity', after_account_id = null, batch_size = ${batchSize}`;
+}
+
+/** One check, as the worker runs it. It takes one organization first, then two, four, ... */
+async function sweep() {
+  await due(1);
   return await sweepSubscriptionPoolNotices(client.db, {
     periodSeconds: 600,
     providers: ["codex", "claude"],
@@ -452,7 +458,7 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     expect(await pushes(org.owner.authSessionId)).toHaveLength(2);
   });
 
-  test("a dismissed notice stays dismissed for its period", async () => {
+  test("a dismissed notice stays dismissed until a workspace runs out", async () => {
     const org = await organization();
     const id = await connectClaude(org, null, `dismiss-${crypto.randomUUID()}@example.test`);
     const refill = new Date(Date.now() + 70 * HOUR);
@@ -468,9 +474,128 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
         dismissed: true,
       }),
     ).toBe(true);
-    await observe(org, id, 100, refill);
+    // An earlier time is no reason to bring it back.
+    await weekly(org, id, 90, [15, 15, 15, 15, 15], refill);
     await sweep();
     expect(await notices(org, org.owner.subjectId)).toEqual([]);
+    await observe(org, id, 100, refill);
+    await sweep();
+    expect(await notices(org, org.owner.subjectId)).toMatchObject([
+      { id: notice!.id, title: "Claude has run out", unread: true },
+    ]);
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(1);
+  });
+
+  test("each workspace that runs out later brings the notice back once, without a push", async () => {
+    const org = await organization();
+    const refill = new Date(Date.now() + 100 * HOUR);
+    const accounts: Record<string, string> = {};
+    for (const label of ["common", "sales", "hidden"]) {
+      accounts[label] = await connectClaude(
+        org,
+        null,
+        `${label}-${crypto.randomUUID()}@example.test`,
+      );
+    }
+    const design = await workspace(org, "Design", org.owner);
+    const sales = await workspace(org, "Sales", org.owner);
+    const hidden = await workspace(org, "Hidden");
+    await assign(org, accounts.common!, [design, sales, hidden]);
+    await assign(org, accounts.sales!, [sales]);
+    await assign(org, accounts.hidden!, [hidden]);
+    for (const id of [design, sales, hidden]) await markUsed(org, id);
+    await weekly(org, accounts.common!, 100, [7, 7, 7, 7], refill);
+    await weekly(org, accounts.sales!, 20, [0], refill);
+    await weekly(org, accounts.hidden!, 20, [0], refill);
+    const entry = async () => {
+      const [item] = await shared.admin<{ id: string; status: string; version: number }[]>`
+        select id, status, content_version as version from opengeni_private.inbox_items
+        where account_id = ${org.accountId}::uuid and source_key like 'subscription-pool:%'`;
+      return item!;
+    };
+    const dismiss = async () => {
+      const { id } = await entry();
+      const attention = { itemId: id, accountId: org.accountId, subjectId: org.owner.subjectId };
+      expect(await updateInboxItemAttention(client.db, { ...attention, seen: true })).toBe(true);
+      expect(await updateInboxItemAttention(client.db, { ...attention, dismissed: true })).toBe(
+        true,
+      );
+    };
+    await sweep();
+    expect((await notices(org, org.owner.subjectId))[0]!.facts.at(-1)!.value).toBe("Design");
+    await dismiss();
+
+    // A workspace the reader isn't in: the notice stays away.
+    await observe(org, accounts.hidden!, 100, refill);
+    await sweep();
+    expect(await entry()).toMatchObject({ status: "dismissed", version: 1 });
+
+    // One they are in: visible and unread again.
+    await observe(org, accounts.sales!, 100, refill);
+    await sweep();
+    expect(await notices(org, org.owner.subjectId)).toMatchObject([
+      { title: "Claude has run out in 3 workspaces", unread: true },
+    ]);
+    expect(await entry()).toMatchObject({ status: "open", version: 2 });
+
+    // Up and down around empty: told already.
+    await dismiss();
+    await weekly(org, accounts.sales!, 20, [0], refill);
+    await sweep();
+    await observe(org, accounts.sales!, 100, refill);
+    await sweep();
+    expect(await entry()).toMatchObject({ status: "dismissed", version: 2 });
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(1);
+  });
+
+  test("an organization that takes too long keeps no other from being told", async () => {
+    const slow = await organization();
+    const org = await organization();
+    for (const each of [slow, org]) {
+      const id = await connectClaude(each, null, `slow-${crypto.randomUUID()}@example.test`);
+      await markUsed(each, each.sharedWorkspaceId);
+      await weekly(each, id, 70, [7, 7, 7, 7, 7], new Date(Date.now() + 70 * HOUR));
+    }
+    const tooSlow: string[] = [];
+    await shared.admin.unsafe(`
+      create policy test_slow on subscription_connections as restrictive for select
+      using (account_id <> '${slow.accountId}' or (select true from pg_sleep(6)))`);
+    try {
+      await due(100);
+      await sweepSubscriptionPoolNotices(client.db, {
+        periodSeconds: 600,
+        providers: ["claude"],
+        claimTimeoutMs: 3_000,
+        onError: (_, accountId) => tooSlow.push(accountId),
+      });
+    } finally {
+      await shared.admin.unsafe("drop policy test_slow on subscription_connections");
+    }
+    expect(tooSlow).toEqual([slow.accountId]);
+    expect(await notices(org, org.owner.subjectId)).toHaveLength(1);
+    expect(await notices(slow, slow.owner.subjectId)).toEqual([]);
+    expect(await sweep()).toMatchObject({ opened: 1 });
+    expect(await notices(slow, slow.owner.subjectId)).toHaveLength(1);
+  });
+
+  test("a check that was cut off goes on where it stopped", async () => {
+    await due(1);
+    const claim = async () => {
+      const [row] = await shared.admin<{ swept: { accountId: string }[] | null }[]>`
+        select opengeni_private.claim_subscription_pool_notice_sweep_v1(600) as swept`;
+      return row!.swept && [...new Set(row!.swept.map(({ accountId }) => accountId))];
+    };
+    const told: string[] = [];
+    let batches = 0;
+    for (let next = await claim(); next !== null; next = await claim()) {
+      told.push(...next);
+      batches++;
+    }
+    expect(batches).toBeGreaterThan(1);
+    // Each organization once, in order, also when someone else asks for the next ones.
+    expect(told).toEqual([...new Set(told)].sort());
+    expect(told.length).toBeGreaterThan(5);
+    expect(await claim()).toBeNull();
   });
 
   test("when the person who connected it can no longer manage it, owners and admins are told", async () => {
@@ -709,6 +834,160 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     expect(await notices(org, org.owner.subjectId)).toEqual([]);
   });
 
+  test("a workspace the reader is no longer in is counted, not named", async () => {
+    const org = await organization();
+    const id = await connectClaude(org, null, `secret-${crypto.randomUUID()}@example.test`);
+    const secret = await workspace(org, "Secret project", org.owner);
+    await assign(org, id, [secret]);
+    await markUsed(org, secret);
+    await weekly(org, id, 70, [7, 7, 7, 7, 7], new Date(Date.now() + 70 * HOUR));
+    await sweep();
+    const [before] = await notices(org, org.owner.subjectId);
+    expect(before!.facts[2]!.value).toBe("Secret project");
+    expect(before!.link!.url).toEndWith(`&workspace=${secret}`);
+
+    await shared.admin`
+      delete from workspace_memberships
+      where workspace_id = ${secret}::uuid and subject_id = ${org.owner.subjectId}`;
+    await sweep();
+    const [after] = await notices(org, org.owner.subjectId);
+    expect(after!.id).toBe(before!.id);
+    expect(after!.facts[2]!.value).toBe("1");
+    expect(after!.link!.url).toBe(
+      `/workspaces/${await personalWorkspace(org, org.owner.subjectId)}/organization?section=models`,
+    );
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(1);
+  });
+
+  test("an empty pool that loses the account returning first says the later time", async () => {
+    const org = await organization();
+    const first = await connectClaude(org, null, `first-${crypto.randomUUID()}@example.test`);
+    const last = await connectClaude(org, null, `last-${crypto.randomUUID()}@example.test`);
+    const soon = new Date(Date.now() + 10 * HOUR);
+    const late = new Date(Date.now() + 100 * HOUR);
+    await markUsed(org, org.sharedWorkspaceId);
+    await weekly(org, first, 100, [7, 7, 7, 7], soon);
+    await weekly(org, last, 100, [7, 7, 7, 7], late);
+    const returns = async () => {
+      const [row] = await shared.admin<{ at: Date }[]>`
+        select returns_at as at from opengeni_private.subscription_pool_notices
+        where account_id = ${org.accountId}::uuid`;
+      return row!.at.toISOString();
+    };
+    await sweep();
+    expect(await returns()).toBe(soon.toISOString());
+    await shared.admin`
+      update subscription_connections set allocator_enabled = false where id = ${first}::uuid`;
+    await sweep();
+    expect(await returns()).toBe(late.toISOString());
+    expect(await items(org)).toHaveLength(1);
+  });
+
+  test("a closed shortage is forgotten a day after its end, and the check leaves no setting on", async () => {
+    const org = await organization();
+    const kept = async () =>
+      (
+        await shared.admin<{ key: string }[]>`
+          select pool_key as key from opengeni_private.subscription_pool_notices
+          where account_id = ${org.accountId}::uuid order by pool_key`
+      ).map((row) => row.key);
+    const personal = await personalWorkspace(org, org.owner.subjectId);
+    for (const [name, hours] of [
+      ["ended-long-ago", 25],
+      ["ended-today", 23],
+    ] as const) {
+      await shared.admin`
+        insert into opengeni_private.subscription_pool_notices
+          (account_id, provider, pool_key, workspace_id, state, runs_out_at, returns_at,
+            period_started_at, period_ends_at)
+        values (${org.accountId}::uuid, 'claude', ${name}, ${personal}::uuid, 'clear', now(), now(),
+          now() - interval '3 days', now() - make_interval(hours => ${hours}))`;
+    }
+    await sweep();
+    expect(await kept()).toEqual(["ended-today"]);
+
+    await shared.admin.begin(async (tx) => {
+      await tx`update opengeni_private.subscription_pool_notice_sweep set claimed_at = '-infinity'`;
+      const [claimed] = await tx<{ done: boolean }[]>`
+        select opengeni_private.claim_subscription_pool_notice_sweep_v1(600) is not null as done`;
+      const [settings] = await tx<{ lifecycle: string; assign: string }[]>`
+        select current_setting('opengeni.organization_tenancy_lifecycle', true) as lifecycle,
+          current_setting('opengeni.subscription_core_auto_assign', true) as assign`;
+      expect({ ...claimed, ...settings }).toEqual({ done: true, lifecycle: "", assign: "" });
+    });
+  });
+
+  test("checks that overlap open one shortage, whatever pools each of them saw", async () => {
+    const org = await organization();
+    const both = await connectClaude(org, null, `overlap-${crypto.randomUUID()}@example.test`);
+    const other = await connectClaude(org, null, `apart-${crypto.randomUUID()}@example.test`);
+    const personal = await personalWorkspace(org, org.owner.subjectId);
+    const at = new Date(Date.now() + 5 * HOUR);
+    type Sql = Pick<typeof shared.admin, "unsafe">;
+    const sync = async (
+      sql: Sql,
+      shortageKey: string,
+      connectionId: string,
+      state: "running_out" | "clear" = "running_out",
+    ) => {
+      const facts = {
+        facts: [],
+        // The accounts changed between the checks, so every check has another pool key.
+        pools: {
+          [crypto.randomUUID()]: { connectionIds: [connectionId], workspaceIds: [], sees: [] },
+        },
+        endsAt: at.toISOString(),
+        workspaceId: null,
+      };
+      const [row] = await sql.unsafe<{ opened: number }[]>(
+        `select opengeni_private.sync_subscription_pool_notice_v1(
+          $1::uuid, 'claude', $2, $3::uuid, array[$4]::uuid[], $5,
+          $6::timestamptz, $6::timestamptz, 'Title', 'Subtitle', 'Body', $7::text::jsonb) as opened`,
+        [
+          org.accountId,
+          shortageKey,
+          personal,
+          connectionId,
+          state,
+          at.toISOString(),
+          JSON.stringify(facts),
+        ],
+      );
+      return row!.opened;
+    };
+    /** The second check starts while the first has written but not finished. */
+    const overlapping = async (firstKey: string, secondKey: string) => {
+      let second: Promise<number> | undefined;
+      const first = await shared.admin.begin(async (tx) => {
+        const opened = await sync(tx, firstKey, both);
+        second = sync(shared.admin, secondKey, both);
+        // Long enough for a check that doesn't wait to finish.
+        await Promise.race([second, new Promise((done) => setTimeout(done, 1_500))]);
+        return opened;
+      });
+      return [first, await second!];
+    };
+    const open = async () =>
+      (
+        await shared.admin<{ key: string }[]>`
+        select pool_key as key from opengeni_private.subscription_pool_notices
+        where account_id = ${org.accountId}::uuid and state <> 'clear' order by pool_key`
+      ).map((row) => row.key);
+
+    expect(await overlapping("a", "b")).toEqual([1, 0]);
+    expect(await open()).toEqual(["a"]);
+    // Accounts it doesn't share are another shortage.
+    expect(await sync(shared.admin, "c", other)).toBe(1);
+    expect(await open()).toEqual(["a", "c"]);
+
+    // The first closed; a check that would reopen it meets one that is open by now.
+    await sync(shared.admin, "a", both, "clear");
+    expect(await overlapping("d", "a")).toEqual([1, 0]);
+    expect(await open()).toEqual(["c", "d"]);
+    expect((await notices(org, org.owner.subjectId)).length).toBe(2);
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(3);
+  });
+
   test("each person's notice holds the pools that are theirs to fix", async () => {
     const org = await organization();
     const colleague = await member(org, "admin");
@@ -778,7 +1057,7 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     };
     const told = {
       facts: [],
-      pools: { pool: { connectionIds: [], workspaceIds: [] } },
+      pools: { pool: { connectionIds: [], workspaceIds: [], sees: [] } },
       endsAt: at.toISOString(),
       workspaceId: null,
     };
@@ -786,6 +1065,14 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     expect(await sync(bystander, sharedId, told)).toBe(0);
     expect(await sync(admin, ownId, told)).toBe(0);
     expect(await items(org)).toEqual([]);
+    await shared.admin`
+      update organization_memberships set status = 'suspended'
+      where account_id = ${org.accountId}::uuid and subject_id = ${admin.subjectId}`;
+    expect(await sync(admin, sharedId, told)).toBe(0);
+    expect(await items(org)).toEqual([]);
+    await shared.admin`
+      update organization_memberships set status = 'active'
+      where account_id = ${org.accountId}::uuid and subject_id = ${admin.subjectId}`;
     expect(await sync(admin, sharedId, told)).toBe(1);
     expect(await sync(org.owner, ownId, told)).toBe(1);
     // A second check that overlaps comes with a key of its own.

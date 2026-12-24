@@ -2,12 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { subscriptionPoolNoticeText } from "../src/subscription-pool-notices";
 
 const at = (hour: number) => Date.UTC(2026, 4, 5, hour);
-const pool = (workspaceIds: string[], runsOutAt: number, state: "running_out" | "dry") => ({
+const pool = (
+  workspaceIds: string[],
+  runsOutAt: number,
+  state: "running_out" | "dry",
+  returnsAt = at(30),
+) => ({
   state,
   runsOutAt,
-  returnsAt: at(30),
+  returnsAt,
   connectionIds: [],
   workspaceIds,
+  sees: workspaceIds,
 });
 const text = (
   pools: ReturnType<typeof pool>[],
@@ -55,6 +61,20 @@ describe("what a shortage notice says", () => {
       title: "Claude has run out in 3 workspaces",
       facts: [{ label: "Capacity returns" }, { label: "Workspaces", value: "3" }],
     });
+  });
+
+  test("capacity returns where it has run out, and otherwise at the first refill", () => {
+    const returns = (...pools: ReturnType<typeof pool>[]) =>
+      text(pools, []).facts.find((fact) => fact.label === "Capacity returns")!.value;
+    const soon = pool(["one"], at(15), "running_out", at(20));
+    expect(returns(pool(["two"], at(12), "running_out", at(40)), soon)).toBe(
+      "Tue 5 May, 20:00 UTC",
+    );
+    // The empty workspace waits longer than the one that still works.
+    expect(returns(soon, pool(["two"], at(12), "dry", at(40)))).toBe("Wed 6 May, 16:00 UTC");
+    expect(
+      returns(soon, pool(["two"], at(12), "dry", at(40)), pool(["three"], at(12), "dry", at(34))),
+    ).toBe("Wed 6 May, 10:00 UTC");
   });
 
   test("a long workspace name doesn't fill the line", () => {

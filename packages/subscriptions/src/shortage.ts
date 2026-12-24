@@ -4,6 +4,8 @@ import { subscriptionPoolNoticeChanged, type SubscriptionPoolNoticeTold } from "
 export type SubscriptionShortagePool = SubscriptionPoolNoticeTold & {
   connectionIds: string[];
   workspaceIds: string[];
+  /** Those of the workspaces the person told is in: the others are only counted. */
+  sees: string[];
 };
 export type SubscriptionShortagePools = Record<string, SubscriptionShortagePool>;
 
@@ -40,6 +42,7 @@ function shortageChanged(
     Object.entries(next).some(
       ([key, pool]) =>
         !sameSet(told[key]!.workspaceIds, pool.workspaceIds) ||
+        !sameSet(told[key]!.sees, pool.sees) ||
         subscriptionPoolNoticeChanged(told[key]!, pool, now),
     )
   );
