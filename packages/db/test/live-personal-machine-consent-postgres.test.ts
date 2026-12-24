@@ -2603,7 +2603,7 @@ describe("turning a personal machine off in a workspace", () => {
           where id = ${authorityId} for update nowait`,
     ];
     for (const [held, hold] of order.entries()) {
-      const { allowed, taken } = await shared.admin.begin(async (holder) => {
+      const outcome = await shared.admin.begin(async (holder) => {
         expect(await hold(holder)).toHaveLength(1);
         const allowed = allowChat(f, session.id);
         // Reported below; a failed probe must not leave it unhandled.
@@ -2624,11 +2624,11 @@ describe("turning a personal machine off in a workspace", () => {
           );
         }
         // Wrapped: returning the promise itself would wait for it here.
-        return { allowed: { settled: allowed }, taken };
+        return { allowed, taken };
       });
       // What comes before the held row is locked, what comes after it is free.
-      expect(taken).toEqual(order.map((_, index) => index <= held));
-      await allowed.settled;
+      expect(outcome.taken).toEqual(order.map((_, index) => index <= held));
+      await outcome.allowed;
     }
   }, 120_000);
 
