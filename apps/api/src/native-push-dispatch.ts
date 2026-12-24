@@ -188,7 +188,10 @@ async function decisionCardPushRefusal(
   db: Database,
   { payload }: ClaimedNativePushDelivery,
 ): Promise<string | null> {
-  if (payload.rule === "needs_input" && !payload.cardId) {
+  if (
+    !payload.cardId &&
+    (payload.rule === "needs_input" || payload.eventType === "session.notification.posted")
+  ) {
     if (!payload.sessionId || typeof payload.sequence !== "number") return null;
     const stands = await requestAlertStands(db, {
       workspaceId: payload.workspaceId,

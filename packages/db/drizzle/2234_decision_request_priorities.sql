@@ -7,10 +7,15 @@
 -- per person where they, or another chat's agent for them, chose another.
 --
 -- A request without a row has the default. Rows name the request the way the
--- inbox does (kind and source key) and go with their chat.
+-- inbox does (kind and source key). Triggers remove them when the request
+-- settles, because the next one may have the same name: a chat's next
+-- paused goal, or an approval whose call id the provider uses again.
 --
--- Rolling: a new table the previous release never reads.
+-- Rolling: a new table the previous release never reads, and two triggers on what
+-- it writes that only touch that table.
 -- contract-step: the previous release is unaffected; every revoke below is on an object this file creates.
+
+SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE decision_request_priorities (
   account_id uuid NOT NULL,
@@ -82,6 +87,51 @@ CREATE TRIGGER decision_request_priorities_live_hint
   AFTER INSERT OR UPDATE ON decision_request_priorities
   FOR EACH ROW WHEN (NEW.subject_id <> '')
   EXECUTE FUNCTION opengeni_private.decision_request_priorities_live_hint_v1();
+
+-- What someone chose for a request ends with it. An account to connect is taken
+-- back whenever a turn starts and asked for again under the same key, so there the
+-- choice stays until its card is done, which the chat's own event says. The
+-- caller's row security applies: it wrote what settles the request.
+DO $forget$
+BEGIN
+  EXECUTE format($definition$
+    CREATE FUNCTION opengeni_private.forget_request_priorities_v1() RETURNS trigger
+        LANGUAGE plpgsql
+        SET search_path = pg_catalog, %1$I, pg_temp
+        AS $body$BEGIN
+      IF TG_TABLE_NAME = 'session_events' THEN
+        DELETE FROM decision_request_priorities chosen
+        WHERE chosen.workspace_id = NEW.workspace_id AND chosen.session_id = NEW.session_id
+          AND chosen.request_kind = 'access' AND chosen.source_key = NEW.payload ->> 'key';
+      ELSE
+        DELETE FROM decision_request_priorities chosen
+        WHERE chosen.workspace_id = NEW.workspace_id AND chosen.session_id = NEW.session_id
+          AND chosen.request_kind = NEW.kind AND chosen.source_key = NEW.source_key;
+      END IF;
+      RETURN NULL;
+    END
+    $body$
+  $definition$, current_schema());
+END
+$forget$;
+
+REVOKE ALL ON FUNCTION opengeni_private.forget_request_priorities_v1() FROM PUBLIC;
+
+CREATE TRIGGER inbox_items_forget_request_priorities
+  AFTER UPDATE ON opengeni_private.inbox_items
+  FOR EACH ROW WHEN (
+    NEW.kind IN ('question', 'approval', 'goal_paused')
+    AND NEW.status IN ('resolved', 'withdrawn') AND NEW.status IS DISTINCT FROM OLD.status
+  )
+  EXECUTE FUNCTION opengeni_private.forget_request_priorities_v1();
+
+CREATE TRIGGER session_events_forget_access_priority
+  AFTER INSERT ON session_events
+  FOR EACH ROW WHEN (
+    NEW.type = 'session.notification.withdrawn'
+    AND starts_with(NEW.payload ->> 'key', 'connection-card:')
+  )
+  EXECUTE FUNCTION opengeni_private.forget_request_priorities_v1();
 
 DO $grants$
 DECLARE
