@@ -2,12 +2,16 @@ import type ExcelJS from "exceljs";
 import type { Worksheet } from "../spreadsheet";
 import { formatCellAddress } from "../spreadsheet-address";
 import { forEachCell } from "./cell-values";
-import type { ImportedTextLimits, TextSize } from "./text-limits";
+import { ImportedTextLimits, type TextSize } from "./text-limits";
 
 /** Imports each shared rule once and counts the copy every covered cell gets. */
-export function dataValidationReader(
-  limits: ImportedTextLimits,
-): (worksheet: Worksheet, row: number, col: number, validation: ExcelJS.DataValidation) => void {
+export function dataValidationReader(): (
+  worksheet: Worksheet,
+  row: number,
+  col: number,
+  validation: ExcelJS.DataValidation,
+) => void {
+  const limits = new ImportedTextLimits("data validation rules");
   const rules = new Map<object, { rule: Record<string, unknown>; size: TextSize }>();
   return (worksheet, row, col, validation) => {
     if (!validation?.type) return;

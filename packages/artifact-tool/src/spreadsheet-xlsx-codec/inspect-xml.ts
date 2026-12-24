@@ -27,6 +27,17 @@ const FORMULA_ELEMENTS = new Set([
   "totalsRowFormula",
 ]);
 
+const PLAIN_SHEET = String.raw`(?:'(?:[^'[\]|:*?/\\]|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!`;
+const PLAIN_RANGE = String.raw`(?:\$?[A-Z]{1,3}\$?\d{1,7}(?::\$?[A-Z]{1,3}\$?\d{1,7})?|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?\d{1,7}:\$?\d{1,7})`;
+/**
+ * Ranges on sheets of this workbook, however large: Excel stores repeated header rows,
+ * print areas and filters as names like this. Names are not imported, so nothing reads them.
+ */
+const PLAIN_RANGES = new RegExp(
+  `^${PLAIN_SHEET}${PLAIN_RANGE}(?:,${PLAIN_SHEET}${PLAIN_RANGE})*$`,
+  "u",
+);
+
 const STYLE_RECORD_ELEMENTS = new Set([
   "numFmt",
   "font",
@@ -36,6 +47,9 @@ const STYLE_RECORD_ELEMENTS = new Set([
   "cellStyle",
   "dxf",
 ]);
+
+/** Excel's own limit for number formats and names. Every cell with the style repeats them. */
+const MAX_STYLE_ATTRIBUTE_CHARACTERS = 255;
 
 export function inspectXml(
   xml: string,
@@ -270,7 +284,14 @@ export function inspectXml(
         );
       }
     }
-    if (/^xl\/styles\.xml$/i.test(entryName) && STYLE_RECORD_ELEMENTS.has(localName)) {
+    const isStyles = /^xl\/styles\.xml$/i.test(entryName);
+    if (isStyles) {
+      for (const value of attributes.values()) {
+        if (value.length <= MAX_STYLE_ATTRIBUTE_CHARACTERS) continue;
+        throw securityError("Spreadsheet style text is too long", "limit-exceeded", entryName);
+      }
+    }
+    if (isStyles && STYLE_RECORD_ELEMENTS.has(localName)) {
       result.styleRecords += 1;
       if (localName === "xf") result.cellStyles += 1;
       if (result.cellStyles > limits.cellStyles || result.styleRecords > limits.styleRecords) {
@@ -347,7 +368,8 @@ export function inspectXml(
             entryName,
           );
         }
-        assertSafeFormula(formula, entryName);
+        const inert = activeFormula.name === "definedName" && PLAIN_RANGES.test(formula);
+        if (!inert) assertSafeFormula(formula, entryName);
       }
       activeFormula = null;
     }
@@ -403,10 +425,7 @@ export function inspectXml(
  */
 export const MAX_DATA_VALIDATION_ADDRESSES = 4 * EXCEL_MAX_ROWS;
 
-/**
- * ExcelJS creates an object for every column up to the last one a sheet uses, so the columns of
- * all sheets together are bounded. That still leaves room for 128 sheets of full width.
- */
+/** Bounds the columns of all sheets together: ExcelJS creates each one up to a sheet's last. */
 export const MAX_WORKBOOK_COLUMNS = 128 * EXCEL_MAX_COLUMNS;
 
 /** Reads a row or column number the way ExcelJS does, and refuses one no worksheet can have. */
