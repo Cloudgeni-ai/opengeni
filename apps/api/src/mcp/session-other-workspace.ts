@@ -70,7 +70,7 @@ const NO_FULL_ACCESS =
 const ENDED =
   "This session no longer has full access, so session tools reach only chats in this workspace. The person who started it can give it again from the session's menu in the app.";
 const NOT_THIS_TURN =
-  "This session still has full access, but this turn can't use it, so session tools reach only chats in this workspace right now: the message that started this turn wasn't sent by the person who gave that access, signed in. A message they send in this chat can use it; nothing needs to be turned on.";
+  "This session still has full access, but this turn can't use it, so session tools reach only chats in this workspace right now: this turn has no record that the person who gave that access sent it, signed in. A message they send in this chat can use it; nothing needs to be turned on.";
 
 function refusal(message: string): CallToolResult {
   return { content: [{ type: "text", text: message }], isError: true };

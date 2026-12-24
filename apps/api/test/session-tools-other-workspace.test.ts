@@ -471,6 +471,9 @@ describe("session tools on a chat in another workspace", () => {
     });
     expect(colleagueRead.isError).toBe(true);
     expect(colleagueRead.text).toContain("still has full access, but this turn can't use it");
+    expect(colleagueRead.text).toContain(
+      "this turn has no record that the person who gave that access sent it, signed in.",
+    );
     expect(colleagueRead.text).not.toContain(target);
     const colleagueAction = await call(withFullAccess(), "admin_action_call", {
       id: "listWorkspaceMembers",
