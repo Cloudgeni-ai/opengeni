@@ -14,6 +14,13 @@ export const questionsMessages = {
     "{consent} will ask you to allow {product} more access to {provider} (one time).",
   "approvalSurface.accessStillMissing":
     "{provider} hasn't given {product} access for this yet; you'll be asked to allow it.",
+  /** The person closed or declined the provider's page; {consent} as "Google". */
+  "approvalSurface.accessNotAllowed":
+    "{consent} didn't give {product} the access, so nothing was done. You can try again.",
+  "approvalSurface.accessCouldNotBeAsked":
+    "{product} couldn't ask {consent} for the access. Try again.",
+  "approvalSurface.accessNeedsWeb":
+    "This access can't be allowed here. Open the chat on a computer to allow it.",
   "approvalSurface.approveAction": "Approve action",
   /** Approves every waiting action the person may approve, one decision each. */
   "approvalSurface.approveAll": "Approve all {length}",
