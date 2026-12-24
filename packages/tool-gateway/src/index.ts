@@ -751,6 +751,79 @@ function fitToolGatewayCatalogLimits<T extends AdmittedDefinition>(
   return candidates.filter((candidate) => kept.has(candidate));
 }
 
+/** The schema compilers of one gateway, each made when a call first needs it. */
+type LazySchemaValidators = { firstError?: SchemaValidators; allErrors?: SchemaValidators };
+
+/**
+ * One tool of a gateway. A turn prepares hundreds and calls a few, so what a
+ * call needs hangs on the class, and each tool holds only its own parts.
+ */
+class CompiledTool implements CompiledDefinition {
+  readonly entry: ToolGatewayCatalogEntryValue;
+  readonly execute: ToolGatewayDefinition["execute"];
+  readonly approvalAuthorityDigest: string | undefined;
+  readonly effectAuthorityDigest: string | undefined;
+  readonly preflightCall: ToolGatewayDefinition["preflightCall"];
+  readonly lifecycle: ToolGatewayCallLifecycle | undefined;
+  /**
+   * A call may come much later and must compile the schemas admitted here. A
+   * known entry can't change; any other is copied now.
+   */
+  private readonly schemas: Pick<ToolGatewayCatalogEntryValue, "inputSchema" | "outputSchema">;
+  private validators:
+    | { input: ValidateFunction<unknown>; output: ValidateFunction<unknown> | null }
+    | ToolGatewaySchemaCompilationError
+    | undefined = undefined;
+  private diagnose: ValidateFunction<unknown> | undefined = undefined;
+
+  constructor(
+    { definition, entry }: AdmittedDefinition,
+    private readonly compilers: LazySchemaValidators,
+  ) {
+    this.entry = entry;
+    this.execute = definition.execute;
+    this.approvalAuthorityDigest = definition.approvalAuthorityDigest;
+    this.effectAuthorityDigest = definition.effectAuthorityDigest;
+    this.preflightCall = definition.preflightCall;
+    this.lifecycle = definition.lifecycle;
+    this.schemas = isKnownCatalogEntry(entry)
+      ? entry
+      : structuredClone({ inputSchema: entry.inputSchema, outputSchema: entry.outputSchema });
+  }
+
+  get validateInput(): ValidateFunction<unknown> {
+    return this.compile().input;
+  }
+
+  get validateOutput(): ValidateFunction<unknown> | null {
+    return this.compile().output;
+  }
+
+  diagnoseInput(): ValidateFunction<unknown> {
+    return (this.diagnose ??= compileCatalogSchema(
+      (this.compilers.allErrors ??= createSchemaValidators("all_errors")),
+      this.schemas.inputSchema,
+    ));
+  }
+
+  private compile() {
+    if (this.validators instanceof ToolGatewaySchemaCompilationError) throw this.validators;
+    if (this.validators) return this.validators;
+    try {
+      const compiler = (this.compilers.firstError ??= createSchemaValidators("first_error"));
+      const { inputSchema, outputSchema } = this.schemas;
+      // Compile both before argument admission, authorization or execution.
+      // A broken output schema must never fail after a side effect has run.
+      return (this.validators = {
+        input: compileCatalogSchema(compiler, inputSchema),
+        output: outputSchema ? compileCatalogSchema(compiler, outputSchema) : null,
+      });
+    } catch (error) {
+      throw (this.validators = new ToolGatewaySchemaCompilationError(error));
+    }
+  }
+}
+
 export function prepareToolGatewayDefinitions(
   definitions: readonly ToolGatewayDefinition[],
   options: PrepareToolGatewayDefinitionsOptions = {},
@@ -776,61 +849,8 @@ export function prepareToolGatewayDefinitions(
     }
     (options.onWarnings ?? logToolGatewayCatalogWarnings)(warnings);
   }
-  let schemaValidators: SchemaValidators | undefined;
-  let diagnosticValidators: SchemaValidators | undefined;
-  const compiled = admitted.map(({ definition, entry }): CompiledDefinition => {
-    const { execute, approvalAuthorityDigest, effectAuthorityDigest, preflightCall, lifecycle } =
-      definition;
-    // A call to this tool may come much later and must compile the schemas
-    // admitted here. A known entry can't change; any other is copied now.
-    const { inputSchema, outputSchema = null } = isKnownCatalogEntry(entry)
-      ? entry
-      : structuredClone({ inputSchema: entry.inputSchema, outputSchema: entry.outputSchema });
-    let validators:
-      | {
-          input: ValidateFunction<unknown>;
-          output: ValidateFunction<unknown> | null;
-        }
-      | undefined;
-    let compilationFailure: ToolGatewaySchemaCompilationError | undefined;
-    const compile = () => {
-      if (validators) return validators;
-      if (compilationFailure) throw compilationFailure;
-      try {
-        const compiler = (schemaValidators ??= createSchemaValidators("first_error"));
-        // Compile both before argument admission, authorization or execution.
-        // A broken output schema must never fail after a side effect has run.
-        validators = {
-          input: compileCatalogSchema(compiler, inputSchema),
-          output: outputSchema ? compileCatalogSchema(compiler, outputSchema) : null,
-        };
-        return validators;
-      } catch (error) {
-        compilationFailure = new ToolGatewaySchemaCompilationError(error);
-        throw compilationFailure;
-      }
-    };
-    let diagnoseInput: ValidateFunction<unknown> | undefined;
-    return {
-      entry,
-      execute,
-      approvalAuthorityDigest,
-      effectAuthorityDigest,
-      preflightCall,
-      lifecycle,
-      get validateInput() {
-        return compile().input;
-      },
-      diagnoseInput: () =>
-        (diagnoseInput ??= compileCatalogSchema(
-          (diagnosticValidators ??= createSchemaValidators("all_errors")),
-          inputSchema,
-        )),
-      get validateOutput() {
-        return compile().output;
-      },
-    };
-  });
+  const validators: LazySchemaValidators = {};
+  const compiled = admitted.map((tool) => new CompiledTool(tool, validators));
   return new PreparedToolGatewayDefinitions(compiled, warnings);
 }
 
