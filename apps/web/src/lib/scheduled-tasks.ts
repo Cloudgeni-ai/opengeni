@@ -498,6 +498,8 @@ export type ScheduledTaskRunSessionAccess =
   | "open"
   /** The run produced a session, but this viewer may not open it. */
   | "restricted"
+  /** The run's session was deleted; the run stays. */
+  | "deleted"
   /** No session exists to link to. */
   | "none";
 
@@ -519,8 +521,9 @@ export function scheduledTaskRunSessionAccess(
   options: { canReadSessionIds: boolean },
 ): ScheduledTaskRunSessionAccess {
   if (run.sessionId) return "open";
+  if (run.sessionDeleted) return "deleted";
   // With the id readable, a null genuinely means there is no chat to open: the
-  // run never reached dispatch, or its chat was deleted afterwards.
+  // run never reached one.
   if (options.canReadSessionIds) return "none";
   if (run.actionKind !== "agent_turn") return "none";
   return run.status === "dispatched" || run.status === "succeeded" ? "restricted" : "none";

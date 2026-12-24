@@ -724,6 +724,8 @@ export type ScheduledTaskRun = {
   scheduledAt: string | null;
   firedAt: string;
   sessionId: string | null;
+  /** The run worked in a chat that has since been deleted. Absent otherwise. */
+  sessionDeleted?: true | undefined;
   triggerEventId: string | null;
   actionKind: "agent_turn" | "knowledge_source_sync" | "app_sync";
   knowledgeSyncRunId: string | null;

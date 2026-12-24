@@ -29,6 +29,11 @@ newer Opengeni tools are absent, or an account a person pinned was
 disconnected. This page describes how Opengeni shows that, how the owner
 refreshes it, and how the owner learns that a run could not use a connector.
 
+Saved permissions are only a ceiling. Each run works for the schedule's owner,
+and every call it makes is checked against what that person may do in the
+workspace at that moment, so a right they lost is gone from the next run
+([details](organization-tenancy.md#what-a-turn-may-do-for-its-person)).
+
 App data syncs (action `app_sync`, [app-sync.md](app-sync.md)) create no chat,
 so none of this applies to them: each run resolves the sync owner's (or, for a
 personal sync, each opted-in person's) current account of the connector and
@@ -820,6 +825,18 @@ finishes), but it is no longer indistinguishable from a running one:
   carries the usual `session.requiresAction` event.
 - `since` is when the current unanswered wait began. A person's decision
   restarts it; the scheduler's own timeout decisions do not.
+
+A chat a run worked in can be deleted once every run in it has finished; its
+updates and turns go with it. The runs stay in the automation's history with
+their status, error and times. They come back with `sessionId: null` and
+`sessionDeleted: true`, which the run lists show as "Its chat was deleted".
+Whoever couldn't open the chat still doesn't see its runs: a run keeps the
+audience its chat had when it was deleted. An automation that continued a
+deleted Only me chat becomes Only me for its own owner, also when it said
+Workspace; one without an owner is then hidden from every person.
+While a run is still queued or dispatched, deleting its chat answers 409
+(`session_delete_unfinished_automation_run`). An update or a turn of a run is
+never deleted on its own.
 
 `agentConfig.approvalTimeoutSeconds` (60 s to 30 days; default none: wait
 indefinitely) bounds that wait. It is frozen in each run's accepted execution.

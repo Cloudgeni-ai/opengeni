@@ -439,6 +439,8 @@ export const ScheduledTaskRun = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() 
     scheduledAt: primitives.nullableString,
     firedAt: primitives.string,
     sessionId: primitives.nullableUuid,
+    /** The run worked in a chat that has since been deleted. Absent otherwise. */
+    sessionDeleted: z.literal(true).optional(),
     triggerEventId: primitives.nullableUuid,
     actionKind: ScheduledTaskActionKind.default("agent_turn"),
     knowledgeSyncRunId: KnowledgeSourceSyncUuid.nullable().default(null),

@@ -314,6 +314,9 @@ export const scheduledTaskRuns = pgTable(
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
     firedAt: timestamp("fired_at", { withTimezone: true }).notNull().defaultNow(),
     sessionId: uuid("session_id").references(() => sessions.id),
+    // The chat this run worked in, once it was deleted (2173). Only the run
+    // fence sets it; the chat's deletion record decides who sees the run.
+    deletedSessionId: uuid("deleted_session_id"),
     triggerEventId: uuid("trigger_event_id"),
     actionKind: text("action_kind").notNull().default("agent_turn"),
     knowledgeSyncRunId: uuid("knowledge_sync_run_id"),

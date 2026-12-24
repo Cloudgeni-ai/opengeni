@@ -4495,6 +4495,10 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "mcp_event_subscriptions",
     "event_source_feeds",
     "scheduled_task_schedule_outbox",
+    "browser_sessions",
+    "browser_session_associations",
+    "interaction_operations",
+    "auth_runs",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4682,6 +4686,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "unused_agent_browsers_v1(bigint, integer, uuid)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4701,6 +4706,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_due_event_trigger_tasks_v2(integer)",
       "sync_decision_card_pushes_v1(uuid)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "unused_agent_browsers_v1(bigint, integer, uuid)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -5115,7 +5121,11 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
     report([]);
     expect(gauges).toEqual([0, 1, 1, 1, 0, 0]);
     expect(logs.map((log) => log.level)).toEqual(["warn", "warn", "info"]);
-    expect(logs[0]!.attributes).toEqual({ source: "test", findingCount: 1, findings: missing });
+    expect(logs[0]!.attributes).toEqual({
+      source: "test",
+      findingCount: 1,
+      databasePostureFindings: missing,
+    });
     expect(logs[2]!.attributes).toEqual({ source: "test", previousFindingCount: 1 });
 
     // A blanket revoke names a bounded number of findings and keeps the count.
@@ -5128,8 +5138,43 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
     expect(logs.at(-1)!.attributes).toEqual({
       source: "test",
       findingCount: 25,
-      findings: `${many.slice(0, 20).join("; ")}; and 5 more`,
+      databasePostureFindings: `${many.slice(0, 20).join("; ")}; and 5 more`,
     });
+  });
+
+  test("the reporter names what keeps a process unready", () => {
+    const logs: { level: string; message: string; attributes: Record<string, unknown> }[] = [];
+    let clock = 0;
+    const report = runtimePosture.reportRuntimeDatabaseDegraded(
+      {
+        setGauge: () => {},
+        warn: (message, attributes) => logs.push({ level: "warn", message, attributes }),
+        info: (message, attributes) => logs.push({ level: "info", message, attributes }),
+      },
+      "test",
+      { logIntervalMs: 1_000, now: () => clock },
+    );
+    const unknown =
+      "unknown routine opengeni_private.newer_v1(uuid) exposes SECURITY DEFINER execution";
+    report([missing], [unknown]);
+    report([missing], [unknown]);
+    expect(logs.map((log) => log.attributes)).toEqual([
+      { source: "test", findingCount: 1, databasePostureFindings: unknown },
+      { source: "test", findingCount: 1, databasePostureFindings: missing },
+    ]);
+    expect(logs[0]!.message).toContain("stays unready");
+    clock = 1_000;
+    report([], []);
+    expect(logs.slice(2).map((log) => [log.level, log.message])).toEqual([
+      ["info", "Runtime database schema and roles match this version again"],
+      ["info", "Runtime database posture is no longer degraded"],
+    ]);
+
+    // The line survives a role name the log boundary would refuse, and a finding of any length.
+    report([], ["table x owner someone@example.com", "y".repeat(10_000)]);
+    const text = logs.at(-1)!.attributes.databasePostureFindings as string;
+    expect(text).toStartWith("table x owner someone?example.com; yyy");
+    expect(text.length).toBeLessThanOrEqual(4_096);
   });
 });
 

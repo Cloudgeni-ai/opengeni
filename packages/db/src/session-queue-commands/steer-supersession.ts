@@ -472,11 +472,13 @@ export type WaitingSteerResolution = {
  * capacity wait), there is no next model step to hand over at, so the waiting
  * Steer replaces the wait now, exactly as a Steer accepted after the wait began
  * would: unexecuted approvals and questions are closed and the Steer runs next.
- * The worker calls this right after it settles such a wait. Returns null when
- * no Steer is waiting, the turn moved on, the session is paused (the Steer
- * then stays first in line), or the wait's answer was accepted (the turn then
- * resumes with it and hands over at its next model step). When that resume was
- * refused for good, the worker calls this again and the Steer replaces the wait.
+ * The worker calls this right after it settles such a wait, or when it recovers
+ * an attempt that ended before it could. Returns null when no Steer is waiting,
+ * the turn moved on, or the session is paused (the Steer then stays first in
+ * line). Also null once the wait has its answer: that answer resumes the turn,
+ * so what the person approved runs, and the Steer takes over at the resumed
+ * turn's next model step. When that resume was refused for good, the worker
+ * calls this again and the Steer replaces the wait.
  */
 export async function resolveWaitingSteerInTransaction(
   db: SessionActivityDatabase,
