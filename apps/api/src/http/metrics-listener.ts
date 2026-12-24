@@ -1,5 +1,5 @@
 import type { Settings } from "@opengeni/config";
-import { readAutomationRunCounts, type Database } from "@opengeni/db";
+import { readAutomationRunCounts, type AutomationRunCount, type Database } from "@opengeni/db";
 import { Hono } from "hono";
 
 import { requireAccessKey } from "./auth";
@@ -23,15 +23,48 @@ const AUTOMATION_TRIGGERS = [
 ] as const;
 const AUTOMATION_OUTCOMES = ["ok", "failed", "skipped"] as const;
 
-/** Each API replica reads the same durable deployment-wide counter. */
-export async function automationRunMetrics(
-  db: Database,
+/**
+ * Each API replica reads the same durable deployment-wide counter.
+ *
+ * The returned function never waits for PostgreSQL: it answers with the last
+ * counts read and starts the next read in the background, one at a time, so a
+ * request pool that admits nothing can neither block a scrape nor collect
+ * reads. Until a first read succeeds it exports nothing rather than zeroes, a
+ * false reset. A failed read keeps the last counts; the timestamp shows their age.
+ */
+export function automationRunMetrics(db: Database, settings: MetricsSettings): () => string {
+  if (!settings.observabilityMetricsEnabled) return () => "";
+  let text = "";
+  let refreshing = false;
+  const refresh = async () => {
+    // The counts are at least as new as the moment the read started.
+    const startedAt = Date.now();
+    try {
+      text = automationRunExposition(await readAutomationRunCounts(db), settings, startedAt);
+    } catch {
+      // PostgreSQL is unreachable: the next scrape tries again.
+    } finally {
+      refreshing = false;
+    }
+  };
+  return () => {
+    const last = text;
+    if (!refreshing) {
+      refreshing = true;
+      void refresh();
+    }
+    return last;
+  };
+}
+
+function automationRunExposition(
+  rows: AutomationRunCount[],
   settings: MetricsSettings,
-): Promise<string> {
-  if (!settings.observabilityMetricsEnabled) return "";
-  const rows = await readAutomationRunCounts(db);
+  refreshedAt: number,
+): string {
   const values = new Map(rows.map((row) => [`${row.trigger_kind}:${row.outcome}`, row.runs]));
   const name = "opengeni_automation_runs_total";
+  const refreshed = "opengeni_automation_runs_refreshed_timestamp_seconds";
   const quote = (label: string) =>
     `"${label.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll('"', '\\"')}"`;
   const base = `service=${quote(settings.serviceName)},environment=${quote(settings.environment)},component="api",deployment_revision=${quote(settings.deploymentRevision ?? "dev")}`;
@@ -46,6 +79,11 @@ export async function automationRunMetrics(
       );
     }
   }
+  lines.push(
+    `# HELP ${refreshed} When this API replica last read ${name} from the database.`,
+    `# TYPE ${refreshed} gauge`,
+    `${refreshed}{${base}} ${refreshedAt / 1000}`,
+  );
   return `${lines.join("\n")}\n`;
 }
 
@@ -53,16 +91,13 @@ export async function automationRunMetrics(
 export function registerPrometheusMetricsRoute(
   app: Hono,
   observability: PrometheusSource,
-  automation?: () => Promise<string>,
+  automation?: () => string,
 ): void {
   app.get("/metrics", async (c) => {
-    // If PostgreSQL is unreachable, omit this family rather than exporting a
-    // false reset or preventing collection of process-local telemetry.
-    const [metrics, runs] = await Promise.all([
-      observability.prometheusMetrics(),
-      automation?.().catch(() => "") ?? "",
-    ]);
-    return c.text(metrics + runs, 200, {
+    // Process-local telemetry first, so the read `automation` starts is not
+    // counted in this scrape as a transaction waiting for the pool.
+    const metrics = await observability.prometheusMetrics();
+    return c.text(metrics + (automation?.() ?? ""), 200, {
       "content-type": "text/plain; version=0.0.4; charset=utf-8",
     });
   });
@@ -96,7 +131,7 @@ export function createMetricsListenerApp(
   registerPrometheusMetricsRoute(
     app,
     observability,
-    db ? () => automationRunMetrics(db, settings) : undefined,
+    db ? automationRunMetrics(db, settings) : undefined,
   );
   return app;
 }
