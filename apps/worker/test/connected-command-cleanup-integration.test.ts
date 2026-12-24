@@ -340,6 +340,12 @@ function opStreamConnectionFor(transport: InMemoryOpStreamTransport): OpStreamCo
     async flush() {},
   };
 }
+/** Later sweeps leave the commands of this session alone. */
+const parkSession = async (sessionId: string) =>
+  shared.admin`update session_background_commands set
+    reconcile_after=now()+interval '1 day',reconcile_claim_id=null,reconcile_claimed_at=null
+    where session_id=${sessionId}`;
+
 test("offline commands remain tracked while one sweep shares failed connection observations", async () => {
   const sessionId = await seed();
   let queries = 0;
@@ -363,6 +369,8 @@ test("offline commands remain tracked while one sweep shares failed connection o
   expect(row!.n).toBe(25);
   expect(row!.attempts).toBe(1);
   expect(row!.max_attempts).toBe(1);
+  // Still running, so due again half a minute from now.
+  await parkSession(sessionId);
 });
 
 async function terminalOutputFixture(
@@ -768,11 +776,6 @@ const noRunnerRpc = (): ControlRpc & { requests: () => number } => {
     },
   };
 };
-const parkSession = async (sessionId: string) =>
-  shared.admin`update session_background_commands set
-    reconcile_after=now()+interval '1 day',reconcile_claim_id=null,reconcile_claimed_at=null
-    where session_id=${sessionId}`;
-
 test("output whose runner was retired settles once instead of retrying forever", async () => {
   // Uncaptured output: the runner took it with it, so it is recorded as missing.
   // The retirement rules are the running-command claim's: replaced, revoked or
