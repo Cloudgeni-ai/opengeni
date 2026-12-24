@@ -4,6 +4,8 @@ import { subscriptionPoolNoticeChanged, type SubscriptionPoolNoticeTold } from "
 export type SubscriptionShortagePool = SubscriptionPoolNoticeTold & {
   connectionIds: string[];
   workspaceIds: string[];
+  /** Those of the workspaces the person told is in: the others are only counted. */
+  sees: string[];
 };
 export type SubscriptionShortagePools = Record<string, SubscriptionShortagePool>;
 
@@ -21,8 +23,8 @@ export type SubscriptionShortageTold = {
 export type SubscriptionShortagePlan = {
   /** Keys of open shortages that are over, or that another one took in. */
   close: string[];
-  /** Shortages to tell or update. `key` null: a new one. */
-  tell: Array<{ key: string | null; pools: SubscriptionShortagePools }>;
+  /** Shortages to tell or update. `key` null: a new one. `absorbed`: the open ones it takes in. */
+  tell: Array<{ key: string | null; pools: SubscriptionShortagePools; absorbed: string[] }>;
 };
 
 function sameSet(left: readonly string[], right: readonly string[]): boolean {
@@ -40,6 +42,7 @@ function shortageChanged(
     Object.entries(next).some(
       ([key, pool]) =>
         !sameSet(told[key]!.workspaceIds, pool.workspaceIds) ||
+        !sameSet(told[key]!.sees, pool.sees) ||
         subscriptionPoolNoticeChanged(told[key]!, pool, now),
     )
   );
@@ -103,14 +106,17 @@ export function planSubscriptionShortages(
       plan.close.push(...shortages.map(({ key }) => key));
       continue;
     }
-    plan.close.push(...others.map(({ key }) => key));
+    const absorbed = others.map(({ key }) => key);
+    plan.close.push(...absorbed);
     if (first) {
-      if (shortageChanged(first.pools, pools, now)) plan.tell.push({ key: first.key, pools });
+      if (absorbed.length > 0 || shortageChanged(first.pools, pools, now)) {
+        plan.tell.push({ key: first.key, pools, absorbed });
+      }
       continue;
     }
     const again = closed.findIndex((shortage) => keys.some((key) => key in shortage.pools));
     const [reopened] = again === -1 ? [] : closed.splice(again, 1);
-    plan.tell.push({ key: reopened?.key ?? null, pools });
+    plan.tell.push({ key: reopened?.key ?? null, pools, absorbed });
   }
   return plan;
 }

@@ -17,6 +17,7 @@ const pool = (
   returnsAt: NOW + 20 * HOUR,
   connectionIds: [...connections],
   workspaceIds: [`workspace-${connections}`],
+  sees: [`workspace-${connections}`],
   ...over,
 });
 const low = (...sets: string[]) => Object.fromEntries(sets.map((set) => [set, pool(set)]));
@@ -64,12 +65,16 @@ describe("one person's low pools as shortages", () => {
       plan({ ab: pool("ab", { workspaceIds: ["workspace-ab", "more"] }) }, known).tell,
     ).toEqual(["A ab"]);
     expect(plan({ ab: pool("ab", { state: "dry" }) }, known).tell).toEqual(["A ab"]);
+    // The reader left a workspace: its name must go.
+    expect(plan({ ab: pool("ab", { sees: [] }) }, known).tell).toEqual(["A ab"]);
     expect(plan({ ab: pool("ab", { runsOutAt: NOW + 3.5 * HOUR }) }, known).tell).toEqual([]);
   });
 
   test("a changed set of accounts stays in the shortage it shares accounts with", () => {
     expect(plan(low("abc"), told("A", ["ab"]))).toEqual({ close: [], tell: ["A abc"] });
     expect(plan(low("cd"), told("A", ["ab"]))).toEqual({ close: ["A"], tell: ["null cd"] });
+    // Any pool it was told about counts, not only the first.
+    expect(plan(low("de"), told("A", ["ab", "cd"]))).toEqual({ close: [], tell: ["A de"] });
   });
 
   test("a pool that joins two shortages leaves the older one", () => {
@@ -78,6 +83,11 @@ describe("one person's low pools as shortages", () => {
       close: ["new"],
       tell: ["old ab bc cd"],
     });
+    // It takes over what the other one told, also when nothing else changed.
+    const joined = told("old", ["ab", "bc", "cd"], { startedAt: NOW - 5 * HOUR });
+    expect(
+      planSubscriptionShortages(low("ab", "bc", "cd"), [told("new", ["cd"]), joined], NOW).tell,
+    ).toMatchObject([{ key: "old", absorbed: ["new"] }]);
   });
 
   test("nothing low closes it; low again before its end reopens it", () => {
