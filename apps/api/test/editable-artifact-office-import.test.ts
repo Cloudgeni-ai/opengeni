@@ -240,31 +240,36 @@ describe("editable artifact Office import adapter", () => {
     });
   });
 
-  test("keeps the text of an unexpected failure out of the answer", async () => {
-    const adapter = new EditableArtifactOfficeImportAdapter({
-      db: {} as never,
-      objectStorage: storage(),
-      runtime: runtime(),
-      sourceObjects: writer("unused", []),
-      snapshotObjects: writer("unused", []),
-      readFiles: async () => [file()],
-      prepareOffice: async () => {
-        throw new Error("Cannot find module '/srv/internal/entry.js'");
-      },
+  for (const [failing, answer] of [
+    ["import", "The import stopped unexpectedly. Try again."],
+    ["file read", "The file could not be read. Try again."],
+  ] as const) {
+    test(`keeps the text of an unexpected ${failing} failure out of the answer`, async () => {
+      const fail = async () => {
+        throw new Error("connect ECONNREFUSED storage.internal");
+      };
+      const objectStorage = storage();
+      if (failing === "file read") objectStorage.getFileRange = fail;
+      const adapter = new EditableArtifactOfficeImportAdapter({
+        db: {} as never,
+        objectStorage,
+        runtime: runtime(),
+        sourceObjects: writer("unused", []),
+        snapshotObjects: writer("unused", []),
+        readFiles: async () => [file()],
+        prepareOffice: fail,
+      });
+      const logged = spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await expect(adapter.prepare(request())).rejects.toEqual(
+          new EditableArtifactOfficeImportError("interrupted", answer),
+        );
+        expect(JSON.stringify(logged.mock.calls[0]?.[1])).toContain("ECONNREFUSED");
+      } finally {
+        logged.mockRestore();
+      }
     });
-    const logged = spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      await expect(adapter.prepare(request())).rejects.toEqual(
-        new EditableArtifactOfficeImportError(
-          "interrupted",
-          "The import stopped unexpectedly. Try again.",
-        ),
-      );
-      expect(String(logged.mock.calls[0]?.[1])).toContain("Cannot find module");
-    } finally {
-      logged.mockRestore();
-    }
-  });
+  }
 
   for (const ending of ["the time limit", "a cancelled request"]) {
     test(`a file read that never ends gives its turn back after ${ending}`, async () => {

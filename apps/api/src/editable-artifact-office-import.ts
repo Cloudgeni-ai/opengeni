@@ -18,6 +18,7 @@ import {
 } from "@opengeni/core/editable-artifacts";
 import { requireLiveAgentAttemptAuthorization } from "@opengeni/core";
 import { getFilesForSubject } from "@opengeni/db";
+import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability";
 import {
   BusyError,
   type FairTurns,
@@ -231,15 +232,20 @@ async function prepareOfficeImport(input: {
       );
     }
     throwIfAborted(input.signal);
-    if (!(error instanceof IsolatedProcessStoppedError)) {
-      // A fault of this host, not of the file. Its text can name internal paths.
-      console.error("[office-import] the import failed", error);
-    }
+    if (!(error instanceof IsolatedProcessStoppedError)) logHostFault("the import failed", error);
     throw new EditableArtifactOfficeImportError(
       "interrupted",
       "The import stopped unexpectedly. Try again.",
     );
   }
+}
+
+/** A fault of this host, not of the file. Its text can name internal paths and addresses. */
+function logHostFault(what: string, error: unknown): void {
+  console.error(`[office-import] ${what}`, {
+    ...errorCauseAttributes(error),
+    message: errorCauseMessage(error),
+  });
 }
 
 /**
@@ -270,6 +276,14 @@ async function readInTime<Result>(
   );
   try {
     return await Promise.race([read(stop.signal), stopped]);
+  } catch (error) {
+    if (error instanceof EditableArtifactOfficeImportError) throw error;
+    throwIfAborted(signal);
+    logHostFault("the file could not be read", error);
+    throw new EditableArtifactOfficeImportError(
+      "interrupted",
+      "The file could not be read. Try again.",
+    );
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
