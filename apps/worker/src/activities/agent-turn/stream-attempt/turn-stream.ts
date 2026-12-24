@@ -144,7 +144,6 @@ export type TurnStreamAttemptDeps = {
   offersAppActions: boolean;
   /** Nobody answers during this attempt, whoever sent the turn. */
   unattended: boolean;
-  knowledgeSourcePreparationNote?: string | undefined;
   fileAuthoritySubjectId: string | null;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];

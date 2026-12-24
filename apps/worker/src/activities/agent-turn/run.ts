@@ -13,7 +13,6 @@ import {
   getWorkspaceCredentialProvider,
   markSessionTurnModelTransportHttpOnly,
   readActiveSandbox,
-  recoverLegacyKnowledgeConfirmations,
   setSessionLastInputTokensForTurnAttempt,
   withSessionRlsActorContext,
   withSharedReads,
@@ -988,21 +987,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             settleDeferredSteerAfterCompaction,
           } = compactionPrep.ok;
 
-          // An already-answered pre-cutover confirmation is human-authorized
-          // protocol recovery, independent of new tool selection or learning mode,
-          // so it runs beside the tool policy; its receipts are published after it.
-          const knowledgeRecovery = recoverLegacyKnowledgeConfirmations(db, {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            actor: {
-              kind: "agent",
-              sessionId: input.sessionId,
-              turnId: turn.id,
-              attemptId: input.attemptId,
-              executionGeneration: attempt.executionGeneration,
-            },
-          });
-          knowledgeRecovery.catch(() => undefined);
           const toolPolicy = await prepareTurnToolPolicy({
             input,
             db,
@@ -1022,35 +1006,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             turnTools,
             connectionScope,
           } = toolPolicy;
-
-          let knowledgeRecoveryNote: string | undefined;
-          try {
-            const recovered = await knowledgeRecovery;
-            if (
-              recovered.receipts.length ||
-              recovered.instructionReceipts.length ||
-              recovered.unavailable
-            ) {
-              knowledgeRecoveryNote = `[Opengeni legacy confirmation recovery]\n${JSON.stringify(recovered)}\nThese are publication receipts for the human's earlier answer. Do not call the retired remember tools or duplicate these entries. Unavailable confirmations were not published. Inspect the current Knowledge or instruction review before taking further action.`;
-              for (const receipt of recovered.instructionReceipts) {
-                await eventing.publish!(
-                  [{ type: "instruction.confirmation.recovered", payload: { receipt } }],
-                  true,
-                );
-              }
-              for (const receipt of recovered.receipts) {
-                await eventing.publish!(
-                  [{ type: "knowledge.confirmation.recovered", payload: { receipt } }],
-                  true,
-                );
-              }
-            }
-          } catch {
-            cancellationSignal?.throwIfAborted();
-            knowledgeRecoveryNote =
-              "[Opengeni confirmation recovery unavailable] Do not assume an earlier remember confirmation was published. Inspect the current Knowledge or instruction review.";
-          }
-          const knowledgeSourcePreparationNote = knowledgeRecoveryNote;
 
           const sandboxRoute = await resolveSandboxRoute({
             input,
@@ -1768,7 +1723,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                 session.createdBy.kind === "subject" &&
                 session.parentSessionId === null,
               unattended: sessionUnattendedNow(session),
-              knowledgeSourcePreparationNote,
               fileAuthoritySubjectId,
               activeSandboxBackend,
               groupBoxBackend,
