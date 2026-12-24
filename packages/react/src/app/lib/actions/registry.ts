@@ -682,7 +682,10 @@ export function appActions(): readonly AppAction[] {
       group: "help",
       icon: KeyboardIcon,
       keywords: ["keys", "hotkeys", "cheat sheet", "help"],
-      chords: [{ code: "Slash", mod: true }],
+      chords: [
+        { code: "Slash", mod: true },
+        { code: "Slash", character: "?" },
+      ],
       desktopMenu: "help",
       available: ALWAYS,
       run: (env) => env.openShortcutSheet(),
@@ -695,20 +698,42 @@ export function findAction(id: string): AppAction | undefined {
 }
 
 /**
+ * The keys every desktop app version accepts for its menu bar. It drops the
+ * page's whole list over one it doesn't know (packages/desktop/src/main/menu.ts).
+ */
+const MENU_ACCELERATOR =
+  /^(?:(?:CmdOrCtrl|Cmd|Ctrl|Alt|Shift|Super)\+){0,4}(?:[A-Z0-9]|F[0-9]{1,2}|Up|Down|Left|Right|Return|Escape|Tab|Space|Backspace|[,./;'[\]\\=`-])$/u;
+
+/**
  * The chord the desktop menu bar shows and owns for an action; the page
  * handles the action's other chords itself.
  */
-export function menuOwnedChord(action: AppAction, platform: ChordPlatform): Chord | undefined {
+export function menuOwnedChord(
+  action: AppAction,
+  platform: ChordPlatform,
+  /** The action's keys, when the person has their own. */
+  chords: readonly Chord[] = applicableChords(action.chords, "desktop", platform),
+): Chord | undefined {
   if (!action.desktopMenu) return undefined;
   // ⌥ chords stay with the page: a menu would take ⌥↑ from the composer's caret.
-  // Formatting keys stay with the page too, so ⌘B can still bold rich text.
-  return applicableChords(action.chords, "desktop", platform).find(
-    (chord) => (!chord.alt || chord.mod) && !chord.formatting,
+  // Formatting keys stay with the page too, so ⌘B can still bold rich text, and
+  // so do typed characters: a menu would take "?" from every text field.
+  return chords.find(
+    (chord) =>
+      (!chord.alt || chord.mod) &&
+      !chord.formatting &&
+      !chord.character &&
+      // Letters such as Ø and keys such as Page Up have no place in the menu bar.
+      MENU_ACCELERATOR.test(chordAccelerator(chord)),
   );
 }
 
 /** The menu bar accelerator for an action, or null when the menu shows no key. */
-export function menuChord(action: AppAction, platform: ChordPlatform): string | null {
-  const chord = menuOwnedChord(action, platform);
+export function menuChord(
+  action: AppAction,
+  platform: ChordPlatform,
+  chords?: readonly Chord[],
+): string | null {
+  const chord = menuOwnedChord(action, platform, chords);
   return chord ? chordAccelerator(chord) : null;
 }

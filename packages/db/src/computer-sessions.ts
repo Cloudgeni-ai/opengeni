@@ -45,6 +45,13 @@ export class ComputerSessionOperationConflictError extends Error {
 
 export class ComputerSessionStateError extends Error {
   readonly name = "ComputerSessionStateError";
+  /** Short code for logs and metrics; the caller only sees the message. */
+  readonly rejectionReason: string | undefined;
+
+  constructor(message: string, options: ErrorOptions & { rejectionReason?: string } = {}) {
+    super(message, options);
+    this.rejectionReason = options.rejectionReason;
+  }
 }
 
 export type PrepareComputerSessionCreateInput = {
@@ -381,6 +388,10 @@ async function controlRecordFromRows(
   const associations = await loadAssociations(db, workspaceId, [row.id]);
   const created = associations.filter((association) => association.relationship === "created");
   if (created.length !== 1) {
+    // Hidden by row security, as for a BrowserSession of someone's private chat.
+    if (associations.length === 0) {
+      throw new ComputerSessionNotFoundError("ComputerSession not found");
+    }
     throw new Error("ComputerSession must have exactly one creation association");
   }
   return {

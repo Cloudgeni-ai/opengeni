@@ -126,6 +126,8 @@ import {
   agentActingAsPerson,
   isAgentActingAsPerson,
   organizationSettingsPermission,
+  requireAgentEveryWorkspace,
+  requireAgentWorkspace,
 } from "../http/acting-person";
 import { consoleRolesEnabled, requireConsoleAccess } from "./console-roles";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
@@ -215,6 +217,13 @@ async function requireOrganizationKeyWorkspaceDeletion(
         "deleting an organization workspace requires an organization owner session or an organization API key with workspace:admin",
     });
   }
+  // Before the lookup, so the answer never says whether the workspace exists.
+  if (!organizationWorkspaceInScope(key.workspaceScope, workspaceId))
+    throw new ClassifiedRefusal(
+      403,
+      "workspace is outside organization key scope",
+      "organization_key_workspace_out_of_scope",
+    );
   const workspace = await requireWorkspace(deps.db, workspaceId).catch(() => null);
   if (!workspace || workspace.accountId !== organizationId) {
     throw new HTTPException(404, { message: "workspace not found" });
@@ -224,12 +233,6 @@ async function requireOrganizationKeyWorkspaceDeletion(
       message: "organization API keys cannot delete a Personal workspace",
     });
   }
-  if (!organizationWorkspaceInScope(key.workspaceScope, workspaceId))
-    throw new ClassifiedRefusal(
-      403,
-      "workspace is outside organization key scope",
-      "organization_key_workspace_out_of_scope",
-    );
 }
 
 async function requireManagedHuman(context: Context, deps: ApiRouteDeps) {
@@ -808,6 +811,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
     );
     const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
     const workspaceId = parseId(WorkspaceId, context.req.param("workspaceId"), "workspace id");
+    requireAgentWorkspace(context, workspaceId);
     const payload = await parseBody(context, UpdateOrganizationWorkspaceRequest);
     try {
       return context.json(
@@ -872,6 +876,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
     }
     const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
     const workspaceId = parseId(WorkspaceId, context.req.param("workspaceId"), "workspace id");
+    requireAgentWorkspace(context, workspaceId);
     await deleteWorkspaceForRequest(deps, {
       accountId: organizationId,
       workspaceId,
@@ -890,6 +895,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       );
       const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
       const workspaceId = parseId(WorkspaceId, context.req.param("workspaceId"), "workspace id");
+      requireAgentWorkspace(context, workspaceId);
       const payload = await parseBody(context, UpdateWorkspaceSettingsRequest);
       requireAllowedSessionArchiveIdleDays(deps.settings, payload);
       try {
@@ -919,6 +925,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         "organization id",
       );
       const workspaceId = parseId(WorkspaceId, context.req.param("workspaceId"), "workspace id");
+      requireAgentWorkspace(context, workspaceId);
       const membershipId = parseId(
         MembershipId,
         context.req.param("membershipId"),
@@ -988,6 +995,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         "organization id",
       );
       const workspaceId = parseId(WorkspaceId, context.req.param("workspaceId"), "workspace id");
+      requireAgentWorkspace(context, workspaceId);
       const membershipId = parseId(
         MembershipId,
         context.req.param("membershipId"),
@@ -1206,6 +1214,11 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
     // "Free compute bounds").
     await assertOrganizationNotSuspended(deps.db, { accountId: organizationId, subjectId });
     const payload = await parseBody(context, CreateOrganizationInvitationRequest);
+    for (const workspaceId of payload.initialWorkspaceIds)
+      requireAgentWorkspace(context, workspaceId);
+    // Owners and admins administer every workspace.
+    if (payload.role !== "member")
+      requireAgentEveryWorkspace(context, "An organization administrator");
     // A Console role on an invitation is set by an owner or admin signed in
     // as themselves (docs/opengeni-console.md, "Roles"), for a member.
     const consoleRole =
@@ -1526,6 +1539,8 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
     );
     const membershipId = parseId(MembershipId, context.req.param("membershipId"), "membership id");
     const payload = await parseBody(context, UpdateOrganizationMemberRequest);
+    // A member's role and standing count in every workspace they are in.
+    requireAgentEveryWorkspace(context, "Organization membership");
     try {
       const member = OrganizationMember.parse(
         await updateOrganizationMember(deps.db, {

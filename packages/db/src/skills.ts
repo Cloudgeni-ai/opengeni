@@ -10,6 +10,7 @@ import type {
   SkillActor,
   SkillReviewReference,
 } from "@opengeni/contracts";
+import { privateSubjectFromRow, privateSubjectSql, type PrivateSubjectId } from "./private-subject";
 import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
 import { listSharedWorkspaceIdsForAccount } from "./organization-shared-workspaces";
 
@@ -80,11 +81,12 @@ export async function applySkillLifecycle(
   request: Record<string, unknown>,
 ): Promise<SkillWriteReceipt> {
   const run = async (tx: Database) => {
+    let person: PrivateSubjectId | null = null;
     if (context.actor.kind !== "agent") {
       await tx.execute(
         sql`SELECT set_config('opengeni.principal_kind', ${context.actor.principalKind}, true)`,
       );
-    } else await assertSkillReadAttempt(tx, { ...context, actor: context.actor });
+    } else person = await assertSkillReadAttempt(tx, { ...context, actor: context.actor });
     if (request.operation === "confirm_response") {
       const [source] = await rawRows<{ receipt: SkillWriteReceipt }>(
         tx,
@@ -150,7 +152,7 @@ export async function applySkillLifecycle(
       ...request,
       ...(metadata ? { title: metadata.name, description: metadata.description } : {}),
     };
-    const rows = await rawRows<{ receipt: SkillWriteReceipt }>(
+    const rows = await rawRows<{ receipt: SkillWriteReceipt & { removedScope?: string } }>(
       tx,
       sql`
       SELECT skill_apply_lifecycle(${context.accountId}::uuid, ${context.workspaceId}::uuid,
@@ -158,7 +160,19 @@ export async function applySkillLifecycle(
     `,
     );
     if (!rows[0]) throw new Error("Skill lifecycle returned no durable receipt");
-    return rows[0].receipt;
+    const { receipt } = rows[0];
+    // Knowing the exact revision isn't enough to remove a personal Skill of
+    // someone who left; throwing rolls it back. An edit fails to read its base.
+    if (
+      context.actor.kind === "agent" &&
+      person === null &&
+      receipt.removedScope === "user" &&
+      !receipt.replayed
+    )
+      throw new SkillLifecycleRefusedError("42501", "Skill revision unavailable", {
+        cause: undefined,
+      });
+    return receipt;
   };
   try {
     return context.actor.kind !== "agent"
@@ -174,8 +188,8 @@ export async function applySkillLifecycle(
 export type SkillReadContext = {
   accountId: string;
   workspaceId: string;
-  /** Trusted subject enables the existing user-tier visibility; agents share workspace reads. */
-  subjectId?: string;
+  /** The person whose personal Skills are visible too; without one, only shared Skills are. */
+  subjectId?: PrivateSubjectId;
 };
 
 /** Scope only, for authorizing an exact human deletion retry after the head is gone.
@@ -183,7 +197,7 @@ export type SkillReadContext = {
  */
 export async function readSkillRemovalScope(
   db: Database,
-  context: SkillReadContext & { subjectId: string },
+  context: SkillReadContext & { subjectId: PrivateSubjectId },
   skillId: string,
   operationId: string,
 ): Promise<"workspace" | "user" | null> {
@@ -202,16 +216,25 @@ export async function readSkillRemovalScope(
   });
 }
 
-/** Recheck the host-bound attempt before any agent-facing Skill read/search. */
+/**
+ * Recheck the host-bound attempt before any agent-facing Skill read/search.
+ * Returns the person whose personal Skills this one call may read: the person
+ * the turn works for, or null when it works for nobody or they have left.
+ */
 export async function assertSkillReadAttempt(
   db: Database,
   context: SkillReadContext & { actor: Extract<SkillActor, { kind: "agent" }> },
-): Promise<void> {
-  await withWorkspaceRls(db, context.workspaceId, async (tx) => {
-    const rows = await rawRows<{ id: string }>(
+): Promise<PrivateSubjectId | null> {
+  return await withWorkspaceRls(db, context.workspaceId, async (tx) => {
+    const rows = await rawRows<{ id: string; person: string | null }>(
       tx,
       sql`
-      SELECT a.id FROM sessions s
+      SELECT a.id, ${privateSubjectSql({
+        accountId: context.accountId,
+        workspaceId: context.workspaceId,
+        subjectId: sql`t.initiating_human_subject_id`,
+      })} AS person
+      FROM sessions s
       JOIN session_turns t ON t.id=s.active_turn_id AND t.session_id=s.id
       JOIN session_turn_attempts a ON a.id=t.active_attempt_id AND a.turn_id=t.id
       WHERE s.account_id=${context.accountId}::uuid AND s.workspace_id=${context.workspaceId}::uuid
@@ -229,6 +252,7 @@ export async function assertSkillReadAttempt(
     `,
     );
     if (!rows.length) throw new Error("Skill access requires the exact live attempt");
+    return privateSubjectFromRow(rows[0]!.person);
   });
 }
 

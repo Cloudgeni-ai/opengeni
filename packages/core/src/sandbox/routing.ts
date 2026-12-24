@@ -19,6 +19,7 @@ import {
 } from "@opengeni/db/retained-provider-commands";
 import {
   advanceWorkspaceGenerationForDirectRequest,
+  authorizePersonalMachineForAttempt,
   retainedProviderCommandPersistence,
   advanceWorkspaceGenerationForRetainedProcess,
   getLiveEnrollmentConnection,
@@ -26,6 +27,7 @@ import {
   getSandbox,
   getSandboxForAttempt,
   markWarmLeaseInstanceLost,
+  nestedPostgresSqlState,
   readActiveSandbox,
   recordAbandonedDirectConnectedMachineCommand,
   resolvePersonalMachineConnectionForAttempt,
@@ -42,7 +44,11 @@ import {
   type SandboxRetainedProcess,
   type SandboxWorkspaceMutationAdmission,
 } from "@opengeni/db";
-import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
+import {
+  appendAndPublishEvents,
+  publishDurableEventsBySession,
+  type EventBus,
+} from "@opengeni/events";
 import {
   backgroundCommandWakeSender,
   directRequestInternalJobCustody,
@@ -75,6 +81,7 @@ import {
   type SelfhostedOpStreamDeps,
   type SelfhostedSessionDeps,
 } from "@opengeni/runtime/sandbox";
+import { waitingConnectionInstance } from "./waiting-connection";
 
 type PersistableMutationAdmission = {
   admission: SandboxWorkspaceMutationAdmission;
@@ -174,6 +181,10 @@ export type ChannelAMachineAuthority = {
   subjectId: string | null;
   /** Only browser.end/computer.end: preserve the owner's existing cleanup access. */
   ownerCleanup?: boolean;
+  /** The request names its machine instead of following the chat's route, so an
+   * agent needs its chat's permission for a personal machine but not to be
+   * working there (as for run_on). */
+  namedMachine?: boolean;
   personalMachineAttempt: {
     turnId: string;
     attemptId: string;
@@ -218,7 +229,7 @@ export async function resolveChannelAMachineConnection(
       input.enrollmentId,
     );
     if (!current || current.scope === "user") {
-      return await resolvePersonalMachineConnectionForAttempt(db, {
+      const use = {
         accountId: input.accountId,
         workspaceId: input.workspaceId,
         subjectId: authority.subjectId,
@@ -227,8 +238,24 @@ export async function resolveChannelAMachineConnection(
         attemptId: attempt.attemptId,
         executionGeneration: attempt.executionGeneration,
         enrollmentId: input.enrollmentId,
-        requireActiveSandbox: !authority.ownerCleanup,
-      });
+        requireActiveSandbox: !authority.ownerCleanup && !authority.namedMachine,
+      };
+      try {
+        const admitted = await resolvePersonalMachineConnectionForAttempt(db, use);
+        if (admitted || !current || !authority.namedMachine || !authority.subjectId) {
+          return admitted;
+        }
+        // The attempt was not admitted to this machine when it started, because
+        // its chat works elsewhere. Its chat's own permission still admits it.
+        await authorizePersonalMachineForAttempt(db, { ...use, subjectId: authority.subjectId });
+        return await resolvePersonalMachineConnectionForAttempt(db, use);
+      } catch (error) {
+        // The database raises these for "this chat may not use it", also when
+        // the owner turned the machine off after the attempt was admitted.
+        const sqlState = nestedPostgresSqlState(error);
+        if (sqlState === "42501" || sqlState === "P0002") return null;
+        throw error;
+      }
     }
     if (!ownAccess) return current;
   }
@@ -430,6 +457,9 @@ export function wrapChannelABoxWithRouting(
     pinnedSelfhosted?: {
       sandboxId: string;
       epoch: number;
+      /** The request named this machine: it stays there wherever the chat's
+       * own route points. */
+      named?: boolean;
     };
     directRequest: {
       requestId: string;
@@ -790,6 +820,13 @@ export function wrapChannelABoxWithRouting(
         await resolveMachineAuthority(),
         sandbox,
       ),
+    waitingSelfhostedConnectionInstance: async (sandbox) =>
+      sandbox.enrollmentId
+        ? await waitingConnectionInstance(db, {
+            workspaceId: sandbox.workspaceId,
+            enrollmentId: sandbox.enrollmentId,
+          })
+        : null,
     relay: relayConfigFromSettings(settings),
     selfhostedTimeoutMs: settings.sandboxSelfhostedControlTimeoutMs,
     selfhostedExecTimeoutMs: settings.sandboxSelfhostedExecTimeoutMs,
@@ -865,6 +902,12 @@ export function wrapChannelABoxWithRouting(
       if (!routingEnabled(settings)) {
         return { activeSandboxId: null, activeEpoch: 0 };
       }
+      if (ids.pinnedSelfhosted?.named) {
+        return {
+          activeSandboxId: ids.pinnedSelfhosted.sandboxId,
+          activeEpoch: ids.pinnedSelfhosted.epoch,
+        };
+      }
       const pointer = await readActiveSandbox(db, ids.workspaceId, ids.sessionId);
       return pointer ?? { activeSandboxId: null, activeEpoch: 0 };
     },
@@ -894,6 +937,11 @@ export function wrapChannelABoxWithRouting(
               diagnostic: "provider_not_found_during_routed_operation",
             });
             if (marked.status === "marked" && bus) {
+              await publishDurableEventsBySession(
+                bus,
+                ids.workspaceId,
+                marked.backgroundCommandEvents,
+              );
               await appendAndPublishEvents(db, bus, ids.workspaceId, ids.sessionId, [
                 {
                   type: "sandbox.box.lost",

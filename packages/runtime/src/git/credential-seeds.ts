@@ -20,6 +20,12 @@ export type GitCredentialBindingSeed = {
    * Never a secret.
    */
   identity?: GitRepositoryIdentity;
+  /**
+   * Why this brokered binding has no credential in this turn. `token` is then
+   * empty: Git and gh for its repositories stop with this text, and the
+   * repositories are not cloned. Never a secret.
+   */
+  unavailable?: string;
 };
 
 /** A repository's commit identity: author, plus a committer when it differs. */

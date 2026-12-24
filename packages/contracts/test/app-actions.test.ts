@@ -46,6 +46,25 @@ test("reads are told apart from changes; anything unrecognised counts as a chang
   expect(appActionCallChangesState({ id: search!.id })).toBe(false);
 });
 
+test("a person's decision cards can't be read or answered as an app action", () => {
+  for (const name of [
+    "listDecisionCards",
+    "answerDecisionCard",
+    "updateDecisionCard",
+    "GET /v1/decision-cards",
+    "POST /v1/workspaces/:workspaceId/decision-cards/:cardId/answers",
+    "PATCH /v1/workspaces/:workspaceId/decision-cards/:cardId",
+  ]) {
+    expect([name, findAppAction(name)]).toEqual([name, undefined]);
+  }
+  // Who keeps their stack is a setting like any other.
+  expect(
+    ACTION_CATALOG.filter((entry) => entry.path.includes("decision-card")).map(
+      (entry) => entry.path,
+    ),
+  ).toEqual(["GET", "PUT"].map(() => "/v1/workspaces/:workspaceId/decision-card-settings"));
+});
+
 test("opening a checkout needs no confirmation in the chat; a billing portal link still does", () => {
   for (const id of PAYMENT_PAGE_ACTIONS) {
     const entry = findAppAction(id);

@@ -47,6 +47,7 @@ export {
   resolveWorkspaceSessionToolDefaults,
   resolveWorkspaceCodexCompactionDefault,
   resolveWorkspaceAgentHumanInputEnabled,
+  resolveWorkspaceDecisionCardsEnabled,
   resolveWorkspaceVoiceInputEnabled,
   resolveWorkspaceSlackReactionSummonSettings,
   resolveWorkspaceSlackOrchestrationNoticeSettings,

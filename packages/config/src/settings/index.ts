@@ -17,6 +17,7 @@ export {
   type ConnectResultPageText,
   parseConnectResultPageTextJson,
 } from "./connect-pages";
+export { databaseUrlThroughPooler } from "./database-pooler";
 export {
   DEFAULT_MODEL_STREAM_IDLE_TIMEOUT_MS,
   DEFAULT_MODEL_STREAM_PROGRESS_TIMEOUT_MS,

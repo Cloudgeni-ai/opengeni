@@ -272,6 +272,7 @@ describe("scheduled-task agent configuration (real PostgreSQL)", () => {
         "capability_authorization_request",
         "command_read",
         "command_wait",
+        "decision_card",
         "goal_complete",
         "goal_pause",
         "goal_progress",

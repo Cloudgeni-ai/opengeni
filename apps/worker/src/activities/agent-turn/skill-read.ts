@@ -170,10 +170,12 @@ function compare(left: string, right: string): number {
 }
 
 /** A first-party gateway definition, not a sandbox capability or second backend. */
-export function createSkillReadAttemptToolDefinition(input: {
-  authorize: () => Promise<void>;
+export function createSkillReadAttemptToolDefinition<Reader>(input: {
+  /** Proves the live attempt for this one call; what it answers is whose private Skills the call may read. */
+  authorize: () => Promise<Reader>;
   load: (
     skill: string,
+    reader: Reader,
   ) => Promise<readonly SkillTextFile[] | SkillReadContent | SelectedSkillReadContent>;
   /** Without it every read returns full text. */
   activeHistory?: SkillReadActiveHistory;
@@ -222,8 +224,7 @@ export function createSkillReadAttemptToolDefinition(input: {
     discloses: async (args) => {
       if (typeof args.skill !== "string" || !args.skill) return [];
       if (args.paths !== undefined || args.listFiles === true) return [];
-      await input.authorize();
-      const loaded = await input.load(args.skill);
+      const loaded = await input.load(args.skill, await input.authorize());
       const files = "files" in loaded ? loaded.files : loaded;
       const skillMd = files.find((file) => file.path === "SKILL.md");
       return skillMd ? skillDeclaredTools(skillMd.content) : [];
@@ -241,13 +242,13 @@ export function createSkillReadAttemptToolDefinition(input: {
       if (args.listFiles === true && args.paths !== undefined) {
         throw new Error("skill_read listFiles:true cannot be combined with paths.");
       }
-      await input.authorize();
+      const reader = await input.authorize();
       const skill = args.skill;
       let origin: SkillReadOrigin | undefined;
       let identity: SkillReadIdentity = {};
       let read: { kind: Exclude<SkillReadKind, "refused">; result: AttemptToolResult };
       try {
-        const loaded = await input.load(skill);
+        const loaded = await input.load(skill, reader);
         const content = "files" in loaded ? loaded : { files: loaded };
         origin = "origin" in content ? content.origin : undefined;
         if ("skillId" in content) {

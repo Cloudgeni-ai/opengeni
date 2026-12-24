@@ -286,7 +286,9 @@ the force time plus a margin, about two minutes by default) whatever its drain
 does. A worker-death closure (`lease_lost_recoverable`, or `failed` with
 `worker_death_redispatch_exhausted`) is recorded only after Temporal's
 heartbeat timeout, so the worker had already stopped heartbeating for that
-long. A closed attempt admits nothing new, and every request a worker sends
+long. An attempt whose activity returned without settling its turn (the same
+`lease_lost_recoverable`, or `failed` with `attempt_returned_exhausted`) had
+ended its code before the closure. A closed attempt admits nothing new, and every request a worker sends
 to a provider ends with its own request timeout well inside that window. So
 `reconcileSessionAttemptQuiescence`, before it evaluates the attempt, settles
 every one of the attempt's own requests `rejected`
@@ -295,7 +297,8 @@ every one of the attempt's own requests `rejected`
 - the caller proved through Temporal that the attempt's exact activity is
   settled;
 - the attempt closed `interrupted_recoverable` through its own
-  `worker_shutdown` recovery request, or by worker death, with no Pause/Steer
+  `worker_shutdown` recovery request, by worker death, or by returning without
+  settling its turn, with no Pause/Steer
   interruption row, at least the turn worker's process-exit deadline ago (the
   control worker passes `workerProcessExitDeadlineMs` from the turn shutdown
   timing; without it nothing is settled);
@@ -4924,9 +4927,12 @@ also accepts `commandIds` (up to eight) with `waitFor: "all"` (default) or
 `"any"`, and an optional cursor per command; the output budget is split across
 them. A wait ends when the commands settle, at its deadline, on a pending Steer
 for the caller's turn, or on abort, never on new output alone; finish events are
-live hints rather than command-state authority, and waits recheck durable
-command state (reauthorizing) once a second if a hint is missed. The output is
-read once at the end. For a command of the turn's own sandbox, the worker first
+live hints rather than command-state authority. While they arrive, a wait
+rechecks durable command state (reauthorizing) after one second and then every
+ten, and at once when the event bus reports a gap in its delivery; without live
+events it rechecks once a second. So every path that settles a command must
+publish its committed finish event, those for a lost sandbox included. The
+output is read once at the end, after another authorization. For a command of the turn's own sandbox, the worker first
 reads it (which authorizes), refreshes it from the sandbox, then holds one API
 request for the whole wait and refreshes the command once a second beside it
 (`packages/runtime/src/command-read-refresh.ts`). A refresh that fails closed
@@ -5947,6 +5953,19 @@ crash loops: the transaction that exceeds the ceiling appends the failure
 events and fails the exact turn/session, and the workflow performs no second
 split failure settlement.
 
+**An attempt that returns without settling its turn is not a worker death.**
+Losing a settlement race, or a wait that could not be armed, ends the activity
+normally with status `cancelled` while its attempt row may still be open. The
+result names the exit (`exitReason`) and the worker logs one line, "Turn
+attempt ended without settling its turn". The workflow passes it on as
+`returned` to `recoverDispatch`, which closes the exact attempt and requests
+recovery with reason `attempt_returned`. The turn is tried again after one
+second, doubling to a minute with every such end in a row
+(`metadata.returnedAttempts`); the tenth in a row fails the turn with
+`attempt_returned_exhausted` and the last exit. Any other end in between starts
+that count again, and the worker-death ceiling is never touched. If the attempt
+was settled meanwhile, the recovery is a stale no-op.
+
 **Try again retains the failed logical turn.** `POST
 /v1/workspaces/:workspaceId/sessions/:sessionId/retry` and SDK
 `retrySession(workspaceId, sessionId, request)` require `sessions:control` and
@@ -6051,17 +6070,25 @@ prevent delivery; this recovery contract does not claim to remove that outage.
 
 ### Repeated identical tool calls
 
-A model can get stuck calling one tool with the same arguments over and over
+A model can get stuck making one read with the same arguments over and over
 while nothing changes. `installRepeatedToolCallGuard`
-(`packages/runtime/src/repeated-tool-call-guard.ts`) wraps every function tool
-of the turn's agent, its clones, and tools bound by name. Once one exact call
-(same tool, same arguments in any key order) has returned the same result 8
-times in a row, an identical call started within 30 seconds of the last one
-that ran returns a short notice as its result instead of running, and the run
-continues. A changed result restarts the count, so calls whose results change
+(`packages/runtime/src/repeated-tool-call-guard.ts`) wraps the function tools
+of the turn's agent, its clones, and tools bound by name, and acts only on
+tools declared read-only: `readOnlyHint: true` without `destructiveHint: true`
+in the server's listing, or Opengeni's own `tool_list`, `tool_search`,
+`skill_read` and `tool_result_read`. Once one exact call (same tool, same
+arguments in any key order) has returned exactly the same result 8 times in a
+row, an identical call started within 30 seconds of the last one that ran
+returns a short notice as its result instead of running, and the run
+continues. A changed result restarts the count, so reads whose results change
 are never affected; polling slower than 30 seconds always runs. The notice is
 the call's ordinary tool result, so it is recorded with the turn's other
 results; there is no separate event.
+
+An action always runs, however often it repeats with the same result: pressing
+Tab again moves to the next field although each press returns the same text.
+Shell commands declare nothing, so they count as actions. A model that repeats
+one succeeding command is therefore not stopped by this guard.
 
 ### Failing tool-call loops
 
@@ -7092,6 +7119,17 @@ History reconciliation persists these notices at their original positions,
 including when replayed for remote compaction. Their status is historical on
 later turns; current authorization and tool availability remain independently
 enforced. Other unscoped synthetic system messages remain excluded.
+
+The notice also carries how changes made with app actions run in the chat
+(`permission-mode.ts` in the worker): full access is on, approvals are on, or
+full access is off. The line is decided from the live history and the current
+grant: it is sent when the live history has none (a new chat, or after a
+compaction) and when the mode changed, never repeated in every turn. Approvals
+are not mentioned in a chat without the app action tools or in a turn where
+nobody can confirm, but a live line that says full access is on is always
+followed by one that says it ended. The line only informs the model; every call
+is still checked when it is made. Without a readable mode the turn runs without
+the line.
 
 Attachment receipt text derives only from the durable file reference and mount
 directory. Resolving or renaming live file metadata does not rewrite that text,

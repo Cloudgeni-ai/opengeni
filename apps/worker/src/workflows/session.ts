@@ -948,10 +948,19 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       observerAccountId: input.accountId,
       includeDeletion: true,
     });
-    if (peek.kind === "deleted") return;
+    if (peek.kind === "deleted") {
+      // Also the answer while the Postgres engine owns the session. A signal
+      // accepted since then may be the start it is owed for moving back here;
+      // that start is not sent again, so this run has to look once more.
+      if (signalVersion !== closeSignalVersion) continue;
+      return;
+    }
     // Archived or imported: the database admits no work and accepts no
     // receipt for this session, so there is nothing for this workflow to do.
-    if (peek.kind === "read-only") return;
+    if (peek.kind === "read-only") {
+      if (signalVersion !== closeSignalVersion) continue;
+      return;
+    }
     if (peek.kind === "unavailable" || peek.kind === "attempt-owned") {
       if (
         peek.kind === "attempt-owned" &&
@@ -973,7 +982,10 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
           activityId: peek.activityRef.activityId,
         });
         if (reconciliation.action === "recovering") continue;
-        if (reconciliation.action === "exceeded") return;
+        if (reconciliation.action === "exceeded") {
+          if (signalVersion !== closeSignalVersion) continue;
+          return;
+        }
       }
       // No terminal/idle projection and no successor dispatch. Restoration
       // need not produce a wake, so retain the observer with a bounded timer
@@ -1044,6 +1056,7 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         // Archived between the peek and this receipt write: see the peek's
         // read-only close above.
         if (!isSessionReadOnlyFailure(error)) throw error;
+        if (signalVersion !== closeSignalVersion) continue;
         return;
       }
       if (reconciliation.action === "quiesced") continue;
@@ -1510,19 +1523,22 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
     if (outcome.result.status === "cancelled") {
       // A typed cancellation is normally observed through the control-signal
       // branch above, after Pause/Steer has durably fenced the attempt. A
-      // worker can nevertheless return the same shape after a shutdown or a
-      // stale settlement race without closing its attempt row. Blindly
+      // worker can nevertheless return the same shape without closing its
+      // attempt row, for example after losing a settlement race. Blindly
       // re-peeking then retries forever against `turn.status = running` and
-      // strands every later prompt. Reconcile the exact attempt through the
-      // same bounded, generation-fenced redispatch transaction used after an
-      // activity heartbeat loss. If the attempt actually settled meanwhile,
-      // the transaction is a stale no-op and the next peek observes truth.
+      // strands every later prompt. Close the exact attempt through the
+      // generation-fenced redispatch transaction and try the turn again.
+      // `returned` says that no worker died: such ends have their own bound
+      // and a growing pause between attempts. If the attempt actually settled
+      // meanwhile, the transaction is a stale no-op and the next peek
+      // observes truth.
       const recovery = await activity.recoverDispatch({
         accountId,
         workspaceId,
         sessionId,
         attemptId: outcome.result.attemptId,
         timeoutType: "HEARTBEAT",
+        returned: { exitReason: outcome.result.exitReason ?? "unspecified" },
       });
       return cancelledAttemptRecoveryMayContinue(recovery.action);
     }

@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { expect, test } from "bun:test";
 import { Agent, Runner } from "@openai/agents";
 import { canonicalizePersistedHistoryItem } from "@opengeni/codex";
@@ -48,6 +49,7 @@ function storedHistory(): Array<Record<string, unknown>> {
       },
       { type: "message", role: "user", content: "Continue" },
     ].map(canonicalizePersistedHistoryItem),
+    DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
   ) as Array<Record<string, unknown>>;
 }
 

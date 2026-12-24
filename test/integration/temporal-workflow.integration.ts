@@ -1045,6 +1045,89 @@ describe("Temporal workflow integration", () => {
     temporalWorkflowTestTimeoutMs,
   );
 
+  test.each([
+    "deleted",
+    "read-only",
+    "attempt recovery exceeded",
+    "read-only at the cancellation receipt",
+  ] as const)(
+    "a signal that arrives while a run is closing makes it look again: %s",
+    async (closing) => {
+      const taskQueue = `closing-session-${crypto.randomUUID()}`;
+      const workflowId = `wf-${crypto.randomUUID()}`;
+      const client = sessionClient(connection);
+      const turn = queuedTurn("event-1");
+      const queuedTurns: WorkflowTestTurn[] = [];
+      const ran: string[] = [];
+      let closings = 0;
+      // The answer that ends the run is already decided when the work and its
+      // only wake arrive.
+      const workArrives = async () => {
+        closings += 1;
+        queuedTurns.push(turn);
+        await client.workflow.getHandle(workflowId).signal("userMessage", turn.triggerEventId);
+      };
+      const admission = createTurnAdmission(queuedTurns, async (_input, claimed) => {
+        ran.push(claimed.triggerEventId);
+        return { status: "idle" };
+      });
+      const worker = await testWorker(nativeConnection, taskQueue, {
+        ...admission.activities,
+        peekSessionWork: async () => {
+          if (closings > 0) return await admission.activities.peekSessionWork();
+          if (closing === "deleted" || closing === "read-only") {
+            await workArrives();
+            return { kind: closing };
+          }
+          if (closing === "read-only at the cancellation receipt") {
+            return { kind: "cancellation-wait", attemptId: crypto.randomUUID() };
+          }
+          return {
+            kind: "attempt-owned",
+            turnId: crypto.randomUUID(),
+            attemptId: crypto.randomUUID(),
+            executionGeneration: 1,
+            ownerActivityState: "settled",
+            activityRef: { workflowId, workflowRunId: crypto.randomUUID(), activityId: "1" },
+          };
+        },
+        reconcileSettledSessionAttempt: async () => {
+          await workArrives();
+          return { action: "exceeded" };
+        },
+        reconcileSessionAttemptQuiescence: async () => {
+          await workArrives();
+          throw ApplicationFailure.nonRetryable("archived", SESSION_READ_ONLY_FAILURE_TYPE);
+        },
+        markSessionIdle: async () => undefined,
+        settleSessionInterruptions: async () => ({ action: "stale" as const }),
+      });
+      const run = worker.run();
+      try {
+        const handle = await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [{ ...workflowScope(), sessionId: crypto.randomUUID() }],
+        });
+        await handle.result();
+        expect(closings).toBe(1);
+        expect(ran).toEqual([turn.triggerEventId]);
+        // The Postgres orchestrator keeps no workflow history to replay.
+        if (backend === "temporal") {
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            await handle.fetchHistory(),
+            workflowId,
+          );
+        }
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
   test(
     "safe control observations wait without settlement and re-read after a wake with replay-safe history",
     async () => {
@@ -1657,6 +1740,65 @@ describe("Temporal workflow integration", () => {
           { kind: "next" },
         ]);
         expect(failures).toHaveLength(0);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
+  test(
+    "an attempt that returns without settling its turn is recovered as returned, with its exit",
+    async () => {
+      const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+      const workflowId = `wf-${crypto.randomUUID()}`;
+      const attempts: string[] = [];
+      const recoveries: unknown[] = [];
+      const admission = createTurnAdmission([queuedTurn("event-1")], async (input) => {
+        attempts.push(input.attemptId);
+        return attempts.length === 1
+          ? {
+              status: "cancelled",
+              attemptId: input.attemptId,
+              exitReason: "capacity_wait_lease_lost",
+            }
+          : { status: "idle" };
+      });
+      const worker = await testWorker(nativeConnection, taskQueue, {
+        ...admission.activities,
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => undefined,
+        settleSessionInterruptions: async () => ({ action: "continue" as const }),
+        recoverDispatch: async (input: unknown) => {
+          recoveries.push(input);
+          admission.recover();
+          return { action: "recovering", turnId: "turn-1", redispatches: 1 };
+        },
+      });
+      const run = worker.run();
+      try {
+        const handle = await sessionClient(connection).workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [{ ...workflowScope(), sessionId: crypto.randomUUID() }],
+        });
+        await handle.result();
+        expect(attempts).toHaveLength(2);
+        expect(recoveries).toEqual([
+          expect.objectContaining({
+            attemptId: attempts[0],
+            returned: { exitReason: "capacity_wait_lease_lost" },
+          }),
+        ]);
+        // The Postgres orchestrator keeps no workflow history to inspect or replay.
+        if (backend === "temporal") {
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            await handle.fetchHistory(),
+            workflowId,
+          );
+        }
       } finally {
         worker.shutdown();
         await run;
@@ -2516,9 +2658,9 @@ describe("Temporal workflow integration", () => {
     temporalWorkflowTestTimeoutMs,
   );
 
-  test(
-    "Steer while awaiting approval supersedes the blocked turn and continues queued work",
-    async () => {
+  test.each(["both signals at once", "control signal after the replacement started"] as const)(
+    "Steer while awaiting approval supersedes the blocked turn and continues queued work: %s",
+    async (order) => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
       const scope = workflowScope();
       const sessionId = crypto.randomUUID();
@@ -2527,17 +2669,29 @@ describe("Temporal workflow integration", () => {
       const second = queuedTurn("event-2");
       const queuedTurns = [first];
       const runs: WorkflowTestTurn[] = [];
-      const controls: unknown[] = [];
-      const admission = createTurnAdmission(queuedTurns, async (_input, turn) => {
+      const attempts: string[] = [];
+      const controls: Array<{ attemptId: string }> = [];
+      const settled: string[] = [];
+      let finishReplacement!: () => void;
+      const replacementFinishes = new Promise<void>((resolve) => (finishReplacement = resolve));
+      const admission = createTurnAdmission(queuedTurns, async (input, turn) => {
+        attempts.push(input.attemptId);
         runs.push(turn);
-        return { status: runs.length === 1 ? "requires_action" : "idle" };
+        if (runs.length === 1) return { status: "requires_action" };
+        await replacementFinishes;
+        return { status: "idle" };
       });
       const worker = await testWorker(nativeConnection, taskQueue, {
         ...admission.activities,
         markSessionIdle: async () => undefined,
         failSessionAttempt: async () => undefined,
-        settleSessionInterruptions: async (input: unknown) => {
+        settleSessionInterruptions: async (input: { attemptId: string }) => {
           controls.push(input);
+          // As in the database: only an attempt with an interruption is settled.
+          if (input.attemptId !== attempts[0] || settled.length > 0) {
+            return { action: "stale" as const };
+          }
+          settled.push(input.attemptId);
           admission.supersede();
           return { action: "continue" as const };
         },
@@ -2554,13 +2708,24 @@ describe("Temporal workflow integration", () => {
         queuedTurns.push(second);
         admission.requestInterruption();
         await handle.signal("userMessage", second.triggerEventId);
+        // The message alone already wakes the blocked run, which then settles
+        // the Steer and starts the replacement before the control signal lands.
+        if (order === "control signal after the replacement started") {
+          await waitFor(() => runs.length === 2);
+        }
         await handle.signal("sessionControl", "control-event");
         await waitFor(() => runs.length === 2);
-        expect(controls).toEqual([
-          { ...scope, sessionId, attemptId: expect.any(String), workflowId },
-        ]);
-        expect(runs[1]).toEqual(second);
+        if (order === "control signal after the replacement started") {
+          await waitFor(() => controls.length === 2);
+          expect(controls[1]!.attemptId).toBe(attempts[1]!);
+        }
+        finishReplacement();
+        await handle.result();
+        expect(controls[0]).toEqual({ ...scope, sessionId, attemptId: attempts[0]!, workflowId });
+        expect(settled).toEqual([attempts[0]!]);
+        expect(runs).toEqual([first, second]);
       } finally {
+        finishReplacement();
         worker.shutdown();
         await run;
       }
@@ -5888,6 +6053,8 @@ function createTurnAdmission(
           currentState = "approval";
         } else if (result.status === "recovering") {
           currentState = "recovering";
+        } else if (result.status === "cancelled") {
+          // Returned without settling: the turn stays this attempt's until recovery closes it.
         } else if (result.capacityWait) {
           currentAttemptId = null;
           currentState = "capacity";

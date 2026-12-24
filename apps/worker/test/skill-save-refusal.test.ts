@@ -8,6 +8,7 @@ import {
   createSession,
   getAgentLearningSettings,
   initializeSessionStartAtomically,
+  ownPrivateSubject,
   saveAgentLearningSettings,
   type KnowledgeContext,
 } from "@opengeni/db";
@@ -184,7 +185,6 @@ async function skillSaveFixture(
     settings,
     accountId,
     workspaceId,
-    subjectId,
     actor,
     selected: [],
     filesystem: async () => {
@@ -205,7 +205,8 @@ async function skillSaveFixture(
       },
       { operationId: crypto.randomUUID(), caller: { kind: "model" } } as never,
     )) as SkillSaveResult;
-  const readNotes = () => readSkill(db, { accountId, workspaceId, subjectId }, skillId);
+  const readNotes = () =>
+    readSkill(db, { accountId, workspaceId, subjectId: ownPrivateSubject(subjectId) }, skillId);
   return {
     accountId,
     workspaceId,
@@ -222,14 +223,31 @@ async function skillSaveFixture(
 }
 
 describe("skill_save refusals", () => {
-  test("a personal Skill edited from a shared chat with no person to save for is refused with its reason", async () => {
+  test("a personal Skill saved from a chat with no person to save for is refused with its reason", async () => {
     if (!app || !shared) return;
     const fixture = await skillSaveFixture(app.db, {
       skillScope: "user",
       learning: "workspace",
       person: false,
     });
-    const result = await fixture.editNotes();
+    const skillId = crypto.randomUUID();
+    const result = (await fixture.skillSave.execute(
+      {
+        operationId: crypto.randomUUID(),
+        skillId,
+        expectedRevisionId: null,
+        expectedScopeVersion: 1,
+        scope: "personal",
+        files: [
+          {
+            path: "SKILL.md",
+            content: `---\nname: own-notes\ndescription: Notes\n---\n${fixture.privateText}`,
+          },
+        ],
+        reason: "Keep notes",
+      },
+      { operationId: crypto.randomUUID(), caller: { kind: "model" } } as never,
+    )) as SkillSaveResult;
 
     expect(result.isError).toBe(true);
     expect(result.structuredContent.error?.code).toBe("skill_change_refused");
@@ -245,9 +263,10 @@ describe("skill_save refusals", () => {
     expect(result._meta?.[LEARNING_REFUSAL_META_KEY]).toEqual({
       destination: "skill",
       reason: "not_permitted",
-      skillId: fixture.skillId,
+      skillId,
     });
-    // Nothing was saved.
+    // Somebody's existing personal Skill can't even be read here to edit it.
+    await expect(fixture.editNotes()).rejects.toThrow("Skill edit base is unavailable.");
     expect((await fixture.readNotes())?.revisionId).toBe(fixture.saved.revisionId);
   }, 120_000);
 

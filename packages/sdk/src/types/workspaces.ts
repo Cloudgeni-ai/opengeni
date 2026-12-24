@@ -90,6 +90,8 @@ export type WorkspaceSettings = {
   earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   /** Whether agents may invoke the built-in structured human-input tool. */
   agentHumanInputEnabled?: boolean | undefined;
+  /** Whether agents may post decision cards; absent is off. */
+  decisionCardsEnabled?: boolean | undefined;
   /**
    * What an ordinary Send does in the console composer while the agent is
    * working: `queue` (absent) runs it after the current turn, `steer` has the
@@ -177,6 +179,7 @@ export type UpdateWorkspaceSettingsRequest = {
   /** @deprecated Accepted but ignored; chats always keep every earlier turn's tool output. */
   earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   agentHumanInputEnabled?: boolean | undefined;
+  decisionCardsEnabled?: boolean | undefined;
   busySend?: "queue" | "steer" | undefined;
   codeSearchEnabled?: boolean | null | undefined;
   /**

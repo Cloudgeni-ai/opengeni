@@ -46,7 +46,11 @@ import { withLosslessContentWriteVersion } from "../lossless-json";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
 import { type SequencedSessionRow, lockSessionEventWriteRows } from "../session-control/write-lock";
 import { closeSessionTurnAttemptInTransaction } from "../session-control/attempts";
-import { evaluateSessionControl } from "../session-control/effective-control";
+import {
+  attemptHasPendingInterruption,
+  evaluateSessionControl,
+  sessionHasOwnOpenInterruption,
+} from "../session-control/effective-control";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { closePendingSessionToolCallsInTransaction } from "../session-tool-call-settlement";
 import {
@@ -378,9 +382,18 @@ export function subscriptionCoreCodexNextCheckAt(input: {
   };
 }
 
+/** Why a wait was not armed: what the attempt no longer owns, or what moved under it. */
+export type CapacityWaitStaleReason =
+  | "attempt_mismatch"
+  | "session_paused"
+  | "attempt_interrupted"
+  | "turn_not_running"
+  | "goal_changed"
+  | "lease_lost";
+
 export type ArmSubscriptionCoreCodexCapacityWaitResult =
   | { action: "waiting"; waiter: SubscriptionCoreCodexCapacityWait; events: SessionEvent[] }
-  | { action: "stale"; events: SessionEvent[] };
+  | { action: "stale"; reason: CapacityWaitStaleReason; events: SessionEvent[] };
 
 /**
  * Atomically close one attempt whose core placement said wait and park the
@@ -517,7 +530,8 @@ export async function armSubscriptionCoreCapacityWait(
           attempt?.sessionId === input.sessionId &&
           attempt?.turnId === input.turnId &&
           attempt?.executionGeneration === turn?.executionGeneration;
-        if (!exactRowsMatch) return { action: "stale", events: [] } as const;
+        if (!exactRowsMatch)
+          return { action: "stale", reason: "attempt_mismatch", events: [] } as const;
         if (
           existing &&
           existing.blockedTurnId === input.turnId &&
@@ -533,21 +547,26 @@ export async function armSubscriptionCoreCapacityWait(
           !input.leaseFence ||
           (lease?.holder_id === input.leaseFence.holderId &&
             Number(lease.generation) === input.leaseFence.generation);
-        if (
-          !session ||
-          !turn ||
-          effectiveControl?.state !== "active" ||
-          effectiveControl.settlement !== null ||
-          session.activeTurnId !== input.turnId ||
-          session.status !== "running" ||
-          (goalId !== null &&
-            (!goal || goal.status !== "active" || goal.version !== goalVersion)) ||
-          turn.status !== "running" ||
-          turn.activeAttemptId !== input.attemptId ||
-          !leaseFenceValid
-        ) {
-          return { action: "stale", events: [] } as const;
-        }
+        // Only an interruption of this very attempt stops it from waiting. The
+        // control's `settlement` covers the whole subtree: a worker that is
+        // still stopping must not keep its ancestors from parking.
+        const staleReason: CapacityWaitStaleReason | null =
+          effectiveControl?.state !== "active"
+            ? "session_paused"
+            : (await attemptHasPendingInterruption(tx, input))
+              ? "attempt_interrupted"
+              : session.activeTurnId !== input.turnId ||
+                  session.status !== "running" ||
+                  turn.status !== "running" ||
+                  turn.activeAttemptId !== input.attemptId
+                ? "turn_not_running"
+                : goalId !== null &&
+                    (!goal || goal.status !== "active" || goal.version !== goalVersion)
+                  ? "goal_changed"
+                  : !leaseFenceValid
+                    ? "lease_lost"
+                    : null;
+        if (staleReason) return { action: "stale", reason: staleReason, events: [] } as const;
 
         // A resumed attempt that lands straight back on unavailable capacity
         // without completing a model call is a false resumption. It delays
@@ -1072,7 +1091,13 @@ export async function reconcileSubscriptionCoreCapacityWait(
         ) {
           return { action: "stale", events: [] } as const;
         }
-        if (effectiveControl?.state !== "active" || effectiveControl.settlement !== null) {
+        // This session's own interruptions only, as in the arm: a descendant
+        // that is still stopping neither holds this turn nor costs it its
+        // place in the pool's line.
+        if (
+          effectiveControl?.state !== "active" ||
+          (await sessionHasOwnOpenInterruption(tx, input.workspaceId, input.sessionId))
+        ) {
           // A paused turn gives up its place in its pool's line: the line
           // moves on while it is paused, and a ticket it kept would let it
           // skip the line, with every other paused holder, when it resumes.
@@ -1391,7 +1416,9 @@ export async function reconcileSubscriptionCoreCapacityWait(
                     ? { waitAccount: waitEvaluation.waitAccount }
                     : {}),
                 }),
-                // Same key: the open notification is updated in place, silently.
+                // Same key: an open notification is updated in place, silently.
+                // One the person dismissed comes back, with its alert, only
+                // when more than the reset changed (migration 2144).
                 replaced: openNotice !== null,
               })
             : null;

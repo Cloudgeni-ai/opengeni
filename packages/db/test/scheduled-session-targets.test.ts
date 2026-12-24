@@ -1,3 +1,4 @@
+import { ownPrivateSubject } from "../src/private-subject";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
@@ -423,7 +424,7 @@ test("a chat's wait says when the next run is and every event it waits for", asy
           : {
               viewer: async () => {
                 viewerAsked += 1;
-                return viewerSubjectId;
+                return viewerSubjectId === null ? null : ownPrivateSubject(viewerSubjectId);
               },
             }),
       })

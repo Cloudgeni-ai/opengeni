@@ -291,6 +291,15 @@ external identity record, never from the session creator. No known human means
 fields are unchanged. These fields are informational identity, never
 authorization: authorize users and tools with the authenticated connection.
 
+A chat can go on after its person lost access to the workspace, for example to
+finish a goal. Such a request is for nobody: `initiatingHumanSubjectId` and
+`initiatingHuman` are null, and wherever the person would be named, in
+`initiator` and in the `via` chain below, it says
+`{ "kind": "service", "subjectId": "person-left" }`, without their label.
+Answer with workspace credentials as for any service turn. A loss during a turn
+counts from the next renewal. The host's `runCredentials` and `gitCredentials`
+ports get the same.
+
 `initiatorContext` carries the **exact accepted turn's frozen provenance**, not
 the session creator, latest human, or mutable session metadata. Its `kind` is
 `human`, `service`, or `agent` (the newest frozen `via` hop is an agent
@@ -727,6 +736,13 @@ external mapping. It is informational identity, never authorization.
 Workspace connectors, deployment/third-party MCPs and local bridges never receive
 this embedder external identity. Provider/webhook identity lookup is restricted
 to a member of the workspace or the exact turn's initiating human.
+
+Once the turn's person has lost access to the workspace, a call names nobody:
+`initiatingHumanSubjectId` and `initiatingHumanExternalIdentity` are null, as in
+a [credential request](#credential-provider-and-workspace-overrides). Who a call is for is read when
+Opengeni starts working on a turn, so a loss during a turn counts from the next
+turn, or from when the same turn is picked up again, for example after a
+question was answered.
 
 ## Default sandbox image
 

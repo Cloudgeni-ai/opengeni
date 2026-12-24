@@ -17,8 +17,11 @@ once, so web and desktop cannot drift apart.
 - Web and the desktop app behave the same, except where the browser reserves a
   key.
 
-Not in scope: single-letter or sequence shortcuts (G then I), user-customisable
-keys, a global quick-ask hotkey, and mobile.
+- Everyone can change a key they don't like, and someone who changes nothing
+  never notices that they could.
+
+Not in scope: single-letter or sequence shortcuts (G then I), a global
+quick-ask hotkey, and mobile.
 
 ## The action registry
 
@@ -60,6 +63,8 @@ their static menu.
 
 ## The key set
 
+These are the standard keys; people can change them (see "Your own keys").
+
 Mac keys are written in Apple's order (⌃⌥⇧⌘). Punctuation keys also match the
 character typed, so ⌘/ works on layouts where "/" needs Shift.
 
@@ -80,7 +85,7 @@ character typed, so ⌘/ works on layouts where "/" needs Shift.
 | Choose model | ⌃⇧M | Ctrl+Shift+M on desktop only | Opens the chat composer's model picker with focus in it; the key again (or Esc) closes it and typing carries on in the composer. Browsers on Windows and Linux use Ctrl+Shift+M (Chrome's profile menu, Firefox's responsive design mode), and AltGr+M types µ on Nordic layouts, so there it is in the command menu only. ⌃⇧M is free in macOS, Safari, Chrome and Firefox (Chrome's profile menu is ⇧⌘M) |
 | Toggle sidebar | ⌘B (⌃⌘S also works) | Ctrl+B (Ctrl+Shift+S also works) | The common editor and chat-app key. Rich-text editors keep ⌘B for bold, so the desktop menu bar shows the platform's standard key |
 | Toggle workspace panel | ⌥⌘B | Ctrl+Alt+B | The right-hand panel; VS Code's key for its second sidebar |
-| Shortcut cheat sheet | ⌘/ | Ctrl+/ | Slack's key |
+| Shortcut cheat sheet | ⌘/ or ? | Ctrl+/ or ? | ⌘/ is Slack's key; ? is the one people try. ? counts only where nothing takes typing; see below |
 
 With panes side by side, **Move pane left, right, up or down** (⌘K only, no
 key) moves the focused pane past the pane beside it on that side, as dragging
@@ -92,6 +97,13 @@ first, so a shared key would silently disable the menu item. A test
 (`apps/web/src/desktop-menu-keys.test.ts`) fails on any such overlap.
 The workspace panel's tools therefore have no number keys; the panel's list
 opens them.
+
+**The question mark** is the one key without a modifier. It is matched on the
+character typed, so it works wherever a layout puts it (⇧/ on US keyboards, ⇧+
+on Nordic ones). Wherever typing goes somewhere it stays a question mark, also
+in an empty field: text fields and the composer, rich-text editors, spreadsheet
+cells, terminals, remote screens and embedded pages. The desktop menu bar shows
+⌘/ and never owns ?, or no text field could type it.
 
 **Start recording** is the Meetings page's Start recording button, from
 anywhere: it shows Meetings and starts recording with that page's defaults
@@ -138,6 +150,52 @@ their workspace's name, and opening one switches to that workspace. Chats in a
 workspace no longer open to the person are left out. The list is kept per
 person in local storage (`opengeni.recentChats.<subject>`); older per-workspace
 lists merge into it on first read.
+
+## Your own keys
+
+"Customize" in the shortcut overview lists every action, also those without a
+key. A person can give an action another key, remove its key, put one action
+back or put everything back. The new key replaces all of that action's keys,
+and it shows wherever the old one did, since every surface asks
+`resolveShortcuts` (`lib/actions/custom-shortcuts.ts`) and none reads the
+registry's keys itself: ⌘K, menus, tooltips, the overview, the desktop menu bar
+and the key listener.
+
+- **Only changes are stored**, by action id, so everyone else gets a better
+  standard key when a release brings one.
+- **Mac and Windows/Linux are kept apart** and saved one at a time. Their
+  modifiers differ, and so do the keys their systems and browsers use.
+- **It belongs to the person.** The account holds it
+  (`/v1/me/keyboard-shortcuts`), and each browser keeps a copy so keys work from
+  the first press. A change that can't be saved works at once, says that it
+  isn't saved yet and is tried again. Without accounts, or on an older server,
+  changes stay in that browser. An embedded app has no "Customize": the page
+  around it decides, and it always has the standard keys.
+- **A key belongs to one action.** Choosing one in use says by what, and moves
+  it only when asked. A standard key gives way and comes back when it is free;
+  someone who had chosen it for another action gets that action's standard key
+  back.
+- **Keys with another owner are refused, with the reason**
+  (`lib/actions/key-owners.ts`): typing and text editing, the browser, the
+  system, and the app's own fixed keys (Settings, zoom, back and forward,
+  accounts). A shortcut needs ⌘, ⌃ or Ctrl, or ⌥/Alt with a key that types
+  nothing. The browser's keys can be chosen in the desktop app; a browser then
+  goes on with the standard key. A test checks that nobody can choose a key the
+  desktop menu bar has, and that no standard key is refused.
+- **Recording** (`lib/actions/shortcut-recorder.ts`) stores the physical key,
+  as the registry does. Punctuation is stored by its character, so ⌘/ pressed as
+  ⇧7 on a Nordic keyboard is the same shortcut everywhere. A key whose letter
+  `code` doesn't say (Ø) keeps its own name. While recording, the page takes every
+  key first, so nothing else runs; Esc cancels, and Tab and Enter still reach the
+  panel's buttons.
+- **Fixed:** pinned chats 1 to 9 (a row of numbers) and the recent chat switcher
+  (it works by holding Control). "?" follows the overview's own key and goes when
+  that is removed.
+- **In the menu bar**, keys Electron has no name for in older apps (Ø, Page Up)
+  work on the page but aren't shown.
+
+Shortcuts that work in every app on the computer, such as dictation, are set
+under This computer in Settings; the overview links there in the desktop app.
 
 ## Workspaces
 
@@ -241,8 +299,9 @@ queries in a different order.
 
 - Every menu item and button tooltip for a registry action shows its key, read
   from the registry.
-- ⌘/ opens the cheat sheet: the registry's actions with chords, grouped, in the
-  person's platform notation. ⌘K shows "Keyboard shortcuts ⌘/" as an action.
+- ⌘/ or ? opens the cheat sheet, and closes it again: the registry's actions with chords, grouped, in the
+  person's platform notation. ⌘K shows "Keyboard shortcuts ⌘/" as an action, and so do the account menu's
+  Help & feedback (not on phones) and the desktop Help menu.
 - Copy link and pin are added to the chat header's menu as well as the row
   menus, from the same actions.
 
@@ -254,4 +313,6 @@ queries in a different order.
   sheet.
 - `packages/desktop/src/main/menu.ts`: builds the menu bar from the actions the
   page reports, with the current static items as the fallback.
-- `packages/db`: the word-based title search.
+- `apps/web/src/lib/keyboard-shortcuts-account.tsx`: keeps a person's own keys on
+  their account.
+- `packages/db`: the word-based title search and the person's own keys.

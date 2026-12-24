@@ -7,13 +7,12 @@ import { promptEpochModelKey } from "@opengeni/contracts";
 import { agentPrivateFileOwnerSubjectId, unboundGitHubRepositoryResources } from "@opengeni/core";
 import {
   freezeAgentLearningPolicy,
-  getSessionAuthorityProjection,
+  getTurnAuthorityProjection,
   getSessionResourcesForAuthority,
   getSlackPrivateSessionOwnerSubjectId,
   getWorkspaceCredentialProvider,
   markSessionTurnModelTransportHttpOnly,
   readActiveSandbox,
-  recoverLegacyKnowledgeConfirmations,
   setSessionLastInputTokensForTurnAttempt,
   withSessionRlsActorContext,
   withSharedReads,
@@ -51,10 +50,13 @@ import { createTurnEndGoalStep } from "../goals";
 import { shareSessionLiveEvents, type SessionLiveEvents } from "../session-live-events";
 import { currentActivityContext } from "../streaming";
 import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
+import { runningTurnChecks } from "../running-turn-checks";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
+import { turnPersonWhoLeft } from "../host-credential-identity";
 import type {
   RunAgentTurnInput,
   RunAgentTurnResult,
+  ClaimedTurnEnd,
   TurnActivityServices as ActivityServices,
 } from "../types";
 import { type BuildTurnAgentOk, buildTurnAgent } from "./agent-build";
@@ -99,6 +101,7 @@ import {
 import { createCodexRequestContext } from "./provider-requests/codex";
 import { createProviderRequestLanes } from "./provider-requests/lanes";
 import { createXaiCoreAuthorization } from "./provider-requests/xai";
+import { createReplacedRunWaitNotice } from "./replaced-run-wait-notice";
 import { prepareRunCredentials } from "./run-credentials";
 import { createSameTurnRepositoryAttach } from "./same-turn-repository-attach";
 import {
@@ -118,7 +121,7 @@ import { prepareTurnToolPolicy } from "./tool-environment/policy";
 import { prepareTurnToolRuntime } from "./tool-environment/runtime";
 import { ToolResultStore } from "./tool-result-store";
 import { type EventingState, createTurnContext } from "./turn-context";
-import { attendanceChangeNote } from "./unattended";
+import { attendanceChangeNote, sessionUnattendedNow } from "./unattended";
 import { untilWorkerShutdown } from "./worker-shutdown-handoff";
 import { selectXaiTurnCapacity } from "./xai-core";
 
@@ -241,19 +244,24 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       control.acknowledgeQuiescence = true;
       noteCancellationRequested();
     };
-    const claimedResult = (
-      result: Omit<
-        Extract<RunAgentTurnResult, { status: Exclude<RunAgentTurnResult["status"], "unclaimed"> }>,
-        "turnId" | "attemptId"
-      >,
-    ): RunAgentTurnResult => {
+    const claimedResult = (result: ClaimedTurnEnd): RunAgentTurnResult => {
       if (!attempt.turnId)
         throw new Error("Claimed activity result produced before turn admission");
+      if (result.status === "cancelled") {
+        observability.info("Turn attempt ended without settling its turn", {
+          exitReason: result.exitReason,
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: attempt.turnId,
+          attemptId: input.attemptId,
+        });
+      }
       return {
         ...result,
         turnId: attempt.turnId,
         attemptId: input.attemptId,
-      } as RunAgentTurnResult;
+      };
     };
     // The Connected Machine op observer for this turn: meters every op AND buffers
     // the eventable ones (infra failures + healed recoveries) as machine.op.* session
@@ -400,6 +408,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       assertRecoveryWindow();
     };
 
+    const replacedRunWaitNotice = createReplacedRunWaitNotice({
+      db,
+      bus,
+      observability,
+      workspaceId: input.workspaceId,
+    });
     const runClaimedTurn = async (): Promise<RunAgentTurnResult> => {
       // A heartbeat timeout tells the engine this worker is gone. The claim
       // reads and writes the database many times, so under a saturated
@@ -517,6 +531,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         claimedModelUsageSourceKeys,
         emittedModelUsageSourceKeys,
       } = claimed.ok;
+      replacedRunWaitNotice.runId = turn.scheduledTaskRunId;
       // A stored session (or a shared-box child inheriting its parent's backend)
       // may name a host backend this deployment does not serve. Refuse it here,
       // against the worker's own settings, before any phase below can build a
@@ -570,13 +585,19 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           },
           () =>
             Promise.all([
-              getSessionAuthorityProjection(db, input.workspaceId, input.sessionId),
+              getTurnAuthorityProjection(db, {
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                sessionId: input.sessionId,
+                initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
+              }),
               getSlackPrivateSessionOwnerSubjectId(db, input.workspaceId, input.sessionId),
             ]),
         ),
       ]);
-      const [attachmentAuthority, slackPrivateOwnerSubjectId] = attachment;
-      if (!attachmentAuthority) throw new Error("Session attachment authority unavailable");
+      const [turnAuthority, slackPrivateOwnerSubjectId] = attachment;
+      if (!turnAuthority) throw new Error("Session attachment authority unavailable");
+      const { authority: attachmentAuthority, privateSubject } = turnAuthority;
       return await withSessionRlsActorContext(
         {
           sessionAttachmentReadAccess: {
@@ -660,6 +681,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             }
           }
 
+          // A turn on an API key can still wait for its provider later on.
+          if (billingState.isExternallyBilledTurn) await replacedRunWaitNotice.clear();
+
           let selectedCapabilitySettings = capabilitySettings;
           let claudeCoreAuthorization: ClaudeCoreRequestAuthorization | null = null;
           const claudeCore = billingState.isClaudeTurn ? providerTurn.claudeSubscriptionCore : null;
@@ -700,7 +724,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             executionGeneration: attempt.executionGeneration!,
             attemptId: input.attemptId,
             modelKey: promptEpochModelKey(turnExecutionPolicy),
-            skillSubjectId: fileAuthoritySubjectId,
+            privateSubject,
           });
           const governance = await prepareGovernanceAndModel({
             learningPolicy: learning,
@@ -716,6 +740,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             session,
             capabilitySettings: selectedCapabilitySettings,
             fileAuthoritySubjectId,
+            privateSubject,
             humanInputResume,
             turnExecutionPolicy,
             chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
@@ -968,21 +993,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             settleDeferredSteerAfterCompaction,
           } = compactionPrep.ok;
 
-          // An already-answered pre-cutover confirmation is human-authorized
-          // protocol recovery, independent of new tool selection or learning mode,
-          // so it runs beside the tool policy; its receipts are published after it.
-          const knowledgeRecovery = recoverLegacyKnowledgeConfirmations(db, {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            actor: {
-              kind: "agent",
-              sessionId: input.sessionId,
-              turnId: turn.id,
-              attemptId: input.attemptId,
-              executionGeneration: attempt.executionGeneration,
-            },
-          });
-          knowledgeRecovery.catch(() => undefined);
           const toolPolicy = await prepareTurnToolPolicy({
             input,
             db,
@@ -1002,35 +1012,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             turnTools,
             connectionScope,
           } = toolPolicy;
-
-          let knowledgeRecoveryNote: string | undefined;
-          try {
-            const recovered = await knowledgeRecovery;
-            if (
-              recovered.receipts.length ||
-              recovered.instructionReceipts.length ||
-              recovered.unavailable
-            ) {
-              knowledgeRecoveryNote = `[Opengeni legacy confirmation recovery]\n${JSON.stringify(recovered)}\nThese are publication receipts for the human's earlier answer. Do not call the retired remember tools or duplicate these entries. Unavailable confirmations were not published. Inspect the current Knowledge or instruction review before taking further action.`;
-              for (const receipt of recovered.instructionReceipts) {
-                await eventing.publish!(
-                  [{ type: "instruction.confirmation.recovered", payload: { receipt } }],
-                  true,
-                );
-              }
-              for (const receipt of recovered.receipts) {
-                await eventing.publish!(
-                  [{ type: "knowledge.confirmation.recovered", payload: { receipt } }],
-                  true,
-                );
-              }
-            }
-          } catch {
-            cancellationSignal?.throwIfAborted();
-            knowledgeRecoveryNote =
-              "[Opengeni confirmation recovery unavailable] Do not assume an earlier remember confirmation was published. Inspect the current Knowledge or instruction review.";
-          }
-          const knowledgeSourcePreparationNote = knowledgeRecoveryNote;
 
           const sandboxRoute = await resolveSandboxRoute({
             input,
@@ -1141,6 +1122,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             session,
             turnExecutionPolicy,
             fileAuthoritySubjectId,
+            personWhoLeft: turnPersonWhoLeft(db, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
+              privateSubject,
+            }),
             runSettings,
             turnResources,
             requiredGeneratedVideoFiles,
@@ -1169,6 +1156,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             transientExecEnvironment,
             initialGitCredentials,
             startRunGitCredentialsMint,
+            stopGitCredentialRenewal,
             attachGitCredentialRenewal,
             mintGitCredentialsForAttachedRepository,
             prepareCodemodeTokenSeed,
@@ -1299,7 +1287,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolResultStore,
             turn,
             session,
-            fileAuthoritySubjectId,
+            privateSubject,
             capabilitySettings,
             installedApiIntegrations,
             ...(capabilityServerCategories ? { capabilityServerCategories } : {}),
@@ -1356,6 +1344,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             sandboxEnvironment,
             commandFence: () => eventing.toolCancellationFenceRef.current,
             mintGitCredentials: mintGitCredentialsForAttachedRepository,
+            stopGitCredentialRenewal,
             attachGitCredentialRenewal,
             runWorkspaceMutationForSandbox,
             publish: async (event) => {
@@ -1736,7 +1725,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               runCredentialsNote,
               mcpAvailabilityNote,
               attendanceNote: attendanceChangeNote(session),
-              knowledgeSourcePreparationNote,
+              // As the first-party server lists them: in a chat a person started.
+              offersAppActions:
+                toolRuntime.selectsAppActions &&
+                session.createdBy.kind === "subject" &&
+                session.parentSessionId === null,
+              unattended: sessionUnattendedNow(session),
               fileAuthoritySubjectId,
               activeSandboxBackend,
               groupBoxBackend,
@@ -1789,7 +1783,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     try {
       // A worker shutdown hands the attempt off even when the run is parked in
       // a wait that never observes cancellation; see untilWorkerShutdown.
-      return await untilWorkerShutdown(cancellationSignal, runClaimedTurn());
+      return await replacedRunWaitNotice.settle(
+        await untilWorkerShutdown(cancellationSignal, runClaimedTurn()),
+      );
     } catch (error) {
       // Stop new external wait mutations before asynchronous failure
       // persistence. Do not drain here: the original failure/cancellation and
@@ -1819,7 +1815,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         flushRuntimeBatcher,
         acknowledgeLostAttemptOwnership,
         acknowledgeRecoveryQuiescence,
-      });
+      }).then(replacedRunWaitNotice.settle);
     } finally {
       finalizationStarted = true;
       if (codexEntitlementPreparation) await Promise.allSettled([codexEntitlementPreparation]);
@@ -1903,6 +1899,10 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         ...safeErrorDiagnostic(error),
       });
     });
+    heartbeat.checkWith(
+      runningTurnChecks(resolvedServices.db, resolvedServices.observability),
+      input,
+    );
     const correlationId = turnExecutionTelemetryKey(
       input.workspaceId,
       input.sessionId,

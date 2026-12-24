@@ -1,3 +1,4 @@
+import { ownPrivateSubject } from "../src/private-subject";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
@@ -2410,7 +2411,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: direct,
     });
     const opened = await grouped();
@@ -2427,13 +2428,13 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: fromChat,
     });
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: direct,
     });
     expect((await grouped()).siteGroups).toEqual(opened.siteGroups);
@@ -2456,7 +2457,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       recordSiteOpened(db, {
         workspaceId: workspace.workspaceId,
         subjectId,
-        viewer: { subjectId },
+        viewer: { privateSubject: ownPrivateSubject(subjectId) },
         siteId: theirsOnly,
       }),
     ).rejects.toBeInstanceOf(WorkspaceArtifactNotFoundError);
@@ -2502,7 +2503,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: fromPrivate,
     });
     expect(
@@ -2771,7 +2772,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       setSiteSidebarState(db, {
         workspaceId: workspace.workspaceId,
         subjectId,
-        viewer: { subjectId },
+        viewer: { privateSubject: ownPrivateSubject(subjectId) },
         siteId,
         ...change,
       });
@@ -2850,7 +2851,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: newsletter,
     });
     expect((await grouped()).siteGroups?.map((group) => group.siteId)).toContain(newsletter);
@@ -2943,7 +2944,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       accountId: workspace.accountId,
       workspaceId: workspace.workspaceId,
       artifactId: older.siteId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       actorSubjectId: subjectId,
       sourceSessionId: null,
       sourceTurnId: null,
@@ -2969,13 +2970,13 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId: other,
-      viewer: { subjectId: other },
+      viewer: { privateSubject: ownPrivateSubject(other) },
       siteId: older.siteId,
     });
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: older.siteId,
     });
     expect(await sites()).toEqual(untouched);

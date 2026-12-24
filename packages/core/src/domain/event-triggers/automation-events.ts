@@ -18,6 +18,7 @@ import {
   rearmScheduledTaskEvents,
   setScheduledTaskEvents,
   type Database,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { eventSourceShapes, eventTriggerShapeProblem } from "./event-data-shapes";
@@ -303,7 +304,7 @@ export async function withScheduledTaskEvents(
 export async function withScheduledTaskRunEventOccurrences(
   db: Database,
   runs: ScheduledTaskRun[],
-  reader: { ownerSubjectId: string | null; readerSubjectId: string | null },
+  reader: { ownerSubjectId: string | null; readerSubjectId: PrivateSubjectId | null },
 ): Promise<ScheduledTaskRun[]> {
   const eventRuns = runs.filter((run) => run.triggerType === "event");
   const workspaceId = eventRuns[0]?.workspaceId;
