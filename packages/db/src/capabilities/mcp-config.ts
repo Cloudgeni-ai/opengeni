@@ -138,6 +138,43 @@ export function connectionRefConfig(value: unknown): McpServerConnectionRef | un
   return ref;
 }
 
+/**
+ * Where a custom MCP connector was reached before an admin changed its address
+ * in place, oldest first; its catalog row's metadata (or an organization
+ * connector's definition) records it, and only the server writes it. The first
+ * one is the connector's fixed identity for tool choices that have no
+ * connection to belong to.
+ */
+export const PREVIOUS_ENDPOINT_URLS_KEY = "previousEndpointUrls";
+
+const MAX_PREVIOUS_ENDPOINT_URLS = 20;
+
+export function previousEndpointUrls(record: object | null | undefined): string[] {
+  const value = (record as Record<string, unknown> | null | undefined)?.[
+    PREVIOUS_ENDPOINT_URLS_KEY
+  ];
+  return Array.isArray(value)
+    ? value.filter((url): url is string => typeof url === "string" && url.length > 0)
+    : [];
+}
+
+/** Caller-supplied metadata without the server's own record of previous addresses. */
+export function withoutPreviousEndpointUrls(
+  metadata: Record<string, unknown>,
+): Record<string, unknown> {
+  const { [PREVIOUS_ENDPOINT_URLS_KEY]: _reserved, ...rest } = metadata;
+  return rest;
+}
+
+/** The addresses to record when a connector leaves `endpointUrl`; the first is always kept. */
+export function endpointUrlsAfterLeaving(previous: readonly string[], endpointUrl: string) {
+  if (previous.includes(endpointUrl)) return [...previous];
+  const next = [...previous, endpointUrl];
+  return next.length <= MAX_PREVIOUS_ENDPOINT_URLS
+    ? next
+    : [next[0]!, ...next.slice(1 - MAX_PREVIOUS_ENDPOINT_URLS)];
+}
+
 export function shortHash(value: string): string {
   let hash = 0x811c9dc5;
   for (let index = 0; index < value.length; index += 1) {

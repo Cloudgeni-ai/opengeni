@@ -62,7 +62,7 @@ import {
   isMcpServerUnreachableError,
   mcpServerNamespace,
   prepareWorkspaceToolGatewayTools,
-  sessionMcpApprovalConnectionId,
+  mcpServerApprovalConnectionId,
 } from "@opengeni/runtime/workspace-tool-gateway";
 import {
   ToolGatewayApprovalRequiredError,
@@ -829,7 +829,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
           connectionId:
             binding?.connectionId ??
             config.connectionRef?.connectionId ??
-            sessionMcpApprovalConnectionId(config.id, config.url),
+            mcpServerApprovalConnectionId(config),
           serverId: binding?.canonicalServerId ?? config.id,
           // A personal login's choices are kept where it was connected and
           // follow it everywhere, as for a turn (`connectorActionPolicySnapshotForTurn`).

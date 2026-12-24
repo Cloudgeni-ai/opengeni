@@ -83,6 +83,8 @@ export type OrganizationMcpServerDefinition = {
   name: string;
   description?: string | null;
   endpointUrl: string;
+  /** Where it was before an admin changed its address, oldest first. */
+  previousEndpointUrls?: string[];
 };
 
 /** What an organization admin reviewed when adding an API integration. */

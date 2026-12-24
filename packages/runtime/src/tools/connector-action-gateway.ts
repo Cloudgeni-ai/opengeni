@@ -13,7 +13,7 @@ import {
   googleCalendarRestResultOutcome,
   isOfficialGoogleCalendarMcpConfig,
 } from "../google-calendar-rest-mcp";
-import { resolvedMcpConnectionId, sessionMcpApprovalConnectionId } from "../mcp/server-identity";
+import { mcpServerApprovalConnectionId, resolvedMcpConnectionId } from "../mcp/server-identity";
 import { attemptToolSource } from "./attempt-tool-catalog";
 import {
   type AttemptConnectorActionBinding,
@@ -96,7 +96,7 @@ export function installAttemptConnectorActionGatewayLifecycle(
           }
         : (approvalId: string, arguments_: unknown): ConnectorActionToolCall => ({
             approvalId,
-            connectionId: sessionMcpApprovalConnectionId(config!.id, config!.url),
+            connectionId: mcpServerApprovalConnectionId(config!),
             serverId: identity.serverId,
             toolName: identity.toolName,
             arguments: arguments_,

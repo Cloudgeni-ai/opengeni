@@ -55,6 +55,7 @@ import {
   isNangoDriveConfig,
   mergeDriveMcpTools,
   nangoDriveTools,
+  mcpServerApprovalConnectionId,
   sessionMcpApprovalConnectionId,
 } from "@opengeni/runtime";
 import { hasPermission } from "../access";
@@ -285,7 +286,7 @@ async function resolveTarget(input: Input) {
     throw new HTTPException(403, {
       message: "Only the authenticated connection owner may manage personal tool permissions",
     });
-  const connectionId = connection?.id ?? sessionMcpApprovalConnectionId(server.id, server.url);
+  const connectionId = connection?.id ?? mcpServerApprovalConnectionId(server);
   if (input.connectionId && input.connectionId !== connectionId)
     throw new HTTPException(409, {
       message: "Connector account unavailable. Reload its permissions.",

@@ -9,7 +9,7 @@ export {
   mcpToolScopeNeed,
 } from "./connector-bridges";
 export { PrefixedMcpServer } from "./prefixed-mcp-server";
-export { sessionMcpApprovalConnectionId } from "./server-identity";
+export { mcpServerApprovalConnectionId, sessionMcpApprovalConnectionId } from "./server-identity";
 export {
   type ConnectedMcpServerBatches,
   connectMcpServersInBatches,

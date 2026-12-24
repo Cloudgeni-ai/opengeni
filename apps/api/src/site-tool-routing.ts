@@ -147,6 +147,8 @@ export type SiteToolAccountInventory = {
 /** What decides whether a server's tools ask first (see `prepareWorkspaceToolGateway`). */
 export type SiteToolServerApproval = {
   url?: string;
+  /** Its first address, when an admin changed it (`mcpServerApprovalConnectionId`). */
+  approvalIdentityUrl?: string | undefined;
   /** A fixed connection the server is bound to, when it has one. */
   connectionId?: string;
   requireApproval?: boolean | readonly string[];
@@ -201,6 +203,7 @@ export async function readSiteToolAccountInventory(
   for (const server of settings.mcpServers) {
     servers.set(server.id, {
       ...(server.url ? { url: server.url } : {}),
+      ...(server.approvalIdentityUrl ? { approvalIdentityUrl: server.approvalIdentityUrl } : {}),
       ...(server.connectionRef?.connectionId
         ? { connectionId: server.connectionRef.connectionId }
         : {}),

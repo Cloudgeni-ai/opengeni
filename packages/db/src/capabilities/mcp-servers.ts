@@ -30,6 +30,8 @@ import {
   encryptedHeadersConfig,
   mcpConnectivityOk,
   positiveIntegerConfig,
+  previousEndpointUrls,
+  PREVIOUS_ENDPOINT_URLS_KEY,
   resolveMcpApprovalRecommendation,
   sessionMcpApprovalPolicyConfig,
   stringArrayConfig,
@@ -42,6 +44,12 @@ export type EnabledMcpCapabilityServer = {
   /** The catalog item's category ("communication", "files"), naming the need it serves. */
   category?: string;
   url: string;
+  /**
+   * The connector's first address, once an admin has changed it in place.
+   * Tool choices of a connector without a connection are keyed by it, so they
+   * survive the change (`mcpServerApprovalConnectionId` in the runtime).
+   */
+  approvalIdentityUrl?: string;
   allowedTools?: string[];
   timeoutMs?: number;
   cacheToolsList?: boolean;
@@ -305,7 +313,12 @@ async function organizationConnectorCapabilityRows(
 /** A custom organization MCP server's definition; an API integration's has no MCP endpoint. */
 function organizationMcpServerDefinition(
   definition: OrganizationConnectorRow["customDefinition"],
-): { name: string; description?: string | null; endpointUrl: string } {
+): {
+  name: string;
+  description?: string | null;
+  endpointUrl: string;
+  previousEndpointUrls?: string[];
+} {
   if (!definition || "kind" in definition)
     return { name: definition?.name ?? "", description: null, endpointUrl: "" };
   return definition;
@@ -320,6 +333,7 @@ function organizationCustomCatalogItem(
   workspaceId: string | null,
 ): EnabledMcpCapabilityRow["item"] {
   const definition = organizationMcpServerDefinition(connector.customDefinition);
+  const previousUrls = previousEndpointUrls(definition);
   return {
     id: connector.capabilityId,
     accountId: connector.accountId,
@@ -348,7 +362,7 @@ function organizationCustomCatalogItem(
     importBatchId: null,
     stale: false,
     staleAt: null,
-    metadata: {},
+    metadata: previousUrls.length ? { [PREVIOUS_ENDPOINT_URLS_KEY]: previousUrls } : {},
     createdAt: connector.createdAt,
     updatedAt: connector.updatedAt,
   };
@@ -436,12 +450,17 @@ function enabledMcpCapabilityServerFromRow(
     config.requireApproval,
     metadata.requireApproval,
   );
+  // Only a server someone added can have moved; a registry row never says so.
+  const identityUrl = item.workspaceId === null ? undefined : previousEndpointUrls(metadata)[0];
   return {
     capabilityId: item.id,
     id: mcpServerIdForCapability(item.id, metadata),
     name: item.name,
     ...(item.category ? { category: item.category } : {}),
     url: item.endpointUrl,
+    ...(identityUrl && identityUrl !== item.endpointUrl
+      ? { approvalIdentityUrl: identityUrl }
+      : {}),
     ...(allowedTools ? { allowedTools } : {}),
     ...(timeoutMs ? { timeoutMs } : {}),
     ...(cacheToolsList !== undefined ? { cacheToolsList } : {}),

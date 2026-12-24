@@ -24,6 +24,7 @@ import {
   mcpServerIdForCapability,
   removeCapabilityInstallation,
   upsertCapabilityCatalogItem,
+  withoutPreviousEndpointUrls,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { buildCapabilityCatalog, requireCatalogItem } from "./catalog";
@@ -168,7 +169,7 @@ export async function createCatalogItem(input: {
       ? input.payload.endpointUrl
       : null;
   const metadata = {
-    ...input.payload.metadata,
+    ...withoutPreviousEndpointUrls(input.payload.metadata),
     ...(dynamicsEndpoint ? { defaultConnectionOwnership: "personal" } : {}),
     ...(input.payload.kind === "mcp" &&
     input.payload.endpointUrl &&

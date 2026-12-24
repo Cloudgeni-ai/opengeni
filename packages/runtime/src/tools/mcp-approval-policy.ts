@@ -15,7 +15,7 @@ import {
 import { prefixedMcpToolName } from "../mcp-model-tool-name";
 import type { RuntimeMcpTool } from "../mcp/connection-credentials";
 import { PrefixedMcpServer } from "../mcp/prefixed-mcp-server";
-import { resolvedMcpConnectionId, sessionMcpApprovalConnectionId } from "../mcp/server-identity";
+import { mcpServerApprovalConnectionId, resolvedMcpConnectionId } from "../mcp/server-identity";
 import { DeferredPreparedMcpServer } from "../mcp/server-lifecycle";
 import {
   type ApprovalCapableAgent,
@@ -366,7 +366,7 @@ export function applyMcpApprovalPolicy(
         // identity is for its adapter, never a substitute for that identity.
         return server.connectionRef
           ? resolvedMcpConnectionId(server, resolvedMcpConnectionIds)
-          : sessionMcpApprovalConnectionId(server.id, server.url);
+          : mcpServerApprovalConnectionId(server);
       };
       return {
         prefix: prefixedMcpToolName(server.id, ""),

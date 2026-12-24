@@ -28,7 +28,12 @@ export {
   listCapabilityInstallations,
   getCapabilityInstallation,
 } from "./installations";
-export { resolveMcpApprovalRecommendation, requireApprovalWithFloor } from "./mcp-config";
+export {
+  previousEndpointUrls,
+  requireApprovalWithFloor,
+  resolveMcpApprovalRecommendation,
+  withoutPreviousEndpointUrls,
+} from "./mcp-config";
 export {
   type EnabledMcpCapabilityServer,
   listEnabledMcpCapabilityServers,
