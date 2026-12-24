@@ -23,6 +23,7 @@ import {
   type ProviderContextTokenSignal,
 } from "./compaction/token-estimates";
 import { hasModelGeneratedItem, type CompactionItem } from "./compaction/items";
+import { decideCompactionAtModelBoundary } from "./prepared-compaction-request";
 import { normalizeComputerCallAction, repairHistoryProtocolItems } from "./history-sanitizer";
 import { expandInteractionFamilyDisclosures } from "./lazy-tool-transport/family-disclosures";
 import { restoreGenericDispatchHistoryItem } from "./lazy-tool-transport/dispatch-history";
@@ -216,47 +217,58 @@ export function contextRobustnessFilterForSettings(
         instructionsTokens,
         toolSchemaTokens,
       };
-      if (await options.contextCompactionRequested?.()) {
-        throw new CompactionNeededError({
-          signalTokens,
-          thresholdTokens,
-          signalSource: boundProvider ? "provider" : "operator",
-          trigger: "operator",
-        });
-      }
-      if (boundProvider && signalTokens >= thresholdTokens) {
-        // A checkpoint can only replace the history since the newest one.
-        // When that is small, the rest of the request (instructions, tool
-        // schemas, kept messages, the current turn) is what keeps it over
-        // the trigger, and compacting would only take the model's newest
-        // work away from it, step after step. Send the request as it is;
-        // a provider overflow still compacts through its own recovery.
-        const newHistoryTokens = historyTokensSinceCheckpoint(
-          input as unknown as CompactionItem[],
-          estimateItem,
-        );
-        const declinedAt = options.automaticCompaction?.declinedAtNewHistoryTokens?.() ?? 0;
-        const deferred = newHistoryTokens < declinedAt + minimumNewHistoryTokens;
-        options.automaticCompaction?.onThresholdChecked?.(deferred);
-        if (!deferred) {
+      const decide = (operatorRequested: boolean | undefined): void => {
+        if (operatorRequested) {
           throw new CompactionNeededError({
             signalTokens,
             thresholdTokens,
-            signalSource: "provider",
-            newHistoryTokens,
+            signalSource: boundProvider ? "provider" : "operator",
+            trigger: "operator",
           });
         }
-      }
-      const historyFootprint =
-        options.historyFootprintCompaction?.storedFootprint?.() ??
-        imageFootprint(requestImageCount(input), imageThreshold);
-      if (historyFootprint) {
-        throw new CompactionNeededError({
-          signalTokens,
-          thresholdTokens,
-          signalSource: "history_footprint",
-          historyFootprint,
-        });
+        if (boundProvider && signalTokens >= thresholdTokens) {
+          // A checkpoint can only replace the history since the newest one.
+          // When that is small, the rest of the request (instructions, tool
+          // schemas, kept messages, the current turn) is what keeps it over
+          // the trigger, and compacting would only take the model's newest
+          // work away from it, step after step. Send the request as it is;
+          // a provider overflow still compacts through its own recovery.
+          const newHistoryTokens = historyTokensSinceCheckpoint(
+            input as unknown as CompactionItem[],
+            estimateItem,
+          );
+          const declinedAt = options.automaticCompaction?.declinedAtNewHistoryTokens?.() ?? 0;
+          const deferred = newHistoryTokens < declinedAt + minimumNewHistoryTokens;
+          options.automaticCompaction?.onThresholdChecked?.(deferred);
+          if (!deferred) {
+            throw new CompactionNeededError({
+              signalTokens,
+              thresholdTokens,
+              signalSource: "provider",
+              newHistoryTokens,
+            });
+          }
+        }
+        const historyFootprint =
+          options.historyFootprintCompaction?.storedFootprint?.() ??
+          imageFootprint(requestImageCount(input), imageThreshold);
+        if (historyFootprint) {
+          throw new CompactionNeededError({
+            signalTokens,
+            thresholdTokens,
+            signalSource: "history_footprint",
+            historyFootprint,
+          });
+        }
+      };
+      const requested = options.contextCompactionRequested?.();
+      // The host reads this from its database. In a run, the answer is awaited
+      // at the model boundary, beside that request's other checks.
+      if (
+        !(requested instanceof Promise) ||
+        !decideCompactionAtModelBoundary(() => requested.then(decide))
+      ) {
+        decide(await requested);
       }
     }
     return modelData.input === input ? modelData : { ...modelData, input };

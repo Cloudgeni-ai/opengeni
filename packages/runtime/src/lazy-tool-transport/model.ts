@@ -72,7 +72,7 @@ export class LazyToolModel implements Model {
       prepareLazyToolRequest(request, this.runtime),
       this.inner,
     );
-    rememberPreparedModelRequest(prepared);
+    await rememberPreparedModelRequest(prepared);
     const settleCapture = notifyModelRequestCapture(prepared);
     let response: ModelResponse;
     try {
@@ -112,7 +112,7 @@ export class LazyToolModel implements Model {
       prepareLazyToolRequest(request, this.runtime),
       this.inner,
     );
-    rememberPreparedModelRequest(prepared);
+    await rememberPreparedModelRequest(prepared);
     const settleCapture = notifyModelRequestCapture(prepared);
     let responseStartedPreparation = false;
     const decided = new EarlySearchDecisions(this.runtime, request.signal);
