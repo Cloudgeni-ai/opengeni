@@ -1,6 +1,8 @@
 import postgres from "postgres";
+import { assertDatabaseUrl, invalidConnectionSetting } from "@opengeni/config";
 import { databaseBootConnectOptions } from "./boot-connect";
 import type { RlsStrategy } from "./database";
+import { acquireUpgradeLock } from "./migration-upgrade-lock";
 import {
   classifyRoleRelationships,
   roleRelationshipsCatalogQuery,
@@ -123,8 +125,18 @@ export async function provisionRoles(
     commaSeparated(process.env.OPENGENI_TEMPORAL_DATABASES ?? "temporal,temporal_visibility")
   ).map((name) => validateIdentifier("temporalDatabases", name));
 
-  const sql = postgres(adminConnection, { max: 1, ...databaseBootConnectOptions(adminConnection) });
+  assertDatabaseUrl(adminConnection, "The admin database URL");
+  const sql: postgres.Sql = postgres(adminConnection, {
+    max: 1,
+    ...databaseBootConnectOptions(adminConnection),
+    // The lock below lives on this one connection, so never replace it.
+    max_lifetime: null,
+    onclose: () => void sql.end({ timeout: 0 }),
+  });
   try {
+    // An upgrade or another provisioning run changes the same grants, and
+    // PostgreSQL fails one of two overlapping changes.
+    await acquireUpgradeLock(sql, { label: "provision-roles" });
     // Converge PUBLIC drift even for dedicated-only/scoped provisioning. The
     // ordinary app grant below includes these policy predicates; dedicated
     // artifact roles must only receive their explicit entry points.
@@ -223,7 +235,7 @@ export async function provisionRoles(
       rlsStrategy,
     };
   } finally {
-    await sql.end();
+    await sql.end({ timeout: 5 });
   }
 }
 
@@ -541,7 +553,16 @@ function validateIdentifier(name: string, value: string): string {
 }
 
 function databaseUrlFor(value: string, database: string): string {
-  const url = new URL(value);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    // The error `new URL` throws repeats the value, password included.
+    throw invalidConnectionSetting(
+      "The admin database URL",
+      "must name a single host to set up the Temporal databases",
+    );
+  }
   url.pathname = `/${database}`;
   return url.toString();
 }
@@ -553,15 +574,20 @@ function databaseUrlFor(value: string, database: string): string {
 /** Command-line entry. Bundled release images call this explicitly; see
  * scripts/assemble-server-runtime.ts. */
 export async function runProvisionRolesCli(): Promise<void> {
-  const adminUrl =
-    process.env.OPENGENI_MIGRATIONS_DATABASE_URL ??
-    process.env.OPENGENI_DATABASE_ADMIN_URL ??
-    process.env.OPENGENI_DATABASE_URL;
+  const setting = (
+    [
+      "OPENGENI_MIGRATIONS_DATABASE_URL",
+      "OPENGENI_DATABASE_ADMIN_URL",
+      "OPENGENI_DATABASE_URL",
+    ] as const
+  ).find((name) => process.env[name] !== undefined);
+  const adminUrl = setting && process.env[setting];
   if (!adminUrl) {
     throw new Error(
       "OPENGENI_MIGRATIONS_DATABASE_URL, OPENGENI_DATABASE_ADMIN_URL, or OPENGENI_DATABASE_URL is required",
     );
   }
+  assertDatabaseUrl(adminUrl, setting);
   const result = await provisionRoles(adminUrl, {
     ...(process.env.OPENGENI_DB_SCHEMA?.trim()
       ? { targetSchema: process.env.OPENGENI_DB_SCHEMA.trim() }

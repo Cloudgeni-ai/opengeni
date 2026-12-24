@@ -1,4 +1,5 @@
 import { delay } from "./env-values";
+import { isInvalidConnectionSetting } from "../connection-url";
 import type { Settings } from "./schema";
 
 export type StartupRetryOptions = {
@@ -37,7 +38,11 @@ export async function retryStartupDependency<T>(
     try {
       return await operation();
     } catch (error) {
-      if (attempt >= attempts || options.shouldRetry?.(error) === false) {
+      if (
+        attempt >= attempts ||
+        isInvalidConnectionSetting(error) ||
+        options.shouldRetry?.(error) === false
+      ) {
         throw error;
       }
       const delayMs = Math.min(maxDelayMs, initialDelayMs * 2 ** (attempt - 1));

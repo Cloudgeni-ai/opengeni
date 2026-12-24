@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { databaseServiceName, plainApplicationName } from "./application-name";
 import {
+  assertDatabaseUrl,
   assertSandboxBackendNotRetired,
   assertUpgradeWorkloadsSandboxBackendNotRetired,
 } from "@opengeni/config";
@@ -735,6 +736,7 @@ export async function migrate(
   schema: string | undefined = process.env.OPENGENI_DB_SCHEMA?.trim() || undefined,
   runtimeOptions?: MigrationRuntimeOptions,
 ): Promise<void> {
+  assertDatabaseUrl(databaseUrl, migrationDatabaseUrlName(databaseUrl));
   const phase = parseMigrationPhase(runtimeOptions?.phase);
   const migrationsDir = runtimeOptions?.migrationsDirectory ?? SHIPPED_MIGRATIONS_DIRECTORY;
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
@@ -866,6 +868,15 @@ export async function migrate(
   }
 }
 
+/** The setting a migration URL came from; a host passes its own admin connection. */
+function migrationDatabaseUrlName(databaseUrl: string): string {
+  const name =
+    process.env.OPENGENI_MIGRATIONS_DATABASE_URL === undefined
+      ? "OPENGENI_DATABASE_URL"
+      : "OPENGENI_MIGRATIONS_DATABASE_URL";
+  return process.env[name] === databaseUrl ? name : "The migration database URL";
+}
+
 /**
  * SDK entry point (Step I): run the migration chain over a host-supplied admin
  * connection string against an explicit target schema. This is the embedded
@@ -954,6 +965,7 @@ export async function planMigrations(
   schema: string | undefined = process.env.OPENGENI_DB_SCHEMA?.trim() || undefined,
   migrationsDir = SHIPPED_MIGRATIONS_DIRECTORY,
 ): Promise<MigrationPlan> {
+  assertDatabaseUrl(databaseUrl, migrationDatabaseUrlName(databaseUrl));
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
   const sql = postgres(databaseUrl, {
     max: 1,

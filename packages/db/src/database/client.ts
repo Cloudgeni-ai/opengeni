@@ -1,5 +1,5 @@
 import postgres from "postgres";
-import type { Settings } from "@opengeni/config";
+import { assertDatabaseUrl, type Settings } from "@opengeni/config";
 import { sql } from "drizzle-orm";
 import type { PgDatabase, PgTransactionConfig } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -1008,6 +1008,8 @@ function preparingUnsafe<T extends PostgresSql>(
 }
 
 export function createDb(databaseUrl: string, options: CreateDbOptions = {}): DbClient {
+  assertDatabaseUrl(databaseUrl);
+  assertDatabaseUrl(options.notificationDatabaseUrl, "The database notification URL");
   const serviceName = databaseServiceName(options.serviceName);
   const preparedStatements =
     options.preparedStatements ?? defaultDatabasePreparedStatements(databaseUrl);

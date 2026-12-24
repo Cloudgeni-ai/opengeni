@@ -9,6 +9,7 @@ import { startAccountDeletionDispatch } from "./account-deletion";
 import { checkDefaultOrganizationAtStartup } from "./auth/default-organization";
 import {
   dbSearchPath,
+  assertConnectionSettings,
   getSettings,
   resolveFirstPartyDelegationVerificationSecrets,
   resolveNatsCalloutConfig,
@@ -361,6 +362,7 @@ export async function startApi(options: StartApiOptions = {}) {
   const settings = options.settings ?? getSettings();
   const observability =
     options.observability ?? createObservability(settings, { component: "api" });
+  assertConnectionSettings(settings);
   // Amazon Bedrock: list the Claude models the account offers before serving.
   await startBedrockModelDiscovery(settings, {
     onError: (error) =>
