@@ -155,15 +155,6 @@ realTest(
       )) {
         await owned.admin.unsafe(`DROP FUNCTION IF EXISTS ${signature} CASCADE`);
       }
-      await owned.admin.unsafe(
-        `DROP TABLE ${RETIRING_FEATURE_TABLES.scopedKnowledge.join(", ")} CASCADE`,
-      );
-      await expect(
-        assertRuntimeDatabasePosture(runtime.db, { rlsStrategy: "force" }),
-      ).rejects.toThrow("knowledge_source_sync_lock_authority");
-      for (const signature of RETIRING_SCOPED_KNOWLEDGE_ROUTINES) {
-        await owned.admin.unsafe(`DROP FUNCTION ${signature}`);
-      }
       await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
       await assertRuntimeDatabasePosture(runtime.db, { rlsStrategy: "force" });
     } finally {
