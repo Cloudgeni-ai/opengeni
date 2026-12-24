@@ -71,6 +71,18 @@ it does not carry these NATS control requests. Codemode's NATS dispatch is only
 a wake-up for its PostgreSQL operation journal; clients re-notify the same
 operation, and the worker claims that row before execution.
 
+An open socket does not prove that its other end is there: sleep, a network
+change or a lost NAT mapping leaves it looking healthy. The agent therefore asks
+the server behind each control connection for an answer and redials after about
+a minute of silence, or about 15 seconds when the machine just slept. Any byte
+received counts as an answer. A large reply that may still be leaving earns more
+time, up to four minutes of silence. A dial has 60
+seconds to finish on an enrolled machine. Terminal, browser and desktop streams
+ping the relay the same way, but only treat silence as a loss once that relay
+has answered a ping, so an older relay is never dropped for not answering. While
+a terminal viewer is slow the relay stops reading the agent, so it also pings the
+agent every 15 seconds to show that it is still there.
+
 For control reply recovery, a read-only ping obtains a batch of 64 single-use
 tokens and negotiates the NATS response header `Opengeni-Control-Replay: 2`.
 The caller caches them by authenticated bus and exact process subject, including

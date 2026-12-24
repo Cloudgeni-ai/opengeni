@@ -761,15 +761,17 @@ describe("work that is left after the person lost access", () => {
     expect(await stored()).toHaveLength(0);
   });
 
-  test("a new chat in their name starts without anything private", async () => {
+  // The agent can no longer start one for them (apps/api/test/
+  // turn-person-permissions-postgres.test.ts); a process of an earlier release
+  // still can during a rollout.
+  test("a new chat in their name that exists already doesn't start", async () => {
     const o = await organization();
     await o.change("suspend");
-    const { opening } = await openChat(o, "their own");
-    const sent = JSON.stringify(opening.input);
-    expect(sent).toContain("FIRST_QUESTION");
-    expect(sent).toContain("shared-checklist");
-    expect(sent).not.toContain("private-notes");
-    expect(sent).not.toContain("PRIVATE_RULE");
+    const refused = await openChat(o, "their own").catch((error: unknown) => error);
+    expect(refused).toMatchObject({
+      type: "OpenGeniPreClaimFailure",
+      details: [{ disposition: "blocked", reason: "initiator_membership_required" }],
+    });
   });
 
   test.each(["goal", "child result"] as const)(

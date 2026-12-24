@@ -44,6 +44,7 @@ import {
   runtimeDatabaseReadyCheck,
   type Database,
   type EventOccurrenceToStart,
+  settleSubscriptionRefreshes,
 } from "@opengeni/db";
 import {
   createControlRequestSigner,
@@ -929,6 +930,9 @@ export async function startApi(options: StartApiOptions = {}) {
         // get what is left of the drain budget, so the process still exits
         // within its shutdown grace.
         settleDeferredManagedAuthEmails(httpDrainDeadline - (Date.now() - httpDrainStartedAt)),
+        // A subscription token refresh outlives the request that started it,
+        // and only this process holds the new token until it is stored.
+        settleSubscriptionRefreshes(httpDrainDeadline - (Date.now() - httpDrainStartedAt)),
       ]);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);

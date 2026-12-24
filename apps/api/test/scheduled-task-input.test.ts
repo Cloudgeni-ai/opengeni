@@ -9,6 +9,7 @@ import {
   scheduledTaskCreateToolValidation,
   scheduledTaskUpdateToolValidation,
   withResolvedScheduledTaskAgent,
+  withScheduledTaskOverlapChoice,
 } from "../src/mcp/scheduled-task-input";
 
 const sessionId = "00000000-0000-4000-8000-000000000001";
@@ -20,6 +21,32 @@ const message = {
 } as const;
 
 describe("conversational scheduling input", () => {
+  test("interrupting a busy chat is its own choice, off unless asked for", () => {
+    // One field for the agent; the contract's own flag isn't a second way.
+    const shape = scheduledTaskCreateToolInput().shape;
+    expect(shape).not.toHaveProperty("steersAnyTurn");
+    expect(shape.overlapPolicy.description).toContain("interrupt: like steer, but whoever");
+    expect(resolveScheduledTaskCreateInput({ ...message }, sessionId)).not.toHaveProperty(
+      "steersAnyTurn",
+    );
+    expect(
+      resolveScheduledTaskCreateInput({ ...message, overlapPolicy: "interrupt" }, sessionId),
+    ).toMatchObject({ runMode: "existing_session", overlapPolicy: "steer", steersAnyTurn: true });
+    // An edit that names another choice ends interrupting; one that names none leaves it.
+    expect(withScheduledTaskOverlapChoice({ overlapPolicy: "interrupt" })).toEqual({
+      overlapPolicy: "steer",
+      steersAnyTurn: true,
+    });
+    expect(withScheduledTaskOverlapChoice({ overlapPolicy: "steer" })).toEqual({
+      overlapPolicy: "steer",
+      steersAnyTurn: false,
+    });
+    expect(withScheduledTaskOverlapChoice({ name: "New name" })).toEqual({ name: "New name" });
+    expect(
+      scheduledTaskUpdateToolValidation().safeParse({ overlapPolicy: "interrupt" }).success,
+    ).toBe(true);
+  });
+
   test("an update can change the agent by name; the tool sends agentConfigPatch.agentId", async () => {
     const agentId = "00000000-0000-4000-8000-0000000000aa";
     const validation = scheduledTaskUpdateToolValidation();
@@ -186,8 +213,14 @@ describe("conversational scheduling input", () => {
 
   test("each overlap choice is explained, and new automations steer by default", () => {
     const overlap = scheduledTaskCreateToolInput().shape.overlapPolicy;
-    expect(overlap.unwrap().options).toEqual(["allow_concurrent", "skip", "buffer_one", "steer"]);
-    for (const value of ["buffer_one", "allow_concurrent", "skip", "steer"])
+    expect(overlap.unwrap().options).toEqual([
+      "allow_concurrent",
+      "skip",
+      "buffer_one",
+      "steer",
+      "interrupt",
+    ]);
+    for (const value of ["buffer_one", "allow_concurrent", "skip", "steer", "interrupt"])
       expect(overlap.description).toContain(value);
     expect(overlap.description).toContain("steer (the default)");
 

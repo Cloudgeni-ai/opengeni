@@ -35,7 +35,13 @@ pub(crate) fn take(capacity: &mut Capacity, arriving: &[Arriving], now_ms: u64) 
             .reclaimable_memory_mib
             .saturating_sub(place.memory_mib - from_free);
         capacity.free_cpu_millis = capacity.free_cpu_millis.saturating_sub(place.cpu_millis);
-        capacity.free_disk_mib = capacity.free_disk_mib.saturating_sub(place.disk_mib);
+        // Kept only in what is free, but the host may have used that since:
+        // the sandbox then ends checkpoints there, as any wake does.
+        let from_free = place.disk_mib.min(capacity.free_disk_mib);
+        capacity.free_disk_mib -= from_free;
+        capacity.checkpoint_disk_mib = capacity
+            .checkpoint_disk_mib
+            .saturating_sub(place.disk_mib - from_free);
     }
 }
 

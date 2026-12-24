@@ -1681,9 +1681,9 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
   });
 
   test("D-33 opposite-direction placements serialize with pin, refresh, disconnect and request reservation", async () => {
-    const { withSubscriptionCoreRefreshLock } =
+    const { claimSubscriptionCoreTurnRefresh } =
       await import("../src/subscription-core-placement-world");
-    const { persistSubscriptionCoreRefresh } = await import("../src/subscription-core-repository");
+    const { withSubscriptionRefreshLease } = await import("../src/subscription-core/refresh-lease");
     const { disconnectSubscriptionCoreConnection } =
       await import("../src/subscription-core/connections");
     const org = await fixture.organization();
@@ -1701,7 +1701,7 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
     const left = { ...(await fixture.turn(org)), models: catalog };
     const right = { ...(await fixture.turn(org, { model: reverseModel })), models: catalog };
     // Existing own home leases let a physical reservation and a real refresh
-    // race the switch. No provider I/O: the refresh callback persists a local fixture.
+    // race the switch. No provider I/O: the exchange answers with a local fixture.
     await withSubscriptionCoreAcceptedTurn(fixture.client.db, left.identity, (tx) =>
       acquireSubscriptionTurnLease(tx, {
         ...left.identity,
@@ -1735,25 +1735,37 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
       place(fixture.client.db, home, left),
       place(fixture.client.db, target, right),
       fixture.pin(org, left, target.adapter.provider, destination, "target/model"),
-      withSubscriptionCoreRefreshLock(
+      withSubscriptionRefreshLease(
         fixture.client.db,
-        target,
         {
-          ...refreshing.identity,
+          provider: target.adapter.provider,
+          accountId: org.accountId,
+          workspaceId: refreshing.identity.workspaceId,
           connectionId: destination,
-          holderId: refreshing.holderId,
-          generation: refreshing.executionGeneration,
         },
-        (tx, credential) =>
-          persistSubscriptionCoreRefresh(tx, {
-            ...refreshing.identity,
-            provider: target.adapter.provider,
-            connectionId: destination,
-            expectedRefreshGeneration: credential.refreshGeneration,
-            credentialEncrypted: encryptEnvironmentValue(Buffer.alloc(32, 73), "fixture-rotated"),
-            expiresAt: null,
-            lastRefreshAt: new Date(),
-          }),
+        1,
+        (request) =>
+          claimSubscriptionCoreTurnRefresh(
+            fixture.client.db,
+            target,
+            {
+              ...refreshing.identity,
+              connectionId: destination,
+              holderId: refreshing.holderId,
+              generation: refreshing.executionGeneration,
+            },
+            request,
+          ),
+        {
+          exchange: async () => encryptEnvironmentValue(Buffer.alloc(32, 73), "fixture-rotated"),
+          record: (settle, credentialEncrypted) =>
+            settle.persist({
+              credentialEncrypted,
+              expiresAt: null,
+              refreshedAt: new Date(),
+              planType: null,
+            }),
+        },
       ),
       disconnectSubscriptionCoreConnection(fixture.client.db, target, {
         accountId: org.accountId,
@@ -1788,7 +1800,7 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
     });
     expect(raced[3]).toMatchObject({
       status: "fulfilled",
-      value: { status: "completed", value: true },
+      value: { status: "completed", recorded: true },
     });
     expect(raced[4]).toMatchObject({ status: "fulfilled", value: { outcome: "removed" } });
     expect(await fixture.binding(left, target.adapter.provider)).toMatchObject({

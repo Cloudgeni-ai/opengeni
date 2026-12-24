@@ -48,7 +48,7 @@ export function assertDatabaseUrl(url: string | undefined, name?: string): void 
   if (misreadsCredentials(url) || !driverCanParse(url)) {
     throw invalidConnectionSetting(
       name ?? databaseUrlSetting(url),
-      "is not a valid postgres:// URL. Percent-encode special characters in the user name and password",
+      "is not a valid postgres:// URL. Percent-encode special characters in the user name and password. A database name containing @ can also cause this",
     );
   }
 }

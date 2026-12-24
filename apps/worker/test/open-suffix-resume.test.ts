@@ -307,6 +307,7 @@ describe("open suffix approval results", () => {
       toolName?: string;
       question?: OpenSuffixPendingToolCall["mcpInputRequest"];
       recordStart?: () => Promise<{ accepted: boolean; started: boolean }>;
+      startRecorded?: boolean;
     } = {},
   ) {
     const log: string[] = [];
@@ -344,6 +345,7 @@ describe("open suffix approval results", () => {
       resultItem: null,
       modelToolOutputTruncationTokens: null,
       ...(input.question ? { mcpInputRequest: input.question } : {}),
+      ...(input.startRecorded ? { startRecorded: true } : {}),
     } satisfies OpenSuffixPendingToolCall;
     return {
       calls,
@@ -451,6 +453,43 @@ describe("open suffix approval results", () => {
     });
     await expect(lost.resume("approve")).rejects.toThrow("connection lost");
     expect([...replaced.calls, ...startedBefore.calls, ...lost.calls]).toEqual([]);
+  });
+
+  test("a call whose tool is gone says it was not run only when no attempt started it", async () => {
+    const eventText = async (each: ReturnType<typeof fixture>, decision: string) => {
+      const result = finished(await each.resume(decision));
+      return { text: JSON.stringify(result), recovery: result.recovery };
+    };
+    const never = await eventText(fixture({ toolName: "removed_tool" }), "approve");
+    expect(never.text).toContain("This call was not run, so nothing was sent or changed.");
+    const startedBefore = await eventText(
+      fixture({
+        toolName: "removed_tool",
+        startRecorded: true,
+        recordStart: async () => ({ accepted: true, started: false }),
+      }),
+      "approve",
+    );
+    expect(startedBefore.text).not.toContain("This call was not run");
+    expect(startedBefore.recovery).toMatchObject({ outcome: "unknown" });
+    // The record proves the provider was never reached, so nothing happened.
+    const neverBegan = await eventText(
+      fixture({ toolName: "removed_tool", startRecorded: true }),
+      "approve",
+    );
+    expect(neverBegan.text).toContain("This call was not run");
+    // Its server ran up to a question: only its end is certain.
+    for (const decision of ["approve", "reject"]) {
+      const asked = await eventText(fixture({ toolName: "removed_tool", question }), decision);
+      expect(asked.text).toContain("This call could not continue.");
+      expect(asked.text).not.toContain("This call was not run");
+    }
+    const replaced = fixture({
+      toolName: "removed_tool",
+      startRecorded: true,
+      recordStart: async () => ({ accepted: false, started: false }),
+    });
+    expect(await replaced.resume("approve")).toEqual({ cancelled: true });
   });
 
   test("explicit ordinary rejection states only that this proposed call was not executed", async () => {

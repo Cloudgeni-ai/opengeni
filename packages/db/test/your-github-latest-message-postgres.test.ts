@@ -172,7 +172,7 @@ async function openChat(beside?: Scope, createdBy?: { agent: Agent; github: GitH
     );
     return accepted.turnId;
   };
-  const claim = async () => {
+  const claim = async (personalGitHubPartialAccess = false) => {
     const attemptId = crypto.randomUUID();
     const workflowRunId = crypto.randomUUID();
     const dispatchId = crypto.randomUUID();
@@ -183,6 +183,7 @@ async function openChat(beside?: Scope, createdBy?: { agent: Agent; github: GitH
       attemptId,
       dispatchId,
       trigger: { kind: "next" },
+      personalGitHubPartialAccess,
     });
     if (result.action !== "claimed") throw new Error(`Not claimed: ${result.reason}`);
     // The worker records the start once the turn is admitted.
@@ -208,8 +209,8 @@ async function openChat(beside?: Scope, createdBy?: { agent: Agent; github: GitH
       }),
     ).toMatchObject({ action: "settled" });
   /** Runs what is next to its end. */
-  const run = async () => {
-    const claimed = await claim();
+  const run = async (personalGitHubPartialAccess = false) => {
+    const claimed = await claim(personalGitHubPartialAccess);
     await settle(claimed);
     return claimed.turn;
   };
@@ -367,9 +368,9 @@ async function withRepository(chat: Chat) {
     where id = ${chat.sessionId}`;
   const steer = await callerAgent(chat);
   /** What a machine turn for the chat's own person runs with. */
-  const machineTurn = async () => {
+  const machineTurn = async (personalGitHubPartialAccess = false) => {
     await steer();
-    const turn = await chat.run();
+    const turn = await chat.run(personalGitHubPartialAccess);
     expect(turn).toMatchObject({ source: "system", initiatingHumanSubjectId: chat.subjectId });
     return turn.personalConnectionDelegations;
   };
@@ -429,6 +430,23 @@ describe("a machine turn's Your GitHub follows the person's latest message", () 
     await message(null);
     expect(await machineTurn()).toEqual([]);
     expect(await machineTurn()).toEqual([]);
+  });
+
+  test("covering one of two repositories, it is kept for that one once the setting is on", async () => {
+    const { chat, github, machineTurn, message } = await repositoryChat();
+    await message(github);
+    const second = {
+      ...repository,
+      uri: "https://github.com/octocat/second-repository",
+      repositoryId: "2",
+    };
+    await shared.admin`update sessions set resources = ${shared.admin.json([repository, second])}
+      where id = ${chat.sessionId}`;
+    expect(await machineTurn()).toEqual([]);
+    expect(await machineTurn(true)).toEqual([github]);
+    // Left out of the latest message, it is not brought back.
+    await message(null);
+    expect(await machineTurn(true)).toEqual([]);
   });
 
   test("changed several times without a machine turn between", async () => {
