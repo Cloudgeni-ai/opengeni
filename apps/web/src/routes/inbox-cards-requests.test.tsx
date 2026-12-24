@@ -10,7 +10,8 @@ const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");
 const { DecisionDeck } = await import("@opengeni/react/app/components/decision-cards/deck");
-const { DecisionStackStore } = await import("@opengeni/react/decision-cards-model");
+const { DecisionStackStore, decisionCardPriority } =
+  await import("@opengeni/react/decision-cards-model");
 const {
   createDecisionCardsFixture,
   DECISION_CARDS_FIXTURE_SUBJECT,
@@ -242,6 +243,32 @@ test("one workspace alone, and back to all of them", async () => {
   await until(() => elsewhereButton() !== undefined);
   await actRun(() => elsewhereButton()!.click());
   expect(store.getSnapshot()).toMatchObject({ only: null, elsewhere: 0 });
+});
+
+test("the person's own priority moves a card, and it stays on screen", async () => {
+  const { store } = await open("everything");
+  const moved = store.getSnapshot().waiting.find((each) => each.priorityReason)!;
+  await actRun(() => store.show(moved.id));
+  await until(() => heading() === moved.title);
+  const level = () => card().querySelector<HTMLElement>('[aria-label^="Priority: "]')!;
+  await actRun(() => {
+    level().focus();
+    level().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  // The agent that moved it said why.
+  await until(() => document.querySelector("[role=menu]") !== null);
+  expect(document.querySelector("[role=menu]")!.textContent).toContain(
+    `Moved by an agent: ${moved.priorityReason!.because}`,
+  );
+  await press("Good to know1");
+  await until(() => level()?.getAttribute("aria-label") === "Priority: Good to know");
+  expect(heading()).toBe(moved.title);
+  await until(() => document.querySelector("[role=menu]") === null);
+  // Now among the last, with the person's own level and no agent's reason.
+  const { waiting } = store.getSnapshot();
+  const at = waiting.findIndex((each) => each.id === moved.id);
+  expect(waiting[at]).toMatchObject({ priority: 1, priorityReason: null });
+  expect(waiting.slice(0, at).every((each) => decisionCardPriority(each) > 1)).toBe(true);
 });
 
 test("something pressing is told about without taking the screen", async () => {

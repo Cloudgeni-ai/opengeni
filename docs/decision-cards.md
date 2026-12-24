@@ -197,8 +197,11 @@ dates. Screens only draw it.
   app says how many cards have any, and deletes them.
 - The stack is read with the inbox. Where nobody has cards on, a timer asks only
   every five minutes, and a hint that something changed asks at once.
-- What isn't a card yet (tool approvals, questions, notifications) stays one tap
-  away and says so above the cards.
+- An agent's question, an approval, access it needs and a paused chat stand in the
+  stack in their chat's own form, with that form's buttons. An answer in either
+  place settles both. Approvals take buttons only, never a swipe or a key.
+- What isn't a card (finished replies, billing, notifications) stays one tap away
+  and says so above the cards. Nothing counts twice.
 
 The phone app's Inbox is the stack where cards are on
 (`packages/react-native/src/decision-cards/`, `apps/mobile/app/inbox.tsx`). A
@@ -213,7 +216,7 @@ The web Inbox is the same stack
 room. It takes keys as well, but none while the person is writing or a dialog
 is open. A finger can swipe, a mouse can't, so text can be selected. The
 sidebar's Inbox count and the desktop app's Dock count are the decisions that
-wait plus what isn't a card yet. The desktop app notifies on the same terms as
+wait, requests included, plus what isn't a card. The desktop app notifies on the same terms as
 a phone; a click on the notification opens the card. The ui-kit's "Decision
 cards" page shows every state over fixture data.
 
@@ -221,8 +224,8 @@ A chat says in its own timeline what its agent asked and what the person
 answered (`packages/react/src/timeline/projection/decision-cards.ts`), on web and
 phone. The line opens the card while it still waits for the person reading it.
 
-Two settings: a workspace admin turns cards on under the workspace's General
-settings, and each person picks who keeps their order under Preferences.
+One setting: a workspace admin turns cards on under the workspace's General
+settings.
 
 ## The agent's tool
 

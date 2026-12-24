@@ -1,0 +1,7 @@
+---
+"@opengeni/react": minor
+"@opengeni/react-native": minor
+"@opengeni/sdk": patch
+---
+
+Where a workspace has decision cards on, the phone, web and desktop Inbox shows an agent's questions, approvals, access requests and paused chats in the same stack as its cards, each in its chat's own form. An answer in the stack or in the chat settles both. Approvals take buttons only. A person can filter the stack to one workspace, change a card's priority, and change what an agent assumed. A chat says that nobody answered a card in time instead of that a wait ended. Chats and workspaces without cards look as before.
