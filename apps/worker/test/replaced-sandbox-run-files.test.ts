@@ -32,6 +32,7 @@ const IMAGE_ATTEMPT = "44444444-4444-4444-8444-44444444e111";
 const GROUP = "66666666-6666-4666-8666-6666666666e5";
 const GIT_BINDING = "gitlab/app";
 const OLD_BINDING = "gitlab/old";
+const ATTACHED_BINDING = "gitlab/attached";
 const IMAGE_VALUE = "value-from-the-image";
 
 const gitlabRepo: Extract<ResourceRef, { kind: "repository" }> = {
@@ -40,6 +41,11 @@ const gitlabRepo: Extract<ResourceRef, { kind: "repository" }> = {
   ref: "main",
   provider: "gitlab",
   credentialBindingId: GIT_BINDING,
+};
+const attachedRepo: typeof gitlabRepo = {
+  ...gitlabRepo,
+  uri: "https://gitlab.com/acme/attached.git",
+  credentialBindingId: ATTACHED_BINDING,
 };
 const turnRow = {
   id: TURN,
@@ -77,7 +83,7 @@ mock.module("@opengeni/db", () => ({
   resolveWorkspaceCredentialProvider: async (...args: Parameters<typeof realProvider>) =>
     args[1].workspaceId === WORKSPACE ? null : await realProvider(...args),
   getSessionResourcesForAuthority: async (...args: Parameters<typeof realResources>) =>
-    args[1] === WORKSPACE ? [gitlabRepo] : await realResources(...args),
+    args[1] === WORKSPACE ? [gitlabRepo, attachedRepo] : await realResources(...args),
   getSessionTurnForAttempt: async (...args: Parameters<typeof realTurn>) =>
     args[1] === WORKSPACE ? turnRow : await realTurn(...args),
   getSessionAuthorityProjection: async (...args: Parameters<typeof realProjection>) =>
@@ -183,6 +189,7 @@ async function startTurn(
   options: {
     runCredentials?: boolean;
     git?: boolean;
+    gitExpiresInMs?: number;
     signal?: AbortSignal;
     rotation?: AbortController;
     sessionState?: Record<string, unknown>;
@@ -192,8 +199,11 @@ async function startTurn(
   const source = {
     run: "run-value-1",
     git: "git-value-1",
+    gitExpiresInMs: options.gitExpiresInMs ?? 60 * 60_000,
     /** Awaited by each request for run credentials. */
     runReady: Promise.resolve(),
+    /** Awaited by each request for a Git token. */
+    gitReady: Promise.resolve(),
   };
   const repositories = options.git === false ? [] : [gitlabRepo];
   const context = createTurnContext({ settings, cancellationRequestedAt: null });
@@ -233,14 +243,18 @@ async function startTurn(
     db: {},
     observability: createObservability(settings, { component: "worker" }),
     connectionCredentials: {
-      gitCredentials: async (request: GitCredentialsRequest) => ({
-        token: source.git,
-        expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
-        workspaceId: request.workspaceId,
-        credentialBindingId: request.credentialBindingId,
-        provider: request.provider,
-        providerHost: request.providerHost,
-      }),
+      gitCredentials: async (request: GitCredentialsRequest) => {
+        const token = source.git;
+        await source.gitReady;
+        return {
+          token,
+          expiresAt: new Date(Date.now() + source.gitExpiresInMs).toISOString(),
+          workspaceId: request.workspaceId,
+          credentialBindingId: request.credentialBindingId,
+          provider: request.provider,
+          providerHost: request.providerHost,
+        };
+      },
       ...(options.runCredentials === false
         ? {}
         : {
@@ -315,7 +329,7 @@ async function startTurn(
 }
 type Turn = Awaited<ReturnType<typeof startTurn>>;
 
-/** The replacement as its image left it: an earlier attempt's files, of someone else. */
+/** The replacement as its image left it: an earlier attempt's files. */
 async function restoreImage(turn: Turn, box: Box) {
   await realRuntime.materializeRunCredentials(
     box.session as never,
@@ -367,6 +381,9 @@ function gate() {
 }
 
 const operationIs = (operation: string) => mutations.at(-1)?.operation === operation;
+
+const operationsNamed = (operation: string) =>
+  mutations.filter((entry) => entry.operation === operation).length;
 
 describe("a sandbox replaced from a whole-machine image during a turn", () => {
   test("holds this turn's files before the next command, and renewals follow it", async () => {
@@ -464,6 +481,27 @@ describe("a sandbox replaced from a whole-machine image during a turn", () => {
     await expectTurnFiles(turn, second, "run-value-2", "git-value-1");
   }, 60_000);
 
+  test("ignores a Git token the replaced sandbox's renewal gets too late", async () => {
+    const first = makeBox("box-1");
+    const second = makeBox("box-2");
+    const turn = await startTurn(first);
+    await restoreImage(turn, second);
+    const late = gate();
+    turn.source.gitReady = late.opened;
+    turn.source.git = "git-value-late";
+    const renewal = turn.context.renewals.gitCredentialRenewals[0]!.refreshNow();
+    second.before.exec = async () => {
+      if (!operationIs("gitCredentialRenewal")) return;
+      second.before.exec = null;
+      late.open();
+      await Bun.sleep(50);
+    };
+    await replaceWith(turn, second, 2);
+    await renewal;
+    expect(await first.holding("git-value-late")).toEqual([]);
+    await expectTurnFiles(turn, second, "run-value-1", "git-value-1");
+  }, 60_000);
+
   test("is replaced again, also while the first replacement is prepared", async () => {
     const boxes = ["box-1", "box-2", "box-3", "box-4"].map(makeBox);
     const [first, second, third, fourth] = boxes as [Box, Box, Box, Box];
@@ -521,10 +559,13 @@ describe("a sandbox replaced from a whole-machine image during a turn", () => {
       const turn = await startTurn(first, { signal: cancel.signal, rotation });
       await restoreImage(turn, second);
       let written = false;
+      let clearedAtEnd: unknown;
       second.before.exec = () => {
         if (!operationIs("runCredentialMaterialization")) return;
         second.before.exec = null;
         written = true;
+        // Finalization clears this one; the replacement is not the turn's yet.
+        clearedAtEnd = turn.context.renewals.runCredentialSession;
         if (end === "cancelled") {
           cancel.abort(new Error("stopped by the person"));
           return;
@@ -541,6 +582,7 @@ describe("a sandbox replaced from a whole-machine image during a turn", () => {
       };
       await expect(replaceWith(turn, second, 2)).rejects.toThrow();
       expect(written).toBe(true);
+      expect(clearedAtEnd).toBe(first.session);
       expectPublished(turn, first, 1);
       expect(await turn.commandSees(second)).not.toContain("run-value-1");
       expect(await second.holding("run-value-1")).toEqual([]);
@@ -577,9 +619,15 @@ describe("a sandbox replaced from a whole-machine image during a turn", () => {
     await replaceWith(turn, second, 2);
     first.commands.length = 0;
     turn.source.git = "git-value-2";
-    await turn.prepared.attachGitCredentialRenewal(first.session as never, undefined, undefined, {
-      refreshNow: true,
-    });
+    const loops = turn.context.renewals.gitCredentialRenewals;
+    await turn.prepared.attachGitCredentialRenewal(
+      first.session as never,
+      await turn.prepared.startRunGitCredentialsMint(),
+      undefined,
+      { refreshNow: true },
+    );
+    expect(turn.context.renewals.gitCredentialRenewals).toHaveLength(1);
+    expect(turn.context.renewals.gitCredentialRenewals).not.toEqual(loops);
     await turn.prepared.attachRunCredentialRenewal(
       first.session as never,
       turn.prepared.initialRunCredentialMaterial,
@@ -588,6 +636,192 @@ describe("a sandbox replaced from a whole-machine image during a turn", () => {
     expect(first.commands).toEqual([]);
     expect(turn.context.renewals.runCredentialSession).toBe(second.session as never);
     await expectTurnFiles(turn, second, "run-value-1", "git-value-2");
+  }, 60_000);
+
+  for (const during of [
+    "gitCredentialRenewal",
+    "codemodeTokenRenewal",
+    "runCredentialMaterialization",
+  ]) {
+    test(`holds credentials for a repository attached during its ${during}`, async () => {
+      const first = makeBox("box-1");
+      const second = makeBox("box-2");
+      const turn = await startTurn(first);
+      await turn.renewAll();
+      await restoreImage(turn, second);
+      const writing = gate();
+      const release = gate();
+      second.before.exec = async () => {
+        if (!operationIs(during)) return;
+        second.before.exec = null;
+        writing.open();
+        await release.opened;
+      };
+      const replacement = replaceWith(turn, second, 2);
+      await writing.opened;
+      // As same-turn-repository-attach.ts does when its clone fails.
+      first.failing.when = () => true;
+      turn.source.git = "git-value-attached";
+      const minted = await turn.prepared.mintGitCredentialsForAttachedRepository(attachedRepo);
+      expect(minted?.bindings).toHaveLength(2);
+      const attached = turn.prepared.attachGitCredentialRenewal(
+        first.session as never,
+        minted,
+        undefined,
+        { refreshNow: true },
+      );
+      release.open();
+      await Promise.all([replacement, attached]);
+      expectPublished(turn, second, 2);
+      await expectTurnFiles(turn, second, "run-value-1", "git-value-attached");
+      expect(readFileSync(turn.gitFile(second, ATTACHED_BINDING), "utf8")).toBe(
+        "git-value-attached",
+      );
+
+      // One loop for each binding, and both follow the replacement.
+      expect(turn.context.renewals.gitCredentialRenewals).toHaveLength(2);
+      turn.source.git = "git-value-2";
+      await turn.renewAll();
+      await expectTurnFiles(turn, second, "run-value-1", "git-value-2");
+      expect(readFileSync(turn.gitFile(second, ATTACHED_BINDING), "utf8")).toBe("git-value-2");
+    }, 60_000);
+  }
+
+  test("is not renewed when it fails after a repository was attached", async () => {
+    const first = makeBox("box-1");
+    const second = makeBox("box-2");
+    const turn = await startTurn(first);
+    await restoreImage(turn, second);
+    second.before.exec = async () => {
+      if (!operationIs("runCredentialMaterialization")) return;
+      second.before.exec = null;
+      await turn.prepared.mintGitCredentialsForAttachedRepository(attachedRepo);
+      second.failing.when = () => operationIs("gitCredentialRenewal");
+    };
+    await expect(replaceWith(turn, second, 2)).rejects.toThrow();
+    expectPublished(turn, first, 1);
+    second.commands.length = 0;
+    await turn.renewAll();
+    expect(second.commands).toEqual([]);
+  }, 60_000);
+
+  test("gets a repository's new credentials before anything renewed them", async () => {
+    const first = makeBox("box-1");
+    const second = makeBox("box-2");
+    const turn = await startTurn(first);
+    turn.source.git = "git-value-2";
+    await turn.renewAll();
+    await restoreImage(turn, second);
+    turn.source.git = "git-value-attached";
+    await turn.prepared.mintGitCredentialsForAttachedRepository(attachedRepo);
+    await replaceWith(turn, second, 2);
+    await expectTurnFiles(turn, second, "run-value-1", "git-value-attached");
+  }, 60_000);
+
+  test("does not renew again what was renewed since a repository was attached", async () => {
+    const first = makeBox("box-1");
+    const second = makeBox("box-2");
+    const turn = await startTurn(first);
+    await restoreImage(turn, second);
+    turn.source.gitExpiresInMs = 60_000;
+    const minted = await turn.prepared.mintGitCredentialsForAttachedRepository(attachedRepo);
+    turn.source.gitExpiresInMs = 60 * 60_000;
+    turn.source.git = "git-value-2";
+    await turn.prepared.attachGitCredentialRenewal(first.session as never, minted, undefined);
+    await turn.renewAll();
+    turn.source.git = "git-value-3";
+    await replaceWith(turn, second, 2);
+    await expectTurnFiles(turn, second, "run-value-1", "git-value-2");
+  }, 60_000);
+
+  test("leaves one renewal for each binding when two setups attach at once", async () => {
+    const first = makeBox("box-1");
+    const turn = await startTurn(first);
+    const minted = await turn.prepared.startRunGitCredentialsMint();
+    const ready = gate();
+    turn.source.gitReady = ready.opened;
+    mutations.length = 0;
+    const attach = async () =>
+      await turn.prepared.attachGitCredentialRenewal(first.session as never, minted, undefined, {
+        refreshNow: true,
+      });
+    await Promise.all([attach(), attach()]);
+    ready.open();
+    await turn.renewAll();
+    await Bun.sleep(50);
+    expect(operationsNamed("gitCredentialRenewal")).toBe(1);
+  }, 60_000);
+
+  test("gets what renewals got but the replaced sandbox did not take", async () => {
+    const first = makeBox("box-1");
+    const second = makeBox("box-2");
+    const turn = await startTurn(first);
+    await restoreImage(turn, second);
+    first.failing.when = () => true;
+    turn.source.run = "run-value-2";
+    turn.source.git = "git-value-2";
+    await turn.renewAll();
+    turn.source.run = "run-value-3";
+    turn.source.git = "git-value-3";
+    await replaceWith(turn, second, 2);
+    await expectTurnFiles(turn, second, "run-value-2", "git-value-2");
+  }, 60_000);
+
+  test("is used only once a Git token about to expire is renewed there", async () => {
+    const first = makeBox("box-1");
+    const second = makeBox("box-2");
+    const turn = await startTurn(first, { gitExpiresInMs: 60_000 });
+    await restoreImage(turn, second);
+    turn.source.git = "git-value-2";
+    turn.source.gitExpiresInMs = 60 * 60_000;
+    await replaceWith(turn, second, 2);
+    await expectTurnFiles(turn, second, "run-value-1", "git-value-2");
+  }, 60_000);
+
+  test("is followed when another session for the same sandbox came in between", async () => {
+    const first = makeBox("box-1");
+    const second = makeBox("box-2");
+    const third = makeBox("box-3");
+    const turn = await startTurn(first);
+    for (const box of [second, third]) await restoreImage(turn, box);
+    await replaceWith(turn, second, 2);
+    const again = { ...second, session: { exec: second.session.exec } };
+    await turn.runtime.onHomeSandboxRebound({
+      established: {
+        session: again.session,
+        instanceId: "box-2",
+        backendId: "modal",
+        client: {},
+        sessionState: wholeMachine,
+      } as never,
+      leaseEpoch: 2,
+    });
+    await replaceWith(turn, third, 3);
+    second.commands.length = 0;
+    await turn.prepared.attachRunCredentialRenewal(
+      first.session as never,
+      turn.prepared.initialRunCredentialMaterial,
+    );
+    expect(second.commands).toEqual([]);
+    turn.source.run = "run-value-2";
+    await turn.renewAll();
+    await expectTurnFiles(turn, third, "run-value-2", "git-value-1");
+  }, 60_000);
+
+  test("returns to a sandbox the turn used before", async () => {
+    const first = makeBox("box-1");
+    const second = makeBox("box-2");
+    const turn = await startTurn(first);
+    await restoreImage(turn, second);
+    await replaceWith(turn, second, 2);
+    await replaceWith(turn, first, 3);
+    second.commands.length = 0;
+    turn.source.run = "run-value-2";
+    turn.source.git = "git-value-2";
+    await turn.renewAll();
+    expect(second.commands).toEqual([]);
+    expectPublished(turn, first, 3);
+    await expectTurnFiles(turn, first, "run-value-2", "git-value-2");
   }, 60_000);
 
   test("leaves the files on the replaced sandbox to the commands still running there", async () => {

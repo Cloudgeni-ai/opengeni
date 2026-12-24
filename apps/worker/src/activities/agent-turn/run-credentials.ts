@@ -48,8 +48,12 @@ import {
 export { connectedMachinePersonalGitBrokerOrigin };
 import type { mergeResourceRefs } from "../common";
 import type { withFirstPartyTools } from "../goals";
+import { withinDeadline } from "../cloud-identity-resolver";
 import { expandMcpAccountRoutes } from "../mcp-account-routes";
-import { startGitCredentialRenewalLoop } from "../git-credential-renewal";
+import {
+  GIT_CREDENTIAL_EXPIRY_LEAD_MS,
+  startGitCredentialRenewalLoop,
+} from "../git-credential-renewal";
 import { credentialRequestWithout, type TurnPersonWhoLeft } from "../host-credential-identity";
 import {
   RUN_CREDENTIAL_EXPIRY_LEAD_MS,
@@ -104,6 +108,9 @@ import type {
 
 /** The box ends the clean-up of a replacement the turn does not use after this long. */
 const REPLACED_SANDBOX_CLEAR_DEADLINE_SECONDS = 30;
+
+/** How long a replacement waits for Git tokens that were about to expire. */
+const REPLACED_SANDBOX_GIT_REFRESH_MS = 15_000;
 
 export type PrepareRunCredentialsDeps = {
   localMcpServerIds?: readonly string[];
@@ -363,6 +370,8 @@ async function prepareRunCredentialsObserved(
   }
   runMcpCredentials.replace(initialRunCredentialMaterial);
   let currentRunCredentialMaterial = initialRunCredentialMaterial;
+  // Newer than the current one: a renewal got it, but its write did not finish.
+  let unwrittenRunCredentialMaterial: NormalizedRunCredentialMaterial | null = null;
   if (initialRunCredentialMaterial) {
     for (const payload of runCredentialAuthNeededPayloads(initialRunCredentialMaterial)) {
       renewals.publishedRunCredentialNotices.add(JSON.stringify(payload));
@@ -635,8 +644,9 @@ async function prepareRunCredentialsObserved(
   // Bindings this attempt had a pass for. One that is unavailable now keeps its
   // routes and its renewal, which restores the pass when access comes back.
   const heldGitBindings = new Set<string>();
-  // What renewals wrote since `latestGitCredentials` was minted. A new mint
-  // starts a new map, so a late renewal of the old one cannot reach it.
+  // What renewals got since `latestGitCredentials` was minted, also when the
+  // box they write to did not take it. A new mint starts a new map, so a late
+  // renewal of the old one cannot reach it.
   let renewedGitBindings = new Map<string, MintedRunGitCredentials["bindings"][number]>();
   // Where the renewal loops write once the box they started with is replaced.
   const runFileTargets = createRunFileTargets(sandboxState);
@@ -663,7 +673,9 @@ async function prepareRunCredentialsObserved(
   ): Promise<void> => {
     if (!options.written) initial = latestGitCredentials ?? initial;
     if (!initial || initial.bindings.length === 0) return;
-    await stopGitCredentialRenewal();
+    // Another attach may install its loops while this one waits for a write.
+    do await stopGitCredentialRenewal();
+    while (renewals.gitCredentialRenewals.length > 0);
     if (renewals.gitCredentialRenewalClosed) return;
 
     // A binding unavailable since the turn started has nothing to renew; the
@@ -671,7 +683,9 @@ async function prepareRunCredentialsObserved(
     const renewable = initial.bindings.filter(
       (binding) => !binding.unavailable || heldGitBindings.has(heldGitBindingKey(binding)),
     );
-    const writtenBindings = renewedGitBindings;
+    const newestBindings = renewedGitBindings;
+    const expiryLeadMs = (binding: (typeof renewable)[number]): number =>
+      binding.transport?.kind === "http_broker" ? 60_000 : GIT_CREDENTIAL_EXPIRY_LEAD_MS;
     const controllers = renewable.map((initialBinding) => {
       let pendingBinding: typeof initialBinding | undefined;
       let writtenUnavailable = options.refreshNow ? undefined : initialBinding.unavailable;
@@ -681,7 +695,7 @@ async function prepareRunCredentialsObserved(
         : initialBinding.expiresAt;
       return startGitCredentialRenewalLoop({
         expectedProviders: [initialBinding.provider],
-        ...(initialBinding.transport?.kind === "http_broker" ? { expiryLeadMs: 60_000 } : {}),
+        expiryLeadMs: expiryLeadMs(initialBinding),
         initialExpiresAt: initialExpiresAt ? { [initialBinding.provider]: initialExpiresAt } : {},
         mint: async () => {
           const binding = await mintRunGitCredentialBinding(
@@ -722,6 +736,10 @@ async function prepareRunCredentialsObserved(
           if (!target.sandbox) {
             throw new Error("Git credential renewal has no exact sandbox lease target");
           }
+          const key = heldGitBindingKey(written);
+          newestBindings.set(key, written);
+          // It had a pass until now: later loops go on asking for one.
+          if (unavailable) heldGitBindings.add(key);
           // A write that reports an error may still have landed.
           writtenUnavailable = undefined;
           await runWorkspaceMutationForSandbox(
@@ -743,10 +761,6 @@ async function prepareRunCredentialsObserved(
               }),
           );
           writtenUnavailable = unavailable;
-          const key = heldGitBindingKey(written);
-          writtenBindings.set(key, written);
-          // It had a pass until now: later loops go on asking for one.
-          if (unavailable) heldGitBindings.add(key);
           // Not renewed: the loop retries with its backoff, and a later
           // success replaces the reason with a pass.
           if (unavailable) throw new Error("Your GitHub became unavailable for this binding");
@@ -785,6 +799,25 @@ async function prepareRunCredentialsObserved(
     renewals.gitCredentialRenewals = controllers;
     if (options.refreshNow) {
       for (const controller of controllers) void controller.refreshNow();
+    }
+    if (options.written) {
+      // The loops that kept these fresh may have been failing on a dead box.
+      // A pass about to expire is renewed before anything uses it.
+      const due = controllers.filter((_, index) => {
+        const { unavailable, expiresAt } = renewable[index]!;
+        return (
+          !unavailable &&
+          expiresAt &&
+          Date.parse(expiresAt) <= Date.now() + expiryLeadMs(renewable[index]!)
+        );
+      });
+      if (due.length > 0) {
+        // Past the limit the refresh goes on, and its loop writes there.
+        await withinDeadline(
+          Promise.all(due.map(async (controller) => await controller.refreshNow())),
+          REPLACED_SANDBOX_GIT_REFRESH_MS,
+        ).catch(() => undefined);
+      }
     }
   };
 
@@ -1078,6 +1111,7 @@ async function prepareRunCredentialsObserved(
     ): Promise<void> => {
       throwIfTurnOperationCancelled(cancellationSignal);
       const applyMcpCredentials = runMcpCredentials.prepare(material);
+      unwrittenRunCredentialMaterial = material;
       if (!material) {
         if (credentialSession)
           await mutateRunCredentialFiles(
@@ -1149,6 +1183,7 @@ async function prepareRunCredentialsObserved(
       throwIfTurnOperationCancelled(cancellationSignal);
       applyMcpCredentials();
       currentRunCredentialMaterial = material;
+      unwrittenRunCredentialMaterial = null;
       for (const payload of runCredentialAuthNeededPayloads(material)) {
         const key = JSON.stringify(payload);
         if (renewals.publishedRunCredentialNotices.has(key)) continue;
@@ -1212,6 +1247,9 @@ async function prepareRunCredentialsObserved(
       const fence = eventing.toolCancellationFenceRef.current;
       return fence ? { commandRunner: fence.runSandboxCommand.bind(fence) } : {};
     };
+    sandboxState.runFilesFollowSession = runFileTargets.published;
+    // The mint whose bindings the replacement was given.
+    let writtenGitCredentials: MintedRunGitCredentials | undefined;
     sandboxState.rewriteRunFilesOnReplacement = createReplacedSandboxRunFiles({
       targets: runFileTargets,
       renewals,
@@ -1221,6 +1259,7 @@ async function prepareRunCredentialsObserved(
         stop: stopGitCredentialRenewal,
         write: async (box, sandbox) => {
           const minted = await runGitCredentialsMint?.catch(() => undefined);
+          writtenGitCredentials = latestGitCredentials;
           const base = latestGitCredentials ?? minted ?? initialGitCredentials;
           const current = base && {
             ...base,
@@ -1240,6 +1279,7 @@ async function prepareRunCredentialsObserved(
           );
           await attachGitCredentialRenewal(box, current, sandbox, { written: true });
         },
+        isCurrent: () => writtenGitCredentials === latestGitCredentials,
       },
       codemode: {
         write: async (box, sandbox) => {
@@ -1254,6 +1294,9 @@ async function prepareRunCredentialsObserved(
       runCredentials: runCredentialResolver
         ? {
             write: async (box, sandbox) => {
+              // What a renewal got but the replaced box did not take.
+              currentRunCredentialMaterial =
+                unwrittenRunCredentialMaterial ?? currentRunCredentialMaterial;
               if (currentRunCredentialMaterial) {
                 await runWorkspaceMutationForSandbox(
                   sandbox,

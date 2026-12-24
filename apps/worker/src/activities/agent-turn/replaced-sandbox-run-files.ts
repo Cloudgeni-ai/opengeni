@@ -81,7 +81,12 @@ export function createReplacedSandboxRunFiles(deps: {
    * credentials the image held are removed first; a Codemode token of an
    * earlier attempt goes with the usual sweep and is refused once stale.
    */
-  git: { stop: () => Promise<void>; write: RunFileWriter };
+  git: {
+    stop: () => Promise<void>;
+    write: RunFileWriter;
+    /** Whether `write` gave the turn's newest mint; an approved attach mints again. */
+    isCurrent: () => boolean;
+  };
   codemode: { write: RunFileWriter; detach: () => Promise<void> };
   /** Null for a turn without run credentials. */
   runCredentials: {
@@ -119,8 +124,12 @@ export function createReplacedSandboxRunFiles(deps: {
         runCredentialsStarted = true;
         await runCredentials.write(session, sandbox);
       }
-      // Nothing may run between this check and the last assignment.
       assertOpen();
+      while (!git.isCurrent()) {
+        await git.write(session, sandbox);
+        assertOpen();
+      }
+      // Nothing may run between those checks and the last assignment.
       const previous = sandboxState.setupBoxSession;
       publish();
       targets.published(previous, session);

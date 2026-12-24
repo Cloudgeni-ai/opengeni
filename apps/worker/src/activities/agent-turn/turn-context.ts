@@ -195,6 +195,8 @@ export type SandboxRuntimeState = {
    * there (see replaced-sandbox-run-files.ts).
    */
   rewriteRunFilesOnReplacement?: RewriteRunFilesOnReplacement;
+  /** Renewals that hold `previous` write through `session` from now on. */
+  runFilesFollowSession?: (previous: unknown, session: object) => void;
 };
 
 export type RenewalState = {

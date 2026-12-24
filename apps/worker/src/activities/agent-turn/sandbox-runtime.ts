@@ -387,7 +387,15 @@ export function createSandboxTurnRuntime(deps: SandboxTurnRuntimeDeps) {
       rebound.established.backendId === "selfhosted" ||
       rebound.established.instanceId === current.established.instanceId
     ) {
+      const previous = sandboxState.setupBoxSession;
       publish();
+      // Another handle for the same box; the next replacement starts from it.
+      if (
+        rebound.established.backendId !== "selfhosted" &&
+        boxSnapshotsWholeMachine(rebound.established.sessionState)
+      ) {
+        sandboxState.runFilesFollowSession?.(previous, rebound.established.session as object);
+      }
       return;
     }
     const replacement = {
