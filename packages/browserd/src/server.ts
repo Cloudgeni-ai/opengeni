@@ -587,7 +587,12 @@ export class BrowserControlServer extends ControlServerSessions {
           409,
         );
       }
-      const response = await this.supervisor.passkeySync(sync.data);
+      const { credentialsTag, ...answer } = await this.supervisor.passkeySync(sync.data);
+      // Older APIs parse the response strictly, so the tag goes to those that ask.
+      const response =
+        url.searchParams.get("credentialsTag") === "1"
+          ? { ...answer, credentialsTag: credentialsTag ?? null }
+          : answer;
       if (url.searchParams.get("backupFlags") === "1") {
         return success({ ...response, supportsBackupFlags: true });
       }
