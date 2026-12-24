@@ -763,6 +763,8 @@ describe("the stack of decision cards on a phone", () => {
     await tap("Merge");
     await tap("Undo");
     expect(topCard().textContent).toContain(MERGE);
+    // The card shows them before it is opened, so nobody writes them again.
+    expect(button("Say what you want")!.textContent).toBe("Not before Mon");
     await tap("Say what you want");
     expect(field()).toBe("Not before Mon");
     await tap("Close");
