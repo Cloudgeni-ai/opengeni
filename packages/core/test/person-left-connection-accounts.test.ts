@@ -19,6 +19,7 @@ import {
   getSessionTurnPersonalConnectionDelegations,
   materializeGoalContinuation,
   persistProviderOAuthConnection,
+  removeWorkspaceMember,
   replacePersonalGitHubRepositorySelections,
   requestSessionCompaction,
   updateOrganizationMember,
@@ -76,7 +77,7 @@ async function chat(sender: "person" | "colleague" | "API key" = "person") {
     await sql`insert into workspace_memberships
         (account_id, workspace_id, subject_id, role, permissions)
       values (${accountId}, ${workspaceId}, ${subjectId}, ${role},
-        '["sessions:read","sessions:control"]'::jsonb)`;
+        '["sessions:read","sessions:control","workspace:admin"]'::jsonb)`;
     return { subjectId, membershipId };
   };
   const colleague = await member("owner");
@@ -336,6 +337,15 @@ async function chat(sender: "person" | "colleague" | "API key" = "person") {
         },
       }),
     ).toMatchObject({ status: "suspended" });
+  const remove = async () =>
+    expect(
+      await removeWorkspaceMember(db, {
+        ...scope,
+        actorSubjectId: colleague.subjectId,
+        targetSubjectId: subjectId,
+      }),
+    ).toBe(true);
+  const leave = { suspended: suspend, "removed from the workspace": remove };
   return {
     subjectId,
     colleague: colleague.subjectId,
@@ -348,7 +358,7 @@ async function chat(sender: "person" | "colleague" | "API key" = "person") {
     claim,
     accounts,
     leaveBehind,
-    suspend,
+    leave,
   };
 }
 
@@ -367,14 +377,15 @@ describe.skipIf(!realDb)("work in a colleague's chat that uses a person's own re
       expect(await w.accounts(turn.id)).toEqual(theirs);
     }, 120_000);
 
-    test(`${kind}: runs with the shared accounts only once they have left`, async () => {
-      const w = await chat();
-      await w.leaveBehind(kind);
-      await w.suspend();
-      const { turn } = await w.claim();
-      expect(turn.initiatingHumanSubjectId).toBe(w.subjectId);
-      expect(await w.accounts(turn.id)).toEqual({ own: [], connectors: [w.wiki] });
-    }, 120_000);
+    for (const how of ["suspended", "removed from the workspace"] as const)
+      test(`${kind}: runs with the shared accounts only once they are ${how}`, async () => {
+        const w = await chat();
+        await w.leaveBehind(kind);
+        await w.leave[how]();
+        const { turn } = await w.claim();
+        expect(turn.initiatingHumanSubjectId).toBe(w.subjectId);
+        expect(await w.accounts(turn.id)).toEqual({ own: [], connectors: [w.wiki] });
+      }, 120_000);
   }
 
   // The repository's owner is still here; someone else writes in the chat.
