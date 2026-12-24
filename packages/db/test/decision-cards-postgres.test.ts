@@ -11,6 +11,7 @@ import {
   decisionCardAlertStands,
   decisionCardChatAudience,
   getDecisionCard,
+  listDecisionCardPlaces,
   readDecisionStack,
   readPlacedDecisionCards,
   reopenDecisionCardForRemovedTurn,
@@ -153,6 +154,13 @@ describe("the order of a stack", () => {
     await change(ada, 1);
     expect(await seen(ada)).toEqual([1, reason]);
     expect(await seen(bea)).toEqual([3, null]);
+    // What is agreed with one of them leaves the other's as it was.
+    await change(bea, 4);
+    await change(ada, 1);
+    expect([await seen(ada), await seen(bea)]).toEqual([
+      [1, reason],
+      [4, reason],
+    ]);
     // The card's own agent repeats its number, or says nothing about it.
     const own = (priority: 3 | 5) =>
       withWorkspaceSubjectRls(db, scope.workspaceId, ada, (tx) =>
@@ -185,6 +193,29 @@ describe("the order of a stack", () => {
     await post(session.id, "ship", { cardId, deciders: [ada], replaces: 5 });
     await post(session.id, "ship", { cardId, deciders, replaces: 6 });
     expect(await seen(bea)).toEqual([2, null]);
+    // What was agreed about a decision says nothing about news.
+    await change(bea, 4);
+    const news = draft("ship", { kind: "fyi" });
+    await post(session.id, "ship", { cardId, deciders, replaces: 7, draft: news });
+    expect(await seen(bea)).toEqual([1, null]);
+  });
+
+  test("what is settled comes after what waits, the latest first", async () => {
+    const { db, scope, ada, chat, post, settle } = await setup();
+    const session = await chat();
+    const [first, second, waits] = [
+      await post(session.id, "first", { priority: 5 }),
+      await post(session.id, "second", { priority: 1 }),
+      await post(session.id, "waits", { priority: 1 }),
+    ];
+    await settle(first.cardId);
+    await settle(second.cardId);
+    const places = await listDecisionCardPlaces(db, { ...scope, subjectId: ada });
+    expect(places.map((place) => place.cardId)).toEqual([
+      waits.cardId,
+      second.cardId,
+      first.cardId,
+    ]);
   });
 
   test("a settled card takes no new priority", async () => {
@@ -429,7 +460,67 @@ describe("phone alerts", () => {
     // Theirs stays, so a higher number from the agent changes and alerts nothing.
     await updateDecisionCardPlace(db, { ...scope, cardId, subjectId: ada, priority: 1 });
     await post(session.id, "ship", { cardId, replaces: 3, draft: draft("ship 4"), priority: 5 });
-    expect(await keys()).toEqual(["r3"]);
+    expect(await keys()).toEqual([]);
+  });
+
+  test("a card that became less pressing no longer alerts, whoever says so", async () => {
+    const { db, scope, ada, bea, chat, post, alerts } = await setup();
+    const session = await chat();
+    const deciders = [ada, bea];
+    const keys = async (cardId: string) => (await alerts(cardId)).map((alert) => alert.key);
+    const as = (run: Parameters<typeof withWorkspaceSubjectRls<void>>[3]) =>
+      withWorkspaceSubjectRls(db, scope.workspaceId, ada, run);
+    const own = async (cardId: string, priority: DecisionCardPriority) =>
+      await as((tx) => setDecisionCardPriorityInTransaction(tx, { ...scope, cardId, priority }));
+
+    const byAgent = await post(session.id, "by its agent", { priority: 5 });
+    await own(byAgent.cardId, 4);
+    expect(await keys(byAgent.cardId)).toEqual(["r1"]);
+    await own(byAgent.cardId, 3);
+    expect(await keys(byAgent.cardId)).toEqual([]);
+
+    const { cardId } = await post(session.id, "reworded", { priority: 4 });
+    await post(session.id, "reworded", { cardId, replaces: 1, draft: draft("again") });
+    expect(await keys(cardId)).toEqual(["r1"]);
+    await post(session.id, "reworded", { cardId, replaces: 2, priority: 3 });
+    expect(await keys(cardId)).toEqual([]);
+
+    // Another agent, and the person, change it for one person only.
+    for (const lower of [
+      async (id: string) =>
+        await as((tx) =>
+          setDecisionCardPriorityForPersonInTransaction(tx, {
+            ...scope,
+            cardId: id,
+            subjectId: ada,
+            priority: 2,
+            reason: { agentSessionId: crypto.randomUUID(), because: "Next week" },
+          }),
+        ),
+      async (id: string) =>
+        await updateDecisionCardPlace(db, { ...scope, cardId: id, subjectId: ada, priority: 2 }),
+    ]) {
+      const both = await post(session.id, crypto.randomUUID(), { deciders, priority: 4 });
+      expect(await keys(both.cardId)).toEqual(["r1", "r1"]);
+      await lower(both.cardId);
+      expect(await keys(both.cardId)).toEqual(["r1"]);
+    }
+  });
+
+  test("the person's own priority decides whether a card that comes back alerts", async () => {
+    const { db, scope, ada, chat, post, settle, alerts } = await setup();
+    const session = await chat();
+    for (const [agents, theirs, alerted] of [
+      [2, 4, ["r2"]],
+      [5, 1, []],
+    ] as const) {
+      const key = `${agents} and ${theirs}`;
+      const { cardId } = await post(session.id, key, { priority: agents });
+      await updateDecisionCardPlace(db, { ...scope, cardId, subjectId: ada, priority: theirs });
+      await settle(cardId, { answer: "words", said: "Which version?" });
+      await post(session.id, key, { cardId, replaces: 1 });
+      expect((await alerts(cardId)).map((alert) => alert.key)).toEqual([...alerted]);
+    }
   });
 
   test("a card put away alerts when it returns, unless it is settled first", async () => {
@@ -440,9 +531,16 @@ describe("phone alerts", () => {
     await updateDecisionCardPlace(db, { ...scope, cardId, subjectId: ada, awayUntil });
     expect(await alerts(cardId)).toEqual([{ key: `back:${awayUntil.getTime()}`, due: awayUntil }]);
     // A new version keeps the person's own date.
+    const back = [{ key: `back:${awayUntil.getTime()}`, due: awayUntil }];
     await post(session.id, "ship", { cardId, replaces: 1, draft: draft("ship 2") });
-    expect(await alerts(cardId)).toEqual([{ key: `back:${awayUntil.getTime()}`, due: awayUntil }]);
-    await settle(cardId, { revision: 2 });
+    expect(await alerts(cardId)).toEqual(back);
+    // However pressing it became, or how little.
+    await post(session.id, "ship", { cardId, replaces: 2, draft: draft("ship 3"), priority: 5 });
+    expect(await alerts(cardId)).toEqual(back);
+    await post(session.id, "ship", { cardId, replaces: 3, draft: draft("ship 4"), priority: 1 });
+    await updateDecisionCardPlace(db, { ...scope, cardId, subjectId: ada, priority: 2 });
+    expect(await alerts(cardId)).toEqual(back);
+    await settle(cardId, { revision: 4 });
     expect(await alerts(cardId)).toEqual([]);
   });
 });

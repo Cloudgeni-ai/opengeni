@@ -1,4 +1,5 @@
 import {
+  CONNECTION_CARD_NOTICE_PREFIX,
   type DecisionCardPriority,
   type DecisionCardPriorityReason,
   type DecisionCardRequestKind,
@@ -27,7 +28,7 @@ import { cardsTurnedOn, type DecisionStackEntry, readDecisionStack } from "./rea
 /** Work stands still until the person acts. */
 export const DEFAULT_REQUEST_PRIORITY: DecisionCardPriority = 3;
 
-/** Someone who wrote in a chat this recently is working with it. */
+/** Someone who wrote or answered in a chat this recently is working with it. */
 const IN_THE_CHAT_MINUTES = 30;
 
 /** Whom a request's own number counts for. */
@@ -325,16 +326,19 @@ export async function updateStackRequest(
 }
 
 /**
- * Whether a queued phone alert about a question or approval goes out. Without
- * decision cards it always does. With them it follows the stack's one rule
- * (`decisionRequestAlerts`): by the most pressing of what the event asks, and
- * by whether the person wrote in that chat, or the one that started it, lately.
+ * Whether a queued phone alert about a question, an approval or an account to
+ * connect goes out. Without decision cards it always does. With them it follows
+ * the stack's one rule (`decisionRequestAlerts`): by the most pressing of what the
+ * event asks, and by whether the person wrote, answered or decided something in
+ * that chat, or the one that started it, lately. Only an app action's approval
+ * records who decided it; another counts as the person's.
  */
 export async function requestAlertStands(
   db: Database,
   input: { workspaceId: string; subjectId: string; sessionId: string; sequence: number },
 ): Promise<boolean> {
   const { workspaceId, subjectId, sessionId } = input;
+  const lately = sql`now() - make_interval(mins => ${IN_THE_CHAT_MINUTES})`;
   return await withWorkspaceSubjectRls(
     db,
     workspaceId,
@@ -352,6 +356,10 @@ export async function requestAlertStands(
                 from jsonb_array_elements(case when jsonb_typeof(event.payload -> 'approvals') = 'array'
                   then event.payload -> 'approvals' else '[]'::jsonb end) approval
                 where event.type = 'session.requiresAction'
+                union all
+                select 'access', event.payload ->> 'key'
+                where event.type = 'session.notification.posted'
+                  and starts_with(event.payload ->> 'key', ${CONNECTION_CARD_NOTICE_PREFIX})
               ) asked
               left join ${decisionRequestPriorities} theirs
                 on theirs.workspace_id = event.workspace_id and theirs.session_id = event.session_id
@@ -363,13 +371,36 @@ export async function requestAlertStands(
                   and agents.subject_id = ${EVERYONE}) as priority,
             exists (
               select 1 from sessions chat
-              join session_turns turn on turn.workspace_id = chat.workspace_id
-                and turn.session_id in (chat.id, chat.root_session_id)
-              where chat.workspace_id = event.workspace_id and chat.id = event.session_id
-                and turn.initiator_kind = 'subject' and turn.source in ('user', 'api')
-                and turn.surface is distinct from 'agent'
-                and turn.initiator_subject_id = ${subjectId}
-                and turn.created_at > now() - make_interval(mins => ${IN_THE_CHAT_MINUTES})
+              where chat.workspace_id = event.workspace_id and chat.id = event.session_id and (
+                exists (
+                  select 1 from session_turns turn
+                  where turn.workspace_id = chat.workspace_id
+                    and turn.session_id in (chat.id, chat.root_session_id)
+                    and turn.initiator_kind = 'subject' and turn.source in ('user', 'api')
+                    and turn.surface is distinct from 'agent'
+                    and turn.initiator_subject_id = ${subjectId}
+                    and turn.created_at > ${lately}
+                ) or exists (
+                  select 1 from ${sessionHumanInputRequests} answered
+                  where answered.workspace_id = chat.workspace_id
+                    and answered.session_id in (chat.id, chat.root_session_id)
+                    and answered.responded_by = ${subjectId} and answered.responded_at > ${lately}
+                ) or exists (
+                  select 1 from session_events decided
+                  where decided.workspace_id = chat.workspace_id
+                    and decided.session_id in (chat.id, chat.root_session_id)
+                    and decided.type = 'user.approvalDecision' and decided.occurred_at > ${lately}
+                    -- Opengeni itself refused the call.
+                    and decided.payload -> 'refusal' is null
+                    and not exists (
+                      select 1 from connector_action_requests action
+                      where action.workspace_id = decided.workspace_id
+                        and action.session_id = decided.session_id
+                        and action.decision_event_id = decided.id
+                        and action.decision_by_subject_id is distinct from ${subjectId}
+                    )
+                )
+              )
             ) as there
           from session_events event
           join workspaces on workspaces.id = event.workspace_id

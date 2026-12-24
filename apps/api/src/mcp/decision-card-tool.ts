@@ -29,6 +29,7 @@ import {
   DecisionCardConflictError,
   DecisionCardNotFoundError,
   type DecisionCardRow,
+  decisionCardAssumptionsAvailable,
   decisionCardChatAudience,
   getFilesForSubject,
   getMemberNotificationsAllowed,
@@ -84,6 +85,8 @@ export function registerDecisionCardTool(input: {
   const { server, deps, grant, sessionId, authorize, attempt, json } = input;
   const { accountId, workspaceId } = grant;
   const { db } = deps;
+  const tools = grant.metadata?.["firstPartyMcpTools"];
+  const asksForSecrets = Array.isArray(tools) && tools.includes("secret_search");
 
   /**
    * Everything the agent may know about its person's stack: what waits for them
@@ -206,7 +209,9 @@ export function registerDecisionCardTool(input: {
     "decision_card",
     {
       description: [
-        "Put something your person must decide, or should know, on a card in their one stack across all their chats. They answer with a tap or a few words, and the answer reaches this chat as a message from them and wakes you. So post the card, then carry on with other work or end your turn: never wait for it, repeat the question in the chat or also notify them. For anything that needs their answer, use a card instead of notify_user. Use request_human_input only when this turn can do nothing without the answer; it stands in the same stack. When a call needs their approval, just make the call: its approval is the card.",
+        "Put something your person must decide, or should know, on a card in their one stack across all their chats. They answer with a tap or a few words, and the answer reaches this chat as a message from them and wakes you. So post the card, then carry on with other work or end your turn: never wait for it, repeat the question in the chat or also notify them. For anything that needs their answer, use a card instead of notify_user. Use request_human_input only when this turn can do nothing without the answer; it stands in the same stack.",
+        `Never ask for a password, key or code on a card${asksForSecrets ? ": use request_human_input with kind secret" : ""}.`,
+        "When a tool call itself asks for their approval, just make it: that approval is the card. If it would run without asking and they must say yes first, ask on a card before you make it, with the exact text in draft.",
         "post needs key (your stable name for the question, such as 'release-2.4') and card. The same key again replaces the card and asks them again, with their earlier answers kept; say in changed what is different since they last answered. Do the work first, then write for someone who hasn't read this chat and has one minute. title is the question itself, body only what they need to decide, suggestion what you would pick and its downside, ifYouWait what happens, and when, if they don't answer. One decision per card. Use choices for 'which one', and draft for the exact text that goes out on a yes. A picture is a published image's file id: look at the image at full size first, since it must show exactly what the card says it shows. kind fyi asks for nothing.",
         "priority is what waiting costs them. 5: something is being lost or is broken right now. 4: after today it costs money, a deadline or a promise. 3: someone, or you, stands still until they answer. 2: no hurry; the default. 1: good to know; the default for an fyi. Choose by these meanings, never to be seen sooner: every agent uses the same scale. Equals stand by the nearest decideBy, then the oldest, so set decideBy when there is a real one. A priority they set themselves stays. A decision at 5 or 4 alerts their phone, if they have one set up, when it is new, comes back after an answer or rises: phoneAlerted says whether it did. What can't wait for them to look needs a call instead.",
         "assume is what you go on with if they don't answer: pick, a few words that fit after 'Otherwise:', and at, when. The card then closes with it and wakes you. Without at, close it yourself once you go on. They can still change it afterwards, and you get their answer as a message. Never assume a yes to something that needs their approval, such as sending, paying or deleting.",
@@ -365,6 +370,11 @@ export function registerDecisionCardTool(input: {
     if (draft.assume?.at && Date.parse(draft.assume.at) <= Date.now()) {
       throw new ToolArgumentError(
         "card.assume.at has passed already. Give a time that leaves them a chance to answer, or go on without a card.",
+      );
+    }
+    if (draft.assume?.at && !(await decisionCardAssumptionsAvailable(db))) {
+      throw new ToolArgumentError(
+        "Cards can't close by themselves at a time here yet. Post it again with assume but without at, and close it yourself with withdraw and chose when you go on.",
       );
     }
     const previous = await ownCard(key);

@@ -11,7 +11,10 @@ import {
   decisionCardDraft,
   decisionCardFixture,
 } from "../../../packages/db/test/fixtures/decision-cards";
-import { questionPriority } from "../src/activities/agent-turn/stream-attempt/open-waits";
+import {
+  pausedQuestion,
+  questionPriority,
+} from "../src/activities/agent-turn/stream-attempt/open-waits";
 import {
   mayAnswerWaitingCard,
   readWaitingCards,
@@ -43,6 +46,22 @@ test("a question keeps its agent's priority only while the workspace has cards o
   expect(questionPriority(asked, { decisionCardsEnabled: false })).toEqual({});
   expect(questionPriority(asked, {})).toEqual({});
   expect(questionPriority({ priority: null }, { decisionCardsEnabled: true })).toEqual({});
+});
+
+test("a pause stores the question with the priority its agent gave it", () => {
+  const input = {
+    questions: [],
+    allowSkip: true,
+    priority: { level: 4 as const, because: "The offer ends today." },
+  };
+  const asked = (decisionCardsEnabled: boolean) =>
+    pausedQuestion(
+      { toolCallId: "call", input },
+      { id: "id", existing: null, settings: { decisionCardsEnabled } },
+    );
+  const stored = { id: "id", toolCallId: "call", questions: [], allowSkip: true, expiresAt: null };
+  expect(asked(true)).toEqual({ ...stored, priority: input.priority, isNew: true });
+  expect(asked(false)).toEqual({ ...stored, isNew: true });
 });
 
 test("the cards that wait are named once, and again when they are others", () => {

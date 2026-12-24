@@ -81,6 +81,10 @@ test("a question's push goes out only when the stack's rule says so", async () =
       payload: { ...rest, eventType: "session.humanInput.requested", sequence: index },
     };
   };
+  // An account to connect is announced as the agent's own notification.
+  const access = question(4);
+  access.payload.rule = "agent";
+  access.payload.eventType = "session.notification.posted";
   const settled = new Map<string, { outcome: string; error?: string | null }>();
   const warned: unknown[] = [];
   spies.push(
@@ -88,6 +92,7 @@ test("a question's push goes out only when the stack's rule says so", async () =
       question(1),
       question(2),
       question(3),
+      access,
     ]),
     spyOn(db, "requestAlertStands").mockImplementation((async (
       _db: unknown,
@@ -121,10 +126,12 @@ test("a question's push goes out only when the stack's rule says so", async () =
   });
   // One that can't be checked goes out, as it did before there were cards.
   expect(sent).toEqual([question(1).deliveryId, question(3).deliveryId]);
-  expect(settled.get(question(2).deliveryId)).toMatchObject({
-    outcome: "failed",
-    error: REQUEST_WAITS_QUIETLY,
-  });
+  for (const { deliveryId } of [question(2), access]) {
+    expect(settled.get(deliveryId)).toMatchObject({
+      outcome: "failed",
+      error: REQUEST_WAITS_QUIETLY,
+    });
+  }
   // Waiting quietly is as it should be, so nothing is logged.
   expect(warned).toEqual([]);
 });

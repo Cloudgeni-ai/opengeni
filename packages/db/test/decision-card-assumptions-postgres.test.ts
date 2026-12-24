@@ -246,6 +246,16 @@ describe("a card whose time comes", () => {
     expect(await updates(session.id)).toHaveLength(2);
   });
 
+  test("posted again without a time, it has none", async () => {
+    const { chat, ask, due } = await setup();
+    const session = await chat();
+    const { cardId } = await ask(session.id, "Which box?", minutes(5));
+    await ask(session.id, "Which box?", null, { cardId, replaces: 1 });
+    const [card] = await shared!.admin`select assume_at from decision_cards where id = ${cardId}`;
+    expect(card).toEqual({ assume_at: null });
+    expect(await settleDueDecisionCard(client.db, due(session.id, cardId, 2))).toBeNull();
+  });
+
   test("a paused chat's card closes and its agent hears of it later; a cancelled one's just closes", async () => {
     const { chat, ask, passes, due, read, updates, scope, ada } = await setup();
     const [paused, cancelled] = [await chat(), await chat()];

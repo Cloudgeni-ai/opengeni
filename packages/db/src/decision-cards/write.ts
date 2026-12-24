@@ -124,6 +124,33 @@ async function dropAlerts(
     );
 }
 
+/** How the alert of a card that comes back when the person chose is named. */
+const RETURN_ALERT = "back:";
+
+/**
+ * A card that became less pressing no longer alerts these people, unless it is
+ * one they put away: they chose when that one tells them.
+ */
+async function dropNewsAlerts(
+  tx: Database,
+  scope: DecisionCardScope,
+  card: { id: string; kind: DecisionCardRow["kind"] },
+  priority: DecisionCardPriority,
+  subjectIds: readonly string[],
+): Promise<void> {
+  if (subjectIds.length === 0 || alertsPhones(card.kind, priority)) return;
+  await tx
+    .delete(decisionCardAlerts)
+    .where(
+      and(
+        eq(decisionCardAlerts.workspaceId, scope.workspaceId),
+        eq(decisionCardAlerts.cardId, card.id),
+        inArray(decisionCardAlerts.subjectId, [...subjectIds]),
+        sql`not starts_with(${decisionCardAlerts.alertKey}, ${RETURN_ALERT})`,
+      ),
+    );
+}
+
 export type PostDecisionCardInput = DecisionCardScope & {
   sessionId: string;
   cardId: string;
@@ -259,6 +286,7 @@ export async function postDecisionCardInTransaction(
     const stays = standing?.open === true && standing.kind === kind && theirs <= standing.priority;
     const away = standing?.awayUntil && standing.awayUntil > now ? standing.awayUntil : null;
     if (stays) {
+      await dropNewsAlerts(tx, input, { id: input.cardId, kind }, theirs, [subjectId]);
       // An alert that hasn't reached a phone yet says what the card says now.
       await tx
         .update(decisionCardAlerts)
@@ -353,7 +381,7 @@ async function alertReturn(
       sessionId: card.sessionId,
       cardId: card.cardId,
       subjectId,
-      alertKey: `back:${at.getTime()}`,
+      alertKey: `${RETURN_ALERT}${at.getTime()}`,
       title: card.title,
       body: alertBody(card.content),
       eventSequence: card.eventSequence,
@@ -591,11 +619,13 @@ export async function updateDecisionCardPlaceInTransaction(
       input.cardId,
       without(card.priorityReasons, input.subjectId),
     );
+    await dropNewsAlerts(tx, input, card, input.priority, [input.subjectId]);
   }
-  if (input.awayUntil === undefined) return;
-  await dropAlerts(tx, input, input.cardId, [input.subjectId]);
-  if (awayUntil && awayUntil > now) {
-    await alertReturn(tx, input, { ...card, cardId: card.id }, input.subjectId, awayUntil);
+  if (input.awayUntil !== undefined) {
+    await dropAlerts(tx, input, input.cardId, [input.subjectId]);
+    if (awayUntil && awayUntil > now) {
+      await alertReturn(tx, input, { ...card, cardId: card.id }, input.subjectId, awayUntil);
+    }
   }
   await syncPushes(tx, [input.cardId]);
 }
@@ -657,6 +687,8 @@ export async function setDecisionCardPriorityForPersonInTransaction(
     )
     .returning({ cardId: decisionCardPlaces.cardId });
   if (changed.length === 0) return;
+  await dropNewsAlerts(tx, input, card, input.priority, [input.subjectId]);
+  await syncPushes(tx, [input.cardId]);
   await setPriorityReasons(tx, input, input.cardId, {
     ...card.priorityReasons,
     [input.subjectId]: input.reason,
@@ -686,10 +718,14 @@ export async function setDecisionCardPriorityInTransaction(
     .set({ priority, priorityReasons: {} })
     .where(cardIs(input, input.cardId));
   await lockStacksOf(tx, input, [input.cardId]);
-  await tx
+  const changed = await tx
     .update(decisionCardPlaces)
     .set({ priority, updatedAt: now })
-    .where(and(placesOf(input, input.cardId), eq(decisionCardPlaces.priorityByPerson, false)));
+    .where(and(placesOf(input, input.cardId), eq(decisionCardPlaces.priorityByPerson, false)))
+    .returning({ subjectId: decisionCardPlaces.subjectId });
+  const subjectIds = changed.map((place) => place.subjectId);
+  await dropNewsAlerts(tx, input, card, priority, subjectIds);
+  await syncPushes(tx, [input.cardId]);
 }
 
 /**

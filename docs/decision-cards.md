@@ -76,13 +76,15 @@ ordinary message whose `modelContext` also says what the agent had gone on with.
 
 Time never gives permission. A card with a `draft` can't have `assume`, and the
 agent can't pass `chose` for one. An archived chat's cards wait until it is
-restored; a cancelled chat's close without waking anything.
+restored; a cancelled chat's close without waking anything. When the person has
+stopped the chat, the update waits and reaches the agent with its next turn.
 
 The worker asks for the cards that are due every ten seconds
 (`decision-card-assumptions`). The routine that lists them is installed without
 permission to run it, because the release before it would not start next to one
-that can run. Until a later release grants it, a card closes this way only when
-its agent says so.
+that can run. Until a later release grants it, `post` refuses a card with `at`,
+so none promises a time that nothing keeps. The agent then leaves `at` out and
+closes the card itself.
 
 ## The order
 
@@ -161,8 +163,9 @@ back, and when a new version of it has a higher priority: once per revision
 (`decisionCardAlerts`). Everything else waits quietly in the stack, also when it
 lands first. A card the person put away alerts when it returns, whatever its
 priority. Changing only the priority alerts nobody. Answering, withdrawing or putting the
-card away drops an alert no phone has received, and rewording the card changes
-what that alert says. Just before it is sent, the alert is checked once more as
+card away drops an alert no phone has received. So does a priority that no longer
+calls for one, but not the alert of a card the person put away. Rewording the
+card changes what the alert says. Just before it is sent, the alert is checked once more as
 its person: a deleted chat, a workspace they left, or one that turned cards off
 sends nothing. An FYI never alerts. Something that can't wait for the person to
 look needs a call.
@@ -311,6 +314,8 @@ The agent chooses, and both tools say when:
   `priority` with a reason. A chat keeps the question tool its prompt epoch began
   with (`question-tool-cards.ts` in the worker), so turning cards on or off never
   costs a running chat its prompt cache.
+- **It is a password, key or code:** `request_human_input` with a secret question,
+  whether or not the agent can go on. A card's answer is a message in the chat.
 - **It no longer matters:** `withdraw` with `because`, one line the person can
   read under Earlier.
 
@@ -369,13 +374,17 @@ Approvals, waiting questions and access start at priority 3: work stands still. 
 person can choose another. An agent can too, with a reason they see: on the
 question itself, and with `action priority` for another chat's item. The number is
 kept beside the request (`decision_request_priorities`), one for everyone it asks
-and one for each person who chose their own. The person puts a request away with
-the inbox's own snooze, through the same `PATCH` as a card.
+and one for each person who chose their own. The choice ends with the request, so the next
+paused goal, or an approval whose call id comes back, starts at 3 again; for an
+account to connect it lasts until the account is connected, since every turn takes
+that card back and posts it again. The person puts a request away with the inbox's
+own snooze, through the same `PATCH` as a card.
 
 One rule alerts phones for all of them: priority 5 or 4 when it is new. An
-approval, or a question the turn waits on, also alerts at 3 when the person wrote
-in that chat, or in the one that started it, during the last 30 minutes: they are
-working with it, and it stands still (`decisionRequestAlerts`). The alert is
+approval, a question the turn waits on or an account to connect also alerts at 3
+when the person wrote, answered or approved something in that chat, or in the one
+that started it, during the last 30 minutes: they are working with it, and it
+stands still (`decisionRequestAlerts`). The alert is
 queued as before cards and checked against this rule just before it is sent. When
 one event asks several things, the most pressing decides. One item alerts once,
 whichever way it is shown.

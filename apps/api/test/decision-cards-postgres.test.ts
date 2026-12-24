@@ -9,6 +9,7 @@ import {
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import {
+  appendSessionEvents,
   applySessionTurnSettlement,
   claimSessionWorkForAttempt,
   createDb,
@@ -38,6 +39,9 @@ import { registerDecisionCardTool } from "../src/mcp/decision-card-tool";
 const PERSON: Permission[] = ["workspace:read", "sessions:read", "sessions:control"];
 setDefaultTimeout(60_000);
 
+/** Lists the cards whose time has come; a later release grants it (2233). */
+const LIST = "opengeni_private.list_due_decision_cards_v1(integer)";
+
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;
 let app: ReturnType<typeof createApp>;
@@ -59,6 +63,7 @@ const workflowClient: SessionWorkflowClient = {
 beforeAll(async () => {
   shared = await acquireSharedTestDatabase("api-decision-cards");
   if (!shared) throw new Error("Real PostgreSQL is required");
+  await shared.admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
   client = createDb(shared.appUrl, { max: 8 });
   deps = {
     settings: testSettings({
@@ -777,6 +782,28 @@ describe("who may see and answer", () => {
     ]);
   });
 
+  test("a reason written for one person is not told to another", async () => {
+    const { ada, bea, agent, stack, accountId, main } = await team();
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: ada,
+      allowed: true,
+    });
+    const [ship, keeper] = [await agent(), await agent()];
+    await ship.worksFor(bea);
+    const both = { deciders: [ada, bea] };
+    const { cardId } = await ship.tool({ action: "post", key: "a", card: card("A?"), ...both });
+    const because = "Ada: after her holiday";
+    await keeper.tool({ action: "priority", cardId, priority: 1, because });
+    const seen = async () => (await ship.tool({ action: "list" })).stack[0];
+    expect(await seen()).toMatchObject({ title: "A?", priority: 2 });
+    expect(await seen()).not.toHaveProperty("priorityBecause");
+    expect((await stack(bea))[0]).toMatchObject({ priority: 2, priorityReason: null });
+    await ship.worksFor(ada);
+    expect(await seen()).toMatchObject({ title: "A?", priority: 1, priorityBecause: because });
+  });
+
   test("a shared chat's agent isn't told a reason written in a private chat", async () => {
     const { ada, agent, stack } = await team();
     const secret = await agent({ visibility: "user_private" });
@@ -1208,10 +1235,12 @@ describe("what the tool returns and refuses", () => {
     const release = await agent();
     await release.tool({ action: "post", key: "a", card: card("A?") });
     await release.tool({ action: "post", key: "b", card: card("B?") });
+    const other = await (await agent()).tool({ action: "post", key: "c", card: card("C?") });
     release.replace();
     for (const call of [
       { action: "answer", key: "a", answer: { answer: "yes", theirWords: "Yes" } },
       { action: "priority", key: "b", priority: 5 },
+      { action: "priority", cardId: other.cardId, priority: 5, because: "It can't wait" },
       { action: "post", key: "b", card: card("B?"), priority: 5 },
       { action: "post", key: "b", card: card("B, reworded?") },
       { action: "withdraw", key: "a" },
@@ -1221,6 +1250,7 @@ describe("what the tool returns and refuses", () => {
     expect((await stack()).map((each) => [each.title, each.state])).toEqual([
       ["A?", "waiting"],
       ["B?", "waiting"],
+      ["C?", "waiting"],
     ]);
   });
 
@@ -1280,7 +1310,6 @@ describe("what the tool returns and refuses", () => {
 });
 
 describe("a card that says what its agent goes on with", () => {
-  const LIST = "opengeni_private.list_due_decision_cards_v1(integer)";
   const soon = () => new Date(Date.now() + 60 * 60_000).toISOString();
   const boxes = (change: Record<string, unknown> = {}) =>
     card("Which box?", {
@@ -1296,7 +1325,6 @@ describe("a card that says what its agent goes on with", () => {
     });
   /** The card's time comes, and the job that closes it runs. */
   const timePasses = async (of: { workspaceId: string; session: { id: string } }, id: string) => {
-    await shared!.admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
     await shared!.admin`
       update decision_cards set assume_at = now() - interval '1 second' where id = ${id}`;
     const due = (await listDueDecisionCards(client.db, 100)).filter((each) => each.cardId === id);
@@ -1349,6 +1377,27 @@ describe("a card that says what its agent goes on with", () => {
     });
     // The first answer still wins over the next one.
     expect((await answer(release, cardId, { answer: "choice", choiceId: "s" })).status).toBe(409);
+  });
+
+  test("a time is refused while nothing here can keep it", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const { admin } = shared!;
+    await admin.unsafe(`revoke execute on function ${LIST} from opengeni_app`);
+    try {
+      await expect(release.tool({ action: "post", key: "box", card: boxes() })).rejects.toThrow(
+        "Post it again with assume but without at",
+      );
+      expect(await stack()).toEqual([]);
+      const { cardId } = await release.tool({
+        action: "post",
+        key: "box",
+        card: boxes({ assume: { pick: "The small box" } }),
+      });
+      expect((await stack())[0]).toMatchObject({ id: cardId, state: "waiting" });
+    } finally {
+      await admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
+    }
   });
 
   test("the agent goes on early with something else, and the person can still answer", async () => {
@@ -1771,7 +1820,7 @@ describe("questions and approvals in the stack", () => {
   });
 
   test("a phone alerts at 4 and 5, and at 3 while the person is in that chat", async () => {
-    const { ada, bea, agent } = await team();
+    const { ada, bea, http, agent } = await team();
     const { admin } = shared!;
     const [asks, buys] = [await agent(), await agent()];
     const requestId = await asks.pause({ question: "Which box?" });
@@ -1834,9 +1883,101 @@ describe("questions and approvals in the stack", () => {
     await wroteLast(main, 31);
     expect(await approval()).toBe(false);
 
+    // Answering and approving count as writing there, in a turn from long ago too.
+    const says = async (of: typeof asks, event: Record<string, unknown>) =>
+      expect(
+        (
+          await http(
+            ada,
+            "POST",
+            `/v1/workspaces/${of.workspaceId}/sessions/${of.session.id}/events`,
+            event,
+          )
+        ).status,
+      ).toBe(202);
+    const longAgo = async (table: "answers" | "decisions") =>
+      await admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        await (table === "answers"
+          ? sql`update session_human_input_requests set responded_at = now() - interval '31 minutes'
+              where id = ${requestId}`
+          : sql`update session_events set occurred_at = now() - interval '31 minutes'
+              where session_id = ${buys.session.id} and type = 'user.approvalDecision'`);
+      });
+    const gmail = {
+      key: "connection-card:gmail",
+      title: "Connect Gmail",
+      body: "",
+      urgency: "normal",
+    };
+    await appendSessionEvents(client.db, asks.workspaceId, asks.session.id, [
+      { type: "session.notification.posted", payload: gmail },
+      { type: "session.notification.posted", payload: { ...gmail, key: "done", title: "Done" } },
+    ]);
+    const access = async (key: string) => {
+      const events = await listSessionEvents(client.db, asks.workspaceId, asks.session.id, 0, 500);
+      return await requestAlertStands(client.db, {
+        workspaceId: asks.workspaceId,
+        subjectId: ada,
+        sessionId: asks.session.id,
+        sequence: events.find((event) => (event.payload as { key?: string }).key === key)!.sequence,
+      });
+    };
+    // An account to connect follows the rule; a plain notification alerts as always.
+    expect([await access(gmail.key), await access("done")]).toEqual([false, true]);
+    await says(asks, {
+      type: "user.humanInputResponse",
+      payload: {
+        requestId,
+        response: { outcome: "answered", answers: [{ questionId: "box", values: ["s"] }] },
+      },
+    });
+    expect(await access(gmail.key)).toBe(true);
+    // Only their own answer says where they are.
+    const answeredBy = async (subjectId: string) =>
+      await admin`update session_human_input_requests set responded_by = ${subjectId}
+        where id = ${requestId}`;
+    await answeredBy(bea);
+    expect(await access(gmail.key)).toBe(false);
+    await answeredBy(ada);
+    expect(await access(gmail.key)).toBe(true);
+    await longAgo("answers");
+    expect(await access(gmail.key)).toBe(false);
+    await says(buys, {
+      type: "user.approvalDecision",
+      payload: { approvalId: "call-a", decision: "approve" },
+    });
+    expect(await approval()).toBe(true);
+    await longAgo("decisions");
+    expect(await approval()).toBe(false);
+    // A call Opengeni refused by itself is nobody's decision.
+    await appendSessionEvents(client.db, buys.workspaceId, buys.session.id, [
+      {
+        type: "user.approvalDecision",
+        payload: { approvalId: "call-c", decision: "reject", refusal: { code: "gone" } },
+      },
+    ]);
+    expect(await approval()).toBe(false);
+
     // Without decision cards nothing changes: every one alerts.
     await admin`update workspaces set settings = '{}'::jsonb where id = ${asks.workspaceId}`;
     expect([await question(), await approval()]).toEqual([true, true]);
+  });
+
+  test("one in a chat the person can no longer see isn't listed", async () => {
+    const { ada, bea, agent, wholeStack } = await team();
+    const asks = await agent();
+    const sourceKey = crypto.randomUUID();
+    for (const subjectId of [ada, bea]) {
+      await inboxItem(asks, subjectId, { kind: "question", sourceKey, title: "Which box?" });
+    }
+    expect(titles(await wholeStack(bea))).toEqual(["Which box?"]);
+    await shared!.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set visibility = 'user_private' where id = ${asks.session.id}`;
+    });
+    expect(await wholeStack(bea)).toEqual([]);
+    expect(titles(await wholeStack(ada))).toEqual(["Which box?"]);
   });
 });
 

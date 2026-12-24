@@ -88,8 +88,17 @@ export const HumanInputSdkArguments = z.looseObject({});
 
 const HUMAN_INPUT_ISSUES_SHOWN = 5;
 
+const holdsNul = (value: unknown): boolean =>
+  typeof value === "string"
+    ? value.includes("\0")
+    : value !== null && typeof value === "object" && Object.values(value).some(holdsNul);
+
 /** A model-facing explanation of invalid `request_human_input` arguments. */
 export function humanInputArgumentsRejection(input: unknown): string | null {
+  // The database stores no such text, so the pause would fail with the question.
+  if (holdsNul(input)) {
+    return "Nothing was asked: a text in the request_human_input arguments contains a NUL character (U+0000). Remove it and call request_human_input again.";
+  }
   const parsed = RequestHumanInputToolInput.safeParse(input);
   if (parsed.success) return null;
   const questionsText =
@@ -157,7 +166,7 @@ export const HUMAN_INPUT_AGENT_DECIDES_NOTE =
 
 /** Rendered where the agent also has `decision_card`: which of the two to use. */
 export const HUMAN_INPUT_CARDS_DESCRIPTION =
-  "Use it only when this turn can't go on without the answer. It then waits in their stack of cards too, so post no card about the same thing. When you can carry on meanwhile, post a card with decision_card instead.";
+  "Except for a secret, use it only when this turn can't go on without the answer. It then waits in their stack of cards too, so post no card about the same thing. When you can carry on meanwhile, post a card with decision_card instead.";
 
 export const HUMAN_INPUT_SECRET_DESCRIPTION =
   'For a password, API key, token or one-time setup key, ask with a question of kind "secret" and a secret spec (item, field, saveTo); never use a text question or chat for secrets. The answer is saved to a vault and you receive a reference such as {{secret:GitHub/password}} plus the plain username, never the value; use the reference right away.';
