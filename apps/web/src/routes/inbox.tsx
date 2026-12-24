@@ -9,13 +9,7 @@ import {
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
-import {
-  accessNeededWording,
-  approvalAccessMissing,
-  approvalRowSummary,
-  useListedApprovalReviews,
-  type ApprovalSummaryLine,
-} from "@opengeni/react/approval-review-model";
+import { accessNeededWording, approvalAccessMissing } from "@opengeni/react/approval-review-model";
 import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui";
 import {
   notificationPlainText,
@@ -73,6 +67,7 @@ import {
 } from "@opengeni/react/app/lib/inbox-billing";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { BillingInboxRow, BillingInboxSection } from "../components/billing-inbox";
+import { InboxApprovalRow } from "../components/inbox-approval-row";
 import { InboxList, InboxRow, KindIcon } from "../components/inbox-row";
 import { INBOX_SETTINGS_ANCHOR } from "../components/settings/inbox-settings-sections";
 
@@ -199,21 +194,6 @@ function NotificationContent({ item, cut = false }: { item: InboxEntry; cut?: bo
   );
 }
 
-/** What a waiting action would do; a long one says that the rest is in its chat. */
-function ApprovalContent({ lines, cut }: { lines: ApprovalSummaryLine[]; cut: boolean }) {
-  return (
-    <div className="grid min-w-0 gap-1 text-sm leading-5 text-fg-muted">
-      {lines.map((line) => (
-        <p key={`${line.label}:${line.value}`} className="min-w-0 whitespace-pre-wrap break-words">
-          {line.label ? <span className="text-fg-subtle">{line.label}: </span> : null}
-          {line.value}
-        </p>
-      ))}
-      {cut ? <p className="font-medium text-fg">{t("approvalSurface.readAllInChat")}</p> : null}
-    </div>
-  );
-}
-
 function isSnoozed(item: InboxEntry, now: number): boolean {
   return item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now;
 }
@@ -265,28 +245,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const listed = inbox.data?.items;
   const items = useMemo(() => listed ?? [], [listed]);
   const { patchItems } = inbox;
-  // What each waiting action would do, so nobody approves it from its name alone.
-  const approvals = useMemo(
-    () =>
-      items
-        .filter((item) => item.kind === "approval" && !item.serverQuestion)
-        .flatMap((item) =>
-          item.sessionId === null
-            ? []
-            : {
-                id: item.id,
-                workspaceId: item.workspaceId,
-                sessionId: item.sessionId,
-                approvalId: item.sourceKey,
-              },
-        ),
-    [items],
-  );
-  const reviews = useListedApprovalReviews(context.client, approvals);
-  const summaryOf = (item: InboxEntry): { lines: ApprovalSummaryLine[]; cut: boolean } => {
-    const review = reviews[item.id];
-    return review ? approvalRowSummary(t, review) : { lines: [], cut: false };
-  };
   const workspaceNames = useMemo(
     () => new Map(context.workspaces.map((workspace) => [workspace.id, workspace.name])),
     [context.workspaces],
@@ -445,10 +403,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     }
   };
 
-  const decide = (item: InboxEntry, decision: "approve" | "reject") => {
-    // Never approved from a row that doesn't show all of it.
-    if (decision === "approve" && !item.serverQuestion && summaryOf(item).cut)
-      return openSession(item);
+  const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
       const sessionId = inboxItemSessionId(item);
       if (decision === "approve" && !item.serverQuestion) {
@@ -478,7 +433,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         { description: item.sessionTitle ?? undefined },
       );
     });
-  };
 
   /**
    * Writes one change to every note of a row (or to one item), a few requests
@@ -580,16 +534,8 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       toast.success(`Answered: ${choice.label}`, { description: item.sessionTitle ?? undefined });
     });
 
-  // Under the title: the agent's note, the reply or what a waiting action
-  // would do, two lines at most.
+  // Under the title: the agent's note or the reply, two lines at most.
   const description = (item: InboxEntry): ReactNode => {
-    if (item.kind === "approval") {
-      return (
-        summaryOf(item)
-          .lines.map((line) => (line.label ? `${line.label}: ${line.value}` : line.value))
-          .join(" · ") || undefined
-      );
-    }
     if (!item.body) return undefined;
     if (item.kind === "reply" || item.kind === "notification") {
       return notificationPlainText(item.body) || undefined;
@@ -647,20 +593,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
               Answer
             </RowButton>
           )}
-        </>
-      );
-    }
-    if (item.kind === "approval") {
-      return (
-        <>
-          <RowButton disabled={Boolean(pending)} onClick={() => decide(item, "reject")}>
-            <XIcon />
-            {pending === "reject" ? "Denying…" : "Deny"}
-          </RowButton>
-          <RowButton disabled={Boolean(pending)} onClick={() => decide(item, "approve")}>
-            <CheckIcon />
-            {pending === "approve" ? "Approving…" : "Approve"}
-          </RowButton>
         </>
       );
     }
@@ -725,13 +657,70 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     if ([...earlier.values()].some((value) => value >= 1000)) rowMeta.unshift("1000+ notes");
     else if (count > 1) rowMeta.unshift(`${count} notes`);
     const pending = notes.some((each) => Boolean(busy[each.id]));
+    const shared = {
+      icon: <KindIcon item={item} />,
+      unread: (item.kind === "notification" || item.kind === "reply") && unread,
+      title: item.title,
+      subtitle: item.subtitle || undefined,
+      meta: rowMeta,
+      when: item.updatedAt,
+      onOpen: () => openSession(item),
+      canOpen: item.sessionAvailable !== false || (item.sessionId === null && !!item.link),
+      menu: (
+        <>
+          {item.sessionAvailable !== false ? (
+            <>
+              <DropdownMenuItem onSelect={() => openSession(item)}>Open session</DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
+          {/* While a row's notes are being snoozed or dismissed, nothing else may race them. */}
+          {isSnoozed(item, now) ? (
+            <DropdownMenuItem disabled={pending} onSelect={() => snoozeNotes(notes, null)}>
+              Unsnooze
+            </DropdownMenuItem>
+          ) : (
+            <>
+              <DropdownMenuItem
+                disabled={pending}
+                onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
+              >
+                Snooze for 1 hour
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={pending}
+                onSelect={() => snoozeNotes(notes, tomorrowMorning())}
+              >
+                Snooze until tomorrow
+              </DropdownMenuItem>
+            </>
+          )}
+          <DropdownMenuItem disabled={pending} onSelect={() => dismissNotes(notes)}>
+            {item.kind === "notification" || item.kind === "reply"
+              ? grouped
+                ? `Dismiss all ${notes.length}`
+                : "Dismiss"
+              : "Remove from inbox"}
+          </DropdownMenuItem>
+        </>
+      ),
+    };
+    if (item.kind === "approval" && !item.serverQuestion) {
+      return (
+        <InboxApprovalRow
+          key={item.id}
+          {...shared}
+          client={context.client}
+          item={item}
+          pending={busy[item.id]}
+          onDecide={(decision) => decide(item, decision)}
+        />
+      );
+    }
     return (
       <InboxRow
         key={item.id}
-        icon={<KindIcon item={item} />}
-        unread={(item.kind === "notification" || item.kind === "reply") && unread}
-        title={item.title}
-        subtitle={item.subtitle || undefined}
+        {...shared}
         body={description(item)}
         full={
           item.kind === "notification" || item.kind === "reply"
@@ -741,18 +730,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
                 // A reply read in full here is read, as if opened.
                 onOpen: item.kind === "reply" ? () => markSeen(item) : undefined,
               }
-            : summaryOf(item).lines.length > 0
-              ? {
-                  content: <ApprovalContent {...summaryOf(item)} />,
-                  addsMore: summaryOf(item).cut,
-                }
-              : undefined
+            : undefined
         }
-        meta={rowMeta}
-        when={item.updatedAt}
         actions={control(item)}
-        onOpen={() => openSession(item)}
-        canOpen={item.sessionAvailable !== false || (item.sessionId === null && !!item.link)}
         dismiss={
           item.kind === "notification" || item.kind === "reply"
             ? {
@@ -761,44 +741,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
                 onDismiss: () => dismissNotes(notes),
               }
             : undefined
-        }
-        menu={
-          <>
-            {item.sessionAvailable !== false ? (
-              <>
-                <DropdownMenuItem onSelect={() => openSession(item)}>Open session</DropdownMenuItem>
-                <DropdownMenuSeparator />
-              </>
-            ) : null}
-            {/* While a row's notes are being snoozed or dismissed, nothing else may race them. */}
-            {isSnoozed(item, now) ? (
-              <DropdownMenuItem disabled={pending} onSelect={() => snoozeNotes(notes, null)}>
-                Unsnooze
-              </DropdownMenuItem>
-            ) : (
-              <>
-                <DropdownMenuItem
-                  disabled={pending}
-                  onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
-                >
-                  Snooze for 1 hour
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={pending}
-                  onSelect={() => snoozeNotes(notes, tomorrowMorning())}
-                >
-                  Snooze until tomorrow
-                </DropdownMenuItem>
-              </>
-            )}
-            <DropdownMenuItem disabled={pending} onSelect={() => dismissNotes(notes)}>
-              {item.kind === "notification" || item.kind === "reply"
-                ? grouped
-                  ? `Dismiss all ${notes.length}`
-                  : "Dismiss"
-                : "Remove from inbox"}
-            </DropdownMenuItem>
-          </>
         }
       />
     );

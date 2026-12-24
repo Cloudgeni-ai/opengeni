@@ -970,12 +970,14 @@ describe("approving from the phone's inbox", () => {
     createdAt: "2026-11-17T10:00:00.000Z",
     updatedAt: "2026-11-17T10:00:00.000Z",
   };
-  async function listed(overrides: Partial<ToolActionReview>) {
+  async function listed(read: Partial<ToolActionReview> | Error) {
     const { NativeInboxList } = await import("../src/timeline/inbox");
     const seen = { decisions: [] as unknown[], notices: [] as string[], opened: [] as string[] };
     const client = {
-      getToolActionReview: async (_workspaceId: string, _sessionId: string, id: string) =>
-        review(id, overrides),
+      getToolActionReview: async (_workspaceId: string, _sessionId: string, id: string) => {
+        if (read instanceof Error) throw read;
+        return review(id, read);
+      },
       sendApprovalDecision: async (_workspaceId: string, _sessionId: string, input: unknown) => {
         seen.decisions.push(input);
       },
@@ -1041,6 +1043,10 @@ describe("approving from the phone's inbox", () => {
     ["longer than a row", { fields: [message("The offer comes tomorrow. ".repeat(40))] }],
     ["of many short lines", { fields: [message("One\nTwo\nThree\nFour\nFive\nSix\nSeven")] }],
     ["the server shortened", { fields: [message("The offer", true)] }],
+    [
+      "whose recipients couldn't be read",
+      { toolName: "me_messages_message_send", fields: [message("Hi")] },
+    ],
     ["with fields it only counts", { fields: [message("The offer")], moreFields: 2 }],
   ] as [string, Partial<ToolActionReview>][])(
     "an action %s says so, and is approved in its chat instead of from the row",
@@ -1058,6 +1064,14 @@ describe("approving from the phone's inbox", () => {
       expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "reject" }]);
     },
   );
+
+  test("an action whose details couldn't be read is approved in its chat, not from the row", async () => {
+    const seen = await listed(new Error("Unavailable"));
+    await act(async () => button("Approve")!.click());
+    await flush();
+    expect(seen.decisions).toEqual([]);
+    expect(seen.opened).toEqual(["entry-1"]);
+  });
 
   test("an approval that no longer waits shows no details of an earlier one", async () => {
     await listed({

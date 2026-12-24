@@ -505,8 +505,9 @@ export function NativeInboxList({
   };
 
   const decide = (item: InboxEntry, decision: "approve" | "reject") => {
-    // Never approved from a row that doesn't show all of it.
-    if (decision === "approve" && !item.serverQuestion && summary(item).cut) return open(item);
+    // Never approved from a row that doesn't show all of it, or couldn't load it.
+    if (decision === "approve" && !item.serverQuestion && (!reviews[item.id] || summary(item).cut))
+      return open(item);
     void run(item, decision, async () => {
       // Its account lacks the access: approving would use the decision up on a
       // call that is sure to fail. The chat can ask the provider first.

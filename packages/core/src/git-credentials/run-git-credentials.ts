@@ -64,6 +64,12 @@ export type GitCredentialBindingSeed = {
    * routes never exist, so nothing falls back to another identity.
    */
   unavailable?: string;
+  /**
+   * The repositories of this binding that the person's identity can't be used
+   * for in this turn, while `token` works for the others. Their broker routes
+   * never exist and Git for them stops with `message`.
+   */
+  closed?: { repositoryUris: string[]; message: string };
 };
 export type MintedRunGitCredentials = {
   bindings: GitCredentialBindingSeed[];
@@ -123,7 +129,8 @@ export type RunGitCredentialOptions = {
   personalGitBrokerOrigin?: string;
   /**
    * How a managed sandbox handles repositories whose person's identity can't
-   * be used: their binding is returned as `unavailable` and the others are
+   * be used: a binding refused as a whole is returned as `unavailable`, one
+   * refused for some repositories lists those as `closed`, and the rest is
    * minted as usual. Without it such a mint throws.
    */
   personalGitHubUnavailable?: PersonalGitHubUnavailableOptions;
@@ -215,7 +222,8 @@ export function personalGitHubRepositoryUris(resources: ResourceRef[]): string[]
 /**
  * Mint the personal GitHub broker bindings of this run, and only those: a
  * Connected Machine keeps its own Git credentials for everything else.
- * Throws when the person's identity can't be used right now.
+ * Repositories the person's identity can't be used for are left out (the
+ * caller stops Git for them); throws when that leaves none.
  */
 export async function mintPersonalGitHubRunGitCredentials(
   settings: Settings,
@@ -225,8 +233,12 @@ export async function mintPersonalGitHubRunGitCredentials(
   const selections = gitCredentialSelections(resources).filter(
     (selection) => selection.personalGitHub,
   );
-  if (selections.length === 0) return [];
-  return (await mintRunGitTokensWithIdentity(settings, selections, options)).bindings;
+  const bindings: GitCredentialBindingSeed[] = [];
+  for (const selection of selections) {
+    const { binding } = await mintCoveredPersonalGitHubBinding(settings, selection, options);
+    if (binding) bindings.push(binding);
+  }
+  return bindings;
 }
 
 export async function mintRunGitTokens(
@@ -281,17 +293,35 @@ async function mintGitCredentialBindingOrUnavailable(
   selection: GitCredentialSelection,
   options: RunGitCredentialOptions,
 ): Promise<GitCredentialBindingSeed | null> {
-  try {
+  const unavailable = options.personalGitHubUnavailable;
+  if (!unavailable || !selection.personalGitHub) {
     return await mintGitCredentialBinding(settings, selection, options);
+  }
+  try {
+    const { binding, refused } = await mintCoveredPersonalGitHubBinding(
+      settings,
+      selection,
+      options,
+    );
+    if (!binding || !refused) return binding;
+    unavailable.onUnavailable?.(refused.error);
+    const closed = personalGitUnavailableTransport(
+      refused.repositoryUris,
+      unavailable.brokerOrigin,
+    );
+    return {
+      ...binding,
+      transport: {
+        kind: "http_broker",
+        repositories: [...(binding.transport?.repositories ?? []), ...closed.repositories],
+      },
+      closed: {
+        repositoryUris: refused.repositoryUris,
+        message: personalGitUnavailableMessage(refused.error, unavailable.setupUrl),
+      },
+    };
   } catch (error) {
-    const unavailable = options.personalGitHubUnavailable;
-    if (
-      !unavailable ||
-      !selection.personalGitHub ||
-      !(error instanceof PersonalGitHubUnavailableError)
-    ) {
-      throw error;
-    }
+    if (!(error instanceof PersonalGitHubUnavailableError)) throw error;
     unavailable.onUnavailable?.(error);
     return {
       credentialBindingId: selection.credentialBindingId,
@@ -303,6 +333,50 @@ async function mintGitCredentialBindingOrUnavailable(
       ),
       unavailable: personalGitUnavailableMessage(error, unavailable.setupUrl),
     };
+  }
+}
+
+/**
+ * Mint one personal GitHub binding for the repositories the person's identity
+ * covers. The minter refuses a request with the repositories it can't serve;
+ * those are left out (every spelling of them) and the others asked for again.
+ * Throws when none is left, or when the identity can't be used at all.
+ */
+async function mintCoveredPersonalGitHubBinding(
+  settings: Settings,
+  selection: GitCredentialSelection,
+  options: RunGitCredentialOptions,
+): Promise<{
+  binding: GitCredentialBindingSeed | null;
+  refused?: { repositoryUris: string[]; error: PersonalGitHubUnavailableError };
+}> {
+  let repositoryRefs = selection.repositoryRefs;
+  let firstError: PersonalGitHubUnavailableError | undefined;
+  for (;;) {
+    try {
+      const binding = await mintGitCredentialBinding(
+        settings,
+        { ...selection, repositoryRefs },
+        options,
+      );
+      if (!firstError) return { binding };
+      const covered = new Set(repositoryRefs);
+      const repositoryUris = new Set(
+        selection.repositoryRefs.filter((ref) => !covered.has(ref)).map((ref) => ref.uri),
+      );
+      return { binding, refused: { repositoryUris: [...repositoryUris], error: firstError } };
+    } catch (error) {
+      if (!(error instanceof PersonalGitHubUnavailableError) || !error.repositoryUris) throw error;
+      const refused = new Set(
+        error.repositoryUris.map((uri) => gitRemoteIdentity(uri, selection.provider)),
+      );
+      const remaining = repositoryRefs.filter(
+        (ref) => !refused.has(gitRemoteIdentity(ref.uri, selection.provider)),
+      );
+      if (remaining.length === 0 || remaining.length === repositoryRefs.length) throw error;
+      firstError ??= error;
+      repositoryRefs = remaining;
+    }
   }
 }
 
@@ -510,6 +584,11 @@ function validatedGitCredentialTransport(
   return { kind: "http_broker", repositories };
 }
 
+/**
+ * A renewed credential must keep every broker route. Repositories closed on
+ * either side are left out: whether the person's identity covers them may
+ * change during a turn, and the turn keeps the routes it started with.
+ */
 export function assertGitCredentialRenewalTransportUnchanged(
   initial: GitCredentialBindingSeed,
   renewed: GitCredentialBindingSeed,
@@ -524,10 +603,17 @@ export function assertGitCredentialRenewalTransportUnchanged(
       `renewed ${initial.provider} credential changed transport for binding ${initial.credentialBindingId}`,
     );
   }
-  const routeKey = (route: { repositoryUri: string; brokerUri: string }) =>
-    `${route.repositoryUri}\u0000${route.brokerUri}`;
-  const initialRoutes = initial.transport.repositories.map(routeKey).sort();
-  const renewedRoutes = renewed.transport.repositories.map(routeKey).sort();
+  const closed = new Set([
+    ...(initial.closed?.repositoryUris ?? []),
+    ...(renewed.closed?.repositoryUris ?? []),
+  ]);
+  const routeKeys = (transport: GitCredentialTransport) =>
+    transport.repositories
+      .filter((route) => !closed.has(route.repositoryUri))
+      .map((route) => `${route.repositoryUri}\u0000${route.brokerUri}`)
+      .sort();
+  const initialRoutes = routeKeys(initial.transport);
+  const renewedRoutes = routeKeys(renewed.transport);
   if (
     initialRoutes.length !== renewedRoutes.length ||
     initialRoutes.some((route, index) => route !== renewedRoutes[index])

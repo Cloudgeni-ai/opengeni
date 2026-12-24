@@ -59,7 +59,7 @@ import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   validProviderOverloadRecoveryDelay,
 } from "./agent-turn/provider-recovery-policy";
-import { handOverWaitToSteer } from "./agent-turn/waiting-steer";
+import { handOverCurrentWaitToSteer, handOverWaitToSteer } from "./agent-turn/waiting-steer";
 import { writeSessionUsageReceipts } from "./agent-turn/session-usage-custody";
 import { resolveWorkerShutdownTiming } from "../worker-shutdown";
 import type {
@@ -97,6 +97,7 @@ export type SessionStateActivityOverrides = Partial<{
   enqueueSessionWorkflowWake: typeof enqueueSessionWorkflowWake;
   failSessionWorkBeforeAttemptClaim: typeof failSessionWorkBeforeAttemptClaim;
   blockSessionWorkBeforeAttemptClaim: typeof blockSessionWorkBeforeAttemptClaim;
+  handOverCurrentWaitToSteer: typeof handOverCurrentWaitToSteer;
   requestSessionTurnRecovery: typeof requestSessionTurnRecovery;
   recoverSessionDispatch: typeof recoverSessionDispatch;
   reconcileSettledSessionAttempt: typeof reconcileSettledSessionAttempt;
@@ -151,6 +152,8 @@ export function createSessionStateActivities(
     overrides.failSessionWorkBeforeAttemptClaim ?? failSessionWorkBeforeAttemptClaim;
   const blockSessionWorkBeforeAttemptClaimFn =
     overrides.blockSessionWorkBeforeAttemptClaim ?? blockSessionWorkBeforeAttemptClaim;
+  const handOverCurrentWaitToSteerFn =
+    overrides.handOverCurrentWaitToSteer ?? handOverCurrentWaitToSteer;
   const requestSessionTurnRecoveryFn =
     overrides.requestSessionTurnRecovery ?? requestSessionTurnRecovery;
   const recoverSessionDispatchFn = overrides.recoverSessionDispatch ?? recoverSessionDispatch;
@@ -334,6 +337,15 @@ export function createSessionStateActivities(
           input.sessionId,
           blocked.events,
         );
+        // An answered wait that may no longer resume makes way for a Steer that
+        // waited for it; the workflow then claims that one.
+        const handedOver =
+          blocked.action === "blocked" &&
+          (await handOverCurrentWaitToSteerFn(db, bus, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+          })) !== null;
         // A parent that waits for this child learns it now; the reaper covers a
         // crash between the two.
         if (blocked.parentNoticeKey)
@@ -343,6 +355,7 @@ export function createSessionStateActivities(
             input.sessionId,
             blocked.parentNoticeKey,
           );
+        if (handedOver) return { action: "stale" };
         return { action: blocked.action };
       }
       if (preClaimFailureDisposition === "permanent" && input.trigger) {

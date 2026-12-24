@@ -18,22 +18,25 @@ import {
 import { humanTurnSenderLabel } from "../turn-initiator";
 import { durableUserHistoryItem } from "./history";
 import type { SessionEventInsertWithPayload } from "./row-types";
-import { pendingSteerExists } from "./pending-steer";
+import { pendingInterruptingRunUpdateId, pendingSteerExists, waitingSteer } from "./pending-steer";
 
 /**
  * Whether a Steer is waiting for this session's running turn: a queued prompt
  * marked `delivery: "steer"` (human, API, or a queue row an agent steered) or
  * a pending Agent Steer instruction, given after the running turn's own
- * message, or, while the running turn is a run of an
- * automation whose overlap is `steer`, a pending later run of that same
- * automation. Steer admission leaves a live attempt running, and the worker
+ * message, or a pending automation run: of the automation whose run the turn
+ * is, when its overlap is `steer`, or one that interrupts the chat whoever
+ * started the turn (`steersAnyTurn`). Steer admission leaves a live attempt running, and the worker
  * reads this before each model request: a pending Steer is delivered at that
  * model-step boundary by settling the running turn `superseded` (reason
  * `steer`, `atModelStep`), after the completed step's tool calls and results
  * are recorded, so nothing in flight is cut off. The Steer then runs next on
  * the same history.
  *
- * This unlocked read only decides whether that settlement is worth trying.
+ * This unlocked read only decides whether that settlement is worth trying. An
+ * automation run that may interrupt the turn is checked once more on its own,
+ * with the locks its claim takes: a run the claim would refuse must not cut a
+ * response short.
  * The settlement's `requirePendingSteer` precondition re-checks the same
  * predicate under the session lock, so a Steer withdrawn in between leaves
  * the turn running.
@@ -42,12 +45,25 @@ export async function hasPendingSteerForTurn(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
 ): Promise<boolean> {
-  return await withRlsContext(
+  const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
+  const waiting = await withRlsContext(
     db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
+    scope,
     async (scopedDb) =>
-      await pendingSteerExists(scopedDb, input.workspaceId, input.sessionId, input.turnId),
+      await waitingSteer(scopedDb, input.workspaceId, input.sessionId, input.turnId),
     { sharedRead: true, planFamily: "session-read" },
+  );
+  if (waiting !== "interrupting_run") return waiting !== null;
+  return await withSessionActivityRlsContext(
+    db,
+    scope,
+    async (scopedDb) =>
+      (await pendingInterruptingRunUpdateId(
+        scopedDb,
+        input.workspaceId,
+        input.sessionId,
+        input.turnId,
+      )) !== null,
   );
 }
 

@@ -98,12 +98,20 @@ export function withheldFromTurnPerson(grant: AccessGrant, permission: Permissio
   );
 }
 
+/**
+ * What an agent reads when the limit of its turn's person withholds this
+ * permission (`withheldFromTurnPerson`).
+ */
+export function turnPersonRefusalFor(grant: AccessGrant, permission: Permission): string {
+  return turnPersonRefusalMessage(permission, turnPersonLimits.get(grant)?.person.left ?? false);
+}
+
 function missingGrantPermission(
   grant: AccessGrant,
   permission: Permission,
 ): MissingPermissionRefusal {
   return withheldFromTurnPerson(grant, permission)
-    ? new MissingPermissionRefusal(permission, { message: turnPersonRefusalMessage(permission) })
+    ? new MissingPermissionRefusal(permission, { message: turnPersonRefusalFor(grant, permission) })
     : new MissingPermissionRefusal(permission);
 }
 

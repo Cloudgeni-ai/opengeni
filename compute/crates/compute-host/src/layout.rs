@@ -420,6 +420,22 @@ pub(crate) fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes the file at `path`, if there is one, its blocks first: once this
+/// returns they are free, also where something still has the file open or
+/// the filesystem frees a removed file's blocks later, as XFS does. Where
+/// they could not be freed first it is removed all the same, and that is an
+/// error. Blocks for as long as freeing takes, seconds for a file in very
+/// many pieces.
+pub(crate) fn remove_emptied(path: &Path) -> io::Result<()> {
+    let emptied = match fs::OpenOptions::new().write(true).open(path) {
+        Ok(file) => file.set_len(0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => Err(error),
+    };
+    remove_if_present(path)?;
+    emptied
+}
+
 /// Makes the disk at `path` at least `length` bytes long and returns how
 /// long it is. Its new end is a hole, which takes no disk until the guest
 /// writes there; the length lasts a crash, as the record that vouches for
@@ -1094,6 +1110,25 @@ pub(crate) mod tests {
         }
         copy_sparse(&from, &to).unwrap();
         assert_eq!(fs::read(&from).unwrap(), fs::read(&to).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file something still reads holds no blocks once it is emptied and
+    /// removed.
+    #[test]
+    fn a_file_emptied_and_removed_holds_nothing_even_while_it_is_open() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("compute-host-emptied-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("checkpoint.disk");
+        fs::write(&path, vec![1_u8; 1 << 20]).unwrap();
+        let open = File::open(&path).unwrap();
+        open.sync_all().unwrap();
+        assert!(open.metadata().unwrap().blocks() > 0);
+        remove_emptied(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(open.metadata().unwrap().blocks(), 0);
+        remove_emptied(&path).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 

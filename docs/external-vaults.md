@@ -201,7 +201,8 @@ the way the official apps do and decrypts items itself:
   Bitwarden takes effect within 30 seconds: until then the item's encrypted
   answer may be reused from memory, so a chat with thousands of commands asks
   for it at most every 30 seconds. A change made through Opengeni takes effect
-  on the next call, and so does losing access to the vault or the connection
+  on the next call, also through another linked vault that holds the same item,
+  and so does losing access to the vault or the connection
   in Opengeni, which is checked on every use. Rotating the API key alone does
   not end a sign-in the server has already granted (up to two hours on
   Vaultwarden); disconnect the vault in Opengeni to stop it at once, or
