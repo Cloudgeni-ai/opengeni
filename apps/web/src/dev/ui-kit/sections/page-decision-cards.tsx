@@ -7,6 +7,7 @@ import {
   DECISION_CARDS_FIXTURE_CHANGE,
   DECISION_CARDS_FIXTURE_SCENARIOS,
   DECISION_CARDS_FIXTURE_SUBJECT,
+  DECISION_CARDS_FIXTURE_WORKSPACES,
   type DecisionCardsFixture,
   type DecisionCardsFixtureScenario,
 } from "@opengeni/react/testing/decision-cards";
@@ -20,7 +21,8 @@ import { KitCanvas, KitSection } from "../kit";
  * lab uses too. `?scenario=` opens one, `&fill=1` gives it the whole window as
  * the Inbox does, `&voice=1` hears the same sentence every time it records.
  * `&change=8` lets the agent change the card on screen after eight seconds, and
- * `&back=8` brings the connection back in the offline scenario.
+ * `&back=8` brings the connection back in the offline scenario, and `&news=4`
+ * posts a new card after four seconds.
  */
 
 const SPOKEN = "Yes, but send it to me first and leave the prices out.";
@@ -44,7 +46,7 @@ function context(fixture: DecisionCardsFixture, voice: boolean) {
       workspaceGrants: [],
       accountGrants: [],
     },
-    workspaces: [],
+    workspaces: DECISION_CARDS_FIXTURE_WORKSPACES,
   };
 }
 
@@ -64,6 +66,7 @@ function Deck(props: {
   voice: boolean;
   change: number;
   back: number;
+  news: number;
 }) {
   const [{ sample, store, value }] = useState(() => {
     const fixture = createDecisionCardsFixture({
@@ -89,11 +92,16 @@ function Deck(props: {
       sample.setOnline(true);
       store.retry();
     });
+    const news = later(props.news, () => {
+      sample.postOnTop();
+      void store.refresh();
+    });
     return () => {
+      clearTimeout(news);
       clearTimeout(change);
       clearTimeout(back);
     };
-  }, [sample, props.back, props.change, store]);
+  }, [sample, props.back, props.change, props.news, store]);
   return (
     <AppContext.Provider value={value}>
       <Stage fill={props.fill}>
@@ -130,6 +138,7 @@ export default function DecisionCardsSection() {
         voice={asked.get("voice") === "1"}
         change={Number(asked.get("change"))}
         back={Number(asked.get("back"))}
+        news={Number(asked.get("news"))}
       />
     </KitSection>
   );
