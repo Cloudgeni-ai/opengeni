@@ -1759,8 +1759,9 @@ continues where it stopped and rebuilds an index left invalid.
 `db:provision-roles` takes the same lock, because two overlapping permission
 changes can fail with `tuple concurrently updated`. It waits the same way and
 prints `[provision-roles] Waiting for another upgrade of this database to
-finish.` Releases without this message do not take the lock, so while one of them
-provisions roles, run any other provisioning again if it fails.
+finish.` Releases without this message do not take the lock. If an upgrade or
+role provisioning fails while one of them provisions roles, run the failed one
+again.
 
 Point `OPENGENI_MIGRATIONS_DATABASE_URL` directly at PostgreSQL, not at a
 transaction-mode pooler such as PgBouncer. Such a pooler can move the upgrade to
