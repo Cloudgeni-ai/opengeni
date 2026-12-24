@@ -470,6 +470,8 @@ export function ApprovalSurface({
     if (consent) consentRef.current = consent;
     setPending({ id: approval.id, decision, consent: consentFirst?.consent });
     setDecisionError(null);
+    // Trying again after the provider allowed the access never asks it again.
+    let askOnRetry = access;
     try {
       // Synchronously in the click: the host may open the provider's window.
       if (consentFirst && consent) {
@@ -488,6 +490,7 @@ export function ApprovalSurface({
           }
           return;
         }
+        askOnRetry = undefined;
         const granted = consentFirst.needed;
         setAllowedAccess((current) => ({
           ...current,
@@ -512,7 +515,7 @@ export function ApprovalSurface({
           cause,
           id: approval.id,
           decision,
-          retry: () => void decide(approval, decision, answer, access),
+          retry: () => void decide(approval, decision, answer, askOnRetry),
         });
       }
     }
