@@ -2,7 +2,7 @@
 // queued PRs, the batch/* branch with its manifest commit, and its CI runs.
 
 import type { RepoFile, TreeEntry } from "./renumber";
-import { REGENERATE_WORKFLOW, regenerationTitle, unzipText } from "./regenerate";
+import { REGENERATE_WORKFLOW, unzipText } from "./regenerate";
 
 export class GitHubError extends Error {
   constructor(
@@ -11,6 +11,18 @@ export class GitHubError extends Error {
     readonly body: string,
   ) {
     super(`GitHub ${status} for ${path}: ${body.slice(0, 300)}`);
+  }
+}
+
+/** GitHub's request limit is used up: it answers nothing more before `resetAt` (epoch ms). */
+export class GitHubLimitError extends GitHubError {
+  constructor(
+    status: number,
+    path: string,
+    body: string,
+    readonly resetAt: number,
+  ) {
+    super(status, path, body);
   }
 }
 
@@ -67,6 +79,13 @@ export interface CheckSummary {
   runHeadSha: string | null;
 }
 
+/** What the batcher reads about a queued PR's head commit. */
+export interface HeadSummary {
+  /** When the commit was made (epoch ms). */
+  date: number;
+  check: CheckSummary | null;
+}
+
 export interface RunSummary {
   id: number;
   workflow: string;
@@ -76,6 +95,11 @@ export interface RunSummary {
   url: string;
   /** When GitHub last changed the run (epoch ms), when known. */
   updatedAt?: number;
+}
+
+/** A run of the regeneration workflow, with the title that names its PR and head. */
+export interface RegenerationRun extends RunSummary {
+  title: string;
 }
 
 export interface CommitSummary {
@@ -93,7 +117,14 @@ export type MergeResult = { kind: "merged"; sha: string; tree: string } | { kind
 export interface GitHub {
   mainSha(): Promise<string>;
   queuedPulls(queueLabel: string): Promise<PullSummary[]>;
-  check(headSha: string, name: string): Promise<CheckSummary | null>;
+  /** The date and newest `name` check of each of these head commits, keyed by SHA. */
+  heads(shas: string[], name: string): Promise<Map<string, HeadSummary>>;
+  /** `pullFiles` of several PRs at once, keyed by number. */
+  filesOf(pulls: { id: string; number: number }[]): Promise<Map<number, PullFile[] | null>>;
+  /** `commentBodies` of several PRs at once, keyed by number. */
+  commentsOf(
+    pulls: { id: string; number: number; since: number }[],
+  ): Promise<Map<number, string[]>>;
   /** Null when the PR changes too many files to list. */
   pullFiles(number: number): Promise<PullFile[] | null>;
   /**
@@ -121,8 +152,8 @@ export interface GitHub {
     runId: number,
     attempt: number,
   ): Promise<{ status: string; conclusion: string | null }>;
-  /** Runs of the regeneration workflow for exactly this PR head, newest first. */
-  regenerations(pull: number, head: string): Promise<RunSummary[]>;
+  /** The latest runs of main's copy of the regeneration workflow, newest first. */
+  regenerations(): Promise<RegenerationRun[]>;
   /** Start the regeneration workflow from main: merge `main` into the PR head and regenerate. */
   dispatchRegeneration(pull: number, head: string, main: string): Promise<void>;
   /** The text of one file in a run's artifact, or null when the run has no such file. */
@@ -181,6 +212,54 @@ export function isTransientGitHubFailure(error: unknown): boolean {
   return error instanceof GitHubNetworkError;
 }
 
+/**
+ * When GitHub answers again, if this response says a request limit is used up;
+ * null for any other response. The hourly limit names its reset time. The
+ * limit on bursts gives a delay instead, and GitHub asks for a minute's pause
+ * when it gives none. GraphQL refuses with a 200 and a RATE_LIMITED error.
+ */
+export function limitReset(
+  response: { status: number; headers: Headers },
+  body: string,
+  now: number,
+): number | null {
+  const refused =
+    ((response.status === 403 || response.status === 429) && /rate limit/i.test(body)) ||
+    (response.status === 200 && /"type":\s*"RATE_LIMITED"/.test(body));
+  if (!refused) return null;
+  const seconds = (name: string) => {
+    const value = response.headers.get(name);
+    return value !== null && /^\d+$/.test(value) ? Number(value) : null;
+  };
+  const delay = seconds("retry-after");
+  if (delay !== null) return now + delay * 1000;
+  const reset = seconds("x-ratelimit-reset");
+  // Not before now, should our clock run ahead of GitHub's.
+  if (seconds("x-ratelimit-remaining") === 0 && reset !== null)
+    return Math.max(reset * 1000, now + 10_000);
+  return now + 60_000;
+}
+
+/** How many PRs or commits one GraphQL request asks about: more would near its 10 s limit. */
+const GROUP = 25;
+/** How many comments of a PR a group request reads; a PR with more new ones is read alone. */
+const GROUP_COMMENTS = 30;
+
+const groups = <T>(items: T[]) =>
+  Array.from({ length: Math.ceil(items.length / GROUP) }, (_, index) =>
+    items.slice(index * GROUP, (index + 1) * GROUP),
+  );
+
+/** GraphQL's names for how a PR changes a file, as the REST API has them. */
+const FILE_STATUS: Record<string, string> = {
+  ADDED: "added",
+  CHANGED: "changed",
+  COPIED: "copied",
+  DELETED: "removed",
+  MODIFIED: "modified",
+  RENAMED: "renamed",
+};
+
 /** A branch name as URL path segments, so no part of it can change the request path. */
 const branchPath = (name: string) => name.split("/").map(encodeURIComponent).join("/");
 
@@ -205,8 +284,17 @@ export function queuedTime(
   return all.length ? Math.min(...all) : 0;
 }
 
+const GRAPHQL = "https://api.github.com/graphql";
+
 export class RestGitHub implements GitHub {
   private readonly api: string;
+  /** Answers about one exact commit or finished run attempt, which never change. */
+  private readonly fixed = new Map<string, Promise<unknown>>();
+  /** Set once GitHub refused for its limit: nothing more is sent before it resets. */
+  private limit: GitHubLimitError | null = null;
+  /** Requests sent, and what GitHub last said is left of each hourly limit. */
+  readonly usage = { rest: 0, graphql: 0, left: new Map<string, string>() };
+
   constructor(
     private readonly repository: string,
     private readonly token: string,
@@ -216,9 +304,27 @@ export class RestGitHub implements GitHub {
     this.api = `https://api.github.com/repos/${repository}`;
   }
 
-  private async request(method: string, path: string, body?: unknown, okStatuses: number[] = []) {
+  private fixedAnswer<T>(key: string, read: () => Promise<T>): Promise<T> {
+    let answer = this.fixed.get(key) as Promise<T> | undefined;
+    if (!answer) {
+      answer = read();
+      this.fixed.set(key, answer);
+      answer.catch(() => this.fixed.delete(key));
+    }
+    return answer;
+  }
+
+  private async request(
+    method: string,
+    path: string,
+    body?: unknown,
+    okStatuses: number[] = [],
+    reads = method === "GET",
+  ) {
     const url = path.startsWith("https://") ? path : `${this.api}/${path}`;
     for (let attempt = 1; ; attempt++) {
+      if (this.limit && Date.now() < this.limit.resetAt) throw this.limit;
+      this.usage[path === GRAPHQL ? "graphql" : "rest"]++;
       let response: Response;
       try {
         response = await this.fetchImpl(url, {
@@ -237,13 +343,23 @@ export class RestGitHub implements GitHub {
         // signal's timeout); a write's outcome is then unknown and re-observed.
         throw new GitHubNetworkError(path, error);
       }
+      const text = await response.text();
+      const resource = response.headers.get("x-ratelimit-resource");
+      if (resource)
+        this.usage.left.set(
+          resource,
+          `${response.headers.get("x-ratelimit-remaining")} of ${response.headers.get("x-ratelimit-limit")}`,
+        );
+      const resetAt = limitReset(response, text, Date.now());
+      if (resetAt !== null) {
+        this.limit = new GitHubLimitError(response.status, path, text, resetAt);
+        throw this.limit;
+      }
       if (response.ok || okStatuses.includes(response.status)) {
-        const text = await response.text();
         return { status: response.status, data: text ? (JSON.parse(text) as unknown) : null };
       }
-      const text = await response.text();
       // Only reads are retried; a write with an unknown outcome is re-observed next pass.
-      if (method === "GET" && attempt < 3 && (response.status >= 500 || response.status === 429)) {
+      if (reads && attempt < 3 && (response.status >= 500 || response.status === 429)) {
         await Bun.sleep(2_000 * attempt);
         continue;
       }
@@ -256,14 +372,27 @@ export class RestGitHub implements GitHub {
   }
 
   private async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
-    const { data } = await this.request("POST", "https://api.github.com/graphql", {
-      query,
-      variables,
-    });
+    const reads = query.startsWith("query");
+    const { data } = await this.request("POST", GRAPHQL, { query, variables }, [], reads);
     const result = data as { data?: T; errors?: { message: string }[] };
     if (result.errors?.length || !result.data)
       throw new Error(`GraphQL: ${result.errors?.map((e) => e.message).join("; ") ?? "no data"}`);
     return result.data;
+  }
+
+  /**
+   * A question about a whole group. Null when GitHub answers it with an error
+   * about its content: one odd PR must not stop the queue, so each member is
+   * then read on its own.
+   */
+  private async group<T>(query: string, variables: Record<string, unknown>): Promise<T | null> {
+    try {
+      return await this.graphql<T>(query, variables);
+    } catch (error) {
+      if (error instanceof GitHubError || error instanceof GitHubNetworkError) throw error;
+      console.log(`Reading a group one by one: ${String(error).slice(0, 300)}`);
+      return null;
+    }
   }
 
   async mainSha() {
@@ -341,7 +470,159 @@ export class RestGitHub implements GitHub {
     return pulls;
   }
 
-  async check(headSha: string, name: string) {
+  async heads(shas: string[], name: string) {
+    const [owner, repo] = this.repository.split("/");
+    type Commit = {
+      committedDate: string;
+      statusCheckRollup: {
+        contexts: {
+          totalCount: number;
+          nodes: {
+            databaseId?: number;
+            name?: string;
+            status: string;
+            conclusion: string | null;
+            completedAt: string | null;
+            checkSuite: {
+              app: { slug: string } | null;
+              commit: { oid: string };
+              workflowRun: { file: { path: string } | null } | null;
+            };
+          }[];
+        };
+      } | null;
+    };
+    const heads = new Map<string, HeadSummary>();
+    const read = async (group: string[]) => {
+      const variables = Object.fromEntries(group.map((sha, index) => [`c${index}`, sha]));
+      const answer = await this.group<{ repository: Record<string, Commit | null> }>(
+        `query($owner: String!, $repo: String!, ${group.map((_, i) => `$c${i}: GitObjectID!`).join(", ")}) {
+          repository(owner: $owner, name: $repo) {
+            ${group.map((_, i) => `c${i}: object(oid: $c${i}) { ...head }`).join("\n")}
+          }
+        }
+        fragment head on Commit {
+          committedDate
+          statusCheckRollup {
+            contexts(last: 100) {
+              totalCount
+              nodes {
+                ... on CheckRun {
+                  databaseId name status conclusion completedAt
+                  checkSuite { app { slug } commit { oid } workflowRun { file { path } } }
+                }
+              }
+            }
+          }
+        }`,
+        { owner, repo, ...variables },
+      );
+      for (const [index, sha] of group.entries()) {
+        const commit = answer?.repository[`c${index}`];
+        const contexts = commit?.statusCheckRollup?.contexts;
+        // A commit GraphQL does not know yet, or with more checks than it
+        // lists, is read on its own.
+        if (!commit || (contexts && contexts.totalCount > contexts.nodes.length)) {
+          const [{ date }, check] = [await this.commit(sha), await this.check(sha, name)];
+          heads.set(sha, { date, check });
+          continue;
+        }
+        const newest = (contexts?.nodes ?? [])
+          .filter((c) => c.name === name && c.checkSuite.app?.slug === "github-actions")
+          .sort((a, b) => b.databaseId! - a.databaseId!)[0];
+        const run = newest?.checkSuite.workflowRun;
+        heads.set(sha, {
+          date: time(commit.committedDate) ?? 0,
+          check: newest
+            ? {
+                status: newest.status.toLowerCase(),
+                conclusion: newest.conclusion?.toLowerCase() ?? null,
+                completedAt: time(newest.completedAt),
+                // The workflow behind the check, so another workflow cannot supply it.
+                workflow: run?.file?.path ?? null,
+                runHeadSha: run ? newest.checkSuite.commit.oid : null,
+              }
+            : null,
+        });
+      }
+    };
+    await Promise.all(groups([...new Set(shas)]).map(read));
+    return heads;
+  }
+
+  async filesOf(pulls: { id: string; number: number }[]) {
+    const files = new Map<number, PullFile[] | null>();
+    const read = async (group: { id: string; number: number }[]) => {
+      type Files = {
+        pageInfo: { hasNextPage: boolean };
+        nodes: { path: string; changeType: string }[];
+      };
+      const answer = await this.group<{ nodes: ({ files: Files | null } | null)[] }>(
+        `query($ids: [ID!]!) {
+          nodes(ids: $ids) {
+            ... on PullRequest {
+              files(first: 100) { pageInfo { hasNextPage } nodes { path changeType } }
+            }
+          }
+        }`,
+        { ids: group.map((pull) => pull.id) },
+      );
+      for (const [index, { number }] of group.entries()) {
+        const listed = answer?.nodes[index]?.files;
+        // GraphQL leaves out what a renamed file was called, and lists 100.
+        const whole =
+          listed &&
+          !listed.pageInfo.hasNextPage &&
+          listed.nodes.every((f) => f.changeType !== "RENAMED" && FILE_STATUS[f.changeType]);
+        files.set(
+          number,
+          whole
+            ? listed.nodes.map((f) => ({ path: f.path, status: FILE_STATUS[f.changeType]! }))
+            : await this.pullFiles(number),
+        );
+      }
+    };
+    await Promise.all(groups(pulls).map(read));
+    return files;
+  }
+
+  async commentsOf(pulls: { id: string; number: number; since: number }[]) {
+    const bodies = new Map<number, string[]>();
+    const read = async (group: { id: string; number: number; since: number }[]) => {
+      type Comments = {
+        pageInfo: { hasNextPage: boolean };
+        nodes: { body: string; updatedAt: string }[];
+      };
+      const answer = await this.group<{ nodes: ({ comments: Comments } | null)[] }>(
+        `query($ids: [ID!]!, $first: Int!) {
+          nodes(ids: $ids) {
+            ... on PullRequest {
+              comments(first: $first, orderBy: { field: UPDATED_AT, direction: DESC }) {
+                pageInfo { hasNextPage }
+                nodes { body updatedAt }
+              }
+            }
+          }
+        }`,
+        { ids: group.map((pull) => pull.id), first: GROUP_COMMENTS },
+      );
+      for (const [index, { number, since }] of group.entries()) {
+        const comments = answer?.nodes[index]?.comments;
+        const recent = comments?.nodes.filter((c) => Date.parse(c.updatedAt) >= since) ?? [];
+        const whole =
+          comments && (!comments.pageInfo.hasNextPage || recent.length < comments.nodes.length);
+        bodies.set(
+          number,
+          whole ? recent.map((c) => c.body) : await this.commentBodies(number, since),
+        );
+      }
+    };
+    await Promise.all(groups(pulls).map(read));
+    return bodies;
+  }
+
+  /** One commit's check, for a commit `heads` cannot read with the others. */
+  private async check(headSha: string, name: string): Promise<CheckSummary | null> {
     const data = await this.get<{
       check_runs: {
         status: string;
@@ -416,6 +697,11 @@ export class RestGitHub implements GitHub {
   }
 
   async listDirectory(path: string, ref: string) {
+    if (!/^[0-9a-f]{40}$/.test(ref)) throw new Error(`Not a commit SHA: ${ref}`);
+    return this.fixedAnswer(`directory ${ref}:${path}`, () => this.readDirectory(path, ref));
+  }
+
+  private async readDirectory(path: string, ref: string) {
     // The contents API lists up to 1,000 entries, far more than the numbered
     // directories hold.
     const entries = await this.get<{ path: string; type: string }[]>(`contents/${path}?ref=${ref}`);
@@ -423,6 +709,10 @@ export class RestGitHub implements GitHub {
   }
 
   async compareFiles(base: string, head: string) {
+    return this.fixedAnswer(`compare ${base} ${head}`, () => this.readComparison(base, head));
+  }
+
+  private async readComparison(base: string, head: string) {
     const data = await this.get<{
       merge_base_commit: { sha: string };
       files?: { filename: string; previous_filename?: string }[];
@@ -528,6 +818,10 @@ export class RestGitHub implements GitHub {
   }
 
   async commit(sha: string) {
+    return this.fixedAnswer(`commit ${sha}`, () => this.readCommit(sha));
+  }
+
+  private async readCommit(sha: string) {
     const data = await this.get<{
       sha: string;
       tree: { sha: string };
@@ -576,6 +870,10 @@ export class RestGitHub implements GitHub {
   }
 
   async failedJobs(runId: number, attempt: number) {
+    return this.fixedAnswer(`jobs ${runId}/${attempt}`, () => this.readFailedJobs(runId, attempt));
+  }
+
+  private async readFailedJobs(runId: number, attempt: number) {
     const failed: string[] = [];
     // CI has about 65 jobs; the cap only bounds a runaway listing.
     for (let page = 1; page <= 5; page++) {
@@ -604,7 +902,7 @@ export class RestGitHub implements GitHub {
     return { status: data.status, conclusion: data.conclusion };
   }
 
-  async regenerations(pull: number, head: string) {
+  async regenerations() {
     const workflow = REGENERATE_WORKFLOW.slice(REGENERATE_WORKFLOW.lastIndexOf("/") + 1);
     const data = await this.get<{
       workflow_runs: {
@@ -619,15 +917,13 @@ export class RestGitHub implements GitHub {
         html_url: string;
       }[];
     }>(`actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=main&per_page=100`);
-    const title = regenerationTitle(pull, head);
-    // Only main's copy of the workflow, run for exactly this head, counts.
+    // Only main's copy of the workflow counts.
     return data.workflow_runs
       .filter(
         (r) =>
           r.path === REGENERATE_WORKFLOW &&
           r.event === "workflow_dispatch" &&
-          r.head_branch === "main" &&
-          r.display_title === title,
+          r.head_branch === "main",
       )
       .sort((a, b) => b.id - a.id)
       .map((r) => ({
@@ -637,6 +933,7 @@ export class RestGitHub implements GitHub {
         conclusion: r.conclusion,
         attempt: r.run_attempt,
         url: r.html_url,
+        title: r.display_title,
       }));
   }
 

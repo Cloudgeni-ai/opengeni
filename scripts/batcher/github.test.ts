@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
   gitFileMode,
   GitHubError,
+  GitHubLimitError,
   GitHubNetworkError,
   isTransientGitHubFailure,
+  limitReset,
   queuedTime,
   RestGitHub,
 } from "./github";
@@ -307,5 +309,230 @@ describe("queuedTime", () => {
     ];
     expect(queuedTime(events, QUEUE_LABEL)).toBe(Date.parse("2026-10-30T12:00:00Z"));
     expect(queuedTime([], QUEUE_LABEL)).toBe(0);
+  });
+});
+
+describe("RestGitHub group reads", () => {
+  const sha = (n: number) => n.toString(16).padStart(40, "0");
+  const context = (id: number, extra: Record<string, unknown> = {}) => ({
+    databaseId: id,
+    name: "PR CI",
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    completedAt: "2026-12-24T05:23:31Z",
+    checkSuite: {
+      app: { slug: "github-actions" },
+      commit: { oid: sha(0) },
+      workflowRun: { file: { path: ".github/workflows/pr-ci.yml" } },
+    },
+    ...extra,
+  });
+  const commit = (nodes: unknown[], totalCount = nodes.length) => ({
+    committedDate: "2026-12-24T05:00:00Z",
+    statusCheckRollup: { contexts: { totalCount, nodes } },
+  });
+  const paths = (requests: { url: string }[]) =>
+    requests.map((r) => r.url.replace(/^.*\/repos\/owner\/repo\//, ""));
+
+  test("heads asks about 25 commits at a time and takes the newest check of that name", async () => {
+    const shas = Array.from({ length: 60 }, (_, n) => sha(n));
+    const { gh, requests } = client(({ body }) => ({
+      data: {
+        repository: Object.fromEntries(
+          Object.entries(body.variables)
+            .filter(([key]) => /^c\d+$/.test(key))
+            .map(([key, value]) => [
+              key,
+              value === sha(0)
+                ? commit([
+                    context(7),
+                    // Started later, so it is the one that counts.
+                    context(9, { status: "IN_PROGRESS", conclusion: null, completedAt: null }),
+                    context(11, { name: "Other" }),
+                    context(12, { checkSuite: { ...context(0).checkSuite, app: { slug: "x" } } }),
+                    {},
+                  ])
+                : { ...commit([]), statusCheckRollup: null },
+            ]),
+        ),
+      },
+    }));
+    const heads = await gh.heads(shas, "PR CI");
+    expect(requests).toHaveLength(3);
+    expect(heads.size).toBe(60);
+    expect(heads.get(sha(0))).toEqual({
+      date: Date.UTC(2026, 11, 24, 5),
+      check: {
+        status: "in_progress",
+        conclusion: null,
+        completedAt: null,
+        workflow: ".github/workflows/pr-ci.yml",
+        runHeadSha: sha(0),
+      },
+    });
+    expect(heads.get(sha(59))!.check).toBeNull();
+  });
+
+  test("a commit with more checks than a group request lists is read on its own", async () => {
+    const { gh, requests } = client(({ url }) => {
+      if (url.endsWith("/graphql")) return { data: { repository: { c0: commit([], 101) } } };
+      if (url.includes("/check-runs"))
+        return {
+          check_runs: [
+            {
+              status: "completed",
+              conclusion: "success",
+              completed_at: "2026-12-24T05:23:31Z",
+              details_url: "https://github.com/owner/repo/actions/runs/5/job/6",
+              app: { slug: "github-actions" },
+            },
+          ],
+        };
+      if (url.endsWith("/actions/runs/5")) return { path: "pr-ci.yml", head_sha: sha(1) };
+      return {
+        sha: sha(1),
+        tree: { sha: "t" },
+        message: "",
+        committer: { date: "2026-12-24T05:00:00Z" },
+        parents: [],
+      };
+    });
+    expect((await gh.heads([sha(1)], "PR CI")).get(sha(1))).toMatchObject({
+      date: Date.UTC(2026, 11, 24, 5),
+      check: { conclusion: "success", workflow: "pr-ci.yml", runHeadSha: sha(1) },
+    });
+    expect(requests).toHaveLength(4);
+  });
+
+  test("filesOf uses REST's names, and reads only a PR it cannot list whole on its own", async () => {
+    const files = (nodes: unknown[], hasNextPage = false) => ({
+      files: { pageInfo: { hasNextPage }, nodes },
+    });
+    const { gh, requests } = client(({ url }) =>
+      url.endsWith("/graphql")
+        ? {
+            data: {
+              nodes: [
+                files([
+                  { path: "a.ts", changeType: "ADDED" },
+                  { path: "b.ts", changeType: "DELETED" },
+                ]),
+                files([{ path: "new.ts", changeType: "RENAMED" }]),
+                files([{ path: "many.ts", changeType: "MODIFIED" }], true),
+                null,
+              ],
+            },
+          }
+        : [{ filename: "new.ts", status: "renamed", previous_filename: "old.ts" }],
+    );
+    const read = await gh.filesOf([1, 2, 3, 4].map((number) => ({ id: `node${number}`, number })));
+    expect(read.get(1)).toEqual([
+      { path: "a.ts", status: "added" },
+      { path: "b.ts", status: "removed" },
+    ]);
+    expect(read.get(2)).toEqual([{ path: "new.ts", status: "renamed", previous: "old.ts" }]);
+    expect(paths(requests).slice(1)).toEqual(
+      [2, 3, 4].map((number) => `pulls/${number}/files?per_page=100&page=1`),
+    );
+  });
+
+  test("commentsOf keeps the comments since each PR's time, and reads a busy PR on its own", async () => {
+    const since = Date.UTC(2026, 11, 24, 5);
+    const comments = (hasNextPage: boolean, ...times: string[]) => ({
+      comments: {
+        pageInfo: { hasNextPage },
+        nodes: times.map((updatedAt) => ({ body: updatedAt, updatedAt })),
+      },
+    });
+    const { gh, requests } = client(({ url }) =>
+      url.endsWith("/graphql")
+        ? {
+            data: {
+              nodes: [
+                comments(true, "2026-12-24T05:00:00Z", "2026-12-24T04:59:59Z"),
+                comments(true, "2026-12-24T07:00:00Z", "2026-12-24T06:00:00Z"),
+              ],
+            },
+          }
+        : [{ body: "all of them" }],
+    );
+    const read = await gh.commentsOf([
+      { id: "node1", number: 1, since },
+      { id: "node2", number: 2, since },
+    ]);
+    expect(read.get(1)).toEqual(["2026-12-24T05:00:00Z"]);
+    expect(read.get(2)).toEqual(["all of them"]);
+    expect(requests).toHaveLength(2);
+  });
+
+  test("an error about one member reads the group one by one", async () => {
+    const { gh, requests } = client(({ url }) =>
+      url.endsWith("/graphql") ? { errors: [{ message: "Something went wrong" }] } : [],
+    );
+    expect(await gh.filesOf([{ id: "node1", number: 1 }])).toEqual(new Map([[1, []]]));
+    expect(requests).toHaveLength(2);
+  });
+
+  test("what a commit SHA fixes is asked for once", async () => {
+    const { gh, requests } = client(({ url }) =>
+      url.includes("/contents/")
+        ? [{ path: "db/1.sql", type: "file" }]
+        : {
+            sha: SHA,
+            tree: { sha: "t" },
+            message: "",
+            committer: { date: "2026-12-24T05:00:00Z" },
+            parents: [],
+          },
+    );
+    await Promise.all([gh.commit(SHA), gh.commit(SHA)]);
+    await gh.commit(SHA);
+    await gh.listDirectory("db", SHA);
+    await gh.listDirectory("db", SHA);
+    expect(requests).toHaveLength(2);
+    // A branch moves, so only a commit is accepted.
+    await expect(gh.listDirectory("db", "main")).rejects.toThrow("Not a commit SHA");
+  });
+});
+
+describe("GitHub's request limit", () => {
+  const NOW = 1_800_000_000_000;
+  const at = (status: number, headers: Record<string, string>, body: string) =>
+    limitReset({ status, headers: new Headers(headers) }, body, NOW);
+  const spent = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(NOW / 1000 + 900) };
+
+  test("ends when the response says, or after a minute", () => {
+    expect(at(403, spent, "API rate limit exceeded for installation")).toBe(NOW + 900_000);
+    expect(at(200, spent, '{"errors":[{"type": "RATE_LIMITED"}]}')).toBe(NOW + 900_000);
+    expect(at(429, { "retry-after": "30" }, "secondary rate limit")).toBe(NOW + 30_000);
+    expect(at(403, { "x-ratelimit-remaining": "9" }, "secondary rate limit")).toBe(NOW + 60_000);
+    // A reset our clock already passed still leaves a pause.
+    expect(at(403, { ...spent, "x-ratelimit-reset": "1" }, "rate limit")).toBe(NOW + 10_000);
+  });
+
+  test("is not any other refusal, nor text that only mentions it", () => {
+    expect(at(403, spent, "Resource not accessible by integration")).toBeNull();
+    expect(at(200, spent, JSON.stringify({ body: '"type":"RATE_LIMITED"' }))).toBeNull();
+    expect(at(502, {}, "rate limit")).toBeNull();
+  });
+
+  test("stops every later request until it resets, also a write", async () => {
+    let sent = 0;
+    const gh = new RestGitHub("owner/repo", "token", (async () => {
+      sent++;
+      return new Response("API rate limit exceeded for installation ID 1", {
+        status: 403,
+        headers: {
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": String(Math.ceil(Date.now() / 1000) + 600),
+        },
+      });
+    }) as unknown as typeof fetch);
+    const refused = await gh.mainSha().catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(GitHubLimitError);
+    expect(isTransientGitHubFailure(refused)).toBe(true);
+    await expect(gh.queuedPulls(QUEUE_LABEL)).rejects.toBe(refused);
+    await expect(gh.comment(1, "x")).rejects.toBe(refused);
+    expect(sent).toBe(1);
   });
 });
