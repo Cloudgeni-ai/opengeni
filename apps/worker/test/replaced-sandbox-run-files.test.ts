@@ -806,6 +806,38 @@ describe("a sandbox replaced from a whole-machine image during a turn", () => {
     }, 60_000);
   }
 
+  for (const operation of ["gitCredentialRenewal", "codemodeTokenRenewal"]) {
+    for (const withdrawn of [false, true]) {
+      const what = withdrawn ? "a withdrawal" : "newer credentials";
+      test(`keeps ${what} when ${operation} fails there first`, async () => {
+        const first = makeBox("box-1");
+        const second = makeBox("box-2");
+        const turn = await startTurn(first);
+        await restoreImage(turn, second);
+        first.failing.when = () => true;
+        turn.source.run = "run-value-2";
+        turn.source.git = "git-value-2";
+        turn.source.runWithdrawn = withdrawn;
+        await turn.renewAll();
+        turn.source.run = "run-value-3";
+        turn.source.git = "git-value-3";
+        second.failing.when = () => operationIs(operation);
+        await expect(replaceWith(turn, second, 2)).rejects.toThrow();
+        expectPublished(turn, first, 1);
+        second.failing.when = null;
+        await replaceWith(turn, second, 2);
+        expectPublished(turn, second, 2);
+        if (withdrawn) {
+          expect(await second.holding("run-value-1")).toEqual([]);
+          expect(await second.holding(IMAGE_VALUE)).toEqual([]);
+          expect(readFileSync(turn.gitFile(second, GIT_BINDING), "utf8")).toBe("git-value-2");
+        } else {
+          await expectTurnFiles(turn, second, "run-value-2", "git-value-2");
+        }
+      }, 60_000);
+    }
+  }
+
   test("is used only once a Git token about to expire is renewed there", async () => {
     const first = makeBox("box-1");
     const second = makeBox("box-2");

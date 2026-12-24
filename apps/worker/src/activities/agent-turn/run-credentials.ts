@@ -1040,6 +1040,14 @@ async function prepareRunCredentialsObserved(
     });
   }
 
+  /** Make what a renewal got, but a box did not take, the turn's credentials. */
+  const adoptUnwrittenRunCredentials = (): void => {
+    if (unwrittenRunCredentialMaterial === undefined) return;
+    currentRunCredentialMaterial = unwrittenRunCredentialMaterial;
+    unwrittenRunCredentialMaterial = undefined;
+    runMcpCredentials.replace(currentRunCredentialMaterial);
+  };
+
   const attachRunCredentialRenewal = async (
     credentialSession: RunCredentialCommandSession | undefined,
     initialMaterial: NormalizedRunCredentialMaterial | null,
@@ -1059,6 +1067,7 @@ async function prepareRunCredentialsObserved(
     renewals.runCredentialRenewal = null;
     await previous?.stop();
     if (renewals.runCredentialRenewalClosed) return null;
+    adoptUnwrittenRunCredentials();
     // Finalization clears this session's files under the published box's lease,
     // so a replacement becomes it only when it is published.
     if (!credentialSession || !runFileTargets.isBeingPrepared(credentialSession)) {
@@ -1298,12 +1307,7 @@ async function prepareRunCredentialsObserved(
             write: async (box, sandbox) => {
               // Stopped first, so a renewal that ends now counts as well.
               await renewals.runCredentialRenewal?.stop();
-              // What a renewal got but the replaced box did not take.
-              if (unwrittenRunCredentialMaterial !== undefined) {
-                currentRunCredentialMaterial = unwrittenRunCredentialMaterial;
-                runMcpCredentials.replace(currentRunCredentialMaterial);
-                unwrittenRunCredentialMaterial = undefined;
-              }
+              adoptUnwrittenRunCredentials();
               if (currentRunCredentialMaterial) {
                 await runWorkspaceMutationForSandbox(
                   sandbox,
