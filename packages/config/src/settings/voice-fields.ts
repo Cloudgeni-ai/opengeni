@@ -95,6 +95,7 @@ export const voiceFields = {
     .trim()
     .url()
     .refine((value) => {
+      if (!URL.canParse(value)) return false;
       const url = new URL(value);
       return url.protocol === "https:" && (url.pathname === "/" || url.pathname === "");
     }, "OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT must be the HTTPS origin of an Azure Speech account")

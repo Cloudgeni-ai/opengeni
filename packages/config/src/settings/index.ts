@@ -81,6 +81,7 @@ export { retainedImageWorkspaceQuotaBytes } from "./retained-images";
 export { retiredDeploymentSwitchNames } from "./retired-switches";
 export type { Settings } from "./schema";
 export { isUsableVoiceInputSecret } from "./secret-values";
+export { settingNamesInError } from "./setting-names";
 export {
   resolveFirstPartyDelegationSecret,
   resolveFirstPartyDelegationVerificationSecrets,
