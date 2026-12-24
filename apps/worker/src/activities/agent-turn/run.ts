@@ -1747,7 +1747,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               runSettings,
               turnTools,
               generateSessionTitleInParallel,
-              sessionTitlePrompt: sessionTitlePromptFor(session.initialMessage, turn.prompt),
+              sessionTitlePrompt: sessionTitlePromptFor(session.initialMessage, turn),
               sessionTitleInstructions: session.agent?.titleInstructions,
               compactSummarizer,
               settleDeferredSteerAfterCompaction,
