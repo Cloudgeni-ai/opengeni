@@ -503,6 +503,12 @@ describe("OpenGeniClient tools", () => {
       await server.tools.$approve(identity, { query: "approve" });
       expect(server.approvals.map(({ url }) => url.search)).toEqual(["", ""]);
     });
+
+    test("approves again when only the reloaded catalog names accounts", async () => {
+      const server = approvalServer([catalog, withAccount(refreshedCatalog, shownAccount)], 1);
+      await server.tools.$approve(identity, { query: "approve" });
+      expect(server.approvals.map(({ url }) => url.search)).toEqual(["", ""]);
+    });
   });
 
   test("requires reapproval instead of reusing a token after the digest changes", async () => {
