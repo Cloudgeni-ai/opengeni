@@ -20,7 +20,6 @@ import {
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { CheckboxField, FieldStack } from "@opengeni/react/ui/field";
 import { ListRowSkeleton, RowList } from "@opengeni/react/ui/list-row";
-import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Section } from "@opengeni/react/ui/section";
 import {
   SettingNavRow,
@@ -30,6 +29,7 @@ import {
 } from "@opengeni/react/ui/setting-row";
 import { Switch } from "@opengeni/react/ui/switch";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import {
   FallbackOrderControl,
   isRouteFallbackKey,
@@ -444,7 +444,7 @@ export function OrganizationAccountRulesSection({
       {state.error && !organization ? (
         <ErrorMessage
           title={`Couldn’t load how ${organizationName} shares its subscriptions.`}
-          action={<RowButton onClick={() => void state.reload()}>Try again</RowButton>}
+          action={<RetryButton onRetry={() => state.reload()} />}
         >
           Nothing was changed.
         </ErrorMessage>
@@ -821,7 +821,7 @@ export function WorkspaceAccountRulesSection({
       <Section title="Using subscriptions">
         <ErrorMessage
           title={`Couldn’t load how ${workspaceName} shares subscriptions.`}
-          action={<RowButton onClick={() => void state.reload()}>Try again</RowButton>}
+          action={<RetryButton onRetry={() => state.reload()} />}
         >
           Nothing was changed.
         </ErrorMessage>

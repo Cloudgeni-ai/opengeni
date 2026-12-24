@@ -5,7 +5,7 @@ import { failureOrigin } from "@opengeni/observability";
 import {
   AnthropicProtocolError,
   AnthropicRequestError,
-  IncompleteChatCompletionError,
+  IncompleteModelResponseError,
   isProviderStreamFailure,
   observeProviderStream,
 } from "@opengeni/runtime";
@@ -201,8 +201,11 @@ test("a stream failure another classifier names keeps that classification", asyn
     code: "provider_rate_limited",
     retryable: true,
   });
-  const incomplete = await throughProviderStream(new IncompleteChatCompletionError());
-  expect(agentRunFailurePayload(incomplete).code).toBe("provider_incomplete_response");
+  const incomplete = await throughProviderStream(new IncompleteModelResponseError());
+  expect(agentRunFailurePayload(incomplete)).toMatchObject({
+    code: "provider_unavailable",
+    retryable: true,
+  });
   const overloaded = await throughProviderStream(
     streamError({ message: "The server is overloaded, please retry" }),
   );

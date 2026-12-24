@@ -29,6 +29,7 @@ import {
   managedUserEmailAllowed,
   managedUserEmailDomainAllowed,
   type Settings,
+  invalidConnectionSetting,
 } from "@opengeni/config";
 import {
   MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE,
@@ -543,10 +544,19 @@ export function managedAuthConnectionConfig(databaseUrl: string): PoolConfig {
     !query.has("uselibpqcompat") &&
     !query.has("sslrootcert") &&
     UNVERIFIED_LIBPQ_SSL_MODES.has(query.get("sslmode") ?? "");
-  return parseConnectionString(
-    databaseUrl,
-    libpq ? { useLibpqCompat: true } : undefined,
-  ) as unknown as PoolConfig;
+  try {
+    return parseConnectionString(
+      databaseUrl,
+      libpq ? { useLibpqCompat: true } : undefined,
+    ) as unknown as PoolConfig;
+  } catch (error) {
+    // The parser's own error repeats the URL, password included.
+    if (!(error instanceof TypeError || error instanceof URIError)) throw error;
+    throw invalidConnectionSetting(
+      "OPENGENI_DATABASE_URL",
+      "must be a postgres:// URL with a single host for sign-in",
+    );
+  }
 }
 
 /**

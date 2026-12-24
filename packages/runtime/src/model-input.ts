@@ -539,9 +539,8 @@ export function incrementalModelInputProjectionFilter(
         return modelData.input;
       }
       if (sourcePrefixLength < 0 || input.length < sourcePrefixLength) {
-        // Approval/human resumes restore an SDK RunState rather than receiving a
-        // preprojected durable array. Project that request once and retain only
-        // its request-local view; later calls reuse it without mutating RunState.
+        // The input was not projected before the run. Project that request once
+        // and keep only its request-local view, which later calls reuse.
         const projected = projectModelInputForCapabilities(input, policy);
         sourcePrefixLength = input.length;
         cachedProjectedPrefix = projected === input ? null : projected;

@@ -73,8 +73,6 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("person-left-private-reads");
   if (!acquired) throw new Error("Real PostgreSQL is required");
   shared = acquired;
-  // Changing a membership resolves its digest in the product schema.
-  await shared.admin.unsafe(`alter extension pgcrypto set schema ${shared.schema}`);
   client = createDb(shared.appUrl, { searchPath: shared.schema });
 }, 600_000);
 afterAll(async () => {

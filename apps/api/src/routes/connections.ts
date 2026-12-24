@@ -131,7 +131,10 @@ import {
 } from "./connections/rules";
 import { registerSlackInstallRoutes } from "./connections/slack-install";
 import { listPriceSettings } from "./organization-model-providers";
-import { requireOnePasswordDisconnectAuthority } from "./vault-providers";
+import {
+  disconnectOnePasswordVaults,
+  requireOnePasswordDisconnectAuthority,
+} from "./vault-providers";
 
 function registerConnectionListRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;
@@ -493,6 +496,18 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
               movesCredential(existing, payload))
           )
             throw new MissingPermissionRefusal("connections:write");
+          // The row is locked, so a caller who read an older version is told
+          // instead of overwriting the newer one. Model keys check their own.
+          if (
+            existing &&
+            payload.expectedVersion !== undefined &&
+            payload.expectedVersion !== existing.version &&
+            !workspaceProviderApiKeyConnectionKind(existing)
+          ) {
+            throw new HTTPException(409, {
+              message: "connection changed; reload before updating it",
+            });
+          }
           if (existing && isOpenGeniSlackBotConnection(existing)) {
             // The workspace Slack bot is workspace configuration, like its install.
             requireWorkspaceIntegrationAdministration(grant);
@@ -915,6 +930,16 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     if (existing.status === "revoked" && !isPersonalGitHub && !workspaceProviderKind) {
       return c.json(ConnectionResponse.parse({ connection: existing }));
+    }
+    if (isOnePasswordConnection(existing)) {
+      const disconnected = await disconnectOnePasswordVaults(
+        c,
+        deps,
+        await requireAccessGrantAuthorization(c, deps, workspaceId),
+        workspaceId,
+        existing,
+      );
+      if (disconnected) return disconnected;
     }
     // Each writer records the disconnect in its own transaction.
     const audit = disconnectAuditActor(c, { subjectId: grant.subjectId, grant });

@@ -45,7 +45,7 @@ export function parseNumbering(
       "word/numbering.xml",
     );
   }
-  const abstract = new Map<string, ImportedListLevel[]>();
+  const abstract = new Map<string, { levels: ImportedListLevel[]; characters: number }>();
   for (const definition of children(root, "abstractNum")) {
     if (abstract.size >= limits.maxNumberingDefinitions) {
       throw limitError("DOCX exceeds maxNumberingDefinitions", "word/numbering.xml");
@@ -77,13 +77,14 @@ export function parseNumbering(
       );
     const levels = children(definition, "lvl").map(parseListLevel);
     validateListLevels(levels, "abstract numbering definition");
-    abstract.set(id, levels);
+    abstract.set(id, { levels, characters: JSON.stringify(levels).length });
   }
   const numIds = new Set<string>();
   const nums = children(root, "num");
   if (nums.length > limits.maxNumberingDefinitions) {
     throw limitError("DOCX exceeds maxNumberingDefinitions", "word/numbering.xml");
   }
+  let projectedCharacters = 0;
   return nums.map((numbering): ImportedListDefinition => {
     assertAllowedAttributes(numbering, new Set(["numId"]), "numbering definition");
     assertAllowedPropertyChildren(
@@ -96,12 +97,18 @@ export function parseNumbering(
       throw new DocxImportError("invalid_package", "Duplicate numbering id", "word/numbering.xml");
     numIds.add(numId);
     const abstractNumId = valueOf(firstChild(numbering, "abstractNumId"));
-    if (!abstractNumId || !abstract.has(abstractNumId))
+    const definition = abstractNumId ? abstract.get(abstractNumId) : undefined;
+    if (!abstractNumId || !definition)
       throw new DocxImportError(
         "invalid_package",
         "Numbering references a missing abstract definition",
         "word/numbering.xml",
       );
+    // Every list repeats the levels of the definition it shares.
+    projectedCharacters += definition.characters;
+    if (projectedCharacters > limits.maxProjectedNumberingCharacters) {
+      throw limitError("DOCX exceeds maxProjectedNumberingCharacters", "word/numbering.xml");
+    }
     const overrides = children(numbering, "lvlOverride").map((override) => {
       assertAllowedAttributes(override, new Set(["ilvl"]), "numbering override");
       assertAllowedPropertyChildren(
@@ -125,7 +132,7 @@ export function parseNumbering(
     return {
       numId,
       abstractNumId,
-      levels: (abstract.get(abstractNumId) ?? []).map((level) => ({ ...level })),
+      levels: definition.levels.map((level) => ({ ...level })),
       overrides,
     };
   });

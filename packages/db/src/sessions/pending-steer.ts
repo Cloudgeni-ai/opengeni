@@ -216,9 +216,18 @@ export async function pendingSteerExists(
   sessionId: string,
   turnId: string,
 ): Promise<boolean> {
-  if ((await pendingSteerPromptId(db, workspaceId, sessionId, turnId)) !== null) return true;
-  if ((await pendingAgentSteerId(db, workspaceId, sessionId, turnId)) !== null) return true;
-  return await pendingAutomationSteerExists(db, workspaceId, sessionId, turnId);
+  // Nearly always all three find nothing, and this runs before every model
+  // request: they go out together and cost one wait instead of three. Each may
+  // read again after its first answer, so all of them end before this returns.
+  const [prompt, agent, automation] = await Promise.allSettled([
+    pendingSteerPromptId(db, workspaceId, sessionId, turnId),
+    pendingAgentSteerId(db, workspaceId, sessionId, turnId),
+    pendingAutomationSteerExists(db, workspaceId, sessionId, turnId),
+  ]);
+  if (prompt.status === "rejected") throw prompt.reason;
+  if (agent.status === "rejected") throw agent.reason;
+  if (automation.status === "rejected") throw automation.reason;
+  return prompt.value !== null || agent.value !== null || automation.value;
 }
 
 /**

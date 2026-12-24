@@ -92,37 +92,6 @@ test("both explicit compaction strategies restore selected effort and original b
   );
 });
 
-test("SDK run-state serialization preserves projected controls and does not leak private baseline metadata", async () => {
-  const { Agent, Runner, RunState, tool } = await import("@openai/agents");
-  const { ScriptedModel, functionCall: scriptedFunctionCall } =
-    await import("@opengeni/testing/scripted-model");
-  const { z } = await import("zod");
-  const agent = new Agent({
-    name: "configuration restore",
-    model: new ScriptedModel([{ output: [scriptedFunctionCall("confirm", {}, "confirm-call")] }]),
-    tools: [
-      tool({
-        name: "confirm",
-        description: "test",
-        parameters: z.object({}),
-        needsApproval: true,
-        execute: async () => "OK",
-      }),
-    ],
-  });
-  const wire = projectReasoningConfigurations([update, user], true);
-  const result = await new Runner({ tracingDisabled: true }).run(agent, wire as any);
-  expect(result.interruptions).toHaveLength(1);
-  const resumed = await RunState.fromString(agent, result.state.toString());
-  expect(resumed.history[0]).toEqual(wire[0]);
-  expect(JSON.stringify(resumed.history)).not.toContain("opengeniReasoningConfiguration");
-  expect(
-    projectReasoningConfigurations(resumed.history as any, false).some(
-      (item) => item.type === "unknown",
-    ),
-  ).toBe(false);
-});
-
 test("configuration updates are restricted to the documented model and effort set", () => {
   expect(supportsReasoningConfiguration("gpt-6-astra", "high")).toBe(true);
   expect(supportsReasoningConfiguration("gpt-5.6-luna", "high")).toBe(false);

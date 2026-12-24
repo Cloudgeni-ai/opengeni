@@ -5,10 +5,10 @@ import {
   SESSION_SYSTEM_UPDATE_WAKE_CLASS,
 } from "@opengeni/contracts";
 
-// Migration 1870 repeats the child-notice wake rule as SQL literals in the idle
+// Migration 2156 repeats the child-notice wake rule as SQL literals in the idle
 // archive's candidate routine. Keep those literals equal to the contracts.
 const migration = readFileSync(
-  new URL("../drizzle/1870_archive_candidates_follow_goal_and_wake_rules.sql", import.meta.url),
+  new URL("../drizzle/2156_workspace_session_archive_idle_days.sql", import.meta.url),
   "utf8",
 );
 

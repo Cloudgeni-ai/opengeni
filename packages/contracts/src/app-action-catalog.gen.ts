@@ -9065,6 +9065,19 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "previewSessionArchive",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/session-archive-preview",
+    "request": [],
+    "query": [
+      "idleDays"
+    ],
+    "response": [
+      "SessionArchivePreview"
+    ],
+    "permission": "workspace:admin"
+  },
+  {
     "id": "previewSessionVisibilityChange",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/visibility/preview",

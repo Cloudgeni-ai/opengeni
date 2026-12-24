@@ -12,6 +12,7 @@ mod grow;
 mod holds;
 mod images;
 mod moves;
+mod places;
 mod reach;
 mod requests;
 mod templates;

@@ -1,4 +1,4 @@
-import { type MCPServer, MCPServerStreamableHttp } from "@openai/agents";
+import type { MCPServer } from "@openai/agents";
 import { createLocalMcpBridgeFromAdapters } from "@opengeni/capabilities";
 import type { AttemptToolEnvironment } from "@opengeni/codemode";
 import { CODEX_APPS_MCP_SERVER_ID, codexAppsSanitizingFetch } from "@opengeni/codex";
@@ -19,7 +19,7 @@ import {
 } from "../codex-tool-search";
 import { InputWaitYield } from "../input-wait-yield";
 import { mcpAccountParametersFor } from "../mcp-account-parameters";
-import { mcpStreamableHttpClientOptions } from "../mcp-client";
+import { SharedToolsMcpServer, mcpStreamableHttpClientOptions } from "../mcp-client";
 import {
   MCP_MAX_CONCURRENT_SERVER_OPERATIONS,
   MCP_MAX_SELECTED_SERVERS,
@@ -468,7 +468,7 @@ export async function prepareAgentTools(
         const bestEffort = isCodexAppsMcpServer(config) || optional || !!config.connectionRef;
         const remoteRequestInit = await mcpServerRequestInit(settings, config);
         const createRemoteServer = () =>
-          new MCPServerStreamableHttp({
+          new SharedToolsMcpServer({
             url,
             name: config.name ?? config.id,
             cacheToolsList: config.cacheToolsList,

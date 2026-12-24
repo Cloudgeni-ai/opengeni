@@ -75,7 +75,6 @@ import {
 import { recordRefusedUpdate } from "../../observability-metrics/refused-updates";
 import { turnLifecycleMetricsFor } from "../../observability-metrics/turn-lifecycle";
 import { createTurnCredentialLeases } from "./credential-leases";
-import { createTurnMediaArtifacts } from "./media-artifacts";
 import { readTurnExecutionPolicyV1 } from "@opengeni/contracts";
 import { turnCredentialRestriction } from "./credential-restriction";
 import { readProviderRecoveryObservation } from "./provider-recovery-metrics";
@@ -143,7 +142,6 @@ export type ClaimTurnDeps = {
   sandboxState: SandboxRuntimeState;
   eventing: EventingState;
   leases: ReturnType<typeof createTurnCredentialLeases>;
-  media: ReturnType<typeof createTurnMediaArtifacts>;
   claimedResult: ClaimedResult;
   acknowledgeLostAttemptOwnership: () => void;
 };
@@ -182,16 +180,17 @@ export type ClaimTurnOk = {
 };
 
 /**
- * Stable for Temporal retries of one scheduled turn attempt, but unique across
- * workflow runs. Temporal activity ids restart at `1` after continue-as-new or
- * workflow restart, so they are not safe durable producer identities by
- * themselves.
+ * Who wrote a turn's events: the attempt, unique by itself and stable for
+ * Temporal retries of it. Temporal activity ids restart at `1` after
+ * continue-as-new or workflow restart, so they are not durable identities.
+ *
+ * It is stored with every event and is part of a unique index, so it holds
+ * nothing the row already has in other columns. Events written before this
+ * carry `<workflow>:<turn>:<attempt>`. Both forms are only ever compared for
+ * equality, never taken apart.
  */
-export function turnAttemptProducerId(
-  input: Pick<RunAgentTurnInput, "workflowId" | "attemptId">,
-  turnId: string,
-): string {
-  return `${input.workflowId}:${turnId}:${input.attemptId}`;
+export function turnAttemptProducerId(input: Pick<RunAgentTurnInput, "attemptId">): string {
+  return input.attemptId;
 }
 
 /**
@@ -250,7 +249,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     sandboxState,
     eventing,
     leases,
-    media,
     claimedResult,
     acknowledgeLostAttemptOwnership,
   } = deps;
@@ -844,7 +842,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   // 1. `attemptId` is stable across a genuine Temporal activity retry and
   // unique across workflow runs; `activityId` is not, because Temporal resets
   // it after continue-as-new or a new workflow execution.
-  const producerId = turnAttemptProducerId(input, attempt.turnId);
+  const producerId = turnAttemptProducerId(input);
   // Fold the same durable attempt identity into positional usage source keys.
   // A retry dedupes; a re-dispatch cannot collide with the prior attempt.
   const modelUsageDispatchId = input.attemptId;
@@ -958,14 +956,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       producerId,
       producerSeq: ++producerSeq,
     }));
-    const runState = inputSettlement.runState
-      ? {
-          ...inputSettlement.runState,
-          serializedRunState: media.compactMediaRunState(
-            inputSettlement.runState.serializedRunState,
-          ),
-        }
-      : undefined;
     const result = await applySessionTurnSettlement(
       db,
       input.workspaceId,
@@ -984,7 +974,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           ? { allowanceGoalPause: inputSettlement.allowanceGoalPause }
           : {}),
         events: inputs,
-        ...(runState ? { runState } : {}),
+        ...(inputSettlement.runState ? { runState: inputSettlement.runState } : {}),
         ...(compactionRequestFailure ? { compactionRequestFailure } : {}),
         ...(dropProactiveCompactionRequest ? { dropProactiveCompactionRequest } : {}),
         ...(inputSettlement.notStartedToolCallIds?.length

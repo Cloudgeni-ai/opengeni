@@ -28,6 +28,7 @@ import {
   authorizePersonalMachineForAttempt,
   getSandbox,
   getSessionTurnSurfaces,
+  getEnrollment,
   listEnrollments,
   removeEnrollment,
   requireSession,
@@ -536,9 +537,7 @@ export function registerConnectedMachineTools(
                   .initiatingHumanSubjectId ?? grant.subjectId,
             }
           : grant;
-      const enrollment = (await listEnrollments(deps.db, resourceGrant, { status: "active" })).find(
-        (candidate) => candidate.id === enrollmentId,
-      );
+      const enrollment = await getEnrollment(deps.db, resourceGrant, enrollmentId);
       if (!enrollment) {
         throw new ToolArgumentError("machine enrollment not found in this access scope");
       }

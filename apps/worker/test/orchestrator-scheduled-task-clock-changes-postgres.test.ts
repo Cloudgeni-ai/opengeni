@@ -59,6 +59,8 @@ import type { ActivityServices } from "../src/activities/types";
 let shared: SharedTestDatabase;
 let client: DbClient;
 const bus = new MemoryEventBus();
+// Fires are claimed against the database's real clock, which merges overdue ones,
+// so the nights below must lie ahead of it. 2038 has the same calendar as 2027.
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const quiet = { info: () => undefined, warn: () => undefined, error: () => undefined };
@@ -407,17 +409,17 @@ describe("clock changes", () => {
   }
 
   test("a local time the clocks go back over runs once", async () => {
-    // 01:30 in New York happens twice on 7 November 2027: at 05:30 and 06:30 UTC.
+    // 01:30 in New York happens twice on 7 November 2038: at 05:30 and 06:30 UTC.
     for (const policy of ["allow_all", "buffer_one", "skip"] as const) {
       const { task, started, results } = await firesOver(
         daily("America/New_York", 1, 30),
-        Date.parse("2027-11-06T12:00:00Z"),
-        Date.parse("2027-11-07T12:00:00Z"),
+        Date.parse("2038-11-06T12:00:00Z"),
+        Date.parse("2038-11-07T12:00:00Z"),
         policy,
       );
       expect(started.map(nominalOf).map((at) => new Date(at).toISOString())).toEqual([
-        "2027-11-07T05:30:00.000Z",
-        "2027-11-07T06:30:00.000Z",
+        "2038-11-07T05:30:00.000Z",
+        "2038-11-07T06:30:00.000Z",
       ]);
       expect(results.map((result) => result.action)).toEqual(["handed_off", "blocked"]);
       expect(results[1]!.reason).toBe("scheduled_fire_merged");
@@ -426,11 +428,11 @@ describe("clock changes", () => {
     // Oslo's 01:30 is not fired again at 02:30 summer time (Temporal's extra pass).
     const oslo = await firesOver(
       daily("Europe/Oslo", 1, 30),
-      Date.parse("2027-10-30T12:00:00Z"),
-      Date.parse("2027-10-31T12:00:00Z"),
+      Date.parse("2038-10-30T12:00:00Z"),
+      Date.parse("2038-10-31T12:00:00Z"),
     );
     expect(oslo.started.map(nominalOf).map((at) => new Date(at).toISOString())).toEqual([
-      "2027-10-30T23:30:00.000Z",
+      "2038-10-30T23:30:00.000Z",
     ]);
     expect(await runCount(oslo.task)).toBe(1);
   }, 180_000);
@@ -451,26 +453,26 @@ describe("clock changes", () => {
         localTime: state?.last_fire_local_time ?? null,
       };
     };
-    // 02:30 does not exist in Oslo on 28 March 2027: it runs at 03:00 (01:00 UTC).
+    // 02:30 does not exist in Oslo on 28 March 2038: it runs at 03:00 (01:00 UTC).
     expect(
-      await nominal(daily("Europe/Oslo", 2, 30), "2027-03-27T12:00:00Z", "2027-03-28T12:00:00Z"),
-    ).toEqual({ fires: ["2027-03-28T01:00:00.000Z"], localTime: "2027-03-28T03:00" });
-    // Lord Howe skips 02:00-02:30 on 3 October 2027: 02:15 runs at 02:30.
+      await nominal(daily("Europe/Oslo", 2, 30), "2038-03-27T12:00:00Z", "2038-03-28T12:00:00Z"),
+    ).toEqual({ fires: ["2038-03-28T01:00:00.000Z"], localTime: "2038-03-28T03:00" });
+    // Lord Howe skips 02:00-02:30 on 3 October 2038: 02:15 runs at 02:30.
     expect(
       await nominal(
         daily("Australia/Lord_Howe", 2, 15),
-        "2027-10-02T12:00:00Z",
-        "2027-10-03T12:00:00Z",
+        "2038-10-02T12:00:00Z",
+        "2038-10-03T12:00:00Z",
       ),
-    ).toEqual({ fires: ["2027-10-02T15:30:00.000Z"], localTime: "2027-10-03T02:30" });
-    // Not on a day the schedule does not run (28 March 2027 is a Sunday).
+    ).toEqual({ fires: ["2038-10-02T15:30:00.000Z"], localTime: "2038-10-03T02:30" });
+    // Not on a day the schedule does not run (28 March 2038 is a Sunday).
     expect(
       await nominal(
         daily("Europe/Oslo", 2, 30, ["SATURDAY", "MONDAY"]),
-        "2027-03-27T12:00:00Z",
-        "2027-03-29T12:00:00Z",
+        "2038-03-27T12:00:00Z",
+        "2038-03-29T12:00:00Z",
       ),
-    ).toEqual({ fires: ["2027-03-29T00:30:00.000Z"], localTime: "2027-03-29T02:30" });
+    ).toEqual({ fires: ["2038-03-29T00:30:00.000Z"], localTime: "2038-03-29T02:30" });
   }, 180_000);
 
   test("a Postgres-owned calendar schedule never asks for a Temporal spec", async () => {
@@ -489,7 +491,7 @@ describe("clock changes", () => {
     );
     expect(row?.backend).toBe("postgres");
     await shared.admin`delete from scheduled_task_schedule_outbox where task_id = ${task.id}`;
-    for (const at of ["2027-03-27T01:30:00Z", "2027-03-28T01:00:00Z", "2027-03-29T00:30:00Z"]) {
+    for (const at of ["2038-03-27T01:30:00Z", "2038-03-28T01:00:00Z", "2038-03-29T00:30:00Z"]) {
       expect(
         await fire(task, scheduledActionWorkflowId(task.temporalScheduleId, Date.parse(at))),
       ).toMatchObject({ action: "handed_off" });
@@ -577,33 +579,33 @@ describe("schedule edits", () => {
   }
 
   test("a fire of the earlier time processed after an edit leaves the new time's run", async () => {
-    // Daily 09:00 (summer time, UTC+2) moved to 15:00 on Tuesday 15 June 2027.
+    // Daily 09:00 (summer time, UTC+2) moved to 15:00 on Tuesday 15 June 2038.
     await editRace({
       before: [9, 0],
       after: [15, 0],
-      previousIso: "2027-06-14T07:00:00Z",
-      queuedIso: "2027-06-15T07:00:00Z",
-      editIso: "2027-06-15T08:00:00Z",
-      nextIso: "2027-06-15T13:00:00Z",
+      previousIso: "2038-06-14T07:00:00Z",
+      queuedIso: "2038-06-15T07:00:00Z",
+      editIso: "2038-06-15T08:00:00Z",
+      nextIso: "2038-06-15T13:00:00Z",
     });
   }, 180_000);
 
   test("on the day the clocks go back, a fire of the earlier time leaves the new time's run", async () => {
-    // Daily 09:01 moved to 09:02 on 31 October 2027, hours after the clocks
+    // Daily 09:01 moved to 09:02 on 31 October 2038, hours after the clocks
     // went back (winter time, UTC+1): neither is an extra clock-change fire.
     await editRace({
       before: [9, 1],
       after: [9, 2],
-      previousIso: "2027-10-30T07:01:00Z",
-      queuedIso: "2027-10-31T08:01:00Z",
-      editIso: "2027-10-31T08:01:40Z",
-      nextIso: "2027-10-31T08:02:00Z",
+      previousIso: "2038-10-30T07:01:00Z",
+      queuedIso: "2038-10-31T08:01:00Z",
+      editIso: "2038-10-31T08:01:40Z",
+      nextIso: "2038-10-31T08:02:00Z",
     });
   }, 180_000);
 
   /**
    * Daily 09:00 Oslo (summer time, UTC+2) edited to 15:00 on Tuesday 15 June
-   * 2027 at 06:50 UTC, before the edit is applied, so the engine still
+   * 2038 at 06:50 UTC, before the edit is applied, so the engine still
    * computes 09:00 local from its applied schedule. A Temporal Schedule
    * written before the edit fires that time too, with the old revision,
    * and its fire is obsolete (main's #8936). `reach` brings the old time's
@@ -614,9 +616,9 @@ describe("schedule edits", () => {
   ) {
     const task = await syncTask(daily("Europe/Oslo", 9, 0));
     const { jobs, started } = recordingJobs();
-    const sinceMs = Date.parse("2027-06-14T07:00:00Z") - 10 * 60_000;
+    const sinceMs = Date.parse("2038-06-14T07:00:00Z") - 10 * 60_000;
     await tick(task, jobs, sinceMs, ownedRow(task, sinceMs, "buffer_one"));
-    await tick(task, jobs, Date.parse("2027-06-14T07:00:30Z"));
+    await tick(task, jobs, Date.parse("2038-06-14T07:00:30Z"));
     expect(await fire(task, started[0]!)).toMatchObject({ action: "handed_off" });
 
     await updateScheduledTask(client.db, task.workspaceId, task.id, {
@@ -624,7 +626,7 @@ describe("schedule edits", () => {
     });
     await reach(task, jobs);
     expect(started.slice(1).map((id) => new Date(nominalOf(id)).toISOString())).toEqual([
-      "2027-06-15T07:00:00.000Z",
+      "2038-06-15T07:00:00.000Z",
     ]);
     expect(await fire(task, started[1]!)).toEqual({
       action: "blocked",
@@ -632,10 +634,10 @@ describe("schedule edits", () => {
     });
 
     // Once applied, the new time fires with the edit's revision and runs.
-    await applyEdit(task, jobs, Date.parse("2027-06-15T08:00:00Z"));
-    await tick(task, jobs, Date.parse("2027-06-15T13:00:30Z"));
+    await applyEdit(task, jobs, Date.parse("2038-06-15T08:00:00Z"));
+    await tick(task, jobs, Date.parse("2038-06-15T13:00:30Z"));
     expect(started.slice(2).map((id) => new Date(nominalOf(id)).toISOString())).toEqual([
-      "2027-06-15T13:00:00.000Z",
+      "2038-06-15T13:00:00.000Z",
     ]);
     expect(await fire(task, started[2]!)).toMatchObject({ action: "handed_off" });
     expect(await runCount(task)).toBe(2);
@@ -643,7 +645,7 @@ describe("schedule edits", () => {
 
   test("a fire of the old time ticked after an edit committed but before it is applied creates no run", async () => {
     await staleApply(async (task, jobs) => {
-      const old = await tick(task, jobs, Date.parse("2027-06-15T07:00:30Z"));
+      const old = await tick(task, jobs, Date.parse("2038-06-15T07:00:30Z"));
       expect(old.appliedSchedule).toEqual(daily("Europe/Oslo", 9, 0));
     });
   }, 180_000);
@@ -652,7 +654,7 @@ describe("schedule edits", () => {
     // No tick before the synchronizer applies the edit at 07:10 UTC: its
     // first pass fires what came due under the old schedule.
     await staleApply(async (task, jobs) => {
-      await applyEdit(task, jobs, Date.parse("2027-06-15T07:10:00Z"));
+      await applyEdit(task, jobs, Date.parse("2038-06-15T07:10:00Z"));
     });
   }, 180_000);
 
@@ -674,13 +676,13 @@ describe("schedule edits", () => {
         logger: quiet,
       });
       await expect(synchronizer.sync(task)).rejects.toThrow("Temporal is unreachable");
-      const old = await tick(task, jobs, Date.parse("2027-06-15T07:00:30Z"));
+      const old = await tick(task, jobs, Date.parse("2038-06-15T07:00:30Z"));
       expect(old.appliedSchedule).toEqual(daily("Europe/Oslo", 9, 0));
     });
   }, 180_000);
 
   /**
-   * An hourly BUFFER_ONE schedule whose 07:00 UTC fire (15 June 2027) still
+   * An hourly BUFFER_ONE schedule whose 07:00 UTC fire (15 June 2038) still
    * runs at 08:00, so 08:00 waits in the buffer; `edit` changes the task at
    * 08:05 and the synchronizer applies it at 08:10, before 07:00's fire ends.
    */
@@ -695,19 +697,19 @@ describe("schedule edits", () => {
         return recording.latestRun(workflowId);
       },
     } as unknown as ScheduledFireJobs;
-    const sinceMs = Date.parse("2027-06-15T06:50:00Z");
+    const sinceMs = Date.parse("2038-06-15T06:50:00Z");
     await tick(task, jobs, sinceMs, ownedRow(task, sinceMs, "buffer_one"));
-    await tick(task, jobs, Date.parse("2027-06-15T07:00:30Z"));
+    await tick(task, jobs, Date.parse("2038-06-15T07:00:30Z"));
     expect(started.map((id) => new Date(nominalOf(id)).toISOString())).toEqual([
-      "2027-06-15T07:00:00.000Z",
+      "2038-06-15T07:00:00.000Z",
     ]);
     running.add(started[0]!);
-    const waiting = await tick(task, jobs, Date.parse("2027-06-15T08:00:30Z"));
-    expect(waiting.bufferedFireAtMs).toBe(Date.parse("2027-06-15T08:00:00Z"));
+    const waiting = await tick(task, jobs, Date.parse("2038-06-15T08:00:30Z"));
+    expect(waiting.bufferedFireAtMs).toBe(Date.parse("2038-06-15T08:00:00Z"));
     expect(started).toHaveLength(1);
 
     await edit(task);
-    await applyEdit(task, jobs, Date.parse("2027-06-15T08:10:00Z"));
+    await applyEdit(task, jobs, Date.parse("2038-06-15T08:10:00Z"));
     // 07:00's fire ends; the next pass sees nothing running.
     running.delete(started[0]!);
     return { task, jobs, started };
@@ -716,16 +718,16 @@ describe("schedule edits", () => {
   test("an occurrence buffered behind a running fire is dropped by a timing edit; the one-shot runs at its time", async () => {
     const { task, jobs, started } = await bufferedAcrossEdit(async (edited) => {
       await updateScheduledTask(client.db, edited.workspaceId, edited.id, {
-        schedule: { type: "once", runAt: "2027-06-15T10:00:00Z", timeZone: "UTC" },
+        schedule: { type: "once", runAt: "2038-06-15T10:00:00Z", timeZone: "UTC" },
       });
     });
-    const row = await tick(task, jobs, Date.parse("2027-06-15T08:10:30Z"));
+    const row = await tick(task, jobs, Date.parse("2038-06-15T08:10:30Z"));
     expect(row.bufferedFireAtMs).toBeNull();
     expect(started).toHaveLength(1);
 
-    await tick(task, jobs, Date.parse("2027-06-15T10:00:30Z"));
+    await tick(task, jobs, Date.parse("2038-06-15T10:00:30Z"));
     expect(started.slice(1).map((id) => new Date(nominalOf(id)).toISOString())).toEqual([
-      "2027-06-15T10:00:00.000Z",
+      "2038-06-15T10:00:00.000Z",
     ]);
     expect(await fire(task, started[1]!)).toMatchObject({ action: "handed_off" });
   }, 180_000);
@@ -737,9 +739,9 @@ describe("schedule edits", () => {
         name: "Orders sync 2",
       });
     });
-    const row = await tick(task, jobs, Date.parse("2027-06-15T08:10:30Z"));
+    const row = await tick(task, jobs, Date.parse("2038-06-15T08:10:30Z"));
     expect(started.slice(1).map((id) => new Date(nominalOf(id)).toISOString())).toEqual([
-      "2027-06-15T08:00:00.000Z",
+      "2038-06-15T08:00:00.000Z",
     ]);
     expect(row.bufferedFireAtMs).toBeNull();
     expect(await fire(task, started[1]!)).toMatchObject({ action: "handed_off" });
@@ -830,31 +832,31 @@ describe("handover across a clock-change night", () => {
   const nights: Array<[string, ReturnType<typeof daily>, string, string]> = [
     // Spring forward: 02:30 runs at 03:00 (01:00 UTC).
     [
-      "Oslo 02:30, 28 March 2027",
+      "Oslo 02:30, 28 March 2038",
       daily("Europe/Oslo", 2, 30),
-      "2027-03-28T00:00:00Z",
-      "2027-03-28T02:00:00Z",
+      "2038-03-28T00:00:00Z",
+      "2038-03-28T02:00:00Z",
     ],
     // Spring forward on Lord Howe: 02:15 runs at 02:30 (15:30 UTC).
     [
-      "Lord Howe 02:15, 3 October 2027",
+      "Lord Howe 02:15, 3 October 2038",
       daily("Australia/Lord_Howe", 2, 15),
-      "2027-10-02T15:00:00Z",
-      "2027-10-02T16:00:00Z",
+      "2038-10-02T15:00:00Z",
+      "2038-10-02T16:00:00Z",
     ],
     // Fall back: 01:30 happens at 05:30 and 06:30 UTC.
     [
-      "New York 01:30, 7 November 2027",
+      "New York 01:30, 7 November 2038",
       daily("America/New_York", 1, 30),
-      "2027-11-07T05:00:00Z",
-      "2027-11-07T07:00:00Z",
+      "2038-11-07T05:00:00Z",
+      "2038-11-07T07:00:00Z",
     ],
     // Fall back: 02:30 happens at 00:30 and 01:30 UTC; both engines fire 01:30.
     [
-      "Oslo 02:30, 31 October 2027",
+      "Oslo 02:30, 31 October 2038",
       daily("Europe/Oslo", 2, 30),
-      "2027-10-31T00:00:00Z",
-      "2027-10-31T02:00:00Z",
+      "2038-10-31T00:00:00Z",
+      "2038-10-31T02:00:00Z",
     ],
   ];
 

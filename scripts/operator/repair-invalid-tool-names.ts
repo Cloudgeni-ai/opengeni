@@ -22,6 +22,7 @@
  */
 import { parseArgs } from "node:util";
 import postgres, { type Sql } from "postgres";
+import { assertDatabaseUrl } from "@opengeni/config";
 import {
   isProviderToolName,
   knownToolNameFor,
@@ -206,13 +207,14 @@ const VALID_NAME_SQL = "^[a-zA-Z0-9_-]{1,64}$";
 /** Sessions with a history item whose tool-name position may be invalid. */
 async function candidateSessions(sql: Sql): Promise<string[]> {
   const rows = await sql<Array<{ session_id: string }>>`
-    select distinct session_id from session_history_items
-    where (item->>'type' in ('function_call', 'function_call_result', 'custom_tool_call')
-        and (item->>'name' !~ ${VALID_NAME_SQL} or coalesce(item->>'namespace', 'x') !~ ${VALID_NAME_SQL}))
-      or item->>'type' = 'tool_search_output'
-      or (jsonb_typeof(item->'providerData') = 'object' and (
-        item->'providerData'->>'type' in ('additional_tools', 'tool_search_output')
-        or exists (select 1 from jsonb_object_keys(item->'providerData') key
+    select distinct session_id from session_history_items history
+    cross join lateral (select history.item_ordered::jsonb as item offset 0) decoded
+    where (decoded.item->>'type' in ('function_call', 'function_call_result', 'custom_tool_call')
+        and (decoded.item->>'name' !~ ${VALID_NAME_SQL} or coalesce(decoded.item->>'namespace', 'x') !~ ${VALID_NAME_SQL}))
+      or decoded.item->>'type' = 'tool_search_output'
+      or (jsonb_typeof(decoded.item->'providerData') = 'object' and (
+        decoded.item->'providerData'->>'type' in ('additional_tools', 'tool_search_output')
+        or exists (select 1 from jsonb_object_keys(decoded.item->'providerData') key
                    where key like ${`${TOOL_DISCLOSURE_KEY_PREFIX}%`})))`;
   return rows.map((row) => row.session_id);
 }
@@ -326,6 +328,7 @@ export async function runRepairInvalidToolNames(argv: string[], env = process.en
   });
   if (!env.OPENGENI_MAINTENANCE_DATABASE_URL)
     throw Error("OPENGENI_MAINTENANCE_DATABASE_URL is required");
+  assertDatabaseUrl(env.OPENGENI_MAINTENANCE_DATABASE_URL, "OPENGENI_MAINTENANCE_DATABASE_URL");
   const sql = postgres(env.OPENGENI_MAINTENANCE_DATABASE_URL, { max: 1 });
   try {
     const counts = await repairInvalidToolNames(sql, values.apply);

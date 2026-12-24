@@ -66,12 +66,12 @@ const config = defineConfig({
             },
             {
               // Pure contract tables startup reads at module load: Site sign-in
-              // parses hostnames, and the contracts index builds tool-name and
-              // analytics schemas from the analytics tables. Keep them in one
+              // parses hostnames, and the contracts index builds tool-name,
+              // analytics and recording schemas from them. Keep them in one
               // leaf so they never share an entry-aware subgroup with
               // session-only code or with modules that import the index.
               name: "startup-contract-tables",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:site-publishing|product-analytics)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:site-publishing|product-analytics|recordings)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 22,
             },
@@ -855,7 +855,7 @@ const config = defineConfig({
               // rendered by the session retention control, so they stay out of
               // this group; pinning them here loads the whole group with chats.
               name: "management-ui-primitives",
-              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:access-list|choice-cards|collapsible|content-layout|copy-field|destructive-confirm|detail-page|detail-sheet|diff-view|disclosure|error-message|field|flush-form-page|form-dialog|list-row|page-actions|page-header|revision-history|role-select|secret-field|section|segmented-control|select|select-menu|settings-nav|sheet|status-badge|usage-meter)\.tsx$/,
+              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:access-list|choice-cards|collapsible|content-layout|copy-field|destructive-confirm|detail-page|detail-sheet|diff-view|disclosure|error-message|field|flush-form-page|form-dialog|list-row|page-actions|page-header|retry-button|revision-history|role-select|secret-field|section|segmented-control|select|select-menu|settings-nav|sheet|status-badge|usage-meter)\.tsx$/,
               includeDependenciesRecursively: false,
               priority: 19,
             },
