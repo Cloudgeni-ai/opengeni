@@ -497,3 +497,83 @@ describe("the backup of the account list", () => {
     expect(ids(open())).toEqual([ann.id]);
   });
 });
+
+describe("lists that were set aside", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const files = () => readdirSync(directory).sort();
+
+  test("are deleted after 30 days, and nothing else is", () => {
+    signIn(open(), "ann");
+    const old = Date.now() - 31 * day;
+    const recent = Date.now() - 29 * day;
+    const kept = [
+      `accounts.damaged-${recent}.json`,
+      `accounts.damaged-${Date.now() + 31 * day}.json`,
+      "accounts.damaged-notes.json",
+      `my-accounts.damaged-${old}.json`,
+    ];
+    const gone = [`accounts.damaged-${old}.json`, `accounts.backup.damaged-${old}.json`];
+    for (const name of [...kept, ...gone]) writeFileSync(join(directory, name), "damaged");
+
+    open();
+    expect(files()).toEqual(
+      [...kept, "accounts.backup.json", "accounts.json", "credentials"].sort(),
+    );
+  });
+
+  test("one that can't be deleted doesn't stop the app", () => {
+    const ann = signIn(open(), "ann");
+    mkdirSync(join(directory, `accounts.damaged-${Date.now() - 31 * day}.json`, "in-the-way"), {
+      recursive: true,
+    });
+    expect(ids(open())).toEqual([ann.id]);
+  });
+});
+
+describe("signing out while the list can't be saved", () => {
+  const blocker = () => `${index()}.${process.pid}.tmp`;
+  const credentials = () => readdirSync(join(directory, "credentials")).sort();
+
+  test("the account isn't listed again after a restart", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    mkdirSync(join(blocker(), "in-the-way"), { recursive: true });
+    store.remove(bob.id);
+    expect(ids(store)).toEqual([ann.id]);
+    expect(store.token(bob.id)).toBeNull();
+
+    // Still blocked, then not: either way the account stays away.
+    expect(ids(open())).toEqual([ann.id]);
+    rmSync(blocker(), { recursive: true });
+    const again = open();
+    expect(ids(again)).toEqual([ann.id]);
+    expect(again.active()?.id).toBe(ann.id);
+
+    again.update(ann.id, { lastPath: "/workspaces/w1" });
+    expect(credentials()).toEqual([`${ann.id}.bin`]);
+    expect(readFileSync(index(), "utf8")).not.toContain(bob.id);
+    expect(readFileSync(backup(), "utf8")).not.toContain(bob.id);
+  });
+
+  test("the same person can sign in again", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    mkdirSync(join(blocker(), "in-the-way"), { recursive: true });
+    store.remove(ann.id);
+    rmSync(blocker(), { recursive: true });
+
+    const again = open();
+    expect(ids(again)).toEqual([]);
+    const back = signIn(again, "ann");
+    expect(ids(open())).toEqual([back.id]);
+    expect(open().token(back.id)).toBe("token-ann");
+    expect(credentials()).toEqual([`${back.id}.bin`]);
+  });
+
+  test("an account that only lost its credential is still listed, to sign in again", () => {
+    const ann = signIn(open(), "ann");
+    rmSync(join(directory, "credentials", `${ann.id}.bin`));
+    expect(ids(open())).toEqual([ann.id]);
+  });
+});

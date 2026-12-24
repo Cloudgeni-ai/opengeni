@@ -4,6 +4,7 @@ import {
   linkSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -95,6 +96,9 @@ const INDEX_FILE = "accounts.json";
 /** The accounts as last signed in or out, for when the list itself can't be read. */
 const BACKUP_FILE = "accounts.backup.json";
 const TOKENS_DIR = "credentials";
+/** A damaged list that was set aside (see `save`), with the time it happened. */
+const SET_ASIDE_FILE = /^accounts(?:\.backup)?\.damaged-(\d+)\.json$/u;
+const KEEP_SET_ASIDE_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * `flush` waits until the data is on disk, so losing power can't leave an empty
@@ -169,7 +173,7 @@ export class AccountStore {
   private readonly copies = new Map<string, string>();
   /** Whether `accounts.json` was read in full or saved since the app started. */
   private listed: boolean;
-  /** Accounts removed since the app started, which no file may bring back. */
+  /** Accounts that were removed while a file may still list them: it may not bring them back. */
   private readonly removed = new Set<string>();
 
   constructor(
@@ -177,6 +181,7 @@ export class AccountStore {
     private readonly cipher: SecretCipher,
   ) {
     mkdirSync(join(directory, TOKENS_DIR), { recursive: true, mode: 0o700 });
+    this.deleteOldSetAside();
     const saved = this.read(INDEX_FILE);
     const backup = this.read(BACKUP_FILE);
     this.listed = saved !== null && !this.unread.has(INDEX_FILE);
@@ -282,12 +287,25 @@ export class AccountStore {
     this.state.accounts = this.state.accounts.filter((account) => account.id !== id);
     if (this.state.activeId === id) this.state.activeId = this.state.accounts[0]?.id ?? null;
     // The credential is gone, so the person is signed out whether or not this can be saved.
-    this.quietly(() => this.writeSignIns());
+    this.quietly(() => {
+      try {
+        this.writeSignIns();
+      } catch (caught) {
+        // The list still has the account. An empty credential says it was removed.
+        try {
+          writeFileSync(this.tokenPath(id), "", { mode: 0o600 });
+        } catch {
+          // Then it is listed again after a restart, without its credential.
+        }
+        throw caught;
+      }
+    });
   }
 
   token(id: string): string | null {
     try {
-      return this.cipher.decrypt(readFileSync(this.tokenPath(id)));
+      const sealed = readFileSync(this.tokenPath(id));
+      return sealed.length > 0 ? this.cipher.decrypt(sealed) : null;
     } catch {
       return null;
     }
@@ -341,6 +359,9 @@ export class AccountStore {
   ): AccountsState | null {
     const known = saved ?? backup;
     if (!known) return null;
+    for (const { id } of [...(saved?.accounts ?? []), ...(backup?.accounts ?? [])]) {
+      if (this.wasRemoved(id)) this.removed.add(id);
+    }
     const accounts = (saved?.accounts ?? []).filter(({ id }) => !this.removed.has(id));
     if (backup && (!saved || this.unread.has(INDEX_FILE))) {
       for (const account of backup.accounts) {
@@ -362,6 +383,15 @@ export class AccountStore {
     } catch (caught) {
       const { code } = caught as NodeJS.ErrnoException;
       return code !== undefined && code !== "ENOENT";
+    }
+  }
+
+  /** Removed while the list couldn't be saved (see `remove`). */
+  private wasRemoved(id: string): boolean {
+    try {
+      return statSync(this.tokenPath(id)).size === 0;
+    } catch {
+      return false;
     }
   }
 
@@ -395,10 +425,10 @@ export class AccountStore {
 
   /**
    * Written on every page change, which shouldn't wait for the disk, except the
-   * first time after the list couldn't be read.
+   * first time after the list couldn't be read or an account's removal couldn't be saved.
    */
   private write(): void {
-    if (this.listed) this.save(INDEX_FILE, false);
+    if (this.listed && this.removed.size === 0) this.save(INDEX_FILE, false);
     else this.writeSignIns();
   }
 
@@ -410,6 +440,31 @@ export class AccountStore {
     this.save(INDEX_FILE, true);
     this.listed = true;
     this.backUp();
+    for (const id of this.removed) {
+      try {
+        rmSync(this.tokenPath(id), { force: true });
+      } catch {
+        // An empty file is left behind.
+      }
+    }
+    this.removed.clear();
+  }
+
+  /** Damaged lists are kept for a while in case someone needs them, but they name people. */
+  private deleteOldSetAside(): void {
+    try {
+      for (const name of readdirSync(this.directory)) {
+        const time = SET_ASIDE_FILE.exec(name)?.[1];
+        if (!time || Date.now() - Number(time) < KEEP_SET_ASIDE_MS) continue;
+        try {
+          rmSync(join(this.directory, name));
+        } catch {
+          // The next launch tries again.
+        }
+      }
+    } catch {
+      // The next launch tries again.
+    }
   }
 
   private backUp(): void {
