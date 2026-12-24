@@ -21,6 +21,7 @@ import {
   EVENT_DUPLICATE_AGENT_RUN_REASON,
   eventDuplicateAgentRunProducerKey,
   recordSkippedEventRun,
+  type SkippedEventRunInput,
 } from "./occurrences";
 import { asDate } from "./rows";
 import { githubInstallationRouteKey } from "./sources";
@@ -320,7 +321,7 @@ export async function recordEventDeliveryInTransaction(
       .returning({ id: schema.inboundEvents.id });
     if (row) inserted.push({ id: row.id, event });
   }
-  const matched = await queueMatchingEvents(tx, input, deliveryRow.id, inserted);
+  const { matched, refusals } = await queueMatchingEvents(tx, input, deliveryRow.id, inserted);
   const [updated] = await tx
     .update(schema.eventDeliveries)
     .set({ eventCount: inserted.length })
@@ -347,6 +348,7 @@ export async function recordEventDeliveryInTransaction(
           ORDER BY id FOR NO KEY UPDATE)`,
     );
   }
+  await recordRefusedRuns(tx, input.workspaceId, refusals);
   // Last: earlier releases update the settings rows before the source row, so
   // holding the source row while waiting for a settings row could deadlock
   // with one of their deliveries during a rolling deploy.
@@ -360,6 +362,36 @@ export async function recordEventDeliveryInTransaction(
     eventIds: inserted.map((entry) => entry.id),
     matchedTaskIds: matched,
   };
+}
+
+/**
+ * Record the runs a delivery refused, after every other task and settings row
+ * it locks. Recording one locks its automation's row until the commit, and a
+ * delivery from another source may mark that automation as API use while it
+ * holds settings rows this one needs.
+ *
+ * An automation another transaction holds is skipped, not waited for, so this
+ * can't deadlock, also not with an earlier release's delivery, which records
+ * its refusals first. The holder is usually a delivery recording the same
+ * streak; otherwise the streak's next delivery records it.
+ */
+async function recordRefusedRuns(
+  tx: Database,
+  workspaceId: string,
+  refusals: ReadonlyArray<SkippedEventRunInput>,
+): Promise<void> {
+  if (refusals.length === 0) return;
+  const free = await rawRows<{ id: string }>(
+    tx,
+    sql`select id from scheduled_tasks
+      where workspace_id = ${workspaceId}::uuid
+        and id = any(${`{${refusals.map((refusal) => refusal.taskId).join(",")}}`}::uuid[])
+      for no key update skip locked`,
+  );
+  const ids = new Set(free.map((row) => row.id));
+  for (const refusal of refusals) {
+    if (ids.has(refusal.taskId)) await recordSkippedEventRun(tx, refusal);
+  }
 }
 
 /**
@@ -480,8 +512,9 @@ async function deliveryEvents(
  * automations of the same agent (`agentConfig.agentId`) and owner match an
  * event, only one queues it: one that isn't held back by the storm guard or
  * a blocker its owner was told about, then the oldest. An automation left
- * with none of the delivery's events records a skipped run (reason
- * `duplicate_agent_run`) in its run history, once per streak of them.
+ * with none of the delivery's events gets a skipped run (reason
+ * `duplicate_agent_run`) in its run history, once per streak of them. Those
+ * are returned as `refusals`, for the caller to record.
  * Automations of different agents or owners, and ones without an agent,
  * each run.
  */
@@ -490,8 +523,8 @@ async function queueMatchingEvents(
   input: RecordEventDeliveryInput,
   deliveryId: string,
   events: Array<{ id: string; event: StoredEventInput }>,
-): Promise<string[]> {
-  if (events.length === 0) return [];
+): Promise<{ matched: string[]; refusals: SkippedEventRunInput[] }> {
+  if (events.length === 0) return { matched: [], refusals: [] };
   const triggers = await rawRows<{
     id: string;
     task_id: string;
@@ -577,7 +610,7 @@ async function queueMatchingEvents(
       queued.set(trigger.task_id, forTask);
     }
   }
-  if (queued.size === 0) return [];
+  if (queued.size === 0) return { matched: [], refusals: [] };
   // At most one run per agent and owner for each event.
   const tasks = new Map(triggers.map((trigger) => [trigger.task_id, trigger]));
   const byAgent = new Map<string, (typeof triggers)[number][]>();
@@ -589,6 +622,7 @@ async function queueMatchingEvents(
     if (group) group.push(task);
     else byAgent.set(key, [task]);
   }
+  const refusals: SkippedEventRunInput[] = [];
   for (const agentTasks of byAgent.values()) {
     if (agentTasks.length < 2) continue;
     const ranked = [...agentTasks].sort(
@@ -608,7 +642,7 @@ async function queueMatchingEvents(
     for (const duplicate of ranked) {
       if (queued.get(duplicate.task_id)!.size > 0) continue;
       queued.delete(duplicate.task_id);
-      await recordSkippedEventRun(tx, {
+      refusals.push({
         accountId: duplicate.task_account_id,
         workspaceId: input.workspaceId,
         taskId: duplicate.task_id,
@@ -620,7 +654,6 @@ async function queueMatchingEvents(
       });
     }
   }
-  if (queued.size === 0) return [];
   const rows = [...queued].flatMap(([taskId, forTask]) =>
     [...forTask].map(([eventId, entry]) => ({
       accountId: input.accountId,
@@ -632,7 +665,7 @@ async function queueMatchingEvents(
     })),
   );
   await tx.insert(schema.scheduledTaskEventInbox).values(rows).onConflictDoNothing();
-  return [...queued.keys()];
+  return { matched: [...queued.keys()], refusals };
 }
 
 /**

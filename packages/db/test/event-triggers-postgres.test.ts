@@ -1828,6 +1828,196 @@ describe("concurrent deliveries to one source", () => {
     expect(refused.map((row) => row.error)).toEqual(["chain_limit"]);
   });
 
+  describe("deliveries from different sources that refuse an automation's run", () => {
+    type Listener = { id: string; sourceId: string; type: string };
+
+    /**
+     * Automations with ids that sort by `order`, all oldest first as listed.
+     * Of those with the same `agent`, a delivery starts only the oldest and
+     * refuses the others.
+     */
+    async function ordered(space: Space, specs: Array<{ order: number; agent?: string }>) {
+      const suffix = crypto.randomUUID().slice(8);
+      const ids: string[] = [];
+      for (const [index, spec] of specs.entries()) {
+        const { id: created } = await task(space, spec.agent ? { agentId: spec.agent } : {});
+        const id = `${spec.order.toString(16).padStart(8, "0")}${suffix}`;
+        await shared!.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx`update scheduled_tasks set id = ${id},
+            created_at = now() - make_interval(mins => ${specs.length - index}) where id = ${created}`;
+        });
+        // With triggers on again, so the execution digest covers the new id.
+        await shared!.admin`update scheduled_tasks set updated_at = now() where id = ${id}`;
+        ids.push(id);
+      }
+      return ids;
+    }
+
+    async function listen(space: Space, listeners: Listener[]) {
+      for (const taskId of new Set(listeners.map((entry) => entry.id))) {
+        await setScheduledTaskEvents(client.db, {
+          ...space,
+          taskId,
+          triggers: listeners
+            .filter((entry) => entry.id === taskId)
+            .map((entry) => ({
+              sourceId: entry.sourceId,
+              ...everything,
+              eventTypes: [entry.type],
+            })),
+        });
+      }
+    }
+
+    const send = (
+      space: Space,
+      sourceId: string,
+      types: string[],
+      billingOrigin?: "api",
+    ): ReturnType<typeof deliver> =>
+      recordEventDelivery(client.db, {
+        accountId: space.accountId,
+        workspaceId: space.workspaceId,
+        sourceId,
+        status: "accepted",
+        reason: null,
+        dedupeKey: `test:${crypto.randomUUID()}`,
+        body: null,
+        bodyBytes: 2,
+        bodySha256: createHash("sha256").update("{}").digest("hex"),
+        headers: {},
+        events: types.map((type) => event(type)),
+        match,
+        settleMs: 0,
+        ...(billingOrigin ? { billingOrigin } : {}),
+      });
+
+    /** Run `first` into a held row, then `second` until it waits or ends, then let go. */
+    async function crossing(
+      space: Space,
+      hold: ReturnType<typeof sql>,
+      first: () => ReturnType<typeof deliver>,
+      second: () => ReturnType<typeof deliver>,
+    ) {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let locked!: () => void;
+      const holds = new Promise<void>((resolve) => (locked = resolve));
+      const holder = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+        scoped.transaction(async (tx) => {
+          await tx.execute(hold);
+          locked();
+          await released;
+        }),
+      );
+      await holds;
+      const started = [first()];
+      started[0]!.catch(() => {});
+      try {
+        await lockWaits(1);
+        started.push(second());
+        started[1]!.catch(() => {});
+        await Promise.race([started[1], lockWaits(2)]);
+      } finally {
+        release();
+      }
+      await holder;
+      // Neither delivery is chosen as a deadlock victim.
+      return await Promise.all(started);
+    }
+
+    async function refusedRuns(space: Space, taskIds: string[]) {
+      const rows = await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+        rawRows<{ producer_key: string }>(
+          scoped,
+          sql`select producer_key from scheduled_task_runs
+            where task_id = any(${`{${taskIds.join(",")}}`}::uuid[])
+              and error = 'duplicate_agent_run'`,
+        ),
+      );
+      return rows.map((row) => row.producer_key).sort();
+    }
+
+    const refusedBy = (delivery: Awaited<ReturnType<typeof deliver>>, taskIds: string[]) =>
+      taskIds.map((id) => `scheduled-task-event-duplicate:${delivery.delivery.id}:${id}`);
+
+    test("one that first marks it as API use doesn't deadlock with one that refuses it", async () => {
+      const space = await workspace();
+      const [one, two] = [await webhookSource(space), await webhookSource(space)];
+      const agent = crypto.randomUUID();
+      const [starts, refused, gate] = (await ordered(space, [
+        { order: 1, agent },
+        { order: 2, agent },
+        { order: 3 },
+      ])) as [string, string, string];
+      await listen(space, [
+        ...[starts, refused, gate].map((id) => ({ id, sourceId: one.id, type: "one" })),
+        { id: starts, sourceId: two.id, type: "two" },
+        { id: refused, sourceId: two.id, type: "three" },
+      ]);
+      const [first] = await crossing(
+        space,
+        sql`select task_id from scheduled_task_event_settings
+          where task_id = ${gate}::uuid for update`,
+        // Refuses `refused` and marks the other two.
+        () => send(space, one.id, ["one"], "api"),
+        // Marks `starts`, then `refused`.
+        () => send(space, two.id, ["two", "three"], "api"),
+      );
+      expect(await refusedRuns(space, [starts, refused, gate])).toEqual(
+        refusedBy(first!, [refused]),
+      );
+      const origins = await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+        rawRows<{ billing_origin: string | null }>(
+          scoped,
+          sql`select billing_origin from scheduled_tasks where workspace_id = ${space.workspaceId}::uuid`,
+        ),
+      );
+      expect(origins.map((row) => row.billing_origin)).toEqual(["api", "api", "api"]);
+      expect(await inboxStatuses(space, starts)).toEqual(["pending", "pending"]);
+      expect(await inboxStatuses(space, refused)).toEqual(["pending"]);
+      expect(await inboxStatuses(space, gate)).toEqual(["pending"]);
+    });
+
+    test("one never waits to record a refusal, and the streak's next one records it", async () => {
+      const space = await workspace();
+      const source = await webhookSource(space);
+      const agent = crypto.randomUUID();
+      const [starts, refused] = (await ordered(space, [
+        { order: 1, agent },
+        { order: 2, agent },
+      ])) as [string, string];
+      await listen(
+        space,
+        [starts, refused].map((id) => ({ id, sourceId: source.id, type: "one" })),
+      );
+      // Like an earlier release's delivery: holds the refused automation, then
+      // needs the settings of the one this delivery starts.
+      let delivered: Awaited<ReturnType<typeof deliver>> | undefined;
+      await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+        scoped.transaction(async (tx) => {
+          await tx.execute(
+            sql`select id from scheduled_tasks where id = ${refused}::uuid for no key update`,
+          );
+          const delivery = send(space, source.id, ["one"]);
+          delivery.catch(() => {});
+          delivered = await Promise.race([delivery, lockWaits(1).then(() => undefined)]);
+          await tx.execute(
+            sql`select task_id from scheduled_task_event_settings
+              where task_id = ${starts}::uuid for no key update`,
+          );
+        }),
+      );
+      expect(delivered?.matchedTaskIds).toEqual([starts]);
+      expect(await refusedRuns(space, [refused])).toEqual([]);
+      const next = await send(space, source.id, ["one"]);
+      await send(space, source.id, ["one"]);
+      expect(await refusedRuns(space, [refused])).toEqual(refusedBy(next, [refused]));
+      expect(await inboxStatuses(space, starts)).toEqual(["pending", "pending", "pending"]);
+    });
+  });
+
   test("an earlier release's delivery and this one lock a source's rows in the same order", async () => {
     const space = await workspace();
     const { source, automation } = await armed(space);
