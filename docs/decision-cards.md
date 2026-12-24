@@ -227,8 +227,8 @@ The agent chooses, and both tools say when:
 At `at` the server closes the card as `assumed` and wakes the agent with an
 update that says what to go with. If the agent goes on earlier, it closes the card
 itself: `withdraw` with `chose`. Either way the card moves to Earlier with "Went
-with A" and a Change button. An answer given there reaches the chat as a message
-marked as a correction of what the agent assumed.
+with A" and a Change button. An answer given there reaches the chat as one message
+that says both what the agent had gone on with and what the person now chose.
 
 Time never gives permission. A card with a `draft` can't have `assume`, a tool
 call that needs approval still asks when the agent makes it, and an approval that
@@ -244,9 +244,10 @@ card with the draft.
 - Only the person approves: with a button that says what happens ("Send"), never
   by swiping, by expiry or through another agent.
 - After the button the app holds the decision for five seconds and shows Undo.
-  Nothing has been released until then. Leaving the app sends it at once; a
-  approval that didn't get through is not kept for later, because the world may
-  have changed: the card waits again and says so.
+  Nothing has been released until then. Leaving the app sends it at once. If the
+  app is killed within the five seconds, nothing was sent and the card still waits.
+  An approval that didn't get through is not kept for later, because the world
+  may have changed: the card waits again and says so.
 - A message into the waiting chat replaces the turn, which lets go of its
   approvals and questions, as today. They leave the stack at the same moment.
 
@@ -259,12 +260,16 @@ character. The tool result tells the agent that the text was changed and what wa
 sent. The call the model wrote is never rewritten. A decision with edits for a
 field that isn't named, or for an older digest, is refused.
 
+What the person types is literal: a secret reference they write goes out as
+written and is never looked up. A reference the agent wrote stays one, and the
+card shows it as a reference, never the value behind it.
+
 ### Answered in the chat
 
 A person may just write their answer in the chat. When a message of theirs starts
 a turn in a chat with waiting cards, the agent is told which they are (key and
-title). It records the answer with their own words (`answer`, `theirWords`), and
-the card shows "Answered for you" with the quote and Take back. Take back makes
+title only, after everything already sent to the model). It records the answer with their own
+words (`answer`, `theirWords`), and the card shows "Answered for you" with the quote and Take back. Take back makes
 the card wait again and tells the agent. No model reads replies to find questions:
 the tool text says that a decision belongs on a card, with a short mention in
 the reply.
@@ -273,13 +278,14 @@ the reply.
 
 Approvals, waiting questions and access start at priority 3: work stands still. The
 person can choose another. An agent can too, with a reason they see: on the
-question itself, with `action priority` for another chat's item, and with
-`action priority, approvals: true` before a call, for the approvals of the turn it
-is in. The number is kept on the inbox item.
+question itself, and with `action priority` for another chat's item. The number is
+kept on the inbox item.
 
-One rule alerts phones for all of them: priority 5 or 4, when it is new, comes back
-or got more pressing. So an approval at 3 waits without a sound. One item alerts
-once, whichever way it is shown.
+One rule alerts phones for all of them (`decisionCardAlerts`): priority 5 or 4, when
+it is new, comes back or got more pressing. An approval, or a question the turn
+waits on, also alerts at 3 when the person wrote in that chat during the last 30
+minutes: they are working with it, and it stands still. One item alerts once,
+whichever way it is shown.
 
 The badge counts what waits in the stack and needs an answer.
 
