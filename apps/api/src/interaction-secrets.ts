@@ -253,6 +253,11 @@ export async function resolveInteractionSecretValues(input: {
   return values;
 }
 
+/** Whether an action really types a saved secret, not only escaped text. */
+export function usesSecretValues(values: InteractionSecretValues | undefined): boolean {
+  return values !== undefined && Object.keys(values).length > 0;
+}
+
 // ---------------------------------------------------------------------------
 // Passkeys
 // ---------------------------------------------------------------------------
@@ -341,6 +346,9 @@ type PasskeySyncInput = {
   client: PasskeySyncClient;
   /** Lease again now (right before an action), taking over from any other browser. */
   refresh?: boolean;
+  /** A page registered or used a passkey. Runs before its events are
+   * acknowledged, so a failure is retried with them. */
+  onUsed?: () => Promise<void>;
   now?: () => number;
   log?: InteractionSecretsLog;
 };
@@ -485,6 +493,7 @@ async function syncBrowserPasskeysNow(input: PasskeySyncInput): Promise<PasskeyS
       }
       return { saved: 0, asserted: 0 };
     }
+    await input.onUsed?.();
     const processed: string[] = [];
     const itemByCredential = new Map(
       (state?.credentials ?? []).map((credential) => [credential.credentialId, credential.itemId]),

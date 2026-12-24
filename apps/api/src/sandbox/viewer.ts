@@ -34,7 +34,12 @@ import {
   withCurrentSandboxBackend,
 } from "@opengeni/config";
 import type { SandboxComputePolicy, SandboxPlanLimit, Settings } from "@opengeni/config";
-import { type AccessGrant, type Session, type StreamUrlRotatedPayload } from "@opengeni/contracts";
+import {
+  type AccessGrant,
+  type RenewViewerStreamsResponse,
+  type Session,
+  type StreamUrlRotatedPayload,
+} from "@opengeni/contracts";
 import {
   acquireLease,
   getLiveEnrollmentConnection,
@@ -77,6 +82,9 @@ import {
   establishSandboxSessionFromEnvelope,
   isProviderSandboxNotFoundError,
   exposeStreamPort,
+  mintStreamToken,
+  STREAM_TOKEN_DEFAULT_TTL_SECONDS,
+  verifyStreamToken,
   desktopCapableBackend,
   NatsControlRpc,
   SandboxResumeIdentityMismatchError,
@@ -941,6 +949,8 @@ async function resolveViewerAuthorityClaims(
 }
 
 export type MintDesktopStreamInput = {
+  /** The client renews its token on the open relay connection. */
+  renewsStreamTokens?: boolean;
   accountId: string;
   workspaceId: string;
   resourceSubjectId?: string;
@@ -1052,6 +1062,7 @@ export async function mintDesktopStream(
           port: DESKTOP_STREAM_PORT,
           sandbox: active,
           viewerAuthority,
+          ...(input.renewsStreamTokens ? { renewsStreamTokens: true } : {}),
         },
         input.resolveSelfhostedSession,
       );
@@ -1120,6 +1131,7 @@ export async function mintDesktopStream(
         viewerId: input.viewerId,
         activeEpoch: lease.leaseEpoch,
         viewerAuthority,
+        ...(input.renewsStreamTokens ? { renewsStreamTokens: true } : {}),
         port: DESKTOP_STREAM_PORT,
         session: established.session as RelayResolvableSession,
       });
@@ -1252,6 +1264,8 @@ export type TerminalStreamMint = {
 type SelfhostedStreamMint = Omit<TerminalStreamMint, "transport">;
 
 export type MintTerminalStreamInput = {
+  /** The client renews its token on the open relay connection. */
+  renewsStreamTokens?: boolean;
   accountId: string;
   workspaceId: string;
   resourceSubjectId?: string;
@@ -1354,6 +1368,7 @@ export async function mintTerminalStream(
           mode,
           sandbox: active,
           viewerAuthority,
+          ...(input.renewsStreamTokens ? { renewsStreamTokens: true } : {}),
         },
         input.resolveSelfhostedSession,
       );
@@ -1412,6 +1427,7 @@ export async function mintTerminalStream(
         viewerId: input.viewerId,
         activeEpoch: lease.leaseEpoch,
         viewerAuthority,
+        ...(input.renewsStreamTokens ? { renewsStreamTokens: true } : {}),
         port: TERMINAL_STREAM_PORT,
         mode,
         session: established.session as RelayResolvableSession,
@@ -1529,6 +1545,7 @@ async function tryMintActiveSelfhostedStream(
     sandbox: SandboxRecord;
     /** 0281 viewer authority claims stamped into the relay stream token. */
     viewerAuthority?: { subjectId?: string; authorityEpoch: number };
+    renewsStreamTokens?: boolean;
   },
   // optional test seam (mirrors the existing `establish?` seam pattern): inject a
   // fake relay-resolving session; production NEVER passes it.
@@ -1593,6 +1610,7 @@ async function tryMintActiveSelfhostedStream(
     activeEpoch: session.activeEpoch,
     ...(input.viewerAuthority ? { viewerAuthority: input.viewerAuthority } : {}),
     port,
+    ...(input.renewsStreamTokens ? { renewsStreamTokens: true } : {}),
     ...(input.mode ? { mode: input.mode } : {}),
     session: shSession,
   });
@@ -1604,6 +1622,8 @@ type RelayResolvableSession = {
 };
 
 export type MintSelfhostedStreamInput = {
+  /** The client renews its token on the open relay connection. */
+  renewsStreamTokens?: boolean;
   workspaceId: string;
   sessionId: string;
   /** The viewer holder / principal id the scoped token is minted for. */
@@ -1662,6 +1682,7 @@ export async function mintSelfhostedStream(
       port: input.port,
       mode: input.mode ?? "view",
       ...(input.viewerAuthority ?? {}),
+      ...(input.renewsStreamTokens ? { renews: true } : {}),
     });
     return {
       url: exposed.url,
@@ -1684,6 +1705,156 @@ export async function mintSelfhostedStream(
     }
     return null;
   }
+}
+
+export type RenewViewerStreamsInput = {
+  accountId: string;
+  workspaceId: string;
+  session: Session;
+  viewerId: string;
+  subjectId: string;
+  /** See MintDesktopStreamInput.resourceSubjectDelegated. */
+  subjectDelegated: boolean;
+  /** The desktop token the viewer holds. */
+  streamToken?: string | undefined;
+  /** The terminal token the viewer holds. */
+  terminalToken?: string | undefined;
+};
+
+/**
+ * New tokens for the relay streams a viewer has open, without a request to the
+ * machine. The caller has already run the route's plane checks. The held tokens name
+ * the channels; everything that may have changed since they were signed is read
+ * again. Throws 409 when a stream has to be opened anew (its token is not this
+ * viewer's or has expired, or the session moved to another box or machine), 403 when
+ * the viewer lost access, and a retryable 503 while the machine is not connected.
+ */
+export async function renewViewerStreams(
+  services: ViewerServices,
+  input: RenewViewerStreamsInput,
+): Promise<RenewViewerStreamsResponse> {
+  const { db, settings } = services;
+  const { accountId, workspaceId, subjectId } = input;
+  const session = withCurrentSandboxBackend(settings, input.session);
+  const secret = resolveStreamTokenSecret(settings);
+  if (!secret || !desktopCapableBackend(session.sandboxBackend)) throw streamEnded();
+
+  const viewerId = viewerIdAsUuid(input.viewerId);
+  const openChannel = async (token: string, port: number) => {
+    const claims = await verifyStreamToken(secret, token);
+    if (
+      !claims?.agentId ||
+      !claims.channelId ||
+      claims.port !== port ||
+      claims.sessionId !== session.id ||
+      claims.viewerId !== viewerId ||
+      claims.subjectId !== (claimableSubjectId(subjectId) ?? undefined)
+    ) {
+      throw streamEnded();
+    }
+    return {
+      port,
+      leaseEpoch: claims.leaseEpoch,
+      relayChannel: {
+        workspaceId: claims.workspaceId,
+        agentId: claims.agentId,
+        channelId: claims.channelId,
+      },
+    };
+  };
+  const desktop =
+    input.streamToken === undefined
+      ? null
+      : await openChannel(input.streamToken, DESKTOP_STREAM_PORT);
+  const terminal =
+    input.terminalToken === undefined
+      ? null
+      : await openChannel(input.terminalToken, TERMINAL_STREAM_PORT);
+  if (
+    (desktop && !settings.sandboxDesktopEnabled) ||
+    (terminal && !settings.sandboxTerminalEnabled)
+  ) {
+    throw streamEnded();
+  }
+  const channels = [desktop, terminal].filter((channel) => channel !== null);
+
+  const viewerAuthority = await resolveViewerAuthorityClaims(db, {
+    accountId,
+    workspaceId,
+    sessionId: session.id,
+    subjectId,
+    subjectDelegated: input.subjectDelegated,
+  });
+  if (!viewerAuthority) {
+    throw new HTTPException(403, { message: "not permitted to view this session's sandbox" });
+  }
+
+  // The same target the streams were opened on: the session's active machine, or the
+  // group's box (whose epoch changes with every new box).
+  const access = { accountId, workspaceId, subjectId };
+  const active = session.activeSandboxId
+    ? await getSandbox(db, access, session.activeSandboxId)
+    : null;
+  if (active?.kind === "selfhosted") {
+    if (
+      !active.enrollmentId ||
+      channels.some(
+        (channel) =>
+          channel.leaseEpoch !== session.activeEpoch ||
+          channel.relayChannel.agentId !== active.enrollmentId,
+      )
+    ) {
+      throw streamEnded();
+    }
+    const connection = await getLiveEnrollmentConnection(db, access, active.enrollmentId);
+    if (!connection?.connectionInstanceId) {
+      throw new ApiHttpError(503, {
+        code: "upstream_unavailable",
+        message: "the machine is not connected right now; retry",
+        retryable: true,
+      });
+    }
+    if (channels.some((channel) => channel.relayChannel.workspaceId !== connection.workspaceId)) {
+      throw streamEnded();
+    }
+  } else {
+    const lease = await readLease(db, workspaceId, session.sandboxGroupId);
+    if (
+      lease?.liveness !== "warm" ||
+      channels.some(
+        (channel) =>
+          channel.leaseEpoch !== lease.leaseEpoch ||
+          channel.relayChannel.workspaceId !== workspaceId,
+      )
+    ) {
+      throw streamEnded();
+    }
+  }
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const expiresAt = new Date((nowSeconds + STREAM_TOKEN_DEFAULT_TTL_SECONDS) * 1000).toISOString();
+  const sign = async (channel: (typeof channels)[number], mode: "view" | "control") =>
+    await mintStreamToken(secret, {
+      ...channel,
+      ...viewerAuthority,
+      workspaceId,
+      sessionId: session.id,
+      viewerId,
+      mode,
+      nowSeconds,
+      renews: true,
+    });
+  return {
+    streamToken: desktop ? await sign(desktop, "view") : null,
+    streamExpiresAt: desktop ? expiresAt : null,
+    // The route required terminal:attach, which is the grant to type.
+    terminalToken: terminal ? await sign(terminal, "control") : null,
+    terminalExpiresAt: terminal ? expiresAt : null,
+  };
+}
+
+function streamEnded(): HTTPException {
+  return new HTTPException(409, { message: "the stream has to be opened again" });
 }
 
 // The framebuffer geometry from settings (streamResolutionWidth/Height; default

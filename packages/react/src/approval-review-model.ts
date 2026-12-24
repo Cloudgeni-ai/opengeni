@@ -11,6 +11,8 @@ import { toolDisplayName } from "./timeline/tool-display-name";
 import { builtInToolStep } from "./timeline/tool-steps";
 import { toolActionTitle } from "./tool-action-wording";
 
+export { accessNeededWording } from "./auth-needed-presentation";
+
 /** The tool a settings-through-chat action calls; its card asks a plain question. */
 export const APP_ACTION_TOOL_NAME = "admin_action_call";
 
@@ -116,6 +118,35 @@ export type ApprovalReviewOutcome =
 
 /** Access an action's account lacks, which approving asks its provider for first. */
 export type ApprovalAccessNeeded = NonNullable<ToolActionReview["accessNeeded"]>;
+
+/**
+ * The access an action's account still lacks, read before a surface without
+ * the provider's consent step (the inbox) approves it: approving such an
+ * action would use the decision up on a call that is sure to fail. Null when
+ * nothing is missing, or when the server keeps no review of the action.
+ */
+export async function approvalAccessMissing(
+  client: {
+    getToolActionReview: (
+      workspaceId: string,
+      sessionId: string,
+      approvalId: string,
+    ) => Promise<ToolActionReview>;
+  },
+  approval: { workspaceId: string; sessionId: string; approvalId: string },
+): Promise<ApprovalAccessNeeded | null> {
+  try {
+    const review = await client.getToolActionReview(
+      approval.workspaceId,
+      approval.sessionId,
+      approval.approvalId,
+    );
+    return review.accessNeeded ?? null;
+  } catch (error) {
+    if ((error as { status?: unknown } | null)?.status === 404) return null;
+    throw error;
+  }
+}
 
 /**
  * Whether access a review asked for was since allowed on the same account. A

@@ -82,7 +82,8 @@ can be built and tested.
   sandboxes stay its own: a wake retries until its own deadline. New
   sandboxes go to other hosts, since every replica's placement passes
   over a host it has read no renewal from for three renewal intervals
-  (10 s), or T if that is shorter. The wait trades a truly hung
+  (10 s), or T if that is shorter, not counting time in which the replica
+  read nothing: a database that was away took no renewal either. The wait trades a truly hung
   host's recovery time (up to two minutes, not T plus margin) for keeping
   every program on a host that was only out of reach.
 - **A cut-off host stops its VMs, with or without its agent.** The host's

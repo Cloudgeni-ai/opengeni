@@ -295,16 +295,20 @@ async fn stream_upgrade(
 /// The per-connection handshake + splice driver.
 pub(crate) mod conn {
     use super::{DialQuery, RelayState, WebSocket, WsMessage};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use futures_util::{SinkExt as _, StreamExt as _};
     use opengeni_agent_proto::v1;
     use opengeni_agent_stream::codec::RelayMessage;
     use opengeni_agent_stream::{ChannelKey, DESKTOP_STREAM_PORT, PTY_STREAM_PORT};
+    use tokio::sync::watch;
 
     use crate::outbox::{self, OutboxReceiver};
     use crate::registry::{AttachError, Role, ViewerEpochs};
     use crate::token::{self, TokenError};
+
+    /// How long a machine that was sent a `StreamClose` may take to hang up.
+    const CLOSE_GRACE: Duration = Duration::from_secs(2);
 
     /// Run one relay connection: handshake (read open + authorize + attach + ack +
     /// replay) then splice until the socket closes.
@@ -318,7 +322,7 @@ pub(crate) mod conn {
             established.role,
             established.conn_gen,
         );
-        splice(&mut ws_tx, &mut ws_rx, established, &state).await;
+        splice(&mut ws_tx, &mut ws_rx, established, &query, &state).await;
         // The socket dropped: detach (keep the channel alive for the peer +
         // reconnect-resume; remove it only when both sides are gone).
         state.registry.detach(&key, role, conn_gen);
@@ -333,6 +337,8 @@ pub(crate) mod conn {
         /// Whether the verified viewer token granted input (`mode: "control"`).
         /// Always false for the agent side, whose sends are never viewer input.
         input_granted: bool,
+        /// When the relay ends this connection unless its token is renewed.
+        ends_at: Option<i64>,
         replay: Vec<v1::StreamFrame>,
         peer_rx: OutboxReceiver,
     }
@@ -358,10 +364,15 @@ pub(crate) mod conn {
 
         // 2. Resolve + authorize the key (token + channel-key scope). A client's
         // fence claims come from this exact token verification.
-        let (key, role, resume_from_seq, viewer, input_granted) = match authorize(
-            &open, query, state,
-        ) {
-            Ok(parts) => parts,
+        let Authorized {
+            key,
+            role,
+            viewer,
+            input_granted,
+            expires_at,
+            renews,
+        } = match authorize(&open, query, state) {
+            Ok(authorized) => authorized,
             Err(reason) => {
                 tracing::warn!(reason = %reason, ws = %query.ws, agent = %query.agent, port = query.port, "relay open rejected");
                 state.registry.metrics().record_open_rejected();
@@ -406,7 +417,7 @@ pub(crate) mod conn {
         let attached =
             match state
                 .registry
-                .attach(&key, role, viewer, resume_from_seq, peer_tx, now)
+                .attach(&key, role, viewer, open.resume_from_seq, peer_tx, now)
             {
                 Ok(a) => a,
                 Err(AttachError::StaleEpoch) => {
@@ -418,7 +429,7 @@ pub(crate) mod conn {
         tracing::debug!(
             ws = %query.ws, agent = %query.agent, port = query.port,
             channel = %query.channel, role = ?role,
-            resume_from_seq, "relay channel attached"
+            resume_from_seq = open.resume_from_seq, "relay channel attached"
         );
         let relay_route = state.routing.as_ref().and_then(|routing| {
             routing
@@ -445,6 +456,7 @@ pub(crate) mod conn {
             role,
             conn_gen,
             input_granted,
+            ends_at: renews.then_some(expires_at),
             replay: attached.replay,
             peer_rx,
         })
@@ -452,11 +464,15 @@ pub(crate) mod conn {
 
     /// Step 4: splice until the socket closes. Outbound (the replayed tail, then peer →
     /// this side) and inbound (this side → peer) run independently, so a side that has
-    /// to wait before it may send more still receives.
+    /// to wait before it may send more still receives. The connection also ends when
+    /// its token expires without having been renewed. The socket is then dropped
+    /// without a `StreamClose`: that would end the stream itself, while this side may
+    /// connect again and resume.
     async fn splice(
         ws_tx: &mut futures_util::stream::SplitSink<WebSocket, WsMessage>,
         ws_rx: &mut futures_util::stream::SplitStream<WebSocket>,
         est: Established,
+        query: &DialQuery,
         state: &RelayState,
     ) {
         let Established {
@@ -464,14 +480,17 @@ pub(crate) mod conn {
             role,
             conn_gen,
             input_granted,
+            ends_at,
             replay,
             mut peer_rx,
         } = est;
-        let sender = Sender {
+        let (ends_at, expiry) = watch::channel(ends_at);
+        let mut sender = Sender {
             key,
             role,
             conn_gen,
             input_granted,
+            ends_at,
         };
         let aborted = peer_rx.aborted();
         let answered = peer_rx.reporter();
@@ -492,7 +511,14 @@ pub(crate) mod conn {
                     return;
                 }
                 if matches!(msg, RelayMessage::Close(_)) {
-                    return; // a close forwarded to us ends this side too.
+                    // A close forwarded to us ends this side too. A machine may still
+                    // be sending: dropping a socket with unread frames resets it, and
+                    // the machine could lose the close and connect again. Keep reading
+                    // until it hangs up.
+                    if role == Role::Agent {
+                        tokio::time::sleep(CLOSE_GRACE).await;
+                    }
+                    return;
                 }
             }
         };
@@ -504,7 +530,9 @@ pub(crate) mod conn {
                 let item = ws_rx.next().await;
                 if matches!(item, Some(Ok(WsMessage::Pong(_)))) {
                     answered.progressed();
-                } else if !handle_inbound(item, &sender, state, &mut warned_unauthorized).await {
+                } else if !handle_inbound(item, &mut sender, query, state, &mut warned_unauthorized)
+                    .await
+                {
                     return;
                 }
             }
@@ -513,7 +541,39 @@ pub(crate) mod conn {
             () = outbound => {}
             () = inbound => {}
             () = aborted => {}
+            () = expired(expiry) => {
+                tracing::info!(port = query.port, "relay: ending a connection whose token expired");
+                state.registry.metrics().record_expired_disconnect();
+            }
         }
+    }
+
+    /// Resolves once the connection's current token has expired. Read against the
+    /// wall clock at least once a minute, as the token's expiry is.
+    async fn expired(mut ends_at: watch::Receiver<Option<i64>>) {
+        const RECHECK: Duration = Duration::from_secs(60);
+        loop {
+            // A token is valid through the whole second it names.
+            let left = ends_at
+                .borrow_and_update()
+                .map(|exp| time_until(exp.saturating_add(1)));
+            let wait = match left {
+                Some(left) if left.is_zero() => return,
+                Some(left) => left.min(RECHECK),
+                None => RECHECK,
+            };
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                Ok(()) = ends_at.changed() => {}
+            }
+        }
+    }
+
+    fn time_until(unix_seconds: i64) -> Duration {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Duration::from_secs(u64::try_from(unix_seconds).unwrap_or(0)).saturating_sub(now)
     }
 
     /// The identity one connection forwards as.
@@ -522,13 +582,46 @@ pub(crate) mod conn {
         role: Role,
         conn_gen: crate::registry::ConnGen,
         input_granted: bool,
+        ends_at: watch::Sender<Option<i64>>,
+    }
+
+    impl Sender {
+        /// Continue this connection on the token of a `StreamOpen` it sent while
+        /// connected, after the same checks as when it opened. Nothing is answered.
+        /// When the token is refused nothing changes, and the connection ends when
+        /// its current token does.
+        fn renew(&mut self, open: &v1::StreamOpen, query: &DialQuery, state: &RelayState) {
+            let renewed = authorize(open, query, state).and_then(|authorized| {
+                if authorized.role != self.role {
+                    return Err("a renewal cannot change the stream role".to_string());
+                }
+                state
+                    .registry
+                    .renew(&self.key, self.role, self.conn_gen, authorized.viewer)
+                    .map_err(|e| e.to_string())?;
+                Ok(authorized)
+            });
+            match renewed {
+                Ok(authorized) => {
+                    self.input_granted = authorized.input_granted;
+                    // A connection that ends at expiry keeps doing so.
+                    let ends = authorized.renews || self.ends_at.borrow().is_some();
+                    self.ends_at
+                        .send_replace(ends.then_some(authorized.expires_at));
+                }
+                Err(reason) => {
+                    tracing::warn!(reason = %reason, port = self.key.port, role = ?self.role, "relay renewal refused");
+                }
+            }
+        }
     }
 
     /// Process one inbound socket item. Returns `false` when the splice loop should
     /// end (socket closed/errored or the channel was torn down by a Close).
     async fn handle_inbound(
         inbound: Option<Result<WsMessage, axum::Error>>,
-        est: &Sender,
+        est: &mut Sender,
+        query: &DialQuery,
         state: &RelayState,
         warned_unauthorized: &mut bool,
     ) -> bool {
@@ -563,8 +656,11 @@ pub(crate) mod conn {
                         .close(&est.key, est.role, est.conn_gen, close);
                     false // channel torn down; this side is done.
                 }
-                // A duplicate Open/OpenAck mid-stream is ignored (already attached).
-                Ok(RelayMessage::Open(_) | RelayMessage::OpenAck(_)) => true,
+                Ok(RelayMessage::Open(open)) => {
+                    est.renew(&open, query, state);
+                    true
+                }
+                Ok(RelayMessage::OpenAck(_)) => true,
                 Err(e) => {
                     tracing::warn!(error = %e, "relay: undecodable inbound datagram; ignoring");
                     true
@@ -598,13 +694,25 @@ pub(crate) mod conn {
         }
     }
 
-    /// Validate the open against the dial query + the token, returning the routing
-    /// key + the sender role + the resume cursor.
+    /// What one verified `StreamOpen` authorizes.
+    struct Authorized {
+        key: ChannelKey,
+        role: Role,
+        viewer: ViewerEpochs,
+        input_granted: bool,
+        /// The token's expiry, unix seconds.
+        expires_at: i64,
+        /// Whether the sender renews its token on the open connection, so the
+        /// connection may end when the token does. An agent always connects again.
+        renews: bool,
+    }
+
+    /// Validate the open against the dial query + the token.
     fn authorize(
         open: &v1::StreamOpen,
         query: &DialQuery,
         state: &RelayState,
-    ) -> Result<(ChannelKey, Role, u64, ViewerEpochs, bool), String> {
+    ) -> Result<Authorized, String> {
         let channel = open
             .channel
             .as_ref()
@@ -648,6 +756,14 @@ pub(crate) mod conn {
                 if claims.workspace_id != key.workspace_id || claims.agent_id != key.agent_id {
                     return Err("agent token scope does not match the channel key".to_string());
                 }
+                Ok(Authorized {
+                    key,
+                    role,
+                    viewer: ViewerEpochs::default(),
+                    input_granted: false,
+                    expires_at: claims.exp,
+                    renews: true,
+                })
             }
             Role::Client => {
                 let secret = &state.config.stream_token_secret;
@@ -690,26 +806,19 @@ pub(crate) mod conn {
                 // The epoch fences are applied at attach (the floors), from the
                 // claims of THIS exact verification — no re-verify, no window
                 // where an expiring token attaches unfenced.
-                return Ok((
+                Ok(Authorized {
                     key,
                     role,
-                    open.resume_from_seq,
-                    ViewerEpochs {
+                    viewer: ViewerEpochs {
                         lease: Some(claims.lease_epoch),
                         authority: claims.authority_epoch,
                     },
                     input_granted,
-                ));
+                    expires_at: claims.exp,
+                    renews: claims.renews,
+                })
             }
         }
-
-        Ok((
-            key,
-            role,
-            open.resume_from_seq,
-            ViewerEpochs::default(),
-            false,
-        ))
     }
 
     /// Whether one inbound message may reach the registry. Every channel-addressed

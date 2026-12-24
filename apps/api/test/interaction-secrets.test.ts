@@ -23,6 +23,7 @@ import {
   releaseBrowserPasskeys,
   resolveInteractionSecretValues,
   syncBrowserPasskeys,
+  usesSecretValues,
 } from "../src/interaction-secrets";
 
 const PASSWORD = "Fake-Login-Totp-Password-2";
@@ -316,6 +317,14 @@ describe("resolveInteractionSecretValues", () => {
   });
 });
 
+test("only an action that types a saved secret uses one", () => {
+  expect([undefined, {}, { "secret:Shop/password": "synthetic" }].map(usesSecretValues)).toEqual([
+    false,
+    false,
+    true,
+  ]);
+});
+
 describe("syncBrowserPasskeys", () => {
   const stored: BrowserPasskeyCredential = {
     itemId: "77777777-7777-4777-8777-777777777777",
@@ -504,6 +513,39 @@ describe("syncBrowserPasskeys", () => {
     expect(client.requests[2]!.credentials![0]!.signCount).toBe(4); // stale vault is reconciled by browserd
     expect(calls).toContain(`count:${stored.itemId}:9`);
     expect(pending).toEqual([]);
+  });
+
+  test("a used passkey is reported before its event is gone, and again when that failed", async () => {
+    const { store } = fakeStore();
+    const pending: BrowserPasskeyEvent[] = [];
+    let used = 0;
+    const input = {
+      port: { ...port({}), passkeys: store },
+      grant: agentGrant,
+      browserSessionId: BROWSER,
+      controllerGeneration: "controller-1",
+      client: fakeClient(pending),
+      onUsed: async () => {
+        used += 1;
+        if (used === 1) throw new Error("not stored");
+      },
+    };
+    expect(await syncBrowserPasskeys(input)).toEqual({ saved: 0, asserted: 0 });
+    expect(used).toBe(0);
+    pending.push({
+      type: "asserted",
+      eventId: "99999999-9999-4999-8999-999999999993",
+      occurredAt: "2026-10-29T08:00:00.000Z",
+      targetId: "target-1",
+      rpId: stored.rpId,
+      credentialId: stored.credentialId,
+      itemId: stored.itemId,
+      signCount: 9,
+    });
+    expect(await syncBrowserPasskeys(input)).toBeNull();
+    expect(pending).toHaveLength(1);
+    expect(await syncBrowserPasskeys(input)).toEqual({ saved: 0, asserted: 1 });
+    expect({ used, pending }).toEqual({ used: 2, pending: [] });
   });
 
   test("a failed load after discovery has not cleared the browser's existing credentials", async () => {

@@ -186,6 +186,7 @@ function fixture(enabled = true) {
       onLock = undefined;
       try {
         return await run({
+          catalog: () => store.catalog(),
           operation: async (key) => structuredClone(operations.get(key) ?? null),
           beginOperation: async (input) => {
             if ([...operations.values()].some((operation) => !operation.result))

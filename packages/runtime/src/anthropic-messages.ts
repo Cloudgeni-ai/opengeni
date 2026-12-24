@@ -78,7 +78,7 @@ import { applyClaudeCodeIdentity } from "./claude-code-identity";
 import { withClaudeModelRequest } from "./claude-subscription-usage";
 import { createModelImageSizer } from "./model-image-sizing";
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
-import { unsuccessfulModelResponseReporter } from "./model-request-capture";
+import { unsuccessfulModelResponseReporter } from "./model-call-lifecycle";
 import { rememberRefusedOpaqueReasoning } from "./opaque-reasoning-replay";
 
 /** Native Messages transport; retries are owned by the worker, never hidden here. */

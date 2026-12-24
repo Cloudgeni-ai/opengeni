@@ -2717,28 +2717,32 @@ describe("API-direct operations always end and release their holder", () => {
           lostCalls += 1;
           throw new Error("Modal process handle is unavailable (missing_handle)");
         };
-        const exec = provider.exec as (...args: unknown[]) => Promise<unknown>;
-        // The command starts; from then on every call about it fails, so its
-        // timeout's cancellation can never get exit proof (on Modal this was
-        // the 11-hour stdin loop; the failure budget is covered in the runtime
-        // tests).
-        provider.exec = async (...args: unknown[]) => {
-          const started = await exec.apply(handle.homeSession, args);
-          provider.exec = lost;
-          provider.writeStdin = lost;
-          provider.execCommand = lost;
-          provider.stopDurableProcess = lost;
-          provider.cancelSupervisedCommand = lost;
-          return started;
-        };
+        // The command starts, through whichever method the backend uses; from
+        // then on every call about it fails, so its timeout's cancellation can
+        // never get exit proof (on Modal this was the 11-hour stdin loop; the
+        // failure budget is covered in the runtime tests).
+        for (const method of ["exec", "execCommand"]) {
+          const start = provider[method] as (...args: unknown[]) => Promise<unknown>;
+          provider[method] = async (...args: unknown[]) => {
+            const started = await start.apply(handle.homeSession, args);
+            // The sandbox's own setup commands run before it and stay intact.
+            if (!JSON.stringify(args).includes("sleep 30")) return started;
+            provider.exec = lost;
+            provider.writeStdin = lost;
+            provider.execCommand = lost;
+            return started;
+          };
+        }
         const pending = handle.service.terminalExec({
-          command: "sleep 600",
+          command: "sleep 30",
           cwd: "",
           timeoutMs: 1_000,
           emitStream: false,
         });
-        await Bun.sleep(1_500);
-        whileRunning = await retainedProcesses();
+        for (let attempt = 0; attempt < 80 && whileRunning.length === 0; attempt += 1) {
+          await Bun.sleep(50);
+          whileRunning = await retainedProcesses();
+        }
         return await pending;
       },
     ).then(
@@ -2769,6 +2773,7 @@ describe("API-direct operations always end and release their holder", () => {
     ]);
     // Nothing keeps calling the provider after the request answered.
     const after = lostCalls;
+    expect(after).toBeGreaterThan(0);
     await Bun.sleep(1_500);
     expect(lostCalls).toBe(after);
   }, 120_000);

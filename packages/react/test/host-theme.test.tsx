@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "postcss";
 import {
   STOCK_COLOR_TOKENS,
   contrastRatio,
@@ -130,6 +131,62 @@ describe("host surfaces", () => {
       expect([token, dark[token]]).toEqual([token, darkValue]);
       expect([token, light[token]]).toEqual([token, lightValue]);
     }
+  });
+});
+
+describe("tokens built from the host's surfaces", () => {
+  // A var() resolves where it is declared. A token that tokens.css builds from
+  // a surface has to be declared again on the root that replaces the surface,
+  // or it keeps the page's stock color inside the chat.
+  const declared = (selector: string) => {
+    const values: Record<string, string> = {};
+    parse(readFileSync(join(import.meta.dir, "../styles/tokens.css"), "utf8")).walkRules((rule) => {
+      if (rule.selector.replace(/\s+/g, " ") !== selector) return;
+      rule.walkDecls(/^--og-/, (declaration) => {
+        values[declaration.prop] = declaration.value;
+      });
+    });
+    return values;
+  };
+
+  test.each([
+    ["dark", ":root", "rgb(40, 36, 32)"],
+    ["light", '[data-og-theme="light"], .og-light', "rgb(250, 246, 240)"],
+  ] as const)("the %s root declares every one again", (theme, selector, background) => {
+    const embed = mount(
+      `<div data-og-theme="${theme}" style="background-color: ${background}"><div data-embed></div></div>`,
+    );
+    const style = resolveHostThemeState(embed, "auto", "host").style ?? {};
+    const replaced = Object.keys(hostSurfaceStyle(theme, { r: 0, g: 0, b: 0 }));
+    const built = Object.entries(declared(selector)).filter(([, value]) =>
+      replaced.some((token) => value.includes(`var(${token})`)),
+    );
+    expect(built.map(([token]) => token)).toContain("--og-logo-ink-plate");
+    expect(Object.fromEntries(built.map(([token]) => [token, style[token]]))).toEqual(
+      Object.fromEntries(built),
+    );
+  });
+
+  test("no component or stylesheet reads Tailwind's copy of a color", () => {
+    // In a host that compiles the source with Tailwind, `--color-og-*` is
+    // resolved once on `:root` and keeps the stock color inside the chat.
+    // Utilities (`bg-og-surface-1`) are inlined; written out, a value has to
+    // read `--og-color-*`.
+    const packageRoot = join(import.meta.dir, "..");
+    const readers = ["src", "styles"].flatMap((folder) =>
+      readdirSync(join(packageRoot, folder), { recursive: true, encoding: "utf8" })
+        .filter((file) => /\.(tsx?|css)$/.test(file))
+        .map((file) => join(folder, file))
+        .filter((file) => /var\(--color-og-/.test(readFileSync(join(packageRoot, file), "utf8"))),
+    );
+    expect(readers).toEqual([]);
+  });
+
+  test("a root that keeps the stock surfaces declares none of them", () => {
+    const embed = mount(
+      `<div data-og-theme="dark" style="background-color: rgb(40, 36, 32)"><div data-embed></div></div>`,
+    );
+    expect(resolveHostThemeState(embed, "auto", "theme").style).toBeNull();
   });
 });
 
