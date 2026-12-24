@@ -21,7 +21,7 @@ import {
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolActionFieldLabel } from "./tool-action-wording";
-import { dismissUnsentToolReview } from "./tool-review-unsent-model";
+import { dismissUnsentToolReview, type ToolReviewUnsentField } from "./tool-review-unsent-model";
 
 type TextParts = ToolReviewEditable["subject"];
 
@@ -139,6 +139,19 @@ export function toolReviewDraftEdits(reviewId: string): ToolReviewDraftEdits {
     if (entry.reviewId === reviewId && !entry.settled) return entryEdits(entry);
   }
   return { ok: true, edits: null };
+}
+
+/** What the person has written in the fields they changed, also after a decision. */
+export function toolReviewDraftWords(reviewId: string): ToolReviewUnsentField[] {
+  const entry = [...drafts.values()].reverse().find((one) => one.reviewId === reviewId);
+  if (!entry) return [];
+  return changedFields(entry).map((field) => ({
+    field,
+    text:
+      field === "subject" || field === "body"
+        ? toolReviewPartsText(entry.draft[field])
+        : splitEmailRecipients(entry.draft[field]).join(", "),
+  }));
 }
 
 /**

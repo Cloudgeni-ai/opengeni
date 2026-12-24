@@ -8,7 +8,6 @@ import {
 } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 import { createStaticSecretResolver } from "@opengeni/vaults/testing";
-import { readableMailboxes } from "../src/gmail-rest-mcp/mailboxes";
 import PostalMime from "postal-mime";
 import { prepareAgentTools } from "../src/index";
 import { GmailRestMcpServer } from "../src/gmail-rest-mcp";
@@ -411,22 +410,14 @@ describe("a saved draft the person edited before it is sent", () => {
         "",
       ].join("\r\n"),
     );
-    const { written, editable, shown } = await approve({
+    const { written, shown } = await approve({
       toolName: "send_draft",
       args: { draftId: "draft-1", expectedContentSha256: digest(named) },
       draft: named,
       edits: { body: [{ text: "Nye ord" }] },
     });
-    expect(editable).toMatchObject({
-      to: [
-        "Åse Berg <ase@example.test>",
-        '"Bø, Kåre" <kare@example.test>',
-        "Anna <anna@example.test>",
-        "bo@example.test",
-      ],
-      cc: ["Møre og Romsdal <mr@example.test>"],
-    });
-    expect(shown.from).toBe("Mia Ødegård <owner@example.test>");
+    // Saved as the draft has it; the card's own reader decodes the names.
+    expect(shown.from).toBe(`${encode("Mia Ødegård")} <owner@example.test>`);
     const raw = written[0]!.raw.toString("latin1").replace(/\r\n[ \t]+/gu, " ");
     expect(raw).toContain('Content-Type: text/csv; charset="iso-8859-1"; header="present"\r\n');
     // The parser turned the invitation into UTF-8, so that is what it says.
@@ -434,52 +425,6 @@ describe("a saved draft the person edited before it is sent", () => {
     const sent = await PostalMime.parse(written[0]!.raw);
     expect(Buffer.from(sent.attachments[0]!.content as ArrayBuffer)).toEqual(csv);
     expect(Buffer.from(sent.attachments[1]!.content as Uint8Array).toString()).toContain("Møte");
-  });
-
-  test("names are decoded where they stand, and the rest of the line stays as written", () => {
-    const ase = "=?UTF-8?B?w4VzZQ==?=";
-    for (const [line, shown] of [
-      [
-        `"Berg, ${ase}" <ase@example.test>, Bo <bo@example.test>`,
-        '"Berg, Åse" <ase@example.test>, Bo <bo@example.test>',
-      ],
-      [
-        `"A \\"B\\" ${ase}" <ase@example.test>;Bo <bo@example.test>`,
-        '"A \\"B\\" Åse" <ase@example.test>;Bo <bo@example.test>',
-      ],
-      [
-        `Team: ${ase} <ase@example.test>, bo@example.test;`,
-        "Team: Åse <ase@example.test>, bo@example.test;",
-      ],
-      ['"Berg, Bo" <bo@example.test>', '"Berg, Bo" <bo@example.test>'],
-      // Nothing that could pass for another address or an unfinished name.
-      [
-        "=?UTF-8?Q?a_=3Cb=40c=2Ed=3E?= <x@example.test>",
-        "=?UTF-8?Q?a_=3Cb=40c=2Ed=3E?= <x@example.test>",
-      ],
-      [`"${ase} <ase@example.test>`, `"${ase} <ase@example.test>`],
-      [`${ase}, bo@example.test`, `${ase}, bo@example.test`],
-    ] as const)
-      expect(readableMailboxes(line)).toBe(shown);
-  });
-
-  test("a line made to be slow to read takes no time", () => {
-    const started = performance.now();
-    for (const piece of [
-      "=?",
-      "=?a?b?",
-      "=?a?q??=",
-      "=?a?b??= ",
-      '"=?',
-      "=?<",
-      " ",
-      '\\"=?',
-      ",=?",
-    ])
-      for (const end of ["", "@example.test", " <a@example.test>"])
-        readableMailboxes(`=?${piece.repeat(20_000)}${end}`);
-    // The old pattern needed over a minute for 1,000 characters of "=?".
-    expect(performance.now() - started).toBeLessThan(5_000);
   });
 
   test("new words replace the message, and the attachment stays", async () => {

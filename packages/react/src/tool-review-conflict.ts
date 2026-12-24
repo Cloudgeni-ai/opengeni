@@ -1,5 +1,5 @@
 import type { ToolActionReview } from "@opengeni/sdk";
-import { settleToolReviewDraft } from "./tool-review-edit-model";
+import { settleToolReviewDraft, toolReviewDraftWords } from "./tool-review-edit-model";
 import {
   addUnsentToolReview,
   type ToolReviewUnsent,
@@ -53,8 +53,10 @@ export async function settleEditConflict({
     // Told below, once the card is gone.
   }
   if (review?.status === "pending") return null;
+  const mine = toolReviewDraftWords(id);
   if (review) settleToolReviewDraft(id);
-  const entry = { id, scope, outcome: review ? outcomeOf(review) : ("changed" as const), review };
+  const outcome = review ? outcomeOf(review) : ("changed" as const);
+  const entry = { id, scope, outcome, review, mine };
   addUnsentToolReview(entry);
   return review ? entry : null;
 }

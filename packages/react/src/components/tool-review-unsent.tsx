@@ -1,11 +1,13 @@
 import { MailXIcon } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { copyTextToClipboard } from "../lib/clipboard";
 import { cn } from "../lib/cn";
 import { useOpenGeniText } from "../messages/runtime";
 import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
 import {
   approvedInstead,
   dismissUnsentToolReview,
+  unsentToolReviewCopyText,
   unsentToolReviewText,
   useUnsentToolReviews,
   type ToolReviewUnsent,
@@ -52,6 +54,13 @@ function UnsentNotice({ entry }: { entry: ToolReviewUnsent }) {
     const review = approvedInstead(entry);
     return review ? wordedToolActionReview(review, t) : null;
   }, [entry, t]);
+  const mine = unsentToolReviewCopyText(t, entry);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1600);
+    return () => clearTimeout(timer);
+  }, [copied]);
   const action = entry.review && (toolActionTitle(t, entry.review.toolName) ?? entry.review.title);
   return (
     <ToolReviewFrame
@@ -62,7 +71,18 @@ function UnsentNotice({ entry }: { entry: ToolReviewUnsent }) {
       subtitle={entry.review?.accountLabel}
       data-og-unsent-review={entry.id}
       footer={
-        <DecisionActions>
+        <DecisionActions pair>
+          {mine ? (
+            <DecisionButton
+              onClick={async () => {
+                if (await copyTextToClipboard(mine)) setCopied(true);
+              }}
+            >
+              <span aria-live="polite">
+                {copied ? t("copyButton.copied") : t("toolActionReview.unsent.copyMine")}
+              </span>
+            </DecisionButton>
+          ) : null}
           <DecisionButton onClick={() => dismissUnsentToolReview(entry.id)}>
             {t("toolActionReview.edit.dismiss")}
           </DecisionButton>

@@ -122,6 +122,8 @@ export interface ApprovalStripProps {
    * only when this is given and the server allows it (`review.editable`).
    */
   onApproveEdited?: ((approvalId: string, edits: ToolReviewEdits) => Promise<void>) | undefined;
+  /** Puts text on the clipboard: lets a person copy their own version that wasn't sent. */
+  onCopy?: ((text: string) => void) | undefined;
   /**
    * Approving an action whose account lacks access (`review.accessNeeded`)
    * asks its provider for it first, as on the web. Resolve `true` once the

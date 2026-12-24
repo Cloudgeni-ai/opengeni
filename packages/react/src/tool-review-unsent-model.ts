@@ -24,6 +24,13 @@ export type ToolReviewUnsent = {
   outcome: ToolReviewUnsentOutcome;
   /** The action as it stands now, when it could be read. */
   review: ToolActionReview | null;
+  /** What the person wrote, field by field as they changed it, for them to copy. */
+  mine?: readonly ToolReviewUnsentField[] | undefined;
+};
+
+export type ToolReviewUnsentField = {
+  field: "to" | "cc" | "bcc" | "subject" | "body";
+  text: string;
 };
 
 /** The oldest goes first; nobody reads more than a few of these. */
@@ -102,6 +109,31 @@ export function unsentToolReviewText(
         : t("toolActionReview.unsent.notSent"),
     line,
   };
+}
+
+const COPY_LABELS = {
+  to: "toolActionReview.edit.to",
+  cc: "toolActionReview.edit.cc",
+  bcc: "toolActionReview.edit.bcc",
+  subject: "toolActionReview.edit.subject",
+} as const;
+
+/**
+ * The person's own words for the clipboard: the one thing they changed as it
+ * is, or each with its name and the message last. Empty when nothing is left
+ * to copy.
+ */
+export function unsentToolReviewCopyText(
+  t: OpenGeniText,
+  { mine = [] }: Pick<ToolReviewUnsent, "mine">,
+): string {
+  const written = mine.filter(({ text }) => text.trim() !== "");
+  if (written.length === 1) return written[0]!.text;
+  const head = written.flatMap(({ field, text }) =>
+    field === "body" ? [] : [`${t(COPY_LABELS[field])}: ${text}`],
+  );
+  const body = written.find(({ field }) => field === "body")?.text;
+  return [head.join("\n"), ...(body === undefined ? [] : [body])].join("\n\n");
 }
 
 /** The email that was approved instead, without anything to decide; null when none was. */

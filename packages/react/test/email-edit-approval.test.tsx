@@ -9,7 +9,8 @@ import {
 } from "../src";
 import type { PendingApproval } from "../src/approvals";
 import { clearToolReviewDrafts, toolReviewDraftEdits } from "../src/tool-review-edit-model";
-import { clearUnsentToolReviews } from "../src/tool-review-unsent-model";
+import { clearUnsentToolReviews, unsentToolReviewCopyText } from "../src/tool-review-unsent-model";
+import { createOpenGeniText } from "../src/messages/runtime";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 
 /*
@@ -507,6 +508,42 @@ describe("a version that wasn't sent because the email was decided first", () =>
     expect(button("Send email")).toBeUndefined();
     await press("Dismiss");
     expect(notice()).toBeNull();
+  });
+
+  test("the person's own words can be copied before the notice goes", async () => {
+    const copied: string[] = [];
+    const before = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void copied.push(text) },
+    });
+    try {
+      const { waiting } = await decidedFirst((id) => approvedText(id, "From my phone", true));
+      await press("Send email");
+      await waiting([]);
+      await press("Copy my version");
+      expect(copied).toEqual(["My own words"]);
+      expect(button("Copied")).toBeDefined();
+      expect(notice()).not.toBeNull();
+    } finally {
+      if (before) Object.defineProperty(navigator, "clipboard", before);
+      else delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  test("several changes are copied with their names, the message last", () => {
+    const t = createOpenGeniText();
+    const mine = [
+      { field: "to", text: "anna@example.test, bo@example.test" },
+      { field: "cc", text: "" },
+      { field: "subject", text: "Monday" },
+      { field: "body", text: "Hi\n\nMia" },
+    ] as const;
+    expect(unsentToolReviewCopyText(t, { mine })).toBe(
+      "To: anna@example.test, bo@example.test\nSubject: Monday\n\nHi\n\nMia",
+    );
+    expect(unsentToolReviewCopyText(t, { mine: [mine[2]] })).toBe("Monday");
+    expect(unsentToolReviewCopyText(t, {})).toBe("");
   });
 
   test("tells the agent's version and a decline apart", async () => {

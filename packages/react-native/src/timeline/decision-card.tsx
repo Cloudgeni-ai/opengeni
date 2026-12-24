@@ -347,7 +347,7 @@ export function DecisionLink({
       style={({ pressed }) => ({
         minHeight: 36,
         justifyContent: "center",
-        paddingHorizontal: 4,
+        // The words line up with the text above them; `hitSlop` widens the target.
         opacity: disabled ? 0.55 : pressed ? 0.7 : 1,
       })}
     >

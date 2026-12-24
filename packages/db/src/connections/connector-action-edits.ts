@@ -15,6 +15,7 @@ import { and, eq } from "drizzle-orm";
 import { connectorActionFingerprint } from "../connector-action-fingerprint";
 import type { Database } from "../database";
 import * as schema from "../schema";
+import { withReadableNames } from "./readable-email-names";
 
 /** Why a person's version of an action was refused: nothing was decided. */
 export class ApprovalEditsRefusedError extends Error {
@@ -86,7 +87,8 @@ export async function approvedActionEditsInTransaction(
       ? editableReviewEmail(
           request.toolName,
           request.reviewArguments,
-          request.reviewContext ?? undefined,
+          // As the card showed it to the person who changed it.
+          request.reviewContext ? withReadableNames(request.reviewContext) : undefined,
         )
       : undefined;
   if (!request || !editable) {

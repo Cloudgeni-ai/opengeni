@@ -31,6 +31,7 @@ import {
 } from "@opengeni/contracts/app-actions";
 import { resolveAppActionTargets } from "./app-action-targets";
 import { type Database, withRlsContext } from "./database";
+import { hasEncodedNames, withReadableNames } from "./connections/readable-email-names";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
 import { connectorActionFingerprint } from "./connector-action-fingerprint";
@@ -345,11 +346,21 @@ export async function getToolActionAccountOwner(
   return owner ? { subjectId: owner, label: accountOwnerLabelForTurn(owner, record.turn) } : null;
 }
 
-/** What the card describes: the email as the person changed it, once they approved that. */
-function shownReviewContext(
+/**
+ * What the card describes: the email as the person changed it, once they
+ * approved that. Encoded names are read out only where the workspace has
+ * decision cards; elsewhere the lines stay as they were saved.
+ */
+async function shownReviewContext(
+  db: Database,
+  scope: ReviewScope,
   request: typeof schema.connectorActionRequests.$inferSelect,
-): ToolReviewContext | undefined {
-  const context = request.reviewContext ?? undefined;
+): Promise<ToolReviewContext | undefined> {
+  const saved = request.reviewContext ?? undefined;
+  const context =
+    saved?.email && hasEncodedNames(saved.email) && (await decisionCardsOn(db, scope))
+      ? withReadableNames(saved)
+      : saved;
   return context?.email && request.approvedEdits
     ? { ...context, email: editedReviewEmail(context.email, request.approvedEdits) }
     : context;
@@ -420,7 +431,7 @@ export async function getToolActionReview(
       (RESUMING_TURN_STATUSES.has(turn.status) &&
         (await decidableWhileResuming(db, scope, turn.id))));
   const args = request.reviewArguments;
-  const context = shownReviewContext(request);
+  const context = await shownReviewContext(db, scope, request);
   const parsed = decodeReviewArguments(args);
   const accountOwner = personalConnectionOwnerForTurn({
     connectionId: request.connectionId,
@@ -676,13 +687,14 @@ export async function getToolReviewDetailsPage(
     record.request.reviewArguments === null
   )
     return null;
+  const context = await shownReviewContext(db, input, record.request);
   // Only invalid saved-field navigation is a missing detail. Database failures
   // above remain failures, so clients can distinguish a retryable outage.
   let details;
   try {
     details = toolReviewDetails(
       record.request.reviewArguments,
-      shownReviewContext(record.request),
+      context,
       input.path,
       input.offset,
       25,

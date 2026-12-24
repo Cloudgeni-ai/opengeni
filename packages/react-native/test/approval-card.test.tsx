@@ -1156,11 +1156,13 @@ describe("editing an email before approving it on React Native", () => {
   });
 
   test("a version that wasn't sent because another was approved first says so, and shows that one", async () => {
+    const copied: string[] = [];
     let decided = false;
     const shown = (waiting: PendingApproval[]) =>
       createElement(ApprovalStrip, {
         approvals: waiting,
         unsentEditsScope: "chat",
+        onCopy: (copy: string) => void copied.push(copy),
         loadReview: async (approval: PendingApproval) =>
           review(
             approval.id,
@@ -1193,6 +1195,9 @@ describe("editing an email before approving it on React Native", () => {
     expect(text()).toContain("Your version of this email wasn't sent");
     expect(text()).toContain("From my laptop");
     expect(text()).not.toContain("Hi Anna");
+    await press("Copy my version");
+    expect(copied).toEqual(["Hi Anna"]);
+    expect(button("Copied")).toBeDefined();
     await press("Dismiss");
     expect(text()).toBe("");
   });

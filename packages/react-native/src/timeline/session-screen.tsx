@@ -791,6 +791,7 @@ function SessionScreenBody({
               {approvalsShown || unsentShown ? (
                 <ApprovalStrip
                   unsentEditsScope={controller.sessionId}
+                  onCopy={timelineProps.onCopy}
                   approvals={approvalsShown ? approvals : NO_APPROVALS}
                   collapsed={approvalsFolded}
                   onCollapsedChange={setApprovalsFolded}

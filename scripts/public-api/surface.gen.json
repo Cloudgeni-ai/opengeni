@@ -47187,6 +47187,7 @@
       "ToolReviewUnsent": "type",
       "ToolReviewUnsentOutcome": "type",
       "unchangedApproval": "value",
+      "unsentToolReviewCopyText": "value",
       "unsentToolReviewText": "value",
       "useToolReviewEdit": "value",
       "useToolReviewPartsState": "value",

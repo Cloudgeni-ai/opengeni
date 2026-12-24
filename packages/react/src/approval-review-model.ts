@@ -40,6 +40,7 @@ export { settleEditConflict } from "./tool-review-conflict";
 export {
   approvedInstead,
   dismissUnsentToolReview,
+  unsentToolReviewCopyText,
   unsentToolReviewText,
   useUnsentToolReviews,
   type ToolReviewUnsent,

@@ -106,13 +106,13 @@ type AccessFirst = { needed: ApprovalAccessNeeded; consent: string };
  * call its MCP server paused to ask something shows that question and its
  * form instead.
  */
-export function ApprovalStrip({ unsentEditsScope, ...props }: ApprovalStripProps) {
+export function ApprovalStrip({ unsentEditsScope, onCopy, ...props }: ApprovalStripProps) {
   const ownScope = useId();
   const scope = unsentEditsScope ?? ownScope;
   const waiting = useMemo(() => props.approvals.map((approval) => approval.id), [props.approvals]);
   return (
     <>
-      <UnsentToolReviewNotices scope={scope} waiting={waiting} />
+      <UnsentToolReviewNotices scope={scope} waiting={waiting} onCopy={onCopy} />
       {props.approvals.length > 0 ? <WaitingApprovals {...props} scope={scope} /> : null}
     </>
   );
@@ -130,7 +130,7 @@ function WaitingApprovals({
   collapsed: collapsedProp,
   onCollapsedChange,
   allowApproveAll = true,
-}: Omit<ApprovalStripProps, "unsentEditsScope"> & { scope: string }) {
+}: Omit<ApprovalStripProps, "unsentEditsScope" | "onCopy"> & { scope: string }) {
   const t = useOpenGeniText();
   const messages = { ...defaultApprovalStripMessages(t), ...overrides };
   const theme = useNativeTimelineTheme();
@@ -663,7 +663,9 @@ function WaitingApprovals({
             </>
           ) : null}
           {read.status === "failed" ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
+            <View
+              style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 4 }}
+            >
               <Text accessibilityRole="alert" style={{ ...small, color: c["fg-muted"] }}>
                 {t("native.timeline.decisions.summaryUnavailable")}{" "}
               </Text>
@@ -745,7 +747,9 @@ function WaitingApprovals({
         ) : null}
         {failure ? (
           // Pinned above the buttons, so it is seen with them.
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
+          <View
+            style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 4 }}
+          >
             <Text accessibilityRole="alert" style={{ ...small, color: c["status-failed"] }}>
               {failure.access
                 ? failure.message

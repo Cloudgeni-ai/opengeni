@@ -58,7 +58,7 @@ import {
 } from "./gmail-rest-mcp/errors";
 import { headerMap } from "./gmail-rest-mcp/headers";
 import { labelChanges, labelDefinition } from "./gmail-rest-mcp/labels";
-import { mailboxAddress, readableMailboxes } from "./gmail-rest-mcp/mailboxes";
+import { mailboxAddress } from "./gmail-rest-mcp/mailboxes";
 import {
   MESSAGE_HEADERS,
   decodeBinary,
@@ -264,10 +264,10 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       return {
         protectedFields: ["raw"],
         email: {
-          from: clean(readableMailboxes(headers.from ?? "")),
-          to: clean(readableMailboxes(headers.to ?? "")),
-          cc: clean(readableMailboxes(headers.cc ?? "")),
-          bcc: clean(readableMailboxes(headers.bcc ?? "")),
+          from: clean(headers.from ?? ""),
+          to: clean(headers.to ?? ""),
+          cc: clean(headers.cc ?? ""),
+          bcc: clean(headers.bcc ?? ""),
           subject: clean(parsed.subject ?? ""),
           textBody: clean(parsed.text ?? ""),
           htmlBody: clean(parsed.html ?? ""),

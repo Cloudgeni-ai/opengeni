@@ -60,7 +60,12 @@ const reviewContext: ToolReviewContext = {
 };
 
 /** A paused turn with `count` emails waiting for the same person. */
-async function waitingEmails(input: { count: number; cards?: boolean; toolName?: string }) {
+async function waitingEmails(input: {
+  count: number;
+  cards?: boolean;
+  toolName?: string;
+  email?: Partial<NonNullable<ToolReviewContext["email"]>>;
+}) {
   const sql = shared!.admin;
   const toolName = input.toolName ?? "send_message";
   const settings = input.cards === false ? {} : { decisionCardsEnabled: true };
@@ -143,7 +148,10 @@ async function waitingEmails(input: { count: number; cards?: boolean; toolName?:
     attemptId: identity.attemptId,
   };
   for (const callId of ids) {
-    await prepareConnectorActionApproval(client.db, identity, { ...call(callId), reviewContext });
+    await prepareConnectorActionApproval(client.db, identity, {
+      ...call(callId),
+      reviewContext: { ...reviewContext, email: { ...reviewContext.email!, ...input.email } },
+    });
     await registerPendingSessionToolCall(client.db, {
       ...pending,
       callId,
@@ -366,6 +374,58 @@ test("another tool, or a workspace without decision cards, is as before", async 
     expect(await row(ids[0]!)).toMatchObject({ approved_edits: null, call_fingerprint: null });
     expect(await review(ids[0]!)).not.toHaveProperty("edited");
   }
+}, 180_000);
+
+test("encoded names are read out only with decision cards; without them the card stays as it was saved", async () => {
+  if (!shared) return;
+  const encoded = (name: string) => `=?UTF-8?B?${Buffer.from(name).toString("base64")}?=`;
+  const email = {
+    from: `${encoded("Mia Ødegård")} <mia@example.test>`,
+    to: `${encoded("Åse Berg")} <ase@example.test>, "${encoded("Bø, Kåre")}" <kare@example.test>`,
+    cc: `${encoded("Møre")} ${encoded(" og")} Romsdal <mr@example.test>`,
+  };
+  const lines = ({ fields }: { fields: Array<{ path: string; preview: string }> }) =>
+    Object.fromEntries(
+      ["from", "to", "cc"].map((key) => [
+        key,
+        fields.find(({ path }) => path === `/$email/${key}`)?.preview,
+      ]),
+    );
+  const details = async (
+    { reviewScope, review }: Awaited<ReturnType<typeof waitingEmails>>,
+    id: string,
+  ) =>
+    (
+      await getToolReviewDetailsPage(client.db, {
+        ...reviewScope(id),
+        actionDigest: (await review(id)).actionDigest,
+        path: "/$email/to",
+        offset: 0,
+      })
+    )?.items.map(({ value }) => value);
+
+  const off = await waitingEmails({ count: 1, cards: false, email });
+  expect(lines(await off.review(off.ids[0]!))).toEqual(email);
+  expect(await details(off, off.ids[0]!)).toEqual([email.to]);
+  expect((await off.approve(off.ids[0]!)).action).toBe("accepted");
+  expect(lines(await off.review(off.ids[0]!))).toEqual(email);
+
+  const on = await waitingEmails({ count: 1, email });
+  const id = on.ids[0]!;
+  const readable = {
+    from: "Mia Ødegård <mia@example.test>",
+    to: 'Åse Berg <ase@example.test>, "Bø, Kåre" <kare@example.test>',
+    cc: "Møre og Romsdal <mr@example.test>",
+  };
+  const waiting = await on.review(id);
+  expect(lines(waiting)).toEqual(readable);
+  expect(await details(on, id)).toEqual([readable.to]);
+  const to = ["Åse Berg <ase@example.test>", '"Bø, Kåre" <kare@example.test>'];
+  expect(waiting.editable).toMatchObject({ to, cc: [readable.cc] });
+  // The recipients it offered are no change when they come back.
+  expect((await on.approve(id, { to, ...words("Mine") })).action).toBe("accepted");
+  expect((await on.row(id)).approved_edits).toEqual(words("Mine"));
+  expect(lines(await on.review(id))).toEqual(readable);
 }, 180_000);
 
 test("the same decision again settles once; another version is a conflict", async () => {
