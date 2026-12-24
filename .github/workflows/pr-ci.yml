@@ -3,7 +3,8 @@ name: PR CI
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Not `ready_for_review`: a draft gets the same run, and its result still holds.
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       pr_number:
