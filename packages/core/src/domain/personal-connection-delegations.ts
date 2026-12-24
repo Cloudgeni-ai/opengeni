@@ -448,6 +448,8 @@ export function personalConnectionDelegationsFromParent(input: {
   servers: McpServerConfig[];
   parentDelegations: McpPersonalConnectionDelegation[];
   personalGitHubResources?: ResourceRef[];
+  /** Leave out the repositories the parent turn can't pass on instead of throwing. */
+  omitUnusableRepositories?: boolean;
   targetSessionId?: string;
 }): McpPersonalConnectionDelegation[] {
   const mcp = input.servers.flatMap((server) => {
@@ -480,7 +482,7 @@ export function personalConnectionDelegationsFromParent(input: {
     // All my repositories travels with child work even without attached
     // repositories, so the child can use the github_personal tools too.
     if (requestedGitHub.length === 0 && !allRepositoriesAccess) return [];
-    const repositories = requestedGitHub.map((resource) => {
+    const repositories = requestedGitHub.flatMap((resource) => {
       // The ref is only which branch the child checks out; the repository
       // and its access are the authority.
       const parent = snapshot.repositories.find(
@@ -488,34 +490,34 @@ export function personalConnectionDelegationsFromParent(input: {
           candidate.repositoryId === resource.repositoryId &&
           candidate.canonicalUrl === resource.uri,
       );
-      if (resource.credentialBindingId !== snapshot.credentialBindingId) {
-        throw new PersonalGitHubAccountUnavailableError(
-          "selection_unavailable",
-          PARENT_PERSONAL_GITHUB_UNAVAILABLE,
-        );
-      }
-      if (parent && (resource.access !== "write" || parent.access === "write")) {
-        return { ...parent, ref: resource.ref, access: resource.access };
+      const sameAccount = resource.credentialBindingId === snapshot.credentialBindingId;
+      if (sameAccount && parent && (resource.access !== "write" || parent.access === "write")) {
+        return [{ ...parent, ref: resource.ref, access: resource.access }];
       }
       // Not covered by the parent's own list: All my repositories decides.
       if (
+        sameAccount &&
         allRepositoriesAccess &&
         (resource.access !== "write" || allRepositoriesAccess === "write")
       ) {
-        return {
-          repositoryId: resource.repositoryId,
-          fullName: personalGitHubFullNameFromUri(resource.uri),
-          canonicalUrl: resource.uri,
-          ref: resource.ref,
-          access: resource.access,
-          selectionGeneration: snapshot.selectionGeneration,
-        };
+        return [
+          {
+            repositoryId: resource.repositoryId,
+            fullName: personalGitHubFullNameFromUri(resource.uri),
+            canonicalUrl: resource.uri,
+            ref: resource.ref,
+            access: resource.access,
+            selectionGeneration: snapshot.selectionGeneration,
+          },
+        ];
       }
+      if (input.omitUnusableRepositories) return [];
       throw new PersonalGitHubAccountUnavailableError(
         "selection_unavailable",
         PARENT_PERSONAL_GITHUB_UNAVAILABLE,
       );
     });
+    if (requestedGitHub.length > 0 && repositories.length === 0) return [];
     return [
       {
         ...delegation,
@@ -525,6 +527,7 @@ export function personalConnectionDelegationsFromParent(input: {
   });
   if (
     requestedGitHub.length > 0 &&
+    !input.omitUnusableRepositories &&
     !inherited.some((delegation) => delegation.connectionType === "github_personal")
   ) {
     throw new PersonalGitHubAccountUnavailableError(
@@ -637,6 +640,8 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
   resources: ResourceRef[];
   /** The deployment offers All my repositories. */
   allRepositoriesEnabled: boolean;
+  /** Leave out the repositories this person's account doesn't cover instead of throwing. */
+  omitUnusableRepositories: boolean;
   authoritySelection?: McpConnectionAccountSelection;
 }): Promise<McpPersonalConnectionDelegation | null> {
   const resources = personalGitHubRepositoryResources(input.resources);
@@ -730,14 +735,16 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
   const allRepositoriesAccess = input.allRepositoriesEnabled
     ? selection.allRepositoriesAccess
     : null;
-  const repositories = resources.map((resource) => {
+  const uncovered = () => {
+    if (input.omitUnusableRepositories) return [];
+    throw new PersonalGitHubAccountUnavailableError("selection_unavailable");
+  };
+  const repositories = resources.flatMap((resource) => {
     if (allRepositoriesAccess) {
       // All my repositories: GitHub decides on every use (the Git broker,
       // credentials and tools recheck it live), so admission does not wait
       // on GitHub here.
-      if (resource.access === "write" && allRepositoriesAccess !== "write") {
-        throw new PersonalGitHubAccountUnavailableError("selection_unavailable");
-      }
+      if (resource.access === "write" && allRepositoriesAccess !== "write") return uncovered();
       const selected = selectedById.get(resource.repositoryId);
       return {
         repositoryId: resource.repositoryId,
@@ -757,7 +764,7 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
       selected.canonicalUrl !== resource.uri ||
       (resource.access === "write" && selected.selectedAccess !== "write")
     ) {
-      throw new PersonalGitHubAccountUnavailableError("selection_unavailable");
+      return uncovered();
     }
     return {
       repositoryId: selected.repositoryId,
@@ -768,6 +775,9 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
       selectionGeneration: selected.selectionGeneration,
     };
   });
+  if (repositories.length === 0) {
+    throw new PersonalGitHubAccountUnavailableError("selection_unavailable");
+  }
   return {
     serverId: PERSONAL_GITHUB_CONNECTION_SURFACE_ID,
     connectionId: connection.id,
@@ -1267,17 +1277,25 @@ export async function freezePersonalConnectionDelegations(input: {
   db: Database;
   workspaceId: string;
   settings: Pick<Settings, "mcpServers"> &
-    Partial<Pick<Settings, "githubPersonalOauthEnabled" | "githubPersonalAllRepositoriesEnabled">>;
+    Partial<
+      Pick<
+        Settings,
+        | "githubPersonalOauthEnabled"
+        | "githubPersonalAllRepositoriesEnabled"
+        | "githubPersonalPartialAccessEnabled"
+      >
+    >;
   tools: ToolRef[];
   resources?: ResourceRef[];
   source: PersonalConnectionDelegationSource;
   authoritySelections?: McpConnectionAccountSelection[];
   /**
-   * What happens when whoever the work runs for can't use the personal GitHub
-   * repositories in `resources`. "omit" gives the work no Your GitHub at all,
-   * so only Git for those repositories stops in its turn: used when the chat
-   * already has them, because one person's repository must not stop everyone
-   * else's messages. Defaults to "reject".
+   * What happens when whoever the work runs for can't use some of the personal
+   * GitHub repositories in `resources`. "omit" leaves those repositories out of
+   * the access it freezes, so only Git for them stops in its turn (all of Your
+   * GitHub until `githubPersonalPartialAccessEnabled` is on): used when the
+   * chat already has them, because one person's repository must not stop
+   * everyone else's messages. Defaults to "reject".
    */
   unusablePersonalRepositories?: "reject" | "omit";
   /** Exact target for successor-mode projection (`session` never crosses it). */
@@ -1308,6 +1326,11 @@ export async function freezePersonalConnectionDelegations(input: {
   const includeFirstPartyConnections = input.tools.some((tool) => tool.id === "opengeni");
   const personalGitHubResources = personalGitHubRepositoryResources(input.resources ?? []);
   const omitUnusableRepositories = input.unusablePersonalRepositories === "omit";
+  // A worker from an earlier release fails a turn whose access covers only some
+  // of its repositories. Until the deployment turns this on, such a turn gets
+  // no Your GitHub at all.
+  const partialAccess =
+    omitUnusableRepositories && input.settings.githubPersonalPartialAccessEnabled === true;
   const personalGitHubEnabled = input.settings.githubPersonalOauthEnabled === true;
   if (personalGitHubResources.length > 0 && !omitUnusableRepositories) {
     if (!personalGitHubEnabled) {
@@ -1351,6 +1374,7 @@ export async function freezePersonalConnectionDelegations(input: {
         input.source.turnId,
       ),
       ...(input.targetSessionId ? { targetSessionId: input.targetSessionId } : {}),
+      omitUnusableRepositories: partialAccess,
     };
     let inherited: McpPersonalConnectionDelegation[];
     try {
@@ -1461,6 +1485,7 @@ export async function freezePersonalConnectionDelegations(input: {
         connections: visibleConnections,
         resources: input.resources ?? [],
         allRepositoriesEnabled,
+        omitUnusableRepositories: partialAccess,
         ...(personalGitHubAuthoritySelection
           ? { authoritySelection: personalGitHubAuthoritySelection }
           : {}),
