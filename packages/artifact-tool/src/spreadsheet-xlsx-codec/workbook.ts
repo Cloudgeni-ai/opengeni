@@ -198,9 +198,10 @@ function assertPictureCount(model: ExcelPackageModel): void {
   }
   let pictures = 0;
   for (const relationships of Object.values(model.worksheetRels)) {
-    for (const { Type, Target } of relationships ?? []) {
-      if (!Type.endsWith("/drawing")) continue;
-      pictures += counts.get(/\/drawings\/([^/]+)\.xml$/.exec(Target)?.[1] ?? "") ?? 0;
+    for (const { Target } of relationships ?? []) {
+      // The pattern ExcelJS uses to find the drawing.
+      const name = /\/drawings\/([a-zA-Z0-9]+)[.][a-zA-Z]{3,4}$/.exec(Target)?.[1];
+      pictures += (name && counts.get(name)) || 0;
     }
   }
   if (pictures > SPREADSHEET_SNAPSHOT_LIMITS.imagesTotal) {
