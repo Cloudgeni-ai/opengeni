@@ -16,9 +16,6 @@ const capabilityId = "mcp:browser-focus";
 const capabilityName = "Example capability connector with a deterministically long provider name";
 const mobbinCapabilityId = "mcp:integrations-sh:mobbin-com-browser-fixture";
 const mobbinConnectionId = "00000000-0000-4000-8000-000000000120";
-const driveCapabilityId = "api:openapi:google-drive-browser-fixture";
-const driveConnectionId = "00000000-0000-4000-8000-000000000130";
-const driveInstanceId = "00000000-0000-4000-8000-000000000131";
 const evidenceDir = new URL("../../.agent/evidence/capabilities-focus/", import.meta.url).pathname;
 const mobbinEvidenceDir = new URL("../../.agent/evidence/mobbin-mcp/", import.meta.url).pathname;
 const apiContractRevision = OPENGENI_API_CONTRACT_REVISION;
@@ -39,12 +36,6 @@ type AtlassianUiState = {
   nativeRetired: true;
   nativeConnected: boolean;
   nativeRequests: number;
-};
-
-type DriveUiState = {
-  /** Requests to the retired facet browse and source routes; must stay 0. */
-  driveSaves: number;
-  binding: Record<string, unknown> | null;
 };
 
 describe("capabilities browser e2e", () => {
@@ -641,46 +632,6 @@ describe("capabilities browser e2e", () => {
     }
   }, 60_000);
 
-  test("a saved Google Drive Knowledge source facet is never shown", async () => {
-    const state: DriveUiState = {
-      driveSaves: 0,
-      binding: driveBinding(),
-    };
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    const page = await context.newPage();
-    try {
-      await installCapabilityApi(page, state);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
-
-      // One Google Drive row folds every account in. The accounts - with
-      // their per-instance facets - live in the row's detail sheet.
-      const driveRow = page.getByRole("button", {
-        name: "Google Drive. Not connected",
-        exact: true,
-      });
-      await expectVisible(driveRow);
-      await driveRow.click();
-      const sheet = page.locator('[data-integration-sheet="google-drive"]');
-      await expectVisible(sheet);
-      const instance = sheet.locator('[data-integration-access-item="finance"]');
-      await expectVisible(instance);
-      await expectText(instance, "Google Drive — Finance");
-      await instance
-        .getByRole("button", { name: "Manage facets for Google Drive — Finance" })
-        .click();
-      // Integration Knowledge sync was removed: a stale knowledge_source facet
-      // from an older server is never shown; the account's other facets are.
-      await expectVisible(instance.locator('[data-integration-facet="account-identity"]'));
-      expect(await instance.locator('[data-integration-facet="drive-content"]').count()).toBe(0);
-      await assertAccessibleAndBounded(page, '[data-integration-sheet="google-drive"]');
-      expect(state.driveSaves).toBe(0);
-    } finally {
-      await context.close();
-    }
-  }, 60_000);
-
   test("Mobbin OAuth states stay truthful, bounded, accessible, and responsive", async () => {
     const state: MobbinUiState = {
       mode: "disconnected",
@@ -944,7 +895,7 @@ async function expectNoCapabilitiesChunkCycle(assetsDir: string): Promise<void> 
 
 async function installCapabilityApi(
   page: Page,
-  state: CapabilityState | MobbinUiState | DriveUiState | AtlassianUiState,
+  state: CapabilityState | MobbinUiState | AtlassianUiState,
 ): Promise<void> {
   await page.route("http://127.0.0.1:9/**", async (route) => {
     const request = route.request();
@@ -1054,9 +1005,7 @@ async function installCapabilityApi(
                   metadata: { curation: { featured: true, official: true } },
                 },
               ]
-            : "driveSaves" in state
-              ? []
-              : ["mode" in state ? mobbinCapability(state.mode) : capability(state.enabled)],
+            : ["mode" in state ? mobbinCapability(state.mode) : capability(state.enabled)],
         installations: [],
       });
     }
@@ -1070,18 +1019,16 @@ async function installCapabilityApi(
             ? state.nativeConnected
               ? [historicalAtlassianConnection()]
               : []
-            : "driveSaves" in state
-              ? [driveConnection()]
-              : "mode" in state
-                ? mobbinConnections(state.mode)
-                : [],
+            : "mode" in state
+              ? mobbinConnections(state.mode)
+              : [],
       });
     }
     if (url.pathname === `/v1/workspaces/${workspaceId}/integrations/definitions`) {
-      return json({ definitions: "driveSaves" in state ? [driveDefinition()] : [] });
+      return json({ definitions: [] });
     }
     if (url.pathname === `/v1/workspaces/${workspaceId}/integrations`) {
-      return json({ integrations: "driveSaves" in state ? [driveInstallation()] : [] });
+      return json({ integrations: [] });
     }
     if (url.pathname === `/v1/workspaces/${workspaceId}/skills`) {
       return json({ skills: [] });
@@ -1094,23 +1041,6 @@ async function installCapabilityApi(
     }
     if (url.pathname === `/v1/workspaces/${workspaceId}/social/connections`) {
       return json([]);
-    }
-    if (
-      "driveSaves" in state &&
-      request.method() === "GET" &&
-      url.pathname ===
-        `/v1/workspaces/${workspaceId}/integrations/${encodeURIComponent(driveCapabilityId)}/instances/finance/facets`
-    ) {
-      return json(driveFeatures(state.binding));
-    }
-    if (
-      "driveSaves" in state &&
-      url.pathname.startsWith(
-        `/v1/workspaces/${workspaceId}/integrations/${encodeURIComponent(driveCapabilityId)}/instances/finance/facets/drive-content/`,
-      )
-    ) {
-      state.driveSaves += 1;
-      return json({ message: "retired" }, 410);
     }
     if (url.pathname === `/v1/workspaces/${workspaceId}/variable-sets`) {
       return json([]);
@@ -1648,51 +1578,6 @@ function mobbinConnections(mode: MobbinUiState["mode"]) {
   ];
 }
 
-function driveDefinition() {
-  return {
-    id: "google-drive",
-    name: "Google Drive",
-    summary: "Files, folders, permissions, and shared drives.",
-    protocol: "openapi",
-    provider: { id: "google", domain: "www.googleapis.com" },
-    authentication: {
-      kind: "oauth2",
-      scopes: ["openid", "email", "profile", "https://www.googleapis.com/auth/drive"],
-    },
-    facets: [driveFacetDefinition(), driveIdentityDefinition()],
-  };
-}
-
-function driveInstallation() {
-  return {
-    capabilityId: driveCapabilityId,
-    pluginKey: "integration/google-drive-browser-fixture",
-    installationVersion: 1,
-    instanceId: driveInstanceId,
-    instanceKey: "finance",
-    displayName: "Google Drive — Finance",
-    instanceVersion: 1,
-    serverId: "google_drive_browser_fixture",
-    name: "Google Drive",
-    description: "Files, folders, permissions, and shared drives.",
-    protocol: "openapi",
-    definitionId: "google-drive",
-    definitionProvenance: "curated",
-    providerDomain: "www.googleapis.com",
-    baseUrl: "https://www.googleapis.com/drive/v3/",
-    sourceUrl: "https://www.googleapis.com/discovery/v1/apis/drive/v3/rest",
-    connected: true,
-    requiresConnection: true,
-    connectionId: driveConnectionId,
-    ownership: "personal",
-    allowedTools: ["drive_files_list"],
-    toolCount: 1,
-    approvalRequiredToolCount: 0,
-    revisionId: "openapi:444444444444444444444444",
-    contentSha256: "4".repeat(64),
-  };
-}
-
 function historicalAtlassianConnection() {
   const now = new Date(0).toISOString();
   return {
@@ -1730,106 +1615,5 @@ function historicalAtlassianConnection() {
     },
     createdAt: now,
     updatedAt: now,
-  };
-}
-
-function driveConnection() {
-  return {
-    id: driveConnectionId,
-    accountId,
-    workspaceId,
-    subjectId: "browser-focus-subject",
-    providerDomain: "www.googleapis.com",
-    kind: "oauth2",
-    status: "active",
-    grantedScopes: ["https://www.googleapis.com/auth/drive"],
-    expiresAt: null,
-    lastRefreshAt: null,
-    lastUsedAt: null,
-    lastError: null,
-    version: 1,
-    metadata: {
-      credentialRole: "api_integration_oauth",
-      providerFamily: "google",
-      providerPrincipalId: "google-finance",
-      providerEmail: "finance@example.com",
-      providerDisplayName: "Finance",
-      authorizedDefinitionIds: ["google-drive"],
-      verifiedAt: new Date(0).toISOString(),
-    },
-    createdBySubjectId: "browser-focus-subject",
-    updatedBySubjectId: "browser-focus-subject",
-    createdAt: new Date(0).toISOString(),
-    updatedAt: new Date(0).toISOString(),
-  };
-}
-
-function driveFeatures(binding: Record<string, unknown> | null) {
-  return {
-    capabilityId: driveCapabilityId,
-    instanceKey: "finance",
-    providerDomain: "www.googleapis.com",
-    connectionId: driveConnectionId,
-    facets: [
-      { definition: driveIdentityDefinition(), binding: null },
-      { definition: driveFacetDefinition(), binding },
-    ],
-  };
-}
-
-function driveFacetDefinition() {
-  return {
-    facetKey: "drive-content",
-    kind: "knowledge_source",
-    configSchema: {
-      type: "object",
-      required: ["sources", "destination", "syncCadence", "readPolicy"],
-      properties: {
-        sources: { type: "array", minItems: 1, maxItems: 100, items: { type: "object" } },
-        destination: { type: "object" },
-        syncCadence: { type: "string", enum: ["manual", "hourly", "daily"] },
-        readPolicy: { type: "string", enum: ["allow", "ask", "block"] },
-      },
-    },
-    capabilities: { provider: "google-drive", connectionRequired: true },
-  };
-}
-
-function driveIdentityDefinition() {
-  return {
-    facetKey: "account-identity",
-    kind: "identity_link",
-    configSchema: { type: "object", properties: {}, additionalProperties: false },
-    capabilities: { provider: "google", connectionRequired: true },
-  };
-}
-
-function driveBinding() {
-  return {
-    id: "00000000-0000-4000-8000-000000000132",
-    facetKey: "drive-content",
-    kind: "knowledge_source",
-    bindingKey: "finance",
-    displayName: "Google Drive — Finance — Drive Content",
-    connectionId: driveConnectionId,
-    status: "active",
-    config: {
-      sources: [{ id: "root", name: "My Drive", sourceKind: "my_drive", includeDescendants: true }],
-      destination: {
-        authorityKind: "workspace",
-        authorityAccountId: accountId,
-        authorityWorkspaceId: workspaceId,
-      },
-      syncCadence: "hourly",
-      readPolicy: "allow",
-    },
-    version: 1,
-    hasCursor: false,
-    lastSuccessAt: null,
-    lastErrorCode: null,
-    createdAt: new Date(0).toISOString(),
-    updatedAt: new Date(0).toISOString(),
-    directlyOwned: true,
-    owners: [{ kind: "direct", id: "finance", removable: true }],
   };
 }

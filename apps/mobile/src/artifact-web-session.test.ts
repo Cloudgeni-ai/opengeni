@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, jest, mock, test } from "bun:test";
 
 const tokens = new Map<string, string>();
 mock.module("expo-secure-store", () => ({
@@ -60,4 +60,28 @@ test("a new token after signing in again signs the web views in again", async ()
 test("signed out: no request", async () => {
   expect(await signInWebViews({ id: "nobody", baseUrl: "https://none.example" })).toBe(false);
   expect(posts).toEqual([]);
+});
+
+test("a server that never answers is given up on, and asked again next time", async () => {
+  setToken("a", "token-a");
+  const a = { id: "a", baseUrl: "https://stalled.example" };
+  const answering = globalThis.fetch;
+  let asked: () => void = () => undefined;
+  const waiting = new Promise<void>((resolve) => (asked = resolve));
+  globalThis.fetch = ((_url: string, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      asked();
+    })) as typeof fetch;
+  jest.useFakeTimers();
+  try {
+    const stalled = signInWebViews(a);
+    await waiting;
+    jest.advanceTimersByTime(30_000);
+    expect(await stalled).toBe(false);
+  } finally {
+    jest.useRealTimers();
+  }
+  globalThis.fetch = answering;
+  expect(await signInWebViews(a)).toBe(true);
 });

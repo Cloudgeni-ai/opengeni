@@ -123,6 +123,19 @@ export function personalMachineUseIntent(
   });
 }
 
+/**
+ * The consent behind an explicit Allow for this chat. An ordinary message
+ * carries the same consent without this mark and only renews what the chat
+ * had, so it never undoes turning the machine off in this workspace. A server
+ * that doesn't say whether the machine is off refuses the mark.
+ */
+export function explicitMachineConsent(
+  consent: PersonalResourceAttachmentIntent,
+  access: { turnedOffHere?: boolean | undefined } | null | undefined,
+): PersonalResourceAttachmentIntent {
+  return access?.turnedOffHere === undefined ? consent : { ...consent, explicitAllow: true };
+}
+
 export type MoveChatToMachineResult =
   | { moved: false; reason: string | null }
   | { moved: true; text: string };

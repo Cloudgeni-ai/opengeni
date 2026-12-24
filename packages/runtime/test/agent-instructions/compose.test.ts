@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_AGENT_INSTRUCTIONS } from "@opengeni/config";
 import {
-  AGENT_CAPABILITY_PROMPT_MODULES,
   AGENT_PROMPT_MODULE_IDS,
   allAgentCapabilities,
   noneAgentCapabilities,
@@ -145,26 +144,22 @@ describe("modular composer: module selection (AC12)", () => {
     }
   });
 
-  const capabilityCases: Array<[AgentCapabilityId, keyof typeof MARKERS]> = [
-    ["goals", "goals"],
-    ["knowledge", "knowledge"],
-    ["subagents", "subagents"],
-    ["artifacts", "artifacts"],
-    ["media", "media"],
-    ["workspaceAdmin", "admin"],
+  const capabilityCases: Array<[AgentCapabilityId, keyof typeof MARKERS, string]> = [
+    ["goals", "goals", "goals"],
+    ["knowledge", "knowledge", "knowledge"],
+    ["subagents", "subagents", "subagents"],
+    ["artifacts", "artifacts", "artifacts"],
+    ["media", "media", "media"],
+    ["workspaceAdmin", "admin", "admin"],
   ];
-  for (const [capability, marker] of capabilityCases) {
+  for (const [capability, marker, promptModule] of capabilityCases) {
     test(`${capability} toggles only its own text`, () => {
       const off = { ...allAgentCapabilities(), [capability]: false };
       const on = { ...noneAgentCapabilities(), skills: false as const, [capability]: true };
       expect(compose(off, ALL_RESOURCES).composed).not.toMatch(MARKERS[marker]!);
       const enabled = compose(on, NO_RESOURCES);
       expect(enabled.composed).toMatch(MARKERS[marker]!);
-      expect(moduleIds(enabled)).toEqual([
-        "base_behavior",
-        "runtime_mechanics",
-        ...(AGENT_CAPABILITY_PROMPT_MODULES[capability] ?? []),
-      ]);
+      expect(moduleIds(enabled)).toEqual(["base_behavior", "runtime_mechanics", promptModule]);
     });
   }
 

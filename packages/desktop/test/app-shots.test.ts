@@ -12,6 +12,7 @@ import {
   pageUrl,
   parseTextResult,
   parseWindowLine,
+  runProcess,
   screencaptureArguments,
   type RunProcess,
 } from "../src/main/app-shots/mac";
@@ -76,6 +77,22 @@ describe("settings", () => {
 });
 
 describe("macOS helpers", () => {
+  test("a character split across two writes arrives whole", async () => {
+    const script = `
+      const bytes = Buffer.from("Bjørn\\n");
+      for (const stream of [process.stdout, process.stderr]) stream.write(bytes.subarray(0, 3));
+      setTimeout(() => {
+        for (const stream of [process.stdout, process.stderr]) stream.write(bytes.subarray(3));
+      }, 100);`;
+    const lines: string[] = [];
+    const result = await runProcess(process.execPath, ["-e", script], {
+      timeoutMs: 10_000,
+      onStderrLine: (line) => lines.push(line),
+    });
+    expect(result).toEqual({ code: 0, stdout: "Bjørn\n", stderr: "Bjørn\n" });
+    expect(lines).toEqual(["Bjørn"]);
+  });
+
   test("read the window report and ignore other lines", () => {
     expect(
       parseWindowLine(
