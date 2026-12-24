@@ -27,7 +27,7 @@ const frame = (wide: boolean): DecisionFrame => {
   const pad = wide ? "px-7" : "px-5";
   return {
     surface: cn(
-      "@container/decision box-border min-h-0 w-full min-w-0 flex-1 overflow-y-auto overscroll-contain text-og-fg",
+      "@container/decision box-border min-h-0 w-full min-w-0 flex-1 overflow-y-auto overscroll-contain text-og-fg group-data-below/page:overflow-y-hidden",
       // The card's own sizes: 15 px to read, 13 px for labels.
       "[--og-font-size-sm:15px] [--og-line-height-sm:22px] [--og-font-size-xs:13px] [--og-line-height-xs:18px]",
     ),

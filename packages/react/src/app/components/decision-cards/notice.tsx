@@ -232,7 +232,7 @@ export function LineSlot({ children }: { children: ReactNode }) {
       role="status"
       {...inertProps(!on)}
       className={cn(
-        "grid transition-[grid-template-rows,opacity] duration-[220ms] ease-og-out motion-reduce:transition-none",
+        "grid shrink-0 transition-[grid-template-rows,opacity] duration-[220ms] ease-og-out motion-reduce:transition-none",
         on ? "grid-rows-[1fr]" : "grid-rows-[0fr] opacity-0",
       )}
     >

@@ -5,7 +5,8 @@
 // answer without a microphone; top=<seconds> posts a new card on top then;
 // change=<seconds> has the agent change the card on screen then;
 // back=<seconds> brings an offline phone back online; more=1 says that an
-// approval or question waits beside the cards.
+// approval or question waits beside the cards; height=<points> gives the
+// screen of a shorter phone.
 import {
   NativeDecisionDeck,
   useNativeDecisionStackStore,
@@ -23,7 +24,7 @@ import {
 import { useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Image, View } from "react-native";
+import { Image, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { copyText } from "@/clipboard";
 import { AppThemeProvider } from "@/theme";
@@ -42,6 +43,7 @@ type Params = {
   change?: string;
   back?: string;
   more?: "1";
+  height?: string;
 };
 
 export default function CardsLab() {
@@ -57,6 +59,8 @@ export default function CardsLab() {
 function CardsLabBody({ params }: { params: Params }) {
   const insets = useSafeAreaInsets();
   const theme = useNativeTimelineTheme();
+  const window = useWindowDimensions();
+  const under = Math.max(insets.bottom, params.height ? window.height - Number(params.height) : 0);
   const [fixture] = useState(() =>
     createDecisionCardsFixture({
       scenario: params.scenario,
@@ -105,9 +109,9 @@ function CardsLabBody({ params }: { params: Params }) {
         onCopy={(text) => void copyText(text)}
         useVoice={params.voice === "on" ? useSpokenSample : useNoVoice}
         moreWaiting={params.more === "1"}
-        keyboardBottomOffset={insets.bottom}
+        keyboardBottomOffset={under}
       />
-      <View style={{ height: insets.bottom }} />
+      <View style={{ height: under }} />
     </View>
   );
 }

@@ -235,7 +235,7 @@ export function LostLine(props: { lost: DecisionCardLost; onClose: () => void })
   );
 }
 
-/** From this screen width "Copy my words" fits on half a line. */
+/** From this screen width, for text of the usual size, "Copy my words" fits on half a line. */
 const BESIDE_FROM = 350;
 
 /** How long "Copied" stands on the button. */
@@ -256,7 +256,7 @@ export function LostAnswer(props: {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const { width } = useWindowDimensions();
+  const { fontScale, width } = useWindowDimensions();
   const { did, instead, words } = decisionCardLostWords(lost, t);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -265,6 +265,19 @@ export function LostAnswer(props: {
     return () => clearTimeout(timer);
   }, [copied]);
   const line = { ...fontStyle(theme), fontSize: 14, lineHeight: 20, color: c.fg };
+  // One above the other, their words come before what puts them away.
+  const beside = width >= BESIDE_FROM * Math.max(1, fontScale);
+  const dismiss = <DecisionButton label={t("decisionCards.dismiss")} onPress={onDismiss} />;
+  const copy =
+    words && onCopy ? (
+      <DecisionButton
+        label={t(copied ? "copyButton.copied" : "decisionCards.copyWords")}
+        onPress={() => {
+          onCopy(words);
+          setCopied(true);
+        }}
+      />
+    ) : undefined;
   return (
     <NoticeCard settled accessibilityLabel={t("decisionCards.lostTitle")}>
       <View style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 14 }}>
@@ -303,6 +316,7 @@ export function LostAnswer(props: {
         ) : null}
         {words ? (
           <ScrollView
+            nestedScrollEnabled
             style={{
               flexGrow: 0,
               maxHeight: 84,
@@ -318,20 +332,10 @@ export function LostAnswer(props: {
           </ScrollView>
         ) : null}
         <DecisionActions
-          pair={width >= BESIDE_FROM}
+          pair={beside}
           style={{ marginTop: 12 }}
-          primary={<DecisionButton label={t("decisionCards.dismiss")} onPress={onDismiss} />}
-          secondary={
-            words && onCopy ? (
-              <DecisionButton
-                label={t(copied ? "copyButton.copied" : "decisionCards.copyWords")}
-                onPress={() => {
-                  onCopy(words);
-                  setCopied(true);
-                }}
-              />
-            ) : undefined
-          }
+          primary={beside ? dismiss : (copy ?? dismiss)}
+          secondary={beside ? copy : copy && dismiss}
         />
       </View>
     </NoticeCard>

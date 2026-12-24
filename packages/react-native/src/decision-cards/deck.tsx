@@ -41,7 +41,9 @@ import {
   Keyboard,
   Platform,
   Pressable,
+  ScrollView,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -115,13 +117,21 @@ type Leaving = {
 
 const SWIPED = "opengeni:decision-cards:swiped";
 
+/** How far the page's own sides are from the screen's. */
+const SIDE = 12;
+/** What stands under the cards: how to swipe, or what hasn't gone out. */
+const HINT_HEIGHT = 40;
+const BOTTOM = 4;
+/** A slot takes 220 ms to close; until then the page still scrolls. */
+const SLOT_CLOSES_MS = 240;
+
 const nothing = () => undefined;
 
 /** The title, the cards and their hint, above the keyboard while it is up. */
 function DeckColumn(props: { keyboardBottomOffset: number; children: ReactNode }) {
   const frame = useNativeKeyboardFrame();
   const { children, keyboardBottomOffset } = props;
-  const style = { flex: 1, paddingHorizontal: 12, paddingBottom: 4 };
+  const style = { flex: 1, paddingHorizontal: SIDE, paddingBottom: BOTTOM };
   // Hosts give Android no live frame; there the covered part is measured, as in the composer.
   return Platform.OS === "android" && !frame ? (
     <AndroidKeyboardColumn
@@ -141,6 +151,17 @@ function DeckColumn(props: { keyboardBottomOffset: number; children: ReactNode }
       {children}
     </KeyboardLiftColumn>
   );
+}
+
+/** Whether it is so, and for a while after it was. */
+function useLingering(now: boolean, ms: number): boolean {
+  const [was, setWas] = useState(now);
+  useEffect(() => {
+    if (now) return setWas(true);
+    const timer = setTimeout(() => setWas(false), ms);
+    return () => clearTimeout(timer);
+  }, [ms, now]);
+  return now || was;
 }
 
 export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
@@ -164,6 +185,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const [swiped, setSwiped] = useState(() => persistence.getItem(SWIPED) !== null);
   const [urls, setUrls] = useState<Record<string, string>>({});
   const title = useRef<ComponentRef<typeof Text>>(null);
+  /** The notice about a lost answer and the cards under it. */
+  const page = useRef<ComponentRef<typeof ScrollView>>(null);
   /** How often each card was taken back: its form then starts over. */
   const attempts = useRef(new Map<string, number>());
 
@@ -282,12 +305,15 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     onFeedback?.("undone");
   }, [onFeedback, store, undoable]);
 
+  /** Whether the card on top may be partly below the screen. */
+  const scrolls = useRef(false);
   const show = useCallback(
     (cardId: string) => {
       setEntering(null);
       setOpened(null);
       setListOpen(false);
       store.show(cardId);
+      if (scrolls.current) page.current?.scrollToEnd();
     },
     [store],
   );
@@ -326,11 +352,22 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const lostHere = roomy
     ? undefined
     : stack.lost.filter((each) => each.cardId === currentId).at(-1);
-  // Without room for both, the answer that didn't count comes before the next
-  // card: never buttons whose question can't be seen.
+  // Without room for both, the card keeps the height it needs under the notice,
+  // and the page scrolls to the rest of it.
+  const { fontScale } = useWindowDimensions();
   const [room, setRoom] = useState(Number.POSITIVE_INFINITY);
   const [lostHeight, setLostHeight] = useState(0);
-  const covered = lost !== undefined && room - lostHeight < DECISION_CARD_MIN_HEIGHT;
+  const cardHeight = Math.min(room, DECISION_CARD_MIN_HEIGHT * Math.max(1, fontScale));
+  const short = lost !== undefined && room - lostHeight < cardHeight;
+  const paged = useLingering(short, SLOT_CLOSES_MS);
+  scrolls.current = short;
+  /** The page is at its end, so all of the card is on screen. */
+  const [whole, setWhole] = useState(false);
+  useEffect(() => {
+    // The notice is read first; without one the card is back in its place.
+    page.current?.scrollTo({ y: 0 });
+    setWhole(false);
+  }, [lost?.id, paged]);
   const lostToTell = lost ?? lostHere;
   useEffect(() => {
     if (!lostToTell) return;
@@ -567,127 +604,154 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         </LineSlot>
         {/* It takes its room from the card's text: the buttons stay where they are. */}
         <View style={{ flex: 1 }} onLayout={(event) => setRoom(event.nativeEvent.layout.height)}>
-          <LineSlot tall onHeight={setLostHeight}>
-            {lost ? (
-              <LostAnswer
-                key={lost.id}
-                lost={lost}
-                onCopy={props.onCopy}
-                onDismiss={() => store.dismissLost(lost.id)}
-              />
-            ) : null}
-          </LineSlot>
-          <View
-            pointerEvents={covered ? "none" : "auto"}
-            accessibilityElementsHidden={covered}
-            importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
-            style={{ flex: 1, opacity: covered ? 0 : 1 }}
+          <ScrollView
+            ref={page}
+            scrollEnabled={paged}
+            scrollEventThrottle={32}
+            onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) =>
+              setWhole(contentOffset.y + layoutMeasurement.height >= contentSize.height - 1)
+            }
+            bounces={paged}
+            alwaysBounceVertical={false}
+            directionalLockEnabled
+            nestedScrollEnabled
+            scrollsToTop={false}
+            keyboardShouldPersistTaps="always"
+            style={{
+              position: "absolute",
+              top: 0,
+              // Over the hint, which waits meanwhile: there it shows that more follows.
+              bottom: paged ? -HINT_HEIGHT - BOTTOM : 0,
+              // To the screen's sides, or a card on its way out would be cut off.
+              left: -SIDE,
+              right: -SIDE,
+              // A card reaches out of its place when it is moved and when it leaves.
+              ...(paged ? null : { overflow: "visible" as const }),
+            }}
+            contentContainerStyle={{
+              flexGrow: 1,
+              paddingHorizontal: SIDE,
+              paddingBottom: paged ? HINT_HEIGHT + BOTTOM : 0,
+            }}
           >
-            {current ? (
-              <>
-                <Edge side={20} bottom={-11} shown={under > 1} />
-                <Edge side={10} bottom={-6} shown={under > 0} />
-              </>
-            ) : stack.loading ? (
-              <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-                <ActivityIndicator color={c["fg-muted"]} />
-              </View>
-            ) : !stack.loaded ? (
-              <Empty title={t("decisionCards.couldnTLoad")}>
-                <CardButton
-                  label={t("decisionCards.tryAgain")}
-                  onPress={() => void store.refresh()}
-                  style={{ paddingHorizontal: 24 }}
+            <LineSlot tall onHeight={setLostHeight}>
+              {lost ? (
+                <LostAnswer
+                  key={lost.id}
+                  lost={lost}
+                  onCopy={props.onCopy}
+                  onDismiss={() => store.dismissLost(lost.id)}
                 />
-              </Empty>
-            ) : (
-              <Empty
-                title={t(
-                  props.moreWaiting
-                    ? "decisionCards.noCardsWaiting"
-                    : "decisionCards.nothingIsWaiting",
-                )}
-                detail={[
-                  stack.withAgents.length > 0 &&
-                    t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),
-                  stack.away.length > 0 &&
-                    t("decisionCards.awayCount", { count: stack.away.length }),
-                ]
-                  .filter(Boolean)
-                  .join(". ")}
-              >
-                {stack.withAgents.length + stack.away.length + stack.settled.length > 0 ? (
+              ) : null}
+            </LineSlot>
+            <View style={{ flex: 1, minHeight: paged ? cardHeight : 0 }}>
+              {current ? (
+                <>
+                  <Edge side={20} bottom={-11} shown={under > 1} />
+                  <Edge side={10} bottom={-6} shown={under > 0} />
+                </>
+              ) : stack.loading ? (
+                <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+                  <ActivityIndicator color={c["fg-muted"]} />
+                </View>
+              ) : !stack.loaded ? (
+                <Empty title={t("decisionCards.couldnTLoad")}>
                   <CardButton
-                    label={t("decisionCards.seeAllCards")}
-                    onPress={() => setListOpen(true)}
+                    label={t("decisionCards.tryAgain")}
+                    onPress={() => void store.refresh()}
                     style={{ paddingHorizontal: 24 }}
                   />
-                ) : null}
-              </Empty>
-            )}
-            {shown.map(({ card, mode, way, from }) => {
-              const choiceId = decisionCardChoice(card, stack);
-              const swipes = !isRequestCard(card);
-              const yes = decisionCardYes(card, choiceId, t);
-              const no = swipes ? decisionCardNo(card) : null;
-              const right: SwipeSide =
-                swipes && yes.move
-                  ? { label: yes.label, icon: "check", onAnswer: swipe(yes.move) }
-                  : null;
-              const left: SwipeSide = no
-                ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
-                : // Something to know has one answer, whichever way it goes.
-                  card.kind === "fyi"
-                  ? right
-                  : null;
-              const live = mode === "current";
-              return (
-                <DecisionCardView
-                  key={card.id}
-                  card={card}
-                  mode={mode}
-                  covered={covered}
-                  way={way}
-                  enter={entering?.id === card.id ? entering.way : null}
-                  calm={calm}
-                  swipes={swipes && panel === "none"}
-                  yes={right}
-                  no={left}
-                  onReady={() => onFeedback?.("ready")}
-                  choiceId={choiceId}
-                  onPick={(picked) => {
-                    onFeedback?.("picked");
-                    store.pick(card, picked);
-                  }}
-                  onOpenPicture={(picture) => openPicture(card, picture)}
-                  onPictureUrl={onPictureUrl}
-                  titleRef={live ? title : undefined}
-                  onRequestMove={(move) => answerRequest(card, move)}
-                  attempt={attempts.current.get(card.id) ?? 0}
-                  panelOpen={(live ? panel : (from?.panel ?? "none")) !== "none"}
-                  footer={
-                    <DecisionCardFooter
-                      card={card}
-                      choiceId={choiceId}
-                      panel={live ? panel : (from?.panel ?? "none")}
-                      onPanel={live ? setPanel : nothing}
-                      backCloses={live && (props.focused ?? true)}
-                      onMove={live ? (move) => void act.current(card, move) : nothing}
-                      onLeave={live && stack.changing ? leave : undefined}
-                      focusPanel={openedHere !== null}
-                      text={live ? text : (from?.text ?? "")}
-                      onText={live ? setText : nothing}
-                      voice={voice}
+                </Empty>
+              ) : (
+                <Empty
+                  title={t(
+                    props.moreWaiting
+                      ? "decisionCards.noCardsWaiting"
+                      : "decisionCards.nothingIsWaiting",
+                  )}
+                  detail={[
+                    stack.withAgents.length > 0 &&
+                      t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),
+                    stack.away.length > 0 &&
+                      t("decisionCards.awayCount", { count: stack.away.length }),
+                  ]
+                    .filter(Boolean)
+                    .join(". ")}
+                >
+                  {stack.withAgents.length + stack.away.length + stack.settled.length > 0 ? (
+                    <CardButton
+                      label={t("decisionCards.seeAllCards")}
+                      onPress={() => setListOpen(true)}
+                      style={{ paddingHorizontal: 24 }}
                     />
-                  }
-                />
-              );
-            })}
-          </View>
+                  ) : null}
+                </Empty>
+              )}
+              {shown.map(({ card, mode, way, from }) => {
+                const choiceId = decisionCardChoice(card, stack);
+                const swipes = !isRequestCard(card);
+                const yes = decisionCardYes(card, choiceId, t);
+                const no = swipes ? decisionCardNo(card) : null;
+                const right: SwipeSide =
+                  swipes && yes.move
+                    ? { label: yes.label, icon: "check", onAnswer: swipe(yes.move) }
+                    : null;
+                const left: SwipeSide = no
+                  ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
+                  : // Something to know has one answer, whichever way it goes.
+                    card.kind === "fyi"
+                    ? right
+                    : null;
+                const live = mode === "current";
+                return (
+                  <DecisionCardView
+                    key={card.id}
+                    card={card}
+                    mode={mode}
+                    below={short ? lost.id : null}
+                    scrolls={!paged || whole}
+                    way={way}
+                    enter={entering?.id === card.id ? entering.way : null}
+                    calm={calm}
+                    swipes={swipes && panel === "none"}
+                    yes={right}
+                    no={left}
+                    onReady={() => onFeedback?.("ready")}
+                    choiceId={choiceId}
+                    onPick={(picked) => {
+                      onFeedback?.("picked");
+                      store.pick(card, picked);
+                    }}
+                    onOpenPicture={(picture) => openPicture(card, picture)}
+                    onPictureUrl={onPictureUrl}
+                    titleRef={live ? title : undefined}
+                    onRequestMove={(move) => answerRequest(card, move)}
+                    attempt={attempts.current.get(card.id) ?? 0}
+                    panelOpen={(live ? panel : (from?.panel ?? "none")) !== "none"}
+                    footer={
+                      <DecisionCardFooter
+                        card={card}
+                        choiceId={choiceId}
+                        panel={live ? panel : (from?.panel ?? "none")}
+                        onPanel={live ? setPanel : nothing}
+                        backCloses={live && (props.focused ?? true)}
+                        onMove={live ? (move) => void act.current(card, move) : nothing}
+                        onLeave={live && stack.changing ? leave : undefined}
+                        focusPanel={openedHere !== null}
+                        text={live ? text : (from?.text ?? "")}
+                        onText={live ? setText : nothing}
+                        voice={voice}
+                      />
+                    }
+                  />
+                );
+              })}
+            </View>
+          </ScrollView>
         </View>
         {/* Always as high, so the buttons never move under a finger. */}
-        <View style={{ height: 40, justifyContent: "flex-end" }}>
-          {hint && !covered ? (
+        <View pointerEvents="none" style={{ height: HINT_HEIGHT, justifyContent: "flex-end" }}>
+          {hint && !paged ? (
             <Text
               numberOfLines={1}
               maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}

@@ -53,11 +53,13 @@ export type DecisionCardRequestProps = {
   hidesActions: boolean;
   /** The card has just come up, and takes no press yet. */
   early: boolean;
+  /** Its text scrolls: not while a drag has to bring up the card itself. */
+  scrolls: boolean;
 };
 
 /** A question or an approval, as its own chat asks it. */
 export function DecisionCardRequest(props: DecisionCardRequestProps) {
-  const { card, early, hidesActions, onMove } = props;
+  const { card, early, hidesActions, onMove, scrolls } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -79,7 +81,12 @@ export function DecisionCardRequest(props: DecisionCardRequestProps) {
   }, []);
   if (request?.state === "open" && !over) {
     return (
-      <DecisionFrameProvider early={early} hidesActions={hidesActions} onPressed={onPressed}>
+      <DecisionFrameProvider
+        early={early}
+        hidesActions={hidesActions}
+        scrolls={scrolls}
+        onPressed={onPressed}
+      >
         <Open
           key={props.attempt}
           card={card}
@@ -95,6 +102,8 @@ export function DecisionCardRequest(props: DecisionCardRequestProps) {
   const around = (children: ReactNode) => (
     <ScrollView
       style={{ flex: 1 }}
+      nestedScrollEnabled
+      scrollEnabled={scrolls}
       alwaysBounceVertical={false}
       contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 20 }}
     >

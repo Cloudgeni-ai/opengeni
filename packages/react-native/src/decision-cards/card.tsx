@@ -138,8 +138,10 @@ function Flag(props: { side: "right" | "left"; swipe: SwipeSide; ready: boolean 
 export type DecisionCardViewProps = {
   card: DecisionCard;
   mode: CardMode;
-  /** Something else stands in its place, so it takes nothing. */
-  covered: boolean;
+  /** The notice it was moved down for: it counts as having just come up. */
+  below: string | null;
+  /** Its text scrolls once all of it is on screen; until then a drag brings it up. */
+  scrolls: boolean;
   /** Where it goes when it leaves. */
   way: DecisionCardWay | null;
   /** Where it comes back from after an undo. */
@@ -279,8 +281,8 @@ export function DecisionCardView(props: DecisionCardViewProps) {
 
   /** Whether a press counts now, and whether the swipe going on began when it did. */
   const still = useStandsStill(
-    mode === "current" && !props.covered,
-    `${card.revision}:${card.request?.round ?? 0}`,
+    mode === "current",
+    `${card.revision}:${card.request?.round ?? 0}:${props.below ?? ""}`,
   );
   const takes = useSharedValue(false);
   const counts = useSharedValue(false);
@@ -419,6 +421,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                     attempt={props.attempt}
                     hidesActions={props.panelOpen}
                     early={!still}
+                    scrolls={props.scrolls}
                     onMove={props.onRequestMove}
                   />
                 </>
@@ -432,6 +435,8 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                   }}
                   keyboardShouldPersistTaps="handled"
                   directionalLockEnabled
+                  nestedScrollEnabled
+                  scrollEnabled={props.scrolls}
                   alwaysBounceVertical={false}
                   scrollEventThrottle={32}
                   onLayout={(event) => {
