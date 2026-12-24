@@ -1253,15 +1253,16 @@ transaction or answered `select 1`, or once the replaced connection answers
 after all. Until then a probe may ask it again after 8 seconds, then after twice
 as long each time; after one answer it asks nothing more. The pod keeps the
 replaced connection until then, so it can have up to four. A pod whose runtime
-connections are all silent stays out of the load balancer, unless the replaced
-readiness connection ends first, and needs a restart if they stay silent:
-liveness doesn't check Postgres, so nothing restarts it.
+pool is full and entirely silent stays out of the load balancer, unless the
+replaced readiness connection ends first, and needs a restart if it stays
+silent: liveness doesn't check Postgres, so nothing restarts it.
 
-One answer is enough, so a pod with only some silent runtime connections comes
-back. Requests that reach a silent connection hang. If the remaining connections
-can't carry the load, requests queue while the pod stays ready:
-`opengeni_database_pool_transactions_waiting{pool="api"}` climbs, then the pod's
-`/metrics` scrapes time out. Restart a pod that stays ready like that.
+One answer is enough, so a pod comes back if some runtime connections still work
+or the pool has room to open a new one. Requests that reach a silent connection
+hang. If the working connections can't carry the load, requests queue while the
+pod stays ready: `opengeni_database_pool_transactions_waiting{pool="api"}`
+climbs, then the pod's `/metrics` scrapes time out. Restart a pod that stays
+ready like that.
 
 After the machine reboots, every service starts at once, and the API and
 workers listen only once Postgres, NATS and Temporal answer. The chart gives

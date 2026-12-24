@@ -64,8 +64,8 @@ type SharedDoubt = {
  * that went silent also puts that pool in doubt: its connections may have died
  * the same way, and requests would hang on them. Checks then pass only once it
  * answered, whether that query or any other (`sharedAnswered`), or once the
- * silent connection itself did: it was only slow, and is kept until then so
- * that a busy pool does not keep readiness failing for longer than it would.
+ * silent connection's own checks end, answered or failed: it is kept until then
+ * so that a busy pool does not keep readiness failing for longer than it would.
  */
 export function createReadinessPool(
   open: () => DbClient,
