@@ -68,28 +68,15 @@ async function livePersonPermissions(
 /**
  * Whether the chat works on the personal machine of someone other than the
  * automation's owner. Only the machine's owner can start work there, so the run
- * would be refused after it ended a turn. Asked as the automation's owner,
- * since the runtime isn't granted `sessionMachineOwnerSubject` yet
- * (`machine-owner-wait.ts`). An automation nobody owns has no one to ask as.
+ * would be refused after it ended a turn.
  */
 async function chatIsOnAnotherPersonsMachine(
   tx: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
   ownerSubjectId: string | null,
 ): Promise<boolean> {
-  if (ownerSubjectId === null || ownerSubjectId.startsWith("api_key:"))
-    return (await sessionMachineOwnerSubject(tx, input)) !== null;
-  const [machine] = await asPerson(
-    tx,
-    { ...input, subjectId: ownerSubjectId },
-    async (scoped) =>
-      await rawRows<{ is_owner: boolean | null }>(
-        scoped,
-        sql`select (get_session_machine_access(${input.accountId}::uuid,
-          ${input.workspaceId}::uuid, ${input.sessionId}::uuid) ->> 'isOwner')::boolean as is_owner`,
-      ),
-  );
-  return machine?.is_owner === false;
+  const machineOwner = await sessionMachineOwnerSubject(tx, input);
+  return machineOwner !== null && machineOwner !== ownerSubjectId;
 }
 
 /** What a live API key may do in the workspace, or null when it no longer works there. */

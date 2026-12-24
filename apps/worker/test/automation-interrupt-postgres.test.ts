@@ -19,6 +19,7 @@ import {
   bootstrapWorkspace,
   claimEventTriggerDispatch,
   claimSessionWorkForAttempt,
+  createApiKey,
   createDb,
   createEventSource,
   createSession,
@@ -56,6 +57,7 @@ import {
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
 import { waitingSteer } from "../../../packages/db/src/sessions/pending-steer";
+import { selectQueuedSessionClaimBatch } from "../../../packages/db/src/sessions/system-update-batches";
 import { createActivityTestHarness } from "../src/activities";
 import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
@@ -874,54 +876,113 @@ test("a repeated dispatch reads what was decided for the run, and never decides 
   expect((await runs(ctx, task.id))[0]).toMatchObject({ steerOutcome: "interrupts" });
 });
 
+/** Another member of the workspace, who may do what the chat's own person may. */
+async function colleague(ctx: Ctx): Promise<Ctx> {
+  const subjectId = `user:colleague:${crypto.randomUUID()}`;
+  const [personal] = await shared.admin<Array<{ id: string }>>`
+    insert into workspaces (account_id, name) values (${ctx.accountId}, 'Colleague') returning id`;
+  await shared.admin`insert into organization_memberships
+    (account_id, subject_id, status, personal_workspace_id)
+    values (${ctx.accountId}, ${subjectId}, 'active', ${personal!.id})`;
+  await shared.admin`insert into workspace_memberships
+    (account_id, workspace_id, subject_id, role, permissions)
+    select account_id, workspace_id, ${subjectId}, role, permissions from workspace_memberships
+    where workspace_id = ${ctx.workspaceId} and subject_id = ${ctx.subjectId}`;
+  return { ...ctx, subjectId, grant: { ...ctx.grant, subjectId } };
+}
+
+/** A key of the workspace that may do what the chat's own person may. */
+async function apiKey(ctx: Ctx): Promise<Ctx> {
+  const key = await createApiKey(app.db, {
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    name: "Integration",
+    prefix: crypto.randomUUID().slice(0, 12),
+    keyHash: crypto.randomUUID(),
+    permissions: ctx.grant.permissions,
+  });
+  const subjectId = `api_key:${key.id}`;
+  return { ...ctx, subjectId, grant: { ...ctx.grant, subjectId, principalKind: "api_key" } };
+}
+
+/** Puts the chat on its own person's personal machine. */
+async function moveToOwnMachine(ctx: Ctx) {
+  await shared.admin.begin(async (sql) => {
+    await sql`set local session_replication_role = replica`;
+    const [enrollment] = await sql<Array<{ id: string }>>`
+      insert into enrollments (account_id, workspace_id, pubkey, authority_scope,
+        authority_id, owner_organization_membership_id)
+      select ${ctx.accountId}, ${ctx.workspaceId}, ${crypto.randomUUID()}, 'user',
+        gen_random_uuid(), id
+      from organization_memberships
+      where account_id = ${ctx.accountId} and subject_id = ${ctx.subjectId} returning id`;
+    const [machine] = await sql<Array<{ id: string }>>`
+      insert into sandboxes (account_id, workspace_id, kind, name, enrollment_id)
+      values (${ctx.accountId}, ${ctx.workspaceId}, 'selfhosted', 'Laptop', ${enrollment!.id})
+      returning id`;
+    await sql`update sessions set active_sandbox_id = ${machine!.id} where id = ${ctx.sessionId}`;
+  });
+}
+
 test("a run never ends the turn of a machine's owner when it couldn't start there", async () => {
-  // The chat's person works on their own machine. A colleague's run could not
-  // start work there, so it must not stop theirs; the person's own run may.
-  for (const automationOf of ["a colleague", "the machine's owner"] as const) {
+  // The chat's person works on their own machine. A colleague's run, or that of
+  // an automation made with an API key, which no person owns, could not start
+  // work there, so it must not stop theirs; the person's own run may.
+  for (const automationOf of ["a colleague", "an API key", "the machine's owner"] as const) {
     const ctx = await fixture();
-    const subjectId = `user:colleague:${crypto.randomUUID()}`;
-    const [personal] = await shared.admin<Array<{ id: string }>>`
-      insert into workspaces (account_id, name) values (${ctx.accountId}, 'Colleague') returning id`;
-    await shared.admin`insert into organization_memberships
-      (account_id, subject_id, status, personal_workspace_id)
-      values (${ctx.accountId}, ${subjectId}, 'active', ${personal!.id})`;
-    await shared.admin`insert into workspace_memberships
-      (account_id, workspace_id, subject_id, role, permissions)
-      select account_id, workspace_id, ${subjectId}, role, permissions from workspace_memberships
-      where workspace_id = ${ctx.workspaceId} and subject_id = ${ctx.subjectId}`;
-    const runsAs: Ctx =
+    const runsAs =
       automationOf === "a colleague"
-        ? { ...ctx, subjectId, grant: { ...ctx.grant, subjectId } }
-        : ctx;
+        ? await colleague(ctx)
+        : automationOf === "an API key"
+          ? await apiKey(ctx)
+          : ctx;
     const task = await automation(runsAs);
     const model = new ScriptedModel([step("call-1"), say("Task done.")]);
     const runtime = scriptedRuntime(model, async () => {
-      await shared.admin.begin(async (sql) => {
-        await sql`set local session_replication_role = replica`;
-        const [enrollment] = await sql<Array<{ id: string }>>`
-          insert into enrollments (account_id, workspace_id, pubkey, authority_scope,
-            authority_id, owner_organization_membership_id)
-          select ${ctx.accountId}, ${ctx.workspaceId}, ${crypto.randomUUID()}, 'user',
-            gen_random_uuid(), id
-          from organization_memberships
-          where account_id = ${ctx.accountId} and subject_id = ${ctx.subjectId} returning id`;
-        const [machine] = await sql<Array<{ id: string }>>`
-          insert into sandboxes (account_id, workspace_id, kind, name, enrollment_id)
-          values (${ctx.accountId}, ${ctx.workspaceId}, 'selfhosted', 'Laptop', ${enrollment!.id})
-          returning id`;
-        await sql`update sessions set active_sandbox_id = ${machine!.id}
-          where id = ${ctx.sessionId}`;
-      });
+      await moveToOwnMachine(ctx);
       await fire(runsAs, task.id);
     });
     expect((await runTurn(ctx, runtime)).status).toBe("idle");
-    const waits = automationOf === "a colleague";
+    const waits = automationOf !== "the machine's owner";
     expect((await runs(ctx, task.id))[0]).toMatchObject({
       steerOutcome: waits ? "waits_personal_machine" : "interrupts",
     });
     expect(await handovers(ctx)).toHaveLength(waits ? 0 : 1);
     expect(model.calls).toBe(waits ? 2 : 1);
   }
+});
+
+test("a colleague's message that waits for the machine's owner gives no other message its turn first", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const model = new ScriptedModel([step("call-1"), say("Messages answered.")]);
+  const other = await colleague(ctx);
+  const runtime = scriptedRuntime(model, async () => {
+    await send(other, "Please check the logs");
+    await fire(ctx, task.id);
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect(await turnOrder(ctx)).toEqual([TASK, "Answer new messages"]);
+  // The colleague's message waited for that run, and now for the machine's
+  // owner. The owner's own message, sent since, has waited for no run yet.
+  await moveToOwnMachine(ctx);
+  await send(ctx, "Also keep notes");
+  await fire(ctx, task.id);
+  expect((await runs(ctx, task.id)).map((run) => run.steerOutcome)).toEqual([
+    "interrupts",
+    "interrupts",
+  ]);
+  const next = await withWorkspaceSessionActivityRls(app.db, ctx.workspaceId, async (db) =>
+    db.transaction(async (tx) =>
+      selectQueuedSessionClaimBatch(
+        tx as unknown as Database,
+        (await getSession(tx as unknown as Database, ctx.workspaceId, ctx.sessionId)) as never,
+      ),
+    ),
+  );
+  expect(next.interruptingRunUpdateId).not.toBeNull();
+  expect(next.batch).toEqual([]);
 });
 
 test("turning the option off stops a run that already waits from interrupting", async () => {
