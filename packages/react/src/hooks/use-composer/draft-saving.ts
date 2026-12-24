@@ -233,7 +233,10 @@ export function useDraftSaving({
           let problem: Error;
           try {
             rememberPageDraftWrite(writesKey, draftContentKey(request));
-            const saved = await client.saveComposerDraft(workspaceId, sessionId, request);
+            // Under way as the page closes, it still arrives.
+            const saved = await client.saveComposerDraft(workspaceId, sessionId, request, {
+              keepalive: true,
+            });
             draftWriteUnconfirmedRef.current = false;
             settledWritesRef.current.set(writesKey, {
               revision: saved.revision,

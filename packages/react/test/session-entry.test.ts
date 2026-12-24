@@ -294,7 +294,9 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/timeline/decision-card-link.ts"))).toBe(
       true,
     );
-    expect(reactSources.length).toBe(151);
+    // Saving a draft edit as the page goes away (an event listener, no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/page-leave.ts"))).toBe(true);
+    expect(reactSources.length).toBe(152);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);
