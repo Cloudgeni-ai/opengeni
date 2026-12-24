@@ -208,6 +208,8 @@ export type McpToolReference = {
   registryId: string;
   /** Its name as its server publishes it. */
   toolName: string;
+  /** Opengeni's own tool that another took the place of: called by name, never shown. */
+  unlisted?: boolean;
 };
 
 /**

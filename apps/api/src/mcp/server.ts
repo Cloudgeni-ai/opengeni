@@ -12,8 +12,10 @@ import {
 } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
+  decisionCardsReplaceNotices,
   hasPermission,
   privateSubjectForGrant,
+  sessionListsDecisionCards,
   siteViewerForGrant,
 } from "@opengeni/core";
 import { listWorkspaceArtifacts } from "@opengeni/db";
@@ -35,7 +37,7 @@ import { registerFikenTools } from "./fiken-tools";
 import { registerGitHubConnectTool, registerGitHubRepositoryTools } from "./github-tools";
 import { registerGoalTools } from "./goal-tools";
 import { registerKnowledgeEntryTools } from "./knowledge-entries";
-import { registerDecisionCardTool } from "./decision-card-tool";
+import { type DecisionCardNotices, registerDecisionCardTool } from "./decision-card-tool";
 import { registerConnectedMachineTools, registerFleetTools } from "./machine-tools";
 import { registerMeetingTools } from "./meeting-tools";
 import { registerNotificationTools } from "./notification-tools";
@@ -182,6 +184,11 @@ export function buildOpenGeniMcpServer(
 
   const appActions = attemptClaims !== null ? (options.appActions ?? null) : null;
 
+  // A chat whose cards stand in for its notifications lists only the cards.
+  const cards = attemptClaims !== null ? (options.decisionCards ?? null) : null;
+  const cardsReplaceNotices =
+    cards !== null && selectedTools !== null && decisionCardsReplaceNotices(cards, selectedTools);
+
   const server = new PolicyMcpServer(
     grant,
     sessionId,
@@ -304,8 +311,10 @@ export function buildOpenGeniMcpServer(
 
   // Notifications reach the person who started this session: their inbox and,
   // when new, their phones (see notification-tools.ts).
+  let notices: DecisionCardNotices | null = null;
   if (sessionId !== null) {
     registerNotificationTools({
+      cards: cardsReplaceNotices ? () => notices! : undefined,
       server,
       deps,
       grant,
@@ -318,6 +327,7 @@ export function buildOpenGeniMcpServer(
     });
     // Calling the person: their phones ring (see agent-call-tools.ts).
     registerAgentCallTools({
+      cardsReplaceNotices,
       server,
       deps,
       grant,
@@ -332,8 +342,9 @@ export function buildOpenGeniMcpServer(
 
   // What the agent needs its person for, in their decision stack
   // (decision-card-tool.ts); only where the workspace has it on.
-  if (sessionId !== null && attemptClaims !== null && options.decisionCards === true) {
-    registerDecisionCardTool({
+  if (sessionId !== null && cards !== null && sessionListsDecisionCards(cards)) {
+    notices = registerDecisionCardTool({
+      replacesNotices: cardsReplaceNotices,
       server,
       deps,
       grant,

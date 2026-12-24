@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Agent, tool, type MCPServer, type Tool } from "@openai/agents";
 import { installLazyToolRuntime } from "../src/lazy-tool-transport";
+import type { McpToolReference } from "../src/mcp-model-tool-name";
 import { keepToolListing } from "../src/tools/kept-tool-listing";
 
 // The converted MCP tools stay for the turn as long as no server's list changes.
@@ -151,6 +152,7 @@ const named = (name: string) =>
 function catalogued() {
   const owners = new Map([["records__find", "records"]]);
   const eager = new Set<string>();
+  const references = new Map<string, McpToolReference>();
   const runtime = installLazyToolRuntime(
     new Agent({ name: "catalog" }) as never,
     "generic_dispatch",
@@ -164,11 +166,18 @@ function catalogued() {
     undefined,
     new Set(["records"]),
     () => new Set(eager),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => new Map(references),
   );
   return {
     runtime,
     owners,
     eager,
+    references,
     catalog: () => (runtime as unknown as { catalog: object }).catalog,
   };
 }
@@ -212,4 +221,32 @@ test("another tool, another owner or another first-request list makes a new cata
   owners.set("records__more", "records");
   refreshed(tools);
   expect(seen.size).toBe(5);
+});
+
+test("a tool that another takes the place of, or gets back, makes a new catalog", () => {
+  const { runtime, eager, references, catalog } = catalogued();
+  const tools = [named("records__find"), named("records__more")];
+  const reference = (unlisted: boolean): McpToolReference => ({
+    wireName: "records__find",
+    namespace: "records",
+    namespaceBase: "records",
+    registryId: "records",
+    toolName: "find",
+    unlisted,
+  });
+  eager.add("records__find");
+  references.set("records__find", reference(false));
+  runtime.refresh(tools);
+  const listed = catalog();
+  expect(runtime.isDeferredFunctionTool("records__find")).toBe(false);
+  references.set("records__find", reference(true));
+  runtime.refresh(tools);
+  expect(catalog()).not.toBe(listed);
+  expect(runtime.isDeferredFunctionTool("records__find")).toBe(true);
+  const replaced = catalog();
+  runtime.refresh(tools);
+  expect(catalog()).toBe(replaced);
+  references.set("records__find", reference(false));
+  runtime.refresh(tools);
+  expect(runtime.isDeferredFunctionTool("records__find")).toBe(false);
 });

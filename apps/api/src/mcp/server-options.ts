@@ -1,5 +1,5 @@
 import type { WorkspaceMemoryPromptMode } from "@opengeni/contracts";
-import type { AccessGrantAuthorization } from "@opengeni/core";
+import type { AccessGrantAuthorization, decisionCardsReplaceNotices } from "@opengeni/core";
 import type { MemoryAgentScope } from "@opengeni/db";
 import type { SessionAdminAccessDispatch } from "./session-admin-access-tools";
 
@@ -39,11 +39,11 @@ export type McpServerOptions = {
    */
   setupChat?: boolean | undefined;
   /**
-   * Whether the bound session lists `decision_card`: its workspace has
-   * decision cards on, and it is not a chat another agent started (such a
-   * chat reports to that agent, which posts the card). Omitted, it doesn't.
+   * The bound session's facts that decide whether it lists `decision_card`
+   * (`sessionListsDecisionCards`) and whether its cards replace `notify_user`
+   * (`decisionCardsReplaceNotices`). Omitted, it has no cards.
    */
-  decisionCards?: boolean | undefined;
+  decisionCards?: Parameters<typeof decisionCardsReplaceNotices>[0] | null | undefined;
   /**
    * Native social providers a Nango-backed integration currently serves
    * (docs/nango.md). Their provider tools are not listed; calls are refused

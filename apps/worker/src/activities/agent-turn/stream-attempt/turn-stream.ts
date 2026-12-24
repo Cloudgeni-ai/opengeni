@@ -142,6 +142,8 @@ export type TurnStreamAttemptDeps = {
   attendanceNote?: string | undefined;
   /** The chat lists the app action tools whether or not it has full access. */
   offersAppActions: boolean;
+  /** The chat posts decision cards where it would notify (`decisionCardsReplaceNotices`). */
+  cardsReplaceNotices: boolean;
   /** Nobody answers during this attempt, whoever sent the turn. */
   unattended: boolean;
   fileAuthoritySubjectId: string | null;

@@ -492,6 +492,33 @@ export function sessionListsDecisionCards(session: {
   );
 }
 
+/** The people an inbox or a stack can belong to; older key chats are subjects too. */
+const PERSON_SUBJECT = /^(?:user:|external_user:|dev$)/;
+
+/** What `decision_card` replaces in a chat where it is the person's one place. */
+export const TOOLS_DECISION_CARDS_REPLACE: ReadonlySet<FirstPartyMcpToolName> = new Set([
+  "notify_user",
+  "notification_withdraw",
+]);
+
+/**
+ * Whether a chat posts cards where it would notify, so that the person has one
+ * place to look. Not in a chat a key or a service started: it may work for no
+ * person, and an integration can be what delivers its notifications.
+ * Opengeni's own scheduler starts an automation's chats for the automation's
+ * owner, and gives one without an owner neither tool.
+ */
+export function decisionCardsReplaceNotices(
+  session: Parameters<typeof sessionListsDecisionCards>[0] & {
+    createdBy: { kind: string; subjectId: string };
+  },
+  selectedTools: ReadonlySet<string>,
+): boolean {
+  if (!selectedTools.has("decision_card") || !sessionListsDecisionCards(session)) return false;
+  const { kind, subjectId } = session.createdBy;
+  return kind === "subject" ? PERSON_SUBJECT.test(subjectId) : subjectId === "scheduler";
+}
+
 /** The server can prove attachment policy, not successful future provider calls. */
 export function sessionEffectiveToolProjectionInput(
   session: Session & { agent: NonNullable<Session["agent"]> },
@@ -598,6 +625,14 @@ export function sessionEffectiveToolProjectionInput(
                 parentSessionId: session.parentSessionId,
                 workspaceSettings: context.workspaceSettings,
               }),
+          )
+          .filter(
+            (name) =>
+              !TOOLS_DECISION_CARDS_REPLACE.has(name) ||
+              !decisionCardsReplaceNotices(
+                { ...session, workspaceSettings: context.workspaceSettings },
+                new Set(selectedFirstPartyMcpTools),
+              ),
           )
       : [];
   const interactionNames = new Set<string>(FIRST_PARTY_IN_PROCESS_TOOL_NAMES);

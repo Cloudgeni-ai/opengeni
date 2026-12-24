@@ -86,6 +86,7 @@ import {
   permissionModeLine,
   type PermissionMode,
 } from "../../src/activities/agent-turn/permission-mode";
+import { decisionCardsLine } from "../../src/activities/agent-turn/decision-cards-line";
 import { startTurnStartReads } from "../../src/activities/agent-turn/turn-start-reads";
 import {
   modelInputFileMediaTypesForTurn,
@@ -530,6 +531,8 @@ export type SessionState = {
   unattendedNow: boolean;
   /** How the chat's app-action changes run (`resolveSessionPermissionMode`). */
   permissionMode: PermissionMode;
+  /** The workspace has decision cards on. */
+  decisionCards: boolean;
   /** The chat has used tool search before. */
   toolRouterInHistory: boolean;
   /** The chat has a title. */
@@ -558,6 +561,7 @@ export const INITIAL_STATE: SessionState = {
   agentInstructions: "You help the team ship.",
   unattendedNow: false,
   permissionMode: "approvals",
+  decisionCards: false,
   toolRouterInHistory: false,
   titled: true,
   humanInputEnabled: true,
@@ -1326,6 +1330,8 @@ export function prefixChat(
       workspaceId: SCOPE.workspaceId,
       activeSandboxId: null,
       rootSessionId: SCOPE.sessionId,
+      parentSessionId: null,
+      createdBy: { kind: "subject", subjectId: "user:ada" },
       title: state.titled ? "Migration chat" : null,
       titleSource: state.titled ? "human" : null,
       metadata: {},
@@ -1533,7 +1539,7 @@ export function prefixChat(
         throwIfWorkerShuttingDown: () => {},
         throwIfTurnCancelled: () => {},
         turnStartReads,
-        workspaceSettings: {},
+        workspaceSettings: { decisionCardsEnabled: state.decisionCards },
       } as PrepareTurnToolRuntimeDeps);
       recordingTools = toolRuntime.recordingMediaToolNames;
       const built = await buildTurnAgent({
@@ -1669,7 +1675,21 @@ export function prefixChat(
               mode: async () => state.permissionMode,
               besideOtherNotes: recordingContext !== undefined,
             });
-      const internalContext = [recordingContext, permissionLine].filter(Boolean).join("\n\n");
+      const cardsLine =
+        options.resume || trigger.kind === "answer"
+          ? undefined
+          : decisionCardsLine({
+              rows: history.map((item) => ({
+                turnId: rows.get(item)?.turnId ?? null,
+                item: item as Record<string, unknown>,
+              })),
+              turnId,
+              replaceNotices: toolRuntime.cardsReplaceNotices,
+              besideOtherNotes: recordingContext !== undefined || permissionLine !== undefined,
+            });
+      const internalContext = [recordingContext, permissionLine, cardsLine]
+        .filter(Boolean)
+        .join("\n\n");
 
       const api =
         resolvedModel.provider.api === "anthropic-messages"

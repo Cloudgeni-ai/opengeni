@@ -89,6 +89,12 @@ Only the people a card asks (its deciders) can answer it. Each must be able to
 open the chat, and anyone other than the person the agent works for must have
 allowed other members' agents to reach them.
 
+A card has one key in its chat, whoever it asks. In a shared chat, a turn for one
+person can't post on a card that asks only someone else, unless `deciders` names
+who it is for; that moves the card to them. Calls at the same moment with one key
+are applied one after the other, each on the card as the last one left it. A post
+never covers an answer the agent hadn't seen when it posted.
+
 An agent in a shared chat is told only of cards from its workspace's shared
 chats, because others can read what it is told. It learns how many more there
 are, not what they say. Behind such a host it is told of no other workspace's
@@ -109,6 +115,50 @@ The database routine that queues these alerts is installed without permission to
 run it, because the release before it would not start next to one that can run.
 Phones are alerted once a later release grants it; until then cards wait in the
 stack without a phone alert.
+
+## One place to look
+
+In a chat whose agent has `decision_card`, cards replace its notifications: a
+request no longer offers `notify_user` or `notification_withdraw`, and
+`call_user` points to cards. The person then has one stack instead of a stack and
+an inbox. Such an agent keeps `inbox_tidy`, for the notifications that are still
+open, and `request_human_input`, for secrets and for an answer the turn can't go
+on without.
+
+Two kinds of chats keep their notifications: a sub-session, which has no cards,
+and a chat a key or a service started, which may work for no person and whose
+notifications an integration can deliver (it has both). An agent whose own tool
+list leaves out `decision_card` keeps them too. `decisionCardsReplaceNotices`
+decides this for the API's tool list, the tools a chat shows, and the worker.
+
+The model learns it from one line in a turn's operational notice, when cards
+start or stop replacing notifications and after a compaction
+(`decision-cards-line.ts` in the worker). The line is a new item; nothing an
+earlier request sent changes, so a chat that had `notify_user` keeps its text in
+the request until the next prompt epoch.
+
+A call to either tool still runs, because earlier text or a Skill can name them.
+The API registers them with `opengeni/unlisted` in `_meta`: the runtime neither
+sends nor suggests such a tool, but finds it by its exact name. An agent without
+tool search does list them, with a description that points to `decision_card`.
+
+- `notify_user` posts an FYI card under the same key. Posting the key again
+  updates the card; if they have read it, only changed content brings it back. A
+  key that belongs to a waiting decision is refused, so news never replaces a
+  question.
+- In a shared chat, a notification for one person never touches a card that asks
+  someone else under that key: that person gets a notification instead.
+- With urgency `time_sensitive`, with another member as recipient, or while an
+  older notification is still open under the key, it sends a notification as
+  before. An FYI card never alerts a phone.
+- `notification_withdraw` takes back the FYI card and the notification under the
+  key, never a decision.
+
+Every run of a schedule can be a new chat. An FYI from one run takes the place of
+unread FYIs with the same key from earlier runs of that schedule, so a daily note
+is one card. Decisions stay until they are answered or withdrawn. A run's cards
+go to the schedule's owner. A turn that works for no person can't post a card,
+and a schedule without an owner has neither tool in the chats it starts.
 
 ## The agent's tool
 

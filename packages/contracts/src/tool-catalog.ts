@@ -294,6 +294,13 @@ export const TOOL_DISCOVERY_CARD_META_KEY = "opengeni/toolDiscoveryCard";
 export const FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY = "opengeni/argumentRejected";
 
 /**
+ * Set to true in a first-party tool's `_meta` when another tool took its place
+ * in this chat. The runtime then neither sends nor ranks it, but a call from
+ * earlier text, or from a Skill that names it, still runs.
+ */
+export const FIRST_PARTY_TOOL_UNLISTED_META_KEY = "opengeni/unlisted";
+
+/**
  * Result `_meta` key a first-party tool server sets when a call carried
  * arguments the tool does not have: `{ names, more }`, never a value. The tool
  * ran without them. The model reads them as one more text block at the end of

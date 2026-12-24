@@ -41,9 +41,10 @@ import {
   settleDecisionCardInTransaction,
   updateDecisionCardPlace,
   withdrawDecisionCardInTransaction,
+  withdrawEarlierRunCards,
   writeDecisionCardForAttempt,
 } from "@opengeni/db";
-import { appendAndPublishTurnEventsFenced } from "@opengeni/events";
+import { appendAndPublishEvents, appendAndPublishTurnEventsFenced } from "@opengeni/events";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { HTTPException } from "hono/http-exception";
 import * as z from "zod/v4";
@@ -68,6 +69,25 @@ const place = z.union([
   z.object({ after: z.string().uuid() }).strict(),
 ]);
 
+/** How many calls at the same moment with one key are waited out. */
+const AT_ONCE = 16;
+
+/** What `notify_user` and `notification_withdraw` do in a chat whose cards replace them. */
+export type DecisionCardNotices = {
+  /**
+   * The notification as an FYI card under its key. `still_dismissed`: they
+   * read this card and nothing in it changed, so it stays read. `not_theirs`:
+   * the chat's card under this key asks someone else, so nothing was posted.
+   */
+  post: (
+    subjectId: string,
+    key: string,
+    card: z.input<typeof DecisionCardDraft>,
+  ) => Promise<"posted" | "updated" | "still_dismissed" | "not_theirs">;
+  /** Take back the FYI under this key, if one waits; with a person, only when it is theirs alone. */
+  withdraw: (key: string, subjectId?: string) => Promise<void>;
+};
+
 export function registerDecisionCardTool(input: {
   server: McpServer;
   deps: ApiRouteDeps;
@@ -77,7 +97,9 @@ export function registerDecisionCardTool(input: {
   /** The calling attempt; cards are fenced to it. */
   attempt: () => ReturnType<typeof exactAgentCommandContext>;
   json: JsonResult;
-}): void {
+  /** This chat's cards replace `notify_user` (`decisionCardsReplaceNotices`). */
+  replacesNotices?: boolean;
+}): DecisionCardNotices {
   const { server, deps, grant, sessionId, authorize, attempt, json } = input;
   const { accountId, workspaceId } = grant;
   const { db } = deps;
@@ -210,8 +232,11 @@ export function registerDecisionCardTool(input: {
     "decision_card",
     {
       description: [
-        "Ask the person you work for to decide something, or tell them something worth knowing, as a card in their one ordered stack across all their chats. They answer on their phone or computer with a tap or a few words; the answer reaches this chat as a message from them and wakes you. So post the card, then carry on with other work or end your turn: never wait for it, and don't repeat the question in the chat. For anything that needs their answer, use a card instead of notify_user, and don't also notify them about it.",
-        "action post: needs key (your own stable name for the question, such as 'release-2.4') and card. Posting the same key again replaces the card and asks them again, with their earlier answers kept; say in changed what is different since they last answered. Do the work first, then write for someone who has not read this chat and has one minute: title is the question itself; body holds only what they need to decide; suggestion is what you would pick and its downside; ifYouWait says what happens, and when, if they don't answer. One decision per card. Use choices for 'which one', and draft for the exact text that goes out on a yes. pictures and choices take the file id of a published image: look at the image at full size first, since it must show exactly what the card says it shows. kind fyi asks for nothing and stays below every decision.",
+        "Ask the person you work for to decide something, or tell them something worth knowing, as a card in their one ordered stack across all their chats. They answer on their phone or computer with a tap or a few words; the answer reaches this chat as a message from them and wakes you. So post the card, then carry on with other work or end your turn: never wait for it, and don't repeat the question in the chat.",
+        input.replacesNotices
+          ? "It replaces notify_user and notification_withdraw: where instructions or a Skill name them, post a card, kind fyi for news, or withdraw it."
+          : "For anything that needs their answer, use a card instead of notify_user, and don't also notify them about it.",
+        "action post: needs key (your own stable name for the question, such as 'release-2.4') and card. Posting the same key again replaces the card and asks them again, with their earlier answers kept; say in changed what is different since they last answered. Do the work first, then write for someone who has not read this chat and has one minute: title is the question itself; body holds only what they need to decide; suggestion is what you would pick and its downside; ifYouWait says what happens, and when, if they don't answer. One decision per card. Use choices for 'which one', and draft for the exact text that goes out on a yes. pictures and choices take the file id of a published image: look at the image at full size first, since it must show exactly what the card says it shows. kind fyi asks for nothing, stays below every decision and never alerts; in a schedule's runs it takes the place of an earlier run's unread one with the same key. News they must see soon is a decision with yesLabel 'Seen'.",
         "place (with post, or action move): where your card goes in their stack. Look first with action list, then put it before or after another card by how soon each needs an answer and what waiting costs; top only when it should come before everything else. Without place, a new card goes to the bottom, one they answered or you withdrew comes back at the top, and one that still waits stays where it is. A new or changed decision that lands on top alerts their phone if they have one set up: phoneAlerted in the result says whether it did. Moving a card, or posting it unchanged in another place, never alerts. Something that can't wait for them to look needs a call instead.",
         "action withdraw: take your card back as soon as it no longer needs them. action list: the top of their stack as far as this chat may see it, and your own cards, waiting ones first, with their latest answers; it counts what it leaves out.",
         "action answer: record an answer for them, only when they have told you their answer in a message; pass their own words in theirWords. Name your own card by key, another chat's by cardId. Never answer from what you think they would say.",
@@ -262,12 +287,14 @@ export function registerDecisionCardTool(input: {
       if (!owner) {
         throw new ToolRefusal("This chat works for no person, so there is nobody to ask.");
       }
-      try {
+      return await explained(async () => {
         switch (args.action) {
-          case "post":
-            return json(await post(owner.subjectId, args));
+          case "post": {
+            const read: AnswersRead = {};
+            return json(await asItIsNow(() => post(owner.subjectId, args, read)));
+          }
           case "withdraw":
-            return json(await withdraw(args.key));
+            return json(await asItIsNow(() => withdraw(args.key)));
           case "list":
             return json(await list(owner.subjectId));
           case "move":
@@ -275,25 +302,44 @@ export function registerDecisionCardTool(input: {
           case "answer":
             return json(await answer(owner.subjectId, args));
         }
-      } catch (error) {
-        if (error instanceof DecisionCardConflictError) {
-          throw new ToolRefusal(
-            error.reason === "answered"
-              ? `${error.message}. Read the answer with action list.`
-              : `${error.message}.`,
-          );
-        }
-        if (error instanceof DecisionCardNotFoundError || error instanceof DecisionCardPlaceError) {
-          throw new ToolArgumentError(error.message);
-        }
-        // A button the card doesn't have.
-        if (error instanceof HTTPException && error.status === 422) {
-          throw new ToolArgumentError(error.message);
-        }
-        throw error;
-      }
+      });
     },
   );
+
+  /** Tells the agent why a card couldn't be changed. */
+  async function explained<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof DecisionCardConflictError) {
+        throw new ToolRefusal(
+          error.reason === "answered"
+            ? `${error.message}. Read the answer with action list.`
+            : `${error.message}.`,
+        );
+      }
+      if (error instanceof DecisionCardNotFoundError || error instanceof DecisionCardPlaceError) {
+        throw new ToolArgumentError(error.message);
+      }
+      // A button the card doesn't have.
+      if (error instanceof HTTPException && error.status === 422) {
+        throw new ToolArgumentError(error.message);
+      }
+      throw error;
+    }
+  }
+
+  /** Calls at the same moment with one key take turns, each on the card as the last one left it. */
+  async function asItIsNow<T>(run: () => Promise<T>): Promise<T> {
+    for (let left = AT_ONCE; ; left -= 1) {
+      try {
+        return await run();
+      } catch (error) {
+        const again = error instanceof DecisionCardConflictError && error.reason === "changed";
+        if (!again || left <= 1) throw error;
+      }
+    }
+  }
 
   type Args = {
     key?: string | undefined;
@@ -335,10 +381,48 @@ export function registerDecisionCardTool(input: {
     }
   };
 
-  const post = async (subjectId: string, args: Args) => {
+  /** Earlier runs' FYIs that a new one takes the place of; each leaves a line in its own chat. */
+  const replaceEarlierRuns = async (subjectId: string, key: string): Promise<void> => {
+    try {
+      const scope = { accountId, workspaceId, sessionId, subjectId, key };
+      for (const card of await withdrawEarlierRunCards(db, scope)) {
+        const payload = SessionCardWithdrawnPayload.parse({
+          cardId: card.cardId,
+          title: card.title,
+        });
+        await appendAndPublishEvents(db, deps.bus, workspaceId, card.sessionId, [
+          { type: "session.card.withdrawn", payload },
+        ]);
+      }
+    } catch (error) {
+      // The new card is saved; an old one that stays only shows twice.
+      deps.observability?.warn("Failed to replace an earlier run's card", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  /** How many answers the card had when a call first read it. */
+  type AnswersRead = { answers?: number };
+
+  /** `read` is null for a notice, which asks nothing and may replace one they have read. */
+  const post = async (subjectId: string, args: Args, read: AnswersRead | null) => {
     const { key, card: draft } = args;
     if (!key || !draft) throw new ToolArgumentError("post needs key and card");
     const previous = await ownCard(key);
+    if (previous && !args.deciders && !previous.deciders.includes(subjectId)) {
+      throw new ToolArgumentError(
+        `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key. Naming people in deciders here moves that card to them and away from the people it asks now.`,
+      );
+    }
+    // One given since then the agent can't know of, whatever it wrote in card.changed.
+    if (read) {
+      const answers = previous?.answersTotal ?? 0;
+      read.answers ??= answers;
+      if (previous && answers > read.answers) {
+        throw new DecisionCardConflictError("answered", previous.id);
+      }
+    }
     const deciders = args.deciders
       ? (await Promise.all(args.deciders.map((each) => requireMember(deps, grant, each)))).map(
           (member) => member.subjectId,
@@ -366,7 +450,7 @@ export function registerDecisionCardTool(input: {
         );
       }
     }
-    if (previous && previous.answers.length > 0 && !draft.changed) {
+    if (read && previous && previous.answers.length > 0 && !draft.changed) {
       throw new ToolArgumentError(
         "They already answered this card. Say in card.changed what is different since then, or use a new key for a new question.",
       );
@@ -424,6 +508,7 @@ export function registerDecisionCardTool(input: {
           deciders,
           placement: args.place ? { subjectId, place: args.place } : undefined,
           replaces: previous?.revision ?? null,
+          replacesState: previous?.state,
           hidden,
           eventSequence,
         });
@@ -431,6 +516,7 @@ export function registerDecisionCardTool(input: {
         return true;
       },
     );
+    if (draft.kind === "fyi") await replaceEarlierRuns(subjectId, key);
     return {
       ok: true,
       cardId,
@@ -456,9 +542,13 @@ export function registerDecisionCardTool(input: {
       },
       (tx) => withdrawDecisionCardInTransaction(tx, { accountId, workspaceId, cardId: card.id }),
     );
-    // Only the person's answer can have come first.
-    if (!withdrawn) throw new DecisionCardConflictError("answered", card.id);
-    return { ok: true, key, withdrawn };
+    if (withdrawn) return { ok: true, key, withdrawn };
+    // Something came first: another call that took it back, or an answer.
+    const now = await ownCard(key);
+    if (now?.state === "withdrawn") return { ok: true, key, state: now.state, withdrawn };
+    const answered = now?.state === "with_agent" || now?.state === "done";
+    // Otherwise it was posted again since, and that one is still to withdraw.
+    throw new DecisionCardConflictError(answered ? "answered" : "changed", card.id);
   };
 
   const list = async (subjectId: string) => {
@@ -593,6 +683,48 @@ export function registerDecisionCardTool(input: {
     });
     return { ok: true, cardId: card.id, recorded: true, sentTo: card.sessionTitle };
   };
+
+  return {
+    post: (subjectId, key, written) => {
+      const card = DecisionCardDraft.parse(written);
+      const once = async () => {
+        const previous = await ownCard(key);
+        if (previous && !onlyFor(previous, subjectId)) return "not_theirs";
+        if (previous?.kind === "decision" && previous.state === "waiting") {
+          throw new ToolArgumentError(
+            `${key} is your decision card, which still waits. Post that card again with decision_card, or use another key.`,
+          );
+        }
+        const read = previous?.state === "done" || previous?.state === "with_agent";
+        if (previous && read && stableJson(draftOf(previous)) === stableJson(comparable(card))) {
+          return "still_dismissed";
+        }
+        await post(subjectId, { key, card }, null);
+        return previous?.state === "waiting" ? "updated" : "posted";
+      };
+      return explained(() => asItIsNow(once));
+    },
+    withdraw: (key, subjectId) => {
+      const once = async () => {
+        const card = await ownCard(key);
+        if (card?.kind !== "fyi" || card.state !== "waiting") return;
+        if (subjectId !== undefined && !onlyFor(card, subjectId)) return;
+        try {
+          await withdraw(key);
+        } catch (error) {
+          // They read it at this very moment: it no longer waits, which is all this asks for.
+          if (!(error instanceof DecisionCardConflictError && error.reason === "answered"))
+            throw error;
+        }
+      };
+      return explained(() => asItIsNow(once));
+    },
+  };
+}
+
+/** Whether the card asks this person and nobody else. */
+function onlyFor(card: Pick<DecisionCardRow, "deciders">, subjectId: string): boolean {
+  return card.deciders.length === 1 && card.deciders[0] === subjectId;
 }
 
 /** A posted card in the shape it was written in, to tell a repeat from a change. */

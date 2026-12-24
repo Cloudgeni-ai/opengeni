@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+  FIRST_PARTY_TOOL_UNLISTED_META_KEY,
   DEFAULT_FIRST_PARTY_MCP_TOOLS,
   GoalSpec,
   FIRST_PARTY_MCP_TOOL_NAMES,
@@ -18,7 +19,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { INTERACTION_ATTEMPT_TOOL_NAMES } from "@opengeni/runtime";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { ApiRouteDeps } from "@opengeni/core";
+import { type ApiRouteDeps, TOOLS_DECISION_CARDS_REPLACE } from "@opengeni/core";
 import {
   listSessionDiscoverySummaries,
   SessionCreateConnectionSelectionUnavailableError,
@@ -27,6 +28,7 @@ import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 import { createAttemptToolEnvironment, generateCodemodeDeclarations } from "@opengeni/codemode";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
+import type { McpServerOptions } from "../src/mcp/server-options";
 import {
   grantMayListSlackBotTools,
   mcpMessageNeedsSlackBotAvailability,
@@ -130,6 +132,13 @@ test("Slack file content keeps text paginated and sends image bytes as an MCP im
   ).toBeDefined();
 });
 
+/** A chat a person started in a workspace that turned decision cards on. */
+const CARDS_ON = {
+  parentSessionId: null,
+  createdBy: { kind: "subject", subjectId: "user:ada" },
+  workspaceSettings: { decisionCardsEnabled: true },
+} satisfies McpServerOptions["decisionCards"];
+
 function broadServerTools(tools: readonly FirstPartyMcpToolName[]): FirstPartyMcpToolName[] {
   return tools.filter((tool) => !INTERACTION_ATTEMPT_TOOL_NAME_SET.has(tool));
 }
@@ -185,6 +194,15 @@ function registeredToolNames(server: unknown): string[] {
   )
     .filter((name) => !name.startsWith("__opengeni_empty_"))
     .sort();
+}
+
+/** The tools a chat's requests and searches show: not those another took the place of. */
+function shownToolNames(server: unknown): string[] {
+  const tools = (server as { _registeredTools: Record<string, { _meta?: object }> })
+    ._registeredTools;
+  return registeredToolNames(server).filter(
+    (name) => !(FIRST_PARTY_TOOL_UNLISTED_META_KEY in (tools[name]?._meta ?? {})),
+  );
 }
 
 function registeredToolInputSchema(
@@ -757,7 +775,7 @@ describe("first-party MCP tool visibility policy", () => {
       {
         workspaceMemoryEnabled: true,
         // The workspace turned decision cards on.
-        decisionCards: true,
+        decisionCards: CARDS_ON,
         // A session a person started: the app-action tools join the catalog.
         appActions: {
           access: {
@@ -770,11 +788,67 @@ describe("first-party MCP tool visibility policy", () => {
       },
     );
 
-    const broad = registeredToolNames(server);
-    expect(broad).toEqual(broadServerTools(DEFAULT_FIRST_PARTY_MCP_TOOLS).sort());
-    expect([...broad, ...INTERACTION_ATTEMPT_TOOL_NAMES].sort()).toEqual(
-      [...DEFAULT_FIRST_PARTY_MCP_TOOLS].sort(),
+    const broad = shownToolNames(server);
+    // Its cards stand in for these two, which still run when they are called.
+    expect(registeredToolNames(server)).toEqual(
+      broadServerTools(DEFAULT_FIRST_PARTY_MCP_TOOLS).sort(),
     );
+    const listed = DEFAULT_FIRST_PARTY_MCP_TOOLS.filter(
+      (name) => !TOOLS_DECISION_CARDS_REPLACE.has(name),
+    );
+    expect(broad).toEqual(broadServerTools(listed).sort());
+    expect([...broad, ...INTERACTION_ATTEMPT_TOOL_NAMES].sort()).toEqual([...listed].sort());
+  });
+
+  test("a chat has cards or notifications for its person, and never neither", async () => {
+    const names = async (
+      decisionCards: McpServerOptions["decisionCards"],
+      tools: FirstPartyMcpToolName[] = [...DEFAULT_FIRST_PARTY_MCP_TOOLS],
+    ) => {
+      const server = buildOpenGeniMcpServer(deps(), grant([...Permission.options], tools), {
+        workspaceMemoryEnabled: true,
+        decisionCards,
+      });
+      const has = shownToolNames(server).filter((name) =>
+        ["decision_card", "notify_user", "notification_withdraw", "inbox_tidy"].includes(name),
+      );
+      const { call_user: call, decision_card: card } = (
+        server as unknown as { _registeredTools: Record<string, { description?: string }> }
+      )._registeredTools;
+      // The card's own text says the same as the list.
+      if (card)
+        expect(card.description).toContain(
+          has.includes("notify_user")
+            ? "use a card instead of notify_user"
+            : "replaces notify_user",
+        );
+      return [has.sort(), /goes through (\w+)/.exec(call?.description ?? "")?.[1]] as const;
+    };
+    const cards = [["decision_card", "inbox_tidy"], "decision_card"] as const;
+    const notices = [
+      ["inbox_tidy", "notification_withdraw", "notify_user"],
+      "notify_user",
+    ] as const;
+    const both = [
+      ["decision_card", "inbox_tidy", "notification_withdraw", "notify_user"],
+      "notify_user",
+    ] as const;
+    expect(await names(CARDS_ON)).toEqual(cards);
+    expect(
+      await names({ ...CARDS_ON, createdBy: { kind: "service", subjectId: "scheduler" } }),
+    ).toEqual(cards);
+    expect(await names({ ...CARDS_ON, workspaceSettings: {} })).toEqual(notices);
+    expect(await names({ ...CARDS_ON, parentSessionId: sessionId })).toEqual(notices);
+    expect(await names(undefined)).toEqual(notices);
+    // It may work for no person: an integration can deliver its notifications.
+    for (const createdBy of [
+      { kind: "service", subjectId: "crm" },
+      { kind: "subject", subjectId: "api_key:1" },
+    ])
+      expect(await names({ ...CARDS_ON, createdBy })).toEqual(both);
+    // An agent whose own tool list was saved without cards keeps what it has.
+    const without = DEFAULT_FIRST_PARTY_MCP_TOOLS.filter((name) => name !== "decision_card");
+    expect(await names(CARDS_ON, without)).toEqual(notices);
   });
 
   test("a session-scoped grant without a signed selection registers no session tools", () => {

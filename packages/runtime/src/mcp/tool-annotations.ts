@@ -1,5 +1,8 @@
 import { DISPLAY_TITLE_META_KEY } from "@opengeni/capabilities";
-import type { ToolGatewayCatalogEntry } from "@opengeni/contracts";
+import {
+  FIRST_PARTY_TOOL_UNLISTED_META_KEY,
+  type ToolGatewayCatalogEntry,
+} from "@opengeni/contracts";
 import {
   TOOL_REVIEW_CURRENT_VALUE_READ_META_KEY,
   type ToolReviewCurrentValueRead,
@@ -21,6 +24,12 @@ export function currentValueReadFromMeta(tool: object): ToolReviewCurrentValueRe
   return parseToolReviewCurrentValueRead(
     (meta as Record<string, unknown>)[TOOL_REVIEW_CURRENT_VALUE_READ_META_KEY],
   );
+}
+
+/** Whether one of Opengeni's own tools says another took its place in this chat. */
+export function unlistedFromMeta(tool: object): boolean {
+  const meta = (tool as { _meta?: Record<string, unknown> | null })._meta;
+  return meta?.[FIRST_PARTY_TOOL_UNLISTED_META_KEY] === true;
 }
 
 /** Whether a listed tool says it only reads: read-only and not destructive. */

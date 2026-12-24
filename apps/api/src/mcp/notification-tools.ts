@@ -13,6 +13,7 @@
 // them who it came from: the person the session works for.
 import {
   agentNotificationOrigin,
+  DecisionCardDraft,
   CONNECTION_CARD_NOTICE_PREFIX,
   isConnectionCardNoticeKey,
   NOTIFICATION_BODY_MAX_CHARS,
@@ -22,6 +23,7 @@ import {
   NOTIFICATION_LINK_LABEL_MAX_CHARS,
   NOTIFICATION_SUBTITLE_MAX_CHARS,
   NOTIFICATION_TITLE_MAX_CHARS,
+  FIRST_PARTY_TOOL_UNLISTED_META_KEY,
   NotificationKey,
   SessionNotificationPostedPayload,
   SessionNotificationWithdrawnPayload,
@@ -50,6 +52,7 @@ import {
 import { appendAndPublishEvents, appendAndPublishTurnEventsFenced } from "@opengeni/events";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import type { DecisionCardNotices } from "./decision-card-tool";
 import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => {
@@ -71,6 +74,12 @@ export type RegisterNotificationToolsInput = {
   /** The calling attempt; notifications are fenced to it. */
   attempt: () => AttemptClaims;
   json: JsonResult;
+  /**
+   * This chat's cards, when they replace its notifications. `notify_user` and
+   * `notification_withdraw` then stay callable without being listed, because
+   * earlier text or a Skill can still name them: what they post is a card.
+   */
+  cards?: (() => DecisionCardNotices) | undefined;
 };
 
 /** Questions, approvals and paused goals wait on the person; replies and notes don't. */
@@ -213,6 +222,12 @@ export function agentNotificationKey(key: string): string {
   return parsed;
 }
 
+function invalidNotification(issue: { path: PropertyKey[]; message: string } | undefined) {
+  return new ToolArgumentError(
+    `Invalid notification${issue ? ` (${issue.path.join(".") || "input"}): ${issue.message}` : ""}`,
+  );
+}
+
 /** Why a post reached nobody, for the agent that made it; null when it did reach someone. */
 function undelivered(target: string | null, outcome: InboxNoticeOutcome | null) {
   if (target === null) return { undeliveredReason: "no_human_recipient" };
@@ -236,6 +251,12 @@ function undelivered(target: string | null, outcome: InboxNoticeOutcome | null) 
   }
   return null;
 }
+
+// Seen only by an agent that searches for the replaced tool by its exact name.
+const NOTIFY_AS_CARD =
+  "decision_card replaces this tool in this chat: post a card with it, kind fyi for news. A call here still works. It posts your notification as an FYI card under the same key, without a phone alert; urgency time_sensitive, or another member as recipient, still sends a notification.";
+const WITHDRAW_AS_CARD =
+  "decision_card (action withdraw) replaces this tool in this chat. A call here still works: it takes back the FYI card or notification you posted under this key.";
 
 const notifyUserInput = {
   title: z.string().trim().min(1).max(NOTIFICATION_TITLE_MAX_CHARS),
@@ -293,7 +314,8 @@ const inboxTidyInput = {
 };
 
 export function registerNotificationTools(input: RegisterNotificationToolsInput): void {
-  const { server, deps, grant, sessionId, authorize, attempt, json } = input;
+  const { server, deps, grant, sessionId, authorize, attempt, json, cards } = input;
+  const replaced = cards && { _meta: { [FIRST_PARTY_TOOL_UNLISTED_META_KEY]: true } };
 
   const appendOwn = async (
     events: Array<{ type: string; payload: unknown }>,
@@ -330,13 +352,16 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
   server.registerTool(
     "notify_user",
     {
-      description: [
-        "Notify the person who owns this session: it goes to their inbox and, when new, to their phone. It always links back to this point in this session, so never add a link to the session yourself.",
-        "Use it sparingly, for something they would want to know while away: a long task finished, a result is ready, or you are blocked on them. Questions and approvals already reach them; don't duplicate those.",
-        "Write it like a good phone notification. title: what happened, a few words ('Release 2.4 is live'). subtitle (optional): what it's about ('Billing service'). message (optional): one or two short sentences or up to four '- ' bullets; **bold**, `code` and [links](https://…) render in the inbox and become plain text on the lock screen. facts (optional): up to four short label/value pairs for the numbers that matter ('Tests' / '412 passed'). link (optional): one https place outside the session worth opening, such as a pull request or dashboard. Keep secrets out.",
-        "Give each notification a stable key: posting the same key again updates it in place without a new alert (for progress such as '7 of 10 done'). If they dismissed it, changed content brings it back and alerts them again, and an unchanged repeat stays dismissed. urgency time_sensitive breaks through Focus on their phone; use it only for what cannot wait. Withdraw it with notification_withdraw when it no longer applies.",
-        "recipient (optional): notify another member of this workspace instead, by their person id (as another tool result gave it), email or name. They see who it came from (the person this session works for). It only reaches people who allow other members' agents to notify them; otherwise you get an error saying so. Don't retry then: tell the person you work for.",
-      ].join(" "),
+      ...replaced,
+      description: cards
+        ? NOTIFY_AS_CARD
+        : [
+            "Notify the person who owns this session: it goes to their inbox and, when new, to their phone. It always links back to this point in this session, so never add a link to the session yourself.",
+            "Use it sparingly, for something they would want to know while away: a long task finished, a result is ready, or you are blocked on them. Questions and approvals already reach them; don't duplicate those.",
+            "Write it like a good phone notification. title: what happened, a few words ('Release 2.4 is live'). subtitle (optional): what it's about ('Billing service'). message (optional): one or two short sentences or up to four '- ' bullets; **bold**, `code` and [links](https://…) render in the inbox and become plain text on the lock screen. facts (optional): up to four short label/value pairs for the numbers that matter ('Tests' / '412 passed'). link (optional): one https place outside the session worth opening, such as a pull request or dashboard. Keep secrets out.",
+            "Give each notification a stable key: posting the same key again updates it in place without a new alert (for progress such as '7 of 10 done'). If they dismissed it, changed content brings it back and alerts them again, and an unchanged repeat stays dismissed. urgency time_sensitive breaks through Focus on their phone; use it only for what cannot wait. Withdraw it with notification_withdraw when it no longer applies.",
+            "recipient (optional): notify another member of this workspace instead, by their person id (as another tool result gave it), email or name. They see who it came from (the person this session works for). It only reaches people who allow other members' agents to notify them; otherwise you get an error saying so. Don't retry then: tell the person you work for.",
+          ].join(" "),
       inputSchema: notifyUserInput,
     },
     async ({ title, subtitle, message, facts, link, key, urgency, recipient }) => {
@@ -384,6 +409,33 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
               item.sourceKey === resolvedKey,
           )
         : undefined;
+      // An old notification still open under this key is updated where it is.
+      if (cards && owner && !member && urgency === "normal" && !existing) {
+        const card = DecisionCardDraft.safeParse({
+          kind: "fyi",
+          title,
+          body: [subtitle, message].filter(Boolean).join("\n\n"),
+          facts: facts ?? [],
+          link: link ?? null,
+        });
+        if (!card.success) throw invalidNotification(card.error.issues[0]);
+        const outcome = await cards().post(owner.subjectId, resolvedKey, card.data);
+        // In a shared chat the key may hold another person's card. That stays
+        // theirs, and this person is notified as before.
+        if (outcome !== "not_theirs") {
+          return json({
+            ok: true,
+            key: resolvedKey,
+            ...(outcome === "still_dismissed"
+              ? { delivered: false, ...undelivered(owner.subjectId, outcome) }
+              : {
+                  delivered: true,
+                  note: "Posted as an FYI card. Use decision_card for the next.",
+                }),
+            updatedInPlace: outcome === "updated",
+          });
+        }
+      }
       const parsed = SessionNotificationPostedPayload.safeParse({
         key: resolvedKey,
         title,
@@ -408,16 +460,13 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         // agent's own notices from Opengeni's by this, never by the key.
         origin: agentNotificationOrigin(),
       });
-      if (!parsed.success) {
-        const issue = parsed.error.issues[0];
-        throw new ToolArgumentError(
-          `Invalid notification${issue ? ` (${issue.path.join(".") || "input"}): ${issue.message}` : ""}`,
-        );
-      }
+      if (!parsed.success) throw invalidNotification(parsed.error.issues[0]);
       const payload = parsed.data;
       const { id: postedEventId, outcome } = await appendOwn([
         { type: "session.notification.posted", payload },
       ]);
+      // It says more now than the FYI card posted under this key before.
+      if (cards && owner && !member) await cards().withdraw(resolvedKey, owner.subjectId);
       // No person owns this session (a key or service started it): Opengeni
       // notifies nobody itself, but an integration subscribed to notifications
       // through a webhook receives it and delivers it. Runs of an ownerless
@@ -453,8 +502,10 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
   server.registerTool(
     "notification_withdraw",
     {
-      description:
-        "Withdraw a notification this session posted (by its key) once it no longer applies, for example when you are no longer blocked. It leaves the inbox and phone of everyone it reached; pass recipient to withdraw only the copy sent to that member.",
+      ...replaced,
+      description: cards
+        ? WITHDRAW_AS_CARD
+        : "Withdraw a notification this session posted (by its key) once it no longer applies, for example when you are no longer blocked. It leaves the inbox and phone of everyone it reached; pass recipient to withdraw only the copy sent to that member.",
       inputSchema: notificationWithdrawInput,
     },
     async ({ key, recipient }) => {
@@ -470,6 +521,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         ...(recipientSubjectId ? { recipientSubjectId } : {}),
       });
       await appendOwn([{ type: "session.notification.withdrawn", payload }]);
+      if (cards && !recipient) await cards().withdraw(payload.key);
       return json({ ok: true, key: payload.key });
     },
   );

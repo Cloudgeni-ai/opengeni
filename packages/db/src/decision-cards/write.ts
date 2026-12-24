@@ -14,6 +14,7 @@ import {
   DecisionCardNotFoundError,
 } from "./errors";
 import { choosePlace, type DecisionCardPlacement, lockDecisionStacks } from "./order";
+import type { DecisionCardRow } from "./read";
 
 // Every write of a decision card, on the caller's transaction: posting shares
 // it with the chat event, answering with the message that carries the answer.
@@ -126,11 +127,17 @@ export type PostDecisionCardInput = DecisionCardScope & {
   placement?: { subjectId: string; place: DecisionCardPlacement } | undefined;
   /** The revision an update replaces; null posts a new card. */
   replaces: number | null;
+  /** How the card stood when the update read it. One settled since is not replaced unseen. */
+  replacesState?: DecisionCardRow["state"] | undefined;
   /** Per decider, the waiting cards in their stack they can't open: none of them is "first". */
   hidden?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   eventSequence: number;
   now?: Date;
 };
+
+/** An answered card shows as with its agent until the turn that read the answer ends. */
+const storedState = (state: DecisionCardRow["state"]) =>
+  state === "with_agent" || state === "done" ? "answered" : state;
 
 /**
  * Post a card, or update the one with the same key. An updated card waits for
@@ -157,6 +164,10 @@ export async function postDecisionCardInTransaction(
   if (input.replaces !== null && previous?.revision !== input.replaces) {
     throw new DecisionCardConflictError("changed", input.cardId);
   }
+  // Settling a card keeps its revision.
+  if (previous && input.replacesState && previous.state !== storedState(input.replacesState)) {
+    throw new DecisionCardConflictError("changed", input.cardId);
+  }
   const revision = (previous?.revision ?? 0) + 1;
   if (previous) {
     await tx
@@ -176,15 +187,23 @@ export async function postDecisionCardInTransaction(
         );
     }
   } else {
-    await tx.insert(decisionCards).values({
-      ...values,
-      id: input.cardId,
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      cardKey: input.key,
-      createdAt: now,
-    });
+    const inserted = await tx
+      .insert(decisionCards)
+      .values({
+        ...values,
+        id: input.cardId,
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        cardKey: input.key,
+        createdAt: now,
+      })
+      .onConflictDoNothing({
+        target: [decisionCards.workspaceId, decisionCards.sessionId, decisionCards.cardKey],
+      })
+      .returning({ id: decisionCards.id });
+    // A call at the same moment posted this key first.
+    if (inserted.length === 0) throw new DecisionCardConflictError("changed", input.cardId);
     await lockDecisionStacks(tx, input.accountId, deciders);
   }
   const first: string[] = [];
@@ -332,6 +351,50 @@ async function closePlaces(
     .where(placesOf(scope, cardId));
   await dropAlerts(tx, scope, cardId);
   await syncPushes(tx, [cardId]);
+}
+
+/**
+ * Takes back the FYIs that earlier runs of this chat's schedule left unread
+ * under the same key, so a daily note is one card and not a pile. Nothing for
+ * a chat no schedule started. Decisions stay: each still needs its answer.
+ */
+export async function withdrawEarlierRunCards(
+  db: Database,
+  input: DecisionCardScope & { sessionId: string; subjectId: string; key: string },
+): Promise<{ cardId: string; sessionId: string; title: string }[]> {
+  const asPerson = <T>(run: (tx: Database) => Promise<T>) =>
+    withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, run);
+  const earlier = await asPerson((tx) =>
+    rawRows<{ card_id: string; session_id: string; title: string }>(
+      tx,
+      // One row per schedule for this chat: it may have thousands of runs.
+      sql`with mine as (
+          select task_id, max(created_at) as last_at from scheduled_task_runs
+          where workspace_id = ${input.workspaceId}::uuid and session_id = ${input.sessionId}::uuid
+            and trigger_type in ('scheduled', 'manual', 'initial')
+          group by task_id
+        )
+        select distinct card.id as card_id, card.session_id, card.title
+        from mine
+        join scheduled_task_runs before
+          on before.workspace_id = ${input.workspaceId}::uuid and before.task_id = mine.task_id
+            and before.created_at < mine.last_at and before.session_id <> ${input.sessionId}::uuid
+            and before.trigger_type in ('scheduled', 'manual', 'initial')
+        join decision_cards card
+          on card.workspace_id = before.workspace_id and card.session_id = before.session_id
+            and card.card_key = ${input.key} and card.kind = 'fyi' and card.state = 'waiting'
+        where not exists (select 1 from decision_card_places place
+          where place.workspace_id = card.workspace_id and place.card_id = card.id
+            and place.subject_id <> ${input.subjectId})`,
+    ),
+  );
+  const withdrawn: { cardId: string; sessionId: string; title: string }[] = [];
+  // One transaction each: a stack is locked after its card, never before another.
+  for (const { card_id: cardId, session_id: sessionId, title } of earlier) {
+    if (await asPerson((tx) => withdrawDecisionCardInTransaction(tx, { ...input, cardId })))
+      withdrawn.push({ cardId, sessionId, title });
+  }
+  return withdrawn;
 }
 
 export type SettleDecisionCardInput = DecisionCardScope & {

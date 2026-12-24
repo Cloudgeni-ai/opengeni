@@ -124,6 +124,7 @@ import {
   currentValueReadFromMeta,
   displayTitleFromMeta,
   onlyReadsFromAnnotations,
+  unlistedFromMeta,
 } from "./tool-annotations";
 import type { McpToolListCacheBinding } from "./tool-list-cache-binding";
 import { type McpToolListFailure, mcpToolListFailureReason } from "./tool-list-failure";
@@ -243,6 +244,8 @@ export class PrefixedMcpServer implements MCPServer {
    * with one of them, never a tool that may change something.
    */
   private readonly readOnlyTools = new Set<string>();
+  /** Unprefixed names of Opengeni's own tools that say they are not listed here. */
+  private readonly unlistedTools = new Set<string>();
   /** Unprefixed tool name -> the account parameters its calls may have filled in. */
   private readonly accountParameterTools = new Map<string, readonly McpAccountParameter[]>();
   /** One shared lookup of the account's values per parameter for this attempt. */
@@ -266,6 +269,7 @@ export class PrefixedMcpServer implements MCPServer {
           namespaceBase: this.namespaceBase,
           registryId: this.registryId,
           toolName,
+          ...(this.unlistedTools.has(toolName) ? { unlisted: true } : {}),
         };
   }
 
@@ -918,6 +922,8 @@ export class PrefixedMcpServer implements MCPServer {
           if (currentValueRead) this.currentValueReads.set(tool.name, currentValueRead);
           if (onlyReadsFromAnnotations(tool)) this.readOnlyTools.add(tool.name);
           else this.readOnlyTools.delete(tool.name);
+          if (this.firstPartyCatalog && unlistedFromMeta(tool)) this.unlistedTools.add(tool.name);
+          else this.unlistedTools.delete(tool.name);
           const display: ToolDisplayMetadata = {
             toolName: tool.name,
             ...(tool.title ? { title: tool.title } : metaTitle ? { title: metaTitle } : {}),
@@ -980,7 +986,8 @@ export class PrefixedMcpServer implements MCPServer {
         (tool) =>
           isHarnessControlMcpToolName(this.registryId, tool.name) ||
           (!this.bestEffort &&
-            this.eagerToolNames.has(this.originalToolNames.get(tool.name) ?? "")),
+            this.eagerToolNames.has(this.originalToolNames.get(tool.name) ?? "") &&
+            !this.unlistedTools.has(this.originalToolNames.get(tool.name) ?? "")),
       );
       this.firstRequestModelNames.clear();
       for (const tool of alwaysVisible) this.firstRequestModelNames.add(tool.name);

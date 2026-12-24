@@ -46,6 +46,7 @@ import {
   type HistoryProviderApi,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
+import { decisionCardsLine } from "./agent-turn/decision-cards-line";
 import { permissionModeLine, type PermissionMode } from "./agent-turn/permission-mode";
 import { mapConcurrently } from "./concurrently";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
@@ -189,6 +190,8 @@ export type TurnInputOptions = {
   attendanceNote?: string;
   /** Tells the model how app-action changes run (see `permissionModeLine`). */
   permissionMode?: { offersAppActions: boolean; mode: () => Promise<PermissionMode | undefined> };
+  /** Tells the model that cards replace notifications here (see `decisionCardsLine`). */
+  decisionCards?: { replaceNotices: boolean };
   /**
    * File resources mounted into the sandbox for this turn. The system
    * instructions never list them, so each one must appear in the turn's
@@ -1479,6 +1482,7 @@ async function messageInput(
     | "omitRemoteCompactionItems"
     | "searchRecords"
     | "permissionMode"
+    | "decisionCards"
   > &
     Partial<Pick<TurnInputOptions, "turnId" | "recordingMediaContext" | "loadSandboxEnvelope">>,
 ): Promise<PreparedTurnInput> {
@@ -1512,6 +1516,15 @@ async function messageInput(
       besideOtherNotes: internalContext !== undefined,
     });
     internalContext = joinInternalContext(internalContext, permissionLine);
+  }
+  if (preparationOptions.decisionCards) {
+    const cardsLine = decisionCardsLine({
+      ...preparationOptions.decisionCards,
+      rows: stored,
+      turnId: preparationOptions.turnId,
+      besideOtherNotes: internalContext !== undefined,
+    });
+    internalContext = joinInternalContext(internalContext, cardsLine);
   }
   const searchRecords = preparationOptions.searchRecords;
   const storedIds = new Set(stored.map((row) => row.id));

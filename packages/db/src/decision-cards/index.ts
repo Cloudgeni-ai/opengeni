@@ -34,5 +34,6 @@ export {
   updateDecisionCardPlace,
   updateDecisionCardPlaceInTransaction,
   withdrawDecisionCardInTransaction,
+  withdrawEarlierRunCards,
   writeDecisionCardForAttempt,
 } from "./write";

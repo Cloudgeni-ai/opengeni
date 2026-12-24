@@ -175,7 +175,8 @@ export abstract class LazyToolState {
       (tool) =>
         isFunctionTool(tool) &&
         catalog.searchableToolNames.has(tool.name) &&
-        (unlisted === "include" || !isUnlistedDeferredToolName(tool.name)),
+        (unlisted === "include" ||
+          !(isUnlistedDeferredToolName(tool.name) || catalog.replacedToolNames.has(tool.name))),
     );
     const accounts = this.connectedAccounts?.();
     if (!accounts?.size) return searchable;

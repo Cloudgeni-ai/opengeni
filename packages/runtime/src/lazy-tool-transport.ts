@@ -70,7 +70,7 @@ export class LazyToolRuntime extends LazyToolListing {
     // Pending servers are genuinely deferred, even before tools/list completes.
     this.routerWasExposed ||=
       !this.conditionalRouter ||
-      this.catalog.searchableToolNames.size > 0 ||
+      this.catalog.searchableToolNames.size > this.catalog.replacedToolNames.size ||
       (this.pendingPreparationDefers &&
         this.hasPendingPreparation() &&
         this.pendingMcpServerIds.size > 0);
