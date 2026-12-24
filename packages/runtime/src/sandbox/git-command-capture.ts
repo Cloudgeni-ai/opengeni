@@ -67,6 +67,8 @@ const BOUNDED_PRODUCER = [
   "        self.append(self.held); self.held = b''",
   "        return self.flush()",
   "def told_to_stop(number, frame): raise SystemExit(128 + number)",
+  "def on_stop_signals(action):",
+  "    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(number, action)",
   // The kernel closes the capture's end of the pipe however the capture ends.
   "def watch(group):",
   "    reader, writer = os.pipe()",
@@ -82,7 +84,7 @@ const BOUNDED_PRODUCER = [
   "    return True",
   // Asked first, so that Git can remove its own temporary files.
   "def stop(child):",
-  "    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(number, signal.SIG_IGN)",
+  "    on_stop_signals(signal.SIG_IGN)",
   "    try:",
   "        os.killpg(child.pid, signal.SIGTERM)",
   "        until = time.monotonic() + 1",
@@ -98,7 +100,7 @@ const BOUNDED_PRODUCER = [
   "    def interrupted():",
   "        if cancelled(): raise SystemExit(75)",
   "        return time.monotonic() >= deadline",
-  "    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(number, told_to_stop)",
+  "    on_stop_signals(told_to_stop)",
   // If the sandbox ignores it, the results of the processes below are lost.
   "    signal.signal(signal.SIGCHLD, signal.SIG_DFL)",
   "    try:",
@@ -130,6 +132,7 @@ const BOUNDED_PRODUCER = [
   "    finally:",
   "        if running and child is not None: stop(child)",
   "        if watcher: os.kill(watcher, signal.SIGKILL); os.waitpid(watcher, 0)",
+  "        on_stop_signals(told_to_stop)",
 ];
 
 /** Bounded Git transport backed by one private producer result. All spool

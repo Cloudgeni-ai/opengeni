@@ -357,19 +357,78 @@ test("a submodule does not get the lines of a file that became a symlink", async
 });
 
 test("a stopped Git leaves none of its temporary files", async () => {
+  const { owner, show, spool, started } = externalDiffThatStalls();
+  const outcome = show().catch((error: unknown) => error);
+  await started();
+  owner.abort("closed");
+  expect(await outcome).toBeInstanceOf(TurnSandboxCommandCancelledError);
+  expect(readdirSync(spool)).toEqual([]);
+}, 20_000);
+
+function externalDiffThatStalls() {
   const bin = temporary("bin");
   const script = join(bin, "diff");
   writeFileSync(script, `#!/bin/sh\ntouch '${bin}/started'\nsleep 600\n`);
   chmodSync(script, 0o755);
   const repo = repository([{ path: "a", content: "old\n" }], [{ path: "a", content: "new\n" }]);
   Bun.spawnSync(["git", "config", "diff.external", script], { cwd: repo });
-  const { owner, show, spool } = viewer(repo);
-  const outcome = show().catch((error: unknown) => error);
-  while (!existsSync(join(bin, "started"))) await Bun.sleep(10);
-  owner.abort("closed");
-  expect(await outcome).toBeInstanceOf(TurnSandboxCommandCancelledError);
+  const started = async () => {
+    while (!existsSync(join(bin, "started"))) await Bun.sleep(10);
+  };
+  return { ...viewer(repo), started };
+}
+
+test("a capture whose output nobody reads can still be stopped after its limit", async () => {
+  const spool = temporary("spool");
+  const child = Bun.spawn(
+    [
+      // Bun would read ahead, so give it a pipe that nothing reads.
+      "python3",
+      "-c",
+      "import os, subprocess, sys, time; r, w = os.pipe(); p = subprocess.Popen(['/bin/bash', '-c', sys.argv[1]], stdout=w); time.sleep(4); p.terminate(); print(p.wait(5))",
+      gitCommandCapture({
+        name: "opengeni-git-capture-unread",
+        action: "capture",
+        command: "head -c 3000000 /dev/zero; sleep 600",
+        maxBytes: 4_000_000,
+        chunkBytes: 4_000_000,
+        bounded: { seconds: 1 },
+      }).replace('; "$opengeni_python"', '; exec "$opengeni_python"'),
+    ],
+    { cwd: three(), env: { ...process.env, TMPDIR: spool }, stdout: "pipe", stderr: "pipe" },
+  );
+  expect((await new Response(child.stdout).text()).trim()).toBe("143");
+  expect(await child.exited).toBe(0);
   expect(readdirSync(spool)).toEqual([]);
 }, 20_000);
+
+test("a submodule shown as a diff does not change how a renamed file is shown", async () => {
+  const bin = temporary("bin");
+  const moved = `${Array.from({ length: 20 }, (_, index) => `moved ${index}`).join("\n")}\n`;
+  const repo = repository(
+    [
+      { path: "a.txt", content: "old\n" },
+      { path: "old name.txt", content: moved },
+    ],
+    [
+      { path: "a.txt", content: "new\n" },
+      { path: "old name.txt" },
+      { path: "new name.txt", content: moved },
+    ],
+  );
+  // Prints a section for the first file as if it came from inside a submodule.
+  const real = Bun.which("git")!;
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/bash\nPATH='${process.env.PATH}'\nif [[ " $* " == *" -U3 "* && " $* " != *"a.txt"* ]]; then '${real}' "$@" | sed 's,^diff --git a/a.txt b/a.txt,diff --git a/a.txt/f b/a.txt/f,'; else exec '${real}' "$@"; fi\n`,
+  );
+  chmodSync(join(bin, "git"), 0o755);
+  const shown = (await viewer(repo, { bin }).show()).files;
+  expect(shown.map((file) => [file.path, file.status, file.additions, file.hunks.length])).toEqual([
+    ["a.txt", "modified", 1, 1],
+    ["new name.txt", "renamed", 0, 0],
+  ]);
+});
 
 test("a commit opens where child-exit signals are ignored", async () => {
   const result = Bun.spawnSync(

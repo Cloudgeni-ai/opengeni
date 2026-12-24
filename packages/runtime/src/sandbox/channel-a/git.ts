@@ -402,7 +402,9 @@ export class ChannelAGit extends ChannelATransfers {
           trackedFileDiff(stat, sectionWithinLimit(sections[index] ?? "", req.maxBytesPerFile)),
         );
       }
-      if (!limits || !sections || (!cut && stats.length <= LIMITED_PER_FILE_READS)) {
+      const readEach =
+        !cut && sections?.length !== stats.length && stats.length <= LIMITED_PER_FILE_READS;
+      if (!limits || !sections || readEach) {
         return await readGitFiles(stats, readTrackedFile);
       }
       const matched = matchSectionsToFiles({
