@@ -9,6 +9,7 @@ import {
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
+import { accessNeededWording, approvalAccessMissing } from "@opengeni/react/approval-review-model";
 import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui";
 import {
   notificationPlainText,
@@ -28,6 +29,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { t } from "@opengeni/react/app/lib/console-text";
 import { Button } from "@opengeni/react/ui/button";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import {
@@ -398,7 +400,21 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
 
   const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
-      await context.client.sendApprovalDecision(item.workspaceId, inboxItemSessionId(item), {
+      const sessionId = inboxItemSessionId(item);
+      if (decision === "approve" && !item.serverQuestion) {
+        const missing = await approvalAccessMissing(context.client, {
+          workspaceId: item.workspaceId,
+          sessionId,
+          approvalId: item.sourceKey,
+        });
+        if (missing) {
+          // Its card in the chat asks the provider and approves in one press.
+          toast.info(accessNeededWording(t, missing).missingLine);
+          openSession(item);
+          return;
+        }
+      }
+      await context.client.sendApprovalDecision(item.workspaceId, sessionId, {
         approvalId: item.sourceKey,
         decision,
         // An MCP server's confirmation is answered for the question shown.

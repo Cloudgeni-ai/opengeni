@@ -251,8 +251,9 @@ export const timelineMessages = {
   "messageTimeline.workerReportedBack": "Worker reported back",
   "messageTimeline.workResumed": "work resumed",
   "messageTimeline.attemptFailedRetried": "Attempt failed · retried",
-  "messageTimeline.youAnswered": "You answered",
-  "messageTimeline.youLetTheAgentDecide": "You let the agent decide",
+  /** A person answered; the event does not say if it was the viewer. */
+  "messageTimeline.youAnswered": "Answered",
+  "messageTimeline.youLetTheAgentDecide": "Left to the agent",
   "timeline.activityRail.archived": "Archived.",
   "timeline.activityRail.brief": "Brief",
   "timeline.activityRail.decision": "Decision",

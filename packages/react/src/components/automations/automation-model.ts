@@ -30,6 +30,7 @@ import {
   formatRunTime,
   nextRuns,
   toScheduleSpec,
+  isKnownTimeZone,
   validateCadence,
   type CadenceScheduleSpec,
   type CadenceValue,
@@ -71,10 +72,16 @@ export function automationCadence(
   fallbackTimeZone: string = viewerTimeZone(),
 ): CadenceValue | null {
   if (schedule.type === "manual") return null;
+  // A one-time run happens at its instant whatever its zone, so one saved with
+  // a zone this runtime doesn't know is shown in the fallback zone.
+  const spec =
+    schedule.type === "once" && !isKnownTimeZone(schedule.timeZone)
+      ? { ...schedule, timeZone: fallbackTimeZone }
+      : schedule;
   try {
     return cadenceFromScheduleSpec(
-      schedule as unknown as CadenceScheduleSpec,
-      "timeZone" in schedule && schedule.timeZone ? schedule.timeZone : fallbackTimeZone,
+      spec as unknown as CadenceScheduleSpec,
+      "timeZone" in spec && spec.timeZone ? spec.timeZone : fallbackTimeZone,
     );
   } catch {
     return null;

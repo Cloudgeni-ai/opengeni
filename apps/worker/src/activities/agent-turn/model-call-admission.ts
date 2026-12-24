@@ -15,6 +15,22 @@ export function settlesAlongsideResponseItems(event: { type: string; data?: unkn
   );
 }
 
+/**
+ * The Responses adapter's raw copy of the terminal event, which it yields right
+ * after `response_done` and before the response's items. It brings nothing to
+ * store, so it does not end the items that commit with the response's usage.
+ */
+export function repeatsTerminalResponse(event: { type: string; data?: unknown }): boolean {
+  if (event.type !== "raw_model_stream_event") return false;
+  const { type, event: raw } = (event.data ?? {}) as {
+    type?: unknown;
+    event?: { type?: unknown };
+  };
+  return (
+    type === "model" && (raw?.type === "response.completed" || raw?.type === "response.incomplete")
+  );
+}
+
 // The items the SDK streams from a model response before any of its tools
 // run. Their events and pending-call receipts commit in the response's usage
 // transaction.

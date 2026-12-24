@@ -1802,7 +1802,8 @@ the Slack and Teams bots' reach, organization API keys and service accounts. It
 may always rename, narrow or revoke itself. A limited personal key or agent also
 manages only those workspaces, their members and budgets, and invites people
 only to them, as members. Console, tool servers, moving running chats,
-organization membership, and saving organization Skills and documents cover every
+organization membership, trusted sign-in issuers, rotating the organization's
+identity key, and saving organization Skills and documents cover every
 workspace, so they need a credential for every workspace. A person signed in,
 and a change they confirm in their own chat, are not limited this way. A chat
 message sent with a limited credential passes on neither app-action changes nor

@@ -87,6 +87,27 @@ export function temporalScheduleWriteFailure(error: unknown): unknown {
   return error;
 }
 
+// The years Temporal's server takes in a calendar spec.
+const TEMPORAL_CALENDAR_YEARS = { first: 2000, last: 2100 };
+
+/**
+ * What a failed Temporal write of `schedule` means. The client reports the
+ * server's "invalid schedule spec" as a bare TypeError, without its gRPC
+ * status. For a one-time run in a year Temporal can't take, that is the
+ * schedule's own fault (ScheduledTaskScheduleRejectedError). Any other error,
+ * including an unreachable Temporal for the same schedule, is returned as is.
+ */
+export function temporalScheduleSpecFailure(
+  error: unknown,
+  schedule: ScheduledTask["schedule"],
+): unknown {
+  if (!(error instanceof TypeError) || schedule.type !== "once") return error;
+  const year = new Date(schedule.runAt).getUTCFullYear();
+  return year < TEMPORAL_CALENDAR_YEARS.first || year > TEMPORAL_CALENDAR_YEARS.last
+    ? new ScheduledTaskScheduleRejectedError(error, { runYearOutOfRange: true })
+    : error;
+}
+
 type TemporalScheduleSyncDependencies = {
   db: Database;
   withDeadline<T>(deadline: number, work: () => Promise<T>): Promise<T>;
