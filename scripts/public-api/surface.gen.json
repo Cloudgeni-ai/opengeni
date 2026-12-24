@@ -29468,6 +29468,9 @@
         "$": "object",
         "$.alwaysOn": "boolean!",
         "$.canChange": "boolean!",
+        "$.chatsUsingIt": "object?",
+        "$.chatsUsingIt.count": "integer!",
+        "$.chatsUsingIt.working": "integer!",
         "$.connectorOff": "boolean?",
         "$.current": "boolean!",
         "$.name": "string!",
@@ -29781,6 +29784,7 @@
       "shape": {
         "$": "object",
         "$.expectedAuthorityEpoch": "integer?",
+        "$.explicitAllow": "const?=[\"true\"]",
         "$.mode": "ref(UserResourceGrantMode)!",
         "$.sharedOutputWarningVersion": "const!=[\"1\"]",
         "$.workspaceSharedAcknowledged": "boolean?"
@@ -34154,6 +34158,7 @@
         "$.queuedTurnBlocked": "boolean!",
         "$.queuedTurnNotApprovedHere": "boolean?",
         "$.sandboxId": "string!",
+        "$.turnedOffHere": "boolean?",
         "$.waitingMessages": "array?",
         "$.waitingMessages[]": "object",
         "$.waitingMessages[].isYou": "boolean!",
@@ -47839,6 +47844,7 @@
     },
     "@opengeni/react/machine-request-model": {
       "buildPersonalResourceAttachmentIntent": "value",
+      "explicitMachineConsent": "value",
       "isMachineComputeSelectable": "value",
       "isPersonalMachine": "value",
       "MachineMoveChat": "type",
