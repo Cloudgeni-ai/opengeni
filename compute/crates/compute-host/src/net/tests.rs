@@ -188,6 +188,18 @@ fn the_local_network_is_blocked_but_for_the_ports_a_host_lists() {
         "iifname \"tap0\" ip saddr 169.254.0.21 ip daddr 169.254.0.22 tcp dport 53 accept"
     ));
     assert!(rules.contains("oifname \"tap0\" ip saddr 169.254.0.22 ct state established accept"));
+    // Its refusals while no agent answers there are dropped before
+    // anything lets them out.
+    let output = &rules[rules.find("chain output {").unwrap()..];
+    let first_accepted = output.find("accept").unwrap();
+    for refusal in [
+        "icmp type destination-unreachable icmp code port-unreachable drop",
+        // Its own alone: port 53 of a blocked address is refused at once.
+        "ip saddr 169.254.0.22 tcp sport 53 tcp flags & (rst | ack) == rst | ack tcp sequence 0 drop",
+    ] {
+        let dropped = output.find(refusal).expect(refusal);
+        assert!(dropped < first_accepted, "{refusal}:\n{output}");
+    }
     // IPv4 TCP with IP options (CVE-2026-98432) is dropped before anything
     // in either chain accepts it, the name server's own port included.
     for chain in ["chain input {", "chain forward {"] {

@@ -93,7 +93,14 @@ pub struct SavedFiles {
     /// The stored image the disk was made from, if it was: a store may
     /// name the image's chunks where the disk still holds the same bytes.
     pub image: Option<ImageId>,
+    /// The chunks of the disk known without reading it, from
+    /// [`Store::unchanged_chunks`].
+    pub disk_chunks: Option<DiskChunks>,
 }
+
+/// Of each chunk of a disk, in order, its hash where that is known without
+/// reading it.
+pub type DiskChunks = Arc<Vec<Option<[u8; 32]>>>;
 
 /// Names one stored copy of a sandbox.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,6 +364,24 @@ pub trait Store: Send + Sync + 'static {
         files: &SavedFiles,
         cancel: &CancellationToken,
     ) -> impl Future<Output = Result<Archive, EngineError>> + Send;
+
+    /// The chunks of `disk`, which nothing writes to, that lie in the very
+    /// blocks the local file `image` holds there, so an archive of the disk
+    /// need not read them; `None` if there are none, or they cannot be told.
+    ///
+    /// `hold` keeps `image` on the host and is dropped once it is no longer
+    /// read, which may be after a cancelled call returned; `disk` is not
+    /// read after it did.
+    fn unchanged_chunks(
+        &self,
+        disk: &JailedFile,
+        image: &Path,
+        hold: impl Send + 'static,
+        cancel: &CancellationToken,
+    ) -> impl Future<Output = Option<DiskChunks>> + Send {
+        let _ = (disk, image, hold, cancel);
+        async { None }
+    }
 
     /// Whether the store still holds, intact, exactly the copy `receipt`
     /// names. Only `Ok(true)` permits deleting the local files.
@@ -993,6 +1018,7 @@ mod tests {
             memory: None,
             profile: None,
             image: None,
+            disk_chunks: None,
         };
         let store = Directory::new(dir.path().join("store"));
         let id: Id = "00000000000000000000000000000004".parse().unwrap();
@@ -1026,6 +1052,7 @@ mod tests {
             }),
             profile: None,
             image: None,
+            disk_chunks: None,
         };
         for (path, bytes) in [
             (files.disk.path(), &b"disk"[..]),
@@ -1075,6 +1102,7 @@ mod tests {
             }),
             profile: None,
             image: None,
+            disk_chunks: None,
         };
         fs::write(files.disk.path(), b"GOOD").unwrap();
         fs::write(&files.memory.as_ref().unwrap().state, b"state").unwrap();

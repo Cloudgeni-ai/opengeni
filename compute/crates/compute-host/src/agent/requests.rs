@@ -911,6 +911,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             | AfterReading::Claimed(..)
             | AfterReading::Fetch(..)
             | AfterReading::Sleep(..)
+            | AfterReading::Ready(..)
             | AfterReading::HandOff(..)
             | AfterReading::Grow(..) => None,
         });

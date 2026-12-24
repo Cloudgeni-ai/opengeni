@@ -20,6 +20,7 @@ Forward `/api/opengeni/v1/<path>` to `/v1/<path>` upstream, with the query strin
 | `GET access/me`                                           | Forward, then replace `workspaceGrants` with the user's grant for `{ws}` from `GET /v1/workspaces/{ws}/access/grant`, and drop `credential`.                                                                                                                                                                                                                             |
 | `GET inbox`, `PATCH inbox/items/{id}`                     | Forward as the user with `workspaceId={ws}` (replacing any the browser sent), so only this workspace's items are listed or changed.                                                                                                                                                                                                                                      |
 | `GET inbox/settings`, `PUT inbox/settings`                | Forward as the user, or refuse `PUT` if your product owns these settings.                                                                                                                                                                                                                                                                                                |
+| `GET billing/checkout/{id}`                               | Forward as the user with `accountId` set to the `accountId` of the user's grant for `{ws}` (replacing any the browser sent), so a credits purchase can be confirmed. Leave it out if your product sells no Opengeni credits.                                                                                                                                             |
 | Anything else                                             | 404.                                                                                                                                                                                                                                                                                                                                                                     |
 
 Narrow the surface with the organization key's permissions and each member's permissions first: a request made as a user holds only the permissions both hold. Refuse any further routes your product keeps closed with a 404.
@@ -27,12 +28,12 @@ Narrow the surface with the organization key's permissions and each member's per
 **If your server owns chat setup** (it builds the agent, tools and MCP servers for each chat), also:
 
 - accept only `initialMessage`, `idempotencyKey`, file `resources`, and (unless you fix the model) `model`, `reasoningEffort`, `latencyMode` on `POST workspaces/{ws}/sessions`, and build the rest of the request on the server with your [privacy settings](/integrate/users-and-tenants#choose-who-shares-chats);
-- refuse `PUT sessions/{sid}/{agent|tool-policy|skills|variable-sets|usage-limit|visibility}`, `POST sessions/{sid}/{active-sandbox|codex-account|forks}`, and `POST workspaces/{ws}/chat/completions`.
+- refuse `PUT sessions/{sid}/{agent|tool-policy|skills|usage-limit|visibility}`, `POST sessions/{sid}/{active-sandbox|codex-account|forks}`, and `POST workspaces/{ws}/chat/completions`.
 - refuse browser `GET sessions/{sid}/{configuration|model-context}` too. Set `Accept: application/json; opengeni-session=chat` on upstream requests yourself, regardless of browser headers. Session responses then omit operator instructions, skill bodies and the full tool catalog. Requests without this Accept preference retain their historical full payload for old clients. Authorized backend readers use `GET sessions/{sid}/configuration` with `sessions:control`.
 
 **Private chats' uploads.** On `POST workspaces/{ws}/files/uploads`, when your chats are private (the default), add `"scope": "personal"` to a body that has no `scope`, so the file stays with the user who uploaded it, as in the Opengeni web app. Keep a `scope` the browser sent; stock UIs send `personal` in a private chat and `workspace` in a shared one. With shared chats, forward the body unchanged.
 
-**Message rules** for `POST sessions/{sid}/events` (`user.message`), `steer` and `composer-draft/submit`: reject `mcpCredentialUpdates`, and always refuse `POST sessions/{sid}/mcp-credentials/rotate` and `session-imports` (imported history is stored as genuine transcript, so only your server may write it). If you fix the model, overwrite `model`, `reasoningEffort`, and `latencyMode` with your values rather than dropping them. Your server may add `modelContext` and `mcpCredentialUpdates` itself. The `modelContext` the browser sends on these bodies, and on each entry of `POST sessions/{sid}/realtime/{rid}/sync`, is the browser's unverified claim: validate, replace or drop it before forwarding if your product relies on it.
+**Message rules** for `POST sessions/{sid}/events` (`user.message`), `steer`, `composer-draft/submit` and `PUT sessions/{sid}/composer-draft`: reject `mcpCredentialUpdates` and any `resources` entry whose `kind` is not `file`. Reject `mcpCredentialUpdates` on approval decisions, human-input answers, `POST sessions/{sid}/retry` and `POST workspaces/{ws}/sessions` too. Always refuse `POST sessions/{sid}/mcp-credentials/rotate`, `POST sessions/{sid}/tool-event-bindings` and `session-imports` (imported history is stored as genuine transcript, so only your server may write it). On `POST workspaces/{ws}/sessions`, drop `agentOverrides`, and drop `agent` when it is a string or has a `ref`, so the browser cannot choose an organization agent. If you fix the model, overwrite `model`, `reasoningEffort`, and `latencyMode` with your values rather than dropping them. Your server may add `modelContext` and `mcpCredentialUpdates` itself. The `modelContext` the browser sends on these bodies, and on each entry of `POST sessions/{sid}/realtime/{rid}/sync`, is the browser's unverified claim: validate, replace or drop it before forwarding if your product relies on it.
 
 **Admitting work.** If your product bills, rate-limits or otherwise admits agent work, check every request that starts it: the messages above, approval decisions and human-input answers (`user.approvalDecision`, `user.humanInputResponse` on `events`), `POST sessions/{sid}/control` with `action: "resume"`, `POST sessions/{sid}/retry` (also drop its `model`, `reasoningEffort` and `latencyMode` if you fix the model), and `POST sessions/{sid}/queue/{turnId}/steer`. Key your own bookkeeping on the request's `clientEventId` (`idempotencyKey` on create): Opengeni accepts an action once per key and answers a repeat with the first outcome, so when the upstream call fails or answers 408 or 5xx you can safely send the same body once more.
 
@@ -84,7 +85,7 @@ If you embed `BrowserViewer` or `ComputerViewer`, serve the viewer and relay on 
 - Apply your CSRF protection to every method except GET and HEAD.
 - Cap request bodies you parse (1 MiB is plenty) and don't log bodies or keys.
 - Stream request bodies, responses and SSE unbuffered, and close the upstream request when the browser disconnects.
-- Store each tenant's workspace id. Create it once with `POST /v1/workspaces/external` (the SDK's `ensureWorkspace`). Users are added to it on their first request.
+- Store each tenant's workspace id. Create it once with `PUT /v1/workspaces/external` (the SDK's `ensureWorkspace`). Users are added to it on their first request.
 
 ## Django example
 
@@ -103,7 +104,8 @@ FORWARDED = {"content-type", "accept", "range", "if-none-match", "if-match",
              "if-modified-since", "last-event-id", "x-opengeni-api-contract",
              "x-opengeni-session-id", "x-opengeni-correlation-id"}
 # Routes your product keeps closed, matched after workspaces/{ws}/.
-REFUSED = [r"sessions/[^/]+/mcp-credentials/rotate", r"session-imports(/.*)?"]
+REFUSED = [r"sessions/[^/]+/mcp-credentials/rotate", r"sessions/[^/]+/tool-event-bindings",
+           r"session-imports(/.*)?"]
 RELAYED = {"content-length", "content-disposition", "content-range", "accept-ranges", "etag",
            "last-modified", "retry-after", "content-security-policy",
            "cross-origin-resource-policy"}
@@ -118,6 +120,12 @@ def upstream_headers(request, user_id):
         if name.lower() in FORWARDED or name.lower().startswith("x-opengeni-chunk-"):
             headers[name] = value
     return headers
+
+def private_json(data, status=200):
+    response = JsonResponse(data, status=status, safe=False)
+    response["Cache-Control"] = "no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
 
 def opengeni_proxy(request, rest):
     user = request.user  # your auth; CsrfViewMiddleware covers every unsafe method
@@ -142,13 +150,15 @@ def opengeni_proxy(request, rest):
         return JsonResponse({"error": {"code": "route_not_allowed"}}, status=404)
     body = request.body if request.method not in ("GET", "HEAD") else None
     # Apply the message rules here; if your server owns chat setup, build the
-    # full request for POST .../sessions. Scope workspaces and access/me to ws.
+    # full request for POST .../sessions.
     headers = upstream_headers(request, str(user.id))
+    if path == "workspaces":  # only this workspace, never the user's others
+        segments = ["workspaces", ws]
     url = f"{API}/v1/" + "/".join(urllib.parse.quote(s, safe="") for s in segments)
+    query = request.GET.copy()
     if path in ("config/client", "inbox") or path.startswith("inbox/items/"):
-        params = {**request.GET.dict(), "workspaceId": ws}
-    else:
-        params = request.GET
+        query["workspaceId"] = ws
+    params = query.urlencode()  # keeps repeated values
     if path.endswith("/stream"):
         client = httpx.Client(timeout=None)
         upstream = client.send(
@@ -168,6 +178,16 @@ def opengeni_proxy(request, rest):
         return response
     upstream = httpx.request(request.method, url, headers=headers, params=params,
                              content=body, timeout=60)
+    if path == "workspaces" and upstream.status_code in (200, 403, 404):
+        return private_json([upstream.json()] if upstream.status_code == 200 else [])
+    if path == "access/me" and upstream.status_code == 200:
+        grant = httpx.get(f"{API}/v1/workspaces/{ws}/access/grant", headers=headers, timeout=60)
+        if grant.status_code != 200:
+            return private_json(grant.json(), status=grant.status_code)
+        access = upstream.json()
+        access.pop("credential", None)
+        access["workspaceGrants"] = [grant.json()]
+        return private_json(access)
     if path == "config/client" and upstream.status_code == 200:
         config = upstream.json()
         config["apiContractRevision"] = request.headers.get(
@@ -175,7 +195,7 @@ def opengeni_proxy(request, rest):
         config["workspaceId"] = ws
         config.pop("artifacts", None)
         config.pop("sessionUsageLimits", None)
-        return JsonResponse(config)
+        return private_json(config)
     response = HttpResponse(upstream.content, status=upstream.status_code,
                             content_type=upstream.headers.get("content-type", "application/json"))
     for name, value in upstream.headers.items():

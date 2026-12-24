@@ -1,4 +1,5 @@
 import { CodexStreamingTerminalError } from "@opengeni/codex";
+import { XAI_STREAM_INTERRUPTED_CODE } from "@opengeni/xai-subscription";
 import { agentRunFailurePayload } from "../errors/failure-payload";
 import type { CodexSubscriptionCoreTurn } from "../turn-context";
 import { findInCauseChain, hasErrorCodeInCauseChain } from "./error-causes";
@@ -14,6 +15,7 @@ const INTERRUPTED_RESPONSE_CODES = new Set([
   "codex_response_timeout",
   "xai_response_stream_idle_timeout",
   "xai_hosted_tool_continuation_stalled",
+  XAI_STREAM_INTERRUPTED_CODE,
   "antigravity_stream_interrupted",
   "anthropic_stream_interrupted",
 ]);

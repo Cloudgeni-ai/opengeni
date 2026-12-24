@@ -27,7 +27,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{Delays, END_QUICKLY, Lab, NEVER, PAUSE_SOON, id, vm_name};
 
-fn config(sleep: SleepConfig) -> SandboxConfig {
+pub(super) fn config(sleep: SleepConfig) -> SandboxConfig {
     SandboxConfig {
         disk_mib: None,
         scratch_disk: false,
@@ -43,7 +43,7 @@ fn config(sleep: SleepConfig) -> SandboxConfig {
 }
 
 /// Two hosts keeping sandboxes in one store.
-async fn hosts() -> (Lab, Lab, PathBuf) {
+pub(super) async fn hosts() -> (Lab, Lab, PathBuf) {
     let a = Lab::root();
     let shelf = a.join("shelf");
     let one = Lab::start_stored(a, Arc::default(), Directory::new(&shelf)).await;
@@ -51,7 +51,7 @@ async fn hosts() -> (Lab, Lab, PathBuf) {
     (one, two, shelf)
 }
 
-fn code(reply: &Reply) -> Option<ErrorCode> {
+pub(super) fn code(reply: &Reply) -> Option<ErrorCode> {
     match reply {
         Reply::Error { code, .. } => Some(*code),
         _ => None,
@@ -66,13 +66,15 @@ fn ruling(id: Id, verdict: Verdict) -> Ruling {
     }
 }
 
-async fn hand_off(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
+pub(super) async fn hand_off(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
     lab.client
         .call(&Request::HandOff {
             id,
             owner_epoch,
             awake: false,
             keep_memory: false,
+            leaving: false,
+            once_stored: false,
         })
         .await
         .unwrap()
@@ -85,6 +87,8 @@ async fn hand_off_awake(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
             owner_epoch,
             awake: true,
             keep_memory: false,
+            leaving: false,
+            once_stored: false,
         })
         .await
         .unwrap()
@@ -97,6 +101,8 @@ async fn hand_off_keeping_memory(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
             owner_epoch,
             awake: false,
             keep_memory: true,
+            leaving: false,
+            once_stored: false,
         })
         .await
         .unwrap()
@@ -142,9 +148,14 @@ async fn a_sandbox_handed_off_by_one_host_wakes_on_another_with_its_files_and_pr
     );
     assert_eq!(code(&one.wake(sandbox).await), Some(ErrorCode::NotFound));
     assert_eq!(
-        code(&hand_off(&one, sandbox, 1).await),
+        hand_off(&one, sandbox, 1).await,
+        Reply::Done,
+        "asked again, it still vouches for the copy it stored"
+    );
+    assert_eq!(
+        code(&hand_off(&one, sandbox, 2).await),
         Some(ErrorCode::NotFound),
-        "done once it is gone"
+        "but for no other ownership's"
     );
 
     assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
@@ -490,7 +501,7 @@ async fn an_adopted_sandbox_keeps_the_length_of_the_disk_it_was_handed_off_with(
 
 /// Has `lab` adopt sandbox `id` under `owner_epoch` at the shape `config`
 /// gives, as after a resize, with the copy vouched for as whole or not.
-async fn adopt_as(
+pub(super) async fn adopt_as(
     lab: &Lab,
     id: Id,
     owner_epoch: u64,
@@ -1637,14 +1648,14 @@ async fn a_request_that_waited_past_its_admission_does_nothing() {
 }
 
 /// Permits enough for every claim or archive a test makes.
-const OPEN: usize = 1 << 20;
+pub(super) const OPEN: usize = 1 << 20;
 
 /// A store whose claims and archives each take a permit for good, so an
 /// adopt or a sleep to the store stays under way until the test adds one.
-struct Gated {
-    inner: Directory,
-    claims: Arc<Semaphore>,
-    archives: Arc<Semaphore>,
+pub(super) struct Gated {
+    pub(super) inner: Directory,
+    pub(super) claims: Arc<Semaphore>,
+    pub(super) archives: Arc<Semaphore>,
 }
 
 impl Store for Gated {

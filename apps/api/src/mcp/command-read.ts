@@ -11,16 +11,21 @@ export const COMMAND_WAIT_DEFAULT_SECONDS = 45;
 export const COMMAND_READ_DEFAULT_SECONDS = 30;
 /** Most commands one command_wait call can wait on together. */
 export const COMMAND_WAIT_MAX_COMMANDS = 8;
-/** Steer notice that rechecks `yieldTo` at once. */
-const YIELD_EVENT_TYPE = "session.control.steer_requested";
-const YIELD_RECHECK_MS = 5_000;
-/**
- * Durable state recheck without working live events, and once shortly after
- * the wait starts, in case an event passed while the subscription was opening.
- */
+/** Events after which a Steer may be waiting; they recheck `yieldTo` at once.
+ * The last covers an automation's next run that takes over its running turn. */
+const YIELD_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "session.control.steer_requested",
+  "session.queue.changed",
+  "system.update.pending",
+]);
+/** Durable rechecks without live events, and the first one of every wait: a
+ * subscription can reach the broker just after an event passed it. */
 const DURABLE_RECHECK_MS = 1_000;
-/** Safety recheck while live events work: they end the wait, not this. */
-const LIVE_SAFETY_RECHECK_MS = 5_000;
+const YIELD_RECHECK_MS = 5_000;
+/** Durable rechecks while live events arrive. Every settlement and every Steer
+ * publishes its event once committed, and the bus reports each gap in its
+ * delivery, so these cover only a publisher that died in between. */
+const LIVE_RECHECK_MS = 10_000;
 
 type CommandReadShape = { terminal: boolean; chunks: unknown[]; hasMore?: boolean };
 
@@ -28,17 +33,19 @@ type WaitControls = {
   waitSeconds?: number;
   maxOutputBytes?: number | undefined;
   signal?: AbortSignal;
-  subscribe: (onEvents: (events: SessionEvent[]) => void) => Promise<() => void>;
-  /**
-   * Rechecks at once when the bus has recovered from a gap in which events may
-   * have been lost. Without it, live events alone are not relied on and the
-   * durable state is rechecked every second.
-   */
+  /** `onTerminated` is called when live events stop before the unsubscribe. */
+  subscribe: (
+    onEvents: (events: SessionEvent[]) => void,
+    onTerminated: () => void,
+  ) => Promise<() => void>;
+  /** Live events may have been missed (a reconnect or a broker route change):
+   * the wait reads durable state again. Returns the function that stops it.
+   * Without it, a wait cannot tell and rechecks every second. */
   subscribeRecovery?: ((onRecovery: () => void) => () => void) | undefined;
   /**
    * Ends the wait early with the ordinary current read when true, for example
    * once a Steer waits for the caller's turn. Checked at the start, on each
-   * Steer notice and at most every few seconds; the command keeps running.
+   * Steer notice or recovery and every few seconds; the command keeps running.
    */
   yieldTo?: (() => Promise<boolean>) | undefined;
   /**
@@ -74,9 +81,8 @@ function validateWaitControls(input: {
  * alone does not end the wait: the read that follows returns the start and end
  * of everything produced meanwhile. Notifications are only wake hints; settled
  * state always comes from `isTerminal`, which reads durable state. Subscribing
- * before the first check closes the finish/subscription race. A hint lost while
- * the bus was away is covered by its recovery notice, any other by the periodic
- * recheck.
+ * before the first check closes the finish/subscription race; a recovery
+ * signal and the periodic recheck cover lost hints.
  */
 async function waitForCommands(
   input: WaitControls & {
@@ -91,12 +97,12 @@ async function waitForCommands(
   const pending = new Set(input.commandIds);
   let unsubscribe: (() => void) | undefined;
   let unsubscribeRecovery: (() => void) | undefined;
-  let rechecks = 0;
   let wake: (() => void) | undefined;
   let changed = false;
   let liveFanout = true;
   let yieldDue = input.yieldTo !== undefined;
   let yieldCheckedAt = 0;
+  let recheckedOnce = false;
   const notify = () => {
     changed = true;
     wake?.();
@@ -104,28 +110,35 @@ async function waitForCommands(
   const ended = () => input.signal?.aborted === true || input.drain?.aborted === true;
   input.signal?.addEventListener("abort", notify);
   input.drain?.addEventListener("abort", notify);
+  const recheckAll = () => {
+    yieldDue = input.yieldTo !== undefined;
+    notify();
+  };
   try {
     try {
-      unsubscribeRecovery = input.subscribeRecovery?.(() => {
-        yieldDue = input.yieldTo !== undefined;
-        notify();
-      });
-      unsubscribe = await input.subscribe((events) => {
-        if (
-          events.some(
-            (event) =>
-              event.type === "session.command.finished" &&
-              event.payload !== null &&
-              typeof event.payload === "object" &&
-              watched.has(String((event.payload as Record<string, unknown>).commandId)),
+      unsubscribeRecovery = input.subscribeRecovery?.(recheckAll);
+      unsubscribe = await input.subscribe(
+        (events) => {
+          if (
+            events.some(
+              (event) =>
+                event.type === "session.command.finished" &&
+                event.payload !== null &&
+                typeof event.payload === "object" &&
+                watched.has(String((event.payload as Record<string, unknown>).commandId)),
+            )
           )
-        )
-          notify();
-        if (input.yieldTo && events.some((event) => event.type === YIELD_EVENT_TYPE)) {
-          yieldDue = true;
-          notify();
-        }
-      });
+            notify();
+          if (input.yieldTo && events.some((event) => YIELD_EVENT_TYPES.has(event.type))) {
+            yieldDue = true;
+            notify();
+          }
+        },
+        () => {
+          liveFanout = false;
+          recheckAll();
+        },
+      );
     } catch {
       liveFanout = false;
     }
@@ -136,8 +149,12 @@ async function waitForCommands(
       }
       const settled =
         input.waitFor === "all" ? pending.size === 0 : pending.size < input.commandIds.length;
+      const live = liveFanout && unsubscribeRecovery !== undefined;
       let yielded = false;
-      if (input.yieldTo && (yieldDue || Date.now() - yieldCheckedAt >= YIELD_RECHECK_MS)) {
+      if (
+        input.yieldTo &&
+        (yieldDue || Date.now() - yieldCheckedAt >= (live ? LIVE_RECHECK_MS : YIELD_RECHECK_MS))
+      ) {
         yieldDue = false;
         yieldCheckedAt = Date.now();
         yielded = await input.yieldTo();
@@ -146,10 +163,8 @@ async function waitForCommands(
         return { liveFanout, yielded };
       }
       if (changed) continue;
-      const recheckMs =
-        liveFanout && unsubscribeRecovery && rechecks++ > 0
-          ? LIVE_SAFETY_RECHECK_MS
-          : DURABLE_RECHECK_MS;
+      const recheckMs = live && recheckedOnce ? LIVE_RECHECK_MS : DURABLE_RECHECK_MS;
+      recheckedOnce = true;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(
           () => {

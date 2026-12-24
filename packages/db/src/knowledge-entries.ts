@@ -1388,24 +1388,3 @@ export async function confirmLegacyInstruction(
     return AgentInstructionReceipt.parse(row?.receipt);
   });
 }
-
-/** Protocol recovery runs before the model, including when the retired tool is no longer selected. */
-export async function recoverLegacyKnowledgeConfirmations(db: Database, context: KnowledgeContext) {
-  if (context.actor.kind !== "agent")
-    throw new Error("Confirmation recovery requires an exact attempt");
-  return inKnowledgeContext(db, context, async (tx) => {
-    const [row] = await rawRows<{ result: unknown }>(
-      tx,
-      sql`SELECT knowledge_entry_confirm_legacy(
-      ${context.accountId}::uuid,${context.workspaceId}::uuid,${JSON.stringify(context.actor)}::jsonb,
-      '{"operation":"recover"}'::jsonb) AS result`,
-    );
-    return z
-      .object({
-        receipts: z.array(KnowledgeEntryWriteReceipt),
-        instructionReceipts: z.array(AgentInstructionReceipt),
-        unavailable: z.number().int().nonnegative(),
-      })
-      .parse(row?.result);
-  });
-}

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
+  RUNNING_TURN_CHECK_INTERVAL_MS,
   TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS,
   TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS,
 } from "@opengeni/core";
@@ -8,10 +9,13 @@ import type { EventBus } from "@opengeni/events";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import type { Context } from "@temporalio/activity";
 import { shareSessionLiveEvents } from "../src/activities/session-live-events";
+import type { RunningTurnChecks } from "../src/activities/running-turn-checks";
 import { createTurnHeartbeat } from "../src/activities/turn-heartbeat";
 
 const FAST = TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS;
-const SLOW = TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS;
+/** The rate of a turn no shared check vouches for. */
+const SLOW = RUNNING_TURN_CHECK_INTERVAL_MS;
+const ALIVE = TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS;
 const ids = { workspaceId: "ws", sessionId: "session", attemptId: "attempt" };
 
 const restores: Array<() => void> = [];
@@ -85,7 +89,59 @@ async function listening(options: { timeoutMs?: number } = {}) {
   };
 }
 
+/** A shared check driven by hand. */
+function sharedCheck() {
+  const state = { current: true, closed: false, ended: () => {} };
+  return {
+    state,
+    checks: {
+      watch: (_turn: unknown, listener: { onEnded?: () => void }) => {
+        state.ended = () => {
+          state.current = false;
+          listener.onEnded?.();
+        };
+        return { current: () => state.current, close: () => (state.closed = true) };
+      },
+    } as unknown as RunningTurnChecks,
+  };
+}
+
 describe("turn heartbeat", () => {
+  test("only shows it is alive while live events and the shared check both watch", async () => {
+    const h = await listening({ timeoutMs: 120_000 });
+    const { state, checks } = sharedCheck();
+    h.heartbeat.checkWith(checks, { accountId: "account", ...ids });
+    h.pass(30_000);
+    expect(h.pass(120_000)).toBe(120_000 / ALIVE);
+
+    // An announcement is still answered at once.
+    const before = h.beats.length;
+    await h.publish(interruption("turn.superseded"));
+    expect(h.beats.length).toBe(before + 1);
+    expect(h.pass(3_000)).toBe(3_000 / FAST);
+    h.pass(60_000);
+    expect(h.pass(120_000)).toBe(120_000 / ALIVE);
+
+    // A check that fails or stalls hands its part back to the heartbeat.
+    state.current = false;
+    h.pass(SLOW);
+    expect(h.pass(30_000)).toBe(30_000 / SLOW);
+
+    h.heartbeat.close();
+    expect(state.closed).toBe(true);
+  });
+
+  test("beats at once and fast when the shared check finds the turn ended", async () => {
+    const h = await listening({ timeoutMs: 120_000 });
+    const { state, checks } = sharedCheck();
+    h.heartbeat.checkWith(checks, { accountId: "account", ...ids });
+    h.pass(60_000);
+    const before = h.beats.length;
+    state.ended();
+    expect(h.beats.length).toBe(before + 1);
+    expect(h.pass(3_000)).toBe(3_000 / FAST);
+  });
+
   test("beats fast until live events are connected, then slowly", async () => {
     const h = harness();
     h.heartbeat.run({ phase: "starting" });

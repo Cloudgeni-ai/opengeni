@@ -27,8 +27,13 @@ export const HostMcpBindingDefinition = /* @__PURE__ */ defineSchema(() =>
         .url()
         .max(4096)
         .refine((value) => {
-          const url = new URL(value);
-          return url.protocol === "https:" && !url.username && !url.password && !url.hash;
+          // Zod runs this check even when `.url()` already refused the value.
+          try {
+            const url = new URL(value);
+            return url.protocol === "https:" && !url.username && !url.password && !url.hash;
+          } catch {
+            return false;
+          }
         }, "Host binding requires an HTTPS destination without userinfo or fragment")
         .transform((value) => new URL(value).toString()),
       connectionRef: McpServerConnectionRef,

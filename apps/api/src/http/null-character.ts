@@ -35,7 +35,7 @@ export async function nullCharacterHttpError(
 }
 
 /** The two ways PostgreSQL refuses a null character, found through a bounded cause chain. */
-function isNullCharacterRejection(error: unknown): boolean {
+export function isNullCharacterRejection(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current instanceof Error; depth += 1) {
     const code = (current as { code?: unknown }).code;

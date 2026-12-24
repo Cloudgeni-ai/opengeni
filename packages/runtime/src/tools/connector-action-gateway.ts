@@ -52,25 +52,24 @@ export function installAttemptConnectorActionGatewayLifecycle(
     calls.set(identity.toolName, check);
   };
   return definitions.map((definition) => {
-    const binding = byIdentity.get(toolIdentityKey(definition.identity));
-    const config = registry.get(definition.identity.serverId);
-    const legacyMcpApproval =
-      Boolean(config) && !config!.connectionRef && definition.approval === "human";
+    // The checks below hold these parts, never the definition itself, so its
+    // copy from before this layer is freed.
+    const { identity, modelName, title, inputSchema, approval } = definition;
+    const binding = byIdentity.get(toolIdentityKey(identity));
+    const config = registry.get(identity.serverId);
+    const legacyMcpApproval = Boolean(config) && !config!.connectionRef && approval === "human";
     const workspaceConnectorPolicy = Boolean(
       connectorActionPolicy && config && connectorPolicyGoverns(config.id),
     );
     if (!binding && !config?.connectionRef && !legacyMcpApproval && !workspaceConnectorPolicy) {
       // No ledger checks it: it runs unless it asks a person itself.
-      if (definition.approval === "none") direct(definition.identity, () => "runs");
+      if (approval === "none") direct(identity, () => "runs");
       return definition;
     }
     if (definition.lifecycle) {
-      throw new Error(`Connector action tool already owns a lifecycle: ${definition.modelName}`);
+      throw new Error(`Connector action tool already owns a lifecycle: ${modelName}`);
     }
-    const onlyReads = bridgeListsOnlyReads?.(
-      definition.identity.serverId,
-      definition.identity.toolName,
-    )
+    const onlyReads = bridgeListsOnlyReads?.(identity.serverId, identity.toolName)
       ? { onlyReads: true as const }
       : {};
     const call = binding
@@ -87,60 +86,50 @@ export function installAttemptConnectorActionGatewayLifecycle(
             return {
               approvalId,
               connectionId,
-              serverId: definition.identity.serverId,
-              toolName: definition.identity.toolName,
+              serverId: identity.serverId,
+              toolName: identity.toolName,
               arguments: arguments_,
-              actionName: toolPolicyActionName(
-                definition.identity.toolName,
-                definition.inputSchema,
-                arguments_,
-              ),
-              defaultDecision: definition.approval === "human" ? "ask" : "allow",
+              actionName: toolPolicyActionName(identity.toolName, inputSchema, arguments_),
+              defaultDecision: approval === "human" ? "ask" : "allow",
               ...onlyReads,
             };
           }
         : (approvalId: string, arguments_: unknown): ConnectorActionToolCall => ({
             approvalId,
             connectionId: sessionMcpApprovalConnectionId(config!.id, config!.url),
-            serverId: definition.identity.serverId,
-            toolName: definition.identity.toolName,
+            serverId: identity.serverId,
+            toolName: identity.toolName,
             arguments: arguments_,
-            actionName: toolPolicyActionName(
-              definition.identity.toolName,
-              definition.inputSchema,
-              arguments_,
-            ),
+            actionName: toolPolicyActionName(identity.toolName, inputSchema, arguments_),
             ...(legacyMcpApproval ? { approvalMode: "session_mcp" as const } : {}),
             defaultDecision: legacyMcpApproval ? "ask" : "allow",
             ...onlyReads,
           });
-    direct(definition.identity, call);
+    direct(identity, call);
     return {
       ...definition,
       // Argument-sensitive preparation decides approval for every attempt transport.
-      approval: connectorActionPolicy ? "policy" : definition.approval,
+      approval: connectorActionPolicy ? "policy" : approval,
       lifecycle: connectorActionGatewayLifecycle({
-        modelName: definition.modelName,
-        ...(reviewReaders?.get(definition.identity.serverId)
+        modelName,
+        ...(reviewReaders?.get(identity.serverId)
           ? {
-              readReview: reviewReaders.get(definition.identity.serverId)!,
+              readReview: reviewReaders.get(identity.serverId)!,
               readCall: (approvalId: string, name: string, args: Record<string, unknown>) =>
-                directCalls.get(definition.identity.serverId)?.get(name)?.(approvalId, args),
+                directCalls.get(identity.serverId)?.get(name)?.(approvalId, args),
             }
           : {}),
         call: (approvalId, arguments_) => ({
           ...call(approvalId, arguments_),
-          reviewContext: toolReviewContextFromSchema(definition.inputSchema, {
+          reviewContext: toolReviewContextFromSchema(inputSchema, {
             kind:
               config && isOfficialGmailMcpConfig(config.url ?? "", config.connectionRef)
                 ? "gmail"
                 : "generic",
-            ...(definition.title ? { title: definition.title } : {}),
-            ...(accountLabels?.get(definition.identity.serverId)
+            ...(title ? { title } : {}),
+            ...(accountLabels?.get(identity.serverId)
               ? {
-                  accountLabel: mcpAccountRouteReviewLabel(
-                    accountLabels.get(definition.identity.serverId)!,
-                  ),
+                  accountLabel: mcpAccountRouteReviewLabel(accountLabels.get(identity.serverId)!),
                 }
               : {}),
           }),
