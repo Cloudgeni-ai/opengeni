@@ -1,8 +1,12 @@
 // Provider vault links (W5, 0739 W5 section): link_provider_vault and
 // provider_vault_sync_target as the application role, plus the mirror and
-// sync-status routines they feed.
+// sync-status routines they feed. The routines run as a restricted owner, so
+// row security applies to them as in production.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  acquireRestrictedRuntimeTestDatabase,
+  type RestrictedRuntimeTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import {
   createConnection,
   createDb,
@@ -24,17 +28,17 @@ import { upsertProviderVaultItems } from "./helpers/workspace-rows";
 setDefaultTimeout(180_000);
 
 const key = Buffer.alloc(32, 9);
-let shared: SharedTestDatabase | null = null;
+let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
 
 beforeAll(async () => {
-  shared = await acquireSharedTestDatabase("vaults-provider-links");
+  shared = await acquireRestrictedRuntimeTestDatabase("vaults-provider-links");
   if (!shared) {
     if (process.env.OPENGENI_REQUIRE_REAL_DB === "1")
       throw new Error("Real PostgreSQL is required");
     return;
   }
-  client = createDb(shared.appUrl, { max: 4 });
+  client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
 }, 180_000);
 
 afterAll(async () => {
@@ -70,7 +74,7 @@ async function world() {
     workspaceId: workspace.id,
     subjectId,
   };
-  const connection = async (personal: boolean) =>
+  const connection = async (personal: boolean, ownership?: "organization") =>
     await createConnection(db, {
       accountId,
       workspaceId: workspace.id,
@@ -80,7 +84,11 @@ async function world() {
       credentialEncrypted: encryptEnvironmentValue(key, JSON.stringify({ token: "redacted" })),
       grantedScopes: [],
       expiresAt: null,
-      metadata: { credentialRole: "onepassword_service_account", planTier: "family" },
+      metadata: {
+        credentialRole: "onepassword_service_account",
+        planTier: "family",
+        ...(ownership ? { ownership } : {}),
+      },
       createdBySubjectId: subjectId,
     });
   return { db, accountId, subjectId, workspaceId: workspace.id, context, connection };
@@ -279,6 +287,54 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         }),
         "vault_permission_denied",
       );
+    });
+
+    test("links an organization vault through an organization connection", async () => {
+      const w = await world();
+      const connection = await w.connection(false, "organization");
+      const linked = await linkProviderVault(w.db, w.context, {
+        ownerKind: "organization",
+        name: "Company",
+        source: "onepassword",
+        providerConnectionId: connection.id,
+        providerVaultRef: "vaultorg001",
+        mode: "read_only",
+        allowOrganization: true,
+      });
+      expect(linked).toMatchObject({
+        ownerKind: "organization",
+        providerConnectionId: connection.id,
+      });
+    });
+
+    test("a link waits for a workspace deletion without blocking it", async () => {
+      const w = await world();
+      const connection = await w.connection(false);
+      let linking!: Promise<unknown>;
+      // The deletion holds the workspace row before it removes the connection.
+      await shared!.admin.begin(async (tx) => {
+        await tx`select id from workspaces where id = ${w.workspaceId} for update`;
+        linking = linkProviderVault(w.db, w.context, {
+          ownerKind: "workspace",
+          name: "Too late",
+          source: "onepassword",
+          providerConnectionId: connection.id,
+          providerVaultRef: "vaultlate01",
+          mode: "read_only",
+        });
+        linking.catch(() => undefined);
+        for (let attempt = 0; ; attempt += 1) {
+          const waiting = await shared!.admin`
+            select 1 from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+              and query ilike '%link_provider_vault%'`;
+          if (waiting.length > 0) break;
+          if (attempt === 200) throw new Error("the link did not wait");
+          await Bun.sleep(25);
+        }
+        await tx`delete from connections where id = ${connection.id}`;
+      });
+      await expectVaultError(linking, "vault_not_found");
     });
 
     test("links cloud secret stores read-only through their own connections", async () => {
