@@ -1709,15 +1709,38 @@ whose access is one workspace. Such a token's `api_keys:manage` and
 for workspace keys), so it gives no key those powers. An agent or personal key
 acting as such a person also stays within its own access setting. A change never takes away what the
 key already had, but it can't reach further than before, so renaming or
-narrowing a key always works. If the key's access (or its holder's role)
+narrowing a key works, unless the caller is itself limited to selected
+workspaces and the key reaches others. If the key's access (or its holder's role)
 changes while the server checks an update, the update is refused with 409;
 retrying it checks again. The refusal (403)
 names what was withheld. Anything holding the owner's literal `account:admin`
 (the owner signed in, and agents given the owner's administration, which
-setup flows use to mint full keys) and organization keys are unaffected; the
-owner's personal key or connected agent without it stays within its own
-access setting: an explicit key keeps its exact policy
+setup flows use to mint full keys) gives any permission, but an agent or
+personal key limited to selected workspaces gives it only to keys for those
+workspaces, never a full key. An organization key changes other keys the same
+way: one limited to selected workspaces changes only keys that stay in them. The
+owner's personal key or connected agent without `account:admin` stays within
+its own access setting: an explicit key keeps its exact policy
 ceiling, and a full key holds key administration only the owner gives.
+
+A credential limited to selected workspaces (an organization key, a personal
+key or a connected agent) stays inside them on organization routes too
+(`credentialWorkspaceLimit` in `@opengeni/core`). It changes only what reaches
+no further than those workspaces, both before and after the change: webhooks,
+credential providers, connectors, model connection access, organization vaults,
+the Slack and Teams bots' reach, organization API keys and service accounts. It
+may always rename, narrow or revoke itself. A limited personal key or agent also
+manages only those workspaces, their members and budgets, and invites people
+only to them, as members. Console, tool servers, moving running chats,
+organization membership, and saving organization Skills and documents cover every
+workspace, so they need a credential for every workspace. A person signed in,
+and a change they confirm in their own chat, are not limited this way. A chat
+message sent with a limited credential passes on neither app-action changes nor
+organization administration.
+
+Organization settings that aren't about which workspaces something reaches
+(name, retention, privacy, residency, single sign-on, model providers) follow
+organization administration alone, as does saving organization Knowledge entries.
 
 A chat agent's token carries the chat's permissions to organization routes
 too, so organization powers in a chat's agent permissions (`account:read`,
