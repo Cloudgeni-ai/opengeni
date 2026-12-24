@@ -89,6 +89,8 @@ const BOUNDED_PRODUCER = [
   "        if cancelled(): raise SystemExit(75)",
   "        return time.monotonic() >= deadline",
   "    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(number, told_to_stop)",
+  // If the sandbox ignores it, the results of the processes below are lost.
+  "    signal.signal(signal.SIGCHLD, signal.SIG_DFL)",
   "    try:",
   "        if interrupted(): return 0, 'time'",
   "        running = True",

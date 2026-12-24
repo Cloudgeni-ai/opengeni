@@ -35,8 +35,9 @@ export function sectionWithinLimit(section: string, maxBytes: number): string | 
 }
 
 /** The files of a patch that may lack some of the listed files, found by their
- * header. Expects Git's standard `a/` and `b/` prefixes. A file with changed
- * lines but no section in a complete patch is null: it must be read alone. */
+ * header. Expects Git's standard `a/` and `b/` prefixes. Null means the file
+ * must be read alone: the patch is complete, but has no lines for the file or
+ * other lines than Git counted. */
 export function matchSectionsToFiles(input: {
   stats: readonly NumstatEntry[];
   sections: readonly string[];
@@ -62,23 +63,35 @@ export function matchSectionsToFiles(input: {
       const hasLines = !stat.binary && stat.additions + stat.deletions > 0;
       return hasLines ? null : trackedFileDiff(stat, "", status);
     }
-    const cut = input.patchCut && own.length === 1 && isHalfOfTypeChange(own[0]!, stat);
-    const whole =
-      !cut && own.every((section) => sectionWithinLimit(section, Infinity) !== null)
-        ? own.join("")
-        : null;
-    return trackedFileDiff(
+    const whole = own.every((section) => sectionWithinLimit(section, Infinity) !== null)
+      ? own.join("")
+      : null;
+    const file = trackedFileDiff(
       stat,
       whole === null ? null : sectionWithinLimit(whole, input.maxBytesPerFile),
       status,
     );
+    if (file.truncated || file.isBinary || hasCountedLines(stat, own)) return file;
+    return input.patchCut ? trackedFileDiff(stat, null, status) : null;
   });
 }
 
-/** A type change is a deletion followed by an addition. The deletion alone
- * looks like a whole file, except that lines were also added. */
-function isHalfOfTypeChange(section: string, stat: NumstatEntry): boolean {
-  return stat.additions > 0 && parseUnifiedPatch(section).status === "deleted";
+/** Whether the sections hold exactly the lines Git counted for the file. They hold
+ * fewer when half of a type change was cut, and more when a custom diff command
+ * printed the next file without a header. */
+function hasCountedLines(stat: NumstatEntry, sections: readonly string[]): boolean {
+  let additions = 0;
+  let deletions = 0;
+  // One at a time: joined, the second header would count as changed lines.
+  for (const hunk of sections.flatMap((section) => parseUnifiedPatch(section).hunks)) {
+    const added = hunk.lines.filter((line) => line.type === "add").length;
+    const deleted = hunk.lines.filter((line) => line.type === "del").length;
+    const context = hunk.lines.length - added - deleted;
+    if (context + added > hunk.newLines || context + deleted > hunk.oldLines) return false;
+    additions += added;
+    deletions += deleted;
+  }
+  return additions === stat.additions && deletions === stat.deletions;
 }
 
 const QUOTED_CHARACTERS: Record<string, string> = {

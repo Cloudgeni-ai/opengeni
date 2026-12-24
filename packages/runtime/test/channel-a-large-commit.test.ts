@@ -283,6 +283,52 @@ test("an external diff without file headers still shows each file's lines", asyn
   expect(shown.files.every((file) => file.hunks[0]?.lines.length === 1)).toBe(true);
 }, 60_000);
 
+test("a custom diff command without headers does not add its lines to another file", async () => {
+  const files = (content: string) =>
+    Array.from({ length: 150 }, (_, index) => ({
+      path: `f${String(index).padStart(3, "0")}.${index % 10 === 5 ? "lock" : "txt"}`,
+      content: `${content} ${index}\n`,
+    }));
+  const repo = repository(files("old"), files("new"));
+  writeFileSync(join(repo, ".git/info/attributes"), "*.lock diff=lock\n");
+  const script = join(temporary("bin"), "diff");
+  for (const output of [`diff -u "$2" "$5"`, `printf '  > a note\\n'`]) {
+    writeFileSync(script, `#!/bin/sh\n${output}\nexit 0\n`);
+    chmodSync(script, 0o755);
+    Bun.spawnSync(["git", "config", "diff.lock.command", script], { cwd: repo });
+    const shown = (await viewer(repo).show()).files;
+    expect(shown).toHaveLength(150);
+    for (const [index, file] of shown.entries()) {
+      if (file.path.endsWith(".lock")) continue;
+      expect(file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.text))).toEqual([
+        `old ${index}`,
+        `new ${index}`,
+      ]);
+    }
+  }
+}, 60_000);
+
+test("a commit opens where child-exit signals are ignored", async () => {
+  const result = Bun.spawnSync(
+    [
+      "python3",
+      "-c",
+      "import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); os.execv('/bin/bash', ['/bin/bash', '-c', sys.argv[1]])",
+      gitCommandCapture({
+        name: "opengeni-git-capture-sigchld",
+        action: "capture",
+        command: "git diff HEAD^ HEAD",
+        maxBytes: 10_000,
+        chunkBytes: 10_000,
+        bounded: { seconds: 60 },
+      }),
+    ],
+    { cwd: three(), env: { ...process.env, TMPDIR: temporary("spool") } },
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("__OPENGENI_GIT_CHUNK_V1__\t0\t");
+}, 20_000);
+
 test("Git stops when its capture is killed without warning", async () => {
   const git = stallingGit();
   const child = Bun.spawn(
