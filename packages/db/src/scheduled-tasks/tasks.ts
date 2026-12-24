@@ -383,14 +383,16 @@ export async function updateScheduledTask(
   workspaceId: string,
   taskId: string,
   input: UpdateScheduledTaskInput,
+  /**
+   * Given the task as this update found it, under its lock. What undoes a
+   * refused edit has to start from there: someone may have changed the task
+   * after the caller read it, for example who can see it.
+   */
+  restoreState?: { task: ScheduledTask },
 ): Promise<ScheduledTask> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [previousLinkRevision] = await scopedDb
-      .select({
-        authorityRevision: schema.scheduledTasks.authorityRevision,
-        executionDigest: schema.scheduledTasks.executionDigest,
-        creatorFirstPartyMcpTools: schema.scheduledTasks.creatorFirstPartyMcpTools,
-      })
+      .select()
       .from(schema.scheduledTasks)
       .where(
         and(
@@ -406,6 +408,8 @@ export async function updateScheduledTask(
     ) {
       throw new ScheduledTaskHeadChangedError();
     }
+    if (restoreState && previousLinkRevision)
+      restoreState.task = mapScheduledTask(previousLinkRevision);
     if (input.creatorFirstPartyPolicy && !previousLinkRevision?.creatorFirstPartyMcpTools) {
       throw new Error("only an agent-created scheduled task has a creator tool policy to refresh");
     }

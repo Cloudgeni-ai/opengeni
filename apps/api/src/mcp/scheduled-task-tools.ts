@@ -543,7 +543,7 @@ export function registerScheduledTaskTools(
           }),
         );
       }
-      const task = await updateScheduledTaskForApi(deps.db, grant, id, update);
+      const task = await updateScheduledTaskForApi(deps.db, grant, id, update, previous);
       const sync = await syncScheduledTaskChange(previous, task);
       if ("failure" in sync) return sync.failure;
       return json(
@@ -584,8 +584,8 @@ export function registerScheduledTaskTools(
       }
       const previous: ScheduledTaskRestoreState = { task: existing };
       const task = scheduledTaskTogglesAsAdmin(viewer, existing)
-        ? await pauseScheduledTaskAsAdmin(deps.db, grant, existing)
-        : await updateScheduledTaskForApi(deps.db, grant, id, { status: "paused" });
+        ? await pauseScheduledTaskAsAdmin(deps.db, grant, existing, previous)
+        : await updateScheduledTaskForApi(deps.db, grant, id, { status: "paused" }, previous);
       const sync = await syncScheduledTaskChange(previous, task);
       if ("failure" in sync) return sync.failure;
       return json(
@@ -616,7 +616,13 @@ export function registerScheduledTaskTools(
       // Admins resume what they may pause; editing and running stay with the owner.
       const viewer = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
       if (scheduledTaskTogglesAsAdmin(viewer, existing)) {
-        const task = await resumeScheduledTaskAsAdmin(deps.db, grant, existing, deps.settings);
+        const task = await resumeScheduledTaskAsAdmin(
+          deps.db,
+          grant,
+          existing,
+          deps.settings,
+          previous,
+        );
         const sync = await syncScheduledTaskChange(previous, task);
         if ("failure" in sync) return sync.failure;
         return json(
@@ -640,7 +646,7 @@ export function registerScheduledTaskTools(
         sessionAuthorization: deps.sessionAuthorization,
         authorizationSurface: "first_party_mcp",
       });
-      const task = await updateScheduledTaskForApi(deps.db, grant, id, update);
+      const task = await updateScheduledTaskForApi(deps.db, grant, id, update, previous);
       const sync = await syncScheduledTaskChange(previous, task);
       if ("failure" in sync) return sync.failure;
       return json(

@@ -250,6 +250,7 @@ describe("lossless scheduled-task model updates", () => {
       grant,
       task.id,
       await validate({ ...task.agentConfig, resources }),
+      null,
     );
     expect(saved.agentConfig).toMatchObject({
       ...task.agentConfig,
@@ -281,7 +282,7 @@ describe("lossless scheduled-task model updates", () => {
       existing: task,
       payload: UpdateScheduledTaskRequest.parse({ pinnedAccounts: [account] }),
     });
-    const saved = await updateScheduledTaskForApi(client.db, grant, task.id, update);
+    const saved = await updateScheduledTaskForApi(client.db, grant, task.id, update, null);
     expect(saved.agentConfig.pinnedAccounts).toEqual([account]);
     expect(saved.agentConfig.tools).toEqual(task.agentConfig.tools);
     expect(saved.reusableSessionId).toBe(session.id);
@@ -316,6 +317,7 @@ describe("lossless scheduled-task model updates", () => {
       grant,
       task.id,
       await validate("new_session_per_run"),
+      null,
     );
     expect(saved).toMatchObject({
       runMode: "new_session_per_run",
@@ -378,7 +380,7 @@ describe("lossless scheduled-task model updates", () => {
           ...(session ? { targetSessionId: session.id } : {}),
         }),
       });
-      const saved = await updateScheduledTaskForApi(client.db, grant, task.id, update);
+      const saved = await updateScheduledTaskForApi(client.db, grant, task.id, update, null);
       expect(saved.agentConfig.prompt).toBe(prompt);
       expect(saved.agentConfig.resources).toEqual(task.agentConfig.resources);
       expect(saved.agentConfig.metadata).toEqual(task.agentConfig.metadata);
@@ -428,7 +430,7 @@ describe("lossless scheduled-task model updates", () => {
         existing: legacy,
         payload: UpdateScheduledTaskRequest.parse({ targetSessionId: session.id }),
       });
-      const moved = await updateScheduledTaskForApi(client.db, grant, task.id, move);
+      const moved = await updateScheduledTaskForApi(client.db, grant, task.id, move, null);
       expect(moved.agentConfig.prompt).toBe(prompt);
       expect(moved.targetSessionId).toBe(session.id);
     },
@@ -453,7 +455,7 @@ describe("lossless scheduled-task model updates", () => {
         agentConfig: { ...task.agentConfig, reasoningEffort: "high" },
       }),
     });
-    const saved = await updateScheduledTaskForApi(client.db, grant, task.id, update);
+    const saved = await updateScheduledTaskForApi(client.db, grant, task.id, update, null);
     expect(saved.agentConfig.prompt).toBe(task.agentConfig.prompt);
     expect(saved.agentConfig.reasoningEffort).toBe("high");
   });
@@ -644,7 +646,7 @@ describe("lossless scheduled-task model updates", () => {
       agentConfig: { ...task.agentConfig, prompt: "New instructions from another editor" },
     });
     await expect(
-      updateScheduledTaskForApi(client.db, grant, task.id, update),
+      updateScheduledTaskForApi(client.db, grant, task.id, update, null),
     ).rejects.toMatchObject({ status: 409 });
     expect(await getScheduledTask(client.db, workspace.workspaceId, task.id)).toEqual(concurrent);
   });
@@ -733,7 +735,13 @@ describe("first-party MCP scheduled task pinned accounts", () => {
         expect(await getScheduledTask(client.db, workspace.workspaceId, task.id)).toEqual(task);
         return;
       }
-      const saved = await updateScheduledTaskForApi(client.db, grant, task.id, await validate());
+      const saved = await updateScheduledTaskForApi(
+        client.db,
+        grant,
+        task.id,
+        await validate(),
+        null,
+      );
       expect(saved.agentConfig.resources).toEqual([]);
       expect(saved.agentConfig).not.toHaveProperty("pinnedAccounts");
     },
@@ -795,7 +803,7 @@ describe("first-party MCP scheduled task pinned accounts", () => {
           expectedExecutionDigest: task.executionDigest,
         }),
       });
-      const saved = await updateScheduledTaskForApi(client.db, grant, task.id, change);
+      const saved = await updateScheduledTaskForApi(client.db, grant, task.id, change, null);
       expect(saved.targetSessionId).toBe(destination.id);
       expect(saved.agentConfig.prompt).toBe(task.agentConfig.prompt);
     },
@@ -910,6 +918,7 @@ describe("first-party MCP scheduled task pinned accounts", () => {
       { ...grant, permissions: [...grant.permissions] },
       original.id,
       update,
+      null,
     );
     expect(saved).toMatchObject({
       runMode: "existing_session",
@@ -1070,7 +1079,13 @@ describe("first-party MCP scheduled task pinned accounts", () => {
         expect(await getScheduledTask(client.db, workspace.workspaceId, task.id)).toEqual(task);
         return;
       }
-      const after = await updateScheduledTaskForApi(client.db, grant, task.id, await validate());
+      const after = await updateScheduledTaskForApi(
+        client.db,
+        grant,
+        task.id,
+        await validate(),
+        null,
+      );
       expect(after.agentConfig.tools).toEqual([retainedTool]);
       expect(after.agentConfig.pinnedAccounts).toEqual([retainedAccount]);
       expect(after.ownerSubjectId).toBe(workspace.subjectId);
@@ -1212,6 +1227,7 @@ describe("first-party MCP scheduled task pinned accounts", () => {
         existing: task,
         payload: UpdateScheduledTaskRequest.parse({ pinnedAccounts: [] }),
       }),
+      null,
     );
     expect(after.agentConfig).not.toHaveProperty("pinnedAccounts");
     expect(after.agentConfig).not.toHaveProperty("pinnedAccountsRequired");
@@ -1308,6 +1324,7 @@ describe("first-party MCP scheduled task pinned accounts", () => {
         existing: task,
         payload: UpdateScheduledTaskRequest.parse({ pinnedAccounts: requested }),
       }),
+      null,
     );
     expect(saved.agentConfig.pinnedAccounts).toEqual(requested);
   });

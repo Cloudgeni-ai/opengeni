@@ -1885,6 +1885,31 @@ test("saves that fail narrow nothing; a sync the scheduler only couldn't reach y
     await unchanged();
     expect(await collectionAudience(f.siteId, "archive")).toBeNull();
 
+    // What someone else changed while the refused edit was being saved stays.
+    let refusedLate!: ReturnType<typeof f.request>;
+    await shared.admin.begin(async (tx) => {
+      const [{ pid }] = (await tx`select pg_backend_pid() as pid`) as unknown as [{ pid: number }];
+      await tx`update scheduled_tasks set status = 'paused', name = 'Renamed meanwhile'
+        where id = ${String(saved.json.id)}`;
+      refusedLate = f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${saved.json.id}`, {
+        schedule: { type: "interval", everySeconds: 7200 },
+      });
+      for (let waits = false; !waits; await Bun.sleep(20)) {
+        const [row] = await shared.admin`
+          select exists (select 1 from pg_stat_activity
+            where ${pid}::int = any (pg_blocking_pids(pid))) as waits`;
+        waits = row!.waits;
+      }
+    });
+    expect((await refusedLate).status).toBeGreaterThanOrEqual(400);
+    const [afterRefusal] = await shared.admin`
+      select status, name, schedule from scheduled_tasks where id = ${String(saved.json.id)}`;
+    expect(afterRefusal).toMatchObject({
+      status: "paused",
+      name: "Renamed meanwhile",
+      schedule: hourly,
+    });
+
     // Only unreachable: the sync stays saved (the scheduler catches up), and
     // its first run, not the save, makes its collection members-only.
     failWith(new ScheduledTaskScheduleUnavailableError(new Error("connection refused")));

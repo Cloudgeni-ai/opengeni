@@ -519,7 +519,7 @@ test("new automations steer by default, and saved automations keep their choice"
     existing: queued,
     payload: UpdateScheduledTaskRequest.parse({ prompt: "Post the daily brief, shorter" }),
   });
-  const edited = await updateScheduledTaskForApi(app.db, ctx.grant, queued.id, update);
+  const edited = await updateScheduledTaskForApi(app.db, ctx.grant, queued.id, update, null);
   expect(edited.agentConfig.prompt).toBe("Post the daily brief, shorter");
   expect(edited.overlapPolicy).toBe("buffer_one");
 });

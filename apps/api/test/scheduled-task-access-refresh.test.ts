@@ -295,6 +295,7 @@ describe("scheduled task access drift and refresh", () => {
       authorization.grant,
       created.id,
       update,
+      null,
     );
     expect(updated.agentConfig.toolPolicy).toEqual(created.agentConfig.toolPolicy);
 
@@ -318,6 +319,7 @@ describe("scheduled task access drift and refresh", () => {
           },
         }),
       }),
+      null,
     );
     expect(narrowed.agentConfig.toolPolicy?.excludedMcpServerIds).toEqual(["notion"]);
   }, 60_000);
@@ -363,6 +365,7 @@ describe("scheduled task access drift and refresh", () => {
           toolsProvided: true,
           payload: UpdateScheduledTaskRequest.parse({ agentConfig }),
         }),
+        null,
       );
     // A message edit changes no choice and records nothing.
     const reworded = await edit(created, { ...created.agentConfig, prompt: "Summarize briefly" });

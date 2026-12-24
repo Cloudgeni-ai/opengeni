@@ -20,6 +20,7 @@ import {
   noteSecretReferencesSaved,
   scheduledTaskTemporalScheduleId,
   syncCreatedScheduledTask,
+  type ScheduledTaskRestoreState,
   syncUpdatedScheduledTask,
   validateScheduledTaskEvents,
   withScheduledTaskEvents,
@@ -521,13 +522,20 @@ export async function updateAppSync(
     subjectId: grant.subjectId,
     value: { action: nextAction, events: patch.events },
   });
+  const previous: ScheduledTaskRestoreState = { task };
   const updated = await deps.db.transaction(async (tx) => {
-    const next = await updateScheduledTask(tx, grant.workspaceId, task.id, {
-      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
-      ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
-      action: nextAction,
-    });
+    const next = await updateScheduledTask(
+      tx,
+      grant.workspaceId,
+      task.id,
+      {
+        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
+        action: nextAction,
+      },
+      previous,
+    );
     if (events) await writeScheduledTaskEvents(tx, next, events);
     return next;
   });
@@ -554,7 +562,7 @@ export async function updateAppSync(
   await syncUpdatedScheduledTask({
     db: deps.db,
     workflowClient: deps.workflowClient,
-    previous: { task },
+    previous,
     task: updated,
   });
   const [view] = await syncViews(deps, [updated]);

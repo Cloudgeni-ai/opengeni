@@ -494,12 +494,24 @@ test("owner inventory works without private conversation activation and isolates
       permissions: ["scheduled_tasks:manage" as const],
     };
     await expect(
-      updateScheduledTaskForApi(client.db, { ...ownerGrant, subjectId: bob }, task.id, {
-        name: "Hijacked",
-      }),
+      updateScheduledTaskForApi(
+        client.db,
+        { ...ownerGrant, subjectId: bob },
+        task.id,
+        {
+          name: "Hijacked",
+        },
+        null,
+      ),
     ).rejects.toMatchObject({ status: 403 });
     expect(
-      await updateScheduledTaskForApi(client.db, ownerGrant, task.id, { name: "My schedule" }),
+      await updateScheduledTaskForApi(
+        client.db,
+        ownerGrant,
+        task.id,
+        { name: "My schedule" },
+        null,
+      ),
     ).toMatchObject({ name: "My schedule", ownerSubjectId: alice });
     expect(
       await scheduledTaskMutationOwnerMatches(client.db, {
