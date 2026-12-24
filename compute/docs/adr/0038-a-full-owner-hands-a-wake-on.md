@@ -1,6 +1,7 @@
 # 38. A full owner hands a wake on
 
-Status: Accepted, 2026-11-13. Amends
+Status: Accepted, 2026-11-13; amended 2026-12-24 (what a wake that found
+no room answers). Amends
 [18](0018-the-control-service-leases-and-fences.md) (where a wake goes,
 and what it does when its owner has no room).
 
@@ -39,6 +40,14 @@ each time.
   deletes its local copy was considered: it needs a new report from host
   to service for each sandbox, and gains only a choice among hosts that
   all have room.
+- **A wake that ends still waiting for room answers `no_capacity`.** At
+  its deadline a wake answers by what it last waited on: `no_capacity` when
+  only room was missing, `unavailable` (saying on what) otherwise. It used
+  to answer `unavailable` for both, which a caller asks again at once, so a
+  full fleet was asked several more times for each wake and the wait read
+  as a fault. A create that already made its sandbox still answers
+  `unavailable` when nothing has room to wake it, because `no_capacity`
+  from a create means it made nothing.
 
 ## Consequences
 

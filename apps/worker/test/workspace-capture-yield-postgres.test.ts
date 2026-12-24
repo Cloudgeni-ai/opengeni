@@ -45,6 +45,12 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
+import { createTurnCredentialLeases } from "../src/activities/agent-turn/credential-leases";
+import {
+  finalizeTurnAttempt,
+  type TurnFinalizationDeps,
+} from "../src/activities/agent-turn/finalization";
+import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import {
   keepChildResultReportedOnce,
   reportChildResultAtTurnEnd,
@@ -640,6 +646,87 @@ async function markChildIdle(child: Turn): Promise<void> {
   );
 }
 
+/** Runs the production finalizer of a turn that ended idle, on a sandbox that
+ * stops answering while `held` waits on it: that wait ends with `answer`.
+ * `reached` resolves once the finalizer waits there. */
+function finalizeOnSilentSandbox(turn: Turn, held: "credential renewal" | "credential cleanup") {
+  let answer!: () => void;
+  let reach!: () => void;
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const reached = new Promise<void>((resolve) => {
+    reach = resolve;
+  });
+  const waitForSandbox = async () => {
+    reach();
+    await answered;
+  };
+  const settings = { ...testSettings(), workspaceCaptureEnabled: false };
+  const context = createTurnContext({ settings, cancellationRequestedAt: null });
+  context.control.activityStatus = "idle";
+  context.control.turnMetricOutcome = "completed";
+  context.attempt.turnId = turn.turnId;
+  context.attempt.executionGeneration = turn.executionGeneration;
+  if (held === "credential renewal") {
+    context.renewals.runCredentialRenewal = {
+      stop: waitForSandbox,
+    } as unknown as typeof context.renewals.runCredentialRenewal;
+  } else {
+    context.renewals.runCredentialSession = {};
+  }
+  const services = notifyServices();
+  const observability = {
+    ...services.observability,
+    incrementCounter: () => undefined,
+    incrementGauge: () => undefined,
+    observeHistogram: () => undefined,
+    warn: () => undefined,
+    recordWorkerActivity: () => undefined,
+  } as unknown as TurnFinalizationDeps["observability"];
+  const finished = finalizeTurnAttempt({
+    ...context,
+    ...services,
+    observability,
+    settings,
+    input: {
+      accountId: turn.accountId,
+      workspaceId: turn.workspaceId,
+      sessionId: turn.sessionId,
+      attemptId: turn.attemptId,
+    },
+    activityStarted: performance.now(),
+    activitySpan: { end: () => undefined },
+    sandboxResumeController: new AbortController(),
+    cancellationSignal: new AbortController().signal,
+    activityContext: { heartbeat: () => undefined },
+    requestWorkerDrain: () => undefined,
+    leases: createTurnCredentialLeases({
+      db: app.db,
+      observability,
+      accountId: turn.accountId,
+      workspaceId: turn.workspaceId,
+      codexWorkspaceKey: turn.workspaceId,
+      getTurnId: () => turn.turnId,
+    }),
+    // Recorded once the sandbox answers, after an early report.
+    machineOpObserver: {
+      drainEvents: () => [
+        {
+          type: "machine.op.recovered",
+          payload: { op: "exec", faultClass: "unknown", attempts: 2 },
+        },
+      ],
+    },
+    stopLeaseHeartbeat: () => undefined,
+    turnCompletionMemoryCollector: { schedule: () => undefined },
+    noteCancellationRequested: () => undefined,
+    requireResolvedSandboxForMutation: () => ({}),
+    runWorkspaceMutationForSandbox: waitForSandbox,
+  } as unknown as TurnFinalizationDeps);
+  return { answer, reached, finished };
+}
+
 async function childResultsFor(parent: Turn, child: Turn): Promise<number> {
   const updates = await listOutstandingSessionSystemUpdates(
     app.db,
@@ -1019,6 +1106,45 @@ describe("the turn-end work does not hold back the next turn", () => {
       { db: app.db },
       { workspaceId: child.workspaceId, sessionId: child.sessionId, episodeKey: episodeKey! },
     );
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(1);
+  });
+
+  test.each(["credential renewal", "credential cleanup"] as const)(
+    "a %s waiting on a silent sandbox does not hold a finished child's result",
+    async (held) => {
+      const parent = await runningTurn();
+      const child = await runningTurn({ parent });
+      await completeTurn(child);
+      const finalizer = finalizeOnSilentSandbox(child, held);
+      await finalizer.reached;
+      try {
+        expect(await childResultsFor(parent, child)).toBe(1);
+      } finally {
+        finalizer.answer();
+        await finalizer.finished;
+      }
+      await markChildIdle(child);
+      expect(await childResultsFor(parent, child)).toBe(1);
+    },
+  );
+
+  test("a child whose own write is still open reports once that write settled", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    await leaveUnknownWrite(child);
+    const finalizer = finalizeOnSilentSandbox(child, "credential renewal");
+    await finalizer.reached;
+    try {
+      expect(await childResultsFor(parent, child)).toBe(0);
+      await fixture.admin`delete from sandbox_workspace_mutation_admissions
+        where session_id = ${child.sessionId}`;
+    } finally {
+      finalizer.answer();
+      await finalizer.finished;
+    }
+    expect(await childResultsFor(parent, child)).toBe(1);
     await markChildIdle(child);
     expect(await childResultsFor(parent, child)).toBe(1);
   });

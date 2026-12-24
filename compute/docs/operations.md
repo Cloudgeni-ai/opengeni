@@ -1512,6 +1512,7 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   A small unbooked fraction on one host does not prove a full filesystem or
   failed fleet placement, so it does not alert by itself.
   `OpenGeniComputeNoCapacity` still alerts on sustained actual fleet refusals;
+  a wake that found no room until its deadline counts there too;
   host alarms and unhealthy-sandbox alerts remain.
   `compute_fleet_host_disk_available_bytes` measures the state filesystem's
   available bytes before bookings and reserve. Hosts keep idle copies,

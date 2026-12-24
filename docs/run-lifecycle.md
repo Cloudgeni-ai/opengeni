@@ -2573,7 +2573,10 @@ compute client asks again after a `no_capacity` at most once, and only when
 the answer came quickly: a control service that waits for elastic capacity
 (a cloud group scaled to zero) already asked every host before answering, and
 one that does not answers at once, so one more ask rides out a placement
-race without repeating the fleet-wide fan-out four times. Other retryable
+race without repeating the fleet-wide fan-out four times. A wake that ends at
+the service's deadline still waiting for room answers `no_capacity` too; older
+services answer `unavailable`, which parks the turn as a service failure after
+the client's own retries. Other retryable
 kinds keep its bounded retries. Any other sandbox provider SDK failure wrapped as
 `SandboxProviderError` that the provider rules would label
 `provider_unavailable`, `provider_rate_limited` or `provider_quota_exhausted`
@@ -3567,7 +3570,10 @@ episode. The `session-normal-idle-no-grace-v1` patch preserves old recorded
 timer commands for replay. Held input-wait, goal backoff, cancellation,
 quiescence, and capacity timers are unchanged.
 
-A child may report idle before its turn-end workspace review. The early report
+A child may report idle before its turn-end workspace review, as soon as its own
+processes have ended: its credential renewals and cleanup wait on the sandbox,
+which may not answer, and must not hold the result. A child whose own workspace
+write is still open then reports after that cleanup instead. The early report
 commits with the parent input and durable wake; live notifications run after
 commit. A failed insert leaves the workflow to report after review. Pending
 keys stay fixed for older reapers that acknowledge by row ID. Capture advances

@@ -103,6 +103,21 @@ pub enum Failure {
     Archive(String),
 }
 
+impl Failure {
+    /// This failure to reach a sandbox, as a create that already made it
+    /// answers it. "No capacity" from a create means it made nothing, so
+    /// its caller may go on to make another; this one exists.
+    #[must_use]
+    pub(crate) fn of_a_made_sandbox(self) -> Self {
+        match self {
+            Self::NoCapacity => {
+                Self::Unavailable("it was made, but no host has room to wake it now".into())
+            }
+            other => other,
+        }
+    }
+}
+
 /// What a host's error answer means to a caller.
 fn host_failure(answered: &Answered) -> Failure {
     match &answered.answer.reply {

@@ -274,3 +274,98 @@ async fn a_full_owner_keeps_a_sandbox_no_other_host_has_room_for() {
     assert!(!a.ops().contains(&"hand_off"), "{:?}", a.ops());
     assert_eq!(adopts(&b.ops()), 0, "{:?}", b.ops());
 }
+
+/// Wakes `sandbox` for `callers` callers at once, and gives each answer's
+/// status and code.
+async fn wake_codes(fleet: &Fleet, sandbox: &str, callers: usize) -> Vec<(u16, String)> {
+    let path = format!("/v1/sandboxes/{sandbox}/wake");
+    join_all((0..callers).map(|_| fleet.post(&path, json!({}))))
+        .await
+        .into_iter()
+        .map(|(status, body)| (status, body["code"].as_str().unwrap_or_default().to_owned()))
+        .collect()
+}
+
+fn refused_as(code: &str) -> (u16, String) {
+    (503, code.to_owned())
+}
+
+/// A wake that ends at its deadline still waiting for room says so, for
+/// every caller, also the ones waiting behind the one that places it.
+/// Before, it answered `unavailable`, which a caller asks again at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_no_host_had_room_for_answers_no_capacity() {
+    let (fleet, _b, sandboxes) = no_room(1, Duration::from_secs(3)).await;
+    assert_eq!(
+        wake_codes(&fleet, &sandboxes[0], 3).await,
+        vec![refused_as("no_capacity"); 3]
+    );
+}
+
+/// So does one whose owner stayed full, with no other host to go to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_its_full_owner_had_no_room_for_answers_no_capacity() {
+    let fleet = Fleet::start_with(None, |settings| {
+        settings.wake_within = Duration::from_secs(3);
+    })
+    .await;
+    let a = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    a.behave(refuse_wakes);
+    assert_eq!(
+        wake_codes(&fleet, &sandbox, 2).await,
+        vec![refused_as("no_capacity"); 2]
+    );
+}
+
+/// A wake blocked by anything but room stays `unavailable`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_blocked_by_something_else_stays_unavailable() {
+    let fleet = Fleet::start_with(None, |settings| {
+        settings.wake_within = Duration::from_secs(3);
+    })
+    .await;
+    let a = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    a.behave(|envelope| match envelope.request {
+        Request::Wake { .. } => Act::Reply(Reply::Error {
+            message: "the disk store does not answer".into(),
+            code: ErrorCode::Unavailable,
+        }),
+        _ => Act::Ordinary,
+    });
+    assert_eq!(
+        wake_codes(&fleet, &sandbox, 1).await,
+        vec![refused_as("unavailable")]
+    );
+}
+
+/// "No capacity" from a create means it made nothing. One whose sandbox
+/// exists but finds no room to run stays `unavailable`: a repeated create
+/// waking what the first made, and a create that cannot give its init.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_whose_sandbox_exists_never_answers_no_capacity() {
+    let fleet = Fleet::start_with(None, |settings| {
+        settings.wake_within = Duration::from_secs(3);
+    })
+    .await;
+    let a = fleet.host("host-a.example").await;
+    let asking = |request_id: &str| json!({ "request_id": request_id, "vcpus": 1, "memory_mib": 256 });
+    let (status, first) = fleet.post("/v1/sandboxes", asking("again")).await;
+    assert_eq!(status, 201, "{first}");
+    a.behave(|envelope| match envelope.request {
+        Request::Wake { .. } | Request::Connect { .. } => Act::Reply(Reply::Error {
+            message: "full".into(),
+            code: ErrorCode::HostFull,
+        }),
+        _ => Act::Ordinary,
+    });
+    let (status, again) = fleet.post("/v1/sandboxes", asking("again")).await;
+    assert_eq!((status, again["code"].as_str()), (503, Some("unavailable")), "{again}");
+
+    let mut with_init = asking("with-init");
+    with_init["init"] = json!({ "env_vars": {}, "default_workdir": "/workspace" });
+    let (status, body) = fleet.post("/v1/sandboxes", with_init).await;
+    assert_eq!((status, body["code"].as_str()), (503, Some("unavailable")), "{body}");
+    assert_eq!(a.ops().iter().filter(|op| **op == "create").count(), 2);
+}
