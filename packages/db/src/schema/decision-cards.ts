@@ -1,5 +1,6 @@
 import type {
   DecisionCardAnswerKind,
+  DecisionCardAssumed,
   DecisionCardKind,
   DecisionCardPriority,
   DecisionCardPriorityReason,
@@ -34,7 +35,10 @@ export const decisionCards = pgTable(
     sessionId: uuid("session_id").notNull(),
     cardKey: text("card_key").notNull(),
     kind: text("kind").$type<DecisionCardKind>().notNull(),
-    state: text("state").$type<"waiting" | "answered" | "withdrawn">().notNull().default("waiting"),
+    state: text("state")
+      .$type<"waiting" | "answered" | "withdrawn" | "assumed">()
+      .notNull()
+      .default("waiting"),
     revision: integer("revision").notNull().default(1),
     title: text("title").notNull(),
     content: jsonb("content").$type<Record<string, unknown>>().notNull(),
@@ -51,8 +55,19 @@ export const decisionCards = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
+    /** When its agent goes on with the card's own assumption if nobody has answered (2233). */
+    assumeAt: timestamp("assume_at", { withTimezone: true }),
+    /** The turn that posted this revision. */
+    postedTurnId: uuid("posted_turn_id"),
+    /** What the agent went on with without an answer; kept when the person changes it. */
+    assumed: jsonb("assumed").$type<DecisionCardAssumed>(),
+    /** Why the agent took the card back. */
+    withdrawnBecause: text("withdrawn_because"),
   },
   (table) => ({
+    assume: index("decision_cards_assume_idx")
+      .on(table.assumeAt)
+      .where(sql`${table.state} = 'waiting' and ${table.assumeAt} is not null`),
     key: unique("decision_cards_key_unique").on(table.workspaceId, table.sessionId, table.cardKey),
     scope: unique("decision_cards_scope_unique").on(table.workspaceId, table.id),
     workspace: foreignKey({

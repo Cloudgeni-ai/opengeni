@@ -11,7 +11,12 @@ import {
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
-import { accessNeededWording, approvalAccessMissing } from "@opengeni/react/approval-review-model";
+import {
+  accessNeededWording,
+  approvalAccessMissing,
+  settleToolReviewDraft,
+  toolReviewDraftEdits,
+} from "@opengeni/react/approval-review-model";
 import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui";
 import {
   notificationPlainText,
@@ -517,6 +522,14 @@ function RowsInbox({ workspaceId, besideCards }: { workspaceId: string; besideCa
 
   const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
+      // The row shows the agent's email. A version the person changed is read and sent in its chat.
+      if (decision === "approve") {
+        const version = toolReviewDraftEdits(item.sourceKey);
+        if (!version.ok || version.edits) {
+          openSession(item);
+          return;
+        }
+      }
       const sessionId = inboxItemSessionId(item);
       if (decision === "approve" && !item.serverQuestion) {
         const missing = await approvalAccessMissing(context.client, {
@@ -539,6 +552,7 @@ function RowsInbox({ workspaceId, besideCards }: { workspaceId: string; besideCa
           ? { elicitationRound: item.serverQuestion.round }
           : {}),
       });
+      settleToolReviewDraft(item.sourceKey);
       leave(item);
       toast.success(
         decision === "reject" ? "Denied" : item.serverQuestion ? "Allowed" : "Approved",

@@ -75,6 +75,8 @@ export function presentDecisionCard(
     revision: card.revision,
     awayUntil: away ? card.awayUntil : null,
     failed: card.failed,
+    assumed: card.assumed,
+    withdrawnBecause: card.withdrawnBecause,
     answers: card.answers.map((answer) => ({
       id: answer.id,
       revision: answer.revision,
@@ -144,10 +146,12 @@ export function decisionCardAnswerWords(
  * (`answeredDecisionCardTitle` in @opengeni/react), so they change together.
  */
 export function decisionCardAnswerContext(
-  card: { title: string; key: string },
+  card: Pick<PlacedDecisionCardRow, "title" | "key" | "assumed">,
   how: string,
 ): string {
-  return `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.`;
+  const answered = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.`;
+  if (!card.assumed) return answered;
+  return `${answered} You had already gone on with this, without an answer: ${JSON.stringify(card.assumed.pick)}. Their answer replaces it.`;
 }
 
 /** The refusal of an answer that came too late, for a 409. */
@@ -197,7 +201,7 @@ export async function answerDecisionCard(
     if (given.subjectId !== subjectId) throw new DecisionCardNotFoundError();
     return card;
   }
-  if (card.state !== "waiting") {
+  if (card.state !== "waiting" && card.state !== "assumed") {
     throw new DecisionCardConflictError(
       card.state === "withdrawn" ? "withdrawn" : "answered",
       cardId,

@@ -2013,7 +2013,17 @@ visibility permission; it never re-runs a search. Secret/write-only fields stay
 hidden. A missing legacy snapshot may return 404; other authorization or transport
 failures must not be interpreted as permission to execute. Responses are private
 and non-cacheable. Review states distinguish waiting, execution, cancellation,
-failure and uncertain outcome. Exact stored arguments are never client-editable.
+failure and uncertain outcome. The arguments the agent wrote are never changed.
+
+In a workspace with decision cards, a person signed in to the app may change an
+email before approving it. The review's `editable` then holds the whole current
+recipients, subject and message. Send the changed fields as
+`edits: { actionDigest: review.actionDigest, fields }` with the approval, and
+exactly that version is sent: `{ text }` character for character, `{ reference }`
+for a secret reference the agent wrote and the person kept. The agent reads in
+the result what was changed. A 409 means the action changed after the review was
+read; a 422 says what can't be sent. Nothing is decided in either case. After
+the approval the review shows the person's version, with `edited: true`.
 
 ## Stateless decisions
 

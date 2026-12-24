@@ -1,6 +1,7 @@
 import {
   type McpConnectionAccountBinding,
   ToolReviewContext,
+  type ToolReviewEditedFields,
   type TurnInitiator,
 } from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
@@ -87,6 +88,8 @@ export type BeginConnectorActionExecutionResult =
       managed: true;
       requestId: string;
       actionFingerprint: string;
+      /** What the person changed before approving: this version runs. */
+      approvedEdits?: ToolReviewEditedFields;
     }
   | {
       allowed: false;
@@ -385,6 +388,10 @@ function connectorActionRequestMatches(
   );
 }
 
+/** The fingerprint of the call the agent wrote, also when a person's version of it was approved. */
+const agentCallFingerprint = (row: typeof schema.connectorActionRequests.$inferSelect) =>
+  row.callFingerprint ?? row.actionFingerprint;
+
 function connectorActionRequestMatchesLogicalCall(
   row: typeof schema.connectorActionRequests.$inferSelect,
   identity: ConnectorActionAttemptIdentity,
@@ -402,7 +409,7 @@ function connectorActionRequestMatchesLogicalCall(
     row.connectionId === invocation.connectionId &&
     row.serverId === invocation.serverId &&
     row.toolName === invocation.toolName &&
-    row.actionFingerprint ===
+    agentCallFingerprint(row) ===
       connectorActionFingerprint({
         workspaceId: identity.workspaceId,
         connectionId: invocation.connectionId,
@@ -1137,6 +1144,43 @@ export async function connectorActionNeverBeganInTransaction(
   return row?.status === "approved" || (row?.status === "rejected" && row.inputRound > 0);
 }
 
+/**
+ * What the person changed before approving this call, read before it starts so
+ * only the version that runs is put together. Approval sets it once, so it is
+ * the one `beginConnectorActionExecution` admits. Null for every other call.
+ */
+export async function readApprovedConnectorActionEdits(
+  db: Database,
+  identity: ConnectorActionAttemptIdentity,
+  invocation: ConnectorActionInvocation,
+): Promise<ToolReviewEditedFields | null> {
+  const normalized = normalizedConnectorActionInvocation(identity, invocation);
+  if (!normalized.connectionId) return null;
+  const requests = schema.connectorActionRequests;
+  return await withRlsContext(
+    db,
+    { accountId: identity.accountId, workspaceId: identity.workspaceId },
+    async (scopedDb) => {
+      const [row] = await scopedDb
+        .select()
+        .from(requests)
+        .where(
+          and(
+            eq(requests.workspaceId, identity.workspaceId),
+            eq(requests.sessionId, identity.sessionId),
+            eq(requests.turnId, identity.turnId),
+            eq(requests.approvalId, normalized.approvalId),
+            eq(requests.status, "approved"),
+          ),
+        )
+        .limit(1);
+      return row && connectorActionRequestMatchesLogicalCall(row, identity, normalized)
+        ? row.approvedEdits
+        : null;
+    },
+  );
+}
+
 export async function beginConnectorActionExecution(
   db: Database,
   identity: ConnectorActionAttemptIdentity,
@@ -1277,6 +1321,7 @@ export async function beginConnectorActionExecution(
           managed: true,
           requestId: row.id,
           actionFingerprint: row.actionFingerprint,
+          ...(row.approvedEdits ? { approvedEdits: row.approvedEdits } : {}),
         } as const;
       }
       if (row.status === "rejected" && row.inputRound > 0 && invocation.deliversDecline) {

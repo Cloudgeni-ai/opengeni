@@ -23,11 +23,11 @@ import {
   requireSessionAuthorization,
   retryFailedSession,
   submitComposerDraftForRequest,
-  turnAppActionGrant,
   validateSessionMcpCredentialUpdates,
   workflowIdForSession,
 } from "@opengeni/core";
 import {
+  ApprovalEditsRefusedError,
   HumanInputResponseValidationError,
   SessionApprovalAnswerError,
   SessionRetryConflictError,
@@ -68,6 +68,7 @@ import { requireAiProcessingConsent } from "../ai-processing-consent";
 import { vaultProviderRegistryFor } from "../vault-providers";
 import { commandConflictResponse, sessionAuthorizationHttpError } from "./http-responses";
 import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
+import { decidesAsSignedInPerson } from "./signed-in-person";
 
 /**
  * Bounded responder kind recorded on a child's requires-action resolution
@@ -333,7 +334,7 @@ export function registerSessionCommandRoutes(
     }
 
     if (event.type === "user.approvalDecision") {
-      const { mcpCredentialUpdates: _writeOnlyCredentials, ...payload } = event.payload;
+      const { mcpCredentialUpdates: _writeOnlyCredentials, edits, ...payload } = event.payload;
       let accepted;
       try {
         accepted = await acceptSessionApprovalDecision(db, {
@@ -342,19 +343,9 @@ export function registerSessionCommandRoutes(
           sessionId,
           subjectId: grant.subjectId,
           respondedByKind: childRequiresActionRespondedByKindForGrant(grant),
-          // The same rule that decides whether a message may confirm app-action
-          // changes: the app's own sign-in, or an embed the deployment opted in.
-          // A key, chat integration or other token with this identity can't.
-          decidedBySignedInPerson:
-            turnAppActionGrant({
-              grant,
-              authorization,
-              delegatedSignInChangesEnabled:
-                settings.delegatedSignInAppActionChangesEnabled === true,
-              // Only `changes` is read here; nothing is frozen.
-              workspaceSettings: false,
-            })?.changes === "confirm",
+          decidedBySignedInPerson: decidesAsSignedInPerson(settings, grant, authorization),
           payload,
+          ...(edits ? { edits } : {}),
           mcpCredentialUpdates,
           clientEventId: event.clientEventId ?? null,
         });
@@ -364,6 +355,12 @@ export function registerSessionCommandRoutes(
         }
         if (error instanceof SessionApprovalAnswerError) {
           throw new HTTPException(422, { message: error.message });
+        }
+        if (error instanceof ApprovalEditsRefusedError) {
+          throw new HTTPException(
+            error.code === "not_a_person" ? 403 : error.code === "stale" ? 409 : 422,
+            { message: error.message },
+          );
         }
         const forbidden = approvalForbiddenHttpError(error);
         if (forbidden) throw forbidden;
