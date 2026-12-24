@@ -235,12 +235,13 @@ function Panel(props: DecisionCardFooterProps) {
 /** Characters of a label that fit on one line of a half-width button. */
 const HALF_FITS = 16;
 
-function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterProps) {
+function Buttons({ card, choiceId, onMove, onPanel, text, voice }: DecisionCardFooterProps) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const yes = decisionCardYes(card, choiceId, t);
   const no = decisionCardNo(card);
+  const begun = text.trim();
   // Halves while both labels fit in one; a longer one takes the room it needs.
   const long = Math.max(yes.label.length, no?.label.length ?? 0) > HALF_FITS;
   const half: ViewStyle = { flexGrow: 1, flexBasis: long ? "auto" : "45%" };
@@ -279,6 +280,8 @@ function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterP
           {/* Beside the microphone, not around it: a screen reader reaches both. */}
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel={t("decisionCards.sayWhatYouWant")}
+            accessibilityValue={begun ? { text: begun } : undefined}
             onPress={() => onPanel("write")}
             style={({ pressed }) => ({
               flex: 1,
@@ -289,16 +292,18 @@ function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterP
               opacity: pressed ? 0.6 : 1,
             })}
           >
+            {/* Words begun and not sent stay in sight, so nobody thinks they are gone. */}
             <Text
+              numberOfLines={begun ? 1 : undefined}
               style={{
                 ...fontStyle(theme),
                 paddingVertical: 6,
                 fontSize: 15,
                 lineHeight: 20,
-                color: c["fg-muted"],
+                color: begun ? c.fg : c["fg-muted"],
               }}
             >
-              {t("decisionCards.sayWhatYouWant")}
+              {begun || t("decisionCards.sayWhatYouWant")}
             </Text>
           </Pressable>
           {voice?.available ? (
