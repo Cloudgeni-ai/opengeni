@@ -30,25 +30,34 @@ export const TOOL_REVIEW_EDIT_TEXT_MAX = 262_144;
 
 const EMAIL_ADDRESS = /^[^\s<>@,;:"()[\]\\]+@[^\s<>@,;:"()[\]\\]+\.[^\s<>@,;:"()[\]\\]+$/u;
 
+/** Longer than any address a mail server takes. */
+const EMAIL_ADDRESS_MAX = 320;
+const isEmailAddress = (value: string) =>
+  value.length <= EMAIL_ADDRESS_MAX && EMAIL_ADDRESS.test(value);
+
 /**
  * One recipient as a mail program writes it, "anna@example.com" or
  * "Anna Berg <anna@example.com>", or null when it isn't one.
  */
 export function emailRecipient(value: string): string | null {
   // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f]/u.test(value)) return null;
+  if (/[\u0000-\u001f\u007f\u2028\u2029]/u.test(value)) return null;
   const text = value.trim();
-  if (EMAIL_ADDRESS.test(text)) return text;
-  const named = /^(.*?)\s*<\s*([^<>]+?)\s*>$/u.exec(text);
-  if (!named || !EMAIL_ADDRESS.test(named[2]!)) return null;
-  const quoted = /^"((?:[^"\\]|\\.)*)"$/u.exec(named[1]!);
-  const name = (quoted ? quoted[1]!.replace(/\\(.)/gu, "$1") : named[1]!).trim();
-  if (!name) return named[2]!;
+  if (isEmailAddress(text)) return text;
+  // Found by position: a pattern over the whole text tries every run of spaces.
+  const open = text.lastIndexOf("<");
+  if (open < 0 || !text.endsWith(">")) return null;
+  const address = text.slice(open + 1, -1).trim();
+  if (!isEmailAddress(address)) return null;
+  const written = text.slice(0, open).trimEnd();
+  const quoted = /^"((?:[^"\\]|\\.)*)"$/u.exec(written);
+  const name = (quoted ? quoted[1]!.replace(/\\(.)/gu, "$1") : written).trim();
+  if (!name) return address;
   if (/[<>]/u.test(name)) return null;
   // A name with a character that has a meaning in an address list is quoted.
   return /[",;:()@[\]\\.]/u.test(name)
-    ? `"${name.replace(/["\\]/gu, "\\$&")}" <${named[2]!}>`
-    : `${name} <${named[2]!}>`;
+    ? `"${name.replace(/["\\]/gu, "\\$&")}" <${address}>`
+    : `${name} <${address}>`;
 }
 
 /** A recipient line split at its commas, semicolons and line breaks, outside names and brackets. */

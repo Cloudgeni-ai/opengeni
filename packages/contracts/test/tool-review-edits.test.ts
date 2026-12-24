@@ -192,6 +192,22 @@ describe("checking a person's version", () => {
     });
   });
 
+  test("a recipient made to be slow to read takes no time", () => {
+    const started = performance.now();
+    for (const slow of [
+      `a${" ".repeat(50_000)}b`,
+      `a<${" ".repeat(50_000)}b`,
+      `a<b${" ".repeat(50_000)}c`,
+      `a@${".".repeat(50_000)} `,
+      `${"<".repeat(50_000)}a@example.test>`,
+      `"${"\\a".repeat(50_000)}`,
+    ])
+      expect(check({ to: [slow] })).toMatchObject({
+        problem: { code: "recipient_invalid", field: "to" },
+      });
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
   test("text the database can't hold is refused, and half a character is shown as one", () => {
     for (const field of ["subject", "body"] as const)
       expect(check({ [field]: [{ text: "a\u0000b" }] })).toEqual({

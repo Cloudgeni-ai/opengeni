@@ -54,7 +54,7 @@ function NativeEmailField({
   inputRef: (node: { focus(): void } | null) => void;
 }) {
   const { theme, c, small } = useReviewText();
-  const selection = useTextFieldSelectionColors();
+  const textFieldColors = useTextFieldSelectionColors();
   const text = field === "subject" || field === "body";
   const value = text ? toolReviewPartsText(edit.draft[field]) : edit.draft[field];
   const { mirror, ...caret } = useCaretInView(value);
@@ -72,7 +72,7 @@ function NativeEmailField({
       <Text style={{ ...small, color: c["fg-muted"] }}>{label}</Text>
       <View>
         <TextInput
-          {...selection}
+          {...textFieldColors}
           {...caret}
           ref={inputRef}
           accessibilityLabel={label}
