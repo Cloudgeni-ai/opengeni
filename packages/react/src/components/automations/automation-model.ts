@@ -358,11 +358,18 @@ const REASON_CODE = /^[a-z][a-z0-9_]*$/;
  * Why a run failed or was skipped, as a sentence for people: "Skipped because
  * the chat was still busy with earlier work." Runs record a reason code; a
  * code this version doesn't know reads as a plain "something went wrong", never
- * as the code. An error recorded as a sentence passes through.
+ * as the code. An error recorded as a sentence passes through. With
+ * `chatDeleted` it doesn't send the reader to a chat that is gone.
  */
-export function automationRunErrorText(t: OpenGeniText, error: string): string {
+export function automationRunErrorText(
+  t: OpenGeniText,
+  error: string,
+  options: { chatDeleted?: boolean | undefined } = {},
+): string {
   const trimmed = error.trim();
   const key = Object.hasOwn(RUN_ERROR_KEYS, trimmed) ? RUN_ERROR_KEYS[trimmed] : undefined;
+  if (options.chatDeleted && key === "automations.run.error.turnFailed")
+    return t("automations.run.error.turnFailedChatDeleted");
   if (key) return t(key);
   if (MODEL_UNAVAILABLE_TEXT.test(trimmed)) return t("automations.run.error.modelUnavailable");
   if (!trimmed || REASON_CODE.test(trimmed)) return t("automations.run.error.unknown");

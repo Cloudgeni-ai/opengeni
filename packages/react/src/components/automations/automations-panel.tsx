@@ -1063,7 +1063,7 @@ function AutomationRuns({
                 : automationRunTriggerLabel(t, run.triggerType);
             const reason =
               (run.status === "failed" || run.status === "skipped") && run.error
-                ? automationRunErrorText(t, run.error)
+                ? automationRunErrorText(t, run.error, { chatDeleted: run.sessionDeleted })
                 : null;
             return (
               <li
@@ -1084,6 +1084,12 @@ function AutomationRuns({
                     </StatusBadge>
                     <span aria-hidden="true">·</span>
                     <RelativeTime date={run.firedAt} />
+                    {run.sessionDeleted ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{t("automations.run.chatDeleted")}</span>
+                      </>
+                    ) : null}
                   </span>
                   {reason ? (
                     <span
