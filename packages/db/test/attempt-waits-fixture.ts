@@ -1,6 +1,7 @@
 import { startPgWireProxy } from "@opengeni/testing/pg-wire-proxy";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { submitTestHumanPrompt } from "../../../test/integration/helpers/session-control";
+import type { AccessGrant } from "@opengeni/contracts";
 import {
   type AppendEventInput,
   type SessionEventMutationInput,
@@ -33,7 +34,11 @@ export async function startAttemptWaitsFixture(name: string) {
       workspaceName: "Attempt waits",
       subjectId: id,
     });
-    const grant = access.workspaceGrants[0]!;
+    return await attemptIn(access.workspaceGrants[0]!, withParent);
+  }
+
+  /** A claimed attempt in another chat of `grant`'s workspace. */
+  async function attemptIn(grant: AccessGrant, withParent = false) {
     const session = async (parentSessionId?: string) =>
       await createSession(client.db, {
         accountId: grant.accountId,
@@ -68,6 +73,7 @@ export async function startAttemptWaitsFixture(name: string) {
     if (claim.action !== "claimed") throw new Error("Missing fixture claim");
     const { accountId, workspaceId } = grant;
     return {
+      grant,
       accountId,
       workspaceId,
       sessionId,
@@ -144,6 +150,7 @@ export async function startAttemptWaitsFixture(name: string) {
     proxy,
     client,
     attempt,
+    attemptIn,
     measured,
     close: async () => {
       await client.close();
