@@ -25,7 +25,12 @@ import {
   type HTMLAttributes,
   type ReactNode,
 } from "react";
-import type { ToolActionReview, ToolReviewDetailsPage, ToolReviewStatus } from "@opengeni/sdk";
+import type {
+  ToolActionReview,
+  ToolReviewDetailsPage,
+  ToolReviewEdits,
+  ToolReviewStatus,
+} from "@opengeni/sdk";
 import { cn } from "../lib/cn";
 import { SecretRefText } from "./secret-ref-chip";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
@@ -40,6 +45,12 @@ import {
 import { ReviewChanges } from "../ui/review-changes";
 import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
 import {
+  editedToolReview,
+  toolReviewDraftEdits,
+  useToolReviewEdit,
+  type ToolReviewEdit,
+} from "../tool-review-edit-model";
+import {
   ClampedText,
   DecisionActions,
   DecisionButton,
@@ -47,6 +58,7 @@ import {
   decisionCardPad,
 } from "./decision-card";
 import { useDecisionPress, useDecisionRequest } from "./decision-press";
+import { EditedText, EditNotes, EditReferences, EmailEditor } from "./tool-review-edit";
 
 export type ToolReviewDetailsLoader = (
   review: ToolActionReview,
@@ -142,6 +154,8 @@ export function FitReviewsToRoom({ children }: { children: ReactNode }) {
 export type ApprovalStackChrome = {
   pager?: ReactNode;
   failure?: ReactNode;
+  /** Every action still waiting here, by its id. */
+  waiting?: readonly string[] | undefined;
 };
 const ApprovalStack = createContext<ApprovalStackChrome | null>(null);
 
@@ -444,10 +458,13 @@ function ReviewFacts({
   review,
   onViewDetails,
   showStatusDetail,
+  parts,
 }: {
   review: ToolActionReview;
   onViewDetails?: ((path: string) => void) | undefined;
   showStatusDetail: boolean;
+  /** The text of the fields the person changed, by their path. */
+  parts?: ReturnType<typeof editedToolReview>["parts"] | undefined;
 }) {
   const t = useOpenGeniText();
   const canOpen = Boolean(onViewDetails && review.detailsAvailable);
@@ -473,8 +490,10 @@ function ReviewFacts({
       : count === 1
         ? "message"
         : "messages";
+  const wasEdited = review.edited === true && review.status !== "pending";
   const hasContent =
     statusNote ||
+    wasEdited ||
     consequence ||
     effects.length ||
     selection ||
@@ -485,6 +504,11 @@ function ReviewFacts({
   return (
     <div className="flex min-w-0 flex-col gap-3 text-og-sm">
       {statusNote ? <p className="m-0 leading-relaxed text-og-fg-muted">{statusNote}</p> : null}
+      {wasEdited ? (
+        <p className="m-0 leading-relaxed text-og-fg-muted" data-og-review-was-edited="">
+          {t("toolActionReview.edit.wasEdited")}
+        </p>
+      ) : null}
       {samples.length > 0 || (selection && canOpen && count > 0) ? (
         <div className="min-w-0" data-og-review-samples="">
           {samples.length > 0 ? (
@@ -588,7 +612,11 @@ function ReviewFacts({
                     showAll={t("toolActionReview.showAll")}
                     showLess={t("toolActionReview.showLess")}
                   >
-                    <SecretRefText text={field.preview} />
+                    {parts?.[field.path] ? (
+                      <EditedText parts={parts[field.path]!} />
+                    ) : (
+                      <SecretRefText text={field.preview} />
+                    )}
                   </ClampedText>
                 )}
               </dd>
@@ -691,10 +719,90 @@ export function DeclineButton({
   );
 }
 
-/** One host-neutral review. All callbacks refer to the immutable action; none can edit it. */
+/** A host's own plain reason is the explanation itself; a coded one says why the action asks first. */
+const reasonExplains = (review: ToolActionReview) =>
+  review.approvedBy !== "account_owner" && !review.reasonCode && review.reason.trim() !== "";
+
+/**
+ * Everything of a review between its title and its buttons, with the fields to
+ * edit it in while the person does. No frame and no scrolling of its own.
+ */
+export function ToolReviewBody({
+  review: saved,
+  edit,
+  busy,
+  canApprove,
+  actionable,
+  notice,
+  onViewDetails,
+}: {
+  /** In the host's words (`wordedToolActionReview`). */
+  review: ToolActionReview;
+  edit: ToolReviewEdit | null;
+  busy: boolean;
+  canApprove: boolean;
+  actionable: boolean;
+  notice?: string | undefined;
+  onViewDetails?: ((path: string) => void) | undefined;
+}) {
+  const t = useOpenGeniText();
+  const { review, parts } = editedToolReview(t, saved, edit);
+  return (
+    <>
+      {/* Why only Decline is offered, from what the review states. Offering
+          just Decline says nothing about the action's age. A host's own plain
+          reason, shown beside Decline, stands alone; a coded one gets the
+          neutral line, as does a review with no reason. */}
+      {actionable && !canApprove && !reasonExplains(review) ? (
+        <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
+          {review.approvedBy === "account_owner"
+            ? ACCOUNT_OWNER_TEXT(t, review.accountOwnerLabel)
+            : t("toolActionReview.declineOnly")}
+        </p>
+      ) : null}
+      {actionable && canApprove && review.approvedBy === "you" ? (
+        <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
+          {t("toolActionReview.onlyYouCanApprove")}
+        </p>
+      ) : null}
+      {actionable && review.changedSinceRequested ? (
+        <div className="mb-3">
+          <ChangedSinceNotice />
+        </div>
+      ) : null}
+      {edit ? <EditNotes edit={edit} disabled={busy} /> : null}
+      {edit?.editing ? (
+        <>
+          <EmailEditor review={saved} edit={edit} disabled={busy} />
+          <EditReferences edit={edit} />
+        </>
+      ) : null}
+      <ReviewFacts
+        review={review}
+        parts={parts}
+        onViewDetails={onViewDetails}
+        showStatusDetail={review.status !== "pending"}
+      />
+      {actionable && notice ? (
+        <p
+          className="m-0 mt-2 text-og-xs leading-relaxed text-og-fg-subtle"
+          data-og-review-notice=""
+        >
+          {notice}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * One host-neutral review. The action itself never changes: a person's own
+ * version of an email goes with the approval as `edits`.
+ */
 export function ToolActionReviewCard({
   review: savedReview,
   onApprove,
+  onApproveEdited,
   onReject,
   submitting,
   disabled,
@@ -709,6 +817,13 @@ export function ToolActionReviewCard({
 }: {
   review: ToolActionReview;
   onApprove?: (() => void) | undefined;
+  /**
+   * Approve the person's own version: send `edits` with the decision. An
+   * email the server lets them edit (`review.editable`) has an Edit button
+   * only when this is given, so a host that can't send edits never approves
+   * the agent's text over theirs.
+   */
+  onApproveEdited?: ((edits: ToolReviewEdits) => void) | undefined;
   onReject?: (() => void) | undefined;
   submitting?: "approve" | "reject" | null | undefined;
   disabled?: boolean | undefined;
@@ -736,11 +851,20 @@ export function ToolActionReviewCard({
   const t = useOpenGeniText();
   // The host's words for the action, its fields, the reason and the button.
   const review = useMemo(() => wordedToolActionReview(savedReview, t), [savedReview, t]);
+  const edit = useToolReviewEdit(savedReview, {
+    enabled: Boolean(onApprove && onApproveEdited && !loading),
+    waiting: useContext(ApprovalStack)?.waiting,
+  });
   const titleId = useId();
   // Approving is for the action as reviewed, so its digest is part of it.
   const approvePress = useDecisionPress(
     ["approve", useDecisionRequest(savedReview.id), savedReview.actionDigest],
-    onApprove,
+    () => {
+      const version = edit?.resolve() ?? { ok: true as const, edits: null };
+      if (!version.ok) return;
+      if (version.edits) onApproveEdited!(version.edits);
+      else onApprove?.();
+    },
   );
   const canApprove = review.availableActions.includes("approve") && !!onApprove;
   const canReject = review.availableActions.includes("reject") && !!onReject;
@@ -767,10 +891,6 @@ export function ToolActionReviewCard({
     ) : null;
   const reason = review.reason.trim();
   const declineOnly = actionable && !canApprove;
-  // `approvedBy` names the account owner. A coded policy reason says why the
-  // action asks first, not why it can't be approved. A host's own plain reason
-  // is the explanation itself.
-  const reasonExplains = review.approvedBy !== "account_owner" && !review.reasonCode && !!reason;
   return (
     <ToolReviewFrame
       tone={tone}
@@ -810,7 +930,7 @@ export function ToolActionReviewCard({
                     <span
                       className={cn(
                         "min-w-0 leading-relaxed",
-                        declineOnly && reasonExplains
+                        declineOnly && reasonExplains(review)
                           ? "text-og-sm text-og-fg"
                           : "text-og-xs text-og-fg-muted",
                       )}
@@ -832,6 +952,15 @@ export function ToolActionReviewCard({
                 primary={Boolean(review.changedSinceRequested)}
               />
             ) : null}
+            {edit ? (
+              <DecisionButton
+                disabled={busy}
+                onClick={edit.editing ? edit.finish : edit.start}
+                data-og-review-edit-toggle=""
+              >
+                {edit.editing ? t("toolActionReview.edit.done") : t("toolActionReview.edit")}
+              </DecisionButton>
+            ) : null}
             {canApprove ? (
               <DecisionButton
                 kind={review.changedSinceRequested ? "secondary" : "primary"}
@@ -849,40 +978,15 @@ export function ToolActionReviewCard({
         ) : undefined
       }
     >
-      {/* Why only Decline is offered, from what the review states. Offering
-          just Decline says nothing about the action's age. A host's own plain
-          reason, shown beside Decline, stands alone; a coded one gets the
-          neutral line, as does a review with no reason. */}
-      {declineOnly && !reasonExplains ? (
-        <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
-          {review.approvedBy === "account_owner"
-            ? ACCOUNT_OWNER_TEXT(t, review.accountOwnerLabel)
-            : t("toolActionReview.declineOnly")}
-        </p>
-      ) : null}
-      {actionable && canApprove && review.approvedBy === "you" ? (
-        <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
-          {t("toolActionReview.onlyYouCanApprove")}
-        </p>
-      ) : null}
-      {actionable && review.changedSinceRequested ? (
-        <div className="mb-3">
-          <ChangedSinceNotice />
-        </div>
-      ) : null}
-      <ReviewFacts
+      <ToolReviewBody
         review={review}
+        edit={edit}
+        busy={busy}
+        canApprove={canApprove}
+        actionable={actionable}
+        notice={notice}
         onViewDetails={loading ? undefined : onViewDetails}
-        showStatusDetail={review.status !== "pending"}
       />
-      {actionable && notice ? (
-        <p
-          className="m-0 mt-2 text-og-xs leading-relaxed text-og-fg-subtle"
-          data-og-review-notice=""
-        >
-          {notice}
-        </p>
-      ) : null}
       {!actionable && detailsLink ? <div className="mt-2">{detailsLink}</div> : null}
     </ToolReviewFrame>
   );
@@ -904,6 +1008,8 @@ export function ToolActionReviewDetails({
   manageFocus?: boolean;
 }) {
   const t = useOpenGeniText();
+  const version = toolReviewDraftEdits(review.id);
+  const ownVersion = review.status === "pending" && (!version.ok || version.edits !== null);
   // An update leads with what it changes; the values sent stay one tap away.
   const changes = initialPath === "" ? (review.changes ?? []) : [];
   const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
@@ -1003,7 +1109,9 @@ export function ToolActionReviewDetails({
       ) : null}
       {changes.length > 0 ? null : (
         <p className="m-0 mt-2 text-og-xs text-og-fg-subtle">
-          {t("toolActionReview.theExactValuesSavedFor")}
+          {ownVersion
+            ? t("toolActionReview.edit.detailsAreOriginal")
+            : t("toolActionReview.theExactValuesSavedFor")}
         </p>
       )}
       {changes.length > 0 ? (

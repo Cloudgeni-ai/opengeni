@@ -8,6 +8,7 @@ import type {
 } from "./tool-review-edits";
 import {
   emailRecipient,
+  EDITABLE_EMAIL_TOOLS,
   splitEmailRecipients,
   TOOL_REVIEW_EDIT_TEXT_MAX,
   TOOL_REVIEW_SUBJECT_MAX,
@@ -16,16 +17,7 @@ import {
 
 type ReviewEmail = NonNullable<ToolReviewContext["email"]>;
 
-/** The Gmail tools whose email a person can edit, and whether running one sends it. */
-const EDITABLE_EMAIL_TOOLS: Readonly<Record<string, { sends: boolean }>> = {
-  send_message: { sends: true },
-  send_draft: { sends: true },
-  create_draft: { sends: false },
-  update_draft: { sends: false },
-};
-
-export const editableEmailToolSends = (toolName: string): boolean =>
-  Object.hasOwn(EDITABLE_EMAIL_TOOLS, toolName) && EDITABLE_EMAIL_TOOLS[toolName]!.sends;
+export { editableEmailToolSends } from "./tool-review-text";
 
 const lines = (text: string) => text.replace(/\r\n?/gu, "\n");
 const literal = (text: string): ToolReviewTextPart[] => (text ? [{ text }] : []);

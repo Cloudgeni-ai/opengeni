@@ -12,6 +12,27 @@ import { builtInToolStep } from "./timeline/tool-steps";
 import { toolActionTitle } from "./tool-action-wording";
 
 export { accessNeededWording } from "./auth-needed-presentation";
+export {
+  editedToolReview,
+  settleToolReviewDraft,
+  showToolReviewProblem,
+  toolReviewDraftEdits,
+  toolReviewEmailLabel,
+  toolReviewPartsText,
+  toolReviewProblemField,
+  toolReviewProblemText,
+  useToolReviewEdit,
+  type ToolReviewDraft,
+  type ToolReviewEdit,
+  type ToolReviewEmailField,
+} from "./tool-review-edit-model";
+export {
+  useToolReviewPartsState,
+  type ToolReviewParts,
+  type ToolReviewPartsAction,
+  type ToolReviewPartsOptions,
+  type ToolReviewPartsState,
+} from "./tool-review-parts-model";
 
 /** The tool a settings-through-chat action calls; its card asks a plain question. */
 export const APP_ACTION_TOOL_NAME = "admin_action_call";

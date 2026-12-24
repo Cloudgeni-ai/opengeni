@@ -349,7 +349,7 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
      */
     approvalProps?: Omit<
       ComponentProps<typeof ApprovalSurface>,
-      "approvals" | "onApprove" | "onReject" | "responding" | "error"
+      "approvals" | "onApprove" | "onApproveEdited" | "onReject" | "responding" | "error"
     >;
   };
 
@@ -952,6 +952,12 @@ function ConversationView({
                   // and keeps the action waiting.
                   onApprove={async (approval, answer) => {
                     await control.approve(approval.id, undefined, answer, { throwOnError: true });
+                  }}
+                  onApproveEdited={async (approval, edits) => {
+                    await control.approve(approval.id, undefined, undefined, {
+                      throwOnError: true,
+                      edits,
+                    });
                   }}
                   onReject={async (approval) => {
                     await control.reject(approval.id, undefined, { throwOnError: true });

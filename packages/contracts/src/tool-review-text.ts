@@ -13,6 +13,17 @@ import type {
 export const TOOL_REVIEW_EMAIL_FIELDS = ["to", "cc", "bcc", "subject", "body"] as const;
 export type ToolReviewEmailField = (typeof TOOL_REVIEW_EMAIL_FIELDS)[number];
 
+/** The Gmail tools whose email a person can edit, and whether running one sends it. */
+export const EDITABLE_EMAIL_TOOLS: Readonly<Record<string, { sends: boolean }>> = {
+  send_message: { sends: true },
+  send_draft: { sends: true },
+  create_draft: { sends: false },
+  update_draft: { sends: false },
+};
+
+export const editableEmailToolSends = (toolName: string): boolean =>
+  Object.hasOwn(EDITABLE_EMAIL_TOOLS, toolName) && EDITABLE_EMAIL_TOOLS[toolName]!.sends;
+
 export const TOOL_REVIEW_SUBJECT_MAX = 998;
 /** As much text as a review can hold; a longer email is approved as it is. */
 export const TOOL_REVIEW_EDIT_TEXT_MAX = 262_144;

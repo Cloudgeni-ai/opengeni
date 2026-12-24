@@ -25,6 +25,12 @@ export { ApprovalSurface } from "./components/approval-surface";
 export { McpElicitationRequest } from "./components/mcp-elicitation-request";
 export { ToolActionReviewCard, ToolActionReviewDetails } from "./components/tool-action-review";
 export type { ToolReviewDetailsLoader } from "./components/tool-action-review";
+export { useToolReviewParts } from "./components/tool-review-parts";
+export type {
+  ToolReviewParts,
+  ToolReviewPartsAction,
+  ToolReviewPartsOptions,
+} from "./components/tool-review-parts";
 export type { ApprovalSurfaceProps, ApprovalSurfaceMessages } from "./components/approval-surface";
 export type { HumanInputSurfaceProps } from "./components/human-input-surface";
 export { MessageTimeline } from "./components/message-timeline";

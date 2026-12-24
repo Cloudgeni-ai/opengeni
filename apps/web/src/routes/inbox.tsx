@@ -9,7 +9,13 @@ import {
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
-import { accessNeededWording, approvalAccessMissing } from "@opengeni/react/approval-review-model";
+import {
+  accessNeededWording,
+  approvalAccessMissing,
+  settleToolReviewDraft,
+  toolReviewDraftEdits,
+  toolReviewProblemText,
+} from "@opengeni/react/approval-review-model";
 import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui";
 import {
   notificationPlainText,
@@ -413,6 +419,16 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
           return;
         }
       }
+      // What the person already changed on the email's card goes with it.
+      const version =
+        decision === "approve"
+          ? toolReviewDraftEdits(item.sourceKey)
+          : { ok: true as const, edits: null };
+      if (!version.ok) {
+        toast.error(toolReviewProblemText(t, version.problem));
+        openSession(item);
+        return;
+      }
       await context.client.sendApprovalDecision(item.workspaceId, sessionId, {
         approvalId: item.sourceKey,
         decision,
@@ -420,7 +436,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         ...(decision === "approve" && item.serverQuestion
           ? { elicitationRound: item.serverQuestion.round }
           : {}),
+        ...(version.edits ? { edits: version.edits } : {}),
       });
+      settleToolReviewDraft(item.sourceKey);
       leave(item);
       toast.success(
         decision === "reject" ? "Denied" : item.serverQuestion ? "Allowed" : "Approved",

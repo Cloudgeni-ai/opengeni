@@ -424,6 +424,9 @@ export function SessionChatPaneView({
                                         onApprove={(approval, answer) =>
                                           decideApproval(approval.id, "approve", answer)
                                         }
+                                        onApproveEdited={(approval, edits) =>
+                                          decideApproval(approval.id, "approve", undefined, edits)
+                                        }
                                         onReject={(approval) =>
                                           decideApproval(approval.id, "reject")
                                         }

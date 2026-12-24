@@ -9,7 +9,12 @@ import {
 } from "react";
 import { dequal } from "dequal";
 import { ChevronLeftIcon, ChevronRightIcon, LoaderCircleIcon, ShieldCheckIcon } from "lucide-react";
-import { OpenGeniApiError, toolReviewDetails, type ToolActionReview } from "@opengeni/sdk";
+import {
+  OpenGeniApiError,
+  toolReviewDetails,
+  type ToolActionReview,
+  type ToolReviewEdits,
+} from "@opengeni/sdk";
 import type { PendingApproval } from "../approvals";
 import { accessNeededWording } from "../auth-needed-presentation";
 import { cn } from "../lib/cn";
@@ -39,6 +44,12 @@ import { DecisionActions } from "./decision-card";
 import { DecisionRequestProvider, useDecisionPress, useTrackPresses } from "./decision-press";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
+import {
+  settleToolReviewDraft,
+  showToolReviewProblem,
+  toolReviewDraftEdits,
+  toolReviewProblemText,
+} from "../tool-review-edit-model";
 import { McpElicitationRequest } from "./mcp-elicitation-request";
 import type {
   McpElicitationAnswer,
@@ -106,6 +117,14 @@ export type ApprovalSurfaceProps = {
    * (`approval.elicitation`); send it with the decision.
    */
   onApprove: (approval: PendingApproval, answer?: McpElicitationAnswer) => void | Promise<void>;
+  /**
+   * Approve the person's own version of an email: send `edits` with the
+   * decision, and throw when it doesn't get through. The card offers Edit only
+   * when this is given and the server allows it (`review.editable`).
+   */
+  onApproveEdited?:
+    | ((approval: PendingApproval, edits: ToolReviewEdits) => void | Promise<void>)
+    | undefined;
   onReject: (approval: PendingApproval) => void | Promise<void>;
   responding?: boolean | undefined;
   error?: string | Error | null | undefined;
@@ -215,6 +234,7 @@ function DecideButton({
 export function ApprovalSurface({
   approvals,
   onApprove,
+  onApproveEdited,
   onReject,
   responding,
   error,
@@ -448,6 +468,7 @@ export function ApprovalSurface({
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
     access?: { needed: ToolReviewAccessNeeded; consent: string },
+    edits?: ToolReviewEdits,
   ) => {
     if (responding || bulkRef.current || decidedBy(approval)) return;
     // Pressing again while the provider's window is open stops waiting for it
@@ -498,10 +519,13 @@ export function ApprovalSurface({
         setPending({ id: approval.id, decision });
       }
       await (decision === "approve"
-        ? answer
-          ? onApprove(approval, answer)
-          : onApprove(approval)
+        ? edits
+          ? onApproveEdited!(approval, edits)
+          : answer
+            ? onApprove(approval, answer)
+            : onApprove(approval)
         : onReject(approval));
+      settleToolReviewDraft(approval.id);
     } catch (cause) {
       if (consent?.controller.signal.aborted) return;
       if (consent && consentRef.current === consent) consentRef.current = null;
@@ -512,7 +536,15 @@ export function ApprovalSurface({
           cause,
           id: approval.id,
           decision,
-          retry: () => void decide(approval, decision, answer, access),
+          retry: () => {
+            // What the card shows now: the text may have been changed since.
+            const version =
+              decision === "approve" && onApproveEdited && !answer
+                ? toolReviewDraftEdits(approval.id)
+                : { ok: true as const, edits: null };
+            if (!version.ok) return showToolReviewProblem(approval.id, version.problem);
+            void decide(approval, decision, answer, access, version.edits ?? undefined);
+          },
         });
       }
     }
@@ -572,7 +604,20 @@ export function ApprovalSurface({
       }
       try {
         // Each action is its own decision through the host's ordinary path.
-        await (decision === "approve" ? onApprove(current) : onReject(current));
+        const version =
+          decision === "approve" && onApproveEdited
+            ? toolReviewDraftEdits(current.id)
+            : { ok: true as const, edits: null };
+        if (!version.ok) {
+          showToolReviewProblem(current.id, version.problem);
+          throw new Error(toolReviewProblemText(t, version.problem));
+        }
+        await (decision === "approve"
+          ? version.edits
+            ? onApproveEdited!(current, version.edits)
+            : onApprove(current)
+          : onReject(current));
+        settleToolReviewDraft(current.id);
       } catch (cause) {
         // Already decided elsewhere: nothing is left to do for it.
         if (!(cause instanceof OpenGeniApiError && cause.status === 409)) {
@@ -784,7 +829,13 @@ export function ApprovalSurface({
             </>
           ) : null}
           <div className="relative flex min-h-0 flex-col">
-            <ApprovalStackChromeProvider value={{ pager, failure: failureLine }}>
+            <ApprovalStackChromeProvider
+              value={{
+                pager,
+                failure: failureLine,
+                waiting: approvals.map((approval) => approval.id),
+              }}
+            >
               <DecisionRequestProvider value={selected}>
                 <FitReviewsToRoom>
                   {[selected].map((approval) => (
@@ -811,7 +862,10 @@ export function ApprovalSurface({
                         (bulkBusy && !(pending?.id === approval.id && pending.consent)) ||
                         decidedBy(approval) !== null
                       }
-                      onApprove={(access) => void decide(approval, "approve", undefined, access)}
+                      onApprove={(access, edits) =>
+                        void decide(approval, "approve", undefined, access, edits)
+                      }
+                      allowsEdits={Boolean(onApproveEdited)}
                       onAnswer={(content) =>
                         approval.elicitation
                           ? void decide(approval, "approve", {
@@ -878,6 +932,7 @@ function ApprovalRequest({
   consentPending,
   allowsAccess,
   accessAllowed,
+  allowsEdits,
   statusLabel,
   ...actions
 }: {
@@ -899,7 +954,12 @@ function ApprovalRequest({
   /** Access already allowed here, which this card no longer asks for. */
   accessAllowed: (access: ToolReviewAccessNeeded) => boolean;
   disabled: boolean;
-  onApprove: (access?: { needed: ToolReviewAccessNeeded; consent: string }) => void;
+  /** The host can send a person's own version with the decision. */
+  allowsEdits: boolean;
+  onApprove: (
+    access?: { needed: ToolReviewAccessNeeded; consent: string } | undefined,
+    edits?: ToolReviewEdits,
+  ) => void;
   onAnswer: (content: McpElicitationContent) => void;
   onReject: () => void;
 }) {
@@ -1160,6 +1220,11 @@ function ApprovalRequest({
     review.accessNeeded && !accessAllowed(review.accessNeeded)
       ? { needed: review.accessNeeded, ...accessNeededWording(t, review.accessNeeded) }
       : undefined;
+  const approve = (edits?: ToolReviewEdits) =>
+    actions.onApprove(
+      access && allowsAccess ? { needed: access.needed, consent: access.consent } : undefined,
+      edits,
+    );
   if (detailPath !== null)
     return (
       <ToolActionReviewDetails
@@ -1228,11 +1293,8 @@ function ApprovalRequest({
       <ToolActionReviewCard
         review={review}
         {...actions}
-        onApprove={() =>
-          actions.onApprove(
-            access && allowsAccess ? { needed: access.needed, consent: access.consent } : undefined,
-          )
-        }
+        onApprove={() => approve()}
+        onApproveEdited={allowsEdits && loaded ? approve : undefined}
         notice={access ? (allowsAccess ? access.line : access.missingLine) : undefined}
         interruptible={Boolean(consentPending)}
         approvingLabel={

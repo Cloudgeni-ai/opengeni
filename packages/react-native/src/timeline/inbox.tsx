@@ -7,7 +7,13 @@ import {
   parseNotificationText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
-import { accessNeededWording, approvalAccessMissing } from "@opengeni/react/approval-review-model";
+import {
+  accessNeededWording,
+  approvalAccessMissing,
+  settleToolReviewDraft,
+  toolReviewDraftEdits,
+  toolReviewProblemText,
+} from "@opengeni/react/approval-review-model";
 import type { InboxEntry } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -497,6 +503,16 @@ export function NativeInboxList({
         open(item);
         return;
       }
+      // What the person already changed on the email's card goes with it.
+      const version =
+        decision === "approve"
+          ? toolReviewDraftEdits(item.sourceKey)
+          : { ok: true as const, edits: null };
+      if (!version.ok) {
+        onNotice?.(toolReviewProblemText(t, version.problem));
+        open(item);
+        return;
+      }
       await client.sendApprovalDecision(item.workspaceId, chatOf(item), {
         approvalId: item.sourceKey,
         decision,
@@ -504,7 +520,9 @@ export function NativeInboxList({
         ...(decision === "approve" && item.serverQuestion
           ? { elicitationRound: item.serverQuestion.round }
           : {}),
+        ...(version.edits ? { edits: version.edits } : {}),
       });
+      settleToolReviewDraft(item.sourceKey);
       leave(item);
       onNotice?.(
         decision === "reject"
