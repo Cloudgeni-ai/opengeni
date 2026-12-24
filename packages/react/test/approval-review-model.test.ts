@@ -175,6 +175,13 @@ test("recipients are found under the names other mail tools use", () => {
     ["send_email", { to: a, "reply-to": b }, [a, b]],
     ["send_email", { recipient: a, subject: "Hi" }, [a]],
     ["sendEmail", { toEmail: a, additional_copy: b }, [a, b]],
+    [
+      "send_email",
+      { to: a, copy_to: "Bob <b@example.com>", mail_from: c },
+      [a, "Bob <b@example.com>"],
+    ],
+    ["create_event", { title: "Kickoff", participants: [a, b] }, [a, b]],
+    ["create_event", { title: "Kickoff", emails: [a] }, [a]],
     ["send_email", { to: a, from: c, user_google_email: b }, [a]],
     ["send_email", { to: "a@example.com\nb@example.com" }, [a, b]],
     ["invite_user", { email: a, role: "member" }, [a]],
@@ -204,6 +211,68 @@ test("a send whose recipients the review may hide is not complete", () => {
   expect(
     reaches("send_email", { to: "a@example.com", attachments: [{ name: "a.pdf" }] }).complete,
   ).toBe(true);
+});
+
+test("a copy, an answer address or a sender never stands in for the recipient", () => {
+  const cc = "b@example.com";
+  for (const [toolName, args] of [
+    ["reply_to_email", { message_id: "1", cc, body: "Hi" }],
+    ["reply_to_email", { message_id: "1", to: "a@example.com", body: "Hi" }],
+    ["reply_to_email", { chat_id: "1", reply_all: true }],
+    ["me_messages_message_replyall", { to: "a@example.com" }],
+    ["send_email", { contact_id: "7", reply_to: cc, subject: "Hi" }],
+    ["send_email", { to: "", contact_id: "7", subject: "Hi" }],
+    ["send_email", { to: null, cc }],
+    ["send_email", { to: "a@example.com", headers: [{ name: "Bcc", value: cc }] }],
+    ["send_message", { channel: "sms", number: "+4712345678", text: "Hi" }],
+    ["send_text", { number: "+4712345678", text: "Hi" }],
+    ["send_whatsapp", { contact: "7", text: "Hi" }],
+    ["send_notification", { team: "Web", text: "Hi" }],
+    ["reply_to_message", { inboxId: "agent@example.com", messageId: "1", text: "Hi" }],
+  ] as const) {
+    expect([toolName, args, reaches(toolName, args).complete]).toEqual([toolName, args, false]);
+  }
+  expect(
+    reaches("reply_to_message", { inboxId: "agent@example.com", messageId: "1", text: cc }).people,
+  ).toEqual([]);
+});
+
+test("a sending tool shows every field that isn't known to name nobody", () => {
+  const shown = (toolName: string, args: unknown) =>
+    approvalReach(saved(toolName, args), t).facts.map((fact) => [fact.path, ...fact.values]);
+  expect(shown("send_email", { to: "a@example.com", cc_user_ids: ["U1"], body: "Hi" })).toEqual([
+    ["/to", "a@example.com"],
+    ["/cc_user_ids", "U1"],
+  ]);
+  expect(shown("send_email", { to: "a@example.com", audience: "Everyone" })).toEqual([
+    ["/to", "a@example.com"],
+    ["/audience", "Everyone"],
+  ]);
+  expect(shown("send_message", { chat_id: "42", cc: null, text: "b@example.com" })).toEqual([
+    ["/chat_id", "42"],
+  ]);
+  expect(shown("send_message", { chat_id: "42", to: "a@example.com", text: "Hi" })).toEqual([
+    ["/chat_id", "42"],
+    ["/to", "a@example.com"],
+  ]);
+});
+
+test("tools that send nobody a message keep Approve", () => {
+  for (const toolName of [
+    "port_forward",
+    "kubectl_port_forward",
+    "fast_forward",
+    "send_request",
+    "send_keys",
+    "create_issue_comment",
+    "add_comment_reply",
+    "update_draft",
+    "delete_message",
+  ])
+    expect([toolName, approvalReach(saved(toolName, { id: "1" }), t)]).toEqual([
+      toolName,
+      { facts: [], complete: true },
+    ]);
 });
 
 test("a cut list never half names its last recipient", () => {
@@ -289,6 +358,10 @@ test("a meeting's times read as dates in the event's own zone", () => {
   expect(times({ start: "2027-01-05T10:00", timeZone: "Europe/Oslo" })).toEqual([
     "Tue 5 Jan 2027, 10:00 Oslo time",
   ]);
+  expect(times({ start: "2027-01-05T10:00", time_zone: "Europe/Oslo" })).toEqual([
+    "Tue 5 Jan 2027, 10:00 Oslo time",
+  ]);
+  expect(times({ start: "2027-01-05T10:00", timeZone: null })).toEqual(["Tue 5 Jan 2027, 10:00"]);
   // Outlook keeps a zone in each time; a title is never read as one.
   const outlook = {
     body: {

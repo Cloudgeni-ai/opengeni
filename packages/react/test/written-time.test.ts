@@ -14,6 +14,8 @@ test("an event's time keeps the clock and zone it was written with", () => {
       undefined,
       "Tue 5 Jan 2027, 10:00 Pacific Standard Time",
     ],
+    ["2027-01-05T10:00", "Etc/UTC", "Tue 5 Jan 2027, 10:00 UTC"],
+    ["2027-01-05T10:00", "Etc/GMT+5", "Tue 5 Jan 2027, 10:00 Etc/GMT+5"],
     ["2027-01-05T10:00", "Nowhere/Oslo", "Tue 5 Jan 2027, 10:00 Nowhere/Oslo"],
     // An offset in the value says which moment it is, whatever zone is beside it.
     ["2027-01-05T10:00:00Z", undefined, "Tue 5 Jan 2027, 10:00 UTC"],

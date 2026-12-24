@@ -339,7 +339,9 @@ const WRITTEN_TIME =
 
 /** A zone as people read it ("Oslo time"); a name the calendar alone knows stays as written. */
 function writtenZoneLabel(zone: string, text: OpenGeniText): string {
-  if (/^(z|utc)$/i.test(zone)) return text("time.utc");
+  if (/^(etc\/)?(z|utc)$/i.test(zone)) return text("time.utc");
+  // "Etc/GMT+5" is UTC-05:00; read as "GMT+5" it would say the opposite.
+  if (/^etc\//i.test(zone)) return zone;
   if (/^[+-]\d/.test(zone)) return `${text("time.utc")}${zone}`;
   if (!zone.includes("/")) return zone;
   try {

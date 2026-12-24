@@ -70,7 +70,13 @@ function fieldText(
     field.truncated
   )
     return field.preview;
-  const zone = fields.find((other) => other.path === `${parent}timeZone`);
+  const zone = fields.find(
+    (other) =>
+      other.path.startsWith(parent) &&
+      /^time_?zone$/i.test(other.path.slice(parent.length)) &&
+      // How a review writes a null argument.
+      other.preview !== "None",
+  );
   return formatWrittenTime(
     field.preview,
     zone && !zone.protected && !zone.truncated ? zone.preview : undefined,
