@@ -812,9 +812,16 @@ describe("first-party MCP tool visibility policy", () => {
       const has = shownToolNames(server).filter((name) =>
         ["decision_card", "notify_user", "notification_withdraw", "inbox_tidy"].includes(name),
       );
-      const call = (
+      const { call_user: call, decision_card: card } = (
         server as unknown as { _registeredTools: Record<string, { description?: string }> }
-      )._registeredTools.call_user;
+      )._registeredTools;
+      // The card's own text says the same as the list.
+      if (card)
+        expect(card.description).toContain(
+          has.includes("notify_user")
+            ? "use a card instead of notify_user"
+            : "replaces notify_user",
+        );
       return [has.sort(), /goes through (\w+)/.exec(call?.description ?? "")?.[1]] as const;
     };
     const cards = [["decision_card", "inbox_tidy"], "decision_card"] as const;

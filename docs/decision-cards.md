@@ -142,8 +142,8 @@ tool search does list them, with a description that points to `decision_card`.
   question.
 - A card has one key in its chat, whoever it asks. In a shared chat, a
   notification for one person never touches a card that asks someone else under
-  that key: that person gets a notification instead. `decision_card` refuses such
-  an FYI unless `deciders` names who it is for.
+  that key: that person gets a notification instead. `decision_card` refuses to
+  post there, a question as well as news, unless `deciders` names who it is for.
 - With urgency `time_sensitive`, with another member as recipient, or while an
   older notification is still open under the key, it sends a notification as
   before. An FYI card never alerts a phone.

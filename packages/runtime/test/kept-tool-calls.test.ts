@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { ScriptedModel, functionCall } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
-import { FIRST_PARTY_TOOL_UNLISTED_META_KEY, type ToolRef } from "@opengeni/contracts";
+import {
+  allAgentCapabilities,
+  FIRST_PARTY_TOOL_UNLISTED_META_KEY,
+  type ResolvedAgentConfig,
+  type ToolRef,
+} from "@opengeni/contracts";
+import { mcpServerRegistryId } from "../src/mcp/server-identity";
 import type { PromptEpochPrefix } from "../src/prompt-epoch";
 import {
   buildOpenGeniAgent,
@@ -80,7 +86,7 @@ async function turn(
   f: Awaited<ReturnType<typeof prepare>>,
   epoch: { prefix?: PromptEpochPrefix },
   outputs: ConstructorParameters<typeof ScriptedModel>[0],
-  build: Pick<BuildAgentOptions, "lazyToolTransport"> = {},
+  build: Pick<BuildAgentOptions, "lazyToolTransport" | "agentConfig"> = {},
 ) {
   const model = new ScriptedModel(outputs);
   const agent = buildOpenGeniAgent(f.settings, [], {
@@ -143,7 +149,7 @@ describe("one of Opengeni's own tools that another took the place of", () => {
   const NOTIFY = "opengeni__notify_user";
 
   /** A chat that lists notify_user from its first request, or one where cards replaced it. */
-  async function chat(replacedBy: "opengeni" | "crm" | null, calls: string[]) {
+  async function chat(replacedBy: "opengeni" | "crm" | null, calls: string[], cards = true) {
     const settings = testSettings({
       sandboxBackend: "none",
       webSearchEnabled: false,
@@ -191,7 +197,7 @@ describe("one of Opengeni's own tools that another took the place of", () => {
                   ? [listed(server, "notify_customer", replacedBy === "crm")]
                   : [
                       listed(server, "notify_user", replacedBy === "opengeni"),
-                      listed(server, "decision_card", false),
+                      ...(cards ? [listed(server, "decision_card", false)] : []),
                     ],
             };
           } else if (request.method === "tools/call") {
@@ -205,8 +211,24 @@ describe("one of Opengeni's own tools that another took the place of", () => {
     await prepared.ready;
     return { settings, prepared };
   }
+  const SAVED_AGENT: ResolvedAgentConfig = {
+    version: 1,
+    from: "all",
+    capabilities: allAgentCapabilities(),
+    unavailable: [],
+    identity: null,
+    renderer: "opengeni",
+    source: "request",
+  };
   // Tool search, as a chat's turns run it.
   const search = { lazyToolTransport: "generic_dispatch" } as const;
+  /** What Opengeni's own tools add to each request, by the runtime's count. */
+  const toolTokens = (f: Awaited<ReturnType<typeof chat>>) =>
+    (
+      f.prepared.mcpServers.find(
+        (server) => mcpServerRegistryId(server) === "opengeni",
+      ) as unknown as { modelToolSchemaTokens(): number }
+    ).modelToolSchemaTokens();
   const names = (request: { tools: unknown[] }) =>
     request.tools.map((tool) => (tool as { name: string }).name);
 
@@ -259,6 +281,31 @@ describe("one of Opengeni's own tools that another took the place of", () => {
       expect(calls).toEqual(["opengeni:notify_user:Live"]);
     } finally {
       await f.prepared.close();
+    }
+  });
+
+  test("costs the request nothing, and alone is no reason to offer tool search", async () => {
+    // With a saved agent, search is offered only when it could find something.
+    const saved = { ...search, agentConfig: SAVED_AGENT };
+    for (const [replacedBy, cards, offered] of [
+      ["opengeni", false, false],
+      ["opengeni", true, true],
+    ] as const) {
+      const f = await chat(replacedBy, [], cards);
+      try {
+        const model = await turn(f, {}, [{ outputText: "done" }], saved);
+        expect(names(model.requests[0]!).includes("tool_search")).toBe(offered);
+        expect(toolTokens(f)).toBe(0);
+      } finally {
+        await f.prepared.close();
+      }
+    }
+    const before = await chat(null, []);
+    try {
+      await turn(before, {}, [{ outputText: "done" }], saved);
+      expect(toolTokens(before)).toBeGreaterThan(0);
+    } finally {
+      await before.prepared.close();
     }
   });
 

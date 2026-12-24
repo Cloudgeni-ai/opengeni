@@ -404,12 +404,7 @@ export function registerDecisionCardTool(input: {
     const { key, card: draft } = args;
     if (!key || !draft) throw new ToolArgumentError("post needs key and card");
     const previous = await ownCard(key);
-    if (
-      draft.kind === "fyi" &&
-      previous &&
-      !args.deciders &&
-      !previous.deciders.includes(subjectId)
-    ) {
+    if (previous && !args.deciders && !previous.deciders.includes(subjectId)) {
       throw new ToolArgumentError(
         `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key, or name who it is for in deciders.`,
       );
@@ -532,9 +527,11 @@ export function registerDecisionCardTool(input: {
       },
       (tx) => withdrawDecisionCardInTransaction(tx, { accountId, workspaceId, cardId: card.id }),
     );
-    // Only the person's answer can have come first.
-    if (!withdrawn) throw new DecisionCardConflictError("answered", card.id);
-    return { ok: true, key, withdrawn };
+    if (withdrawn) return { ok: true, key, withdrawn };
+    // An answer came first, unless another call at the same moment took it back.
+    const now = await ownCard(key);
+    if (now?.state !== "withdrawn") throw new DecisionCardConflictError("answered", card.id);
+    return { ok: true, key, state: now.state, withdrawn };
   };
 
   const list = async (subjectId: string) => {
@@ -694,7 +691,13 @@ export function registerDecisionCardTool(input: {
       explained(async () => {
         const card = await ownCard(key);
         if (card?.kind !== "fyi" || card.state !== "waiting") return;
-        if (subjectId === undefined || onlyFor(card, subjectId)) await withdraw(key);
+        if (subjectId !== undefined && !onlyFor(card, subjectId)) return;
+        try {
+          await withdraw(key);
+        } catch (error) {
+          // They read it at this very moment: it no longer waits, which is all this asks for.
+          if (!(error instanceof DecisionCardConflictError)) throw error;
+        }
       }),
   };
 }

@@ -13,6 +13,7 @@ import {
   listInboxItems,
   listScheduledTaskRuns,
   readDecisionStack,
+  setMemberNotificationsAllowed,
   getSessionInboxRecipient,
   registerNativePushDevice,
   type SessionCommandActor,
@@ -137,52 +138,54 @@ async function fixture(
   };
   const target =
     options.runMode === "existing_session" ? await makeSession(other, "workspace_default") : null;
-  const task = await createScheduledTask(client.db, {
-    accountId,
-    workspaceId,
-    createdBy: options.ownerless
-      ? { kind: "service", subjectId: "test-scheduler" }
-      : { kind: "subject", subjectId: owner },
-    ...(!options.ownerless ? { createdByActor: actor } : {}),
-    name: "Check progress",
-    status: "active",
-    schedule: { type: "manual" },
-    temporalScheduleId: `test-${crypto.randomUUID()}`,
-    runMode: options.runMode ?? "new_session_per_run",
-    ...(target ? { targetSessionId: target.id } : {}),
-    overlapPolicy: "allow_concurrent",
-    metadata: {},
-    agentConfig: {
-      prompt: "Check progress",
-      model: "scripted-model",
-      tools: [],
-      resources: [],
+  const makeTask = () =>
+    createScheduledTask(client.db, {
+      accountId,
+      workspaceId,
+      createdBy: options.ownerless
+        ? { kind: "service", subjectId: "test-scheduler" }
+        : { kind: "subject", subjectId: owner },
+      ...(!options.ownerless ? { createdByActor: actor } : {}),
+      name: "Check progress",
+      status: "active",
+      schedule: { type: "manual" },
+      temporalScheduleId: `test-${crypto.randomUUID()}`,
+      runMode: options.runMode ?? "new_session_per_run",
+      ...(target ? { targetSessionId: target.id } : {}),
+      overlapPolicy: "allow_concurrent",
       metadata: {},
-    },
-    creatorPolicy: {
-      firstPartyMcpTools: options.tools === undefined ? null : options.tools,
-      firstPartyMcpPermissions: permissions,
-      sessionPolicy: null,
-    },
-  });
+      agentConfig: {
+        prompt: "Check progress",
+        model: "scripted-model",
+        tools: [],
+        resources: [],
+        metadata: {},
+      },
+      creatorPolicy: {
+        firstPartyMcpTools: options.tools === undefined ? null : options.tools,
+        firstPartyMcpPermissions: permissions,
+        sessionPolicy: null,
+      },
+    });
+  const task = await makeTask();
   const bus = new MemoryEventBus();
   const settings = testSettings({ databaseUrl: appUrl, sandboxBackend: "none" });
   const activities = createScheduledTaskActivities(
     async () => ({ settings, db: client.db, bus }) as unknown as ActivityServices,
   );
-  async function dispatch() {
+  async function dispatch(taskId = task.id) {
     const producerKey = crypto.randomUUID();
-    const input = { workspaceId, taskId: task.id, triggerType: "scheduled" as const, producerKey };
+    const input = { workspaceId, taskId, triggerType: "scheduled" as const, producerKey };
     const result = await activities.dispatchScheduledTaskRun(input);
     if (result.action !== "start" && result.action !== "signal") {
       throw new Error(
         JSON.stringify({
           result,
-          runs: await listScheduledTaskRuns(client.db, workspaceId, task.id, 1),
+          runs: await listScheduledTaskRuns(client.db, workspaceId, taskId, 1),
         }),
       );
     }
-    const [run] = await listScheduledTaskRuns(client.db, workspaceId, task.id, 1);
+    const [run] = await listScheduledTaskRuns(client.db, workspaceId, taskId, 1);
     const accepted = await getScheduledTaskRunAcceptedExecution(client.db, {
       workspaceId,
       runId: run!.id,
@@ -254,6 +257,7 @@ async function fixture(
     other,
     source,
     task,
+    makeTask,
     dispatch,
     notifier,
     inbox,
@@ -418,6 +422,57 @@ test("a daily note is one card: a newer run's takes the place of the unread one"
   // A run that reports late doesn't take a newer one's place.
   await monday!.call("decision_card", note("Monday, late"));
   expect(await f.stack(f.owner)).toContainEqual({ key: "report", sessionId: tuesdayChat! });
+});
+
+test("a newer run takes back only its own schedule's unread news for the same person", async () => {
+  const f = await fixture({ cards: true });
+  await setMemberNotificationsAllowed(client.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspaceId,
+    subjectId: f.other,
+    allowed: true,
+  });
+  const news = (key: string) => ({ action: "post", key, card: { kind: "fyi", title: key } });
+  const post = async (run: Awaited<ReturnType<typeof f.dispatch>>, cards: object[]) => {
+    const { call } = await f.notifier(run.result);
+    for (const card of cards) await call("decision_card", { ...card });
+    return run.session.id;
+  };
+  const deciders = [f.owner, f.other];
+  const monday = await post(await f.dispatch(), [
+    { action: "post", key: "question", card: question("Order?") },
+    { ...news("for-both"), deciders },
+    news("now-a-question"),
+    news("plain"),
+  ]);
+  const elsewhere = await post(await f.dispatch((await f.makeTask()).id), [news("other-schedule")]);
+  const event = await f.dispatch();
+  await owned.admin.begin(async (sql) => {
+    await sql`set local session_replication_role = replica`;
+    await sql`update scheduled_task_runs set trigger_type = 'event' where id = ${event.run.id}`;
+  });
+  const triggered = await post(event, [news("from-an-event")]);
+  const tuesday = await post(await f.dispatch(), [
+    ...["question", "for-both", "other-schedule", "from-an-event", "plain"].map(news),
+    { action: "post", key: "now-a-question", card: question("Order now?") },
+  ]);
+  const names = new Map([
+    [monday, "monday"],
+    [elsewhere, "elsewhere"],
+    [triggered, "triggered"],
+    [tuesday, "tuesday"],
+  ]);
+  const waiting: Record<string, (string | undefined)[]> = {};
+  for (const { key, sessionId } of await f.stack(f.owner))
+    waiting[key] = [...(waiting[key] ?? []), names.get(sessionId)].sort();
+  expect(waiting).toEqual({
+    question: ["monday", "tuesday"],
+    "for-both": ["monday", "tuesday"],
+    "now-a-question": ["monday", "tuesday"],
+    "other-schedule": ["elsewhere", "tuesday"],
+    "from-an-event": ["triggered", "tuesday"],
+    plain: ["tuesday"],
+  });
 });
 
 test("a question of an earlier run still waits when a newer run asks it again", async () => {
