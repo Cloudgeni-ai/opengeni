@@ -62,7 +62,7 @@ const PINS: Record<string, string> = {
   "document-index.ts": "40b688b029c59b5063169a330ad7c29a56ad2c69d08adc2832b3f55596470aeb",
   "file-upload-reaper.ts": "f57d7259b36b371f22f3696bba5db2ee5056f8327ccf06c1367d5e058c75981a",
   "knowledge-indexing.ts": "c4492d5d9f96c573ce501e881801b573ea52c532fe3927c6b12667a0967283da",
-  "org-agent-publish-move.ts": "99815f9833c1691fb66e75c0eda4484b616a54d8a1b82f26cdd07abc960f6942",
+  "org-agent-publish-move.ts": "88e8f13897a24825733b91ae2c1aeb1342cad33e04d39921299264e23ac18c52",
   "recordings.ts": "5f65ba49245ee508d16ab5440034ffd2061bc8d4ef6d47adee2f09175bb349a1",
   "rig-verification.ts": "f95eca4cb0749bed2073e8318e8e5dddca2c96676b0ddb8e796eba6f4fef7157",
   "sandbox-reaper.ts": "762431005f7ea46f68c576cbfc45bcaa29058071f08be987fa339e7fe73cb1d7",

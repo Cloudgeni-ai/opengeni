@@ -45,7 +45,7 @@ import { computeSettingsIssues } from "./compute-gateway";
 import { parseConnectResultPageTextJson } from "./connect-pages";
 import { DEFAULT_MANAGED_EMAIL_FROM } from "./default-values";
 import { SMTP_DELIVERY_ENV_NAMES, resolveSmtpDeliverySettings } from "./email";
-import { optionalEnvironmentValue, splitCsv } from "./env-values";
+import { environmentValue, optionalEnvironmentValue, splitCsv } from "./env-values";
 import { environmentsEncryptionKeyBytes } from "./environment-access";
 import { parseIntegrationsOauthClientsJson, parseSocialOauthClientsJson } from "./oauth-clients";
 import { validateObjectStorageSettings } from "./object-storage";
@@ -375,7 +375,10 @@ export function validateSettings(
   // The retired MCP-only name must never be ignored silently: a deployment
   // that trusted forwarded addresses would fall back to the transport peer.
   // "0" (the old .env.example value) means the same as the new default.
-  const retiredTrustedProxyHops = source.OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS?.trim();
+  const retiredTrustedProxyHops = environmentValue(
+    "OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS",
+    source,
+  )?.trim();
   if (retiredTrustedProxyHops && retiredTrustedProxyHops !== "0") {
     throw new Error(
       "OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS was renamed to OPENGENI_API_TRUSTED_PROXY_HOPS, which now sets the client address for every API rate limit and auth session; rename the variable",

@@ -12,8 +12,11 @@ class FakeUpdater extends EventEmitter {
   /** Keep the download running until the test finishes it. */
   hold = false;
   finish: (() => void) | null = null;
+  /** The next check fails with this. */
+  fail: Error | null = null;
   setFeedURL() {}
   async checkForUpdates() {
+    if (this.fail) throw this.fail;
     const version = this.latest;
     const done = () => this.emit("update-downloaded", { version });
     if (this.hold) this.finish = done;
@@ -163,6 +166,36 @@ describe("the Update button", () => {
       autoUpdater.hold = false;
       autoUpdater.finish = null;
     }
+  });
+
+  test("a check that fails after asking doesn't restart the app at a later download", async () => {
+    calls.length = 0;
+    // The updater is shared: earlier tests' instances still listen to it.
+    autoUpdater.removeAllListeners();
+    autoUpdater.latest = "9.9.14";
+    const updates = new AppUpdates(
+      "Product",
+      { url: "https://updates.example.com/" },
+      "1.0.0",
+      () => {},
+      () => calls.push("beforeRestart"),
+    );
+    autoUpdater.fail = new Error("offline");
+    try {
+      updates.install();
+      await settle();
+      expect(updates.pageState).toEqual({ kind: "none" });
+    } finally {
+      autoUpdater.fail = null;
+    }
+    await backgroundCheck(updates);
+    await settle();
+    expect(updates.pageState).toEqual({
+      kind: "ready",
+      version: "9.9.14",
+      restartWhenReady: false,
+    });
+    expect(calls).toEqual([]);
   });
 });
 

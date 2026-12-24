@@ -53,10 +53,8 @@ import {
 } from "../src/activities/agent-turn/credential-leases";
 import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import { CodexIncludedUsageExhaustedError } from "../src/activities/agent-turn/codex-credit-policy";
-import {
-  coreCodexFailoverDisposition,
-  SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT,
-} from "../src/activities/agent-turn/codex-core-failover";
+import { SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT } from "../src/activities/agent-turn/codex-core-failover";
+import { coreFailoverDisposition } from "../src/activities/agent-turn/subscription-core-failover";
 import type { CodexSubscriptionCoreTurn } from "../src/activities/agent-turn/turn-context";
 import { createCoreCodexRequests } from "../src/activities/agent-turn/codex-core-requests";
 import { startParallelSessionTitleGeneration } from "../src/activities/agent-turn/session-title";
@@ -2770,13 +2768,15 @@ describe("a turn records Codex response completion", () => {
 describe("core Codex in-turn failover bound", () => {
   test("fails over below the bound, stops at it, and never replays an unread count", () => {
     expect(SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT).toBe(4);
-    expect(coreCodexFailoverDisposition(1)).toBe("failover");
-    expect(coreCodexFailoverDisposition(3)).toBe("failover");
-    expect(coreCodexFailoverDisposition(4)).toBe("exhausted");
-    expect(coreCodexFailoverDisposition(9)).toBe("exhausted");
-    expect(coreCodexFailoverDisposition(null)).toBe("unrecorded");
-    expect(coreCodexFailoverDisposition(0)).toBe("unrecorded");
-    expect(coreCodexFailoverDisposition(Number.NaN)).toBe("unrecorded");
+    const disposition = (refusals: number | null) =>
+      coreFailoverDisposition(refusals, SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT);
+    expect(disposition(1)).toBe("failover");
+    expect(disposition(3)).toBe("failover");
+    expect(disposition(4)).toBe("exhausted");
+    expect(disposition(9)).toBe("exhausted");
+    expect(disposition(null)).toBe("unrecorded");
+    expect(disposition(0)).toBe("unrecorded");
+    expect(disposition(Number.NaN)).toBe("unrecorded");
   });
 });
 

@@ -30,11 +30,15 @@ const upload: BrowserStateUploadCleanupClaim = {
   objectKey: "workspaces/44444444-4444-4444-8444-444444444444/browser-state/uploads/c.ogbp",
 };
 
-function services(warn = mock(() => undefined)): () => Promise<ActivityServices> {
+function services(
+  warn = mock(() => undefined),
+  input: { settings?: Record<string, unknown>; objectStorage?: null } = {},
+): () => Promise<ActivityServices> {
   return async () =>
     ({
       db: {} as never,
-      objectStorage: {} as ObjectStorage,
+      objectStorage: input.objectStorage === null ? null : ({} as ObjectStorage),
+      settings: input.settings ?? { browserCleanupEnabled: false },
       observability: { info: mock(() => undefined), warn } as never,
     }) as ActivityServices;
 }
@@ -121,5 +125,91 @@ describe("browser state artifact maintenance", () => {
       retryable: 1,
     });
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("unused browser cleanup", () => {
+  const browser = (id: string) => ({
+    accountId: first.accountId,
+    workspaceId: first.workspaceId,
+    browserSessionId: id,
+  });
+  const on = { settings: { browserCleanupEnabled: true, browserCleanupIdleDays: 30 } };
+  const idleSeconds = 30 * 24 * 60 * 60;
+
+  test("does nothing, not even a read, unless it is turned on", async () => {
+    const touched = mock(async () => {
+      throw new Error("the cleanup is off");
+    });
+    const activity = createBrowserStateArtifactMaintenanceActivities(services(), {
+      claimArtifacts: async () => [],
+      claimUploads: async () => [],
+      unusedBrowsersAvailable: touched,
+      listUnusedBrowsers: touched,
+      endUnusedBrowser: touched,
+    });
+    await activity.maintainBrowserStateArtifacts();
+    expect(touched).not.toHaveBeenCalled();
+  });
+
+  test("waits for the grant a later release brings", async () => {
+    const list = mock(async () => []);
+    const activity = createBrowserStateArtifactMaintenanceActivities(services(undefined, on), {
+      claimArtifacts: async () => [],
+      claimUploads: async () => [],
+      unusedBrowsersAvailable: async () => false,
+      listUnusedBrowsers: list,
+    });
+    await activity.maintainBrowserStateArtifacts();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  test("ends a bounded batch with the configured idle time, also without object storage", async () => {
+    const ended: string[] = [];
+    const activity = createBrowserStateArtifactMaintenanceActivities(
+      services(undefined, { ...on, objectStorage: null }),
+      {
+        unusedBrowsersAvailable: async () => true,
+        listUnusedBrowsers: async (_db, input) => {
+          expect(input).toEqual({ idleSeconds, limit: 50 });
+          return [browser("a"), browser("b")];
+        },
+        endUnusedBrowser: async (_db, candidate, input) => {
+          expect(input).toEqual({ idleSeconds });
+          ended.push(candidate.browserSessionId);
+          return true;
+        },
+      },
+    );
+    await activity.maintainBrowserStateArtifacts();
+    expect(ended).toEqual(["a", "b"]);
+  });
+
+  test("one failure stops neither the other browsers nor the artifact cleanup", async () => {
+    const warn = mock(() => undefined);
+    const ended: string[] = [];
+    const cleanup = (listFails: boolean) =>
+      createBrowserStateArtifactMaintenanceActivities(services(warn, on), {
+        claimArtifacts: async () => [first],
+        claimUploads: async () => [],
+        deleteObject: async () => undefined,
+        completeArtifact: async () => true,
+        unusedBrowsersAvailable: async () => true,
+        listUnusedBrowsers: async () => {
+          if (listFails) throw new Error("private detail");
+          return [browser("a"), browser("b")];
+        },
+        endUnusedBrowser: async (_db, candidate) => {
+          if (candidate.browserSessionId === "a") throw new Error("private detail");
+          ended.push(candidate.browserSessionId);
+          return true;
+        },
+      }).maintainBrowserStateArtifacts();
+    const swept = { claimed: 1, deleted: 1, retryable: 0 };
+    expect(await cleanup(false)).toEqual(swept);
+    expect(ended).toEqual(["b"]);
+    expect(await cleanup(true)).toEqual(swept);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("private detail");
   });
 });

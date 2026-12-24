@@ -225,6 +225,8 @@ export function SecretsRoute({
   const can = (permission: string) => hasWorkspacePermission(access, workspaceId, permission);
   const canList = can("secrets:list");
   const canWrite = can("secrets:write");
+  // One's own private vaults; `secrets:write` includes it.
+  const canWriteOwn = can("secrets:personal");
   // Viewers can see that an item exists, never its value; the item says
   // whether this person may also see values (canReveal).
   const canUse = can("secrets:use");
@@ -511,7 +513,7 @@ export function SecretsRoute({
       );
     }
   } else if (!vaultId) {
-    if (view === "new" && canList && canWrite) {
+    if (view === "new" && canList && canWriteOwn) {
       page = (
         <NewVaultPage
           canCreateWorkspace={canWriteWorkspace}
@@ -583,7 +585,7 @@ export function SecretsRoute({
           connections={connections}
           connectionsLoading={connectionList.loading}
           canList={canList}
-          canCreate={canWrite}
+          canCreate={canWriteOwn}
           canConnect={canWrite}
           capabilityOff={capabilityOff}
           agentSettingsHref={agentSettingsHref}

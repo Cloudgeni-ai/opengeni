@@ -67,6 +67,27 @@ describe("atomic personal-resource attachment contracts", () => {
     ).toBe(false);
   });
 
+  test("a message and a new session can say that the person chose to allow it", () => {
+    const allow = {
+      ...establishedAttachment,
+      mode: "session" as const,
+      explicitAllow: true as const,
+    };
+    for (const schema of [SessionUserMessagePayload, SteerSessionMessageRequest]) {
+      expect(
+        schema.parse({ text: "go on", personalResourceAttachment: allow })
+          .personalResourceAttachment,
+      ).toEqual(allow);
+    }
+    const { expectedAuthorityEpoch: _epoch, ...forNewSession } = allow;
+    expect(
+      CreateSessionRequest.parse({
+        initialMessage: "use my fixed resources",
+        personalResourceAttachment: forNewSession,
+      }).personalResourceAttachment,
+    ).toEqual(forNewSession);
+  });
+
   test("requires the expected epoch on every established-session surface", () => {
     const withoutEpoch = {
       mode: "session" as const,

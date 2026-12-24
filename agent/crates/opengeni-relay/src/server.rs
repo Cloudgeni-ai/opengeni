@@ -578,8 +578,8 @@ pub(crate) mod conn {
     /// Resolves once the connection's current token has expired and what its side sent
     /// earlier has been read: a renewal sent in time may still wait behind output that
     /// a slow viewer holds up. That wait ends `backlog_limit` after the expiry, however
-    /// much the side goes on sending. Read against the wall clock at least once a
-    /// minute, as the token's expiry is.
+    /// much the side goes on sending. Until the expiry the wall clock is read at least
+    /// once a minute, as the token's expiry is.
     async fn expired(
         mut ends_at: watch::Receiver<Option<i64>>,
         mut caught_up: watch::Receiver<bool>,

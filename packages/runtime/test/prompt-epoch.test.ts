@@ -9,7 +9,8 @@ import {
   widenedPromptEpochSchema,
   type PromptEpochPrefix,
 } from "../src/prompt-epoch";
-import { ModelRequestCaptureModel, withModelCallLifecycle } from "../src/model-request-capture";
+import { withModelCallLifecycle } from "../src/model-call-lifecycle";
+import { ModelRequestCaptureModel } from "../src/model-request-capture";
 import {
   preparedCompactionRequest,
   withPreparedCompactionRequest,

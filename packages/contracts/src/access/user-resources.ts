@@ -60,6 +60,15 @@ export const PersonalResourceAttachmentIntent = /* @__PURE__ */ defineSchema(() 
       expectedAuthorityEpoch: z.number().int().positive().optional(),
       workspaceSharedAcknowledged: primitives.boolean.default(false),
       sharedOutputWarningVersion: z.literal(PERSONAL_RESOURCE_SHARED_OUTPUT_WARNING_VERSION),
+      /**
+       * An explicit "Allow": the person chose just now to let this chat use its
+       * Connected Machine, also where that machine is turned off in this
+       * workspace. Without it a `session` consent only renews what the chat already
+       * had, like an ordinary message: a machine that is turned off is then left
+       * out, and the message waits. Older servers refuse the field, so send it
+       * only to one that answers `sessionMachineAccess.turnedOffHere`.
+       */
+      explicitAllow: z.literal(true).optional(),
     })
     .strict(),
 );
@@ -268,6 +277,15 @@ export const OwnResourceReachWorkspace = /* @__PURE__ */ defineSchema(() =>
      * may. Absent otherwise.
      */
     connectorOff: primitives.boolean.optional(),
+    /**
+     * For a machine that is on here, when this list is read for that one
+     * machine: your chats here that stop using it if you turn it off, and how
+     * many of them have work running on it now. Absent when it couldn't be
+     * counted, and from older servers.
+     */
+    chatsUsingIt: z
+      .object({ count: z.number().int().nonnegative(), working: z.number().int().nonnegative() })
+      .optional(),
   }),
 );
 

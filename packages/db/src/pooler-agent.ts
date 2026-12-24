@@ -18,8 +18,8 @@ import {
  * - follows a rotation of the login's password. PostgreSQL and the pooler each
  *   accept one password per login, so during a rotation this tries the
  *   candidates and hands the pooler the one PostgreSQL accepts;
- * - drains the pooler before its pod stops: clients move to the next pod
- *   between their transactions instead of losing one;
+ * - drains the pooler before its pod stops: once another pod answers, clients
+ *   move there between their transactions instead of losing one;
  * - serves the pooler's own numbers as Prometheus metrics.
  *
  * It talks to the pooler's admin console over a Unix socket, which the pooler
@@ -39,6 +39,8 @@ export type PoolerSettings = {
   /** Certificate and key; set together, clients must use TLS. */
   clientCertificateFile?: string | undefined;
   clientKeyFile?: string | undefined;
+  /** The Service every client connects to, as `host:port`. */
+  serviceAddress?: string | undefined;
 };
 
 export const POOLER_CONFIG_FILE = "pgbouncer.ini";
@@ -84,6 +86,7 @@ export function poolerSettingsFromEnvironment(
     serverCaFile: text("OPENGENI_POOLER_SERVER_CA_FILE"),
     clientCertificateFile,
     clientKeyFile,
+    serviceAddress: text("OPENGENI_POOLER_SERVICE_ADDRESS"),
   };
 }
 
@@ -140,8 +143,9 @@ export function renderPoolerConfig(settings: PoolerSettings): string {
     "pool_mode = transaction",
     `default_pool_size = ${settings.poolSize}`,
     // A few transactions run a statement on a second connection before they end.
-    // If such transactions ever held the whole pool, each would wait for the
-    // others. The reserve opens only for a client that has waited this long.
+    // When such transactions hold the whole pool they wait for each other. The
+    // reserve, which opens for a client that has waited this long, lets them
+    // finish unless they hold it too: pool and reserve together are the limit.
     `reserve_pool_size = ${poolerReserve(settings.poolSize)}`,
     "reserve_pool_timeout = 3",
     // With none open, the pooler answers a refused login by failing its
@@ -211,7 +215,7 @@ export function acceptedPassword(
 }
 
 type Row = Record<string, string | null>;
-type PoolerConsole = { run(command: string): Promise<Row[]>; close(): Promise<void> };
+export type PoolerConsole = { run(command: string): Promise<Row[]>; close(): Promise<void> };
 
 export function poolerConsole(settings: PoolerSettings): PoolerConsole {
   const sql = postgres({
@@ -310,9 +314,80 @@ export function renderPoolerMetrics(database: string, pools: Row[], stats: Row[]
 }
 
 /**
+ * Whether a new connection to the Service reaches another pooler. A login alone
+ * doesn't show that: Kubernetes keeps sending connections to a stopping pod
+ * while no other is ready. So this pooler looks for the login among its own.
+ */
+export async function anotherPoolerServes(
+  settings: PoolerSettings,
+  password: string,
+  admin: PoolerConsole,
+): Promise<boolean> {
+  if (!settings.serviceAddress) return true;
+  const { user, database } = poolerServer(settings.databaseUrl);
+  const name = `database-pooler:${crypto.randomUUID()}`;
+  const sql = postgres({
+    host: settings.serviceAddress,
+    user,
+    database,
+    password,
+    ssl: settings.clientCertificateFile ? "require" : false,
+    max: 1,
+    prepare: false,
+    fetch_types: false,
+    connect_timeout: 3,
+    connection: { application_name: name },
+    onnotice() {},
+  });
+  try {
+    // The next pooler counts once it reaches PostgreSQL as well.
+    const answered = await Promise.race([
+      sql`select 1`.then(
+        () => true,
+        () => false,
+      ),
+      Bun.sleep(5_000).then(() => false),
+    ]);
+    if (!answered) return false;
+    return !(await admin.run("SHOW CLIENTS")).some((client) => client.application_name === name);
+  } finally {
+    await sql.end({ timeout: 0 }).catch(() => undefined);
+  }
+}
+
+/** Four looks span 1.5 s at the usual pause; a reconnecting application is back before that. */
+const LOOKS_WITHOUT_CLIENTS = 4;
+
+/**
+ * Keeps this pooler serving until another one does, `giveUpAt` has passed or no
+ * client is left. A look that fails says nothing about the clients, so it counts
+ * as neither and the next look decides. One look without clients can fall
+ * between a client's old connection and its next, so it takes several in a row.
+ */
+export async function waitForAnotherPooler(
+  admin: PoolerConsole,
+  options: {
+    database: string;
+    giveUpAt: number;
+    serves: () => Promise<boolean>;
+    pauseMs?: number;
+  },
+): Promise<boolean> {
+  let without = 0;
+  while (Date.now() < options.giveUpAt) {
+    const clients = await admin.run("SHOW CLIENTS").catch(() => undefined);
+    if (clients?.some((client) => client.database === options.database)) {
+      without = 0;
+      if (await options.serves().catch(() => false)) return true;
+    } else if (clients && (without += 1) === LOOKS_WITHOUT_CLIENTS) return false;
+    await Bun.sleep(options.pauseMs ?? 500);
+  }
+  return false;
+}
+
+/**
  * Moves the clients to another pooler and stops this one, without breaking a
- * transaction. New connections already go elsewhere (a stopping pod leaves its
- * Service).
+ * transaction. New connections already go elsewhere (`anotherPoolerServes`).
  *
  * First, connections close while they are idle: an application pool opens the
  * next where it needs it. The first round takes everyone idle for a second. A
@@ -419,16 +494,17 @@ export async function runPoolerAgent(environment: NodeJS.ProcessEnv = process.en
     },
   });
 
-  const stopping = new AbortController();
-  const stopped = new Promise<void>((resolve) => {
-    stopping.signal.addEventListener("abort", () => resolve(), { once: true });
+  const stopping = Promise.withResolvers<void>();
+  process.once("SIGTERM", () => stopping.resolve());
+  process.once("SIGINT", () => stopping.resolve());
+  const moving = new AbortController();
+  const movingStarts = new Promise<void>((resolve) => {
+    moving.signal.addEventListener("abort", () => resolve(), { once: true });
   });
-  process.once("SIGTERM", () => stopping.abort());
-  process.once("SIGINT", () => stopping.abort());
   const following = (async () => {
-    while (!stopping.signal.aborted) {
-      await Promise.race([Bun.sleep(checkMs), stopped]);
-      if (stopping.signal.aborted) return;
+    while (!moving.signal.aborted) {
+      await Promise.race([Bun.sleep(checkMs), movingStarts]);
+      if (moving.signal.aborted) return;
       await followPassword().catch((error) =>
         log("could not follow the password; trying again", {
           code: (error as { code?: string }).code ?? "unknown",
@@ -437,14 +513,24 @@ export async function runPoolerAgent(environment: NodeJS.ProcessEnv = process.en
     }
   })();
 
-  await stopped;
-  await following;
+  await stopping.promise;
+  const stoppingSince = Date.now();
   // New connections may still arrive until the Service stops listing this pod.
   await Bun.sleep(Number(environment.OPENGENI_POOLER_DRAIN_DELAY_MS ?? 5_000));
+  // A rollout starts the next pod first. When this pod is evicted its
+  // replacement starts only now, and until it serves, this one keeps serving.
+  const waitMs = Number(environment.OPENGENI_POOLER_NEXT_POOLER_WAIT_MS ?? 60_000);
+  const next = await waitForAnotherPooler(admin, {
+    database: server.database,
+    giveUpAt: stoppingSince + waitMs,
+    serves: () => anotherPoolerServes(settings, current!, admin),
+  });
+  moving.abort();
+  await following;
   const { remaining } = await drainPooler(admin, {
     database: server.database,
   }).catch(() => ({ remaining: -1 }));
-  log("drained", { remaining });
+  log("drained", { remaining, nextPooler: next, seconds: (Date.now() - stoppingSince) / 1_000 });
   await metrics.stop(true);
   await admin.close().catch(() => undefined);
 }

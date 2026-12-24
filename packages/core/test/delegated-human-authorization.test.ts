@@ -22,7 +22,6 @@ import {
   requireAccountAdminAuthorizationStamp,
   requireFreshAccessGrant,
   requireResolvedAccessGrantAuthorization,
-  requireVerifiedDelegatedHumanContext,
   requireWorkspaceSettingsGrant,
   stampDelegatedHumanAuthorization,
   stampSiteViewerSessionAuthorization,
@@ -281,26 +280,16 @@ describe("request-local verified delegated native human", () => {
     expect(native).not.toHaveBeenCalled();
   });
 
-  test("live delegated identity helper exposes exact profile and scope, never an invented session or verification bit", async () => {
+  test("the resolved context carries only the selected workspace, never a session, and is resolved once per request", async () => {
     const harness = new Hono().get("/workspaces/:workspaceId", async (c) => {
-      const verified = await requireVerifiedDelegatedHumanContext(c, deps);
-      expect(verified.user).toEqual({
-        id: userId,
-        name: "Native person",
-        email: "native@example.test",
-      });
-      expect("emailVerified" in verified.user).toBe(false);
-      expect("session" in verified).toBe(false);
-      expect("sessionId" in verified).toBe(false);
-      expect(verified.subjectId).toBe(subjectId);
-      expect(verified.authorization).toBe(verifiedDelegatedHumanAuthorizationForRequest(c.req.raw));
-      expect(verified.context).toBe(await requireAccessContext(c, deps));
-      expect(verified.context.accountGrants).toHaveLength(1);
-      expect(verified.context.workspaceGrants.map((grant) => grant.workspaceId)).toEqual([
-        workspaceId,
-      ]);
-      expect(Object.isFrozen(verified.user)).toBe(true);
-      return c.json(verified);
+      const context = await requireAccessContext(c, deps);
+      expect(await requireAccessContext(c, deps)).toBe(context);
+      expect(context.subjectId).toBe(subjectId);
+      expect("session" in context).toBe(false);
+      expect("sessionId" in context).toBe(false);
+      expect(context.accountGrants).toHaveLength(1);
+      expect(context.workspaceGrants.map((grant) => grant.workspaceId)).toEqual([workspaceId]);
+      return c.json(context);
     });
     expect(
       (
@@ -313,35 +302,10 @@ describe("request-local verified delegated native human", () => {
     expect(native).toHaveBeenCalledTimes(1);
   });
 
-  test("delegated identity helper forwards only native email verification and rejects unstamped or cloned requests", async () => {
-    profiles.mockResolvedValue([
-      { id: userId, name: null, email: "native@example.test", emailVerified: true },
-    ] as Awaited<ReturnType<typeof db.getManagedUserProfilesByIds>>);
-    const harness = new Hono().get("/workspaces/:workspaceId", async (c) =>
-      c.json(await requireVerifiedDelegatedHumanContext(c, deps)),
-    );
-    const request = stampedRequest({}, workspaceId, {
-      "x-opengeni-email-verified": "false",
-    });
-    const response = await harness.fetch(request);
-    expect(response.status).toBe(200);
-    expect((await response.json()).user).toEqual({
-      id: userId,
-      name: null,
-      email: "native@example.test",
-      emailVerified: true,
-    });
-    expect((await harness.fetch(request.clone())).status).toBe(401);
-    expect((await harness.request(`/workspaces/${workspaceId}`)).status).toBe(401);
-    profiles.mockResolvedValue([
-      { id: userId, name: null, email: "native@example.test", emailVerified: false },
-    ] as Awaited<ReturnType<typeof db.getManagedUserProfilesByIds>>);
-    const unverified = await harness.fetch(
-      stampedRequest({}, workspaceId, { "x-opengeni-email-verified": "true" }),
-    );
-    expect((await unverified.json()).user.emailVerified).toBe(false);
+  test("a person the native lookup no longer returns is refused", async () => {
     profiles.mockResolvedValue([]);
-    expect((await harness.fetch(stampedRequest())).status).toBe(403);
+    expect((await app().fetch(stampedRequest())).status).toBe(403);
+    expect(native).not.toHaveBeenCalled();
   });
 
   test("only the exact native owning-person authorization carries proof, never cookie or service proof", async () => {
