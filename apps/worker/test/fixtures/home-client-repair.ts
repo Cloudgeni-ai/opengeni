@@ -148,6 +148,16 @@ if (scenario.startsWith("routing-")) {
   const state = {
     resolvedSandbox: current, setupBoxSession: rawOld,
     sandboxGroupId: "group", sandboxHolderId: "holder",
+    ...(scenario.startsWith("withdrawal") ? {
+      withdrawEarlierRunCredentials: async (session: unknown, sandbox: typeof current) => {
+        assert.equal(session, rawNew);
+        assert.equal(sandbox.established, replacement);
+        assert.equal(sandbox.leaseEpoch, 19);
+        assert.equal(state.setupBoxSession, rawOld);
+        events.push("withdrawal");
+        if (scenario === "withdrawal-failure") throw failure;
+      },
+    } : {}),
   } as unknown as SandboxTurnRuntimeDeps["sandboxState"];
   const runtime = createSandboxTurnRuntime({
     input: { accountId: "account", workspaceId: "workspace", sessionId: "session", attemptId: "attempt" },
@@ -170,6 +180,11 @@ if (scenario.startsWith("routing-")) {
     assert.deepEqual(await result, { error: undefined });
     assert.equal(hookCount, 0);
     assert.deepEqual(events, []);
+  } else if (scenario === "withdrawal-failure") {
+    assert.deepEqual(await result, { error: failure });
+    unchangedState();
+    assert.equal(hookCount, 0);
+    assert.deepEqual(events, ["withdrawal"]);
   } else {
     await admitted.promise;
     unchangedState();
@@ -185,7 +200,10 @@ if (scenario.startsWith("routing-")) {
     if (scenario !== "admission-failure") {
       await prepared.promise;
       unchangedState();
-      assert.deepEqual(events, ["admission", "command", "preparation"]);
+      assert.deepEqual(events, [
+        ...(scenario === "withdrawal" ? ["withdrawal"] : []),
+        "admission", "command", "preparation",
+      ]);
       allowPreparation.resolve();
       await settled.promise;
       unchangedState();

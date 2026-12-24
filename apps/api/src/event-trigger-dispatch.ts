@@ -176,14 +176,16 @@ async function postNotice(
 
 /**
  * One bounded pass over automations with due events. Returns how many were
- * due and how many dispatches failed: a dispatch that threw rolled back,
- * leaving its task due without a hint, so the pump retries at its interval.
+ * due, how many dispatches failed and how many an edit held: a dispatch that
+ * threw rolled back and a held one claimed nothing, so both leave their task
+ * due without a hint, and the pump retries at its interval.
  */
 export async function dispatchDueEventTriggers(
   deps: EventTriggerDispatchDependencies,
-): Promise<{ due: number; failed: number }> {
+): Promise<{ due: number; failed: number; held: number }> {
   const dueTasks = await listDueEventTriggerTasks(deps.db, DUE_EVENT_TRIGGER_PAGE);
   let failed = 0;
+  let held = 0;
   for (const due of dueTasks) {
     try {
       const dispatch = await claimEventTriggerDispatch(
@@ -192,6 +194,7 @@ export async function dispatchDueEventTriggers(
         due.taskId,
         deps.settings.automationMaxChainDepth ?? EVENT_AUTOMATION_MAX_CHAIN_DEPTH,
       );
+      if (dispatch.taskHeld) held += 1;
       if (dispatch.throttleNotice) {
         await postNotice(
           deps,
@@ -249,7 +252,7 @@ export async function dispatchDueEventTriggers(
       });
     }
   }
-  return { due: dueTasks.length, failed };
+  return { due: dueTasks.length, failed, held };
 }
 
 function startLoop(
@@ -342,9 +345,9 @@ export function startEventTriggerDispatchPump(
       // Off: nothing to claim, and nothing hints.
       if (!eventTriggersEnabled(deps.settings)) return false;
       try {
-        // A failed start sets its own retry time, which hints; a failed dispatch doesn't.
+        // A failed start sets its own retry time, which hints; a failed or held dispatch doesn't.
         const outcome = await dispatchDueEventTriggers(deps);
-        if (outcome.failed > 0) return "failed";
+        if (outcome.failed > 0 || outcome.held > 0) return "failed";
         return outcome.due >= DUE_EVENT_TRIGGER_PAGE;
       } catch (error) {
         deps.observability?.error("Automation event dispatch failed", {

@@ -695,6 +695,8 @@ export type AuthNeededItem = {
   /** Explicit recovery identity; never inferred from an opaque execution alias. */
   canonicalServerId?: string | null;
   connectionSubjectScope?: "workspace" | "subject" | null;
+  /** The failed account as people know it (its email address), when known. */
+  accountLabel?: string | null | undefined;
   /** Durable event family that produced this notice. */
   source?: "tool" | "credential" | "capability" | undefined;
   /** The connection's registrable domain, e.g. "linear.app". */

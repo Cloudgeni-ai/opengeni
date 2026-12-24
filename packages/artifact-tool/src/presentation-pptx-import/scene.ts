@@ -75,6 +75,7 @@ export function importMastersAndLayouts(
         "ppt/presentation.xml",
       );
     }
+    if (masterByPart.has(relationship.partName)) continue;
     const masterRoot = readXml(context, relationship.partName);
     requireRoot(masterRoot, "sldMaster", PRESENTATION_NAMESPACE, relationship.partName);
     const common = requiredChild(masterRoot, "cSld", relationship.partName);

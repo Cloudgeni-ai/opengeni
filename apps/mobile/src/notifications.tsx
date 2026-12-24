@@ -28,6 +28,7 @@ import {
   type FullScreenRings,
 } from "@opengeni/react-native";
 import { sharedCallAdapter } from "@/call";
+import { dismissToHome } from "@/navigation";
 import {
   afterTapAction,
   beginTap,
@@ -96,11 +97,14 @@ export interface PushData {
    * account that needs signing in again): the web address a tap opens.
    */
   url?: string;
+  /** The decision card the push is about; a tap opens it in the stack. */
+  cardId?: string;
   /** This phone's own notice that a message written offline was not sent. */
   unsent?: boolean;
 }
 
 function sessionPath(data: PushData): string {
+  if (data.cardId) return `/inbox?card=${encodeURIComponent(data.cardId)}`;
   // The push names its session's workspace, so the screen does not depend on
   // the workspace switch below having landed first.
   if (data.sessionId && data.workspaceId)
@@ -108,6 +112,13 @@ function sessionPath(data: PushData): string {
   return data.sequence
     ? `/session/${data.sessionId}?at=${data.sequence}`
     : `/session/${data.sessionId}`;
+}
+
+/** Go to what a tapped notification is about. */
+function openTapped(data: PushData): void {
+  // A place of the bar sits on Home, never on top of another screen.
+  if (data.cardId) dismissToHome();
+  router.push(sessionPath(data));
 }
 
 /**
@@ -282,6 +293,14 @@ async function actOnNotification(
   return true;
 }
 
+/** The decision cards that wait on the person, as last read; null when unknown. */
+let decisionCards: { count: number; waiting: ReadonlySet<string> } | null = null;
+
+/** Tell the badge and Notification Center which decision cards wait on the person. */
+export function noteDecisionCards(cards: typeof decisionCards): void {
+  decisionCards = cards;
+}
+
 /** Keeps the app's dismissals from taking a newer alert under the same identifier. */
 const deliveries = deliveryGate();
 
@@ -302,7 +321,9 @@ export async function syncInboxBadge(
   // What waits on the person, counted as the web rail and the desktop Dock
   // count, notices included: unread updates never add to the icon's number.
   // Billing notices, which the app does not show, are left out.
-  const count = inboxBadgeCount(inboxAttention([...inbox.items, ...(inbox.notices ?? [])]));
+  const count =
+    inboxBadgeCount(inboxAttention([...inbox.items, ...(inbox.notices ?? [])])) +
+    (decisionCards?.count ?? 0);
   await Notifications.setBadgeCountAsync(count).catch(() => undefined);
   const readStartedAt = inbox.readStartedAt;
   if (readStartedAt === undefined) return;
@@ -313,7 +334,13 @@ export async function syncInboxBadge(
       data: notification.request.content.data as PushData | undefined,
     }));
   const presented = await delivered();
-  const closed = closedNotifications(presented, inbox.items, activeSubjectId, readStartedAt).filter(
+  const closed = closedNotifications(
+    presented,
+    inbox.items,
+    activeSubjectId,
+    readStartedAt,
+    decisionCards?.waiting ?? null,
+  ).filter(
     (identifier) =>
       !keptForChatOnScreen(
         presented.find((each) => each.identifier === identifier)?.data,
@@ -828,7 +855,7 @@ export function NotificationRouting() {
       if (data.workspaceId) setWorkspaceId(data.workspaceId);
       // Signed out, the chat opens after its account signs in.
       noteRequestedLink(sessionPath(data), { subjectId, fromTap: true });
-      router.push(sessionPath(data));
+      openTapped(data);
     },
     [account, accounts, chooseAccount, setWorkspaceId, switchAccount],
   );
@@ -858,7 +885,7 @@ export function NotificationRouting() {
     }
     noteRequestedLink(sessionPath(data), { subjectId, fromTap: true });
     if (data.workspaceId) setWorkspaceId(data.workspaceId);
-    router.push(sessionPath(data));
+    openTapped(data);
   }, [account?.id, setWorkspaceId, status]);
 
   // Each tapped notification opens once (a new subscription can replay the
