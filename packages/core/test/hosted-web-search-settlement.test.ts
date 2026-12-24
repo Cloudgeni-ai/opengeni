@@ -138,6 +138,26 @@ describe("hosted web search settlement", () => {
     ]);
   });
 
+  test("a charge already recorded with another amount stands, and settlement goes on", async () => {
+    active = spyWrites();
+    const conflicts: string[] = [];
+    const debit = spyOn(opengeniDb, "applyCreditDebitAfterUse").mockImplementation(
+      async (_db, input) => {
+        conflicts.push(input.type);
+        throw new opengeniDb.CreditDebitAmountConflictError(input.type, input.sourceId, 1, 2);
+      },
+    );
+    await settleModelUsage(billed(), db, settlement());
+    expect(conflicts).toEqual(["model_usage_debit", WEB_SEARCH_DEBIT_TYPE]);
+    // Any other failure still reaches the caller.
+    debit.mockImplementation(async () => {
+      throw new Error("database unavailable");
+    });
+    await expect(settleModelUsage(billed(), db, settlement())).rejects.toThrow(
+      "database unavailable",
+    );
+  });
+
   test("managed usage limits charge hosted searches too", async () => {
     active = spyWrites();
     await settleModelUsage(

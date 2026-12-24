@@ -20,6 +20,7 @@ import {
   type Database,
   type UsageEventProcessingResidency,
 } from "@opengeni/db";
+import { keepingFirstCharge } from "../billing/first-charge";
 import { workspaceCreditsDisabled } from "./workspace-credits";
 
 /** Credit ledger type and usage source for deployment-funded web search calls. */
@@ -282,44 +283,47 @@ export async function settleHostedWebSearchUsage(
   const attribution = await creditDebitAttributionForTurn(db, input);
   const usageOrigin =
     input.billingOrigin ?? (attribution.kind === "unknown" ? undefined : attribution.billingOrigin);
-  await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (tx) => {
-      await recordUsageEvent(tx, {
-        ...shared,
-        eventType: "web_search.cost",
-        quantity: charge.creditMicros,
-        unit: "usd_micros",
-        idempotencyKey: `usage:web_search.cost:${shared.sourceResourceId}`,
-        initiator: { kind: "service", subjectId: WEB_SEARCH_BILLING_INITIATOR },
-        initiatorContext: { creditDebitAttribution: attribution },
-      });
-      await applyCreditDebitAfterUse(tx, {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        type: WEB_SEARCH_DEBIT_TYPE,
-        amountMicros: charge.creditMicros,
-        sourceType: WEB_SEARCH_SOURCE_TYPE,
-        sourceId: shared.sourceResourceId,
-        idempotencyKey: `credit:${WEB_SEARCH_DEBIT_TYPE}:${shared.sourceResourceId}`,
-        // Plan credit (the Free plan's on any model) and grants covering the
-        // response's canonical model pay first, as for the model debit.
-        usage: toolCreditUsage(canonicalizeConfiguredModelId(settings, input.model)),
-        // API work pays from credits only, like the response's model debit.
-        ...(usageOrigin ? { usageOrigin } : {}),
-        metadata: {
-          ...creditDebitAttributionMetadata(attribution),
-          provider: HOSTED_WEB_SEARCH_SOURCE_PREFIX,
-          operation: "search",
-          model: input.model,
-          requests: input.requests,
-          providerCostMicros: charge.providerMicros,
-          marginBps: charge.marginBps,
-          basis: "list_price",
-        },
-      });
-    },
+  const settled = await keepingFirstCharge(() =>
+    withRlsContext(
+      db,
+      { accountId: input.accountId, workspaceId: input.workspaceId },
+      async (tx) => {
+        await recordUsageEvent(tx, {
+          ...shared,
+          eventType: "web_search.cost",
+          quantity: charge.creditMicros,
+          unit: "usd_micros",
+          idempotencyKey: `usage:web_search.cost:${shared.sourceResourceId}`,
+          initiator: { kind: "service", subjectId: WEB_SEARCH_BILLING_INITIATOR },
+          initiatorContext: { creditDebitAttribution: attribution },
+        });
+        await applyCreditDebitAfterUse(tx, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          type: WEB_SEARCH_DEBIT_TYPE,
+          amountMicros: charge.creditMicros,
+          sourceType: WEB_SEARCH_SOURCE_TYPE,
+          sourceId: shared.sourceResourceId,
+          idempotencyKey: `credit:${WEB_SEARCH_DEBIT_TYPE}:${shared.sourceResourceId}`,
+          // Plan credit (the Free plan's on any model) and grants covering the
+          // response's canonical model pay first, as for the model debit.
+          usage: toolCreditUsage(canonicalizeConfiguredModelId(settings, input.model)),
+          // API work pays from credits only, like the response's model debit.
+          ...(usageOrigin ? { usageOrigin } : {}),
+          metadata: {
+            ...creditDebitAttributionMetadata(attribution),
+            provider: HOSTED_WEB_SEARCH_SOURCE_PREFIX,
+            operation: "search",
+            model: input.model,
+            requests: input.requests,
+            providerCostMicros: charge.providerMicros,
+            marginBps: charge.marginBps,
+            basis: "list_price",
+          },
+        });
+        return true;
+      },
+    ),
   );
-  return { creditMicros: charge.creditMicros };
+  return { creditMicros: settled ? charge.creditMicros : 0 };
 }

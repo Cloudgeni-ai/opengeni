@@ -47,6 +47,7 @@ import {
   WEB_SEARCH_DEBIT_TYPE,
   settleHostedWebSearchUsage,
 } from "../domain/web-search-billing";
+import { keepingFirstCharge } from "./first-charge";
 import {
   byokListEquivalent,
   byokPlatformFeeActive,
@@ -284,24 +285,26 @@ async function chargeByokPlatformFee(
 ): Promise<number> {
   if (feeMicros <= 0) return 0;
   const list = byokListEquivalent(priced);
-  await applyByokPlatformFeeDebit(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    amountMicros: feeMicros,
-    sourceType: "model_response",
-    sourceId: input.sourceId,
-    idempotencyKey: `credit:${BYOK_PLATFORM_FEE_TYPE}:${input.sourceId}`,
-    ...(input.billingOrigin ? { usageOrigin: input.billingOrigin } : {}),
-    metadata: {
-      ...input.debitMetadata,
-      model: input.model,
-      listEquivalentMicros: list.listMicros,
-      listEquivalentSource: list.source,
-      ...(priced.pricingSource ? { pricingSource: priced.pricingSource } : {}),
-      feeBps: settings.byokPlatformFeeBps,
-    },
-  });
-  return feeMicros;
+  const settled = await keepingFirstCharge(() =>
+    applyByokPlatformFeeDebit(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      amountMicros: feeMicros,
+      sourceType: "model_response",
+      sourceId: input.sourceId,
+      idempotencyKey: `credit:${BYOK_PLATFORM_FEE_TYPE}:${input.sourceId}`,
+      ...(input.billingOrigin ? { usageOrigin: input.billingOrigin } : {}),
+      metadata: {
+        ...input.debitMetadata,
+        model: input.model,
+        listEquivalentMicros: list.listMicros,
+        listEquivalentSource: list.source,
+        ...(priced.pricingSource ? { pricingSource: priced.pricingSource } : {}),
+        feeBps: settings.byokPlatformFeeBps,
+      },
+    }),
+  );
+  return settled ? feeMicros : 0;
 }
 
 /**
@@ -976,37 +979,39 @@ export async function settleModelUsage(
   const costMicros = charges.creditCostMicros;
   await recordModelCost(db, input, costMicros, pricing.record);
   if (costMicros > 0) {
-    const result = await applyCreditDebitAfterUse(db, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      type: "model_usage_debit",
-      amountMicros: costMicros,
-      // Grants scoped to this model pay first where they cover it.
-      usage: canonicalizeConfiguredModelId(settings, input.model),
-      creditPolicyRevision: input.creditPolicyRevision,
-      sourceType: "model_response",
-      sourceId: input.sourceId,
-      idempotencyKey: `credit:model_usage_debit:${input.sourceId}`,
-      ...(input.billingOrigin ? { usageOrigin: input.billingOrigin } : {}),
-      metadata: {
-        model: input.model,
-        ...input.debitMetadata,
-        latencyMode: input.latencyMode ?? "standard",
-        inputTokens,
-        outputTokens,
-        totalTokens,
-        // Additive: the prompt-cache slice of this call's input tokens, so the
-        // per-call debit record carries cache efficiency alongside the token
-        // counts. 0 when the provider did not report cached tokens.
-        cachedTokens: normalizedUsage.telemetry.cachedTokens ?? 0,
-        ...(gatewayBilling ? { gatewayProvider: gatewayBilling.finalProvider } : {}),
-        ...(input.creditPolicyRevision !== undefined
-          ? { creditPolicyRevision: input.creditPolicyRevision }
-          : {}),
-      },
-    });
+    const result = await keepingFirstCharge(() =>
+      applyCreditDebitAfterUse(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        type: "model_usage_debit",
+        amountMicros: costMicros,
+        // Grants scoped to this model pay first where they cover it.
+        usage: canonicalizeConfiguredModelId(settings, input.model),
+        creditPolicyRevision: input.creditPolicyRevision,
+        sourceType: "model_response",
+        sourceId: input.sourceId,
+        idempotencyKey: `credit:model_usage_debit:${input.sourceId}`,
+        ...(input.billingOrigin ? { usageOrigin: input.billingOrigin } : {}),
+        metadata: {
+          model: input.model,
+          ...input.debitMetadata,
+          latencyMode: input.latencyMode ?? "standard",
+          inputTokens,
+          outputTokens,
+          totalTokens,
+          // Additive: the prompt-cache slice of this call's input tokens, so the
+          // per-call debit record carries cache efficiency alongside the token
+          // counts. 0 when the provider did not report cached tokens.
+          cachedTokens: normalizedUsage.telemetry.cachedTokens ?? 0,
+          ...(gatewayBilling ? { gatewayProvider: gatewayBilling.finalProvider } : {}),
+          ...(input.creditPolicyRevision !== undefined
+            ? { creditPolicyRevision: input.creditPolicyRevision }
+            : {}),
+        },
+      }),
+    );
     try {
-      input.onCreditsDebited?.(result);
+      if (result) input.onCreditsDebited?.(result);
     } catch {
       // The debit is committed; metrics are best-effort only.
     }

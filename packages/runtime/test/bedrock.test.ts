@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { setTracingDisabled, type ModelRequest } from "@openai/agents";
 import {
   bedrockClaudeBaseModelId,
@@ -79,6 +79,27 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
     status,
     headers: { "content-type": "application/json", ...headers },
   });
+
+/** An error body far past the read limit, counting what was read of it. */
+function largeErrorBody(head: string, status: number) {
+  const seen = { bytes: 0, cancelled: false };
+  const filler = new TextEncoder().encode("x".repeat(16 * 1024));
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start: (controller) => controller.enqueue(new TextEncoder().encode(head)),
+      pull(controller) {
+        if (seen.bytes >= 4 * 1024 * 1024) return controller.close();
+        seen.bytes += filler.byteLength;
+        controller.enqueue(filler);
+      },
+      cancel: () => {
+        seen.cancelled = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return { seen, response: () => new Response(body, { status }) };
+}
 
 let credentialCalls = 0;
 beforeEach(() => {
@@ -278,6 +299,33 @@ describe("Amazon Bedrock Messages transport", () => {
       "arn:aws:bedrock:eu-west-1:<account>:application-inference-profile/x",
     );
     expect(error.detail).not.toContain("123456789012");
+  });
+
+  test("an oversized error body is read only up to its limit and keeps the status", async () => {
+    const large = largeErrorBody('{"message":"Refused for 123456789012 ', 400);
+    const { calls, fetch } = recorder(large.response);
+    const model = new AnthropicMessagesModel(
+      bedrockProvider(),
+      "eu.anthropic.claude-opus-5-5",
+      fetch,
+    );
+    const error: any = await model.getResponse(request()).catch((caught) => caught);
+    expect(error.status).toBe(400);
+    expect(String(error.message)).not.toContain("123456789012");
+    expect(calls).toHaveLength(1);
+    expect(large.seen.cancelled).toBe(true);
+    expect(large.seen.bytes).toBeLessThan(128 * 1024);
+  });
+
+  test("an oversized model-list error is read only up to its limit", async () => {
+    const large = largeErrorBody("", 503);
+    const fetch = (async () => large.response()) as unknown as typeof globalThis.fetch;
+    const error: any = await discoverBedrockModels({ bedrockRegion: "eu-west-1" }, fetch).catch(
+      (caught) => caught,
+    );
+    expect(error.message).toContain("HTTP 503");
+    expect(large.seen.cancelled).toBe(true);
+    expect(large.seen.bytes).toBeLessThan(128 * 1024);
   });
 
   test("other refusals are not retried", async () => {
@@ -486,7 +534,7 @@ describe("per-user cost attribution", () => {
   });
 
   test("a refused AssumeRole fails the request with the role and STS code, not a fallback", async () => {
-    const { fetch } = recorder(
+    const { calls, fetch } = recorder(
       () =>
         new Response(
           "<ErrorResponse><Error><Code>AccessDenied</Code><Message>not authorized</Message></Error></ErrorResponse>",
@@ -504,6 +552,73 @@ describe("per-user cost attribution", () => {
     expect(error.message).toContain("role/opengeni-bedrock-users");
     expect(error.message).not.toContain("123456789012");
     expect(error.message).toContain("AccessDenied");
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a failed renewal keeps the session that still works, then tries again", async () => {
+    const { calls, fetch } = recorder(
+      sts("AKIDSTILLVALID", 4 * 60_000),
+      () => json(message),
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      () => json(message),
+      () => json(message),
+      sts("AKIDRENEWED"),
+      () => json(message),
+    );
+    const model = new AnthropicMessagesModel(
+      bedrockProvider(true),
+      "eu.anthropic.claude-opus-5-5",
+      fetch,
+    );
+    const ask = () => withBedrockCaller("user_erin", () => model.getResponse(request()));
+    const signer = () => calls.at(-1)!.headers.get("authorization");
+    const start = Date.now();
+    try {
+      await ask();
+      await ask();
+      expect(signer()).toContain("Credential=AKIDSTILLVALID/");
+      // Requests right after the failure don't each wait for STS again.
+      await ask();
+      expect(calls).toHaveLength(5);
+      expect(signer()).toContain("Credential=AKIDSTILLVALID/");
+      setSystemTime(start + 30_000);
+      await ask();
+      expect(calls).toHaveLength(7);
+      expect(signer()).toContain("Credential=AKIDRENEWED/");
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a failed renewal of an expired session fails the request", async () => {
+    const { calls, fetch } = recorder(
+      sts("AKIDEXPIRED", 60_000),
+      () => json(message),
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      () => {
+        throw new TypeError("fetch failed");
+      },
+    );
+    const model = new AnthropicMessagesModel(
+      bedrockProvider(true),
+      "eu.anthropic.claude-opus-5-5",
+      fetch,
+    );
+    const ask = () => withBedrockCaller("user_frank", () => model.getResponse(request()));
+    const start = Date.now();
+    try {
+      await ask();
+      setSystemTime(start + 61_000);
+      const error: any = await ask().catch((caught) => caught);
+      expect(error.message).toContain("could not reach STS");
+      expect(calls.every((call, index) => index === 1 || call.url.includes("//sts."))).toBe(true);
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("an unreachable STS fails the request with a clear error", async () => {
