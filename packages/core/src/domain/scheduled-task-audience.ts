@@ -238,6 +238,10 @@ export async function pausePrivateScheduledTaskAsAdmin(
 export const SCHEDULED_TASK_PRIVATE_TARGET_MESSAGE =
   "This schedule posts into an Only me chat, so it is Only me too.";
 export const SCHEDULED_TASK_PRIVATE_OWNER_MESSAGE = "Only a person can have an Only me schedule.";
+export const SCHEDULED_TASK_OWNERLESS_PRIVATE_CHAT_MESSAGE =
+  "This automation has no owner, so it can't run in an Only me chat. Move it to a new chat or a shared one, or share this chat.";
+export const SCHEDULED_TASK_OWNERLESS_SHARE_MESSAGE =
+  "This automation has no owner, so it can't be Only me. Choose Workspace to move it out of the Only me chat; everyone in the workspace can then see it.";
 export const SCHEDULED_TASK_PRIVATE_DISABLED_MESSAGE =
   "Only me schedules are turned off for this organization.";
 

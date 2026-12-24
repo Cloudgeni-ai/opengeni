@@ -37,7 +37,9 @@ Rules:
    refused while the target chat is private. This also holds when the chat
    becomes Only me later: the API then reports the schedule as Only me, and it
    stays Only me when an edit takes it out of that chat, unless the same edit
-   chooses the workspace. A notice that an Only me schedule needs attention or
+   chooses the workspace. One without an owner can't be Only me itself: while
+   its chat hides it, it can be renamed and paused there, and any move has to
+   choose the workspace. A notice that an Only me schedule needs attention or
    paused itself is posted only in an Only me chat of the one person who sees
    the schedule; otherwise its owner is told alone, in the inbox. One already
    in another chat is withdrawn when the schedule is made Only me, or at its

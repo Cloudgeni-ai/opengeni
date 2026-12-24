@@ -391,6 +391,7 @@ export async function updateScheduledTask(
         authorityRevision: schema.scheduledTasks.authorityRevision,
         executionDigest: schema.scheduledTasks.executionDigest,
         creatorFirstPartyMcpTools: schema.scheduledTasks.creatorFirstPartyMcpTools,
+        ownerSubjectId: schema.scheduledTasks.ownerSubjectId,
       })
       .from(schema.scheduledTasks)
       .where(
@@ -416,6 +417,32 @@ export async function updateScheduledTask(
     ) {
       throw new Error("scheduled task authority refresh and clone are mutually exclusive");
     }
+    const chat = {
+      ...(input.runMode !== undefined ? { runMode: input.runMode } : {}),
+      ...(input.targetSessionId !== undefined
+        ? { reusableSessionId: input.targetSessionId }
+        : input.reusableSessionId !== undefined
+          ? { reusableSessionId: input.reusableSessionId }
+          : {}),
+    };
+    // An automation nobody owns is updated below as the workspace, which can't
+    // see one hidden with an Only me chat. So the editor, who can, takes it out
+    // of that chat first.
+    if (
+      input.refreshPersonalResourceAuthority &&
+      previousLinkRevision?.ownerSubjectId === null &&
+      chat.reusableSessionId !== undefined
+    )
+      await scopedDb
+        .update(schema.scheduledTasks)
+        .set(chat)
+        .where(
+          and(
+            eq(schema.scheduledTasks.workspaceId, workspaceId),
+            eq(schema.scheduledTasks.id, taskId),
+            isNull(schema.scheduledTasks.deletedAt),
+          ),
+        );
     if (input.refreshPersonalResourceAuthority) {
       const frozenUpdater = await frozenSessionCreatorForInsert(scopedDb, {
         workspaceId,
@@ -437,15 +464,10 @@ export async function updateScheduledTask(
         ...(input.status !== undefined ? { status: input.status } : {}),
         ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
         ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
-        ...(input.runMode !== undefined ? { runMode: input.runMode } : {}),
+        ...chat,
         ...(input.overlapPolicy !== undefined ? { overlapPolicy: input.overlapPolicy } : {}),
         ...(input.action !== undefined ? { action: input.action } : {}),
         ...(input.agentConfig !== undefined ? { agentConfig: input.agentConfig } : {}),
-        ...(input.targetSessionId !== undefined
-          ? { reusableSessionId: input.targetSessionId }
-          : input.reusableSessionId !== undefined
-            ? { reusableSessionId: input.reusableSessionId }
-            : {}),
         ...(input.rigId !== undefined ? { rigId: input.rigId } : {}),
         ...(input.vaultPolicy !== undefined ? { vaultPolicy: input.vaultPolicy } : {}),
         ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
