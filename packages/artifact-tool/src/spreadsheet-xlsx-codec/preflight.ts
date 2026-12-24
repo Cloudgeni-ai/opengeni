@@ -16,6 +16,7 @@ import {
 } from "./loss-preservation";
 import {
   decodeXml,
+  inertBinaryContentType,
   isInspectableXml,
   isMediaPart,
   rejectActiveEntry,
@@ -173,6 +174,11 @@ export async function preflightXlsx(
     }
     if (!isInspectableXml(entry.name)) {
       await verifyBoundedZipEntry(bytes, entry, limits.entryBytes, xlsxZipFailure);
+      if (inertBinaryContentType(entry.name)) {
+        opaqueParts.add(entry.name);
+        opaqueFeatures.add(opaqueFeatureForPart(entry.name));
+        continue;
+      }
       throw securityError(
         "XLSX part is neither modeled nor in the bounded inert OOXML allowlist",
         "active-content",

@@ -197,6 +197,76 @@ describe("XLSX codec", () => {
     ).rejects.toBeInstanceOf(SpreadsheetSecurityError);
   });
 
+  test("opens workbooks with a thumbnail and printer settings, and reports both", async () => {
+    const { bytes, relationships } = await linkedXlsx();
+    const printerType =
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings";
+    const withParts = (
+      thumbnailType = "image/jpeg",
+      binType = printerType,
+      thumbnailTarget = "docProps/thumbnail.jpeg",
+      printerTarget = "../printerSettings/printerSettings1.bin",
+    ) =>
+      editXlsx(
+        bytes,
+        {
+          "[Content_Types].xml": (xml) =>
+            xml
+              .replace(/<Default Extension="(?:jpe?g|bin)"[^>]*>/g, "")
+              .replace(
+                "</Types>",
+                `<Default Extension="jpeg" ContentType="${thumbnailType}"/><Default Extension="bin" ContentType="${binType}"/></Types>`,
+              ),
+          "_rels/.rels": (xml) =>
+            xml.replace(
+              "</Relationships>",
+              `<Relationship Id="thumb" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail" Target="${thumbnailTarget}"/></Relationships>`,
+            ),
+          [relationships]: (xml) =>
+            xml.replace(
+              "</Relationships>",
+              `<Relationship Id="printer" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings" Target="${printerTarget}"/></Relationships>`,
+            ),
+        },
+        {},
+        {
+          "docProps/thumbnail.jpeg": new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+          "xl/printerSettings/printerSettings1.bin": new Uint8Array([1, 2, 3]),
+        },
+      );
+
+    const imported = await SpreadsheetFile.importXlsx(await withParts());
+    const plain = await SpreadsheetFile.importXlsx(bytes);
+    expect(JSON.stringify(imported.worksheets.getItem("S").getRange("A1:D4").values)).toBe(
+      JSON.stringify(plain.worksheets.getItem("S").getRange("A1:D4").values),
+    );
+    const parts = SpreadsheetFile.fidelityReport(imported).flatMap((issue) => issue.parts ?? []);
+    expect(parts).toContain("docProps/thumbnail.jpeg");
+    expect(parts).toContain("xl/printerSettings/printerSettings1.bin");
+    await expect(
+      SpreadsheetFile.importXlsx(await withParts(), { unsupportedContent: "error" }),
+    ).rejects.toBeInstanceOf(SpreadsheetFidelityError);
+
+    for (const hostile of [
+      withParts("image/svg+xml"),
+      withParts("text/plain"),
+      withParts("image/jpeg", "application/vnd.ms-office.activeX"),
+      withParts("image/jpeg", "application/octet-stream"),
+      withParts("image/jpeg", printerType, "https://example.com/thumbnail.jpeg"),
+      withParts("image/jpeg", printerType, "xl/printerSettings/printerSettings1.bin"),
+      withParts("image/jpeg", printerType, undefined, "../../docProps/thumbnail.jpeg"),
+    ]) {
+      await expect(SpreadsheetFile.importXlsx(await hostile)).rejects.toBeInstanceOf(
+        SpreadsheetSecurityError,
+      );
+    }
+    for (const name of ["xl/printerSettings/run.exe", "xl/other/printerSettings1.bin"]) {
+      await expect(
+        SpreadsheetFile.importXlsx(await editXlsx(bytes, {}, {}, { [name]: new Uint8Array([1]) })),
+      ).rejects.toBeInstanceOf(SpreadsheetSecurityError);
+    }
+  });
+
   test("imports a merged value once", async () => {
     const source = new ExcelJS.Workbook();
     const sheet = source.addWorksheet("S");
