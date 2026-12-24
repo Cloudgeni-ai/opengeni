@@ -32,6 +32,7 @@ import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import {
   REVIEW_CLAMP_LINES,
   reviewConsequenceIcon,
+  fitsBesideLabel,
   reviewFacts,
   type ReviewConsequenceIcon,
   type ReviewSampleIcon,
@@ -571,7 +572,7 @@ function ReviewFacts({
               className={cn(
                 "min-w-0",
                 framed &&
-                  besideLabel(field) &&
+                  fitsBesideLabel(field) &&
                   "grid grid-cols-[82px_minmax(0,1fr)] items-baseline gap-3 @max-[320px]/decision:block [&>dd]:mt-0",
               )}
               data-og-review-field=""
@@ -623,10 +624,6 @@ function ReviewFacts({
     </div>
   );
 }
-
-/** Fits on its label's line, as a sender or a subject does and a message doesn't. */
-const besideLabel = (field: { label: string; preview: string }) =>
-  field.label.length <= 14 && field.preview.length <= 120 && !field.preview.includes("\n");
 
 /** "+6 −2 lines", "+1 item", "−3 lines": how much a field's text changes. */
 const CHANGE_COUNT = /^(\+[\d,]+)?(?: ?(−[\d,]+))? (lines?|items?)$/u;

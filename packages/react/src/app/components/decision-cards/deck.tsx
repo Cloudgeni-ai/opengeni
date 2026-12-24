@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { answeredOnCard, knownRequest } from "../../../decision-card-open-request";
 import { isRequestCard, requestWordsMove, type RequestMove } from "../../../decision-card-requests";
 import {
   decisionCardChoice,
@@ -47,7 +48,6 @@ import { DecisionCardFooter, type DecisionCardPanel } from "./footer";
 import { DecisionDeckHostProvider } from "./host";
 import { DecisionCardList } from "./list";
 import { LineSlot, NewsLine, NoticeLine, UndoBar } from "./notice";
-import { answeredOnCard, knownRequest } from "./open-request";
 import { useDecisionCardVoice } from "./voice";
 
 export type DecisionDeckProps = {

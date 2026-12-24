@@ -266,6 +266,10 @@
       "types": "./src/decision-cards-model.ts",
       "default": "./src/decision-cards-model.ts"
     },
+    "./decision-card-open-request": {
+      "types": "./src/decision-card-open-request.ts",
+      "default": "./src/decision-card-open-request.ts"
+    },
     "./session-list-model": {
       "types": "./src/session-list-model.ts",
       "default": "./src/session-list-model.ts"

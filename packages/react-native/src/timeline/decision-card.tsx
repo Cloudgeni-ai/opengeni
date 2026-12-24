@@ -7,6 +7,8 @@ import {
   type TextStyle,
   type ViewStyle,
 } from "react-native";
+import { CardButton } from "./card-button";
+import { useDecisionFrame } from "./decision-frame";
 import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
@@ -158,6 +160,7 @@ export function DecisionButton({
 }) {
   const wide = useContext(ActionsWide);
   const pair = useContext(ActionsPair);
+  const frame = useDecisionFrame();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const palette =
@@ -168,6 +171,20 @@ export function DecisionButton({
         : kind === "quiet"
           ? { bg: "transparent", border: "transparent", fg: c["fg-muted"] }
           : { bg: c["surface-1"], border: c.border, fg: c.fg };
+  if (frame) {
+    return (
+      <CardButton
+        primary={kind === "primary"}
+        label={label}
+        disabled={disabled || busy}
+        onPress={() => {
+          frame.onPressed(label);
+          onPress?.();
+        }}
+        style={{ flex: 1 }}
+      />
+    );
+  }
   return (
     <Pressable
       accessibilityRole="button"
@@ -239,6 +256,14 @@ export function DecisionActions({
 }) {
   const [width, setWidth] = useState(0);
   const wide = width >= WIDE_CARD;
+  const frame = useDecisionFrame();
+  if (frame)
+    return (
+      <View style={{ flexDirection: "row", alignItems: "stretch", gap: 10 }}>
+        {secondary}
+        {primary}
+      </View>
+    );
   if (pair)
     return (
       <ActionsWide.Provider value={wide}>

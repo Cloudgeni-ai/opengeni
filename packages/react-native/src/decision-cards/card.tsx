@@ -9,6 +9,10 @@ import {
   decisionCardSwipeAnswer,
   type DecisionCardWay,
 } from "@opengeni/react/decision-cards-model";
+import {
+  answeredOnCard,
+  type RequestMove,
+} from "@opengeni/react/decision-card-open-request";
 import type { DecisionCard } from "@opengeni/sdk";
 import {
   useCallback,
@@ -22,6 +26,8 @@ import {
 } from "react";
 import {
   AccessibilityInfo,
+  Keyboard,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -38,8 +44,16 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { Icon, type NativeIconName } from "../timeline/icon";
+import { useMoreBelow } from "../timeline/more-below";
 import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
-import { DecisionCardBody, DecisionCardWho, type OpenDecisionCardPicture } from "./body";
+import {
+  DecisionCardBody,
+  DecisionCardTop,
+  DecisionCardWho,
+  type OpenDecisionCardPicture,
+} from "./body";
+import { DecisionCardPriorityButton } from "./priority";
+import { DecisionCardRequest } from "./request";
 
 export type CardMode = "current" | "behind" | "leaving";
 
@@ -140,7 +154,14 @@ export type DecisionCardViewProps = {
   onPick: (choiceId: string) => void;
   onOpenPicture: OpenDecisionCardPicture;
   onPictureUrl: (fileId: string, url: string) => void;
+  /** Where a screen reader goes when the card comes up. */
   titleRef?: Ref<ComponentRef<typeof Text>> | undefined;
+  /** Answers a question or an approval; resolves once its chat has the answer. */
+  onRequestMove: (move: RequestMove) => Promise<void>;
+  /** Taken back this many times: its form starts over, with what was typed. */
+  attempt: number;
+  /** The footer shows something other than the card's buttons. */
+  panelOpen: boolean;
   footer: ReactNode;
 };
 
@@ -325,15 +346,21 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   }, [answer, calm, hold, left, live, right, setAnswers]);
 
   // More text below the fold draws a line above the buttons.
-  const [more, setMore] = useState(false);
+  const { more, onContentSizeChange, onLayout, onScroll } = useMoreBelow();
   const [viewHeight, setViewHeight] = useState(0);
-  const scroll = useRef({ offset: 0, view: 0, content: 0 });
-  const measure = (change: Partial<{ offset: number; view: number; content: number }>) => {
-    const now = Object.assign(scroll.current, change);
-    setMore(now.view > 0 && now.offset + now.view < now.content - 4);
-  };
+  const asks = answeredOnCard(card);
+  // While an answer is typed, its field and its own buttons need all the room there is.
+  const typing = useKeyboardUp() && asks && !props.panelOpen;
 
   const hidden = mode !== "current";
+  const top = (
+    <Animated.View style={who}>
+      <DecisionCardTop>
+        <DecisionCardWho card={card} ref={asks ? props.titleRef : undefined} />
+        <DecisionCardPriorityButton card={card} />
+      </DecisionCardTop>
+    </Animated.View>
+  );
   return (
     <GestureDetector gesture={pan}>
       <Animated.View
@@ -368,52 +395,66 @@ export function DecisionCardView(props: DecisionCardViewProps) {
           }}
         >
           <Animated.View style={[{ flex: 1 }, dimmed]}>
-            <ScrollView
-              style={{ flex: 1 }}
-              contentContainerStyle={{
-                paddingHorizontal: 20,
-                paddingTop: 18,
-                paddingBottom: 20,
-                gap: 14,
-              }}
-              keyboardShouldPersistTaps="handled"
-              directionalLockEnabled
-              alwaysBounceVertical={false}
-              scrollEventThrottle={32}
-              onLayout={({ nativeEvent: { layout } }) => {
-                // The tallest it has been: the keyboard shouldn't make pictures jump.
-                setViewHeight((before) => Math.max(before, layout.height));
-                measure({ view: layout.height });
-              }}
-              onContentSizeChange={(_width, content) => measure({ content })}
-              onScroll={(event) => measure({ offset: event.nativeEvent.contentOffset.y })}
-            >
-              <DecisionCardBody
-                card={card}
-                who={
-                  <Animated.View style={who}>
-                    <DecisionCardWho card={card} />
-                  </Animated.View>
-                }
-                viewHeight={viewHeight}
-                choiceId={props.choiceId}
-                onPick={props.onPick}
-                onOpenPicture={props.onOpenPicture}
-                onPictureUrl={props.onPictureUrl}
-                titleRef={props.titleRef}
-              />
-            </ScrollView>
-            <View
-              style={{
-                paddingTop: 12,
-                paddingHorizontal: 16,
-                paddingBottom: 16,
-                borderTopWidth: 1,
-                borderTopColor: more ? c.border : "transparent",
-              }}
-            >
-              {props.footer}
-            </View>
+            {asks ? (
+              <>
+                <View style={{ paddingHorizontal: 20, paddingTop: 18 }}>{top}</View>
+                <DecisionCardRequest
+                  card={card}
+                  attempt={props.attempt}
+                  hidesActions={props.panelOpen}
+                  onMove={props.onRequestMove}
+                />
+              </>
+            ) : (
+              <ScrollView
+                style={{ flex: 1 }}
+                contentContainerStyle={{
+                  paddingHorizontal: 20,
+                  paddingTop: 18,
+                  paddingBottom: 20,
+                  gap: 14,
+                }}
+                keyboardShouldPersistTaps="handled"
+                directionalLockEnabled
+                alwaysBounceVertical={false}
+                scrollEventThrottle={32}
+                onLayout={(event) => {
+                  const { height } = event.nativeEvent.layout;
+                  // The tallest it has been: the keyboard shouldn't make pictures jump.
+                  setViewHeight((before) => Math.max(before, height));
+                  onLayout(event);
+                }}
+                onContentSizeChange={onContentSizeChange}
+                onScroll={onScroll}
+              >
+                <DecisionCardBody
+                  card={card}
+                  who={top}
+                  viewHeight={viewHeight}
+                  choiceId={props.choiceId}
+                  onPick={props.onPick}
+                  onOpenPicture={props.onOpenPicture}
+                  onPictureUrl={props.onPictureUrl}
+                  titleRef={props.titleRef}
+                />
+              </ScrollView>
+            )}
+            {typing ? (
+              <View style={{ height: 16 }} />
+            ) : (
+              <View
+                style={{
+                  // Right under the buttons of a question or an approval.
+                  paddingTop: asks && !props.panelOpen ? 10 : 12,
+                  paddingHorizontal: 16,
+                  paddingBottom: 16,
+                  borderTopWidth: 1,
+                  borderTopColor: more && !asks ? c.border : "transparent",
+                }}
+              >
+                {props.footer}
+              </View>
+            )}
           </Animated.View>
           {(["right", "left"] as const).map((side) => (
             <Animated.View
@@ -433,6 +474,24 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       </Animated.View>
     </GestureDetector>
   );
+}
+
+/** Whether the keyboard is up, or on its way. */
+function useKeyboardUp(): boolean {
+  const [up, setUp] = useState(false);
+  useEffect(() => {
+    // Android only tells when it is done.
+    const [show, hide] =
+      Platform.OS === "ios"
+        ? (["keyboardWillShow", "keyboardWillHide"] as const)
+        : (["keyboardDidShow", "keyboardDidHide"] as const);
+    const subscriptions = [
+      Keyboard.addListener(show, () => setUp(true)),
+      Keyboard.addListener(hide, () => setUp(false)),
+    ];
+    return () => subscriptions.forEach((each) => each.remove());
+  }, []);
+  return up;
 }
 
 /** Whether the person asked their phone for less movement. */

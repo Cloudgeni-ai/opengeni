@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
+import { answeredOnCard, useOpenRequest } from "../../../decision-card-open-request";
 import { isRequestCard, questionMove, requestWordsMove } from "../../../decision-card-requests";
 import {
   decisionCardAwayDay,
@@ -27,10 +28,10 @@ import {
 import { humanInputAgentMayDecide } from "../../../human-input-model";
 import { useOpenGeniText } from "../../../messages";
 import { Button } from "../../../ui/button";
+import { useAppContext } from "../../app-context";
 import { Link } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
 import { decisionCardChat, useDecisionDeckHost } from "./host";
-import { answeredOnCard, useOpenRequest } from "./open-request";
 import type { DecisionCardVoice } from "./voice";
 
 export type DecisionCardPanel = "none" | "write" | "speak" | "later";
@@ -198,7 +199,8 @@ function WordsPill(
 function RequestButtons({ card, onMove, onPanel, voice }: DecisionCardFooterProps) {
   const t = useOpenGeniText();
   const act = useAct();
-  const { request } = useOpenRequest(card);
+  const { client } = useAppContext();
+  const { request } = useOpenRequest(client, card);
   const open = request?.state === "open" ? request.open : null;
   const question = open?.kind === "question" ? open.request : null;
   const pass = (label: string, response: Parameters<typeof questionMove>[1]) => (

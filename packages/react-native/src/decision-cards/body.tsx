@@ -2,6 +2,7 @@
 // pictures and choices, and what the agent suggests. It scrolls when it is
 // longer than the card; the buttons below stay in reach.
 import { decisionCardAdvice, decisionCardEarlierWords } from "@opengeni/react/decision-cards-model";
+import type { DecisionCardRequestsClient } from "@opengeni/react/decision-card-open-request";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import {
   sessionAvatarFallbackHue,
@@ -14,6 +15,8 @@ import type {
   DecisionCard,
   DecisionCardChoice,
   DecisionCardPicture,
+  DecisionCardPriority,
+  OpenGeniClient,
   SessionAvatar as SessionAvatarValue,
 } from "@opengeni/sdk";
 import {
@@ -25,7 +28,15 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { ActivityIndicator, Image, Pressable, Text, View, type TextStyle } from "react-native";
+import {
+  ActivityIndicator,
+  Image,
+  Pressable,
+  Text,
+  useWindowDimensions,
+  View,
+  type TextStyle,
+} from "react-native";
 import { useOpenNativeLink } from "../links";
 import { Icon } from "../timeline/icon";
 import { LabelText } from "../timeline/label-text";
@@ -39,7 +50,9 @@ import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 
 export type DecisionCardClient = SessionAvatarClient &
   SessionAgentClient &
-  StoredFileSource["client"];
+  StoredFileSource["client"] &
+  DecisionCardRequestsClient &
+  Partial<Pick<OpenGeniClient, "readWorkspaceSkill">>;
 
 /** What every card on screen needs from the app around it. */
 export type DecisionCardHost = {
@@ -49,12 +62,23 @@ export type DecisionCardHost = {
   /** Renders a card's text; its links open as they would in the card's chat. */
   markdownFor: (card: DecisionCard) => NativeMarkdownRenderer;
   onOpenChat: (card: DecisionCard) => void;
+  /** Names a workspace, for a stack that covers several. */
+  workspaceName?: ((workspaceId: string) => string | null) | undefined;
 };
 
-const HostContext = createContext<DecisionCardHost | null>(null);
+/** What the parts of the deck need besides. */
+export type DecisionDeckHost = DecisionCardHost & {
+  /** Cards from several workspaces are mixed, so each says where it is from. */
+  mixed: boolean;
+  onPriority: (card: DecisionCard, priority: DecisionCardPriority) => void;
+  /** The stack no longer says what is true; read it again. */
+  onStale: () => void;
+};
+
+const HostContext = createContext<DecisionDeckHost | null>(null);
 export const DecisionCardHostProvider = HostContext.Provider;
 
-export function useDecisionCardHost(): DecisionCardHost {
+export function useDecisionCardHost(): DecisionDeckHost {
   const host = useContext(HostContext);
   if (!host) throw new Error("Decision cards need DecisionCardHostProvider");
   return host;
@@ -108,41 +132,84 @@ export function DecisionCardAvatar({
   );
 }
 
+/** Under this width a card's top line has no room for the workspace's name. */
+const NARROW = 360;
+
 /** The agent's line on top of the card; it opens the chat. */
-export function DecisionCardWho({ card }: { card: DecisionCard }) {
+export function DecisionCardWho(props: {
+  card: DecisionCard;
+  /** Where a screen reader goes when the card comes up and its own title can't take it. */
+  ref?: Ref<ComponentRef<typeof View>> | undefined;
+}) {
+  const { card } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const { onOpenChat } = useDecisionCardHost();
+  const { width } = useWindowDimensions();
+  const { mixed, onOpenChat, workspaceName } = useDecisionCardHost();
   const asker = useDecisionCardAsker(card);
+  const workspace = mixed ? (workspaceName?.(card.workspaceId) ?? null) : null;
   const text: TextStyle = { ...fontStyle(theme), fontSize: 13, lineHeight: 24 };
+  const strong: TextStyle = { ...text, ...fontStyle(theme, 500), color: c.fg };
   return (
     <Pressable
+      ref={props.ref}
       accessibilityRole="link"
-      accessibilityLabel={[t("decisionCards.openChat"), asker.name, asker.chat]
+      accessibilityLabel={[t("decisionCards.openChat"), asker.name, asker.chat, workspace]
         .filter(Boolean)
         .join(", ")}
       onPress={() => onOpenChat(card)}
-      hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+      hitSlop={{ top: 6, bottom: 6, left: 8, right: 4 }}
       style={({ pressed }) => ({
+        minHeight: 36,
+        flexShrink: 1,
+        marginLeft: -6,
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
-        opacity: pressed ? 0.6 : 1,
+        paddingLeft: 8,
+        paddingRight: 8,
+        paddingVertical: 4,
+        borderRadius: 18,
+        backgroundColor: pressed ? c["surface-3"] : c["surface-2"],
       })}
     >
       <DecisionCardAvatar card={card} asker={asker} />
       {asker.name ? (
-        <LabelText style={{ ...text, ...fontStyle(theme, 500), flexShrink: 0, color: c.fg }}>
-          {asker.name}
-        </LabelText>
+        <LabelText style={{ ...strong, flexShrink: asker.chat ? 0 : 1 }}>{asker.name}</LabelText>
       ) : null}
       {asker.chat ? (
-        <LabelText style={{ ...text, flexShrink: 1, color: c["fg-muted"] }}>{asker.chat}</LabelText>
+        <LabelText
+          style={asker.name ? { ...text, flexShrink: 1, color: c["fg-muted"] } : { ...strong, flexShrink: 1 }}
+        >
+          {asker.chat}
+        </LabelText>
       ) : null}
-      <View style={{ flex: 1 }} />
-      <Icon name="chevron-right" size={16} color={c["fg-subtle"]} />
+      {workspace && width >= NARROW ? (
+        <LabelText style={{ ...text, maxWidth: "40%", marginLeft: -4, color: c["fg-muted"] }}>
+          {`\u00b7 ${workspace}`}
+        </LabelText>
+      ) : null}
+      <View style={{ marginLeft: -4 }}>
+        <Icon name="chevron-right" size={16} color={c["fg-subtle"]} />
+      </View>
     </Pressable>
+  );
+}
+
+/** The agent's line and how much waiting costs, on one line. */
+export function DecisionCardTop({ children }: { children: ReactNode }) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 12,
+      }}
+    >
+      {children}
+    </View>
   );
 }
 
@@ -152,6 +219,24 @@ function Again({ card }: { card: DecisionCard }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const { subjectId } = useDecisionCardHost();
+  if (card.state === "assumed" && card.assumed) {
+    return (
+      <Text
+        style={{
+          ...fontStyle(theme),
+          borderRadius: 12,
+          paddingHorizontal: 14,
+          paddingVertical: 12,
+          fontSize: 15,
+          lineHeight: 21,
+          color: c.fg,
+          backgroundColor: c["surface-2"],
+        }}
+      >
+        {t("decisionCards.assumedForYou", { pick: card.assumed.pick })}
+      </Text>
+    );
+  }
   const said = decisionCardEarlierWords(card, subjectId, t);
   if (!said && !card.changed) return null;
   return (
@@ -460,6 +545,49 @@ function ChoiceRow(props: {
   );
 }
 
+/** The card's question. */
+export function DecisionCardTitle(props: {
+  children: string;
+  ref?: Ref<ComponentRef<typeof Text>> | undefined;
+}) {
+  const theme = useNativeTimelineTheme();
+  return (
+    <Text
+      ref={props.ref}
+      accessibilityRole="header"
+      style={{
+        ...fontStyle(theme, 600),
+        fontSize: 20,
+        lineHeight: 26,
+        letterSpacing: -0.24,
+        color: theme.colors.fg,
+      }}
+    >
+      {props.children}
+    </Text>
+  );
+}
+
+/** The card's own words; its links open as they would in its chat. */
+export function DecisionCardText({ card }: { card: DecisionCard }) {
+  const theme = useNativeTimelineTheme();
+  const { markdownFor } = useDecisionCardHost();
+  if (!card.body) return null;
+  return (
+    <View>
+      {markdownFor(card)(card.body, {
+        tone: "body",
+        textStyle: {
+          ...fontStyle(theme),
+          fontSize: 15,
+          lineHeight: 22,
+          color: theme.colors["fg-label"],
+        },
+      })}
+    </View>
+  );
+}
+
 function Columns({ children }: { children: ReactNode[] }) {
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 14, rowGap: 16 }}>{children}</View>
@@ -488,7 +616,6 @@ export function DecisionCardBody(props: {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const openLink = useOpenNativeLink();
-  const { markdownFor } = useDecisionCardHost();
   const pictured = card.choices.some((choice) => choice.picture);
   const muted: TextStyle = {
     ...fontStyle(theme),
@@ -500,32 +627,8 @@ export function DecisionCardBody(props: {
     <>
       {props.who}
       <Again card={card} />
-      <Text
-        ref={props.titleRef}
-        accessibilityRole="header"
-        style={{
-          ...fontStyle(theme, 600),
-          fontSize: 20,
-          lineHeight: 26,
-          letterSpacing: -0.24,
-          color: c.fg,
-        }}
-      >
-        {card.title}
-      </Text>
-      {card.body ? (
-        <View>
-          {markdownFor(card)(card.body, {
-            tone: "body",
-            textStyle: {
-              ...fontStyle(theme),
-              fontSize: 15,
-              lineHeight: 22,
-              color: c["fg-label"],
-            },
-          })}
-        </View>
-      ) : null}
+      <DecisionCardTitle ref={props.titleRef}>{card.title}</DecisionCardTitle>
+      <DecisionCardText card={card} />
       {card.draft ? <Draft draft={card.draft} /> : null}
       {card.pictures.length > 0 ? (
         <Columns>

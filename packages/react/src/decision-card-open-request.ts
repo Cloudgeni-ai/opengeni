@@ -1,6 +1,7 @@
 // What a question or an approval in the stack asks, read from its chat. The
 // card behind the one on screen is read ahead, and what was read stays while
 // the card is in the stack, so it is there at once when the card comes back.
+// No DOM and no React Native: web, desktop and phone read them alike.
 import type { DecisionCard } from "@opengeni/sdk";
 import { useCallback, useEffect, useState } from "react";
 
@@ -9,8 +10,16 @@ import {
   readDecisionCardRequest,
   type DecisionCardRequestsClient,
   type OpenDecisionCardRequest,
-} from "../../../decision-card-requests";
-import { useAppContext } from "../../app-context";
+} from "./decision-card-requests";
+
+export {
+  isRequestCard,
+  questionMove,
+  requestWordsMove,
+  type DecisionCardRequestsClient,
+  type OpenDecisionCardRequest,
+  type RequestMove,
+} from "./decision-card-requests";
 
 export type OpenRequestState =
   | { state: "loading" | "failed" | "gone" }
@@ -68,11 +77,13 @@ export function knownRequest(
   return settled?.state === "open" ? settled.open : null;
 }
 
-export function useOpenRequest(card: DecisionCard): {
+export function useOpenRequest(
+  client: DecisionCardRequestsClient,
+  card: DecisionCard,
+): {
   request: OpenRequestState | null;
   retry: () => void;
 } {
-  const { client } = useAppContext();
   const key = answeredOnCard(card) ? keyOf(card) : null;
   const [latest, setRead] = useState<{ key: string; request: OpenRequestState } | null>(null);
   const [tries, setTries] = useState(0);

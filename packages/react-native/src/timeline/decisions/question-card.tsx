@@ -45,6 +45,7 @@ import {
   DecisionMark,
   DecisionMeta,
 } from "../decision-card";
+import { FramedDecision, useDecisionFrame } from "../decision-frame";
 import { Icon } from "../icon";
 import type { NativeMarkdownRenderer } from "../message-timeline/types";
 import { useNativeTimelineMessages } from "../messages";
@@ -93,7 +94,14 @@ export interface HumanInputCardProps {
    * for an update with `revisionId` set to its `expectedRevisionId`.
    */
   loadSkillReview?: NativeSkillReviewLoader | undefined;
+  /** Keeps what is picked and typed while the form is away; never a secret. */
+  keep?: QuestionDrafts | undefined;
 }
+
+export type QuestionDrafts = {
+  read: (requestId: string) => Record<string, HumanInputAnswerDraft> | undefined;
+  write: (requestId: string, drafts: Record<string, HumanInputAnswerDraft>) => void;
+};
 
 /** One decision shell for pending requests, oldest first, "N of M" when stepping. */
 export function HumanInputCard({
@@ -105,6 +113,7 @@ export function HumanInputCard({
   secretMessages,
   renderMarkdown,
   loadSkillReview,
+  keep,
 }: HumanInputCardProps) {
   const t = useOpenGeniText();
   const merged = useMemo(
@@ -151,6 +160,7 @@ export function HumanInputCard({
               }
               submitting={respondingRequestId !== null}
               error={error ?? null}
+              keep={keep}
               onSubmit={(response) => onSubmit(active.id, response)}
             />
           </SkillReviewLoaderContext.Provider>
@@ -165,12 +175,14 @@ function HumanInputForm({
   progressLabel,
   submitting,
   error,
+  keep,
   onSubmit,
 }: {
   request: SessionHumanInputRequest;
   progressLabel: string | null;
   submitting: boolean;
   error: string | null;
+  keep: QuestionDrafts | undefined;
   onSubmit: (response: SubmitHumanInputResponseRequest) => void | Promise<void>;
 }) {
   const theme = useNativeTimelineTheme();
@@ -186,9 +198,12 @@ function HumanInputForm({
   const current = Math.min(step, total - 1);
   const last = current === total - 1;
   const heading = humanInputHeading([questions[current]!], messages);
-  const [drafts, setDrafts] = useState<Record<string, HumanInputAnswerDraft>>(() =>
-    initialDrafts(questions),
-  );
+  const [drafts, setDrafts] = useState<Record<string, HumanInputAnswerDraft>>(() => ({
+    ...initialDrafts(questions),
+    ...keep?.read(request.id),
+  }));
+  useEffect(() => keep?.write(request.id, drafts), [drafts, keep, request.id]);
+  const framed = useDecisionFrame() !== null;
   // Secret values stay out of React state: keystrokes land in this ref, which
   // is emptied after a successful submit and when the form goes away.
   const secretValues = useRef<Record<string, string>>({});
@@ -240,7 +255,8 @@ function HumanInputForm({
   const [collapsed, setCollapsed] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [inFlight, setInFlight] = useState(false);
-  const busy = submitting || inFlight;
+  // In a frame the card is on its way as soon as it is answered, and says so.
+  const busy = !framed && (submitting || inFlight);
 
   const submit = async (response: SubmitHumanInputResponseRequest) => {
     setSubmitError(null);
@@ -352,6 +368,177 @@ function HumanInputForm({
   ];
   const failure = submitError ?? error;
 
+  const content = (
+    <>
+      {confirm
+        ? confirm.options.map((option) =>
+            option.description ? (
+              <Text
+                key={option.id}
+                style={{
+                  ...fontStyle(theme),
+                  fontSize: theme.size.base,
+                  lineHeight: framed ? 22 : 20,
+                  color: c["fg-muted"],
+                }}
+              >
+                <Text style={{ ...fontStyle(theme, 500), color: c.fg }}>{option.label}</Text>
+                {" \u00b7 "}
+                {option.description}
+              </Text>
+            ) : null,
+          )
+        : null}
+      {questions.map((question, index) => (
+        <View key={question.id} style={index === current && !confirm ? null : { display: "none" }}>
+          <QuestionControls
+            question={question}
+            draft={drafts[question.id] ?? emptyDraft()}
+            error={isSecretQuestion(question) ? undefined : errors[question.id]}
+            disabled={busy}
+            onChange={(change) => update(question.id, change)}
+            onSkillVerified={skillVerified}
+          >
+            {isSecretQuestion(question) ? (
+              <SecretQuestionField
+                question={question}
+                draft={
+                  secretDrafts[question.id] ??
+                  initialSecretDraft(question.secret, request.secretSaveTargets)
+                }
+                onDraft={(change) => updateSecret(question, change)}
+                onValue={(value) => setSecretValue(question.id, value)}
+                registerClear={registerSecretClear(question.id)}
+                messages={secretMessages}
+                allowedSaveTo={request.secretSaveTargets}
+                error={errors[question.id]}
+                disabled={busy}
+              />
+            ) : null}
+          </QuestionControls>
+        </View>
+      ))}
+      {failure ? (
+        <Text
+          accessibilityRole="alert"
+          style={{
+            ...fontStyle(theme),
+            fontSize: theme.size.sm,
+            lineHeight: 18,
+            color: c["status-failed"],
+          }}
+        >
+          {failure}
+        </Text>
+      ) : null}
+    </>
+  );
+  const actions = (
+    <DecisionActions
+      primary={
+        confirm ? (
+          <DecisionButton
+            kind="primary"
+            label={confirm.accept.label}
+            busy={busy && choice === confirm.accept.id}
+            disabled={busy}
+            onPress={() => decide(confirm.accept.id)}
+          />
+        ) : (
+          <DecisionButton
+            kind="primary"
+            label={
+              !last
+                ? t("humanInputForm.next")
+                : busy
+                  ? messages.submitting
+                  : total === 1
+                    ? (messages.submitOne ?? messages.submit)
+                    : messages.submit
+            }
+            busy={last && busy}
+            disabled={busy}
+            onPress={last ? send : next}
+          />
+        )
+      }
+      secondary={
+        confirm ? (
+          <DecisionButton
+            label={confirm.decline.label}
+            busy={busy && choice === confirm.decline.id}
+            disabled={busy}
+            onPress={() => decide(confirm.decline.id)}
+          />
+        ) : current > 0 ? (
+          <DecisionButton
+            label={t("humanInputForm.back")}
+            disabled={busy}
+            onPress={() => setStep(current - 1)}
+          />
+        ) : undefined
+      }
+      lead={
+        // In a frame the card itself offers what isn't an answer.
+        framed ? null : humanInputAgentMayDecide(request) ? (
+          <DecisionLink
+            label={messages.letAgentDecide ?? t("humanInputModel.letTheAgentDecide")}
+            disabled={busy}
+            onPress={() =>
+              void submit({
+                outcome: "skipped",
+                agentDecides: true,
+              } as SubmitHumanInputResponseRequest)
+            }
+          />
+        ) : request.allowSkip ? (
+          <DecisionLink
+            label={messages.skip}
+            disabled={busy}
+            onPress={() =>
+              void submit({
+                outcome: "skipped",
+              } as SubmitHumanInputResponseRequest)
+            }
+          />
+        ) : null
+      }
+    />
+  );
+  if (framed) {
+    return (
+      <FramedDecision actions={actions}>
+        <View style={{ gap: 8 }}>
+          <QuestionText
+            text={heading.title}
+            tone="body"
+            style={{
+              ...fontStyle(theme, 600),
+              fontSize: 20,
+              lineHeight: 26,
+              letterSpacing: -0.24,
+              color: c.fg,
+            }}
+          />
+          {heading.description ? (
+            <QuestionText
+              text={heading.description}
+              tone="muted"
+              style={{
+                ...fontStyle(theme),
+                fontSize: theme.size.base,
+                lineHeight: 22,
+                color: c["fg-label"],
+              }}
+            />
+          ) : null}
+          <DecisionMeta parts={meta} />
+        </View>
+        {content}
+      </FramedDecision>
+    );
+  }
+
   return (
     <DecisionCard>
       <View
@@ -417,139 +604,8 @@ function HumanInputForm({
             gap: 16,
           }}
         >
-          {confirm
-            ? confirm.options.map((option) =>
-                option.description ? (
-                  <Text
-                    key={option.id}
-                    style={{
-                      ...fontStyle(theme),
-                      fontSize: theme.size.base,
-                      lineHeight: 20,
-                      color: c["fg-muted"],
-                    }}
-                  >
-                    <Text style={{ ...fontStyle(theme, 500), color: c.fg }}>{option.label}</Text>
-                    {" \u00b7 "}
-                    {option.description}
-                  </Text>
-                ) : null,
-              )
-            : null}
-          {questions.map((question, index) => (
-            <View
-              key={question.id}
-              style={index === current && !confirm ? null : { display: "none" }}
-            >
-              <QuestionControls
-                question={question}
-                draft={drafts[question.id] ?? emptyDraft()}
-                error={isSecretQuestion(question) ? undefined : errors[question.id]}
-                disabled={busy}
-                onChange={(change) => update(question.id, change)}
-                onSkillVerified={skillVerified}
-              >
-                {isSecretQuestion(question) ? (
-                  <SecretQuestionField
-                    question={question}
-                    draft={
-                      secretDrafts[question.id] ??
-                      initialSecretDraft(question.secret, request.secretSaveTargets)
-                    }
-                    onDraft={(change) => updateSecret(question, change)}
-                    onValue={(value) => setSecretValue(question.id, value)}
-                    registerClear={registerSecretClear(question.id)}
-                    messages={secretMessages}
-                    allowedSaveTo={request.secretSaveTargets}
-                    error={errors[question.id]}
-                    disabled={busy}
-                  />
-                ) : null}
-              </QuestionControls>
-            </View>
-          ))}
-          {failure ? (
-            <Text
-              accessibilityRole="alert"
-              style={{
-                ...fontStyle(theme),
-                fontSize: theme.size.sm,
-                lineHeight: 18,
-                color: c["status-failed"],
-              }}
-            >
-              {failure}
-            </Text>
-          ) : null}
-          <DecisionActions
-            primary={
-              confirm ? (
-                <DecisionButton
-                  kind="primary"
-                  label={confirm.accept.label}
-                  busy={busy && choice === confirm.accept.id}
-                  disabled={busy}
-                  onPress={() => decide(confirm.accept.id)}
-                />
-              ) : (
-                <DecisionButton
-                  kind="primary"
-                  label={
-                    !last
-                      ? t("humanInputForm.next")
-                      : busy
-                        ? messages.submitting
-                        : total === 1
-                          ? (messages.submitOne ?? messages.submit)
-                          : messages.submit
-                  }
-                  busy={last && busy}
-                  disabled={busy}
-                  onPress={last ? send : next}
-                />
-              )
-            }
-            secondary={
-              confirm ? (
-                <DecisionButton
-                  label={confirm.decline.label}
-                  busy={busy && choice === confirm.decline.id}
-                  disabled={busy}
-                  onPress={() => decide(confirm.decline.id)}
-                />
-              ) : current > 0 ? (
-                <DecisionButton
-                  label={t("humanInputForm.back")}
-                  disabled={busy}
-                  onPress={() => setStep(current - 1)}
-                />
-              ) : undefined
-            }
-            lead={
-              humanInputAgentMayDecide(request) ? (
-                <DecisionLink
-                  label={messages.letAgentDecide ?? t("humanInputModel.letTheAgentDecide")}
-                  disabled={busy}
-                  onPress={() =>
-                    void submit({
-                      outcome: "skipped",
-                      agentDecides: true,
-                    } as SubmitHumanInputResponseRequest)
-                  }
-                />
-              ) : request.allowSkip ? (
-                <DecisionLink
-                  label={messages.skip}
-                  disabled={busy}
-                  onPress={() =>
-                    void submit({
-                      outcome: "skipped",
-                    } as SubmitHumanInputResponseRequest)
-                  }
-                />
-              ) : null
-            }
-          />
+          {content}
+          {actions}
         </View>
       )}
     </DecisionCard>

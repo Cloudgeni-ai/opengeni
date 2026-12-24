@@ -16,6 +16,7 @@ import {
   type Ref,
 } from "react";
 
+import { answeredOnCard, useOpenRequest } from "../../../decision-card-open-request";
 import type { RequestMove } from "../../../decision-card-requests";
 import {
   DECISION_CARD_SWIPE_ANSWER_SHOWN,
@@ -28,11 +29,11 @@ import { inertProps } from "../../../lib/inert";
 import { prefersReducedMotion } from "../../../lib/motion";
 import { useOpenGeniText } from "../../../messages";
 import { Button } from "../../../ui/button";
+import { useAppContext } from "../../app-context";
 import { cn } from "../../lib/utils";
 import { CARD_TITLE, CardText, DecisionCardBody, DecisionCardWho } from "./body";
 import { useDecisionDeckHost } from "./host";
 import { useMoreBelow } from "./more-below";
-import { answeredOnCard, useOpenRequest } from "./open-request";
 import { DecisionCardPriorityMenu } from "./priority";
 
 /** What a question and an approval look like: only a stack that holds one needs it. */
@@ -104,7 +105,8 @@ function RequestMiddle(props: {
   const { card } = props;
   const t = useOpenGeniText();
   const { onStale, wide } = useDecisionDeckHost();
-  const { request, retry } = useOpenRequest(card);
+  const { client } = useAppContext();
+  const { request, retry } = useOpenRequest(client, card);
   const state = request?.state ?? "loading";
   useEffect(() => {
     if (state === "gone") onStale();

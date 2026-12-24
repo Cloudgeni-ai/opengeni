@@ -1,0 +1,116 @@
+// How a question or an approval looks inside something that is itself the card
+// (the stack of decision cards): its text scrolls as one page, its buttons stay
+// in place under it, and it draws no surface of its own.
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useRef,
+  type ComponentRef,
+  type ReactNode,
+} from "react";
+import { ScrollView, TextInput, View } from "react-native";
+import { useMoreBelow } from "./more-below";
+import { NativeTimelineSizes, useNativeTimelineTheme } from "./theme";
+
+export type DecisionFrame = {
+  /** The card shows something else where these buttons are. */
+  hidesActions: boolean;
+  /** The button as it was pressed: "Send email" says more than "Approved". */
+  onPressed: (label: string) => void;
+};
+
+const Frame = createContext<DecisionFrame | null>(null);
+
+/** Null everywhere else: these cards then draw their own surface. */
+export const useDecisionFrame = (): DecisionFrame | null => useContext(Frame);
+
+/** The card's own sizes: 15 to read, 13 for labels. */
+const TEXT = { xs: 13, sm: 13, base: 15, md: 15 };
+const RADIUS = { md: 12 };
+
+export function DecisionFrameProvider(props: DecisionFrame & { children: ReactNode }) {
+  const { children, hidesActions, onPressed } = props;
+  return (
+    <Frame.Provider value={useMemo(() => ({ hidesActions, onPressed }), [hidesActions, onPressed])}>
+      <NativeTimelineSizes size={TEXT} radius={RADIUS}>
+        {children}
+      </NativeTimelineSizes>
+    </Frame.Provider>
+  );
+}
+
+/** Room kept between a field and the edge it would otherwise touch. */
+const FIELD_MARGIN = 12;
+
+/** What is asked, scrolling as one page above its buttons. */
+export function FramedDecision(props: { children: ReactNode; actions: ReactNode }) {
+  const c = useNativeTimelineTheme().colors;
+  const frame = useDecisionFrame();
+  const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
+  const page = useRef<ComponentRef<typeof View>>(null);
+  const now = useRef({ offset: 0, view: 0 });
+  const { more, onLayout, onScroll, onContentSizeChange } = useMoreBelow();
+  /** The keyboard takes room from the page: the field being written in stays in sight. */
+  const follow = () => {
+    const field = TextInput.State.currentlyFocusedInput();
+    if (!field || !page.current) return;
+    field.measureLayout(
+      page.current,
+      (_x, y, _width, height) => {
+        const { offset, view } = now.current;
+        const top = Math.max(0, y - FIELD_MARGIN);
+        const end = y + height + FIELD_MARGIN - view;
+        const to = Math.min(top, Math.max(end, offset));
+        if (view > 0 && to !== offset) scroller.current?.scrollTo({ y: to, animated: false });
+      },
+      // It belongs to something else on screen.
+      () => undefined,
+    );
+  };
+  return (
+    <View style={{ flex: 1 }}>
+      <ScrollView
+        ref={scroller}
+        style={{ flex: 1 }}
+        keyboardShouldPersistTaps="handled"
+        alwaysBounceVertical={false}
+        scrollEventThrottle={32}
+        onLayout={(event) => {
+          now.current.view = event.nativeEvent.layout.height;
+          onLayout(event);
+          follow();
+        }}
+        onContentSizeChange={(width, height) => {
+          onContentSizeChange(width, height);
+          follow();
+        }}
+        onScroll={(event) => {
+          now.current.offset = event.nativeEvent.contentOffset.y;
+          onScroll(event);
+        }}
+      >
+        <View
+          ref={page}
+          collapsable={false}
+          onFocus={follow}
+          style={{ gap: 14, paddingHorizontal: 20, paddingTop: 14, paddingBottom: 20 }}
+        >
+          {props.children}
+        </View>
+      </ScrollView>
+      {frame?.hidesActions ? null : (
+        <View
+          style={{
+            paddingTop: 12,
+            paddingHorizontal: 16,
+            borderTopWidth: 1,
+            borderTopColor: more ? c.border : "transparent",
+          }}
+        >
+          {props.actions}
+        </View>
+      )}
+    </View>
+  );
+}

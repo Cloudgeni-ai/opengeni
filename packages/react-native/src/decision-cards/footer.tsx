@@ -11,12 +11,21 @@ import {
   type DecisionCardAwayOption,
   type DecisionCardMove,
 } from "@opengeni/react/decision-cards-model";
+import {
+  answeredOnCard,
+  isRequestCard,
+  questionMove,
+  requestWordsMove,
+  useOpenRequest,
+} from "@opengeni/react/decision-card-open-request";
 import { useOpenGeniText } from "@opengeni/react/messages";
+import { humanInputAgentMayDecide } from "@opengeni/react/timeline-model";
 import type { DecisionCard } from "@opengeni/sdk";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   BackHandler,
+  Keyboard,
   Platform,
   Pressable,
   Text,
@@ -24,9 +33,11 @@ import {
   View,
   type ViewStyle,
 } from "react-native";
+import { CardButton } from "../timeline/card-button";
 import { Icon, type NativeIconName } from "../timeline/icon";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "../timeline/theme";
 import type { NativeVoiceInput } from "../voice-input";
+import { useDecisionCardHost } from "./body";
 
 /** A filled control's edge: in the dark theme its fill alone barely shows on a card. */
 function tileEdge(theme: ReturnType<typeof useNativeTimelineTheme>): ViewStyle {
@@ -43,62 +54,6 @@ export type DecisionCardVoice = Omit<NativeVoiceInput, "stop"> & {
 };
 
 export type DecisionCardPanel = "none" | "write" | "speak" | "later";
-
-/** A 48 pt button of the card. Two share a line; long labels wrap inside. */
-export function CardButton(props: {
-  label: string;
-  onPress: () => void;
-  icon?: NativeIconName | undefined;
-  primary?: boolean | undefined;
-  disabled?: boolean | undefined;
-  style?: ViewStyle | undefined;
-}) {
-  const theme = useNativeTimelineTheme();
-  const c = theme.colors;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={props.label}
-      accessibilityState={{ disabled: Boolean(props.disabled) }}
-      disabled={props.disabled}
-      onPress={props.onPress}
-      style={({ pressed }) => [
-        {
-          minHeight: 48,
-          paddingHorizontal: 16,
-          paddingVertical: 8,
-          borderRadius: 12,
-          borderWidth: 1,
-          borderColor: props.primary && !props.disabled ? c["primary-border"] : c.border,
-          backgroundColor: props.primary && !props.disabled ? c.primary : c["surface-1"],
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 8,
-          opacity: pressed ? 0.8 : 1,
-          transform: [{ scale: pressed ? 0.985 : 1 }],
-        },
-        props.style,
-      ]}
-    >
-      {props.icon ? (
-        <Icon name={props.icon} size={16} color={c["fg-muted"]} scaleWithText={1.5} />
-      ) : null}
-      <Text
-        style={{
-          ...fontStyle(theme, 500),
-          flexShrink: 1,
-          fontSize: 15,
-          lineHeight: 20,
-          textAlign: "center",
-          color: props.disabled ? c["fg-subtle"] : props.primary ? c["primary-fg"] : c.fg,
-        }}
-      >
-        {props.label}
-      </Text>
-    </Pressable>
-  );
-}
 
 function RoundButton(props: {
   icon: NativeIconName;
@@ -154,10 +109,17 @@ function startSpeaking(voice: DecisionCardVoice) {
   if (voice.status !== "error") voice.start();
 }
 
-function PanelHead({ title, onClose }: { title: string; onClose: () => void }) {
+function PanelHead(props: {
+  title: string;
+  onClose: () => void;
+  /** Closing throws away what is written, and says so. */
+  discards?: boolean | undefined;
+}) {
+  const { discards = false, onClose, title } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
-  useBack(onClose);
+  // What is written is only thrown away by its own button.
+  useBack(discards ? () => Keyboard.dismiss() : onClose);
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
       <Text
@@ -174,18 +136,32 @@ function PanelHead({ title, onClose }: { title: string; onClose: () => void }) {
       </Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={t("decisionCards.close")}
+        accessibilityLabel={t(discards ? "decisionCards.discardRecording" : "decisionCards.close")}
         onPress={onClose}
         style={{
-          width: 44,
+          minWidth: 44,
           height: 44,
           marginVertical: -8,
-          marginRight: -12,
+          marginRight: discards ? 0 : -12,
           alignItems: "center",
           justifyContent: "center",
         }}
       >
-        <Icon name="x" size={18} color={theme.colors["fg-muted"]} />
+        {discards ? (
+          <Text
+            maxFontSizeMultiplier={1.6}
+            style={{
+              ...fontStyle(theme, 500),
+              fontSize: 15,
+              lineHeight: 20,
+              color: theme.colors["fg-muted"],
+            }}
+          >
+            {t("decisionCards.discardRecording")}
+          </Text>
+        ) : (
+          <Icon name="x" size={18} color={theme.colors["fg-muted"]} />
+        )}
       </Pressable>
     </View>
   );
@@ -200,6 +176,10 @@ export type DecisionCardFooterProps = {
   /** Android's Back closes the open panel. */
   backCloses?: boolean | undefined;
   onMove: (move: DecisionCardMove) => void;
+  /** Leaves what the agent chose; set while that answer is being changed. */
+  onLeave?: (() => void) | undefined;
+  /** The person opened the panel, so the keyboard comes up. */
+  focusPanel: boolean;
   /** What is written on this card and not sent. */
   text: string;
   onText: (text: string) => void;
@@ -228,26 +208,157 @@ function Panel(props: DecisionCardFooterProps) {
         <WritePanel {...props} />
       );
     case "none":
-      return <Buttons {...props} />;
+      if (answeredOnCard(props.card)) return <RequestButtons {...props} />;
+      return isRequestCard(props.card) ? <InChat {...props} /> : <Buttons {...props} />;
   }
 }
 
 /** Characters of a label that fit on one line of a half-width button. */
 const HALF_FITS = 16;
 
-function Buttons({ card, choiceId, onMove, onPanel, text, voice }: DecisionCardFooterProps) {
+function LaterButton({ onPanel }: Pick<DecisionCardFooterProps, "onPanel">) {
+  const t = useOpenGeniText();
+  return (
+    <CardButton
+      icon="clock-3"
+      label={t("decisionCards.later")}
+      onPress={() => onPanel("later")}
+    />
+  );
+}
+
+/** What the person's own words are for on this card. */
+function wordsLabel(card: DecisionCard, t: ReturnType<typeof useOpenGeniText>): string {
+  return t(
+    card.request?.kind === "approval"
+      ? "decisionCards.sayWhatToChange"
+      : "decisionCards.sayWhatYouWant",
+  );
+}
+
+/** Opens the field for the person's own words, or the microphone. */
+function WordsPill(
+  props: Pick<DecisionCardFooterProps, "onPanel" | "voice"> & { label: string; begun?: string },
+) {
+  const { begun, label, onPanel, voice } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  return (
+    <View
+      style={{
+        flexGrow: 1,
+        flexBasis: 150,
+        flexDirection: "row",
+        alignItems: "center",
+        paddingRight: 6,
+        borderRadius: 24,
+        backgroundColor: c["surface-2"],
+        ...tileEdge(theme),
+      }}
+    >
+      {/* Beside the microphone, not around it: a screen reader reaches both. */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityValue={begun ? { text: begun } : undefined}
+        onPress={() => onPanel("write")}
+        style={({ pressed }) => ({
+          flex: 1,
+          minHeight: 48,
+          justifyContent: "center",
+          paddingLeft: 18,
+          paddingRight: 8,
+          opacity: pressed ? 0.6 : 1,
+        })}
+      >
+        {/* Words begun and not sent stay in sight, so nobody thinks they are gone. */}
+        <Text
+          numberOfLines={begun ? 1 : undefined}
+          style={{
+            ...fontStyle(theme),
+            paddingVertical: 6,
+            fontSize: 15,
+            lineHeight: 20,
+            color: begun ? c.fg : c["fg-muted"],
+          }}
+        >
+          {begun || label}
+        </Text>
+      </Pressable>
+      {voice?.available ? (
+        <RoundButton
+          icon="mic"
+          label={t("decisionCards.speak")}
+          onPress={() => {
+            onPanel("speak");
+            startSpeaking(voice);
+          }}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+const LINE: ViewStyle = { flexDirection: "row", flexWrap: "wrap", gap: 10 };
+
+/** Under a question's or an approval's own buttons: what isn't an answer to it. */
+function RequestButtons({ card, onMove, onPanel, voice }: DecisionCardFooterProps) {
+  const t = useOpenGeniText();
+  const { client } = useDecisionCardHost();
+  const { request } = useOpenRequest(client, card);
+  const open = request?.state === "open" ? request.open : null;
+  const question = open?.kind === "question" ? open.request : null;
+  const pass = (label: string, response: Parameters<typeof questionMove>[1]) => (
+    <CardButton
+      label={label}
+      onPress={() => question && onMove(questionMove(question, response, t))}
+      style={{ flexGrow: 1, flexBasis: 140 }}
+    />
+  );
+  return (
+    <View style={LINE}>
+      <LaterButton onPanel={onPanel} />
+      {question && humanInputAgentMayDecide(question)
+        ? pass(t("decisionCards.letTheAgentDecide"), { outcome: "skipped", agentDecides: true })
+        : question?.allowSkip
+          ? pass(t("decisionCards.skip"), { outcome: "skipped" })
+          : null}
+      {open && requestWordsMove(open, "?", t) ? (
+        <WordsPill label={wordsLabel(card, t)} onPanel={onPanel} voice={voice} />
+      ) : null}
+    </View>
+  );
+}
+
+/** An app to connect, or a paused goal: what it needs is done in its chat. */
+function InChat({ card, onPanel }: DecisionCardFooterProps) {
+  const t = useOpenGeniText();
+  const { onOpenChat } = useDecisionCardHost();
+  return (
+    <View style={LINE}>
+      <LaterButton onPanel={onPanel} />
+      <CardButton
+        primary
+        label={t("decisionCards.openChat")}
+        onPress={() => onOpenChat(card)}
+        style={{ flexGrow: 1 }}
+      />
+    </View>
+  );
+}
+
+function Buttons(props: DecisionCardFooterProps) {
+  const { card, choiceId, onLeave, onMove, onPanel, text, voice } = props;
+  const t = useOpenGeniText();
   const yes = decisionCardYes(card, choiceId, t);
   const no = decisionCardNo(card);
-  const begun = text.trim();
   // Halves while both labels fit in one; a longer one takes the room it needs.
   const long = Math.max(yes.label.length, no?.label.length ?? 0) > HALF_FITS;
   const half: ViewStyle = { flexGrow: 1, flexBasis: long ? "auto" : "45%" };
   return (
     <View style={{ gap: 10 }}>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+      <View style={LINE}>
         {no ? <CardButton label={no.label} onPress={() => onMove(no.move)} style={half} /> : null}
         <CardButton
           primary
@@ -259,64 +370,18 @@ function Buttons({ card, choiceId, onMove, onPanel, text, voice }: DecisionCardF
           style={half}
         />
       </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-        <CardButton
-          icon="clock-3"
-          label={t("decisionCards.later")}
-          onPress={() => onPanel("later")}
+      <View style={LINE}>
+        {onLeave ? (
+          <CardButton label={t("decisionCards.leaveIt")} onPress={onLeave} />
+        ) : (
+          <LaterButton onPanel={onPanel} />
+        )}
+        <WordsPill
+          label={t("decisionCards.sayWhatYouWant")}
+          begun={text.trim()}
+          onPanel={onPanel}
+          voice={voice}
         />
-        <View
-          style={{
-            flexGrow: 1,
-            flexBasis: 172,
-            flexDirection: "row",
-            alignItems: "center",
-            paddingRight: 6,
-            borderRadius: 24,
-            backgroundColor: c["surface-2"],
-            ...tileEdge(theme),
-          }}
-        >
-          {/* Beside the microphone, not around it: a screen reader reaches both. */}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("decisionCards.sayWhatYouWant")}
-            accessibilityValue={begun ? { text: begun } : undefined}
-            onPress={() => onPanel("write")}
-            style={({ pressed }) => ({
-              flex: 1,
-              minHeight: 48,
-              justifyContent: "center",
-              paddingLeft: 18,
-              paddingRight: 8,
-              opacity: pressed ? 0.6 : 1,
-            })}
-          >
-            {/* Words begun and not sent stay in sight, so nobody thinks they are gone. */}
-            <Text
-              numberOfLines={begun ? 1 : undefined}
-              style={{
-                ...fontStyle(theme),
-                paddingVertical: 6,
-                fontSize: 15,
-                lineHeight: 20,
-                color: begun ? c.fg : c["fg-muted"],
-              }}
-            >
-              {begun || t("decisionCards.sayWhatYouWant")}
-            </Text>
-          </Pressable>
-          {voice?.available ? (
-            <RoundButton
-              icon="mic"
-              label={t("decisionCards.speak")}
-              onPress={() => {
-                onPanel("speak");
-                startSpeaking(voice);
-              }}
-            />
-          ) : null}
-        </View>
       </View>
     </View>
   );
@@ -529,16 +594,27 @@ function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void })
   );
 }
 
-function WritePanel({ onMove, onPanel, onText, text, voice }: DecisionCardFooterProps) {
+function WritePanel(props: DecisionCardFooterProps) {
+  const { card, focusPanel, onMove, onPanel, onText, text, voice } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const selection = useTextFieldSelectionColors();
   const c = theme.colors;
   const [focused, setFocused] = useState(false);
   const words = text.trim();
+  // Nobody approves with a condition in this field that never reaches the
+  // agent: the buttons come back when the words are sent or thrown away.
+  const holds = Boolean(words) && isRequestCard(card);
   return (
     <View style={{ gap: 10 }}>
-      <PanelHead title={t("decisionCards.sayWhatYouWant")} onClose={() => onPanel("none")} />
+      <PanelHead
+        title={wordsLabel(card, t)}
+        discards={holds}
+        onClose={() => {
+          if (holds) onText("");
+          onPanel("none");
+        }}
+      />
       <View
         style={{
           minHeight: 48,
@@ -554,7 +630,7 @@ function WritePanel({ onMove, onPanel, onText, text, voice }: DecisionCardFooter
       >
         <TextInput
           {...selection}
-          autoFocus
+          autoFocus={focusPanel}
           multiline
           value={text}
           onChangeText={onText}
