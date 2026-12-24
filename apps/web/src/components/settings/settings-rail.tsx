@@ -70,6 +70,7 @@ import {
   resolveOrganizationSettingsSection,
 } from "@/lib/organization-settings-access";
 import { canManageWorkspaceSettings } from "@opengeni/react/app/lib/permissions";
+import { pageBeforeSettings } from "@/lib/settings-return";
 import { currentPageReturnTo, returnToSearch } from "@opengeni/react/app/lib/return-to";
 import { useOrganizationName } from "@/lib/use-organization-name";
 import { useEntraSsoOffered } from "@/lib/use-entra-sso-offered";
@@ -790,31 +791,38 @@ export function useSettingsRail(input: {
     });
   }
 
-  // Leaving settings returns to the sessions settings were opened from: the
-  // session last open there in this tab, otherwise a new session.
+  // Leaving settings returns to the page settings were opened from. Opened
+  // directly, or after switching workspace here, it goes to the session last
+  // open in the workspace in this tab, otherwise a new session.
   const sessionsWorkspaceId = managedWorkspace
     ? (managedWorkspace.organizationSettingsWorkspaceId ?? null)
     : (workspace?.id ?? null);
   const lastSessionId = sessionsWorkspaceId
     ? readLastSessionId(lastSessionMemoryId(context.accessContext.subjectId, sessionsWorkspaceId))
     : null;
-  const back = sessionsWorkspaceId
-    ? {
-        label: "Back to sessions",
-        link: lastSessionId ? (
-          <Link
-            to="/workspaces/$workspaceId/sessions/$sessionId"
-            params={{ workspaceId: sessionsWorkspaceId, sessionId: lastSessionId }}
-            state={{ restoredSessionId: lastSessionId }}
-          />
-        ) : (
-          <Link
-            to="/workspaces/$workspaceId/sessions"
-            params={{ workspaceId: sessionsWorkspaceId }}
-          />
-        ),
-      }
-    : { label: `Back to ${productName}`, link: <Link to="/" /> };
+  const before = pageBeforeSettings(
+    context.accessContext.subjectId,
+    sessionsWorkspaceId ?? undefined,
+  );
+  const back = before
+    ? { label: before.label, link: <Link {...before.target} /> }
+    : sessionsWorkspaceId
+      ? {
+          label: "Back to sessions",
+          link: lastSessionId ? (
+            <Link
+              to="/workspaces/$workspaceId/sessions/$sessionId"
+              params={{ workspaceId: sessionsWorkspaceId, sessionId: lastSessionId }}
+              state={{ restoredSessionId: lastSessionId }}
+            />
+          ) : (
+            <Link
+              to="/workspaces/$workspaceId/sessions"
+              params={{ workspaceId: sessionsWorkspaceId }}
+            />
+          ),
+        }
+      : { label: `Back to ${productName}`, link: <Link to="/" /> };
 
   // Rarely used pages sit under one collapsed Advanced at the end, the same
   // for everyone (settings-advanced.ts).

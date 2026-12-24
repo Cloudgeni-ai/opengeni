@@ -187,6 +187,14 @@ impl LeaseGate {
             }
         }
     }
+
+    /// [`Self::changed`] of `lease`; never returns without one.
+    pub(crate) async fn any_change(lease: Option<&Self>) {
+        match lease {
+            Some(lease) => lease.changed().await,
+            None => std::future::pending().await,
+        }
+    }
 }
 
 #[cfg(test)]

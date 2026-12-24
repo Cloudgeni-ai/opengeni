@@ -303,7 +303,7 @@ proxy forwards neither the routes nor the create field.
 - `GET /v1/workspaces/:workspaceId/github/connect`
 - `GET /v1/workspaces/:workspaceId/github/repositories`
 - `POST /v1/workspaces/:workspaceId/github/repositories/sync`
-- `POST /v1/workspaces/:workspaceId/github/installations/select`
+- `GET /v1/workspaces/:workspaceId/github/installations/select`
 - `POST /v1/workspaces/:workspaceId/github/installations` (legacy, `410 Gone`)
 - `DELETE /v1/workspaces/:workspaceId/github/installations/:installationId`
 - `POST /v1/workspaces/:workspaceId/github/app-manifest`
@@ -319,13 +319,25 @@ See [`github-app.md`](github-app.md) for the authority contract.
 - `POST /v1/workspaces/:workspaceId/document-bases`
 - `GET /v1/workspaces/:workspaceId/document-bases/:baseId/documents`
 - `POST /v1/workspaces/:workspaceId/document-bases/:baseId/documents`
-- `POST /v1/workspaces/:workspaceId/document-bases/:baseId/search`
 - `POST /v1/workspaces/:workspaceId/document-bases/:baseId/documents/:documentId/reindex`
-- `POST /v1/workspaces/:workspaceId/knowledge/search`
-- `GET /v1/workspaces/:workspaceId/knowledge/memories`
-- `POST /v1/workspaces/:workspaceId/knowledge/memories`
-- `GET /v1/workspaces/:workspaceId/knowledge/memories/:memoryId`
-- `PATCH /v1/workspaces/:workspaceId/knowledge/memories/:memoryId`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/search`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/prepare-save`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/review`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId/history`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId/reach`
+- `PUT /v1/workspaces/:workspaceId/knowledge/entries/:entryId/reach`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/review`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/restore`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/archive`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/file/download-url`
+- `GET /v1/workspaces/:workspaceId/knowledge/review-groups`
+- `POST /v1/workspaces/:workspaceId/knowledge/drops`
+- `POST /v1/workspaces/:workspaceId/knowledge/files/:fileId/prepare`
+
+The former `knowledge/memories` routes answer `410` `memory_replaced`.
 
 See [`knowledge.md`](knowledge.md).
 

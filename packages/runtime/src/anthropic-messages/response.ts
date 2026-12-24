@@ -4,6 +4,7 @@ import { ANTHROPIC_WEB_SEARCH_TOOL_NAME, anthropicWebSearchItem } from "../anthr
 import { withClaudeSearchFactEchoMark } from "../hosted-search-evidence";
 import { ARTIFACT_ORIGIN_KEY } from "../provider-history-adapter";
 import {
+  AnthropicContextWindowError,
   AnthropicProtocolError,
   AnthropicProviderRejection,
   AnthropicSchemaEnforcementError,
@@ -36,6 +37,11 @@ export function anthropicResponse(
     throw new AnthropicProviderRejection("content_policy_violation", 200, requestId);
   if (message.stop_reason === "schema_enforcement_failed")
     throw new AnthropicSchemaEnforcementError({
+      detail: anthropicResponseShape(message),
+      ...(requestId ? { requestId } : {}),
+    });
+  if (message.stop_reason === "model_context_window_exceeded")
+    throw new AnthropicContextWindowError({
       detail: anthropicResponseShape(message),
       ...(requestId ? { requestId } : {}),
     });
