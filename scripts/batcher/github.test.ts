@@ -107,6 +107,25 @@ describe("RestGitHub file and branch writes", () => {
     ]);
   });
 
+  test("pullCommits reads many PRs in one request, and a partial list as unknown", async () => {
+    const { gh, requests } = client(() => ({
+      data: {
+        repository: {
+          p0: { commits: { totalCount: 1, nodes: [{ commit: { oid: SHA } }] } },
+          p1: { commits: { totalCount: 101, nodes: [{ commit: { oid: SHA } }] } },
+        },
+      },
+    }));
+    expect(await gh.pullCommits([7, 8])).toEqual(
+      new Map([
+        [7, [SHA]],
+        [8, null],
+      ]),
+    );
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.body.variables).toMatchObject({ n0: 7, n1: 8 });
+  });
+
   test("createTree adds blobs on a base tree, and updateBranch never forces", async () => {
     const { gh, requests } = client(() => ({ sha: "t".repeat(40) }));
     expect(

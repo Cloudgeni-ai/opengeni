@@ -1,5 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   CheckSummary,
   CommitSummary,
@@ -95,6 +99,8 @@ class FakeGitHub implements GitHub {
   /** Lets a test make label writes fail. */
   labelsFail = false;
   createdLabels: string[] = [];
+  /** How many PRs each lookup of commits asked for. */
+  commitLookups: number[] = [];
 
   constructor() {
     this.root = this.store([], [], "root");
@@ -203,6 +209,11 @@ class FakeGitHub implements GitHub {
   async coAuthors(number: number) {
     this.log.push(`co-authors #${number}`);
     return this.pulls.get(number)!.coAuthors ?? [];
+  }
+
+  async pullCommits(numbers: number[]): Promise<Map<number, string[] | null>> {
+    this.commitLookups.push(numbers.length);
+    return new Map(numbers.map((number) => [number, [this.pulls.get(number)!.head]]));
   }
 
   /** The files of every PR applied in that commit, directly in the directory. */
@@ -351,8 +362,11 @@ class FakeGitHub implements GitHub {
     const parent = this.commits.get(parents[0]!)!;
     if (this.trees.has(tree))
       return this.store([...parent.applied, `tree:${tree}`], parents, message);
-    if (parent.tree !== tree) throw new Error("fake only supports reusing the parent tree");
-    return this.store(parent.applied, parents, message);
+    // Its parent's tree, or the tree of a commit made earlier, like the merge it squashes.
+    const same =
+      parent.tree === tree ? parent : [...this.commits.values()].find((c) => c.tree === tree);
+    if (!same) throw new Error("fake only supports reusing a known tree");
+    return this.store(same.applied, parents, message);
   }
 
   async createTree(base: string, entries: TreeEntry[]) {
@@ -1860,6 +1874,315 @@ describe("the in-batch label", () => {
     gh.finishCi(gh.batch().sha, "success");
     await run(gh, options());
     expect(gh.pulls.get(1)!.merged).toBeDefined();
+  });
+});
+
+/**
+ * GitHub's queue, with real Git doing the merges, so a stacked PR's squash and
+ * its true merge differ exactly as they do on GitHub.
+ */
+class GitBackedGitHub extends FakeGitHub {
+  constructor(readonly dir: string) {
+    super();
+    this.git(["init", "--quiet", "--bare"]);
+    this.refs.set("main", this.write([], { shared: "one\n" }, "root"));
+  }
+
+  exec(args: string[], input = "") {
+    const identity = { NAME: "Test", EMAIL: "test@example.com", DATE: "1800000000 +0000" };
+    const env = Object.fromEntries(
+      Object.entries(identity).flatMap(([key, value]) => [
+        [`GIT_AUTHOR_${key}`, value],
+        [`GIT_COMMITTER_${key}`, value],
+      ]),
+    );
+    return spawnSync("git", args, {
+      cwd: this.dir,
+      input,
+      encoding: "utf8",
+      env: { ...process.env, ...env, GIT_DIR: this.dir },
+    });
+  }
+
+  git(args: string[], input = "") {
+    const result = this.exec(args, input);
+    if (result.status !== 0) throw new Error(`git ${args[0]}: ${result.stderr}`);
+    return result.stdout.trim();
+  }
+
+  /** A commit with exactly these files. */
+  write(parents: string[], files: Record<string, string>, message: string) {
+    const entries = Object.entries(files).map(
+      ([path, text]) =>
+        `100644 blob ${this.git(["hash-object", "-w", "--stdin"], text)}\t${path}\n`,
+    );
+    return this.record(this.git(["mktree"], entries.join("")), parents, message);
+  }
+
+  record(tree: string, parents: string[], message: string) {
+    const sha = this.git(
+      ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent])],
+      message,
+    );
+    this.commits.set(sha, { sha, tree, message, date: NOW, applied: [], parents });
+    return sha;
+  }
+
+  /** The tree of merging `head` into `base`, or null when they conflict. */
+  merged(base: string, head: string) {
+    const result = this.exec(["merge-tree", "--write-tree", base, head]);
+    if (result.status !== 0 && result.status !== 1) throw new Error(result.stderr);
+    return result.status === 0 ? result.stdout.trim() : null;
+  }
+
+  text(commit: string, path: string) {
+    return this.git(["show", `${commit}:${path}`]);
+  }
+
+  override async mergeInto(branch: string, head: string, message: string): Promise<MergeResult> {
+    const base = this.refs.get(branch)!;
+    const tree = this.merged(base, head);
+    if (tree === null) return { kind: "conflict" };
+    const sha = this.record(tree, [base, head], message);
+    this.refs.set(branch, sha);
+    return { kind: "merged", sha, tree };
+  }
+
+  /** PRs whose commits GitHub does not list in full. */
+  unlisted = new Set<number>();
+
+  override async pullCommits(numbers: number[]) {
+    this.commitLookups.push(numbers.length);
+    const root = this.git(["rev-list", "--max-parents=0", this.refs.get("main")!]);
+    return new Map(
+      numbers.map((number) => {
+        const head = this.pulls.get(number)!.head;
+        const own = this.git(["rev-list", head, `^${root}`]).split("\n");
+        return [number, this.unlisted.has(number) ? null : own] as const;
+      }),
+    );
+  }
+
+  override async createCommit(tree: string, parents: string[], message: string) {
+    return this.record(tree, parents, message);
+  }
+
+  override async mergePull(
+    number: number,
+    input: { sha: string; method: "squash" | "merge"; title?: string; message: string },
+  ) {
+    const main = this.refs.get("main")!;
+    const tree = this.merged(main, input.sha);
+    if (tree === null)
+      throw new GitHubError(405, `pulls/${number}/merge`, "Pull Request has merge conflicts");
+    const parents = input.method === "merge" ? [main, input.sha] : [main];
+    const sha = this.record(tree, parents, `${input.title ?? ""}\n\n${input.message}`);
+    this.refs.set("main", sha);
+    this.pulls.get(number)!.merged = sha;
+    return sha;
+  }
+}
+
+describe("a candidate has the history it lands with", () => {
+  const dirs: string[] = [];
+  const repository = () => {
+    const dir = mkdtempSync(join(tmpdir(), "batcher-git-"));
+    dirs.push(dir);
+    return new GitBackedGitHub(dir);
+  };
+  afterAll(() => {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+  const logged = async (gh: GitHub) => {
+    const lines: string[] = [];
+    await run(gh, { ...options(), log: (line) => lines.push(line) });
+    return lines.join("\n");
+  };
+  const batches = (gh: FakeGitHub) =>
+    [...gh.refs]
+      .filter(([name]) => name.startsWith("batch/"))
+      .map(([name, sha]) => ({
+        name,
+        sha,
+        manifest: parseManifest(gh.commits.get(sha)!.message)!,
+      }));
+  const numbers = (manifest: { members: { number: number }[] }) =>
+    manifest.members.map((m) => m.number);
+
+  /** #1 changes the shared file; #2 is branched from #1 with these files. */
+  const stack = async (gh: GitBackedGitHub, upper: Record<string, string>) => {
+    const lower = gh.write([await gh.mainSha()], { shared: "two\n" }, "lower");
+    gh.addPull(1, { head: lower });
+    return gh.write([lower], upper, "upper");
+  };
+  const scratches = (gh: FakeGitHub) => gh.log.filter((l) => l.startsWith("create batch-build/"));
+  const deferred = "Deferring #2: once squashed, an earlier PR";
+
+  test("a stacked PR that conflicts once the lower one is squashed waits, and the rest land", async () => {
+    const gh = repository();
+    const base = await gh.mainSha();
+    gh.addPull(2, { head: await stack(gh, { shared: "three\n" }) });
+    gh.addPull(3, { head: gh.write([base], { shared: "one\n", other: "x\n" }, "other") });
+
+    const log = await logged(gh);
+    expect(log).toContain(deferred);
+    expect(log).toContain("keeps its label and place");
+    const built = gh.batch();
+    expect(numbers(built.manifest)).toEqual([1, 3]);
+    // One more scratch branch, for #1's squash, and none left behind.
+    expect(scratches(gh)).toHaveLength(2);
+    expect([...gh.refs.keys()].filter((name) => name.startsWith("batch-build/"))).toEqual([]);
+    expect(gh.pulls.get(2)!.labels).toEqual([QUEUE_LABEL]);
+    expect(gh.comments).toEqual([]);
+
+    gh.finishCi(built.sha, "success");
+    await run(gh, options());
+    expect(gh.pulls.get(1)!.merged).toBeDefined();
+    expect(gh.pulls.get(3)!.merged).toBeDefined();
+    expect((await gh.commit(await gh.mainSha())).tree).toBe(built.manifest.members[1]!.tree);
+    expect(gh.pulls.get(2)!.labels).toContain(QUEUE_LABEL);
+  });
+
+  test("a stacked PR waits too when the lower one is in the batch below", async () => {
+    const gh = repository();
+    const base = await gh.mainSha();
+    const upper = await stack(gh, { shared: "three\n" });
+    await run(gh, options());
+    const front = gh.batch();
+    gh.addPull(2, { head: upper });
+    gh.addPull(3, { head: gh.write([base], { shared: "one\n", other: "x\n" }, "other") });
+
+    expect(await logged(gh)).toContain(deferred);
+    const stacked = batches(gh).find((b) => b.name !== front.name)!;
+    expect(numbers(stacked.manifest)).toEqual([1, 3]);
+    expect(stacked.manifest.stackedOn).toEqual({ id: front.manifest.id, count: 1 });
+
+    gh.finishCi(front.sha, "success");
+    gh.finishCi(stacked.sha, "success");
+    await run(gh, options());
+    expect(gh.pulls.get(1)!.merged).toBeDefined();
+    expect(gh.pulls.get(3)!.merged).toBeDefined();
+    expect(gh.pulls.get(2)!.labels).toContain(QUEUE_LABEL);
+  });
+
+  test("CI tests the tree that lands when a stacked PR undoes part of the lower one", async () => {
+    const gh = repository();
+    // A true merge keeps the undo; on top of #1's squash, #2 no longer changes that file.
+    gh.addPull(2, { head: await stack(gh, { shared: "one\n", extra: "x\n" }) });
+    await run(gh, options());
+    const built = gh.batch();
+    expect(numbers(built.manifest)).toEqual([1, 2]);
+    gh.finishCi(built.sha, "success");
+    await run(gh, options());
+    const main = await gh.mainSha();
+    expect((await gh.commit(main)).tree).toBe(built.manifest.members[1]!.tree);
+    expect(gh.text(main, "shared")).toBe("two");
+    expect(gh.text(main, "extra")).toBe("x");
+  });
+
+  test("a stacked pair that merges cleanly as squashes shares a batch, across batches too", async () => {
+    for (const together of [true, false]) {
+      const gh = repository();
+      const upper = await stack(gh, { shared: "two\n", extra: "x\n" });
+      if (!together) await run(gh, options());
+      gh.addPull(2, { head: upper });
+      await run(gh, options());
+      const built = batches(gh);
+      expect(built.map((b) => numbers(b.manifest))).toEqual(together ? [[1, 2]] : [[1], [1, 2]]);
+      for (const batch of built) gh.finishCi(batch.sha, "success");
+      await run(gh, options());
+      expect(gh.pulls.get(2)!.merged).toBeDefined();
+      expect((await gh.commit(await gh.mainSha())).tree).toBe(
+        built.at(-1)!.manifest.members[1]!.tree,
+      );
+    }
+  });
+
+  test("the lower PR queued behind the one stacked on it does not stop the pass", async () => {
+    const gh = repository();
+    const upper = await stack(gh, { shared: "two\n", extra: "x\n" });
+    gh.pulls.get(1)!.labels = [];
+    gh.addPull(2, { head: upper });
+    gh.addPull(4, { head: gh.pulls.get(1)!.head });
+    gh.pulls.delete(1);
+    await run(gh, options());
+    const built = gh.batch();
+    expect(numbers(built.manifest)).toEqual([2, 4]);
+    gh.finishCi(built.sha, "success");
+    await run(gh, options());
+    expect(gh.pulls.get(4)!.merged).toBeDefined();
+  });
+
+  test("unrelated PRs share a batch with no extra writes, and a Version PR stays a true merge", async () => {
+    const gh = repository();
+    const base = await gh.mainSha();
+    for (const number of [1, 2, 3]) {
+      const files = { shared: "one\n", [`p${number}`]: "x\n" };
+      gh.addPull(number, { head: gh.write([base], files, `${number}`) });
+    }
+    await run(gh, options());
+    const built = gh.batch();
+    expect(numbers(built.manifest)).toEqual([1, 2, 3]);
+    expect(gh.commitLookups).toEqual([3]);
+    expect(scratches(gh)).toHaveLength(1);
+    gh.finishCi(built.sha, "success");
+    await run(gh, options());
+    expect((await gh.commit(await gh.mainSha())).tree).toBe(built.manifest.members[2]!.tree);
+
+    const release = repository();
+    const main = await release.mainSha();
+    const head = release.write([main], { shared: "one\n", version: "2\n" }, "version");
+    release.addPull(5, { title: "Version", head });
+    await run(release, options());
+    const version = release.batch();
+    const merge = await release.commit((await release.commit(version.sha)).parents[0]!);
+    expect(merge.parents).toEqual([main, head]);
+    expect(scratches(release)).toHaveLength(1);
+    release.finishCi(version.sha, "success");
+    await run(release, options());
+    expect((await release.commit(await release.mainSha())).parents).toEqual([main, head]);
+  });
+
+  test("a member's new head is rechecked on the squashed candidate", async () => {
+    const gh = repository();
+    const base = await gh.mainSha();
+    const files = { shared: "two\n", extra: "x\n" };
+    gh.addPull(2, { head: await stack(gh, files) });
+    await run(gh, options());
+    const built = gh.batch();
+    // Rebased onto main without #1's commits: a different history, the same result.
+    const rebased = gh.write([base], { shared: "one\n", extra: "x\n" }, "rebased");
+    gh.pulls.get(2)!.head = rebased;
+    expect(await logged(gh)).toContain(`#2 has a new head with the tree`);
+    expect(gh.batch().sha).toBe(built.sha);
+    // One that now conflicts with #1's squash is not kept.
+    gh.pulls.get(2)!.head = gh.write([base], { shared: "four\n", extra: "x\n" }, "changed");
+    await run(gh, options());
+    expect(batches(gh).some((b) => b.sha === built.sha)).toBe(false);
+  });
+
+  test("a new head stacked on an earlier member is rechecked as it would land", async () => {
+    const gh = repository();
+    const base = await gh.mainSha();
+    const upper = await stack(gh, { shared: "one\n", extra: "x\n" });
+    gh.addPull(2, { head: gh.write([base], { shared: "one\n", extra: "x\n" }, "alone") });
+    await run(gh, options());
+    const built = gh.batch();
+    // Its true merge would undo #1; on #1's squash it gives the tested tree.
+    gh.pulls.get(2)!.head = upper;
+    expect(await logged(gh)).toContain("#2 has a new head with the tree");
+    gh.finishCi(built.sha, "success");
+    await run(gh, options());
+    expect(gh.pulls.get(2)!.merged).toBeDefined();
+    expect((await gh.commit(await gh.mainSha())).tree).toBe(built.manifest.members[1]!.tree);
+  });
+
+  test("a PR whose commits GitHub does not list in full counts as stacked", async () => {
+    const gh = repository();
+    gh.addPull(2, { head: await stack(gh, { shared: "three\n" }) });
+    gh.unlisted.add(2);
+    expect(await logged(gh)).toContain(deferred);
+    expect(numbers(gh.batch().manifest)).toEqual([1]);
   });
 });
 
