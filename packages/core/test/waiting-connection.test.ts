@@ -75,4 +75,25 @@ describe("reads joined by everyone waiting on a machine", () => {
     await Bun.sleep(100);
     expect(reads.size).toBe(0);
   });
+
+  test("reads that follow each other closely keep their distance and their key", async () => {
+    const spacing = 40;
+    const reads = new JoinedReads<void>(spacing);
+    const startedAt: number[] = [];
+    // Each read is asked for just after the one before it started, so it is due
+    // at the very moment that one would be forgotten, and may come first.
+    const done = Promise.withResolvers<void>();
+    const load = async () => {
+      startedAt.push(performance.now());
+      if (startedAt.length === 20) return done.resolve();
+      setTimeout(() => void reads.read("a", load), 3);
+    };
+    void reads.read("a", load);
+    await done.promise;
+    const apart = startedAt.slice(1).map((at, index) => at - startedAt[index]!);
+    // Timers may fire a fraction of a millisecond early.
+    expect(Math.min(...apart)).toBeGreaterThanOrEqual(spacing - 2);
+    await Bun.sleep(spacing * 4);
+    expect(reads.size).toBe(0);
+  });
 });
