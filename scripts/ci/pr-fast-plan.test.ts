@@ -503,6 +503,29 @@ test("shared-module tests leave mega-hubs to Batch and defer past the shard cap,
   expect(slow.summary.deferred).toEqual(wide.slice(10));
   expect(slow.matrix).toEqual(shardMatrix(PR_SHARED_SHARD_CAP));
 });
+test("a migration's schema guards get shards of their own and defer nothing", () => {
+  const tests = (area: string, count: number) =>
+    Array.from({ length: count }, (_, i) => `packages/${area}/test/t${i}.test.ts`);
+  const guards = tests("db", 3);
+  const wide = tests("wide", 20);
+  const signals = { directTestDependents: new Map([["packages/x/src/wide.ts", wide]]) };
+  const unitTests = [...guards, ...wide];
+  const seconds = () => (PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS) / wide.length;
+  const select = (fast: string[], selected: string[]) =>
+    selectPrSharedTests({ mode: "full", unitTests }, fast, signals, seconds, [], selected);
+  // The other tests already fill every shard: none is pushed out.
+  expect(select([], []).matrix).toEqual(shardMatrix(PR_SHARED_SHARD_CAP));
+  const both = select([], guards);
+  expect(both.unitTests).toEqual([...unitTests].sort());
+  expect(both.summary).toMatchObject({ schemaGuards: guards, deferred: [] });
+  expect(both.matrix).toEqual(
+    shardMatrix(
+      PR_SHARED_SHARD_CAP + Math.ceil((guards.length * seconds()) / PR_SHARED_SHARD_SECONDS),
+    ),
+  );
+  // The fast checks already run one; it doesn't run twice.
+  expect(select([guards[0]!], guards).summary.schemaGuards).toEqual(guards.slice(1));
+});
 test("a unit file's cost follows how the shard runner runs it", () => {
   expect(estimatedUnitSeconds("packages/a/test/x.test.ts", "test('x', () => {});")).toBe(
     PR_UNIT_SECONDS.ordinary,

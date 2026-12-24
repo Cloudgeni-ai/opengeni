@@ -63,7 +63,9 @@ graph or diff cannot be read, selection falls back to touched packages with a
 warning annotation. `pr-ci-escapes.test.ts` replays recorded escapes
 (`fixtures/pr-ci-escapes/`) through `impact.ts` and `pr-fast-plan.ts`.
 
-`selectPrSharedTests` picks the "PR shared-module tests" job's files: first
+`selectPrSharedTests` picks the "PR shared-module tests" job's files: first,
+when a migration changed, the tests that judge the whole migrated schema
+(`schema-guards.ts`), in shards of their own beyond the cap below; then
 the PR's own unit files the fast checks had no room for
 (`prAdmissionUnits.authoredOverflow`), then every
 impacted unit test depending directly on a changed file that at most

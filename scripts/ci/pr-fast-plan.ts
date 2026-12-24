@@ -10,6 +10,7 @@ import {
   sourceUsesExplicitTestConcurrency,
   sourceUsesWallClockPerformanceAssertion,
 } from "./run-unit-shard";
+import { changedMigrationGuards } from "./schema-guards";
 import {
   changeDistances,
   createFileDependencyGraph,
@@ -1152,9 +1153,11 @@ export function changedTestFanIn(
 }
 
 /**
- * PR CI's shared-module tests: first the PR's own unit files the fast checks
- * had no room for (selectPrFastPlan's `authoredOverflow`), then every
- * impacted unit test file depending directly on a changed file that at most
+ * PR CI's shared-module tests: first the schema guards of a PR that touches a
+ * migration (changedMigrationGuards), which add their own shards and are never
+ * deferred; then the PR's own unit files the fast checks had no room for
+ * (selectPrFastPlan's `authoredOverflow`), then every impacted unit test file
+ * depending directly on a changed file that at most
  * PR_SHARED_TEST_FAN_IN unchanged unit test files depend on directly, beyond
  * what the fast job already selects. The least shared module's tests go
  * first; tests past PR_SHARED_SHARD_CAP shards of PR_SHARED_SHARD_SECONDS are
@@ -1167,6 +1170,7 @@ export function selectPrSharedTests(
   signals: Pick<PrSelectionSignals, "directTestDependents"> | undefined,
   seconds: (path: string) => number = (path) => estimatedUnitSeconds(path, readSource(path)),
   authoredOverflow: readonly string[] = [],
+  schemaGuards: readonly string[] = [],
 ) {
   const inventory = new Set(plan.unitTests);
   const fast = new Set(fastUnitTests);
@@ -1182,9 +1186,18 @@ export function selectPrSharedTests(
   const deferred: string[] = [];
   const authoredDeferred: string[] = [];
   let authoredCount = 0;
+  const guards = [...new Set(schemaGuards)].filter(
+    (path) => !fast.has(path) && inventory.has(path),
+  );
+  const guardSeconds = guards.reduce((sum, path) => sum + Math.max(0, seconds(path)), 0);
+  for (const path of guards) {
+    seen.add(path);
+    unitTests.push(path);
+  }
+  // Beside the guards: the budget below is the other tests' alone.
   let estimatedSeconds = 0;
   for (const path of [...new Set(authoredOverflow)].sort()) {
-    if (fast.has(path) || !inventory.has(path)) continue;
+    if (seen.has(path) || fast.has(path) || !inventory.has(path)) continue;
     seen.add(path);
     const cost = Math.max(0, seconds(path));
     if (estimatedSeconds + cost > budget) {
@@ -1212,19 +1225,20 @@ export function selectPrSharedTests(
     unitTests.length === 0
       ? 0
       : Math.min(
-          PR_SHARED_SHARD_CAP,
-          Math.max(1, Math.ceil(estimatedSeconds / PR_SHARED_SHARD_SECONDS)),
+          PR_SHARED_SHARD_CAP + Math.ceil(guardSeconds / PR_SHARED_SHARD_SECONDS),
+          Math.max(1, Math.ceil((guardSeconds + estimatedSeconds) / PR_SHARED_SHARD_SECONDS)),
         );
   return {
     unitTests: unitTests.sort(),
     matrix: shardMatrix(shards),
     summary: {
       fanInCap: PR_SHARED_TEST_FAN_IN,
+      schemaGuards: guards,
       authoredCount,
       authoredDeferred,
       modules: modules.map(([path, tests]) => ({ path, directTests: tests.length })),
       selectedCount: unitTests.length,
-      estimatedSeconds,
+      estimatedSeconds: guardSeconds + estimatedSeconds,
       shards,
       deferred,
     },
@@ -1347,6 +1361,7 @@ if (import.meta.main) {
     signals,
     unitSeconds,
     selected.prAdmissionUnits.authoredOverflow,
+    changedMigrationGuards(plan.changedFiles, plan.unitTests, readSource),
   );
   // Without a usable profile every file is assumed to take a minute.
   const { weights } = e2eShardWeights();
