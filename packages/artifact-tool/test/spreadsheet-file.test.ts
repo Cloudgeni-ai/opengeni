@@ -52,7 +52,9 @@ describe("XLSX codec", () => {
     ] as const) {
       const imported = await SpreadsheetFile.importXlsx(await workbookOf(value, 20));
       expect(imported.worksheets.getItem("S").getRange("A20").values).toEqual([[expected]]);
-      await expect(SpreadsheetFile.importXlsx(await workbookOf(value, 600))).rejects.toMatchObject({
+      await expect(
+        SpreadsheetFile.importXlsx(await workbookOf(value, 1_100)),
+      ).rejects.toMatchObject({
         code: "limit-exceeded",
         message: "This workbook is too large: its cells repeat too much text",
       });

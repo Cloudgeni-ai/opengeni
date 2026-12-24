@@ -158,10 +158,10 @@ export type ImportedLegacyComment = {
 };
 
 /**
- * Cells can share one stored text, but the editor holds a copy for each cell.
- * This caps the characters those copies add beyond the text the file stores.
+ * The editor holds a copy of a text for each cell that shows it. This caps the
+ * characters of all copies after the first, whether the file shares them or not.
  */
-const MAX_REPEATED_CELL_TEXT_CHARACTERS = 16_000_000;
+const MAX_REPEATED_CELL_TEXT_CHARACTERS = 32_000_000;
 
 /** Reads cell values, joining each shared rich text once and counting repeated text. */
 function cellValueReader(): (value: ExcelJS.CellValue) => CellValue {

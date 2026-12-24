@@ -226,6 +226,50 @@ describe("lists a document defines but does not use", () => {
     }
   });
 
+  test("say why when a paragraph uses one the model cannot hold", async () => {
+    const plain = `<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>`;
+    const [block] = await load({ numbering: plain, body: listed });
+    expect(block?.style?.list).toEqual({ kind: "number", level: 0, instanceId: "1" });
+
+    const override = (content: string, attributes = ""): string =>
+      plain.replace(
+        "</w:num>",
+        `<w:lvlOverride w:ilvl="0"${attributes}>${content}</w:lvlOverride></w:num>`,
+      );
+    const definition = (attributes: string): string =>
+      plain.replace("<w:abstractNum ", `<w:abstractNum ${attributes} `);
+    const lists: Record<string, [string, string]> = {
+      restart: [
+        definition(
+          `xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w15:restartNumberingAfterBreak="1"`,
+        ),
+        "Restarting numbering after section breaks is not represented",
+      ],
+      link: [
+        plain.replace("<w:lvl ", `<w:numStyleLink w:val="L"/><w:lvl `),
+        "Unsupported abstract numbering definition: w:numStyleLink",
+      ],
+      definition: [definition(`w:other="1"`), "abstract numbering definition"],
+      list: [plain.replace("<w:num ", `<w:num w:other="1" `), "numbering definition"],
+      overrideAttribute: [
+        override(`<w:startOverride w:val="1"/>`, ` w:other="1"`),
+        "numbering override",
+      ],
+      overrideContent: [override("<w:other/>"), "Unsupported numbering override: w:other"],
+      level: [
+        plain.replace("</w:pPr></w:lvl>", "</w:pPr><w:rPr><w:emboss/></w:rPr></w:lvl>"),
+        "w:emboss",
+      ],
+    };
+    for (const [name, [numbering, reason]] of Object.entries(lists)) {
+      expect([name, await refusal({ numbering })]).toEqual([name, "imported"]);
+      expect([name, await refusal({ numbering, body: listed })]).toEqual([
+        name,
+        expect.stringContaining(reason),
+      ]);
+    }
+  });
+
   test("count towards a limit with every list that shares them", async () => {
     const lists = (count: number, text: string): string =>
       `<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="${text}"/></w:lvl></w:abstractNum>${Array.from({ length: count }, (_, index) => `<w:num w:numId="${index + 1}"><w:abstractNumId w:val="1"/></w:num>`).join("")}`;

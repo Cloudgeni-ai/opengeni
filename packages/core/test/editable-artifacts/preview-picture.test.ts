@@ -224,7 +224,7 @@ describe("artifact card pictures", () => {
     expect(svg).toContain('fill="#0b1f3a"');
     expect(texts(svg)).toEqual(["Quarterly review"]);
     expect(svg).not.toContain("#ff0000");
-    // 40pt is 53.33px; white, bold.
+    // 40pt, white, bold.
     expect(svg).toMatch(/font-size="40" font-weight="700"[^>]*fill="#ffffff">Quarterly review</);
     // Half-transparent orange, rotated 45 degrees (rotation is in 60,000ths).
     expect(svg).toContain('fill="#ff6633" fill-opacity="0.5"');

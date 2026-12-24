@@ -22,6 +22,7 @@ import {
 } from "./import-comments";
 import { mergeRunStyles } from "./import-fonts";
 import {
+  type ImportedListKinds,
   type ImportedStyleMap,
   type ParagraphProjectionMap,
   canonicalStyleId,
@@ -115,7 +116,7 @@ function appendImportedBodyBlock(
   document: Document,
   block: ImportedBlock,
   styles: ImportedStyleMap,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  listKinds: ImportedListKinds,
   paragraphs: ParagraphProjectionMap,
 ): void {
   if (block.kind === "pageBreak") {
@@ -146,7 +147,7 @@ function appendImportedStoryBlock(
   block: ImportedBlock,
   document: Document,
   styles: ImportedStyleMap,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  listKinds: ImportedListKinds,
   paragraphs: ParagraphProjectionMap,
   page: DocumentPageGeometry,
 ): void {
@@ -173,7 +174,7 @@ function appendImportedStoryBlock(
 function importedParagraph(
   source: ImportedParagraph,
   styles: ImportedStyleMap,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  listKinds: ImportedListKinds,
 ): { runs: readonly DocumentTextRun[] | string; style: DocumentParagraphStyle } {
   if (source.inlines.some((inline) => inline.kind === "pageBreak")) {
     throw new UnsupportedArtifactFeatureError(
@@ -209,7 +210,7 @@ function importSectionStories(
   headers: ReadonlyMap<string, ImportedHeaderFooter>,
   footers: ReadonlyMap<string, ImportedHeaderFooter>,
   styles: ImportedStyleMap,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  listKinds: ImportedListKinds,
   paragraphs: ParagraphProjectionMap,
 ): void {
   const apply = (
@@ -273,10 +274,8 @@ function isEmptyStoryPlaceholder(story: ImportedHeaderFooter): boolean {
   );
 }
 
-function importedListKinds(
-  lists: readonly ImportedDocument["lists"][number][],
-): Map<string, Map<number, "bullet" | "number">> {
-  const result = new Map<string, Map<number, "bullet" | "number">>();
+function importedListKinds(lists: readonly ImportedDocument["lists"][number][]): ImportedListKinds {
+  const result = new Map<string, NonNullable<ReturnType<ImportedListKinds["get"]>>>();
   for (const list of lists) {
     let instanceSupported = true;
     for (const override of list.overrides) {
@@ -324,7 +323,10 @@ function importedListKinds(
       }
       levels.set(level.level, level.format === "bullet" ? "bullet" : "number");
     }
-    result.set(list.numId, instanceSupported && definitionSupported ? levels : new Map());
+    result.set(list.numId, {
+      levels: instanceSupported && definitionSupported ? levels : new Map(),
+      ...(list.unsupported !== undefined ? { unsupported: list.unsupported } : {}),
+    });
   }
   return result;
 }

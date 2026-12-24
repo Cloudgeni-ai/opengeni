@@ -8,6 +8,7 @@ import type {
 import { UnsupportedArtifactFeatureError } from "../errors";
 import { mergeRunStyles } from "./import-fonts";
 import {
+  type ImportedListKinds,
   type ImportedStyleMap,
   canonicalStyleId,
   mapImportedParagraphStyle,
@@ -19,7 +20,7 @@ import { normalizeHex } from "./values";
 export function importedTable(
   source: ImportedTable,
   styles: ImportedStyleMap,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  listKinds: ImportedListKinds,
   page: DocumentPageGeometry,
 ): {
   rows: ReadonlyArray<ReadonlyArray<readonly DocumentTextRun[]>>;
@@ -249,7 +250,7 @@ export function importedTable(
 function assertRepresentableTableCellParagraph(
   style: ImportedParagraphStyle,
   styleId: string | undefined,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  listKinds: ImportedListKinds,
 ): void {
   const projected = mapImportedParagraphStyle(style, styleId, listKinds);
   const remaining = Object.entries(projected).filter(

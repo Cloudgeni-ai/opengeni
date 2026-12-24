@@ -14,6 +14,16 @@ import { type ParagraphProjection, normalizeHex } from "./values";
 
 export type ParagraphProjectionMap = Map<string, ParagraphProjection[]>;
 
+/** What the model can hold of each list, by list id. */
+export type ImportedListKinds = ReadonlyMap<
+  string,
+  {
+    readonly levels: ReadonlyMap<number, "bullet" | "number">;
+    /** Why the list cannot be imported, when the parser knows. */
+    readonly unsupported?: string;
+  }
+>;
+
 /** The styles of a document by id, with the formatting they all build on. */
 export type ImportedStyleMap = ReadonlyMap<string, ImportedStyle> & {
   readonly docDefaults?: ImportedStyleDefaults;
@@ -153,7 +163,7 @@ function resolveStyleChain(
 export function mapImportedParagraphStyle(
   style: ImportedParagraphStyle,
   styleId: string | undefined,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  listKinds: ImportedListKinds,
 ): DocumentParagraphStyle {
   if (style.bidirectional)
     throw new UnsupportedArtifactFeatureError(
@@ -222,9 +232,12 @@ export function mapImportedParagraphStyle(
     );
   // Word writes list 0 for a paragraph that leaves the list of its style.
   const list = style.list?.numId === "0" && !listKinds.has("0") ? undefined : style.list;
-  const listKind = list ? listKinds.get(list.numId)?.get(list.level) : undefined;
+  const listed = list ? listKinds.get(list.numId) : undefined;
+  if (listed?.unsupported !== undefined)
+    throw new DocxImportError("unsupported_feature", listed.unsupported);
+  const listKind = list ? listed?.levels.get(list.level) : undefined;
   if (list && !listKind) {
-    if (listKinds.has(list.numId))
+    if (listed)
       throw new UnsupportedArtifactFeatureError(
         "document",
         `list format ${list.numId}/${list.level}`,
