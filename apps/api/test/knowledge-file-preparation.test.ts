@@ -720,6 +720,39 @@ describe("an API without the parser has the worker read the file", () => {
     expect(w.left()).toEqual([]);
   });
 
+  for (const step of ["getObjectBytes", "deleteObject"] as const)
+    test(`an unclaimed answer survives a failed ${step}, and the next request saves the file`, async () => {
+      const f = await fixture();
+      const w = await workerReads(f);
+      w.state.workerRuns = false;
+      await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+      await w.read(w.starts[0]!, KNOWLEDGE_FILE_READ_ATTEMPTS + 1);
+      w.state.workerRuns = true;
+      const { getObjectBytes: load, deleteObject: remove } = w.storage;
+      let answered = false;
+      let failed = false;
+      const failOnce = (at: typeof step, key: string) => {
+        if (at !== step || failed || !answered || !key.endsWith("/read.json")) return;
+        failed = true;
+        throw new Error("storage is unavailable");
+      };
+      w.storage.getObjectBytes = async (key) => {
+        failOnce("getObjectBytes", key);
+        const object = await load(key);
+        if (key.endsWith(`${w.starts[0]!.readId}.json`)) answered = true;
+        return object;
+      };
+      w.storage.deleteObject = async (key) => {
+        failOnce("deleteObject", key);
+        await remove(key);
+      };
+      await expect(w.ask()).rejects.toMatchObject({ code: "knowledge_file_interrupted" });
+      expect(failed).toBe(true);
+      expect(await w.ask()).toMatchObject({ status: "retained" });
+      expect(w.starts).toHaveLength(2);
+      expect(w.left()).toEqual([]);
+    });
+
   test("an original replaced while it is read is not saved", async () => {
     const f = await fixture();
     const w = await workerReads(f, async () => {

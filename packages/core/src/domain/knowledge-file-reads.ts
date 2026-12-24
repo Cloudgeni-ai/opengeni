@@ -91,11 +91,14 @@ async function discardRead(
   folder: string,
   readId: string,
 ): Promise<void> {
-  // Best effort: the deletion scheduled when the read began removes the rest.
-  const note = await loadJson(storage, notePath(folder), ReadNote).catch(() => null);
-  // Another request may have discarded this read and started the next one.
-  if (note?.readId === readId) await storage.deleteObject(notePath(folder)).catch(() => undefined);
-  await storage.deleteObject(resultPath(folder, readId)).catch(() => undefined);
+  try {
+    const note = await loadJson(storage, notePath(folder), ReadNote);
+    // Another request may have discarded this read and started the next one.
+    if (note?.readId === readId) await storage.deleteObject(notePath(folder));
+    await storage.deleteObject(resultPath(folder, readId));
+  } catch {
+    // The deletion scheduled when the read began removes the rest.
+  }
 }
 
 /** The original's bytes, once they are proven to be the uploaded ones. */
