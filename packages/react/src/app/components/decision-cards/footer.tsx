@@ -485,8 +485,13 @@ function Levels({ level, on }: { level: () => number | null; on: boolean }) {
 function SpeakPanel({ onPanel, voice }: DecisionCardFooterProps & { voice: DecisionCardVoice }) {
   const t = useOpenGeniText();
   const act = useAct();
-  const send = useFocusFirst<HTMLButtonElement>();
   const { status } = voice;
+  const on = voice.startedAt !== null;
+  // Enter sends as soon as the microphone is on, and tries again after an error.
+  const main = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (on || status === "error") main.current?.focus({ preventScroll: true });
+  }, [on, status]);
   // Opening the panel is what starts it.
   const started = useRef(false);
   const start = voice.start;
@@ -522,7 +527,7 @@ function SpeakPanel({ onPanel, voice }: DecisionCardFooterProps & { voice: Decis
           >
             {t("decisionCards.discardRecording")}
           </Button>
-          <Button type="button" className={half} onClick={voice.again}>
+          <Button ref={main} type="button" className={half} onClick={voice.again}>
             {t("decisionCards.tryAgain")}
           </Button>
         </div>
@@ -542,7 +547,7 @@ function SpeakPanel({ onPanel, voice }: DecisionCardFooterProps & { voice: Decis
           </p>
         ) : (
           <>
-            <Levels level={voice.level} on={voice.startedAt !== null} />
+            <Levels level={voice.level} on={on} />
             <RecordingClock startedAt={voice.startedAt} />
           </>
         )}
@@ -564,13 +569,7 @@ function SpeakPanel({ onPanel, voice }: DecisionCardFooterProps & { voice: Decis
         >
           {t("decisionCards.cancel")}
         </Button>
-        <Button
-          ref={send}
-          type="button"
-          className={half}
-          disabled={status !== "recording"}
-          onClick={voice.send}
-        >
+        <Button ref={main} type="button" className={half} disabled={!on} onClick={voice.send}>
           {t("decisionCards.send")}
         </Button>
       </div>
