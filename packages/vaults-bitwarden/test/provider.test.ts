@@ -874,6 +874,53 @@ describe("Bitwarden adapter beyond the contract", () => {
     ]);
   });
 
+  test("the last of several changes to one field decides its name and value", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    for (const [names, stored] of [
+      [["code", "pin"], "pin"],
+      [["code", "code"], "code"],
+      [["code", "door code"], "door code"],
+    ] as const) {
+      const id = fake.addCipher({
+        ...fake.login("Door", {}),
+        fields: [
+          {
+            name: encryptString("pin", fake.userKey),
+            value: encryptString("old", fake.userKey),
+            type: 1,
+            linkedId: null,
+          },
+        ],
+      });
+      const listed = (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+        (item) => item.externalItemId === id,
+      )!;
+      const { externalFieldId } = listed.fields.find((field) => field.name === "pin")!;
+      await provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name: "Door",
+        type: "login",
+        websites: [],
+        fields: names.map((name, index) => ({
+          externalFieldId,
+          name,
+          ...(name === "pin" ? {} : { renamed: true as const }),
+          kind: "concealed" as const,
+          value: `value ${index + 1}`,
+        })),
+      });
+      expect(
+        fake.ciphers
+          .get(id)!
+          .fields.map((field: { name: string; value: string }) => [
+            decryptString(field.name, fake.userKey),
+            decryptString(field.value, fake.userKey),
+          ]),
+      ).toEqual([[stored, "value 2"]]);
+    }
+  });
+
   test("a rename the caller made only in the number goes through", async () => {
     const fake = await FakeBitwarden.create();
     const custom = (name: string) => ({

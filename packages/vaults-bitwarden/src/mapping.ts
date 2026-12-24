@@ -800,6 +800,7 @@ export function updateRequest(
   let notes: unknown = cipher.notes ?? null;
   const fields = list(cipher.fields).map((field) => ({ ...field }));
   const removed = new Set<number>();
+  const givenNames = new Map<string, string>();
   const history = list(cipher.passwordHistory);
   const now = new Date().toISOString();
   let name: unknown = cipher.name;
@@ -904,17 +905,16 @@ export function updateRequest(
     const entry = fields[existing.index]!;
     // A mirrored name keeps its number when same-named fields come and go, so
     // a name that differs only there is a rename only when the caller made it.
-    if (field.renamed || nameStem(field.name) !== nameStem(target.name)) {
-      names.delete(nameKey(target.name));
-      if (names.has(nameKey(field.name))) {
-        throw new WriteRefused(
-          "provider_conflict",
-          `The item already has a field named "${field.name}"`,
-        );
-      }
-      names.add(nameKey(field.name));
-      entry.name = encryptString(field.name, key);
+    // An earlier change of this write may have renamed the field already.
+    const renames = field.renamed || nameStem(field.name) !== nameStem(target.name);
+    const given = renames ? field.name : target.name;
+    names.delete(nameKey(givenNames.get(id) ?? target.name));
+    if (names.has(nameKey(given))) {
+      throw new WriteRefused("provider_conflict", `The item already has a field named "${given}"`);
     }
+    names.add(nameKey(given));
+    givenNames.set(id, given);
+    entry.name = renames ? encryptString(given, key) : list(cipher.fields)[existing.index]!.name;
     if (field.kind !== target.kind) entry.type = customType(field.kind);
     if (field.value !== undefined) entry.value = encryptString(field.value, key);
   }
