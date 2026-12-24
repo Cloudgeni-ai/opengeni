@@ -226,6 +226,27 @@ export async function sendRequestMove(
   return !event.clientEventId || event.clientEventId === id;
 }
 
+type Response = HumanInputResponse | SubmitHumanInputResponseRequest;
+
+/** Whether two answers to the same questions say the same. A secret can't be compared, and isn't. */
+function sameResponse(
+  questions: readonly HumanInputQuestion[],
+  one: Response,
+  other: Response,
+): boolean {
+  if (one.outcome !== "answered" || other.outcome !== "answered") {
+    const decides = (each: Response) => each.outcome === "skipped" && Boolean(each.agentDecides);
+    return one.outcome === other.outcome && decides(one) === decides(other);
+  }
+  const plain = ({ answers }: Extract<Response, { outcome: "answered" }>) =>
+    questions.flatMap(({ id, kind }) => {
+      if (kind === "secret") return [];
+      const answer = answers.find((each) => each.questionId === id);
+      return [[id, [...(answer?.values ?? [])].sort(), answer?.other?.trim() ?? ""]];
+    });
+  return JSON.stringify(plain(one)) === JSON.stringify(plain(other));
+}
+
 /** Whether this outcome is what the person asked for, so there is nothing to tell them. */
 export function isOwnOutcome(
   outcome: DecisionCardRequestOutcome,
@@ -233,9 +254,13 @@ export function isOwnOutcome(
   subjectId: string,
 ): boolean {
   if (outcome.kind !== "answered") return false;
-  return "decision" in outcome.answer
-    ? move.kind === "approval" && move.decision === outcome.answer.decision
-    : outcome.by === subjectId;
+  const { answer, by } = outcome;
+  if ("decision" in answer) return move.kind === "approval" && move.decision === answer.decision;
+  return (
+    move.kind === "question" &&
+    by === subjectId &&
+    sameResponse(answer.questions, answer.response, move.response)
+  );
 }
 
 export function requestAnsweredWords(answer: DecisionCardRequestAnswered, t: OpenGeniText): string {

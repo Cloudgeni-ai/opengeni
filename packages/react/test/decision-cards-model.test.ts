@@ -1008,7 +1008,7 @@ describe("what a card says about itself", () => {
   });
 
   test("the list says what became of a card", () => {
-    const stack = { unsent: new Map() };
+    const stack = { unsent: new Map(), given: new Map() };
     const done = card("a", { state: "done", answers: [answer()] });
     expect(decisionCardLastWords(done, stack, "user:me", t)).toBe("You: Not yet");
     expect(decisionCardLastWords(done, stack, "user:kai", t)).toBe("Ada: Not yet");

@@ -46,8 +46,9 @@ import { cn } from "../../lib/utils";
 import { DecisionCardView, loadRequestBody, type CardMode, type SwipeSide } from "./card";
 import { DecisionCardFooter, type DecisionCardPanel } from "./footer";
 import { DecisionDeckHostProvider } from "./host";
+import { createInPlace } from "./in-place";
 import { DecisionCardList } from "./list";
-import { LineSlot, NewsLine, NoticeLine, UndoBar } from "./notice";
+import { LineSlot, LostAnswer, NewsLine, NoticeLine, UndoBar } from "./notice";
 import { useDecisionCardVoice } from "./voice";
 
 export type DecisionDeckProps = {
@@ -111,6 +112,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const [written, setWritten] = useState<{ id: string; text: string } | null>(null);
   const [listOpen, setListOpen] = useState(false);
   const [swiped, setSwiped] = useState(readSwiped);
+  const [inPlace] = useState(createInPlace);
 
   useLayoutEffect(() => {
     const node = page.current;
@@ -321,7 +323,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       if (undoable) run(undo);
       return;
     }
-    if (!current || panel !== "none") return;
+    if (!current || panel !== "none" || !inPlace.counts()) return;
     if (isRequestCard(current)) {
       // Its own buttons answer it, never a key pressed in passing.
       if (key === "l") run(() => setPanel("later"));
@@ -405,6 +407,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
     }),
     [mixed, store, subjectId, wide, workspaceName],
   );
+  // While they write on a small screen there is no room for both.
+  const lost = wide || panel === "none" ? stack.lost[0] : undefined;
   const told = news ? (
     <NewsLine key={news.id} card={news} onShow={() => show(news.id)} onClose={store.heard} />
   ) : notice ? (
@@ -571,109 +575,125 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 <LineSlot>{told}</LineSlot>
               </div>
             )}
-            <div ref={deck} className="relative min-h-0">
-              {current ? (
-                <>
-                  <Edge className="inset-x-5 -bottom-[11px]" shown={under > 1} />
-                  <Edge className="inset-x-2.5 -bottom-1.5" shown={under > 0} />
-                </>
-              ) : stack.loading ? (
-                <div className="grid h-full place-items-center" aria-busy="true">
-                  <LoaderCircleIcon
-                    aria-hidden="true"
-                    className="size-5 text-og-fg-muted motion-safe:animate-og-tw-spin"
+            {/* It takes its room from the card's text: the buttons stay where they are. */}
+            <div className="flex min-h-0 flex-col">
+              <LineSlot>
+                {lost ? (
+                  <LostAnswer
+                    key={lost.id}
+                    lost={lost}
+                    onDismiss={() => {
+                      store.dismissLost(lost.id);
+                      top.current?.focus({ preventScroll: true });
+                    }}
                   />
-                </div>
-              ) : !stack.loaded ? (
-                <Empty title={t("decisionCards.couldnTLoad")}>
-                  <Button type="button" variant="outline" onClick={() => void store.refresh()}>
-                    {t("decisionCards.tryAgain")}
-                  </Button>
-                </Empty>
-              ) : (
-                <Empty
-                  title={t(
-                    props.moreWaiting
-                      ? "decisionCards.noCardsWaiting"
-                      : "decisionCards.nothingIsWaiting",
-                  )}
-                  detail={[
-                    stack.withAgents.length > 0 &&
-                      t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),
-                    stack.away.length > 0 &&
-                      t("decisionCards.awayCount", { count: stack.away.length }),
-                  ]
-                    .filter(Boolean)
-                    .join(". ")}
-                >
-                  {!wide && stack.withAgents.length + stack.away.length + stack.settled.length ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
-                      onClick={() => setListOpen(true)}
-                    >
-                      {t("decisionCards.seeAllCards")}
+                ) : null}
+              </LineSlot>
+              <div ref={deck} className="relative min-h-0 flex-1">
+                {current ? (
+                  <>
+                    <Edge className="inset-x-5 -bottom-[11px]" shown={under > 1} />
+                    <Edge className="inset-x-2.5 -bottom-1.5" shown={under > 0} />
+                  </>
+                ) : stack.loading ? (
+                  <div className="grid h-full place-items-center" aria-busy="true">
+                    <LoaderCircleIcon
+                      aria-hidden="true"
+                      className="size-5 text-og-fg-muted motion-safe:animate-og-tw-spin"
+                    />
+                  </div>
+                ) : !stack.loaded ? (
+                  <Empty title={t("decisionCards.couldnTLoad")}>
+                    <Button type="button" variant="outline" onClick={() => void store.refresh()}>
+                      {t("decisionCards.tryAgain")}
                     </Button>
-                  ) : null}
-                </Empty>
-              )}
-              {shown.map(({ card, mode, way, from }) => {
-                const choiceId = decisionCardChoice(card, stack);
-                const swipes = !isRequestCard(card);
-                const yes = decisionCardYes(card, choiceId, t);
-                const no = swipes ? decisionCardNo(card) : null;
-                const right: SwipeSide =
-                  !swipes || !yes.move
-                    ? null
-                    : {
-                        label: yes.label,
-                        icon: "check",
-                        onAnswer: swipe(yes.move),
-                      };
-                const left: SwipeSide = no
-                  ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
-                  : // Something to know has one answer, whichever way it goes.
-                    card.kind === "fyi"
-                    ? right
-                    : null;
-                const live = mode === "current";
-                return (
-                  <DecisionCardView
-                    key={card.id}
-                    ref={live ? top : undefined}
-                    card={card}
-                    mode={mode}
-                    way={way}
-                    enter={entering?.id === card.id ? entering.way : null}
-                    swipes={swipes && panel === "none"}
-                    yes={right}
-                    no={left}
-                    choiceId={choiceId}
-                    onPick={(picked) => store.pick(card, picked)}
-                    onGone={() =>
-                      setLeaving((now) => now.filter((each) => each.card.id !== card.id))
-                    }
-                    onRequestMove={(move) => answerRequest(card, move)}
-                    attempt={attempts.current.get(card.id) ?? 0}
-                    panelOpen={(live ? panel : (from?.panel ?? "none")) !== "none"}
-                    footer={
-                      <DecisionCardFooter
-                        card={card}
-                        choiceId={choiceId}
-                        panel={live ? panel : (from?.panel ?? "none")}
-                        onPanel={live ? setPanel : nothing}
-                        onMove={live ? (move) => void act.current(card, move) : nothing}
-                        onLeave={live && stack.changing ? leave : undefined}
-                        focusPanel={openedHere !== null}
-                        text={live ? text : (from?.text ?? "")}
-                        onText={live ? setText : nothing}
-                        voice={voice}
-                      />
-                    }
-                  />
-                );
-              })}
+                  </Empty>
+                ) : (
+                  <Empty
+                    title={t(
+                      props.moreWaiting
+                        ? "decisionCards.noCardsWaiting"
+                        : "decisionCards.nothingIsWaiting",
+                    )}
+                    detail={[
+                      stack.withAgents.length > 0 &&
+                        t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),
+                      stack.away.length > 0 &&
+                        t("decisionCards.awayCount", { count: stack.away.length }),
+                    ]
+                      .filter(Boolean)
+                      .join(". ")}
+                  >
+                    {!wide && stack.withAgents.length + stack.away.length + stack.settled.length ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
+                        onClick={() => setListOpen(true)}
+                      >
+                        {t("decisionCards.seeAllCards")}
+                      </Button>
+                    ) : null}
+                  </Empty>
+                )}
+                {shown.map(({ card, mode, way, from }) => {
+                  const choiceId = decisionCardChoice(card, stack);
+                  const swipes = !isRequestCard(card);
+                  const yes = decisionCardYes(card, choiceId, t);
+                  const no = swipes ? decisionCardNo(card) : null;
+                  const right: SwipeSide =
+                    !swipes || !yes.move
+                      ? null
+                      : {
+                          label: yes.label,
+                          icon: "check",
+                          onAnswer: swipe(yes.move),
+                        };
+                  const left: SwipeSide = no
+                    ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
+                    : // Something to know has one answer, whichever way it goes.
+                      card.kind === "fyi"
+                      ? right
+                      : null;
+                  const live = mode === "current";
+                  return (
+                    <DecisionCardView
+                      key={card.id}
+                      ref={live ? top : undefined}
+                      card={card}
+                      mode={mode}
+                      inPlace={inPlace}
+                      way={way}
+                      enter={entering?.id === card.id ? entering.way : null}
+                      swipes={swipes && panel === "none"}
+                      yes={right}
+                      no={left}
+                      choiceId={choiceId}
+                      onPick={(picked) => store.pick(card, picked)}
+                      onGone={() =>
+                        setLeaving((now) => now.filter((each) => each.card.id !== card.id))
+                      }
+                      onRequestMove={(move) => answerRequest(card, move)}
+                      attempt={attempts.current.get(card.id) ?? 0}
+                      panelOpen={(live ? panel : (from?.panel ?? "none")) !== "none"}
+                      footer={
+                        <DecisionCardFooter
+                          card={card}
+                          choiceId={choiceId}
+                          panel={live ? panel : (from?.panel ?? "none")}
+                          onPanel={live ? setPanel : nothing}
+                          onMove={live ? (move) => void act.current(card, move) : nothing}
+                          onLeave={live && stack.changing ? leave : undefined}
+                          focusPanel={openedHere !== null}
+                          text={live ? text : (from?.text ?? "")}
+                          onText={live ? setText : nothing}
+                          voice={voice}
+                        />
+                      }
+                    />
+                  );
+                })}
+              </div>
             </div>
             {/* Always as high, so the buttons never move under a finger. */}
             <div
