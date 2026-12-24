@@ -4,4 +4,4 @@
 "@opengeni/worker-bundle": patch
 ---
 
-A sandbox environment change whose verification stopped without a result, for example because its worker was lost, no longer stays "verifying". It is marked failed with a plain error and can be verified again. A late result from the earlier run can no longer overwrite the new one. Adds migration 2188.
+A late result from an earlier verification of a sandbox environment change can no longer overwrite a newer one. This release also prepares a check that marks a change failed, so it can be verified again, when its verification stopped without a result, for example because its worker was lost. That check starts once a later migration grants the function added in migration 2188.
