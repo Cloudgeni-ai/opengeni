@@ -159,6 +159,7 @@ async function takeMemory(
     return await memory.take(bytes, stop);
   } catch (error) {
     if (!stop.aborted) throw error;
+    signal?.throwIfAborted();
     throw new DocumentReadWaitingError({ large, cause: error });
   }
 }
