@@ -18,6 +18,7 @@ import {
   ScrollView,
   Text,
   View,
+  useWindowDimensions,
   type TextProps,
   type TextStyle,
 } from "react-native";
@@ -323,10 +324,16 @@ function astText(node: AstNode): string {
   return typeof node.content === "string" ? node.content : "";
 }
 
-function tableRows(table: AstNode): string[][] {
+/** A cell's text for measuring: code stands in digits, which are as wide as its own characters. */
+function measuredText(node: AstNode): string {
+  if (node.type === "code_inline") return astText(node).replace(/\S/g, "0");
+  return node.children?.length ? node.children.map(measuredText).join("") : astText(node);
+}
+
+function tableRows(table: AstNode, cellText = astText): string[][] {
   const rows: string[][] = [];
   const visit = (node: AstNode) => {
-    if (node.type === "tr") rows.push((node.children ?? []).map((cell) => astText(cell).trim()));
+    if (node.type === "tr") rows.push((node.children ?? []).map((cell) => cellText(cell).trim()));
     else (node.children ?? []).forEach(visit);
   };
   visit(table);
@@ -353,7 +360,11 @@ function MarkdownTable({
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const rows = useMemo(() => tableRows(node), [node]);
-  const columns = useMemo(() => tableColumns(rows), [rows]);
+  const fontSize = theme.size.base * useWindowDimensions().fontScale;
+  const columns = useMemo(
+    () => tableColumns(tableRows(node, measuredText), fontSize),
+    [node, fontSize],
+  );
   const [available, setAvailable] = useState(0);
   // Web wraps tables in overflow-x-auto: a table that cannot fit keeps readable
   // columns and scrolls sideways instead of crushing every cell.
