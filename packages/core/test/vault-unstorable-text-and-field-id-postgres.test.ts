@@ -301,12 +301,17 @@ test.each(["opengeni", "host"])(
       [two, one],
     ];
     for (const flip of [0, 1]) {
+      // A connected vault can keep the old name for the renamed field.
       expect(
         await save(
           ({ a }) =>
             orders({ fieldId: a, name: "c", value: "moved" }, { name: "A", value: "new" })[flip]!,
         ),
-      ).toEqual({ values: { A: "new", b: "old-b", c: "moved" }, code: undefined });
+      ).toEqual(
+        source === "opengeni"
+          ? { values: { A: "new", b: "old-b", c: "moved" }, code: undefined }
+          : { values: { a: "old-a", b: "old-b" }, code: "vault_name_conflict" },
+      );
       expect(
         await save(
           ({ b }) =>

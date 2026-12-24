@@ -236,7 +236,9 @@ function planFieldWrites(
   fields: readonly ProviderFieldChange[],
   existing: readonly VaultFieldRow[],
 ): PlannedField[] {
-  return matchFieldChanges(fields, existing).map(({ input, current: matched }) => {
+  const matches = matchFieldChanges(fields, existing);
+  const removed = new Set(matches.map(({ input, current }) => (input.remove ? current?.id : null)));
+  return matches.map(({ input, current: matched }) => {
     const named = existing.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
     const byId = !creating && input.fieldId !== undefined;
     const current = byId && matched?.id !== input.fieldId ? undefined : matched;
@@ -255,10 +257,21 @@ function planFieldWrites(
         { field: input.name, fieldId: input.fieldId, vaultId: vault.id },
       );
     }
+    // The mirror keeps a field's name through a rename that changes only its
+    // number, or that a provider does not make, so the old name could go on
+    // reading the renamed field.
+    if (!creating && !matched && named && !removed.has(named.id)) {
+      throw new VaultError(
+        "vault_name_conflict",
+        `${named.name} is renamed in the same save; save the rename first, then add the new field`,
+        { field: input.name, vaultId: vault.id },
+      );
+    }
     const kind: VaultFieldKind = input.kind ?? current?.kind ?? defaultKind(type, input.name);
     const base: ProviderWriteField = {
       ...(current?.providerFieldRef ? { externalFieldId: current.providerFieldRef } : {}),
-      name: input.name,
+      // A removal names the field as the mirror does, whatever the caller sent.
+      name: input.remove && current ? current.name : input.name,
       ...(byId && !named ? { renamed: true as const } : {}),
       kind,
     };

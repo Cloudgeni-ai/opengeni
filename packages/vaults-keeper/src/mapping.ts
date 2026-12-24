@@ -797,8 +797,12 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   const filled = new Set<string>();
   // Per field this write names by its id: whether its last change removes it.
   const changedById = new Map<string, boolean>();
+  // The mirror can know a removed field by another number than this read.
+  const removedAs = new Map<string, string>();
   for (const field of item.fields) {
-    if (field.externalFieldId) changedById.set(field.externalFieldId, field.remove === true);
+    if (!field.externalFieldId) continue;
+    changedById.set(field.externalFieldId, field.remove === true);
+    if (field.remove) removedAs.set(nameKey(field.name), field.externalFieldId);
   }
   // New fields go last, when the ones this write removes are empty.
   const changes = [
@@ -817,6 +821,13 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
       throw new VaultProviderError(
         "provider_not_found",
         `The Keeper record has no field ${field.externalFieldId}`,
+      );
+    }
+    const reused = field.externalFieldId ? undefined : removedAs.get(nameKey(field.name));
+    if (reused !== undefined && reused !== target?.externalFieldId) {
+      throw new VaultProviderError(
+        "provider_conflict",
+        `"${field.name}" is removed in the same save; save the removal first, then add the new field`,
       );
     }
     if (!target) {

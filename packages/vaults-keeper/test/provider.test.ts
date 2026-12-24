@@ -994,6 +994,42 @@ describe("writes", () => {
     }
   });
 
+  test("a removed field's mirrored number is not reused in the same write", async () => {
+    const { fake, provider, rw, login } = await world();
+    const custom = fake.records.get(login)!.data.custom as Array<Record<string, unknown>>;
+    // The mirror still calls these "gate (3)" and "gate (4)": two were deleted.
+    custom.push(
+      { type: "secret", label: "gate", value: ["v2"] },
+      { type: "secret", label: "gate", value: ["v3"] },
+    );
+    const listed = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === login,
+    )!;
+    const { externalFieldId } = listed.fields.find((field) => field.name === "gate")!;
+    const before = JSON.stringify(fake.records.get(login)!.data);
+    const write = (name: string) =>
+      provider.writeItem(ctx(), rw, {
+        externalItemId: login,
+        name: "Test Login",
+        type: "login",
+        websites: listed.websites,
+        fields: [
+          { externalFieldId, name: "gate (3)", kind: "concealed", remove: true },
+          { name, kind: "concealed", value: "new" },
+        ],
+      });
+    await expect(write("Gate (3)")).rejects.toMatchObject({ code: "provider_conflict" });
+    expect(JSON.stringify(fake.records.get(login)!.data)).toBe(before);
+    await write("door");
+    const labels = (fake.records.get(login)!.data.custom as Array<{ label?: string }>).map(
+      (field) => field.label,
+    );
+    expect(labels.filter((label) => label === "gate" || label === "door")).toEqual([
+      "gate",
+      "door",
+    ]);
+  });
+
   test("removing one field twice leaves the fields after it", async () => {
     const { fake, provider, rw, login } = await world();
     const custom = fake.records.get(login)!.data.custom as Array<Record<string, unknown>>;
