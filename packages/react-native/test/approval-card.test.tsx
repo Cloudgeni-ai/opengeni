@@ -1074,7 +1074,7 @@ describe("editing an email before approving it on React Native", () => {
         onDecide: async () => {
           throw new Error("the agent's version was sent");
         },
-        ...(edits ? { onApproveEdited: async (_id: string, version) => await send(version) } : {}),
+        ...(edits ? { onApproveEdited: async (_id: string, version: ToolReviewEdits) => await send(version) } : {}),
       }),
     );
     await flush();
