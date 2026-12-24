@@ -26,6 +26,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 import { createAttemptToolEnvironment, generateCodemodeDeclarations } from "@opengeni/codemode";
+import { registerDecisionCardTool } from "../src/mcp/decision-card-tool";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import {
   grantMayListSlackBotTools,
@@ -1393,6 +1394,33 @@ describe("first-party MCP tool visibility policy", () => {
       expect(result.structuredContent?.error).not.toHaveProperty("outcomeUnknown", false);
       expect(result.structuredContent?.error).not.toHaveProperty("retryable", true);
     }
+  });
+
+  test("a card never asks for a secret, and says how to only where the agent can", () => {
+    const says = (tools: FirstPartyMcpToolName[]) => {
+      let description = "";
+      registerDecisionCardTool({
+        server: {
+          registerTool: (_name: string, tool: { description: string }) =>
+            void (description = tool.description),
+        } as never,
+        deps: deps(),
+        grant: grant([], tools),
+        sessionId: "session",
+        authorize: async () => undefined,
+        attempt: () => {
+          throw new Error("unused");
+        },
+        json: () => ({ content: [] }),
+      });
+      return description;
+    };
+    expect(says(["decision_card"])).toContain(
+      " Never ask for a password, key or code on a card. When a tool call",
+    );
+    expect(says(["decision_card", "secret_search"])).toContain(
+      " Never ask for a password, key or code on a card: use request_human_input with kind secret. When a tool call",
+    );
   });
 
   test("the broad catalog excludes compatibility-only and local first-party tools", () => {

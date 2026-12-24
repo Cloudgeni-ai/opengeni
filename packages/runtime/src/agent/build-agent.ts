@@ -30,7 +30,7 @@ import {
   sandboxRepositoryRemovalHooks,
 } from "../repositories/attached-repositories";
 import type { RepositorySkillsContextState } from "../repository-skills-context";
-import { HUMAN_INPUT_TOOL_NAME } from "../run-events";
+import { HUMAN_INPUT_TOOL_NAME, withoutQuestionPriority } from "../run-events";
 import {
   composeRuntimeSkills,
   readRuntimeSkill,
@@ -336,13 +336,11 @@ export function buildOpenGeniAgent(
                     "Invalid request_human_input arguments. Call the tool again with valid JSON matching its schema.",
                   );
                 }
-                const parsed = RequestHumanInputToolInput.safeParse(input);
-                if (!parsed.success) {
-                  return ToolGuardrailFunctionOutputFactory.rejectContent(
-                    humanInputArgumentsRejection(input) ??
-                      "Invalid request_human_input arguments. Call the tool again with an object matching its schema.",
-                  );
-                }
+                // Not offered here, so a model that makes it up still gets to ask.
+                if (!humanInputFeatures.decisionCards) input = withoutQuestionPriority(input);
+                const rejection = humanInputArgumentsRejection(input);
+                if (rejection) return ToolGuardrailFunctionOutputFactory.rejectContent(rejection);
+                const parsed = { data: RequestHumanInputToolInput.parse(input) };
                 const approvalRejection = secretApprovalQuestionRejection(parsed.data);
                 if (approvalRejection) {
                   return ToolGuardrailFunctionOutputFactory.rejectContent(approvalRejection);

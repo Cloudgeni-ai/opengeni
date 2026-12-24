@@ -261,6 +261,8 @@ The agent chooses, and both tools say when:
   `priority` with a reason. A chat keeps the question tool its prompt epoch began
   with (`question-tool-cards.ts` in the worker), so turning cards on or off never
   costs a running chat its prompt cache.
+- **It is a password, key or code:** `request_human_input` with a secret question,
+  whether or not the agent can go on. A card's answer is a message in the chat.
 - **It no longer matters:** `withdraw` with `because`, one line the person can
   read under Earlier.
 

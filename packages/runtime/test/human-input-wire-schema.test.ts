@@ -101,6 +101,44 @@ describe("request_human_input as sent", () => {
     }
   });
 
+  test("without decision cards a priority the model makes up costs it nothing", async () => {
+    const question = { id: "box", kind: "text", prompt: "Which box?" };
+    const ask = async (decisionCards: boolean, change: Record<string, unknown>) => {
+      const agent = buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), [], {
+        decisionCards,
+        skillCatalog: [],
+      });
+      const tool = (await agent.getAllTools(new RunContext())).find(
+        (each) => each.name === HUMAN_INPUT_TOOL_NAME,
+      ) as unknown as { inputGuardrails: { run: (input: unknown) => Promise<unknown> }[] };
+      const args = JSON.stringify({ questions: [question], ...change });
+      const { behavior } = (await tool.inputGuardrails[0]!.run({
+        toolCall: { arguments: args },
+      })) as { behavior: { type: string; message?: string } };
+      return { args, says: behavior.type === "allow" ? "allow" : behavior.message };
+    };
+    const wrong = await ask(false, { priority: "high" });
+    expect(wrong.says).toBe("allow");
+    const [asked] = serializeHumanInputRequests([
+      { rawItem: { callId: "call", name: HUMAN_INPUT_TOOL_NAME, arguments: wrong.args } },
+    ]);
+    expect(asked!.input.questions).toMatchObject([question]);
+    expect(asked!.input).not.toHaveProperty("priority");
+    expect((await ask(true, { priority: "high" })).says).toStartWith("Nothing was asked");
+
+    // The database can't store a NUL, and refuses the whole pause with it.
+    const nul = "Nothing was asked: a text in the request_human_input arguments contains a NUL";
+    for (const change of [
+      { priority: { level: 4, because: "a\0b" } },
+      { questions: [{ ...question, prompt: "Which\0 box?" }] },
+    ]) {
+      expect((await ask(true, change)).says).toStartWith(nul);
+    }
+    expect((await ask(true, { priority: { level: 4, because: "Not \\u0000" } })).says).toBe(
+      "allow",
+    );
+  });
+
   // Asking questions is one of the essentials of "none"; humanInput: false
   // (or an unattended session) is how an embedder turns it off.
   test('"none" keeps the question tool and humanInput: false removes it', async () => {
