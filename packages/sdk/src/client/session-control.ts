@@ -209,11 +209,13 @@ export class SessionControlApi extends ScheduledTasksApi {
     workspaceId: string,
     sessionId: string,
     request: SaveComposerDraftRequest,
+    options: OpenGeniRequestOptions = {},
   ): Promise<ComposerDraft> {
     return await this.requestSessionCommand<ComposerDraft>(
       "PUT",
       `${sessionPath(workspaceId, sessionId)}/composer-draft`,
       request,
+      options,
     );
   }
 

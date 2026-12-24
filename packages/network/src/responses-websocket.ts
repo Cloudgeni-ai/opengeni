@@ -1230,6 +1230,7 @@ export function responsesTransport(
       let validOutput = true;
       let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
       let started = false;
+      let answered: Response | undefined;
       let finished = false;
       let continuationPending: Promise<void> | null = null;
       let preparationStartedAt = startedAt;
@@ -1307,7 +1308,8 @@ export function responsesTransport(
           resolve(new Response(errorBody, { status, headers }));
           return;
         }
-        resolve(new Response(stream, { status, headers }));
+        answered = new Response(stream, { status, headers });
+        resolve(answered);
       };
 
       const sendMessage = (message: Record<string, unknown>) => {
@@ -1357,7 +1359,9 @@ export function responsesTransport(
         const type = typeof event.type === "string" ? event.type : "";
         const eventHeaders = endpoint.eventHeaders?.(event);
         if (eventHeaders) {
-          if (!started) for (const [name, value] of eventHeaders) headers.set(name, value);
+          // Metadata has no fixed place among the events. What arrives after
+          // the first one still reaches the response the caller holds.
+          for (const [name, value] of eventHeaders) (answered?.headers ?? headers).set(name, value);
           return;
         }
         if (type === TIMING_EVENT) {

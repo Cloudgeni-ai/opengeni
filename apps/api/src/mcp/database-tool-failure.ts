@@ -130,9 +130,9 @@ const QUERY_ECHO = /Failed query/u;
 /**
  * Whether the message the MCP SDK would put in the error result is a raw
  * database error. The SDK returns a thrown error's message verbatim, and a
- * Drizzle failure's message is the query plus every parameter, which can hold
- * the caller's own content. Errors that wrap a database failure under their
- * own message keep that message.
+ * Drizzle failure's message is the query and, without this repository's patch,
+ * every parameter, which can hold the caller's own content. Errors that wrap
+ * a database failure under their own message keep that message.
  */
 function echoesDatabaseError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;

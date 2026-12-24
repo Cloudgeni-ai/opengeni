@@ -10,6 +10,7 @@ import {
 } from "../sandbox/lifecycle";
 import { SANDBOX_DEADLINE_COMMAND_STOP_GRACE_MS } from "../sandbox/lifecycle-bounds";
 import { webSearchProviderCredentialsFromEnv } from "../web-search";
+import { useDatabasePooler } from "./database-pooler";
 import { environmentValue, optionalEnvironmentValue, splitCsv } from "./env-values";
 import { warnRetiredDeploymentSwitches } from "./retired-switches";
 import { type Settings, SettingsSchema } from "./schema";
@@ -46,6 +47,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     databasePasswordFile: optional("OPENGENI_DATABASE_PASSWORD_FILE"),
     databasePreviousPasswordFile: optional("OPENGENI_DATABASE_PREVIOUS_PASSWORD_FILE"),
     databaseNotificationUrl: optional("OPENGENI_DATABASE_NOTIFICATION_URL"),
+    databasePoolerUrl: optional("OPENGENI_DATABASE_POOLER_URL"),
     apiDatabasePoolMax: optional("OPENGENI_API_DATABASE_POOL_MAX"),
     databasePreparedStatements: optional("OPENGENI_DATABASE_PREPARED_STATEMENTS"),
     databasePoolIdleTimeoutSeconds: optional("OPENGENI_DATABASE_POOL_IDLE_TIMEOUT_SECONDS"),
@@ -989,6 +991,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       }
     }
   }
+  useDatabasePooler(settings);
   warnRetiredDeploymentSwitches(source);
   validateSettings(settings, source);
   return settings;

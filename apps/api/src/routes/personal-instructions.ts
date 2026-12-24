@@ -14,6 +14,7 @@ import {
   PersonalInstructionsConflictError,
   savePersonalInstructions,
   undoPersonalInstructionChange,
+  ownPrivateSubject,
 } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -33,7 +34,7 @@ export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps)
     return {
       accountId: grant.accountId,
       workspaceId: c.req.param("workspaceId")!,
-      subjectId: grant.subjectId,
+      subjectId: ownPrivateSubject(grant.subjectId),
     };
   }
   /**

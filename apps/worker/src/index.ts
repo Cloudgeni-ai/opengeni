@@ -358,13 +358,14 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
   if (options.role === "turn" && options.workflowBundle) {
     throw new Error("workflowBundle is valid only for the control worker role");
   }
+  const { ensureModalRegistryImage, prepareModalSdk } = await import("@opengeni/runtime/sandbox");
+  prepareModalSdk(settings);
   // Pre-resolve a PRIVATE-registry sandbox image before any turn creates a box.
   // A provider-native OPENGENI_MODAL_IMAGE_ID intentionally bypasses this
   // registry path and is resolved by ModalImageSelector.fromId at create time.
   // Otherwise this is a no-op unless the registry secret + logical ref are both
   // set. Memoized in the provider, so it runs once per process.
   if (options.role === "turn") {
-    const { ensureModalRegistryImage } = await import("@opengeni/runtime/sandbox");
     await retryStartupDependency(
       "Modal private-registry image",
       () => ensureModalRegistryImage(settings),

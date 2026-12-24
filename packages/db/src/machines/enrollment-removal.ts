@@ -1,7 +1,9 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, or, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 import * as schema from "../schema";
-import { type Database, rawRows, withSessionActivityRlsContext } from "../database";
+import { type Database, rawRows, withRlsContext, withSessionActivityRlsContext } from "../database";
+import { othersPrivateSlackChatSql } from "../sessions/private-slack";
+import { anyOf } from "../sql-arrays";
 
 export type MachineRemovalOutcome = (typeof schema.machineRemovalOperationOutcomeValues)[number];
 
@@ -128,16 +130,80 @@ async function lockMachineDependentSessions(
  */
 export async function removeEnrollment(
   db: Database,
+  input: MachineRemovalInput & {
+    /** Where the caller asks from: an organization machine's workspace can be another one. */
+    callerWorkspaceId?: string;
+  },
+): Promise<MachineRemovalResult | null> {
+  const result = await removeEnrollmentWithReceipt(db, input);
+  if (!result || result.dependentSessions.every((session) => session.title === null)) return result;
+  const readable = await readableSessionIds(db, {
+    accountId: input.accountId,
+    workspaceId: input.callerWorkspaceId ?? input.workspaceId,
+    subjectId: input.subjectId ?? null,
+    sessionIds: result.dependentSessions.map((session) => session.id),
+  });
+  return {
+    ...result,
+    dependentSessions: result.dependentSessions.map((session) =>
+      readable.has(session.id) ? session : { ...session, title: null },
+    ),
+  };
+}
+
+type MachineRemovalInput = {
+  accountId: string;
+  workspaceId: string;
+  enrollmentId: string;
+  operationKey: string;
+  expectedUpdatedAt?: string;
+  subjectId?: string | null;
+  /** Who asked, when it isn't a person: "machine" for an uninstalling agent. */
+  actor?: "machine";
+};
+
+/**
+ * Removal detaches every chat that uses the machine, including other people's
+ * private ones; the caller sees the titles of only the chats they can open.
+ */
+async function readableSessionIds(
+  db: Database,
   input: {
     accountId: string;
     workspaceId: string;
-    enrollmentId: string;
-    operationKey: string;
-    expectedUpdatedAt?: string;
-    subjectId?: string | null;
-    /** Who asked, when it isn't a person: "machine" for an uninstalling agent. */
-    actor?: "machine";
+    subjectId: string | null;
+    sessionIds: string[];
   },
+): Promise<Set<string>> {
+  const { accountId, workspaceId, subjectId } = input;
+  return await withRlsContext(db, { accountId, workspaceId }, async (scopedDb) => {
+    const rows = await scopedDb
+      .select({ id: schema.sessions.id })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, workspaceId),
+          anyOf(schema.sessions.id, input.sessionIds),
+          or(
+            eq(schema.sessions.visibility, "workspace_shared"),
+            subjectId === null ? undefined : eq(schema.sessions.ownerSubjectId, subjectId),
+          ),
+          sql`not ${othersPrivateSlackChatSql(
+            {
+              workspaceId: sql`${schema.sessions.workspaceId}`,
+              rootSessionId: sql`${schema.sessions.rootSessionId}`,
+            },
+            { subjectId },
+          )}`,
+        ),
+      );
+    return new Set(rows.map((row) => row.id));
+  });
+}
+
+async function removeEnrollmentWithReceipt(
+  db: Database,
+  input: MachineRemovalInput,
 ): Promise<MachineRemovalResult | null> {
   const operationKey = input.operationKey.trim();
   if (operationKey.length === 0 || operationKey.length > 200) {
