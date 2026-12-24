@@ -542,7 +542,7 @@ test("an automation without an owner can still be managed when its chat becomes 
     return row!;
   };
   /** One nobody owns, made while its chat was shared; the chat's owner made it Only me since. */
-  const hiddenWithItsChat = async () => {
+  const hiddenWithItsChat = async (reusesOwnChat = false) => {
     const chat = await start();
     const created = await f.create(f.owner.headers, {
       name: "Morning check-in",
@@ -559,26 +559,32 @@ test("an automation without an owner can still be managed when its chat becomes 
       await tx`update scheduled_tasks set owner_subject_id = null, created_by_kind = 'service',
           created_by_subject_id = ${`api_key:${crypto.randomUUID()}`}
         where id = ${id}`;
+      // The chat it started on its first run, instead of one it was pointed at.
+      if (reusesOwnChat)
+        await tx`update scheduled_tasks set run_mode = 'reusable_session' where id = ${id}`;
     });
     expect(await read(f.owner.headers, id)).toBe("private");
     expect(await read(f.other.headers, id)).toBe(404);
     return id;
   };
 
-  // It can be renamed and paused where it is. As for any automation, each copies
-  // what its runs may use to a new revision, with nothing of the editor's.
+  // It can be renamed and paused where it is, also in a chat of its own. As for any
+  // automation, each copies what its runs may use to a new revision, with nothing
+  // of the editor's.
   const id = await hiddenWithItsChat();
-  const before = await stored(id);
-  for (const [body, change] of [
-    [{ name: "Evening check-in" }, { name: "Evening check-in", authority_revision: 2 }],
-    [{ status: "paused" }, { name: "Evening check-in", status: "paused", authority_revision: 3 }],
-  ] as const) {
-    const edited = await edit(id, body);
-    expect(edited).toMatchObject({ status: 200 });
-    expect(JSON.parse(edited.body).visibility).toBe("private");
-    expect(await stored(id)).toEqual({ ...before, ...change });
+  for (const hidden of [id, await hiddenWithItsChat(true)]) {
+    const before = await stored(hidden);
+    for (const [body, change] of [
+      [{ name: "Evening check-in" }, { name: "Evening check-in", authority_revision: 2 }],
+      [{ status: "paused" }, { name: "Evening check-in", status: "paused", authority_revision: 3 }],
+    ] as const) {
+      const edited = await edit(hidden, body);
+      expect(edited).toMatchObject({ status: 200 });
+      expect(JSON.parse(edited.body).visibility).toBe("private");
+      expect(await stored(hidden)).toEqual({ ...before, ...change });
+    }
+    expect(await read(f.other.headers, hidden)).toBe(404);
   }
-  expect(await read(f.other.headers, id)).toBe(404);
 
   // Its runs are refused in that chat, so there it can't be turned back on or
   // told to do something else, nor be Only me itself. Nothing is saved.
@@ -609,7 +615,7 @@ test("an automation without an owner can still be managed when its chat becomes 
       visibility: "workspace_shared",
       owner_subject_id: null,
       reusable_session_id: chatId,
-      authority_revision: before.authority_revision + 1,
+      authority_revision: 2,
     });
     expect(await read(f.other.headers, moving)).toBe("workspace");
     expect(await edit(moving, { status: "paused" })).toMatchObject({ status: 200 });
