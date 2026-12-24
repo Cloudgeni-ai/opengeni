@@ -1,5 +1,7 @@
 -- deployment-mode: rolling
 -- online-safety-exception: unbatched-data: decision cards are off in every workspace by default and were added by 2143, so these updates touch a few rows per deployment
+-- online-safety-exception: constraint-validation: both tables hold a few rows per deployment, since decision cards are off by default, so each check scans next to nothing
+-- online-safety-exception: table-rewrite: now() is stable, so PostgreSQL stores its one value as the column's default and rewrites no row
 -- A person's stack of decision cards is ordered by one number per card
 -- (docs/decision-cards.md): its priority from 5 to 1, then the nearest
 -- deadline, then the oldest card. Until now agents placed cards next to each
