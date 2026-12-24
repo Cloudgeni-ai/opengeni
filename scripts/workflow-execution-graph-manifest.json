@@ -102,7 +102,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "3fab315cbf0eb3fb58607e3eb7f0933c5066cf07da11d97b4cd74053457934cc"
+      "sha256": "09fdfb267782c22daa7f2efcf5e4067fae2cef11ba1d23f1e6c640a5df090c83"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
