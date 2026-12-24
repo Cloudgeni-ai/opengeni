@@ -6,6 +6,7 @@ import {
   type DocumentChunker,
   type DocumentParser,
   LiteParseDocumentParser,
+  type LiteParseOptions,
   RecursiveTextChunker,
 } from "./parsing";
 import type { DocumentCurator, DocumentEmbedder } from "./types";
@@ -21,9 +22,10 @@ export type DocumentServices = {
 export function createDocumentServices(
   settings?: Settings,
   overrides: Partial<DocumentServices> = {},
+  parserOptions?: LiteParseOptions,
 ): DocumentServices {
   return {
-    parser: overrides.parser ?? new LiteParseDocumentParser(),
+    parser: overrides.parser ?? new LiteParseDocumentParser(parserOptions),
     chunker:
       overrides.chunker ??
       new RecursiveTextChunker(
