@@ -3,6 +3,7 @@ export {
   isAppCredentialGrant,
   type DelegatedHumanAuthorization,
   type AccessDeps,
+  type TurnPerson,
   type AccessGrantAuthorization,
 } from "./access-context";
 export {
@@ -14,7 +15,6 @@ export {
   organizationApiKeyAccess,
 } from "./api-key";
 export {
-  requireVerifiedDelegatedHumanContext,
   requireAccessContext,
   requestAuthenticatedAsAgentAttempt,
   managedHumanSubjectForRequest,
@@ -26,7 +26,6 @@ export {
   inboxSubjectForContext,
 } from "./context";
 export {
-  type VerifiedDelegatedHumanContext,
   stampDelegatedHumanAuthorization,
   stampSiteViewerSessionAuthorization,
   stampWorkspacePersonAuthorization,
@@ -72,6 +71,14 @@ export {
   organizationPermissionRefusal,
 } from "./organization-permissions";
 export {
+  authorizationWorkspaceLimit,
+  credentialWorkspaceLimit,
+  delegatedHumanWorkspaceLimit,
+  requireAvailabilityWithinLimit,
+  requireReachWithinLimit,
+  requireWorkspaceWithinLimit,
+} from "./workspace-limit";
+export {
   type OutsideAgentReach,
   OUTSIDE_AGENT_GRANT_METADATA_KEY,
   outsideAgentReach,
@@ -83,5 +90,12 @@ export {
   requireLiteralPermission,
   hasLiteralPermission,
   hasPermission,
+  turnPersonRefusalFor,
+  withheldFromTurnPerson,
 } from "./permission-checks";
+export {
+  limitGrantToTurnPerson,
+  permissionsToHandOn,
+  toolPermissionWithheldFromTurnPerson,
+} from "./turn-person";
 export * from "./workspace-settings";

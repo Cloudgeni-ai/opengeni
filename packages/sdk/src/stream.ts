@@ -128,15 +128,11 @@ export async function* streamSessionEvents(
       attempted = true;
       const body = await transport.openStream(cursor, signal);
       everConnected = true;
+      await goLive(body, options, beforeLiveTimeoutMs);
+      // Only a live connection ends the run of failures: one that opens but
+      // cannot reconcile is another failed attempt.
       failedAttempts = 0;
       delayMs = baseDelayMs;
-      try {
-        options.onOpen?.();
-      } catch {
-        // A notification observer cannot own or interrupt the event transport.
-      }
-      await runBeforeLive(options.beforeLive, beforeLiveTimeoutMs, signal);
-      options.onStateChange?.("live");
       for await (const message of parseSseStream(
         withStreamInactivityTimeout(body, heartbeatTimeoutMs, signal),
       )) {
@@ -191,6 +187,30 @@ export async function* streamSessionEvents(
     }
     await sleep(jitteredDelay(delayMs, jitterRatio), signal);
     delayMs = Math.min(Math.max(delayMs * 2, baseDelayMs), maxDelayMs);
+  }
+}
+
+/**
+ * Reconcile an open stream and report it live. Nothing reads the body yet, so
+ * a failure here cancels it; otherwise its connection would stay open while
+ * the stream reconnects on a new one.
+ */
+async function goLive(
+  body: ReadableStream<Uint8Array>,
+  options: Omit<StreamSessionEventsOptions, "after">,
+  beforeLiveTimeoutMs: number,
+): Promise<void> {
+  try {
+    options.onOpen?.();
+  } catch {
+    // A notification observer cannot own or interrupt the event transport.
+  }
+  try {
+    await runBeforeLive(options.beforeLive, beforeLiveTimeoutMs, options.signal);
+    options.onStateChange?.("live");
+  } catch (error) {
+    void body.cancel(error).catch(() => {});
+    throw error;
   }
 }
 
@@ -410,10 +430,11 @@ export async function* reconnectingCursorStream<Cursor, Event>(input: {
     try {
       const body = await input.open(cursor, signal);
       everConnected = true;
+      await goLive(body, options, beforeLiveTimeoutMs);
+      // Only a live connection ends the run of failures: one that opens but
+      // cannot reconcile is another failed attempt.
       failures = 0;
       delayMs = baseDelayMs;
-      await runBeforeLive(options.beforeLive, beforeLiveTimeoutMs, signal);
-      options.onStateChange?.("live");
       for await (const message of parseSseStream(
         withStreamInactivityTimeout(body, heartbeatTimeoutMs, signal),
       )) {

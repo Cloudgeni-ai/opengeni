@@ -27,14 +27,33 @@ pub(super) struct Identity {
 
 impl Identity {
     pub(super) fn of(path: &Path) -> io::Result<Self> {
+        fs::metadata(path).map(|metadata| Self::from(&metadata))
+    }
+
+    /// The open `file`'s, whatever its path names by now.
+    pub(super) fn of_open(file: &File) -> io::Result<Self> {
+        file.metadata().map(|metadata| Self::from(&metadata))
+    }
+
+    /// Whether both are on one file system.
+    pub(super) fn beside(&self, other: &Self) -> bool {
+        self.device == other.device
+    }
+
+    pub(super) fn len(&self) -> u64 {
+        self.len
+    }
+}
+
+impl From<&fs::Metadata> for Identity {
+    fn from(metadata: &fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
-        let metadata = fs::metadata(path)?;
-        Ok(Self {
+        Self {
             device: metadata.dev(),
             inode: metadata.ino(),
             len: metadata.len(),
             modified: metadata.modified().ok(),
-        })
+        }
     }
 }
 

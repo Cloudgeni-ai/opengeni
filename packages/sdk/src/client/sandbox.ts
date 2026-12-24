@@ -41,6 +41,8 @@ import type {
   SessionCapabilities,
   TerminalExecRequest,
   TerminalExecResponse,
+  RenewViewerStreamsRequest,
+  RenewViewerStreamsResponse,
   ViewerHeartbeatRequest,
   ViewerHeartbeatResponse,
 } from "../types";
@@ -415,6 +417,25 @@ export class SandboxApi extends RigsApi {
     return await this.requestJson<AttachViewerResponse>(
       "POST",
       `${sessionPath(workspaceId, sessionId)}/viewers`,
+      request,
+      {},
+      options,
+    );
+  }
+
+  /** New tokens for the relay streams (`relay-pty`, `relay-frames`) this viewer has
+   *  open, before the held ones expire; present each on its open connection. 409 means
+   *  attach again, 503 that the machine is briefly away. */
+  async renewViewerStreams(
+    workspaceId: string,
+    sessionId: string,
+    viewerId: string,
+    request: RenewViewerStreamsRequest,
+    options: OpenGeniRequestOptions = {},
+  ): Promise<RenewViewerStreamsResponse> {
+    return await this.requestJson<RenewViewerStreamsResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/viewers/${viewerId}/renew-streams`,
       request,
       {},
       options,

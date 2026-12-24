@@ -35,6 +35,8 @@ import {
   installCpuSamplingSignal,
   installEventLoopBlockLog,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
+  type StartupDependencyWaitingEvent,
   type Observability,
 } from "@opengeni/observability";
 import {
@@ -356,19 +358,21 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
   if (options.role === "turn" && options.workflowBundle) {
     throw new Error("workflowBundle is valid only for the control worker role");
   }
+  const { ensureModalRegistryImage, prepareModalSdk } = await import("@opengeni/runtime/sandbox");
+  prepareModalSdk(settings);
   // Pre-resolve a PRIVATE-registry sandbox image before any turn creates a box.
   // A provider-native OPENGENI_MODAL_IMAGE_ID intentionally bypasses this
   // registry path and is resolved by ModalImageSelector.fromId at create time.
   // Otherwise this is a no-op unless the registry secret + logical ref are both
   // set. Memoized in the provider, so it runs once per process.
   if (options.role === "turn") {
-    const { ensureModalRegistryImage } = await import("@opengeni/runtime/sandbox");
     await retryStartupDependency(
       "Modal private-registry image",
       () => ensureModalRegistryImage(settings),
       {
         ...startupRetryOptions(settings),
         onRetry: (event) => logStartupDependencyRetry(observability, event),
+        onWaiting: (event) => logStartupDependencyWaiting(observability, event),
       },
     );
   }
@@ -393,6 +397,7 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         {
           ...startupRetryOptions(settings),
           onRetry: (event) => logStartupDependencyRetry(observability, event),
+          onWaiting: (event) => logStartupDependencyWaiting(observability, event),
         },
       ),
     async (connection) => {
@@ -879,7 +884,11 @@ export async function createOpenGeniWorkerService(
   const observability =
     options.activityDependencies.observability ??
     createObservability(settings, { component: `worker-${options.role}` });
-  const retryOptions = startupRetryOptions(settings);
+  const retryOptions = {
+    ...startupRetryOptions(settings),
+    onWaiting: (event: StartupDependencyWaitingEvent) =>
+      logStartupDependencyWaiting(observability, event),
+  };
   const onRetry = (event: Parameters<typeof logStartupDependencyRetry>[1]) =>
     logStartupDependencyRetry(observability, event);
   let lifecycle: WorkerServiceLifecycle | undefined;
@@ -1484,7 +1493,11 @@ export async function startWorker() {
   // activity boundaries own failures, while process exit causes cross-session
   // lease loss for every turn assigned to this shared worker pod.
   const disposeUnhandledRejectionBoundary = installWorkerUnhandledRejectionBoundary();
-  const retryOptions = startupRetryOptions(settings);
+  const retryOptions = {
+    ...startupRetryOptions(settings),
+    onWaiting: (event: StartupDependencyWaitingEvent) =>
+      logStartupDependencyWaiting(observability, event),
+  };
   const onRetry = (event: Parameters<typeof logStartupDependencyRetry>[1]) =>
     logStartupDependencyRetry(observability, event);
   const searchPath = dbSearchPath(settings);

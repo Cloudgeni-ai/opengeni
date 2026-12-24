@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { encryptEnvironmentValue } from "@opengeni/db";
 import {
   decryptVideoGenerationCredential,
-  decryptVideoGenerationApiKey,
   encryptVideoGenerationApiKey,
   encryptVideoGenerationConnectionReference,
 } from "../src/activities/video-generation-credential";
@@ -14,7 +13,10 @@ describe("video generation credential envelope", () => {
   test("round-trips one shared API-key envelope", () => {
     const encrypted = encryptVideoGenerationApiKey(key, "gateway-secret");
     expect(encrypted).not.toContain("gateway-secret");
-    expect(decryptVideoGenerationApiKey(key, encrypted)).toBe("gateway-secret");
+    expect(decryptVideoGenerationCredential(key, encrypted)).toEqual({
+      kind: "api-key",
+      apiKey: "gateway-secret",
+    });
   });
 
   test("never echoes malformed decrypted plaintext", () => {
@@ -22,7 +24,7 @@ describe("video generation credential envelope", () => {
     const encrypted = encryptEnvironmentValue(key, secret);
     let message = "";
     try {
-      decryptVideoGenerationApiKey(key, encrypted);
+      decryptVideoGenerationCredential(key, encrypted);
     } catch (error) {
       message = errorMessage(error);
     }

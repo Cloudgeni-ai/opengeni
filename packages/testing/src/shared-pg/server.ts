@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { dockerFailureReason } from "../test-image";
 
 const execFileAsync = promisify(execFile);
 
@@ -44,6 +45,12 @@ export function databaseUrl(database: string, role?: string, password?: string):
 
 export function docker(args: string[]): Promise<{ stdout: string; stderr: string }> {
   return execFileAsync("docker", args, { encoding: "utf8" });
+}
+
+/** What Docker said when a call failed; a missing client has no output of its own. */
+export function dockerCallFailure(error: unknown): string {
+  const stderr = (error as { stderr?: unknown } | null)?.stderr;
+  return dockerFailureReason(typeof stderr === "string" && stderr.trim() ? stderr : String(error));
 }
 
 export async function dockerOk(args: string[]): Promise<boolean> {

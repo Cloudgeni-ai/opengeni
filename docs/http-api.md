@@ -95,9 +95,8 @@ the page's workspaces are read, so the request costs the same however many
 workspaces the caller has. Without any of them the route returns the
 historical complete array for older clients. SDK: `listWorkspacesPage({ limit,
 cursor })` returns one page (an older API's array is a single last page), and
-`listWorkspaces()` still reads the complete array in one request: until the
-database grants the bounded organization page (migration 1917), each
-organization page reads the organization's whole inventory.
+`listWorkspaces()` follows the pages and returns every workspace, newest
+first. An older API's array, on any of its requests, is the whole answer.
 
 `GET /v1/workspaces/:workspaceId/sessions?view=page&sessionIds=<id>,<id>`
 selects up to 200 known sessions (SDK: `listSessionSummaryPage(workspaceId,
@@ -130,6 +129,21 @@ moves above the cursor: dedupe rows by `scheduledTaskId` and reread the first
 page on change, as for any activity-ordered list. On a folded page, a row's
 `scheduledTaskId` is set only for the scheduler's runs; unfolded pages keep
 the `metadata.scheduledTaskId` value, which any chat can carry.
+
+`GET /v1/workspaces/:workspaceId/sessions?view=project_chats&channelIds=<ids>&limit=<n>`
+(SDK: `listProjectChats`) returns the newest chats of several projects in one
+request, for sidebars that preview every project. `channelIds` takes 1 to 40
+comma-separated project ids and `limit` 1 to 5 chats per project (5 when
+omitted); anything outside those limits is a 400, and other list filters are
+ignored. The response is `{ available, projects: [{ channelId, sessions,
+nextCursor }] }` in the order asked for. Each project's `sessions` are the first
+rows of its own list with `view=page&projection=summary&parentSessionId=null&scheduledRuns=group&includePinned=false`,
+under the same access rules, and `nextCursor` continues that list. A project
+that is empty, unknown or hidden from the caller has no chats. Check support
+before using the answer: an older server ignores the view and returns its plain
+array of sessions, and a server still building the index for this read, or a
+caller it is not offered to, gets `available: false`. In both cases read each
+project's own list instead; the SDK method reports both as `available: false`.
 
 ### Changing a session's model settings
 
@@ -304,7 +318,7 @@ proxy forwards neither the routes nor the create field.
 - `GET /v1/workspaces/:workspaceId/github/connect`
 - `GET /v1/workspaces/:workspaceId/github/repositories`
 - `POST /v1/workspaces/:workspaceId/github/repositories/sync`
-- `POST /v1/workspaces/:workspaceId/github/installations/select`
+- `GET /v1/workspaces/:workspaceId/github/installations/select`
 - `POST /v1/workspaces/:workspaceId/github/installations` (legacy, `410 Gone`)
 - `DELETE /v1/workspaces/:workspaceId/github/installations/:installationId`
 - `POST /v1/workspaces/:workspaceId/github/app-manifest`
@@ -320,13 +334,25 @@ See [`github-app.md`](github-app.md) for the authority contract.
 - `POST /v1/workspaces/:workspaceId/document-bases`
 - `GET /v1/workspaces/:workspaceId/document-bases/:baseId/documents`
 - `POST /v1/workspaces/:workspaceId/document-bases/:baseId/documents`
-- `POST /v1/workspaces/:workspaceId/document-bases/:baseId/search`
 - `POST /v1/workspaces/:workspaceId/document-bases/:baseId/documents/:documentId/reindex`
-- `POST /v1/workspaces/:workspaceId/knowledge/search`
-- `GET /v1/workspaces/:workspaceId/knowledge/memories`
-- `POST /v1/workspaces/:workspaceId/knowledge/memories`
-- `GET /v1/workspaces/:workspaceId/knowledge/memories/:memoryId`
-- `PATCH /v1/workspaces/:workspaceId/knowledge/memories/:memoryId`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/search`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/prepare-save`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/review`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId/history`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId/reach`
+- `PUT /v1/workspaces/:workspaceId/knowledge/entries/:entryId/reach`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/review`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/restore`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/archive`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/file/download-url`
+- `GET /v1/workspaces/:workspaceId/knowledge/review-groups`
+- `POST /v1/workspaces/:workspaceId/knowledge/drops`
+- `POST /v1/workspaces/:workspaceId/knowledge/files/:fileId/prepare`
+
+The former `knowledge/memories` routes answer `410` `memory_replaced`.
 
 See [`knowledge.md`](knowledge.md).
 

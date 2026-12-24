@@ -59,13 +59,13 @@ use crate::image::{Hash, ZERO, chunk_count, chunk_range};
 use crate::lanes::Lanes;
 use crate::protocol::{Id, ImageId};
 use crate::store::{
-    Archive, Claimed, FetchInto, FetchedMemory, ImageSize, MadeAt, NoSeed, Owned, OwnerEpoch,
-    Prefilled, Receipt, SavedFiles, Stamp, Store,
+    Archive, Claimed, DiskChunks, FetchInto, FetchedMemory, ImageSize, JailedFile, MadeAt, NoSeed,
+    Owned, OwnerEpoch, Prefilled, Receipt, SavedFiles, Stamp, Store,
 };
 use crate::threads::Threads;
 use crate::working_set::{self, WakeProfile};
 use confirmed::{Confirmed, ImageChunks};
-use files::{Earlier, reusable};
+use files::{Earlier, Known, reusable};
 use seeds::{Identity, Seed, Seeds};
 
 /// Chunk uploads in flight per file.
@@ -683,7 +683,10 @@ impl Chunked {
             files.disk.path(),
             files.disk.open(),
             disk_before,
-            None,
+            files
+                .disk_chunks
+                .clone()
+                .map_or(Known::Nothing, Known::Part),
             packing,
             cancel,
         );
@@ -698,7 +701,7 @@ impl Chunked {
                     &image.state,
                     File::open(&image.state),
                     state_before,
-                    None,
+                    Known::Nothing,
                     packing,
                     cancel
                 ),
@@ -706,7 +709,7 @@ impl Chunked {
                     &image.memory,
                     File::open(&image.memory),
                     memory_before,
-                    image.chunks.clone(),
+                    image.chunks.clone().map_or(Known::Nothing, Known::All),
                     packing,
                     cancel,
                 ),
@@ -809,6 +812,16 @@ impl Store for Chunked {
                 .remove(&id);
         }
         archived
+    }
+
+    async fn unchanged_chunks(
+        &self,
+        disk: &JailedFile,
+        image: &Path,
+        hold: impl Send + 'static,
+        cancel: &CancellationToken,
+    ) -> Option<DiskChunks> {
+        self.in_same_blocks(disk, image, hold, cancel).await
     }
 
     async fn verify(&self, id: Id, receipt: &Receipt) -> Result<bool, EngineError> {
@@ -1162,6 +1175,7 @@ mod files;
 mod fill;
 mod packed;
 mod rootfs;
+mod same_blocks;
 mod seeds;
 pub(crate) use rootfs::file_id;
 #[cfg(test)]

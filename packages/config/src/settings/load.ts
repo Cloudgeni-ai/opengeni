@@ -10,7 +10,8 @@ import {
 } from "../sandbox/lifecycle";
 import { SANDBOX_DEADLINE_COMMAND_STOP_GRACE_MS } from "../sandbox/lifecycle-bounds";
 import { webSearchProviderCredentialsFromEnv } from "../web-search";
-import { optionalEnvironmentValue, splitCsv } from "./env-values";
+import { useDatabasePooler } from "./database-pooler";
+import { environmentValue, optionalEnvironmentValue, splitCsv } from "./env-values";
 import { warnRetiredDeploymentSwitches } from "./retired-switches";
 import { type Settings, SettingsSchema } from "./schema";
 import { validateSettings } from "./validation";
@@ -20,6 +21,13 @@ let idleCommandContainmentDisabledWarned = false;
 
 export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
   const optional = (name: string): string | undefined => optionalEnvironmentValue(name, source);
+  const allowedUserEmails = environmentValue("OPENGENI_ALLOWED_USER_EMAILS", source);
+  const defaultOrganizationEmailDomains = environmentValue(
+    "OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS",
+    source,
+  );
+  const nativeAppSchemes = environmentValue("OPENGENI_NATIVE_APP_SCHEMES", source);
+  const nativeAppIds = environmentValue("OPENGENI_NATIVE_APP_IDS", source);
   const modelCatalogSource = optional("OPENGENI_MODEL_CATALOG_SOURCE");
   const openaiProvider = optional("OPENGENI_OPENAI_PROVIDER");
   const openaiBaseUrl = optional("OPENGENI_OPENAI_BASE_URL") ?? optional("OPENAI_BASE_URL");
@@ -39,6 +47,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     databasePasswordFile: optional("OPENGENI_DATABASE_PASSWORD_FILE"),
     databasePreviousPasswordFile: optional("OPENGENI_DATABASE_PREVIOUS_PASSWORD_FILE"),
     databaseNotificationUrl: optional("OPENGENI_DATABASE_NOTIFICATION_URL"),
+    databasePoolerUrl: optional("OPENGENI_DATABASE_POOLER_URL"),
     apiDatabasePoolMax: optional("OPENGENI_API_DATABASE_POOL_MAX"),
     databasePreparedStatements: optional("OPENGENI_DATABASE_PREPARED_STATEMENTS"),
     databasePoolIdleTimeoutSeconds: optional("OPENGENI_DATABASE_POOL_IDLE_TIMEOUT_SECONDS"),
@@ -283,6 +292,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     sessionArchiveEnabled: optional("OPENGENI_SESSION_ARCHIVE_ENABLED"),
     sessionArchiveIdleDays: optional("OPENGENI_SESSION_ARCHIVE_IDLE_DAYS"),
+    browserCleanupEnabled: optional("OPENGENI_BROWSER_CLEANUP_ENABLED"),
+    browserCleanupIdleDays: optional("OPENGENI_BROWSER_CLEANUP_IDLE_DAYS"),
     voiceInputFfmpegPath: optional("OPENGENI_VOICE_INPUT_FFMPEG_PATH"),
     recordingSpeakersBinaryPath: optional("OPENGENI_RECORDING_SPEAKERS_BINARY_PATH"),
     recordingSpeakerModelsDir: optional("OPENGENI_RECORDING_SPEAKER_MODELS_DIR"),
@@ -827,11 +838,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     managedAuthMicrosoftTenantId: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID"),
     entraSsoForAllOrganizations: optional("OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS"),
     allowedUserEmails:
-      source.OPENGENI_ALLOWED_USER_EMAILS === undefined ||
-      (!source.OPENGENI_ALLOWED_USER_EMAILS.trim() &&
-        optional("OPENGENI_ALLOWED_USER_EMAIL_DOMAINS") !== undefined)
+      allowedUserEmails === undefined ||
+      (!allowedUserEmails.trim() && optional("OPENGENI_ALLOWED_USER_EMAIL_DOMAINS") !== undefined)
         ? undefined
-        : source.OPENGENI_ALLOWED_USER_EMAILS.split(",").map((email) => email.trim()),
+        : allowedUserEmails.split(",").map((email) => email.trim()),
     allowedUserEmailDomains: optional("OPENGENI_ALLOWED_USER_EMAIL_DOMAINS")
       ?.split(",")
       .map((domain) => domain.trim())
@@ -841,11 +851,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     defaultOrganizationId: optional("OPENGENI_DEFAULT_ORGANIZATION_ID"),
     // Set but empty is refused rather than read as "every domain".
     defaultOrganizationEmailDomains:
-      source.OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS === undefined
+      defaultOrganizationEmailDomains === undefined
         ? undefined
-        : source.OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS.split(",").map((domain) =>
-            domain.trim(),
-          ),
+        : defaultOrganizationEmailDomains.split(",").map((domain) => domain.trim()),
     managedAuthSessionSetMode: optional("OPENGENI_MANAGED_AUTH_SESSION_SET_MODE"),
     adminPasskeyStepUp: optional("OPENGENI_ADMIN_PASSKEY_STEP_UP"),
     aiProcessingConsentProviders: optional("OPENGENI_AI_PROCESSING_CONSENT_PROVIDERS")
@@ -854,15 +862,17 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       .filter(Boolean),
     aiProcessingConsentPrivacyUrl: optional("OPENGENI_AI_PROCESSING_CONSENT_PRIVACY_URL"),
     nativeAppSchemes:
-      source.OPENGENI_NATIVE_APP_SCHEMES === undefined
+      nativeAppSchemes === undefined
         ? undefined
-        : source.OPENGENI_NATIVE_APP_SCHEMES.split(",")
+        : nativeAppSchemes
+            .split(",")
             .map((scheme) => scheme.trim())
             .filter(Boolean),
     nativeAppIds:
-      source.OPENGENI_NATIVE_APP_IDS === undefined
+      nativeAppIds === undefined
         ? undefined
-        : source.OPENGENI_NATIVE_APP_IDS.split(",")
+        : nativeAppIds
+            .split(",")
             .map((id) => id.trim())
             .filter(Boolean),
     apnsKeyId: optional("OPENGENI_APNS_KEY_ID"),
@@ -983,6 +993,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       }
     }
   }
+  useDatabasePooler(settings);
   warnRetiredDeploymentSwitches(source);
   validateSettings(settings, source);
   return settings;

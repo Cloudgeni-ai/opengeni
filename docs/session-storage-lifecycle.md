@@ -113,7 +113,8 @@ stores its values as before. A run's content cache checks each body from the
 previous one: when it keeps the previous body's start into a top-level array
 (the history) and its end from that array's `]`, only the items in between are
 parsed. It also reuses the previous request's locator while the field and its
-body member's text repeat.
+body member's text repeat. Between requests the cache keeps lengths and digests
+of the previous body's chunks, never its text, which is as large as the chat.
 
 `packages/db/src/session-content-blobs.ts` is the only encoder and hydrator.
 Every reader selects `content_refs` and hydrates; a NULL value is the legacy
@@ -235,17 +236,26 @@ Collection is lossless. Every blob writer and every snapshot reader holds the
 session's content advisory lock shared for its whole transaction. The collector
 chooses its candidates without that lock, so writers and readers never wait
 while it reads the session's references: in one statement it lists the
-unreferenced blobs older than the cutoff (up to the batch) and the oldest
-transaction running then. Only when there are
-candidates does it take the lock, exclusively and only if it is free (otherwise
-it returns 0 and tries again on a later pass), and then it deletes the
-candidates that no row written since then names. A writer that found a blob
+unreferenced blobs older than the cutoff (up to the batch), the row each is
+stored in, and the place and writing transaction of each of the session's
+snapshot and catalog rows it read. Only when there are candidates does it take
+the lock, exclusively and only if it is free (otherwise it returns 0 and tries
+again on a later pass), and then it deletes the candidates that no other
+snapshot or catalog row names (migration 2134). A writer that found a blob
 present and referred to it after the candidates were chosen has committed a new
 row version by the time the lock is free, so its references are read and those
-blobs stay. The lock is held for about as long as deleting one batch, and a
-session with nothing to collect never takes it. A reader never sees a snapshot
-whose blobs were deleted between two statements. Archived and archiving
-sessions are skipped; their blobs leave with the archive purge.
+blobs stay: even where it is stored in the place of a row the choice read,
+another transaction wrote it. Each candidate is deleted only from the row it
+was chosen from and only while that row still holds it. Under the lock the pass
+checks the place and transaction of the session's snapshot and catalog rows,
+reads what the ones written since the choice name, and then finds the
+candidates' blobs by place or key. If the statistics show the session with next
+to no blobs, or are missing, it can read all the session's blobs (or a table
+small enough for that to look cheaper) instead, once, never once per candidate.
+A transaction left open elsewhere adds no references to read. A session with
+nothing to collect never takes the lock. A reader never sees a snapshot whose
+blobs were deleted between two statements. Archived and archiving sessions are
+skipped; their blobs leave with the archive purge.
 
 A pass reads what was written since an earlier one, not the whole session
 (migration 2117). Each recorded pass keeps the transaction horizon it ran at

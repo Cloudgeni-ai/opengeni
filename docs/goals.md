@@ -519,7 +519,8 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   needs action (a disabled or ineligible pinned account, a model not allowed)
   carries `recoveryHint: "user"`, even with a reset time. The worker also
   stamps `failureOrigin`. Failures the database writes without a settlement
-  (a pre-claim or retired turn, exhausted worker re-dispatch) carry neither;
+  (a pre-claim or retired turn, exhausted worker re-dispatch or returned
+    attempts) carry neither;
   they fail the chat, so its goal reads as paused through the projection.
   - When an automatic continuation (a goal-owned turn) fails with `user`, its
     settlement pauses the goal in the same commit (`goal.paused`,

@@ -130,7 +130,7 @@ test("a chat whose automation run has not finished is not deleted", async () => 
       subjectId: ctx.grant.subjectId,
       sessionId: ctx.session.id,
     }),
-  ).toEqual({ status: "active_sessions" });
+  ).toEqual({ status: "unfinished_automation_run" });
   expect(await runRow(run)).toEqual({ session_id: ctx.session.id, status: "dispatched" });
 }, 120_000);
 

@@ -1,6 +1,7 @@
 export * from "./model-inference";
 export * from "./ai-processing-consent";
 export type * from "./appearance";
+export type * from "./keyboard-shortcuts";
 export type * from "./decision-types";
 export * from "./billing-credit-notifications";
 export * from "./billing-credit-spend";
@@ -76,7 +77,6 @@ export {
   AGENT_PROMPT_MODULE_IDS,
   AgentPromptModuleId,
   AGENT_PROMPT_MODULE_TITLES,
-  AGENT_CAPABILITY_PROMPT_MODULES,
 } from "./agent-config/capability-descriptions";
 export {
   agentConfigFirstPartyMcpTools,

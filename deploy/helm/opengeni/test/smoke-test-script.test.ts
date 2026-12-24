@@ -132,5 +132,7 @@ test("reading a turn's events stops at the turn's deadline", async () => {
     timeoutSeconds: 1,
   });
   expect(stdout).toContain("FAIL  model");
+  // The deadline passed during a read: the turn did not finish, the API is not at fault.
+  expect(stdout).not.toContain("got no answer");
   expect(exitCode).toBe(1);
 }, 60_000);

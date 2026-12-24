@@ -71,7 +71,7 @@ import {
   withScheduledTaskRunAccessFailures,
   withScheduledTaskEvents,
   withScheduledTaskRunEventOccurrences,
-  scheduledTaskViewerSubjectForGrant,
+  privateSubjectForGrant,
 } from "@opengeni/core";
 import type { AccessGrantAuthorization } from "@opengeni/core";
 import { boundedLimit } from "../http/common";
@@ -379,15 +379,26 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       boundedLimit(c.req.query("limit")),
       offset,
       sessionId,
-      viewer.subjectId,
+      viewer.privateSubject,
       agentId !== undefined ? { agentId } : {},
     );
+    // Both decorate the same tasks in the same order and read nothing from each other.
+    const [drifted, decorated] = await Promise.all([
+      withPolicyDrift(authorization, tasks),
+      withEventsAndBlockers(tasks, { runSummaries: include.has("runSummary") }),
+    ]);
     return c.json(
-      (
-        await withEventsAndBlockers(await withPolicyDrift(authorization, tasks), {
-          runSummaries: include.has("runSummary"),
-        })
-      ).map((task) => scheduledTaskForGrant(task, grant)),
+      decorated.map((task, index) => {
+        const { policyDrift, accountPlan } = drifted[index]!;
+        return scheduledTaskForGrant(
+          {
+            ...task,
+            ...(policyDrift !== undefined ? { policyDrift } : {}),
+            ...(accountPlan !== undefined ? { accountPlan } : {}),
+          },
+          grant,
+        );
+      }),
     );
   });
 
@@ -737,7 +748,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       task,
       runs: await withScheduledTaskRunEventOccurrences(db, taskRuns, {
         ownerSubjectId: task.ownerSubjectId,
-        readerSubjectId: await scheduledTaskViewerSubjectForGrant(db, grant),
+        readerSubjectId: await privateSubjectForGrant(db, grant),
       }),
     });
     return c.json(runs.map((run) => scheduledTaskRunForGrant(run, grant)));

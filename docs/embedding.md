@@ -367,7 +367,7 @@ A preset decides which features show and single keys switch them:
 | `chatList`: search, filters, projects, pins, archive, subagent rows; on the new-chat page, the project picker and recent chats | on | on | on |
 | `dock`: files, terminal, desktop, browser, artifacts, inspector | on | on | off |
 | `adminAccess`: workspace-admin access indicator and grant | on | off | off |
-| `keyboardShortcuts`: ⌘K menu, shortcut keys and the ⌘/ sheet (`newChatShortcut` is a deprecated alias) | on | off | off |
+| `keyboardShortcuts`: ⌘K menu, shortcut keys and the shortcut sheet (⌘/ or ?) (`newChatShortcut` is a deprecated alias) | on | off | off |
 | `brand`: the Opengeni row at the top of the chat list and the mobile header | on | on | off |
 | `starters`: Opengeni's suggested first tasks under the new-chat composer | on | on | off |
 | `shareLinks`: Share in the chat header, a read-only link anyone holding it can open | on | on | off |
@@ -524,9 +524,12 @@ control (`sessions:control`) plus one of these:
 - `connections:personal`: connect their own account (personal ownership only)
   and, if the integration is not on yet, turn it on for personal accounts. This
   works only for a reviewed catalog integration that signs each person in with
-  OAuth and that the organization's integration policy allows. It never covers
-  custom MCP servers, shared or workspace connections, other people's
-  connections, or removing or reconfiguring an integration, and an
+  OAuth and that the organization's integration policy allows. The person may
+  also rename, renew and remove their own connections, and a host that signs
+  its users in itself may save and renew their OAuth connection for them
+  (`POST` and `PATCH /connections` as that user, with `kind: "oauth2"`). It
+  never covers custom MCP servers, keys, shared or workspace connections,
+  other people's connections, or removing or reconfiguring an integration, and an
   organization can reserve turning integrations on for admins.
 - `connections:write` with `connections:read`: any account, shared or
   personal, turning the integration on if it is not on yet.
@@ -554,7 +557,12 @@ Opengeni user:
 
 `memberPermissions` overrides these defaults either way. The SDK never changes
 an existing member's permissions; use `updateExternalWorkspaceMember` for
-people added earlier. If the organization key's custom policy covers neither
+people added earlier. A chat may do no more than its person's permissions
+allow at that moment, except when they hold exactly these defaults, which say
+nothing about their agent: then the chat may do whatever its own permissions
+allow, for example change shared secrets if it holds `secrets:write`. To limit
+your users too, give them a permission list of your own
+([details](organization-tenancy.md#what-a-turn-may-do-for-its-person)). If the organization key's custom policy covers neither
 `connections:personal` nor `connections:write`, defaulted onboarding falls back
 to the conversation defaults instead of failing. A proxy with a
 `createSession` hook owns each chat's tools, so it reports
@@ -770,6 +778,11 @@ not patch or symlink the Agents dependency tree. The published type declarations
 still reference the public Agents types, so the Agents packages remain declared
 dependencies, but Opengeni's executable `dist` contains no external Agents or
 Zod import. The publish-closure guard enforces that boundary.
+
+When you bundle your server, keep every `@opengeni/*` package external.
+`@opengeni/runtime`, `@opengeni/storage` and `@opengeni/api-router` load the
+Modal, object storage and Stripe libraries from files beside them on first use,
+and a single-file bundle leaves those files behind.
 
 ### Agent configuration
 

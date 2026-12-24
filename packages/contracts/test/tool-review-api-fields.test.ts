@@ -36,6 +36,116 @@ test("each plain reading still opens its exact structure in Details", () => {
   );
 });
 
+test("an email whose HTML part says something else shows both parts", () => {
+  const email = (textBody: string, htmlBody: string) =>
+    toolReviewFields(
+      { draftId: "d-1" },
+      {
+        kind: "gmail",
+        email: {
+          from: "ola@example.com",
+          to: "kari@example.com",
+          cc: "",
+          bcc: "",
+          subject: "Invoice",
+          textBody,
+          htmlBody,
+          contentSha256: "0".repeat(64),
+          attachments: [],
+        },
+      },
+    )
+      .fields.filter((field) => field.path.startsWith("/$email/") && /body$/i.test(field.path))
+      .map((field) => [field.label, field.preview]);
+
+  // The usual pair says the same twice: one row.
+  expect(email("Hi Kari,\n\nThanks!", "<p>Hi Kari,</p>\n<p>Thanks!</p>")).toEqual([
+    ["Message", "Hi Kari,\n\nThanks!"],
+  ]);
+  expect(email("Hi", "")).toEqual([["Message", "Hi"]]);
+  // Mail apps show the HTML part, so other words or a hidden address are shown.
+  expect(email("Thanks!", "<p>Pay to account 1234</p>")).toEqual([
+    ["Message", "Thanks!"],
+    ["HTML message", "Pay to account 1234"],
+  ]);
+  expect(email("Our portal", '<a href="https://pay.example.net">Our portal</a>')).toEqual([
+    ["Message", "Our portal"],
+    ["HTML message", "Our portal (https://pay.example.net)"],
+  ]);
+  // A difference after the preview's cut still counts.
+  const long = "word ".repeat(400);
+  expect(email(long, `<p>${long}</p>`)).toHaveLength(1);
+  expect(email(long, `<p>${long}and more</p>`)).toHaveLength(2);
+  // An HTML-only email, or one that is only a picture.
+  expect(email("", "<p>Hello</p>")).toEqual([["HTML message", "Hello"]]);
+  expect(email("Hello", '<img src="cid:offer">')).toEqual([
+    ["Message", "Hello"],
+    ["HTML message", "No readable text"],
+  ]);
+  // Words split differently read differently.
+  expect(email("Send 1 0 items", "<p>Send 10 items</p>")).toEqual([
+    ["Message", "Send 1 0 items"],
+    ["HTML message", "Send 10 items"],
+  ]);
+  // Side-by-side cells and divided words don't run together.
+  for (const html of [
+    "<table><tr><td>Pay 10</td><td>0</td></tr></table>",
+    "<dl><dt>Pay 10</dt><dd>0</dd></dl>",
+    "Pay 10<hr>0",
+  ])
+    expect(email("Pay 100", html)[1]?.[1]).toMatch(/^Pay 10\s0$/);
+  expect(email("Pay 10 0", "<table><tr><td>Pay 10</td><td>0</td></tr></table>")).toHaveLength(1);
+  // Markup that only lays the words out adds nothing to read.
+  for (const html of [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><div dir="ltr">Do <b>not</b> pay</div></body></html>',
+    '<div class="gmail_default" style="font-family:arial,sans-serif;margin:0 0 8px">Do not<br>pay</div>',
+    "<table cellpadding=0><tr><td>Do not</td></tr><tr><td>pay</td></tr></table>",
+    `<p style="font-family:'Segoe UI',&quot;Helvetica Neue&quot;,Arial;margin:0 auto 0.8ex;padding-left:1.5em">Do not pay</p>`,
+    '<font face="Arial, Helvetica, sans-serif">Do not pay</font>',
+  ])
+    expect(email("Do not pay", html)).toEqual([["Message", "Do not pay"]]);
+  // The same words can still look different: the row says so.
+  for (const html of [
+    'Do <span style="display:none">not</span> pay',
+    'Do <span style="display&#58;none">not</span> pay',
+    'Do <span style="font-size:0">not</span> pay',
+    'Do <span style="margin-left:-999px">not</span> pay',
+    'Do <span style="margin-left:900em">not</span> pay',
+    'Do <span style="margin-left:999vw">not</span> pay',
+    'Do <span style="padding-left:1e5px">not</span> pay',
+    'Do <span style="vertical-align:99px">not</span> pay',
+    "<table cellpadding=9999><tr><td>Do not pay</td></tr></table>",
+    'Do <font face="Wingdings">not</font> pay',
+    `Do <span style="font-family:Arial,'Webdings'">not</span> pay`,
+    "Do <span hidden>not</span> pay",
+    "Do <del>not</del> pay",
+    'Do <font color="white">not</font> pay',
+    'Do not pay<img src="https://pay.example/offer.png">',
+    "Do not pay<!--[if mso]>Pay account 999<![endif]-->",
+    "<style>p::after{content:'Pay account 999'}</style><p>Do not pay</p>",
+    '<p>Do not pay</p><input value="Pay account 999">',
+    '<p dir="rtl">Do not pay</p>',
+  ])
+    expect(email("Do not pay", html)).toEqual([
+      ["Message", "Do not pay"],
+      [
+        "HTML message",
+        "Same words, but pictures, styling or hidden parts can make it look different.\n\nDo not pay",
+      ],
+    ]);
+  // Broken or crafted markup still builds its card quickly.
+  for (const html of [
+    '<p style="'.repeat(18_000),
+    "<p ".repeat(60_000),
+    `<p ${"class=1 ".repeat(20_000)}>Hi</p>`,
+    `<p style="margin:${" ".repeat(150_000)}(">Hi</p>`,
+  ]) {
+    const started = performance.now();
+    email("Hi", html);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  }
+});
+
 test("a wrapped message, HTML text, events and places read plainly", () => {
   expect(
     rows({

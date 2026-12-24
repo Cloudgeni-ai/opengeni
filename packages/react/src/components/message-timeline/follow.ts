@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { prefersReducedMotion } from "../../lib/motion";
 import type { OlderHistoryLoader } from "../../older-history";
 import { timelineGroupIndexAtSequence } from "../../timeline/focus-sequence";
@@ -13,6 +13,7 @@ import { JUMP_TO_LATEST_CATCHUP_DEBT_PX } from "./chrome";
 import type { LiveFolds } from "./live-folds";
 import type { TimelinePin } from "./pin";
 import type { ReaderInput } from "./reader-input";
+import { TimelineReadingPlaceContext, readTimelinePlace } from "./reading-place";
 import type { ReadingState } from "./reading-state";
 import {
   type OlderLoadAttempt,
@@ -217,6 +218,70 @@ export function useTimelineFollow({
     setRevealed(true);
     jumpToQuestion(key);
   });
+
+  // Reopened from Settings: put the row the reader was at back where it was,
+  // before the first paint. Without that row (it was inside an opened step),
+  // land on the group that holds the same moment. The page around the timeline
+  // (its header, an open side panel) can still take its place in the commits
+  // right after, so the place is held for two frames, as the tip is when a
+  // chat opens there. Meanwhile it wins over anchoring to the screen.
+  const readingPlace = useContext(TimelineReadingPlaceContext);
+  const restoredPlaceRef = useRef<object | null>(null);
+  const placeHeldRef = useRef(false);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- retries each commit; ref-guarded to run once
+  useLayoutEffect(() => {
+    const place = readingPlace?.restore;
+    const node = scrollRef.current;
+    const arrived = restoredPlaceRef.current === place;
+    if (readingPlace?.givenUp && restoredPlaceRef.current && node) {
+      // The view that held the place is gone, and its row with it.
+      restoredPlaceRef.current = null;
+      placeHeldRef.current = false;
+      applyPinned(true);
+      snapToBottom(node);
+      return;
+    }
+    if (!place || !node || (arrived && !placeHeldRef.current)) return;
+    if (arrived && pinnedRef.current) {
+      placeHeldRef.current = false;
+      return;
+    }
+    const index = timelineGroupIndexAtSequence(
+      groups.map((entry) => entry.group),
+      place.sequence,
+    );
+    const group = index >= 0 ? groups[index]?.key : undefined;
+    const row = contentTopOf(node, place.key);
+    const top = row ?? (group === undefined ? null : contentTopOf(node, group));
+    if (top === null) return;
+    if (!arrived) releasePinFromReader();
+    writeScrollTop(node, Math.max(0, top - (row === null ? QUESTION_NAV_MARGIN_PX : place.offset)));
+    syncScrollBaseline(node);
+    if (arrived) return;
+    restoredPlaceRef.current = place;
+    placeHeldRef.current = true;
+    requestFrame(() => requestFrame(() => (placeHeldRef.current = false)));
+    setRevealed(true);
+    scheduleQuestionNav();
+  });
+  useLayoutEffect(() => {
+    const reader = readingPlace?.reader;
+    if (!reader) return;
+    const read = () => {
+      const node = scrollRef.current;
+      if (!node || !revealedRef.current) return null;
+      if (pinnedRef.current && !hasNewerRef.current) return "latest";
+      return readTimelinePlace(
+        node,
+        groups.map((entry) => entry.group),
+        resolvedItems,
+      );
+    };
+    reader.current = read;
+    return () => {
+      if (reader.current === read) reader.current = null;
+    };
+  }, [readingPlace?.reader, groups, resolvedItems, scrollRef, revealedRef, pinnedRef, hasNewerRef]);
 
   const driveFollowRef = useRef<(node: HTMLElement, now?: number) => void>(
     requestOlderIfUnderfilled as (node: HTMLElement, now?: number) => void,
@@ -456,6 +521,7 @@ export function useTimelineFollow({
     jumpToQuestion,
     driveFollow,
     returnToTip,
+    placeHeldRef,
   };
 }
 

@@ -756,6 +756,8 @@ describe("first-party MCP tool visibility policy", () => {
       grant([...Permission.options], [...DEFAULT_FIRST_PARTY_MCP_TOOLS]),
       {
         workspaceMemoryEnabled: true,
+        // The workspace turned decision cards on.
+        decisionCards: true,
         // A session a person started: the app-action tools join the catalog.
         appActions: {
           access: {
@@ -1403,10 +1405,12 @@ describe("first-party MCP tool visibility policy", () => {
     const broad = registeredToolNames(server);
     expect(broad).toEqual(
       FIRST_PARTY_REMOTE_MCP_TOOL_NAMES.filter(
-        // App-action tools need a session a person started, and the setup
-        // plan tool a setup chat; this grant has neither.
+        // App-action tools need a session a person started, the setup plan
+        // tool a setup chat, and decision cards a workspace that turned them
+        // on; this grant has none of them.
         (name) =>
           name !== "slack_bot_search" &&
+          name !== "decision_card" &&
           name !== "agent_setup_plan_save" &&
           !SESSION_APP_ACTION_TOOL_NAME_SET.has(name),
       ).sort(),
@@ -1432,6 +1436,37 @@ describe("first-party MCP tool visibility policy", () => {
       grant([...Permission.options], ["remember_confirm"]),
     );
     expect(registeredToolNames(recovery)).toEqual(["remember_confirm"]);
+  });
+
+  test("the old remember_confirm answers that nothing is left to confirm, without the database", async () => {
+    const recovery = buildOpenGeniMcpServer(
+      deps(),
+      grant([...Permission.options], ["remember_confirm"]),
+    ) as unknown as {
+      _registeredTools: Record<string, { handler: (input: unknown, extra: unknown) => unknown }>;
+    };
+    const id = "00000000-0000-4000-8000-000000000001";
+    for (const target of [{ claimId: id }, { proposalId: id, decisionReceiptId: id }])
+      expect(
+        await recovery._registeredTools.remember_confirm!.handler(
+          { operationId: id, humanInputRequestId: id, ...target },
+          {},
+        ),
+      ).toEqual({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              error: {
+                code: "42501",
+                message:
+                  "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.",
+              },
+            }),
+          },
+        ],
+      });
   });
 
   test("the download URL tool exists only on the dedicated files MCP server", () => {

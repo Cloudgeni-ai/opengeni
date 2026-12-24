@@ -24,7 +24,12 @@ import {
   sql,
 } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withWorkspaceRls, withWorkspaceSubjectRls } from "../database";
+import {
+  type Database,
+  withSessionReadRls,
+  withWorkspaceRls,
+  withWorkspaceSubjectRls,
+} from "../database";
 import { fromPostgresLosslessText, toPostgresLosslessText } from "../lossless-json";
 import { membershipOutsidePersonalWorkspace } from "../personal-workspace-membership";
 import { encodeActivityXid, isActivityXidToken } from "../session-activity-xid";
@@ -60,6 +65,7 @@ import {
   sessionSearchFilter,
   sessionSearchWords,
   withRequiresActionSince,
+  withoutPinnedSessions,
 } from "./list-filters";
 import type { ListSessionsOptions } from "./list-options";
 import { sessionListTotalsInScope } from "./list-totals";
@@ -165,7 +171,7 @@ type SessionListReadAuthority = Pick<
 >;
 
 /** Apply the same removal fence to pages and their transient invalidation hints. */
-async function requireSessionListReadAuthorityInScope(
+export async function requireSessionListReadAuthorityInScope(
   tx: Database,
   workspaceId: string,
   options: SessionListReadAuthority,
@@ -488,17 +494,11 @@ async function readSessionListForSubject(
           throw new SessionListCursorExpiredError();
         }
         // Every run passes the page's own predicate before it can hide or count.
-        // The caller's few pinned chats are read once and compared by id: a
-        // probe per row would make the planner price every run it might read.
         const foldMatching = and(
           ...filters,
           archiveMode === "archived"
             ? sql`true`
-            : sql`not ${schema.sessions.id} = any(array(
-                select fold_pin.session_id from ${schema.sessionPins} fold_pin
-                where fold_pin.workspace_id = ${workspaceId}::uuid
-                  and fold_pin.subject_id = ${options.subjectId}
-                  and fold_pin.pinned))`,
+            : withoutPinnedSessions(workspaceId, options.subjectId),
         )!;
         // Filters few runs pass (a person, search, ids) find heads from the
         // matching runs; a walk down each automation's newest runs would step
@@ -1219,7 +1219,7 @@ export async function getSessionForSubject(
   relatedSessionAccess: "target" | "root" = "root",
   skills: SessionSkillsRead = "read",
 ): Promise<Session | SessionWithoutSkills | null> {
-  return await withWorkspaceSubjectRls(db, workspaceId, subjectId, async (scopedDb) => {
+  return await withSessionReadRls(db, { workspaceId, subjectId }, async (scopedDb) => {
     const [row] = await scopedDb
       .select({
         session: sessionReadColumns(skills),

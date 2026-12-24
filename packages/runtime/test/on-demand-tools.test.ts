@@ -343,6 +343,24 @@ for (const [name, scenario] of Object.entries(scenarios)) {
   }
 }
 
+test("each agent instance keeps one object per listed tool through its turn", async () => {
+  const built = await builtAgent(false);
+  try {
+    const clone = built.agent.clone({});
+    const step = await list(clone);
+    const next = await list(clone);
+    const original = await list(built.agent);
+    expect([...next.keys()]).toEqual([...step.keys()]);
+    for (const [name, tool] of next) {
+      expect(tool).toBe(step.get(name)!);
+      // Approval state belongs to one instance, so its tools do too.
+      expect(tool).not.toBe(original.get(name)!);
+    }
+  } finally {
+    await built.prepared.close();
+  }
+});
+
 for (const transport of ["codex_native", "openai_native", "generic_dispatch"] as const) {
   test(`${transport}: a whole turn sends the same requests and builds only what it uses`, async () => {
     const turns: string[] = [];

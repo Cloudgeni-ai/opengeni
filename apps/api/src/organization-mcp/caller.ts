@@ -83,6 +83,12 @@ export type OrganizationActionContext = {
    * reaches only members-only apps. Trusted server state only.
    */
   outsideAgent?: OutsideAgentReach;
+  /**
+   * The caller is a person acting from their own chat, not a credential they
+   * limited to selected workspaces.
+   * Trusted server state only.
+   */
+  personInChat?: boolean;
   /** The connection's own settings, for a caller that signed in (not a key). */
   connection?: {
     id: string;

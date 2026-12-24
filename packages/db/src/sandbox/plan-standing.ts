@@ -40,7 +40,8 @@ export const SELF_SERVE_ACCOUNT_SOURCES: readonly string[] = [
  * - otherwise its plan key (a paid plan only while active, trialing or past
  *   due), `none` without a plan row;
  * - `restricted` for a Free or plan-less organization whose promotion
- *   decision is `held` or `denied`, while promotion enforcement is on, or
+ *   decision is `held` or `denied`, or an automatic hold that still asks for a
+ *   card (`cardRequested`), while promotion enforcement is on, or
  *   whose acting person owns or administers such an organization
  *   (`linkedRestricted`), unless it bought credit (a top-up) or ever had a
  *   paid subscription;
@@ -68,8 +69,14 @@ export type SandboxPlanStanding = {
   /** Bought credit (a top-up) or ever had a paid subscription. Never
    * restricted or suspended. */
   paidHistory: boolean;
-  /** Its own promotion decision is held or denied while enforcement is on. */
+  /** Its own promotion decision is held or denied while enforcement is on. An
+   * automatic hold that asks for a card counts as held until it is cleared. */
   ownDecision: "held" | "denied" | null;
+  /** The decision is an automatic hold that the owner's verified card clears
+   * (migration 2161), and `unrestrictedTier` is the tier it then has. The
+   * organization is restricted meanwhile; resolveSandboxComputeStanding asks
+   * for the card instead of refusing outright. */
+  cardRequested: { unrestrictedTier: string } | null;
   /** Whether that decision follows the person into the other organizations
    * they own or administer. A detector hold on an additional organization
    * (the rapid or linked rule, or a signup rule) holds only that
@@ -181,6 +188,7 @@ export async function resolveSandboxPlanStanding(
       paidHistory: false,
       ownDecision: null,
       ownDecisionFollowsPerson: false,
+      cardRequested: null,
       suspended: false,
       organizationCreatedAt,
     };
@@ -196,10 +204,16 @@ export async function resolveSandboxPlanStanding(
   const paidHistory =
     row?.stripe_subscription === true ||
     ((tier === "free" || tier === "none") && (await organizationPurchasedCredit(tx, accountId)));
+  const asksForCard =
+    row?.enforcement === true &&
+    row.decision === "verification_required" &&
+    row.decision_actor === "service:promotion-detector";
   const ownDecision =
     row?.enforcement === true && (row?.decision === "held" || row?.decision === "denied")
       ? row.decision
-      : null;
+      : asksForCard
+        ? "held"
+        : null;
   const ownDecisionFollowsPerson =
     ownDecision !== null &&
     !(
@@ -219,6 +233,11 @@ export async function resolveSandboxPlanStanding(
       paidHistory,
       ownDecision,
       ownDecisionFollowsPerson,
+      cardRequested: asksForCard
+        ? {
+            unrestrictedTier: tier === "free" && row.young === true ? SANDBOX_NEW_PLAN_TIER : tier,
+          }
+        : null,
       suspended: ownDecision === "denied",
       organizationCreatedAt,
     };
@@ -229,6 +248,7 @@ export async function resolveSandboxPlanStanding(
       paidHistory,
       ownDecision,
       ownDecisionFollowsPerson,
+      cardRequested: null,
       suspended: false,
       organizationCreatedAt,
     };
@@ -238,6 +258,7 @@ export async function resolveSandboxPlanStanding(
     paidHistory,
     ownDecision,
     ownDecisionFollowsPerson,
+    cardRequested: null,
     suspended: false,
     organizationCreatedAt,
   };

@@ -1395,6 +1395,29 @@ export async function publishDurableSessionEvents(
   observeSince(observe?.onPublish, publishStartedAt, appended.length);
 }
 
+/**
+ * Best-effort live fanout of already durable events that may belong to several
+ * sessions of a workspace, such as the commands a lost sandbox ended. Durable
+ * catch-up remains the source of truth, so failures are only reported.
+ */
+export async function publishDurableEventsBySession(
+  bus: Pick<EventBus, "publish"> | null | undefined,
+  workspaceId: string,
+  events: readonly SessionEvent[] | undefined,
+  onError: (error: unknown) => void = () => undefined,
+): Promise<void> {
+  if (!bus || !events?.length) return;
+  for (const sessionId of new Set(events.map((event) => event.sessionId))) {
+    await bus
+      .publish(
+        workspaceId,
+        sessionId,
+        events.filter((event) => event.sessionId === sessionId),
+      )
+      .catch(onError);
+  }
+}
+
 /** Best-effort fanout for a workspace-control event already committed in PostgreSQL. */
 export async function publishDurableWorkspaceControlEvent(
   bus: EventBus,

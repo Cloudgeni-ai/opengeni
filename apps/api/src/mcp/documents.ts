@@ -5,9 +5,10 @@ import {
   KNOWLEDGE_READ_MAX_CHARS,
   readKnowledgeContent,
   searchKnowledgeEntries,
+  withheldFromTurnPerson,
 } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
-import { KnowledgeSearchToolRequest } from "@opengeni/contracts";
+import { type AccessGrant, KnowledgeSearchToolRequest } from "@opengeni/contracts";
 import type { DocumentServices } from "@opengeni/documents";
 import {
   getKnowledgeEntry,
@@ -20,6 +21,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Observability } from "@opengeni/observability";
 import * as z from "zod/v4";
 import { FirstPartyMcpServer } from "./database-tool-failure";
+import { turnPersonToolRefusal } from "./tool-refusal";
 import {
   observeKnowledgeRead,
   observeKnowledgeSearch,
@@ -58,6 +60,8 @@ export function buildDocumentsMcpServer(
     knowledge: KnowledgeContext;
     settings?: Settings;
     observability?: (Pick<Observability, "error"> & Partial<KnowledgeMetricsSink>) | undefined;
+    /** The caller's grant, when a call must still be checked as it runs. */
+    grant?: AccessGrant;
   },
 ): McpServer {
   const context = options.knowledge;
@@ -68,9 +72,18 @@ export function buildDocumentsMcpServer(
       : undefined;
   if (context.accountId !== accountId || context.workspaceId !== workspaceId)
     throw new Error("Knowledge gateway authority mismatch");
+  const { grant } = options;
   const server = new FirstPartyMcpServer(
     { name: "opengeni-knowledge", version: "2.0.0" },
     options.observability,
+    workspaceId,
+    () =>
+      grant
+        ? turnPersonToolRefusal(
+            grant,
+            withheldFromTurnPerson(grant, "documents:search") ? "documents:search" : null,
+          )
+        : null,
   );
   server.registerTool(
     "knowledge_search",

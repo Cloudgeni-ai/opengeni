@@ -4,8 +4,11 @@ import { inboxBadgeCount, inboxResponseAttention } from "@opengeni/sdk/inbox-att
 
 import { actOnInboxItem } from "./inbox-actions";
 import { bannerText, diffInbox, notificationPlan, type InboxAction } from "./inbox-model";
+import { within } from "./within";
 
 const POLL_MS = 30_000;
+/** A read that takes longer is given up, so the next poll reads again. */
+const READ_TIMEOUT_MS = 30_000;
 
 export interface InboxNotifierDeps {
   /** Signed-in accounts, with a label when there are several. */
@@ -17,6 +20,7 @@ export interface InboxNotifierDeps {
   unauthorized(accountId: string): void;
   /** What waits on the person across accounts. */
   setBadge(count: number): void;
+  readTimeoutMs?: number;
 }
 
 interface AccountInbox {
@@ -85,15 +89,21 @@ export class InboxNotifier {
   }
 
   private async read(accountId: string, label: string | null): Promise<void> {
-    const client = await this.deps.client(accountId);
-    if (!client) return;
+    let client: OpenGeniClient | null = null;
     let inbox: Awaited<ReturnType<OpenGeniClient["listInbox"]>>;
     try {
-      inbox = await client.listInbox();
+      client = await this.deps.client(accountId);
+      if (!client) return;
+      inbox = await within(this.deps.readTimeoutMs ?? READ_TIMEOUT_MS, client.listInbox());
     } catch (caught) {
-      if ((caught as { status?: number }).status === 401) this.deps.unauthorized(accountId);
+      if ((caught as { status?: number }).status !== 401) return;
+      // Signed out, or signed in again, while the read was under way: not this credential.
+      const current = await this.deps.client(accountId).catch(() => null);
+      if (current && current === client) this.deps.unauthorized(accountId);
       return;
     }
+    // Signed out while the read was under way: nothing of it comes back.
+    if (!this.deps.accounts().some((account) => account.id === accountId)) return;
     const state = this.inboxes.get(accountId) ?? { seen: null, badge: 0, banners: new Map() };
     this.inboxes.set(accountId, state);
     const diff = diffInbox(state.seen, inbox, Date.now());
@@ -140,9 +150,9 @@ export class InboxNotifier {
   }
 
   private async act(accountId: string, item: InboxEntry, action: InboxAction): Promise<void> {
-    const client = await this.deps.client(accountId);
     let handled = false;
     try {
+      const client = await this.deps.client(accountId);
       handled = client ? await actOnInboxItem(client, item, action) : false;
     } catch {
       handled = false;

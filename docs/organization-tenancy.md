@@ -705,7 +705,11 @@ capability with a fixed schema-plus-`pg_catalog` search path, PUBLIC execution
 revoked, and explicit `opengeni_app` EXECUTE. Its transaction-local RLS marker,
 exact account/subject binding to the existing managed-human owner membership,
 deterministic workspace identity, control-row validation, and row lock make
-first, repeated, and concurrent provisioning converge. Suspended or revoked
+first, repeated, and concurrent provisioning converge. For the local person who
+is already set up it makes the same checks without a row lock and writes nothing
+(migration 2182): with local access every unsigned request makes this call for
+that one person, and the requests must not wait for each other. A managed person
+always takes the locks, since that path also refuses during a deletion. Suspended or revoked
 memberships, foreign accounts, wrong subjects/workspaces, an unexpected
 persisted workspace membership on the personal workspace, and malformed
 subjects fail closed. The app
@@ -792,7 +796,9 @@ The managed-human API surface is:
   also waits for work in private chats the administrator can't open; and
 - `GET|PATCH /v1/organizations/:organizationId/retention-policy`.
 
-Workspace deletion is a hard delete, not an archive or retirement command.
+Workspace deletion is a hard delete, not an archive or retirement command. The
+workspace's stored files go with it, shortly after the commit; a person's
+private files stay ([Site Data](site-data.md#workspace-deletion)).
 Both workspace DELETE routes return `409` when retained audit or other linked
 records prevent deletion; the transaction rolls back and no external schedule
 cleanup runs. Keep that workspace and use the existing key-revocation,
@@ -1548,7 +1554,7 @@ inline MCP servers stayed Admin-only after 0555.
 Migration 0865 makes Member a full teammate. It adds `stream:control`,
 `terminal:attach`, `codemode:call`, `files:write` (edit a session's live
 filesystem), `connections:write` (connect one's own Gmail, Slack, GitHub, Drive
-or model subscriptions; it includes `connections:personal`, below), `mcp_servers:attach` (session MCP servers),
+or model subscriptions; it includes `connections:personal`, for one's own accounts only), `mcp_servers:attach` (session MCP servers),
 `rigs:manage` (create and edit Sandbox Environments, which are versioned) and
 `enrollments:read` (see and pick Connected Machines). A Member also manages any
 Site they can see (Site Data, Site SQL, publication settings, takedown and
@@ -1614,6 +1620,73 @@ Grants and revocations of one's own access write the same receipts and
 still never manage human workspace membership: these routes require a managed
 human session (or an agent acting as that person), and the key keeps only its
 existing external-member administration. Personal workspaces stay owner-only.
+
+A custom set may hold the two narrow permissions that cover only a person's
+own things: `connections:personal` (their own connected accounts) and
+`secrets:personal` (their own Only me logins). `connections:write` and
+`secrets:write` include them. Migration
+`2159_member_permissions_for_own_things.sql` (rolling) adds both, and
+`secrets:use`, to the names a stored custom set may hold; no stored set
+changes.
+
+Organization keys, personal keys, MCP connections and trusted issuers store what
+was chosen, without a narrow name that a broad one in the same set includes;
+`readStoredOrganizationAccessPolicy` adds it when the row is read, and ignores a
+name it doesn't know. An older release refuses a set with an unknown name, and
+during a rollout it reads the same rows. A set where a narrow name was chosen
+without its broad one does store that name.
+
+#### What a turn may do for its person
+
+A chat keeps the permission set it started with (`firstPartyMcpPermissions`,
+or the defaults), and its tool list never changes because of the person. What
+each call may do does: every request an agent makes to Opengeni is checked
+against what the person its turn works for may do in the workspace at that
+moment. Narrowing or widening someone's access therefore applies to the next
+call of a running chat and to the next run of a schedule, and starting a chat
+gives nobody a permission they lack.
+
+- The person is the turn's initiating human, or the subject that started it.
+  Their workspace membership is read in the same statement that proves the
+  attempt is live, so the check adds no read to a call.
+- A person who has left the workspace holds nothing, whatever a leftover
+  membership row says: removed from it, or suspended or offboarded by the
+  organization (`privateSubjectSql`, the same rule that closes their private
+  things to the turn). The organization's record of a person is
+  never deleted while the organization exists, so somebody who left can't be
+  mistaken for one of the two people below who never had a membership.
+- Two people have no membership and keep the chat's own permissions: an external
+  user in their own Personal workspace, and a person known only from a host's
+  signed token, whose access that host decides.
+- A child chat or schedule that an agent makes inherits the agent's own
+  permissions, not the person's limit of that moment (`permissionsToHandOn`).
+  The limit applies again at each call the child or the run makes, so access
+  that is given back works there too. Permissions the agent names itself are
+  still checked against what the person may do now.
+- A refused call does nothing. It answers what the person may not do and that a
+  workspace admin can change it, or, for a person who has left, that somebody
+  with access must send a message in the chat to continue the work.
+- Work that goes on after its person left, such as a goal in a colleague's chat,
+  therefore can't start a child chat in their name either.
+- `goal_complete`, `goal_pause` and `wait_for_input` always work, so a chat can
+  still stop cleanly.
+- Resolving a secret in a command follows the person's `secrets:use` as before.
+- A turn that works for no person (an API key, a service, an unlinked Slack or
+  Teams person, a visitor of a public Site) keeps the chat's own permissions.
+- An external user whose membership holds exactly the SDK's defaults (with or
+  without `connections:personal`) keeps the chat's own permissions too: the
+  defaults say how that user chats, and the host chose what the agent may do.
+  Any other permission list was chosen for that user and applies. This leaves
+  one gap: such a user reaches whatever the chat's own permissions allow, for
+  example `secrets:write` in a chat that holds it. A product that wants its
+  users limited gives each of them a list of its own (`memberPermissions`, or
+  `updateExternalWorkspaceMember` for people added earlier); even one more or
+  one fewer permission than the defaults is enough.
+- Calls to connected third-party tools don't pass through a first-party
+  permission; they follow the connection's own access.
+
+`limitGrantToTurnPerson` in `packages/core/src/access/turn-person.ts` is the
+one place that decides this.
 
 Create, rename, grant, and revoke are operation-id idempotent. Renames and
 access replacement/removal are exact-timestamp CAS fenced. Immutable FORCE-RLS
@@ -1714,15 +1787,38 @@ whose access is one workspace. Such a token's `api_keys:manage` and
 for workspace keys), so it gives no key those powers. An agent or personal key
 acting as such a person also stays within its own access setting. A change never takes away what the
 key already had, but it can't reach further than before, so renaming or
-narrowing a key always works. If the key's access (or its holder's role)
+narrowing a key works, unless the caller is itself limited to selected
+workspaces and the key reaches others. If the key's access (or its holder's role)
 changes while the server checks an update, the update is refused with 409;
 retrying it checks again. The refusal (403)
 names what was withheld. Anything holding the owner's literal `account:admin`
 (the owner signed in, and agents given the owner's administration, which
-setup flows use to mint full keys) and organization keys are unaffected; the
-owner's personal key or connected agent without it stays within its own
-access setting: an explicit key keeps its exact policy
+setup flows use to mint full keys) gives any permission, but an agent or
+personal key limited to selected workspaces gives it only to keys for those
+workspaces, never a full key. An organization key changes other keys the same
+way: one limited to selected workspaces changes only keys that stay in them. The
+owner's personal key or connected agent without `account:admin` stays within
+its own access setting: an explicit key keeps its exact policy
 ceiling, and a full key holds key administration only the owner gives.
+
+A credential limited to selected workspaces (an organization key, a personal
+key or a connected agent) stays inside them on organization routes too
+(`credentialWorkspaceLimit` in `@opengeni/core`). It changes only what reaches
+no further than those workspaces, both before and after the change: webhooks,
+credential providers, connectors, model connection access, organization vaults,
+the Slack and Teams bots' reach, organization API keys and service accounts. It
+may always rename, narrow or revoke itself. A limited personal key or agent also
+manages only those workspaces, their members and budgets, and invites people
+only to them, as members. Console, tool servers, moving running chats,
+organization membership, and saving organization Skills and documents cover every
+workspace, so they need a credential for every workspace. A person signed in,
+and a change they confirm in their own chat, are not limited this way. A chat
+message sent with a limited credential passes on neither app-action changes nor
+organization administration.
+
+Organization settings that aren't about which workspaces something reaches
+(name, retention, privacy, residency, single sign-on, model providers) follow
+organization administration alone, as does saving organization Knowledge entries.
 
 A chat agent's token carries the chat's permissions to organization routes
 too, so organization powers in a chat's agent permissions (`account:read`,
@@ -1862,14 +1958,22 @@ ended with `authority_revoked`; their connections close and the durable workflow
 wake makes teardown repairable. Afterwards, an agent's message or Steer sent for
 them is refused, like a message of their own: it is new direction in their name.
 Work already accepted that still names them, such as a child's result or a goal
-in a colleague's chat, runs without their own connections.
+in a colleague's chat, runs without their own connections and
+[may do nothing in Opengeni](#what-a-turn-may-do-for-its-person), so it can't
+start a child chat in their name.
 A waiting message of theirs, or a goal in their own private chat, that an earlier
-release failed to stop is refused when a turn would start (migration 2142).
+release failed to stop is refused when a turn would start (migration 2142). So
+is the first message of a child chat that a process of an earlier release still
+started for them during a rollout: that chat needs attention.
 Session, workspace-control, combined live, and interaction SSE connections
 re-resolve the current human access projection before every emitted frame and
 also on the bounded idle timer. A buffered or replayed event therefore fails
 closed after suspension or offboarding instead of retaining the grant captured
 when the HTTP request began.
+A chat that lost a turn this way and has no active one is `queued` while
+somebody else's turn waits there, else `idle` (migration 2170), and records
+`session.status.changed` when that is a change. Offboarding and removal from a
+workspace do the same.
 Reactivation restores only active organization and personal-workspace access,
 never old grants.
 Removing one workspace membership (migration 0278) is the same canonical

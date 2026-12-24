@@ -81,6 +81,8 @@ shared collection, table and shared file. Returns `{ package, filename, notExpor
   tables with blob values through SQL `INSERT` statements with `X'…'`
   literals, in calls under the import size limit; a row the import refuses is
   reported in `notInstalled`.
+- **Generated columns.** Demo rows leave them out; the installed app's database
+  computes them again.
 
 ## Install
 

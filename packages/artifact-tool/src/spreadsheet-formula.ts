@@ -331,10 +331,10 @@ export function referencesInFormula(formula: string): FormulaReference[] {
 export function translateFormula(formula: string, rowDelta: number, colDelta: number): string {
   assertFormulaByteLimit(formula, DEFAULT_FORMULA_LIMITS.maxFormulaBytes);
   const translated = mapFormulaCode(formula, (code) =>
-    code.replace(
-      /(^|[^A-Za-z0-9_.])((?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?![A-Za-z0-9_.(])/g,
+    translateWholeLines(code, rowDelta, colDelta).replace(
+      /(^|[^A-Za-z0-9_.[])((?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?![A-Za-z0-9_.(])/g,
       (
-        _full,
+        full,
         leading: string,
         sheetPrefix: string | undefined,
         absoluteCol: string,
@@ -342,6 +342,7 @@ export function translateFormula(formula: string, rowDelta: number, colDelta: nu
         absoluteRow: string,
         rowText: string,
       ) => {
+        if (!isColumnName(colName)) return full;
         const col = columnNameToIndex(colName);
         const row = Number(rowText) - 1;
         const nextCol = absoluteCol ? col : col + colDelta;
@@ -360,6 +361,37 @@ export function translateFormula(formula: string, rowDelta: number, colDelta: nu
   );
   assertFormulaByteLimit(translated, DEFAULT_FORMULA_LIMITS.maxFormulaBytes);
   return translated;
+}
+
+/** `YTD1` looks like a cell but is past the last column (`XFD`), so it is a defined name. */
+function isColumnName(letters: string): boolean {
+  return letters.length < 3 || letters.toUpperCase() <= "XFD";
+}
+
+/** Move whole-column (`A:C`) and whole-row (`1:3`) references. */
+function translateWholeLines(code: string, rowDelta: number, colDelta: number): string {
+  return code.replace(
+    /(^|[^A-Za-z0-9_.$'[])(?:(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*):(\$?)([1-9]\d*))(?![A-Za-z0-9_.$(!:])/g,
+    (full, leading: string, ...groups: Array<string | undefined>) => {
+      const [startColLock, startCol, endColLock, endCol, startRowLock, startRow, endRowLock] =
+        groups;
+      if (startCol && endCol) {
+        if (!isColumnName(startCol) || !isColumnName(endCol)) return full;
+        const start = columnNameToIndex(startCol) + (startColLock ? 0 : colDelta);
+        const end = columnNameToIndex(endCol) + (endColLock ? 0 : colDelta);
+        if (Math.min(start, end) < 0 || Math.max(start, end) >= EXCEL_MAX_COLUMNS) {
+          return `${leading}#REF!`;
+        }
+        return `${leading}${startColLock}${columnIndexToName(start)}:${endColLock}${columnIndexToName(end)}`;
+      }
+      const start = Number(startRow) + (startRowLock ? 0 : rowDelta);
+      const end = Number(groups[7]) + (endRowLock ? 0 : rowDelta);
+      if (Math.min(start, end) < 1 || Math.max(start, end) > EXCEL_MAX_ROWS) {
+        return `${leading}#REF!`;
+      }
+      return `${leading}${startRowLock}${start}:${endRowLock}${end}`;
+    },
+  );
 }
 
 export function formulaFromR1C1(formula: string, anchor: CellAddress): string {
@@ -884,6 +916,8 @@ function numbers(values: Evaluated[]): number[] {
   for (const value of flatten(values)) {
     if (isFormulaError(value)) throw new FormulaFault(value);
     if (value === null || typeof value === "boolean") continue;
+    // `Number("")` is 0, but a cell holding only blank text isn't a number.
+    if (typeof value === "string" && value.trim() === "") continue;
     const number = value instanceof Date ? numeric(value) : Number(value);
     if (Number.isFinite(number)) output.push(number);
   }
@@ -897,30 +931,51 @@ function text(value: Scalar, budget: FormulaEvaluationBudget): string {
   return boundedText(result, budget.limits.maxResultStringChars);
 }
 
+function textCharacters(value: Evaluated | undefined, budget: FormulaEvaluationBudget): string[] {
+  return Array.from(text(scalar(value ?? null), budget));
+}
+
+/** A whole character count or position; Excel drops the fraction. */
+function integer(value: Evaluated): number {
+  return Math.trunc(numeric(value));
+}
+
+function characterCount(value: Evaluated): number {
+  const count = integer(value);
+  if (count < 0) throw new FormulaFault("#VALUE!");
+  return count;
+}
+
 function truthy(value: Evaluated): boolean {
   const item = scalar(value);
   if (isFormulaError(item)) throw new FormulaFault(item);
   return Boolean(item);
 }
 
+function sameValue(a: Scalar, b: Scalar): boolean {
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  if (typeof a === "string" && typeof b === "string") return a.toLowerCase() === b.toLowerCase();
+  return a === b;
+}
+
 function compare(a: Scalar, b: Scalar, operator: string): boolean {
   if (isFormulaError(a)) throw new FormulaFault(a);
   if (isFormulaError(b)) throw new FormulaFault(b);
-  const left = a instanceof Date ? a.getTime() : typeof a === "string" ? a.toLowerCase() : a;
-  const right = b instanceof Date ? b.getTime() : typeof b === "string" ? b.toLowerCase() : b;
+  if (operator === "=" || operator === "<>") {
+    return sameValue(a, b) === (operator === "=");
+  }
+  const bothText = typeof a === "string" && typeof b === "string";
+  const left = bothText ? a.toLowerCase() : numeric(a);
+  const right = bothText ? b.toLowerCase() : numeric(b);
   switch (operator) {
-    case "=":
-      return left === right;
-    case "<>":
-      return left !== right;
     case "<":
-      return (left as number) < (right as number);
+      return left < right;
     case ">":
-      return (left as number) > (right as number);
+      return left > right;
     case "<=":
-      return (left as number) <= (right as number);
+      return left <= right;
     case ">=":
-      return (left as number) >= (right as number);
+      return left >= right;
     default:
       return false;
   }
@@ -955,7 +1010,7 @@ function callFunction(name: string, args: Evaluated[], budget: FormulaEvaluation
     case "COUNT":
       return numericArgs().length;
     case "COUNTA":
-      return flatten(args).filter((value) => value !== null && value !== "").length;
+      return flatten(args).filter((value) => value !== null).length;
     case "IF":
       return truthy(args[0] ?? false) ? (args[1] ?? true) : (args[2] ?? false);
     case "IFERROR": {
@@ -963,11 +1018,11 @@ function callFunction(name: string, args: Evaluated[], budget: FormulaEvaluation
       return isFormulaError(value) ? (args[1] ?? null) : value;
     }
     case "AND": {
-      const values = args.map(truthy);
+      const values = flatten(args).map(truthy);
       return values.every(Boolean);
     }
     case "OR": {
-      const values = args.map(truthy);
+      const values = flatten(args).map(truthy);
       return values.some(Boolean);
     }
     case "NOT":
@@ -1010,14 +1065,20 @@ function callFunction(name: string, args: Evaluated[], budget: FormulaEvaluation
         .trim()
         .replace(/\s+/g, " ");
     case "LEFT":
-      return text(scalar(args[0] ?? null), budget).slice(0, numeric(args[1] ?? 1));
-    case "RIGHT":
-      return text(scalar(args[0] ?? null), budget).slice(-numeric(args[1] ?? 1));
-    case "MID":
-      return text(scalar(args[0] ?? null), budget).slice(
-        numeric(args[1] ?? 1) - 1,
-        numeric(args[1] ?? 1) - 1 + numeric(args[2] ?? 0),
-      );
+      return textCharacters(args[0], budget)
+        .slice(0, characterCount(args[1] ?? 1))
+        .join("");
+    case "RIGHT": {
+      const source = textCharacters(args[0], budget);
+      return source.slice(Math.max(0, source.length - characterCount(args[1] ?? 1))).join("");
+    }
+    case "MID": {
+      const source = textCharacters(args[0], budget);
+      const start = integer(args[1] ?? 1) - 1;
+      const count = characterCount(args[2] ?? 0);
+      if (start < 0) throw new FormulaFault("#VALUE!");
+      return source.slice(start, start + count).join("");
+    }
     case "CONCAT":
       return concatenateText(
         flatten(args).map((value) => text(value, budget)),
@@ -1035,22 +1096,30 @@ function callFunction(name: string, args: Evaluated[], budget: FormulaEvaluation
       return dateValue(args[0]).getUTCDate();
     case "INDEX": {
       const matrix = Array.isArray(args[0]) ? args[0] : [[scalar(args[0] ?? null)]];
-      const row = numeric(args[1] ?? 1) - 1;
-      const col = numeric(args[2] ?? 1) - 1;
-      return matrix[row]?.[col] ?? "#REF!";
+      const row = integer(args[1] ?? 1) - 1;
+      const col = integer(args[2] ?? 1) - 1;
+      const value = matrix[row]?.[col];
+      return value === undefined ? "#REF!" : value;
     }
     case "MATCH": {
       const wanted = scalar(args[0] ?? null);
+      if (isFormulaError(wanted)) return wanted;
+      // Only exact lookups are supported; an exact answer to another mode would be wrong.
+      if (args[2] !== undefined && integer(args[2]) !== 0) return "#N/A";
       const haystack = flatten([args[1] ?? []]);
       const index = haystack.findIndex((item) => compare(item, wanted, "="));
       return index < 0 ? "#N/A" : index + 1;
     }
     case "XLOOKUP": {
       const wanted = scalar(args[0] ?? null);
+      if (isFormulaError(wanted)) return wanted;
+      if (args[4] !== undefined && integer(args[4]) !== 0) return "#N/A";
+      if (args[5] !== undefined && integer(args[5]) !== 1) return "#VALUE!";
       const keys = flatten([args[1] ?? []]);
       const values = flatten([args[2] ?? []]);
       const index = keys.findIndex((item) => compare(item, wanted, "="));
-      return index < 0 ? scalar(args[3] ?? "#N/A") : (values[index] ?? "#N/A");
+      const value = index < 0 ? undefined : values[index];
+      return value === undefined ? scalar(args[3] ?? "#N/A") : value;
     }
     default:
       throw new FormulaFault("#NAME?");

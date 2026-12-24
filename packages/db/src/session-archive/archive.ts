@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { setDecisionCardsArchivedInTransaction } from "../decision-cards/write";
 import * as schema from "../schema";
 import {
   type Database,
@@ -257,6 +258,11 @@ export async function requestSessionArchive(
               isNull(schema.sessions.archivedAt),
             ),
           );
+        await setDecisionCardsArchivedInTransaction(tx, {
+          workspaceId: scope.workspaceId,
+          sessionIds: liveIds,
+          archived: true,
+        });
         return {
           sessionIds,
           archivedAt: now,
@@ -305,7 +311,7 @@ export async function undoSessionArchive(
         const windowEnds = root.archivedAt.getTime() + SESSION_ARCHIVE_STORE_AFTER_SECONDS * 1_000;
         if (now.getTime() > windowEnds) throw new SessionArchiveFinalError();
         // Only what this Archive marked: a sub-chat stored on its own stays so.
-        await tx
+        const restored = await tx
           .update(schema.sessions)
           .set({ archivedAt: null, archiveRequestedBy: null })
           .where(
@@ -315,7 +321,13 @@ export async function undoSessionArchive(
               eq(schema.sessions.archivedAt, root.archivedAt),
               isNull(schema.sessions.contentArchiveState),
             ),
-          );
+          )
+          .returning({ id: schema.sessions.id });
+        await setDecisionCardsArchivedInTransaction(tx, {
+          workspaceId: scope.workspaceId,
+          sessionIds: restored.map((session) => session.id),
+          archived: false,
+        });
         return true;
       }),
   );

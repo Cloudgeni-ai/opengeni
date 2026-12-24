@@ -72,6 +72,7 @@ import {
   azureOpenAIDefaultQuery,
   buildAgentCapabilities,
   buildOpenGeniAgent,
+  invokePreparedAgentTool,
   restoreInterruptedRunState,
   withMcpToolDisplayMetadata,
   HUMAN_INPUT_AGENT_DECIDES_NOTE,
@@ -84,7 +85,6 @@ import {
   configureRuntimeMetricsHooks,
   connectMcpServersInBatches,
   coreInstructions,
-  appendGitCredentialBindingInstructions,
   appendPersistentSessionSettings,
   appendSessionGoal,
   renderSessionGoalContext,
@@ -93,7 +93,6 @@ import {
   CODEMODE_PROGRAMMATIC_DIRECTIVE,
   GENESIS_TITLE_DIRECTIVE,
   hasCanonicalEditableArtifactToolSurface,
-  oneShotGenesisTitleInputFilter,
   composeRuntimeSkills,
   effectiveSkillSelectionsForAgent,
   runtimeSkillIndexForAgent,
@@ -3555,18 +3554,20 @@ describe("runtime event normalization", () => {
     });
 
     test.each([undefined, "codex_native", "generic_dispatch"] as const)(
-      "former names: a live call names the current tool; pending approval binds only its own account (%s)",
+      "former names: a live call names the current tool; an approved call runs only on its own account (%s)",
       async (lazyToolTransport) => {
         const serverId = `account-${"a".repeat(64)}`;
         const fixture = await connectorPolicyFixture({
           connectorDecision: "ask",
           serverId,
           lazyToolTransport,
+          approvedToolCallIds: ["pending-call"],
         });
         const other = await connectorPolicyFixture({
           connectorDecision: "ask",
           serverId: `account-${"b".repeat(64)}`,
           lazyToolTransport,
+          approvedToolCallIds: ["pending-call"],
         });
         try {
           const current = mcpToolWireName(serverId, "search_documents");
@@ -3596,42 +3597,19 @@ describe("runtime event normalization", () => {
             );
             expect(fixture.mcp.calls).toHaveLength(0);
 
-            // A call awaiting approval when the names changed still binds to
-            // its own tool, and only on its own account.
-            const model = new ScriptedModel([
-              {
-                output: [scriptedFunctionCall(current, { query: "example" }, "pending-call")],
-              },
-            ]);
-            const result = await runAgentStream(
-              fixture.agent.clone({ model }),
-              "Search documents",
-              fixture.settings,
-            );
-            for await (const _event of result.toStream()) {
-              /* drain to approval */
-            }
-            await result.completed;
-            expect(result.interruptions).toHaveLength(1);
-            // The state an earlier release stored: every value naming the tool
-            // carries the former name.
-            const renamed = (value: unknown): unknown =>
-              value === current
-                ? former
-                : value === JSON.stringify(["bare", current])
-                  ? JSON.stringify(["bare", former])
-                  : Array.isArray(value)
-                    ? value.map(renamed)
-                    : value && typeof value === "object"
-                      ? Object.fromEntries(
-                          Object.entries(value).map(([key, entry]) => [key, renamed(entry)]),
-                        )
-                      : value;
-            const stored = JSON.stringify(renamed(JSON.parse(result.state.toString())));
-            expect(stored).toContain(former);
-            const restored = await restoreInterruptedRunState(fixture.agent, stored);
-            expect(restored.getInterruptions()).toHaveLength(1);
-            await expect(restoreInterruptedRunState(other.agent, stored)).rejects.toThrow();
+            // A call that awaited approval when the names changed runs its own
+            // tool once approved, and only on its own account.
+            const approved = {
+              toolName: former,
+              argumentsJson: JSON.stringify({ query: "example" }),
+              callId: "pending-call",
+            };
+            await expect(
+              invokePreparedAgentTool({ agent: other.agent, ...approved }),
+            ).rejects.toThrow(`Open suffix cannot invoke missing tool ${former}`);
+            const { output } = await invokePreparedAgentTool({ agent: fixture.agent, ...approved });
+            expect(JSON.stringify(output)).toContain("example");
+            expect(fixture.mcp.calls.splice(0)).toHaveLength(1);
             expect(other.mcp.calls).toHaveLength(0);
           }
         } finally {
@@ -6425,7 +6403,7 @@ describe("runtime event normalization", () => {
     );
   });
 
-  test("the missing-title directive is not persisted across model calls", async () => {
+  test("the missing-title directive stays out of the system prompt", () => {
     const agent = buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), [], {
       sessionInstructions: "Session-scoped rule.",
       missingSessionTitleHint: true,
@@ -6435,20 +6413,6 @@ describe("runtime event normalization", () => {
     expect(GENESIS_TITLE_DIRECTIVE).toContain("topic label");
     expect(GENESIS_TITLE_DIRECTIVE).toContain("not a quote or prefix");
     expect(GENESIS_TITLE_DIRECTIVE).toContain("credentials");
-
-    const filter = oneShotGenesisTitleInputFilter();
-    const first = await filter({
-      modelData: { input: [], instructions: agent.instructions as string },
-      agent,
-      context: undefined,
-    });
-    const followUp = await filter({
-      modelData: { input: [], instructions: agent.instructions as string },
-      agent,
-      context: undefined,
-    });
-    expect(staticInstructions(first.instructions)?.endsWith(GENESIS_TITLE_DIRECTIVE)).toBe(true);
-    expect(staticInstructions(followUp.instructions)).toBe(staticInstructions(agent.instructions));
   });
 
   test("the auxiliary title request is bounded, tool-less, and normalized", async () => {
@@ -6720,27 +6684,6 @@ describe("runtime event normalization", () => {
       `BASE ${CODEMODE_PROGRAMMATIC_DIRECTIVE}`,
     );
     expect(appendCodemodeInstructions("BASE", false)).toBe("BASE");
-  });
-
-  test("multi-account Git binding discovery is model-visible only for managed sandboxes", () => {
-    const bindings = [
-      {
-        credentialBindingId: "github-work",
-        provider: "github" as const,
-        token: "token-one",
-      },
-      {
-        credentialBindingId: "github-personal",
-        provider: "github" as const,
-        token: "token-two",
-      },
-    ];
-    const instructions = appendGitCredentialBindingInstructions("BASE", bindings, "modal");
-    expect(instructions).toContain("$HOME/.opengeni/git-bindings.json");
-    expect(instructions).toContain("OPENGENI_GIT_BINDING");
-    expect(instructions).not.toContain("token-one");
-    expect(appendGitCredentialBindingInstructions("BASE", bindings, "selfhosted")).toBe("BASE");
-    expect(appendGitCredentialBindingInstructions("BASE", [bindings[0]], "modal")).toBe("BASE");
   });
 
   test("never mounts object storage for a file resource", () => {

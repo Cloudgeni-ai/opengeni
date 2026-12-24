@@ -112,9 +112,9 @@ export async function listArtifactCatalogCandidates(
       ON v.workspace_id = a.workspace_id AND v.artifact_id = a.id AND v.id = a.current_version_id
     WHERE a.account_id = ${scope.accountId}::uuid AND a.workspace_id = ${scope.workspaceId}::uuid
       AND (a.visibility = 'workspace_shared'${
-        input.siteViewer.subjectId === null
+        input.siteViewer.privateSubject === null
           ? sql``
-          : sql` OR a.owner_subject_id = ${input.siteViewer.subjectId}::text`
+          : sql` OR a.owner_subject_id = ${input.siteViewer.privateSubject}::text`
       })
       ${sourceArray ? sql`AND EXISTS (SELECT 1 FROM workspace_artifact_versions sv WHERE sv.workspace_id = a.workspace_id AND sv.artifact_id = a.id AND sv.source_session_id = ANY(${sourceArray}))` : sql``}`);
   const editableKinds = input.kinds.filter((kind) =>
@@ -136,9 +136,9 @@ export async function listArtifactCatalogCandidates(
         sql`, `,
       )})
       AND (a.visibility = 'workspace_shared'${
-        input.siteViewer.subjectId === null
+        input.siteViewer.privateSubject === null
           ? sql``
-          : sql` OR a.owner_subject_id = ${input.siteViewer.subjectId}::text`
+          : sql` OR a.owner_subject_id = ${input.siteViewer.privateSubject}::text`
       })
       ${sourceArray ? sql`AND EXISTS (SELECT 1 FROM editable_artifact_session_links l WHERE l.account_id = a.account_id AND l.workspace_id = a.workspace_id AND l.artifact_id = a.id AND l.session_id = ANY(${sourceArray}))` : sql``}`);
   if (input.kinds.includes("image"))

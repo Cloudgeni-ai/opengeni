@@ -136,6 +136,8 @@ type SocialOAuthDeps = {
   settings: Settings;
   observability?: Observability | undefined;
   providerFetch?: SocialProviderFetch | undefined;
+  /** See `McpServerOptions.onAccountUse`. */
+  onAccountUse?: ((account: string) => void) | undefined;
 };
 
 function socialProviderFetch(
@@ -578,6 +580,13 @@ async function completeSocialConnect(
   return { redirectTo: stored.returnUrl, exactReturn: true };
 }
 
+export type SocialAccess = {
+  connection: SocialConnection;
+  bundle: SocialCredentialBundle;
+  /** The stored form of `bundle`, to tell whether the connection still holds it. */
+  credentialEncrypted: string;
+};
+
 /**
  * Resolves a usable access token for a social connection, refreshing (and
  * persisting the rotated bundle) when the stored token is near expiry. Marks
@@ -587,7 +596,7 @@ async function completeSocialConnect(
 export async function freshSocialAccessToken(
   deps: SocialOAuthDeps,
   ref: { workspaceId: string; connectionId: string; subjectId?: string | null },
-): Promise<{ connection: SocialConnection; bundle: SocialCredentialBundle }> {
+): Promise<SocialAccess> {
   const { db, settings } = deps;
   const loaded = await loadSocialConnectionCredential(
     db,
@@ -606,15 +615,20 @@ export async function freshSocialAccessToken(
       `Social connection ${ref.connectionId} has no stored OAuth credential; reconnect it via the social OAuth flow`,
     );
   }
+  deps.onAccountUse?.(socialAccountKey(loaded.connection));
   const key = requireEnvironmentEncryption(settings);
   const bundle = parseSocialCredentialBundle(
     decryptEnvironmentValue(key, loaded.credentialEncrypted),
   );
   if (!socialTokenNeedsRefresh(bundle, new Date())) {
-    return { connection: loaded.connection, bundle };
+    return {
+      connection: loaded.connection,
+      bundle,
+      credentialEncrypted: loaded.credentialEncrypted,
+    };
   }
   if (!bundle.refreshToken) {
-    await markNeedsReauth(deps, ref);
+    await markNeedsReauth(deps, ref, loaded.credentialEncrypted);
     throw new Error(
       `Social connection ${ref.connectionId} token expired and no refresh token is stored; reconnect it`,
     );
@@ -655,10 +669,15 @@ export async function freshSocialAccessToken(
         decryptEnvironmentValue(key, reloaded.credentialEncrypted),
       );
       if (!socialTokenNeedsRefresh(winner, new Date())) {
-        return { connection: reloaded.connection, bundle: winner };
+        deps.onAccountUse?.(socialAccountKey(reloaded.connection));
+        return {
+          connection: reloaded.connection,
+          bundle: winner,
+          credentialEncrypted: reloaded.credentialEncrypted,
+        };
       }
     }
-    await markNeedsReauth(deps, ref);
+    await markNeedsReauth(deps, ref, loaded.credentialEncrypted);
     throw new Error(
       `Social connection ${ref.connectionId} token refresh was rejected; reconnect it (${errorMessage(error)})`,
       { cause: error },
@@ -674,26 +693,36 @@ export async function freshSocialAccessToken(
     ...(token.expiresAt ? { expiresAt: token.expiresAt } : {}),
     ...(token.scope ? { scope: token.scope } : bundle.scope ? { scope: bundle.scope } : {}),
   };
+  const credentialEncrypted = encryptEnvironmentValue(key, JSON.stringify(refreshed));
   const connection =
     (await updateSocialConnectionCredential(db, {
       workspaceId: ref.workspaceId,
       connectionId: ref.connectionId,
       ...(ref.subjectId !== undefined ? { subjectId: ref.subjectId } : {}),
-      credentialEncrypted: encryptEnvironmentValue(key, JSON.stringify(refreshed)),
+      // A reconnect or disconnect that finished meanwhile stays as it is.
+      expectedCredentialEncrypted: loaded.credentialEncrypted,
+      credentialEncrypted,
       status: "connected",
       tokenMetadata: publicTokenMetadata(refreshed),
     })) ?? loaded.connection;
-  return { connection, bundle: refreshed };
+  return { connection, bundle: refreshed, credentialEncrypted };
+}
+
+// A person's X or Reddit row is reused when they connect another account.
+function socialAccountKey(connection: SocialConnection): string {
+  return `${connection.id}:${connection.externalAccountId ?? connection.accountHandle}`;
 }
 
 export async function markNeedsReauth(
   deps: SocialOAuthDeps,
   ref: { workspaceId: string; connectionId: string; subjectId?: string | null },
+  expectedCredentialEncrypted: string,
 ): Promise<void> {
   await updateSocialConnectionCredential(deps.db, {
     workspaceId: ref.workspaceId,
     connectionId: ref.connectionId,
     ...(ref.subjectId !== undefined ? { subjectId: ref.subjectId } : {}),
+    expectedCredentialEncrypted,
     status: "needs_reauth",
   });
 }

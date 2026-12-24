@@ -97,21 +97,6 @@ export type CoreTurnPlacementProvider = {
   isAttemptFenced: (error: unknown) => boolean;
 };
 
-/**
- * Whether an error (or a cause up to eight deep) is a core source disconnect
- * of any provider: every provider's `sourceDisconnectedError` carries the
- * shared code `subscription_core_source_disconnected`.
- */
-export function isCoreSourceDisconnectedError(error: unknown): boolean {
-  let current = error;
-  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
-    if ((current as { code?: unknown }).code === "subscription_core_source_disconnected")
-      return true;
-    current = current.cause;
-  }
-  return false;
-}
-
 const CORE_SOURCE_LIFECYCLE_CODES = new Set([
   "subscription_core_source_disconnected",
   "subscription_core_source_unavailable",
@@ -183,8 +168,21 @@ export function guardCoreTokenResolver<Snapshot>(
         throw error;
       }
     };
+  const load = guarded(resolver.getToken, false);
+  let next: Promise<Snapshot> | null = null;
+  core.loadNextCredential = () => {
+    next = load();
+    return next.then(
+      () => undefined,
+      () => undefined,
+    );
+  };
   return {
-    getToken: guarded(resolver.getToken, false),
+    getToken: () => {
+      const loaded = next ?? load();
+      next = null;
+      return loaded;
+    },
     refresh: guarded(resolver.refresh, true),
   };
 }
@@ -262,11 +260,11 @@ export async function selectCoreSubscriptionTurnCapacity(
   // by its compaction state keeps it because placement uses only the
   // accepted model with cross-provider failover off.
 
-  const fenced = (): CapacityPhaseOutcome => {
+  const fenced = (exitReason: string): CapacityPhaseOutcome => {
     acknowledgeLostAttemptOwnership();
     control.activityStatus = "cancelled";
     control.turnMetricOutcome = "cancelled";
-    return { exit: claimedResult({ status: "cancelled" }) };
+    return { exit: claimedResult({ status: "cancelled", exitReason }) };
   };
 
   const startedAt = performance.now();
@@ -290,7 +288,7 @@ export async function selectCoreSubscriptionTurnCapacity(
         turnId,
       }),
     );
-    if (!identity) return fenced();
+    if (!identity) return fenced("placement_identity_missing");
     await measure("credential_health_recovery", () => provider.recoverHealth(deps, identity));
     await provider.beforePlacement?.(deps, identity);
     const leaseRequestedAt = performance.now();
@@ -308,7 +306,7 @@ export async function selectCoreSubscriptionTurnCapacity(
     switch (placement.kind) {
       case "not_visible":
       case "attempt_fenced":
-        return fenced();
+        return fenced(`placement_${placement.kind}`);
       case "lease_busy":
         throw subscriptionCoreLeaseBusyFailure(
           placement.leasedUntil,
@@ -359,7 +357,7 @@ export async function selectCoreSubscriptionTurnCapacity(
     return { ok: true };
   } catch (error) {
     outcome = "failed";
-    if (provider.isAttemptFenced(error)) return fenced();
+    if (provider.isAttemptFenced(error)) return fenced("placement_selection_fenced");
     throw error;
   } finally {
     recordTurnStartupPhase(observability, {
@@ -401,7 +399,10 @@ async function deferCoreCompaction(
     activeTurnId: null,
     dropProactiveCompactionRequest: true,
   });
-  if (!settled) return { exit: claimedResult({ status: "cancelled" }) };
+  if (!settled)
+    return {
+      exit: claimedResult({ status: "cancelled", exitReason: "compaction_deferral_refused" }),
+    };
   control.turnMetricOutcome = "cancelled";
   control.activityStatus = "idle";
   return { exit: claimedResult({ status: "idle", deferredUntilWake: true }) };
@@ -480,11 +481,10 @@ export async function parkProviderCapacityTurn(
       () => undefined,
     );
   }
-  const goal = await getSessionGoal(db, input.workspaceId, input.sessionId);
-  const activeGoal = goal?.status === "active" ? goal : null;
-  let armed: Awaited<ReturnType<CoreWaitBinding["arm"]>>;
-  try {
-    armed = await waits.arm(db, {
+  const arm = async () => {
+    const goal = await getSessionGoal(db, input.workspaceId, input.sessionId);
+    const activeGoal = goal?.status === "active" ? goal : null;
+    return await waits.arm(db, {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
@@ -501,6 +501,17 @@ export async function parkProviderCapacityTurn(
         : {}),
       failurePayload,
     });
+  };
+  let armed: Awaited<ReturnType<CoreWaitBinding["arm"]>>;
+  try {
+    armed = await arm();
+    // The goal changed between its read and the arm: read it again.
+    for (
+      let retry = 0;
+      retry < 2 && armed.action === "stale" && armed.reason === "goal_changed";
+      retry++
+    )
+      armed = await arm();
   } catch (error) {
     // Connectivity failures may hide a committed waiter: recover this exact
     // attempt rather than overwriting it with a terminal failure.
@@ -523,7 +534,12 @@ export async function parkProviderCapacityTurn(
       acknowledgeLostAttemptOwnership();
       control.turnMetricOutcome = "cancelled";
       control.activityStatus = "cancelled";
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({
+          status: "cancelled",
+          exitReason: "capacity_wait_failure_settlement_refused",
+        }),
+      };
     }
     control.activityError = error;
     control.turnMetricOutcome = "failed";
@@ -531,6 +547,7 @@ export async function parkProviderCapacityTurn(
     return { exit: claimedResult({ status: "idle" }) };
   }
   await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, armed.events);
+  let exitReason: string;
   if (armed.action === "waiting") {
     // A replayed arm that finds its own wait already in place writes no
     // events and is not a new wait.
@@ -637,9 +654,12 @@ export async function parkProviderCapacityTurn(
         }),
       };
     }
+    exitReason = `capacity_reconcile_${evaluated?.action ?? "unavailable"}`;
+  } else {
+    exitReason = `capacity_wait_${armed.reason}`;
   }
   acknowledgeLostAttemptOwnership();
   control.turnMetricOutcome = "cancelled";
   control.activityStatus = "cancelled";
-  return { exit: claimedResult({ status: "cancelled" }) };
+  return { exit: claimedResult({ status: "cancelled", exitReason }) };
 }

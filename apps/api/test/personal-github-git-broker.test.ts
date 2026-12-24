@@ -30,13 +30,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   handlePersonalGitHubGitBrokerRequest,
-  isPersonalGitHubGitBrokerPath,
   isPersonalGitHubGitBrokerRequest,
   personalGitHubWorkflowScopeHint,
   registerPersonalGitHubGitBrokerRoutes,
   type PersonalGitHubGitBrokerServices,
 } from "../src/routes/personal-github-git-broker";
 import { inspectPersonalGitHubPush } from "../src/routes/personal-github-gateway-policy";
+import { createFairQueue } from "../src/fair-queue";
 import { isApiContractProtectedMutation, routeLabel } from "../src/app";
 
 const routeId = "r".repeat(43);
@@ -408,6 +408,81 @@ describe("personal GitHub Git broker", () => {
     );
     expect(calls).toHaveLength(2);
   });
+
+  test("a push may wait for its turn past the idle limit, and leaves the queue with its client", async () => {
+    const inTurn = createFairQueue();
+    let endHold = () => {};
+    const hold = () => void inTurn("held", () => new Promise<void>((done) => (endHold = done)));
+    const events: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) =>
+        await handlePersonalGitHubGitBrokerRequest(request, routeId, "receive_pack", {
+          ...services((async (input: string | URL | Request, init?: RequestInit) => {
+            if (String(input).startsWith("https://api.github.com/")) {
+              return liveRepositoryResponse();
+            }
+            if (init?.signal?.aborted) throw new Error("aborted");
+            return new Response("done", {
+              headers: { "content-type": "application/x-git-receive-pack-result" },
+            });
+          }) as typeof fetch),
+          idleTimeoutMs: 100,
+          inspectPush: async (_authority, body, _gzip, _branch, turn) => {
+            const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+            turn.waiting();
+            events.push("waiting");
+            try {
+              await inTurn("user", async () => turn.started(), turn.signal);
+            } catch (error) {
+              events.push("left");
+              throw error;
+            }
+            events.push("read");
+            return { kind: "forward", body: bytes, requestId: null };
+          },
+        }),
+    });
+    const push = (signal?: AbortSignal) =>
+      fetch(`http://127.0.0.1:${server.port}/v1/git/personal/${routeId}/git-receive-pack`, {
+        method: "POST",
+        headers: {
+          authorization: basic("broker-secret"),
+          "content-type": "application/x-git-receive-pack-request",
+        },
+        body: "pack",
+        ...(signal ? { signal } : {}),
+      });
+    const until = async (event: string) => {
+      for (let i = 0; i < 500 && !events.includes(event); i += 1) await Bun.sleep(10);
+      expect(events).toContain(event);
+    };
+    try {
+      hold();
+      const waited = push();
+      await until("waiting");
+      await Bun.sleep(300);
+      endHold();
+      const response = await waited;
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("done");
+
+      events.length = 0;
+      hold();
+      const client = new AbortController();
+      const gone = push(client.signal).catch(() => "gone");
+      await until("waiting");
+      client.abort();
+      expect(await gone).toBe("gone");
+      // It leaves while the other work still runs.
+      await until("left");
+      endHold();
+      expect((await push()).status).toBe(200);
+    } finally {
+      endHold();
+      server.stop(true);
+    }
+  }, 20_000);
 
   test("treats every non-successful receive-pack response as outcome unknown", async () => {
     let calls = 0;
@@ -993,11 +1068,11 @@ describe("personal GitHub Git broker", () => {
     const infoPath = `/v1/git/personal/${routeId}/info/refs`;
     const uploadPath = `/v1/git/personal/${routeId}/git-upload-pack`;
     const receivePath = `/v1/git/personal/${routeId}/git-receive-pack`;
-    expect(isPersonalGitHubGitBrokerPath(infoPath)).toBe(true);
-    expect(isPersonalGitHubGitBrokerPath(uploadPath)).toBe(true);
-    expect(isPersonalGitHubGitBrokerPath(receivePath)).toBe(true);
-    expect(isPersonalGitHubGitBrokerPath(`/v1/git/personal/${routeId}/anything-else`)).toBe(false);
+    const otherPath = `/v1/git/personal/${routeId}/anything-else`;
+    expect(isPersonalGitHubGitBrokerRequest("GET", otherPath)).toBe(false);
+    expect(isPersonalGitHubGitBrokerRequest("POST", otherPath)).toBe(false);
     expect(isPersonalGitHubGitBrokerRequest("GET", infoPath)).toBe(true);
+    expect(isPersonalGitHubGitBrokerRequest("POST", uploadPath)).toBe(true);
     expect(isPersonalGitHubGitBrokerRequest("POST", receivePath)).toBe(true);
     expect(isPersonalGitHubGitBrokerRequest("PUT", receivePath)).toBe(false);
     expect(routeLabel(infoPath)).toBe("/v1/git/personal/:routeId/info/refs");
