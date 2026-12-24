@@ -122,6 +122,11 @@ export const FORCE_RLS_TABLES = [
   "credit_ledger_account_totals",
   "credit_ledger_entries",
   "custom_api_oauth_apps",
+  "decision_card_alerts",
+  "decision_card_answers",
+  "decision_card_places",
+  "decision_card_settings",
+  "decision_cards",
   // 1871_deleted_session_usage_identity: turns of deleted sessions.
   "deleted_session_turns",
   // 1871_deleted_session_usage_identity: sessions a workspace deleted.
@@ -773,6 +778,11 @@ export const RUNTIME_FULL_DML_TABLES = [
   "credit_ledger_entries",
   // 2076: custom API OAuth sign-in apps per workspace and provider domain.
   "custom_api_oauth_apps",
+  "decision_card_alerts",
+  "decision_card_answers",
+  "decision_card_places",
+  "decision_card_settings",
+  "decision_cards",
   "device_enrollment_requests",
   "document_bases",
   "document_chunks",

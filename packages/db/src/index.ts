@@ -595,6 +595,7 @@ export * from "./workspace-aws-roles";
 export * from "./workspace-cloud-identities";
 export * from "./native-push";
 export * from "./agent-calls";
+export * from "./decision-cards";
 export * from "./inbox";
 export * from "./vaults";
 export * from "./persistence-errors";

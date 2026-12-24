@@ -110,6 +110,7 @@ export * from "./types/first-party-tools";
 export * from "./types/github";
 export * from "./types/goals";
 export * from "./types/human-input";
+export * from "./types/decision-cards";
 export * from "./types/inbox";
 export * from "./types/insights";
 export * from "./types/instructions";
