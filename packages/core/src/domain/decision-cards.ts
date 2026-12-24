@@ -69,6 +69,8 @@ export function presentDecisionCard(
     kind: card.kind,
     title: card.title,
     decideBy: card.decideBy,
+    priority: card.priority,
+    priorityReason: card.priorityReason,
     state: card.state === "waiting" && away ? "away" : card.state,
     revision: card.revision,
     awayUntil: away ? card.awayUntil : null,

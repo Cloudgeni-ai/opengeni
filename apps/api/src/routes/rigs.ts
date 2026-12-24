@@ -36,6 +36,7 @@ import {
   proposeRigChangeForApi,
   requireRigChangeForApi,
   requireRigForApi,
+  rigChangeVerificationWorkflowId,
   updateRigForApi,
 } from "@opengeni/core";
 import { boundedLimit } from "../http/common";
@@ -131,7 +132,7 @@ export function registerRigRoutes(app: Hono, deps: ApiRouteDeps): void {
       await workflowClient.startRigVerification({
         workspaceId,
         changeId,
-        workflowId: `rig-verification-change-${changeId}-attempt-${attempt}`,
+        workflowId: rigChangeVerificationWorkflowId(changeId, attempt),
       });
       return { change, started: true };
     } catch (error) {

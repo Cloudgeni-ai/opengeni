@@ -26,6 +26,7 @@ import {
   NatsControlRpc,
   NatsOpStreamTransport,
   type NatsRequestConnection,
+  OpReadCheckpoints,
   OpStreamExecClient,
   SelfhostedControlError,
   agentNotAnsweredReason,
@@ -242,6 +243,11 @@ function connectedCommandControlOptions(
   };
 }
 
+/** How far this process has read each running command, kept from one pass to the
+ * next: a pass then receives what a command produced since the last one, not
+ * everything since it began. */
+const runningCommandReads = new OpReadCheckpoints();
+
 /** Reconcile commands only against the immutable physical locator copied at
  * adoption. A successor enrollment connection is intentionally irrelevant: no
  * query or cancellation is ever rebound to it.
@@ -268,6 +274,7 @@ export async function reconcileConnectedMachineBackgroundCommands(
   controlRpcOverride?: ControlRpc,
   runnerModeOverride?: typeof connectedRunnerReleaseMode,
   wakeSessionWorkflow?: ActivityServices["wakeSessionWorkflow"],
+  readCheckpoints: OpReadCheckpoints = runningCommandReads,
 ): Promise<void> {
   const wake = backgroundCommandWakeSender(wakeSessionWorkflow);
   const dueBefore = new Date();
@@ -384,6 +391,7 @@ export async function reconcileConnectedMachineBackgroundCommands(
               ),
               retryClock: defaultSelfhostedRetryClock,
               journal: { attachGeneration: () => String(Date.now()), persistSettled: () => {} },
+              readCheckpoints,
             });
             outputReplay = await replayConnectedCommandOutput(
               client,

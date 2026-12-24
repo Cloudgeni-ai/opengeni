@@ -58,10 +58,26 @@ API key is refused with a message that names the personal one.
 
 ## Freshness and caching
 
-Values are never cached: every read fetches the item and decrypts it. One
-`/sync` per attempt backs listing, and each vault's change token is a hash
-of its items' ids and revision dates, so the metadata mirror updates only
-when something changed. Access tokens are reused per API key until shortly
+The server's answers are reused in this process's memory, still encrypted;
+every read decrypts with the key loaded for that use, and no decrypted value
+or key is stored. They are kept apart per connection, workspace and person, and
+callers that ask at the same time share one request.
+
+- **An item** is asked for again after 30 seconds, so a password changed,
+  moved or withdrawn in Bitwarden stops being used within that time. A write
+  through this provider, or a mirror check anywhere (`cacheEpoch`), takes
+  effect at once. A failed answer is never reused, and a refused sign-in drops
+  everything the connection had read. Passkeys and writes always read the item
+  live.
+- **The vault** (`/sync`) is reused for at most five minutes, and only while
+  the account's change time (`/accounts/revision-date`) stands, so refreshing
+  twenty linked vaults downloads the account once. A forced refresh reuses only
+  a download from the last five seconds, with the same check.
+
+Each vault's change token is a hash of its items' ids and revision dates, so
+the metadata mirror updates only when something changed. The adapter has no
+request limit per turn: neither server publishes one for reads, and reuse
+bounds the requests by time instead of by commands. Access tokens are reused per API key until shortly
 before they expire, since sign-in is the rate-limited call; a token the
 server stops accepting is replaced once.
 

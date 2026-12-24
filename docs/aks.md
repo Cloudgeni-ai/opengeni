@@ -242,7 +242,8 @@ busiest hour before you raise `worker.turns.autoscaling.minReplicas`.
    spread work over more deployments or providers
    ([model providers](model-providers.md)).
 4. **PostgreSQL connections.** Each API pod may open up to 32 connections
-   (`OPENGENI_API_DATABASE_POOL_MAX`), and every worker opens its own. Check
+   (`OPENGENI_API_DATABASE_POOL_MAX`), and each worker up to 10
+   (`OPENGENI_WORKER_DATABASE_POOL_MAX`). Check
    the server's `max_connections` against the HPA maximums
    ([managed PostgreSQL capacity](../deploy/terraform/azure/README.md#managed-postgresql-capacity)).
 

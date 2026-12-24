@@ -50,6 +50,11 @@ export type SessionActivityDatabase = Database & {
 export type DbClient = {
   db: Database;
   close: () => Promise<void>;
+  /**
+   * Close now: outstanding queries reject and their connections drop without
+   * waiting for the server. `createDb` handles have it.
+   */
+  terminate?: () => Promise<void>;
 };
 
 export type ManagedUserProfile = {
@@ -662,7 +667,8 @@ function abortableQuery<T extends postgres.Row[]>(
           signal.throwIfAborted();
           let cancellation: Promise<void> | undefined;
           const abort = () => {
-            cancellation = query.cancel();
+            // Without our driver patch, as in an embedding host, this is null.
+            cancellation = Promise.resolve(query.cancel());
             // Observe a failed cancel immediately; the query still must settle.
             void cancellation.catch(() => {});
           };
@@ -1171,6 +1177,11 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
       stopWarming?.();
       await sessionListChanges?.close();
       await client.end();
+    },
+    terminate: async () => {
+      stopWarming?.();
+      await sessionListChanges?.close();
+      await client.end({ timeout: 0 });
     },
   };
 }

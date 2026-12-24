@@ -44,12 +44,27 @@ export const DecisionCardKind = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     /** Something the agent needs the person to settle. */
     "decision",
-    /** Something worth knowing that asks for nothing. Always below decisions. */
+    /** Something worth knowing that asks for nothing. */
     "fyi",
   ]),
 );
 
 export type DecisionCardKind = z.infer<typeof DecisionCardKind>;
+
+/**
+ * What waiting costs the person, and so where a card stands in their stack:
+ *
+ * - 5: something is being lost or is broken right now.
+ * - 4: after today it costs money, a deadline or a promise.
+ * - 3: someone, or an agent, stands still until they answer.
+ * - 2: no hurry. What a decision has unless its agent says otherwise.
+ * - 1: good to know. What an FYI has unless its agent says otherwise.
+ *
+ * The highest comes first, then the nearest `decideBy`, then the oldest card.
+ */
+export const DecisionCardPriority = /* @__PURE__ */ defineSchema(() => z.literal([1, 2, 3, 4, 5]));
+
+export type DecisionCardPriority = z.infer<typeof DecisionCardPriority>;
 
 /** What a card says, apart from its title. Text renders as Markdown only where noted. */
 export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
@@ -193,6 +208,17 @@ export const DecisionCardAnswer = /* @__PURE__ */ defineSchema(() =>
 
 export type DecisionCardAnswer = z.infer<typeof DecisionCardAnswer>;
 
+/** Why an agent changed the priority of another chat's card, for the person to read. */
+export const DecisionCardPriorityReason = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The chat whose agent changed it. */
+    agentSessionId: primitives.uuid,
+    because: primitives.string,
+  }),
+);
+
+export type DecisionCardPriorityReason = z.infer<typeof DecisionCardPriorityReason>;
+
 export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
   DecisionCardContent.extend({
     id: primitives.uuid,
@@ -205,6 +231,10 @@ export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
     kind: DecisionCardKind,
     title: primitives.string,
     decideBy: primitives.nullableString,
+    /** In the reader's stack: their own choice when they made one, otherwise an agent's. */
+    priority: DecisionCardPriority.default(2),
+    /** Set while another chat's agent has changed the priority for the reader. */
+    priorityReason: DecisionCardPriorityReason.nullable().default(null),
     state: DecisionCardState,
     /** Send it back with an answer: a card that changed since is not answered. */
     revision: primitives.positiveInteger,
@@ -266,12 +296,18 @@ export const AnswerDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
 
 export type AnswerDecisionCardRequest = z.infer<typeof AnswerDecisionCardRequest>;
 
-/** The person's own handling of a card in their stack: put it away, bring it back or move it. */
+/** The person's own handling of a card: put it away, bring it back or choose its priority. */
 export const UpdateDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       /** Away until then; null brings it back now. */
       awayUntil: z.string().datetime({ offset: true }).nullable().optional(),
+      /** Theirs from now on: the agent no longer changes it. */
+      priority: DecisionCardPriority.optional(),
+      /**
+       * @deprecated Use `priority`. Gives the card the priority that place now
+       * means: 5 at the top, 1 at the bottom, the other card's beside it.
+       */
       place: z
         .union([
           z.enum(["top", "bottom"]),
@@ -281,9 +317,11 @@ export const UpdateDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
         .optional(),
     })
     .strict()
-    .refine((value) => value.awayUntil !== undefined || value.place !== undefined, {
-      message: "Nothing to change",
-    }),
+    .refine(
+      (value) =>
+        value.awayUntil !== undefined || value.priority !== undefined || value.place !== undefined,
+      { message: "Nothing to change" },
+    ),
 );
 
 export type UpdateDecisionCardRequest = z.infer<typeof UpdateDecisionCardRequest>;
@@ -304,10 +342,13 @@ export const DecisionCardConflict = /* @__PURE__ */ defineSchema(() =>
 
 export type DecisionCardConflict = z.infer<typeof DecisionCardConflict>;
 
-/** The person's own settings for their stack. */
+/**
+ * @deprecated A stack orders itself by each card's priority, so no chat keeps
+ * it. The setting is still stored and returned, but does nothing.
+ */
 export const DecisionCardSettings = /* @__PURE__ */ defineSchema(() =>
   z.object({
-    /** The chat whose agent may see and order every card; null when nobody does. */
+    /** A chat chosen earlier; null when there is none. */
     keeper: z
       .object({ workspaceId: primitives.uuid, sessionId: primitives.uuid })
       .strict()

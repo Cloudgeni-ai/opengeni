@@ -1,0 +1,108 @@
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdtemp, readdir, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  acquireOwnerMigratedTestDatabase,
+  type OwnerMigratedTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import { migrate } from "../src/migrate";
+import { provisionRoles } from "../src/provision-roles";
+
+// Migration 2231: cards that already wait take their place by priority, and a
+// release from before it can still write its cards.
+
+const MIGRATION = "2231_decision_card_priority.sql";
+
+setDefaultTimeout(180_000);
+
+let owned: OwnerMigratedTestDatabase | null = null;
+let migrations: string | null = null;
+
+beforeAll(async () => {
+  owned = await acquireOwnerMigratedTestDatabase("decision-card-priority");
+  if (!owned) {
+    if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL required");
+    return;
+  }
+  const shipped = new URL("../drizzle/", import.meta.url).pathname;
+  migrations = await mkdtemp(join(tmpdir(), "decision-card-priority-"));
+  for (const file of await readdir(shipped)) {
+    if (file.endsWith(".sql") && file < MIGRATION) {
+      await symlink(join(shipped, file), join(migrations, file));
+    }
+  }
+  await migrate(owned.ownerUrl, undefined, { migrationsDirectory: migrations });
+  await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword, rlsStrategy: "force" });
+}, 900_000);
+
+afterAll(async () => {
+  await owned?.release();
+  if (migrations) await rm(migrations, { recursive: true, force: true });
+}, 180_000);
+
+test("waiting cards get their kind's priority, their deadline and their age", async () => {
+  if (!owned) return;
+  const { admin } = owned;
+  const scope = {
+    account: crypto.randomUUID(),
+    workspace: crypto.randomUUID(),
+    session: crypto.randomUUID(),
+  };
+  await admin`insert into managed_accounts (id, name) values (${scope.account}, 'Cards')`;
+  await admin`
+    insert into workspaces (id, account_id, name)
+    values (${scope.workspace}, ${scope.account}, 'Cards')`;
+  await admin.begin(async (tx) => {
+    // Only a chat for the cards to belong to: the rules for starting one don't matter here.
+    await tx`set local session_replication_role = replica`;
+    await tx`
+      insert into sessions (
+        id, account_id, workspace_id, initial_message, model, reasoning_effort, latency_mode,
+        sandbox_backend, sandbox_group_id, tool_policy, root_session_id, nested_agent_depth,
+        effective_max_nested_agent_depth, nested_agent_depth_policy_source)
+      values (${scope.session}, ${scope.account}, ${scope.workspace}, 'Work', 'scripted-model',
+        'low', 'standard', 'none', ${scope.session},
+        jsonb_build_object('mode', 'workspace_default', 'inheritedFromSessionId', null),
+        ${scope.session}, 0, 1, 'default')`;
+  });
+  const createdAt = new Date("2026-12-01T08:00:00Z");
+  const decideBy = new Date("2026-12-02T08:00:00Z");
+  /** As the release before the migration writes a card. */
+  const card = async (key: string, kind: string, due: Date | null) => {
+    const id = crypto.randomUUID();
+    await admin`
+      insert into decision_cards (
+        id, account_id, workspace_id, session_id, card_key, kind, title, content, decide_by,
+        created_at)
+      values (${id}, ${scope.account}, ${scope.workspace}, ${scope.session}, ${key}, ${kind},
+        ${key}, '{}'::jsonb, ${due}, ${createdAt})`;
+    await admin`
+      insert into decision_card_places (
+        account_id, workspace_id, card_id, subject_id, kind, place)
+      values (${scope.account}, ${scope.workspace}, ${id}, 'user:ada', ${kind}, 7)`;
+    return id;
+  };
+  const places = async (ids: string[]) => [
+    ...(await admin`
+      select place.priority, place.priority_by_person as theirs, place.decide_by as due,
+        place.created_at as since, card.priority as given
+      from decision_card_places place join decision_cards card on card.id = place.card_id
+      where card.id = any(${ids}::uuid[]) order by card.kind`),
+  ];
+  const before = [await card("ship", "decision", decideBy), await card("note", "fyi", null)];
+  await migrate(owned.ownerUrl);
+  expect(await places(before)).toEqual([
+    { priority: 2, theirs: false, due: decideBy, since: createdAt, given: 2 },
+    { priority: 1, theirs: false, due: null, since: createdAt, given: 1 },
+  ]);
+  const after = await card("from the old release", "decision", decideBy);
+  expect(await places([after])).toMatchObject([{ priority: 2, theirs: false, given: 2 }]);
+  const forced = await admin`
+    select relname, relforcerowsecurity as forced from pg_class
+    where relname in ('decision_cards', 'decision_card_places') order by relname`;
+  expect([...forced]).toEqual([
+    { relname: "decision_card_places", forced: true },
+    { relname: "decision_cards", forced: true },
+  ]);
+});
