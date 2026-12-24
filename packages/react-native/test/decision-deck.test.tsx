@@ -277,6 +277,7 @@ registerDom({ clock: "virtual" });
 const { OpenGeniReactNativeProvider } = await import("../src/environment");
 const { NativeDecisionDeck, useNativeDecisionStackStore } =
   await import("../src/decision-cards/index");
+const { choicePictureHeight } = await import("../src/decision-cards/body");
 
 function adapters(storage: Map<string, string>): OpenGeniReactNativeAdapters {
   return {
@@ -617,6 +618,11 @@ describe("the stack of decision cards on a phone", () => {
     expect(button("What's left, Suggested, One number")!.dataset.checked).toBe("");
     expect(text()).toContain("Suggested · One number");
     expect(button("Day by day, A chart")!.dataset.checked).toBeUndefined();
+  });
+
+  test("a choice's picture leaves room for its name on every phone", () => {
+    // Not laid out yet, a tall phone, a small one, and one with hardly any room.
+    expect([0, 520, 342, 200, 2_000].map(choicePictureHeight)).toEqual([420, 224, 120, 120, 420]);
   });
 
   test("without a suggestion nothing is picked, and the button waits for a choice", async () => {

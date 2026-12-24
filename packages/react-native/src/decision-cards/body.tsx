@@ -275,7 +275,17 @@ const PICTURE_MAX_HEIGHT = 420;
  * part. A choice's picture gets the rest, so the names show without scrolling.
  */
 const AROUND_CHOICE_PICTURES = 296;
-const CHOICE_PICTURE_MIN_HEIGHT = 150;
+const CHOICE_PICTURE_MIN_HEIGHT = 120;
+
+/** How tall a choice's picture may be, by how much of the card shows; 0 until that is known. */
+export const choicePictureHeight = (viewHeight: number): number =>
+  viewHeight
+    ? Math.min(
+        PICTURE_MAX_HEIGHT,
+        Math.max(CHOICE_PICTURE_MIN_HEIGHT, viewHeight - AROUND_CHOICE_PICTURES),
+      )
+    : PICTURE_MAX_HEIGHT;
+
 /** Until the picture says how tall it is. */
 const PICTURE_ASPECT = 4 / 3;
 
@@ -480,12 +490,6 @@ export function DecisionCardBody(props: {
   const openLink = useOpenNativeLink();
   const { markdownFor } = useDecisionCardHost();
   const pictured = card.choices.some((choice) => choice.picture);
-  const choicePictureHeight = props.viewHeight
-    ? Math.min(
-        PICTURE_MAX_HEIGHT,
-        Math.max(CHOICE_PICTURE_MIN_HEIGHT, props.viewHeight - AROUND_CHOICE_PICTURES),
-      )
-    : PICTURE_MAX_HEIGHT;
   const muted: TextStyle = {
     ...fontStyle(theme),
     fontSize: 13,
@@ -548,7 +552,7 @@ export function DecisionCardBody(props: {
                     <Picture
                       card={card}
                       picture={choice.picture}
-                      maxHeight={choicePictureHeight}
+                      maxHeight={choicePictureHeight(props.viewHeight)}
                       selected={choice.id === choiceId}
                       onPress={props.onOpenPicture}
                       onUrl={props.onPictureUrl}

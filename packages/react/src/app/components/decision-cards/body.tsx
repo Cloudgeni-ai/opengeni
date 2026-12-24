@@ -147,8 +147,8 @@ const PICTURE_ASPECT = 4 / 3;
  * title, the text and the names have theirs. The large view shows the rest.
  */
 const CHOICE_PICTURE_MAX = {
-  wide: "clamp(150px, 100cqh - 240px, 420px)",
-  narrow: "clamp(150px, 100cqh - 296px, 420px)",
+  wide: "clamp(120px, 100cqh - 240px, 420px)",
+  narrow: "clamp(120px, 100cqh - 296px, 420px)",
 };
 
 /** One picture, whole and never cropped, at its own shape. Pressing it shows it large. */
