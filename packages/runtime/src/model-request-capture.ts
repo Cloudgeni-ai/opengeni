@@ -348,7 +348,7 @@ export class ModelRequestCaptureModel implements Model {
   async getResponse(request: ModelRequest) {
     await beforeModelRequest("model_entry");
     const prepared = await applyPromptEpoch(request, this.inner);
-    rememberPreparedModelRequest(prepared);
+    await rememberPreparedModelRequest(prepared);
     const settleCapture = notifyModelRequestCapture(prepared);
     try {
       return await this.inner.getResponse(prepared);
@@ -360,7 +360,7 @@ export class ModelRequestCaptureModel implements Model {
   async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
     await beforeModelRequest("model_entry");
     const prepared = await applyPromptEpoch(request, this.inner);
-    rememberPreparedModelRequest(prepared);
+    await rememberPreparedModelRequest(prepared);
     const settleCapture = notifyModelRequestCapture(prepared);
     try {
       for await (const event of streamPreemptibleModelRequest(prepared, (preemptible) =>
