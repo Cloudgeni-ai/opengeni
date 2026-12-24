@@ -48934,6 +48934,7 @@
       "formatExactTime": "value",
       "formatRelativeTime": "value",
       "formatShortTime": "value",
+      "formatWrittenTime": "value",
       "inSentence": "value",
       "MINUTE": "value",
       "RELATIVE_DAYS_LIMIT": "value",

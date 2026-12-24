@@ -332,3 +332,54 @@ export function formatExactTime(input: DateInput, options: TimeFormatOptions = {
   const label = options.utc ? text("time.utc") : timeZoneLabel(zone, text);
   return text("time.exact", { ...dateParts(wall, text), zone: label });
 }
+
+/** "2027-01-05", "2027-01-05T10:00:00+01:00" and the "2027-01-05 10:00 (Europe/Oslo)" of a review. */
+const WRITTEN_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::00(?:\.0+)?)?(?: ?(Z|UTC|[+-]\d{2}:?\d{2}))?(?: \(([^()]+)\))?)?$/i;
+
+/** A zone as people read it ("Oslo time"); a name the calendar alone knows stays as written. */
+function writtenZoneLabel(zone: string, text: OpenGeniText): string {
+  if (/^(z|utc)$/i.test(zone)) return text("time.utc");
+  if (/^[+-]\d/.test(zone)) return `${text("time.utc")}${zone}`;
+  if (!zone.includes("/")) return zone;
+  try {
+    // Throws for a zone nobody knows.
+    formatterFor(zone);
+    return timeZoneLabel(zone, text);
+  } catch {
+    return zone;
+  }
+}
+
+/**
+ * A date or time someone wrote for an event, readable but never converted:
+ * "Tue 5 Jan 2027, 10:00 Oslo time". The clock time stays the one written. The
+ * zone is the value's own, else `zone` (the event's), and none is made up when
+ * neither has one. Text that isn't exactly a date or time comes back as it is.
+ */
+export function formatWrittenTime(
+  value: string,
+  zone: string | undefined,
+  text: OpenGeniText = ENGLISH,
+): string {
+  const parsed = WRITTEN_TIME.exec(value.trim());
+  if (!parsed) return value;
+  const [year, month, day, hour = 0, minute = 0] = parsed.slice(1, 6).map((part) => {
+    return part === undefined ? undefined : Number(part);
+  }) as [number, number, number, number?, number?];
+  // The written clock read as UTC, so formatting it in UTC gives it back unshifted.
+  const wall = wallClock(new Date(Date.UTC(year, month - 1, day, hour, minute)), "UTC");
+  const real =
+    wall.year === year &&
+    wall.month === month &&
+    wall.day === day &&
+    wall.hour === hour &&
+    wall.minute === minute;
+  if (!real) return value;
+  const parts = dateParts(wall, text);
+  if (parsed[4] === undefined) return text("time.dateWithYear", parts);
+  const own = parsed[6] ?? parsed[7] ?? zone?.trim();
+  return own
+    ? text("time.exact", { ...parts, zone: writtenZoneLabel(own, text) })
+    : text("time.dateTimeWithYear", parts);
+}

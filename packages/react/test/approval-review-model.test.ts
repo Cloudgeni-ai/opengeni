@@ -183,6 +183,35 @@ test("a meeting's guests are listed one by one with its title and time", () => {
   expect(approvalReach(many, t).complete).toBe(false);
 });
 
+test("a meeting's times read as dates in the event's own zone", () => {
+  const read = (review: ToolActionReview) =>
+    approvalReach(review, t)
+      .facts.filter((fact) => !fact.people)
+      .map((fact) => fact.values[0]!.replaceAll("\u00a0", " "));
+  const times = (args: Record<string, unknown>) =>
+    read(saved("create_event", { attendees: ["kari@example.com"], ...args }));
+  expect(times({ start: "2027-01-05T10:00", end: "2027-01-05T11:00" })).toEqual([
+    "Tue 5 Jan 2027, 10:00",
+    "Tue 5 Jan 2027, 11:00",
+  ]);
+  expect(times({ start: "2027-01-05T10:00", timeZone: "Europe/Oslo" })).toEqual([
+    "Tue 5 Jan 2027, 10:00 Oslo time",
+  ]);
+  // Outlook keeps a zone in each time; a title is never read as one.
+  const outlook = {
+    body: {
+      subject: "2027-01-05",
+      start: { dateTime: "2027-01-05T10:00:00", timeZone: "Europe/Oslo" },
+      attendees: [{ emailAddress: { address: "kari@example.com" }, type: "required" }],
+    },
+  };
+  const api = { kind: "api" } as Parameters<typeof toolReviewFields>[1];
+  expect(read(saved("me_calendar_createevents", outlook, api))).toEqual([
+    "2027-01-05",
+    "Tue 5 Jan 2027, 10:00 Oslo time",
+  ]);
+});
+
 test("reading a review settles to what its card can show", () => {
   const review = saved("save_issue", {});
   expect(approvalReviewOutcome("call-1", { review })).toEqual({ kind: "review", review });
