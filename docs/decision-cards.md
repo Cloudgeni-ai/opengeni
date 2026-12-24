@@ -378,9 +378,9 @@ decision belongs on a card, with a short mention in the reply.
 **Take back** (`POST …/decision-cards/{cardId}/answers/{answerId}/take-back`) is for
 the person the agent answered for, and only for an answer an agent gave. In one
 transaction the card waits for them again where it stood, and its own chat gets a
-message that says to stop, undo what it can and tell them what it can't. The answer
-stays on the card with `takenBackAt`, and `list` shows agents `theyTookBack`, so none
-records it again.
+message that says to stop, undo what it did where that is safe and tell them what
+stays done. The answer stays on the card with `takenBackAt`, and `list` shows agents
+`theyTookBack`, so none records it again.
 
 - When the agent had gone on without an answer first, the card is back at what it
   chose, and the person can change that.

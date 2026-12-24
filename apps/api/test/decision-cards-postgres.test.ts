@@ -1055,7 +1055,7 @@ describe("an answer an agent gave for the person", () => {
     expect(messages).toHaveLength(1);
     expect(messages[0]!.payload).toMatchObject({
       text: `Taken back: Ship it\n\n${theirWords}`,
-      modelContext: `This message takes back an answer to your decision card "Ship?" (key "r"). An agent recorded ${JSON.stringify(`Ship it\n\n${theirWords}`)} as their answer. Stop what you do because of it, undo what you can and tell them what you can't. The card waits for them again.`,
+      modelContext: `This message takes back an answer to your decision card "Ship?" (key "r"). An agent recorded ${JSON.stringify(`Ship it\n\n${theirWords}`)} as their answer. Stop anything you are doing because of it. Undo what you did because of it where that is safe, and tell them what stays done. The card waits for them again.`,
     });
     const [waits] = await stack();
     expect(waits).toMatchObject({ id: cardId, state: "waiting", revision: 1 });
