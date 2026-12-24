@@ -1,6 +1,11 @@
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withWorkspaceSessionActivityRls, readInWorkspace } from "../database";
+import {
+  type Database,
+  readInWorkspace,
+  readStartingWith,
+  withWorkspaceSessionActivityRls,
+} from "../database";
 import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import { sessionInputWaitStateTx } from "./input-wait-state";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
@@ -292,12 +297,15 @@ export async function isSessionCompactionRequested(
   workspaceId: string,
   sessionId: string,
 ): Promise<boolean> {
-  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
-    const [session] = await scopedDb
-      .select({ compactRequested: schema.sessions.compactRequested })
-      .from(schema.sessions)
-      .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
-      .limit(1);
-    return session?.compactRequested === true;
-  });
+  return await readStartingWith(
+    db,
+    { accountId: null, workspaceId },
+    (scopedDb) =>
+      scopedDb
+        .select({ compactRequested: schema.sessions.compactRequested })
+        .from(schema.sessions)
+        .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
+        .limit(1),
+    (_, [session]) => session?.compactRequested === true,
+  );
 }

@@ -271,6 +271,31 @@ function isTurnAdditionForSql(turnId: string) {
 }
 
 /**
+ * Whether any message is marked for this turn, of those its next step might
+ * read. Almost every model step has none.
+ */
+export function markedTurnAdditionQuery(
+  db: Database,
+  input: { workspaceId: string; sessionId: string; turnId: string },
+) {
+  const turns = schema.sessionTurns;
+  return db
+    .select({ id: turns.id })
+    .from(turns)
+    .where(
+      and(
+        eq(turns.workspaceId, input.workspaceId),
+        eq(turns.sessionId, input.sessionId),
+        // Written out, so that every plan can use the partial index of queued turns.
+        sql`${turns.status} = 'queued'`,
+        ne(turns.id, input.turnId),
+        isTurnAdditionForSql(input.turnId),
+      ),
+    )
+    .limit(1);
+}
+
+/**
  * The single predicate for messages a running turn reads at its next model
  * step: the leading run, in queue order, of runnable queued messages marked
  * for that turn. Nothing is read while the session waits on a question or
@@ -291,20 +316,7 @@ export async function pendingTurnAdditions(
   },
 ): Promise<TurnRow[]> {
   const turns = schema.sessionTurns;
-  // Cheap first: almost every model step has no marked message.
-  const [marked] = await db
-    .select({ id: turns.id })
-    .from(turns)
-    .where(
-      and(
-        eq(turns.workspaceId, input.workspaceId),
-        eq(turns.sessionId, input.sessionId),
-        eq(turns.status, "queued"),
-        ne(turns.id, input.turnId),
-        isTurnAdditionForSql(input.turnId),
-      ),
-    )
-    .limit(1);
+  const [marked] = await markedTurnAdditionQuery(db, input);
   if (!marked) return [];
   const [openRequest] = await db
     .select({ id: schema.sessionHumanInputRequests.id })

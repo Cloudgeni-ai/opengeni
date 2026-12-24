@@ -47,4 +47,5 @@ export {
 export { type RlsStrategy, type UserLookup } from "./database/client";
 export * from "./database/scoped-rls";
 export * from "./database/session-activity-rls";
+export { readStartingWith } from "./database/read-starting-with";
 export { withSharedReads } from "./database/shared-reads";

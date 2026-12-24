@@ -3,6 +3,7 @@ import {
   callInRlsScope,
   isTransactionHandle,
   rawRows,
+  readStartingWith,
   setSubjectRlsContext,
   withRlsContext,
   type Database,
@@ -177,16 +178,11 @@ async function readAllowanceCheck(
   if (isTransactionHandle(db)) return await command<RawUsage>(db, input);
   const [counters, policy] = await Promise.allSettled([
     callInRlsScope<RawUsage>(db, input, allowanceCommandCall(input)),
-    withRlsContext(
+    readStartingWith(
       db,
       input,
-      async (scoped) =>
-        personalWorkspacePolicy(
-          (
-            await rawRows<PersonalWorkspacePolicyRow>(scoped, personalWorkspacePolicySelect(input))
-          )[0],
-        ),
-      { sharedRead: true },
+      (scoped) => rawRows<PersonalWorkspacePolicyRow>(scoped, personalWorkspacePolicySelect(input)),
+      (_, [row]) => personalWorkspacePolicy(row),
     ),
   ]);
   if (counters.status === "rejected") throw counters.reason;
