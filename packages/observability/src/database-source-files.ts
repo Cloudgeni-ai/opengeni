@@ -66,6 +66,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/database/provider-read-lock.ts",
   "packages/db/src/database/raw-rows.ts",
   "packages/db/src/database/read-starting-with.ts",
+  "packages/db/src/database/reads-together.ts",
   "packages/db/src/database/rls-context.ts",
   "packages/db/src/database/scoped-rls.ts",
   "packages/db/src/database/session-activity-rls.ts",
