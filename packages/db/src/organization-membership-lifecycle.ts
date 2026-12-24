@@ -55,7 +55,9 @@ import {
   withRestoredSessionActivityRlsContext,
   withRlsContext,
 } from "./database";
+import { transactionStartingWith } from "./database/transaction-starting-with";
 import { nestedPostgresSqlState } from "./persistence-errors";
+import { sent } from "./sent-together";
 import { getOrganizationAdministrationWorkspace } from "./organization-administration-directory";
 
 export * from "./organization-administration-directory";
@@ -810,16 +812,22 @@ export async function listSelfOrganizationMemberships(
   db: Database,
   subjectId: string,
 ): Promise<OrganizationMemberType[]> {
-  return await db.transaction(async (tx) => {
-    await setSubjectRlsContext(tx as unknown as Database, subjectId);
-    const [row] = await rawRows<{ result: unknown }>(
-      tx,
-      sql`select list_self_organization_memberships(${subjectId}) as result`,
-    );
-    return ListSelfOrganizationMembershipsResponse.parse({
-      memberships: row?.result ?? [],
-    }).memberships;
-  });
+  return await transactionStartingWith(
+    db,
+    async (tx) => {
+      const scope = sent(setSubjectRlsContext(tx, subjectId));
+      const read = sent(
+        rawRows<{ result: unknown }>(
+          tx,
+          sql`select list_self_organization_memberships(${subjectId}) as result`,
+        ),
+      );
+      await scope;
+      return await read;
+    },
+    async (_tx, [row]) =>
+      ListSelfOrganizationMembershipsResponse.parse({ memberships: row?.result ?? [] }).memberships,
+  );
 }
 
 export async function listSelfOrganizationInvitations(
