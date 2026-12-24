@@ -15,8 +15,9 @@ import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
 export type DecisionCardVoice = {
   status: "idle" | "recording" | "writing" | "error";
   error: string | null;
-  seconds: number;
-  /** The microphone's level from 0 to 1. */
+  /** When the microphone went on, or null while it is still asked for. */
+  startedAt: number | null;
+  /** The microphone's level from 0 to 1, or null where it isn't measured. */
   level: () => number | null;
   /** Said while the microphone sends no sound at all. */
   silent: string | null;
@@ -137,7 +138,7 @@ export function useDecisionCardVoice(input: {
             status === "error"
               ? voiceInputErrorText(t, dictation.error ?? "unknown", showPurchasePrompts)
               : null,
-          seconds: dictation.durationSeconds,
+          startedAt: dictation.recordingStartedAt,
           level: dictation.level,
           silent:
             status === "recording" && dictation.microphoneSilent

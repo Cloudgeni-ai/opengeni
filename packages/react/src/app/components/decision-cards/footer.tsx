@@ -427,20 +427,40 @@ function clock(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-/** The microphone's level over the last seconds, newest to the right. */
-function Levels({ level }: { level: () => number | null }) {
+function RecordingClock({ startedAt }: { startedAt: number | null }) {
+  const t = useOpenGeniText();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, []);
+  const time = clock(startedAt === null ? 0 : (now - startedAt) / 1_000);
+  return (
+    <span
+      role="timer"
+      aria-label={t("decisionCards.recording", { time })}
+      className="text-[14px] font-medium text-og-fg-muted tabular-nums"
+    >
+      {time}
+    </span>
+  );
+}
+
+/** The microphone's level over the last seconds, newest to the right; at rest until it is on. */
+function Levels({ level, on }: { level: () => number | null; on: boolean }) {
   const { wide } = useDecisionDeckHost();
   const bars = wide ? 60 : 36;
   const [levels, setLevels] = useState<number[]>([]);
   const read = useRef(level);
   read.current = level;
   useEffect(() => {
+    if (!on) return;
     const timer = setInterval(
       () => setLevels((now) => [...now.slice(1 - bars), read.current() ?? 0.15]),
       80,
     );
     return () => clearInterval(timer);
-  }, [bars]);
+  }, [bars, on]);
   return (
     <span className="flex h-10 min-w-0 flex-1 items-center justify-between" aria-hidden="true">
       {Array.from({ length: bars }, (_, index) => {
@@ -522,14 +542,8 @@ function SpeakPanel({ onPanel, voice }: DecisionCardFooterProps & { voice: Decis
           </p>
         ) : (
           <>
-            <Levels level={voice.level} />
-            <span
-              role="timer"
-              aria-label={t("decisionCards.recording", { time: clock(voice.seconds) })}
-              className="text-[14px] font-medium text-og-fg-muted tabular-nums"
-            >
-              {clock(voice.seconds)}
-            </span>
+            <Levels level={voice.level} on={voice.startedAt !== null} />
+            <RecordingClock startedAt={voice.startedAt} />
           </>
         )}
       </div>

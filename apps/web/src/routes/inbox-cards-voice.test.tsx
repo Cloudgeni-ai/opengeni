@@ -176,6 +176,18 @@ test("a spoken answer goes out with its recording, also after Undo", async () =>
   }
 }, 60_000);
 
+test("the clock runs while you speak", async () => {
+  const view = await open();
+  try {
+    await speak();
+    const time = () => document.querySelector('[role="timer"]')?.textContent;
+    expect(time()).toBe("0:00");
+    await until(() => time() === "0:01");
+  } finally {
+    await view.unmount();
+  }
+}, 60_000);
+
 test("spoken words left on a card keep their recording through Later and Undo", async () => {
   const view = await open();
   try {
