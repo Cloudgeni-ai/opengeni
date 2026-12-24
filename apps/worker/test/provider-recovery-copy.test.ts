@@ -138,6 +138,17 @@ test("exhaustion copy degrades gracefully without labels and for non-model depen
   );
   expect(
     providerRecoveryExhaustedMessage({
+      code: "provider_unavailable",
+      providerCondition: "incomplete",
+      modelLabel: "Local model",
+      providerLabel: "Model server",
+      providerRecoveryCount: 5,
+    }),
+  ).toBe(
+    "Local model ended its response without the final event at the provider (Model server). Retried 5 times without success. Try again in a few minutes, or switch to another model.",
+  );
+  expect(
+    providerRecoveryExhaustedMessage({
       code: "provider_rate_limited",
       modelLabel: "GPT-5.6",
       providerLabel: "Azure OpenAI",

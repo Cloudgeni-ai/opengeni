@@ -183,6 +183,55 @@ describe("ordinary Responses streamed provider terminals", () => {
     expect(cancelled.error).not.toBeInstanceOf(IncompleteModelResponseError);
   });
 
+  test("a custom client's stream may end in response.done, or end quietly when the caller cancels", async () => {
+    const caller = new AbortController();
+    const client = new OpenAI({ apiKey: "fixture" });
+    const model = new OpenGeniResponsesModel(client, "fixture", {
+      id: "openai",
+      label: "OpenAI",
+      kind: "api-key",
+      api: "responses",
+      builtin: true,
+    });
+    const read = async (...types: string[]) => {
+      const create = spyOn(client.responses, "create").mockImplementation(
+        () =>
+          Promise.resolve(
+            (async function* () {
+              for (const type of types) yield { type };
+            })(),
+          ) as never,
+      );
+      try {
+        // The stream as the SDK receives it, before its own handling of a stream's end.
+        const stream = await model["_fetchResponse"](
+          {
+            input: "hello",
+            modelSettings: {},
+            tools: [],
+            handoffs: [],
+            outputType: "text",
+            tracing: false,
+            signal: caller.signal,
+          } as never,
+          true,
+        );
+        const seen: string[] = [];
+        for await (const event of stream) seen.push(event.type);
+        return seen;
+      } finally {
+        create.mockRestore();
+      }
+    };
+    expect(await read("response.created", "response.done")).toEqual([
+      "response.created",
+      "response.done",
+    ]);
+    await expect(read("response.created")).rejects.toBeInstanceOf(IncompleteModelResponseError);
+    caller.abort();
+    expect(await read("response.created")).toEqual(["response.created"]);
+  });
+
   test("successful terminals retain the SDK request ID without enumerable transport data", async () => {
     const model = new OpenGeniResponsesModel(
       new OpenAI({

@@ -21,7 +21,12 @@ describe("a stream that ends without its final event recovers like a dropped con
       const expected = agentRunFailurePayload(dropped);
       expect(expected).toMatchObject({ code: "provider_unavailable", retryable: true });
       const failure = agentRunFailurePayload(error);
-      expect(failure).toEqual({ ...expected, error: error.message });
+      expect(failure).toEqual({
+        ...expected,
+        error: error.message,
+        // People are told that the answers had no end, not that the provider is down.
+        providerCondition: "incomplete",
+      });
       // The same budget, also while the worker itself is offline.
       for (const workerOffline of [false, true]) {
         expect(providerRecoveryCode(error, failure, { workerOffline })).toBe(

@@ -47,6 +47,8 @@ export type ModelProviderFailure = {
   status?: number;
   /** HTTP 529, `overloaded_error` or the provider's own "overloaded" wording. Presentation only. */
   overloaded?: boolean;
+  /** The response stream closed before its final event. Presentation only. */
+  incomplete?: boolean;
   /** Bounded provider text that established a safety refusal or a context overflow. */
   detail?: string;
   /** The provider's closed context-overflow code, when it sent one. */
@@ -366,6 +368,7 @@ export function classifyModelProviderFailure(error: unknown): ModelProviderFailu
     return {
       failureClass: "connection_lost",
       evidence: fetchMessage ? "fetch_message" : "transport_code",
+      ...(transportCode && INTERRUPTED_STREAM_CODE.has(transportCode) ? { incomplete: true } : {}),
     };
   }
   return {

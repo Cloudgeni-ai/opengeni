@@ -237,7 +237,11 @@ function withProviderCondition(
   if (failure.timeoutClass) return { ...failure, providerCondition: "unresponsive" };
   return {
     ...failure,
-    providerCondition: isProviderOverloadError(error) ? "overloaded" : "unavailable",
+    providerCondition: isProviderOverloadError(error)
+      ? "overloaded"
+      : classifyModelProviderFailure(error)?.incomplete
+        ? "incomplete"
+        : "unavailable",
   };
 }
 
@@ -723,8 +727,9 @@ export function baseAgentRunFailurePayload(
     };
   }
   if (isXaiSubscriptionStreamInterruptedError(error)) {
-    // Upstream work may already have happened, as for the other streams that
-    // end without a terminal event.
+    // Upstream work may already have happened, so this is terminal on its own.
+    // When it is this attempt's own settled request, the settlement recovers
+    // the turn (`ownInterruptedCoreRequestRecovery`).
     return {
       error: "The SuperGrok response was cut off before it finished.",
       code: XAI_STREAM_INTERRUPTED_CODE,

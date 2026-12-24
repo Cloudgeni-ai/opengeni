@@ -43,6 +43,7 @@ export function isProviderCondition(value: unknown): value is ProviderCondition 
     value === "overloaded" ||
     value === "unavailable" ||
     value === "unresponsive" ||
+    value === "incomplete" ||
     value === "rate_limited"
   );
 }
