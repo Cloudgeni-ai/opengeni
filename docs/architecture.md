@@ -3607,6 +3607,8 @@ The snapshot is skipped only when the next turn starts at once and takes the box
 
 Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
 
+Showing one commit to a person (`gitShow`) has one time limit and one size limit for all its Git reads, and returns what fits: a file over a limit is `truncated`, and `filesTruncated` says the file list itself was cut. Git runs in its own process group in the sandbox, which the capture kills at a limit, or when a caller that left asks for it through a second command. The turn-end capture sets no such limits, because a stored review must be complete.
+
 ## 9. Data and storage
 
 | System | Architectural role | Recovery expectation |
