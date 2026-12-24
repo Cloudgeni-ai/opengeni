@@ -203,6 +203,12 @@ Temporal workflow file is unchanged in behaviour.
 - **Runs.** continueAsNew has no equivalent and is not needed. Every claim
   starts a new `pg:` run id. A `TemporalFailure` escaping the loop closes
   the run as failed; the next signal starts a fresh run.
+- **Peeks take turns.** Each process runs at most four `peekSessionWork`
+  attempts at once, and an attempt's 15 s limit starts when it gets its turn,
+  as Temporal starts it when a worker has a slot. All peeks of a burst at once
+  would share one database pool, and the wait for a connection would count
+  against the limit: with a slow database they then all time out, run on for
+  nothing and are started again, and queued turns wait for minutes.
 - **Ownership fence.** With both engines running, `peekSessionWork` answers
   `{ kind: "deleted" }` to a Temporal run on a Postgres-owned session, and
   the coordinator checks its own epoch before each peek. An allowed peek

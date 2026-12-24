@@ -33,6 +33,7 @@ import type {
   OrchestratorNotificationSource,
 } from "../wake/notifications";
 import {
+  ActivityAttemptGate,
   CONTROL_ACTIVITY_OPTIONS,
   GOAL_ACTIVITY_OPTIONS,
   PEEK_ACTIVITY_OPTIONS,
@@ -81,6 +82,8 @@ export type PostgresSessionCoordinatorOptions = {
   owner?: string;
   /** Concurrent session loops this process runs. */
   maxConcurrentLoops?: number;
+  /** Session peeks this process runs at once; the others wait their turn (see `ActivityAttemptGate`). */
+  maxConcurrentPeeks?: number;
   /** Session lease TTL. */
   leaseMs?: number;
   renewEveryMs?: number;
@@ -176,6 +179,9 @@ const RETENTION_PAGES_PER_PASS = 10;
 
 export const ORCHESTRATOR_DEFAULTS = {
   maxConcurrentLoops: 512,
+  // Well under a worker's database pool, which the other activities share. A
+  // peek takes milliseconds, so this only shows when the database is slow.
+  maxConcurrentPeeks: 4,
   leaseMs: 30_000,
   renewEveryMs: 10_000,
   renewRetryMs: 1_000,
@@ -259,6 +265,7 @@ export class PostgresSessionCoordinator {
     >
   >;
   private readonly loops = new Map<string, LoopState>();
+  private readonly peeks: ActivityAttemptGate;
   private readonly watched = new Map<string, Array<(row: OrchestratorTurnDispatchRow) => void>>();
   private readonly timers: Array<ReturnType<typeof setInterval>> = [];
   /** Renews the leases; outlives the other timers until every loop ended. */
@@ -350,6 +357,7 @@ export class PostgresSessionCoordinator {
     if (this.options.renewEveryMs * 2 >= this.options.leaseMs) {
       throw new Error("orchestrator lease must outlive at least two renewals");
     }
+    this.peeks = new ActivityAttemptGate(this.options.maxConcurrentPeeks);
     countOrchestratorEvent(config.observability, "lost_dispatch", 0);
   }
 
@@ -1256,11 +1264,16 @@ export class PostgresSessionCoordinator {
       }
     };
     const claim = { epoch: state.epoch, owner: this.owner };
-    const call = <T>(name: string, options: ControlActivityOptions, args: unknown[]) => {
+    const call = <T>(
+      name: string,
+      options: ControlActivityOptions,
+      args: unknown[],
+      gate?: ActivityAttemptGate,
+    ) => {
       const fn = this.activities[name];
       if (!fn) throw new Error(`activity ${name} is not registered`);
       ensureLease();
-      return runControlActivity<T>(fn, args, options, identity(name), stop);
+      return runControlActivity<T>(fn, args, options, identity(name), stop, gate);
     };
     const wait = (predicate: () => boolean, timeoutMs: number | undefined, options?: WaitOptions) =>
       this.wait(state, predicate, timeoutMs, options);
@@ -1295,7 +1308,7 @@ export class PostgresSessionCoordinator {
           return { kind: "deleted" } as never;
         }
         state.deletedBy = null;
-        return await call("peekSessionWork", PEEK_ACTIVITY_OPTIONS, [value]);
+        return await call("peekSessionWork", PEEK_ACTIVITY_OPTIONS, [value], this.peeks);
       },
       maybeContinueGoal: (value) => call("maybeContinueGoal", GOAL_ACTIVITY_OPTIONS, [value]),
       turn: {
