@@ -6,7 +6,12 @@ import {
 } from "@opengeni/codemode";
 import { McpOperationRecoverySchema, type Settings } from "@opengeni/config";
 import { DEFAULT_FIRST_PARTY_MCP_PERMISSIONS } from "@opengeni/contracts";
-import { type ToolGatewayCatalogWarning, digestCanonicalJson } from "@opengeni/tool-gateway";
+import {
+  type PreparedToolGatewayCallLifecycle,
+  type ToolGatewayCallLifecycle,
+  type ToolGatewayCatalogWarning,
+  digestCanonicalJson,
+} from "@opengeni/tool-gateway";
 import { type PrefixedMcpServer, mcpOperationRecoveryByServer } from "../mcp/prefixed-mcp-server";
 import {
   modelToolTextBudgetBytes,
@@ -54,6 +59,7 @@ export async function prepareAttemptToolEnvironment(
   const serversByRegistryId = new Map(
     prepared.servers.map(({ server }) => [server.registryId, server]),
   );
+  const { toolOutputSecretRedaction: redaction, modelToolResultStore: resultStore } = options;
   const modelToolOutputBudget = () => ({
     maxTextBytes: modelToolTextBudgetBytes(
       options.modelToolOutputTruncationTokens?.() ?? defaultModelToolOutputTruncationTokens,
@@ -68,23 +74,29 @@ export async function prepareAttemptToolEnvironment(
     [
       ...prepared.definitions
         .filter(({ identity }) => !builtInIdentities.has(toolIdentityKey(identity)))
-        .map((definition) => {
+        .map((definition): AttemptToolDefinition => {
           // Keep only what a call needs: a closure over the definition would
-          // hold one more copy of it for every tool of the turn.
+          // hold one more copy of it for every tool of the turn. The layers
+          // around it are made at the call, so a tool nobody calls holds none.
           const { identity, execute } = definition;
-          const { serverId, toolName } = identity;
-          const server = serversByRegistryId.get(serverId);
           return {
             ...definition,
-            execute: wrapAttemptToolExecute(
-              secretRedactingExecute(execute, options.toolOutputSecretRedaction, identity),
-              options.modelToolResultStore,
-              identity,
-              server?.hasModelToolResultProjection()
-                ? (result) =>
-                    server.projectModelToolResult(toolName, result, modelToolOutputBudget())
-                : undefined,
-            ),
+            execute: async (args, context) => {
+              const server = serversByRegistryId.get(identity.serverId);
+              return await wrapAttemptToolExecute(
+                secretRedactingExecute(execute, redaction, identity),
+                resultStore,
+                identity,
+                server?.hasModelToolResultProjection()
+                  ? (result) =>
+                      server.projectModelToolResult(
+                        identity.toolName,
+                        result,
+                        modelToolOutputBudget(),
+                      )
+                  : undefined,
+              )(args, context);
+            },
           };
         }),
       ...wrapAttemptToolDefinitions(
@@ -112,30 +124,12 @@ export async function prepareAttemptToolEnvironment(
   );
   const subjectId = options.subjectId ?? "worker:mcp-model";
   const secretArguments = createSecretArgumentResolver({ resolver: options.secretResolver });
-  const guardedDefinitions = options.authorizeAttemptExecution
-    ? definitions.map((definition) => {
-        const { lifecycle } = definition;
-        return {
-          ...definition,
-          lifecycle: {
-            prepare: async (
-              input: Parameters<NonNullable<AttemptToolDefinition["lifecycle"]>["prepare"]>[0],
-            ) => {
-              const prior = await lifecycle?.prepare(input);
-              return {
-                begin: async () => {
-                  await options.authorizeAttemptExecution!();
-                  await prior?.begin?.();
-                },
-                ...(prior?.waitingForApproval
-                  ? { waitingForApproval: prior.waitingForApproval }
-                  : {}),
-                ...(prior?.complete ? { complete: prior.complete } : {}),
-              };
-            },
-          },
-        };
-      })
+  const { authorizeAttemptExecution } = options;
+  const guardedDefinitions = authorizeAttemptExecution
+    ? definitions.map((definition) => ({
+        ...definition,
+        lifecycle: new AuthorizedLifecycle(authorizeAttemptExecution, definition.lifecycle),
+      }))
     : definitions;
   const environment = createAttemptToolEnvironment({
     scope,
@@ -157,6 +151,32 @@ export async function prepareAttemptToolEnvironment(
     server.bindAttemptToolEnvironment(environment, subjectId);
   }
   return environment;
+}
+
+/**
+ * A tool's checks, and before it runs the proof that this attempt still may.
+ * A class because a turn prepares hundreds of tools and calls a few.
+ */
+class AuthorizedLifecycle implements ToolGatewayCallLifecycle {
+  constructor(
+    private readonly authorize: () => Promise<void> | void,
+    private readonly checks: ToolGatewayCallLifecycle | undefined,
+  ) {}
+
+  async prepare(
+    input: Parameters<ToolGatewayCallLifecycle["prepare"]>[0],
+  ): Promise<PreparedToolGatewayCallLifecycle> {
+    const { authorize } = this;
+    const prior = await this.checks?.prepare(input);
+    return {
+      begin: async () => {
+        await authorize();
+        await prior?.begin?.();
+      },
+      ...(prior?.waitingForApproval ? { waitingForApproval: prior.waitingForApproval } : {}),
+      ...(prior?.complete ? { complete: prior.complete } : {}),
+    };
+  }
 }
 
 /**

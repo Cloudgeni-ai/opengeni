@@ -6,7 +6,10 @@ import {
   toolPolicyActionName,
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
-import type { ToolGatewayCallLifecycle } from "@opengeni/tool-gateway";
+import type {
+  PreparedToolGatewayCallLifecycle,
+  ToolGatewayCallLifecycle,
+} from "@opengeni/tool-gateway";
 import { gmailRestResultOutcome } from "../gmail-rest-mcp/errors";
 import { isOfficialGmailMcpConfig } from "../gmail-rest-mcp/tools";
 import {
@@ -21,7 +24,6 @@ import {
   ConnectorActionExecutionError,
   type ConnectorActionPolicyHooks,
   type ConnectorActionToolCall,
-  type ConnectorReadCall,
   type ToolReviewReader,
   connectorActionBlockedMessage,
 } from "./connector-action-hooks";
@@ -43,18 +45,20 @@ export function installAttemptConnectorActionGatewayLifecycle(
   bridgeListsOnlyReads?: (serverId: string, toolName: string) => boolean,
 ): AttemptToolDefinition[] {
   const byIdentity = connectorActionBindingsByIdentity(bindings);
-  // How a direct call of each tool is checked, so an update's paired read is
-  // checked exactly as a call of the read tool would be.
-  const directCalls = new Map<string, Map<string, ConnectorReadCall>>();
-  const direct = (identity: AttemptToolDefinition["identity"], check: ConnectorReadCall) => {
-    const calls = directCalls.get(identity.serverId) ?? new Map<string, ConnectorReadCall>();
-    directCalls.set(identity.serverId, calls);
+  const turn: TurnConnectorChecks = {
+    resolvedMcpConnectionIds,
+    directCalls: new Map(),
+    ...(connectorActionPolicy ? { connectorActionPolicy } : {}),
+    ...(accountLabels ? { accountLabels } : {}),
+    ...(reviewReaders ? { reviewReaders } : {}),
+  };
+  const direct = (identity: AttemptToolDefinition["identity"], check: DirectCheck) => {
+    const calls = turn.directCalls.get(identity.serverId) ?? new Map<string, DirectCheck>();
+    turn.directCalls.set(identity.serverId, calls);
     calls.set(identity.toolName, check);
   };
   return definitions.map((definition) => {
-    // The checks below hold these parts, never the definition itself, so its
-    // copy from before this layer is freed.
-    const { identity, modelName, title, inputSchema, approval } = definition;
+    const { identity, modelName, approval } = definition;
     const binding = byIdentity.get(toolIdentityKey(identity));
     const config = registry.get(identity.serverId);
     const legacyMcpApproval = Boolean(config) && !config!.connectionRef && approval === "human";
@@ -63,89 +67,45 @@ export function installAttemptConnectorActionGatewayLifecycle(
     );
     if (!binding && !config?.connectionRef && !legacyMcpApproval && !workspaceConnectorPolicy) {
       // No ledger checks it: it runs unless it asks a person itself.
-      if (approval === "none") direct(identity, () => "runs");
+      if (approval === "none") direct(identity, "runs");
       return definition;
     }
     if (definition.lifecycle) {
       throw new Error(`Connector action tool already owns a lifecycle: ${modelName}`);
     }
-    const onlyReads = bridgeListsOnlyReads?.(identity.serverId, identity.toolName)
-      ? { onlyReads: true as const }
-      : {};
-    const call = binding
-      ? binding.call
-      : config!.connectionRef
-        ? (approvalId: string, arguments_: unknown): ConnectorActionToolCall => {
-            const connectionId = resolvedMcpConnectionId(config!, resolvedMcpConnectionIds);
-            if (!connectionId) {
-              throw new ConnectorActionExecutionError(
-                "Connector action was not executed: missing its resolved connection identity",
-                "not_executed",
-              );
-            }
-            return {
-              approvalId,
-              connectionId,
-              serverId: identity.serverId,
-              toolName: identity.toolName,
-              arguments: arguments_,
-              actionName: toolPolicyActionName(identity.toolName, inputSchema, arguments_),
-              defaultDecision: approval === "human" ? "ask" : "allow",
-              ...onlyReads,
-            };
-          }
-        : (approvalId: string, arguments_: unknown): ConnectorActionToolCall => ({
-            approvalId,
-            connectionId: sessionMcpApprovalConnectionId(config!.id, config!.url),
-            serverId: identity.serverId,
-            toolName: identity.toolName,
-            arguments: arguments_,
-            actionName: toolPolicyActionName(identity.toolName, inputSchema, arguments_),
-            ...(legacyMcpApproval ? { approvalMode: "session_mcp" as const } : {}),
-            defaultDecision: legacyMcpApproval ? "ask" : "allow",
-            ...onlyReads,
-          });
-    direct(identity, call);
+    const lifecycle = new ConnectorToolLifecycle(
+      turn,
+      definition,
+      config,
+      binding,
+      legacyMcpApproval,
+      bridgeListsOnlyReads?.(identity.serverId, identity.toolName) === true,
+    );
+    direct(identity, lifecycle);
     return {
       ...definition,
       // Argument-sensitive preparation decides approval for every attempt transport.
       approval: connectorActionPolicy ? "policy" : approval,
-      lifecycle: connectorActionGatewayLifecycle({
-        modelName,
-        ...(reviewReaders?.get(identity.serverId)
-          ? {
-              readReview: reviewReaders.get(identity.serverId)!,
-              readCall: (approvalId: string, name: string, args: Record<string, unknown>) =>
-                directCalls.get(identity.serverId)?.get(name)?.(approvalId, args),
-            }
-          : {}),
-        call: (approvalId, arguments_) => ({
-          ...call(approvalId, arguments_),
-          reviewContext: toolReviewContextFromSchema(inputSchema, {
-            kind:
-              config && isOfficialGmailMcpConfig(config.url ?? "", config.connectionRef)
-                ? "gmail"
-                : "generic",
-            ...(title ? { title } : {}),
-            ...(accountLabels?.get(identity.serverId)
-              ? {
-                  accountLabel: mcpAccountRouteReviewLabel(accountLabels.get(identity.serverId)!),
-                }
-              : {}),
-          }),
-        }),
-        ...(binding?.resultOutcome
-          ? { resultOutcome: binding.resultOutcome }
-          : config && isOfficialGmailMcpConfig(config.url ?? "", config.connectionRef)
-            ? { resultOutcome: gmailRestResultOutcome }
-            : config && isOfficialGoogleCalendarMcpConfig(config.url ?? "", config.connectionRef)
-              ? { resultOutcome: googleCalendarRestResultOutcome }
-              : {}),
-        ...(connectorActionPolicy ? { connectorActionPolicy } : {}),
-      }),
+      lifecycle,
     };
   });
 }
+
+/** How a direct call of a tool is checked: by its lifecycle, or not at all. */
+type DirectCheck = ConnectorToolLifecycle | "runs";
+
+/** What every connector tool of one turn is checked with. */
+type TurnConnectorChecks = {
+  resolvedMcpConnectionIds: ReadonlyMap<string, string>;
+  connectorActionPolicy?: ConnectorActionPolicyHooks;
+  accountLabels?: ReadonlyMap<string, McpAccountRouteLabel>;
+  reviewReaders?: ReadonlyMap<string, ToolReviewReader>;
+  /**
+   * By server id and tool name, so an update's paired read is checked exactly
+   * as a direct call of the read tool would be.
+   */
+  directCalls: Map<string, Map<string, DirectCheck>>;
+};
 
 export async function prepareConnectorReview(
   call: ConnectorActionToolCall,
@@ -193,138 +153,233 @@ export async function prepareConnectorReview(
   return await policy.prepare(call);
 }
 
-function connectorActionGatewayLifecycle(input: {
-  modelName: string;
-  readReview?: ToolReviewReader;
-  readCall?: (
+/**
+ * One connector tool's checks. A turn prepares hundreds and calls a few, so
+ * everything a call needs is a method here, and each tool holds only its own
+ * parts: never the definition, whose copy from before this layer is freed.
+ */
+class ConnectorToolLifecycle implements ToolGatewayCallLifecycle {
+  private readonly identity: AttemptToolDefinition["identity"];
+  private readonly modelName: string;
+  private readonly title: string | undefined;
+  private readonly inputSchema: AttemptToolDefinition["inputSchema"];
+  private readonly approval: AttemptToolDefinition["approval"];
+
+  constructor(
+    private readonly turn: TurnConnectorChecks,
+    definition: AttemptToolDefinition,
+    private readonly config: Settings["mcpServers"][number] | undefined,
+    private readonly binding: AttemptConnectorActionBinding | undefined,
+    private readonly legacyMcpApproval: boolean,
+    private readonly onlyReads: boolean,
+  ) {
+    this.identity = definition.identity;
+    this.modelName = definition.modelName;
+    this.title = definition.title;
+    this.inputSchema = definition.inputSchema;
+    this.approval = definition.approval;
+  }
+
+  /** The call as the ledger checks it, before anything is known for a review. */
+  toolCall(approvalId: string, arguments_: unknown): ConnectorActionToolCall {
+    if (this.binding) return this.binding.call(approvalId, arguments_);
+    const config = this.config!;
+    const { serverId, toolName } = this.identity;
+    const actionName = toolPolicyActionName(toolName, this.inputSchema, arguments_);
+    const onlyReads = this.onlyReads ? { onlyReads: true as const } : {};
+    if (config.connectionRef) {
+      const connectionId = resolvedMcpConnectionId(config, this.turn.resolvedMcpConnectionIds);
+      if (!connectionId) {
+        throw new ConnectorActionExecutionError(
+          "Connector action was not executed: missing its resolved connection identity",
+          "not_executed",
+        );
+      }
+      return {
+        approvalId,
+        connectionId,
+        serverId,
+        toolName,
+        arguments: arguments_,
+        actionName,
+        defaultDecision: this.approval === "human" ? "ask" : "allow",
+        ...onlyReads,
+      };
+    }
+    return {
+      approvalId,
+      connectionId: sessionMcpApprovalConnectionId(config.id, config.url),
+      serverId,
+      toolName,
+      arguments: arguments_,
+      actionName,
+      ...(this.legacyMcpApproval ? { approvalMode: "session_mcp" as const } : {}),
+      defaultDecision: this.legacyMcpApproval ? "ask" : "allow",
+      ...onlyReads,
+    };
+  }
+
+  private reviewedToolCall(approvalId: string, arguments_: unknown): ConnectorActionToolCall {
+    const accountLabel = this.turn.accountLabels?.get(this.identity.serverId);
+    return {
+      ...this.toolCall(approvalId, arguments_),
+      reviewContext: toolReviewContextFromSchema(this.inputSchema, {
+        kind: this.isGmail() ? "gmail" : "generic",
+        ...(this.title ? { title: this.title } : {}),
+        ...(accountLabel ? { accountLabel: mcpAccountRouteReviewLabel(accountLabel) } : {}),
+      }),
+    };
+  }
+
+  private isGmail(): boolean {
+    const { config } = this;
+    return Boolean(config && isOfficialGmailMcpConfig(config.url ?? "", config.connectionRef));
+  }
+
+  private resultOutcome(
+    result: Parameters<NonNullable<AttemptConnectorActionBinding["resultOutcome"]>>[0],
+  ): ReturnType<NonNullable<AttemptConnectorActionBinding["resultOutcome"]>> | undefined {
+    const { binding, config } = this;
+    if (binding?.resultOutcome) return binding.resultOutcome(result);
+    if (this.isGmail()) return gmailRestResultOutcome(result);
+    if (config && isOfficialGoogleCalendarMcpConfig(config.url ?? "", config.connectionRef))
+      return googleCalendarRestResultOutcome(result);
+    return undefined;
+  }
+
+  private readCall(
     approvalId: string,
     toolName: string,
     args: Record<string, unknown>,
-  ) => ConnectorActionToolCall | "runs" | undefined;
-  call: AttemptConnectorActionBinding["call"];
-  resultOutcome?: AttemptConnectorActionBinding["resultOutcome"];
-  connectorActionPolicy?: ConnectorActionPolicyHooks;
-}): ToolGatewayCallLifecycle {
-  return {
-    prepare: async ({ call, context }) => {
-      if (!input.connectorActionPolicy) {
-        throw new ConnectorActionExecutionError(
-          "Connector action was not executed: durable execution policy is unavailable",
-          "not_executed",
-        );
-      }
-      const modelInvocation =
-        call.caller.kind === "model" ? activeModelToolInvocation(input.modelName) : null;
-      // Telling the server the person declined its question runs the call once
-      // more under that rejection; the ledger admits exactly that delivery.
-      const answered = modelInvocation?.mcpInput?.answered;
-      const deliversDecline = answered?.action === "decline";
-      let connectorCall: ConnectorActionToolCall;
-      try {
-        connectorCall = input.call(
-          modelInvocation?.operationId ?? call.operationId,
-          call.arguments,
-        );
-      } catch (error) {
-        if (!(error instanceof ConnectorActionBindingRejectedError)) throw error;
-        throw new ConnectorActionExecutionError(
-          "Connector action was not executed because its arguments are outside this turn's accepted authority.",
-          "not_executed",
-          { cause: error },
-        );
-      }
-      if (answered) {
-        connectorCall = { ...connectorCall, answersInputRound: answered.request.round };
-      }
-      if (deliversDecline) connectorCall = { ...connectorCall, deliversDecline: true };
-      const preparation =
-        modelInvocation?.preparation ??
-        (call.caller.kind === "codemode" &&
-        context.transportMeta?.durableApproval !== true &&
-        input.connectorActionPolicy.preview
-          ? await input.connectorActionPolicy.preview(connectorCall)
-          : await prepareConnectorReview(
-              connectorCall,
-              input.connectorActionPolicy,
-              input.readReview,
-              input.readCall,
-            ));
-      if (preparation.managed && preparation.decision === "block") {
-        throw new ConnectorActionExecutionError(
-          connectorActionBlockedMessage(preparation.agentRule),
-          "not_executed",
-        );
-      }
+  ): ConnectorActionToolCall | "runs" | undefined {
+    const check = this.turn.directCalls.get(this.identity.serverId)?.get(toolName);
+    return check === undefined || check === "runs" ? check : check.toolCall(approvalId, args);
+  }
+
+  async prepare({
+    call,
+    context,
+  }: Parameters<
+    ToolGatewayCallLifecycle["prepare"]
+  >[0]): Promise<PreparedToolGatewayCallLifecycle> {
+    const policy = this.turn.connectorActionPolicy;
+    if (!policy) {
+      throw new ConnectorActionExecutionError(
+        "Connector action was not executed: durable execution policy is unavailable",
+        "not_executed",
+      );
+    }
+    const modelInvocation =
+      call.caller.kind === "model" ? activeModelToolInvocation(this.modelName) : null;
+    // Telling the server the person declined its question runs the call once
+    // more under that rejection; the ledger admits exactly that delivery.
+    const answered = modelInvocation?.mcpInput?.answered;
+    const deliversDecline = answered?.action === "decline";
+    let connectorCall: ConnectorActionToolCall;
+    try {
+      connectorCall = this.reviewedToolCall(
+        modelInvocation?.operationId ?? call.operationId,
+        call.arguments,
+      );
+    } catch (error) {
+      if (!(error instanceof ConnectorActionBindingRejectedError)) throw error;
+      throw new ConnectorActionExecutionError(
+        "Connector action was not executed because its arguments are outside this turn's accepted authority.",
+        "not_executed",
+        { cause: error },
+      );
+    }
+    if (answered) {
+      connectorCall = { ...connectorCall, answersInputRound: answered.request.round };
+    }
+    if (deliversDecline) connectorCall = { ...connectorCall, deliversDecline: true };
+    const preparation =
+      modelInvocation?.preparation ??
+      (call.caller.kind === "codemode" &&
+      context.transportMeta?.durableApproval !== true &&
+      policy.preview
+        ? await policy.preview(connectorCall)
+        : await prepareConnectorReview(
+            connectorCall,
+            policy,
+            this.turn.reviewReaders?.get(this.identity.serverId),
+            (approvalId, toolName, args) => this.readCall(approvalId, toolName, args),
+          ));
+    if (preparation.managed && preparation.decision === "block") {
+      throw new ConnectorActionExecutionError(
+        connectorActionBlockedMessage(preparation.agentRule),
+        "not_executed",
+      );
+    }
+    if (
+      preparation.managed &&
+      preparation.decision === "ask" &&
+      modelInvocation?.approvalConfirmed !== true &&
+      preparation.approvalStatus !== "approved" &&
+      !deliversDecline
+    ) {
       if (
-        preparation.managed &&
-        preparation.decision === "ask" &&
-        modelInvocation?.approvalConfirmed !== true &&
-        preparation.approvalStatus !== "approved" &&
-        !deliversDecline
+        call.caller.kind === "codemode" &&
+        context.transportMeta?.durableApproval === true &&
+        preparation.requestId &&
+        preparation.actionFingerprint &&
+        (!preparation.approvalStatus || preparation.approvalStatus === "pending")
       ) {
-        if (
-          call.caller.kind === "codemode" &&
-          context.transportMeta?.durableApproval === true &&
-          preparation.requestId &&
-          preparation.actionFingerprint &&
-          (!preparation.approvalStatus || preparation.approvalStatus === "pending")
-        ) {
-          return {
-            waitingForApproval: {
-              requestId: preparation.requestId,
-              actionFingerprint: preparation.actionFingerprint,
-            },
-          };
-        }
-        throw new AttemptToolApprovalRequiredError();
+        return {
+          waitingForApproval: {
+            requestId: preparation.requestId,
+            actionFingerprint: preparation.actionFingerprint,
+          },
+        };
       }
-      let requestId: string | null = null;
-      return {
-        begin: async () => {
-          const admission = await input.connectorActionPolicy!.begin(connectorCall);
-          if (!admission.allowed) {
-            throw new ConnectorActionExecutionError(
-              admission.reason === "blocked"
-                ? connectorActionBlockedMessage(admission.agentRule)
-                : `Connector action was not executed: ${admission.reason}`,
-              "not_executed",
-            );
-          }
-          requestId = admission.managed ? admission.requestId : null;
-        },
-        complete: async (settlement) => {
-          if (!requestId) return;
-          if (modelInvocation?.mcpInput?.requested) {
-            await input.connectorActionPolicy!.complete({ requestId, outcome: "input_required" });
-            return;
-          }
-          if (settlement.outcome === "failed") {
-            await input.connectorActionPolicy!.complete({
-              requestId,
-              outcome: connectorActionOutcome(settlement.error),
-            });
-            return;
-          }
-          // A provider-declared error is not evidence that no side effect occurred.
-          // Only a trusted in-process adapter can prove nonexecution. The ledger
-          // records that judgement; the caller always receives the provider's
-          // own result, so its error text is never replaced or discarded.
-          const returnedOutcome =
-            input.resultOutcome?.(settlement.result) ??
-            (settlement.result !== null &&
-            typeof settlement.result === "object" &&
-            "isError" in settlement.result &&
-            settlement.result.isError === true
-              ? "uncertain"
-              : null);
-          await input.connectorActionPolicy!.complete({
+      throw new AttemptToolApprovalRequiredError();
+    }
+    let requestId: string | null = null;
+    return {
+      begin: async () => {
+        const admission = await policy.begin(connectorCall);
+        if (!admission.allowed) {
+          throw new ConnectorActionExecutionError(
+            admission.reason === "blocked"
+              ? connectorActionBlockedMessage(admission.agentRule)
+              : `Connector action was not executed: ${admission.reason}`,
+            "not_executed",
+          );
+        }
+        requestId = admission.managed ? admission.requestId : null;
+      },
+      complete: async (settlement) => {
+        if (!requestId) return;
+        if (modelInvocation?.mcpInput?.requested) {
+          await policy.complete({ requestId, outcome: "input_required" });
+          return;
+        }
+        if (settlement.outcome === "failed") {
+          await policy.complete({
             requestId,
-            outcome: returnedOutcome ?? "completed",
+            outcome: connectorActionOutcome(settlement.error),
           });
-        },
-      };
-    },
-  };
+          return;
+        }
+        // A provider-declared error is not evidence that no side effect occurred.
+        // Only a trusted in-process adapter can prove nonexecution. The ledger
+        // records that judgement; the caller always receives the provider's
+        // own result, so its error text is never replaced or discarded.
+        const returnedOutcome =
+          this.resultOutcome(settlement.result) ??
+          (settlement.result !== null &&
+          typeof settlement.result === "object" &&
+          "isError" in settlement.result &&
+          settlement.result.isError === true
+            ? "uncertain"
+            : null);
+        await policy.complete({
+          requestId,
+          outcome: returnedOutcome ?? "completed",
+        });
+      },
+    };
+  }
 }
 
 /**
