@@ -900,8 +900,11 @@ Rollout: a worker from an earlier release fails a turn whose access covers only
 some of its repositories. Until
 `OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED` is on, such a turn is given no
 Your GitHub access at all. Turn it on once every API and worker runs a release
-that has it, and off again before rolling back to an earlier one. Turning it on
-gives nobody more access.
+that has it. Turning it on gives nobody more access. Before rolling back to an
+earlier release, turn it off and let running turns and queued messages finish.
+A goal or other continuation copies the access of the turn before it, so a chat
+that goes on by itself also needs a new message, or its goal paused, first;
+otherwise its next turn can fail on the earlier release until a new message.
 
 `once` grants stop at their accepted work; `session` grants remain within the
 same session; `always` grants may cross to causally linked child/goal work. The
