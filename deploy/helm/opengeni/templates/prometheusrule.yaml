@@ -82,10 +82,15 @@ spec:
         # deduplicated total: a replica switch moves it by a few runs at most.
         # An increase per replica would instead lose the runs counted before
         # the replica started, shrinking the 24h baseline after rollouts.
+        # A replica that can't reach the database keeps exporting its last
+        # reading. Once that is 10 minutes old it is left out: a total that
+        # stood still for hours and then catches up would look like a ramp.
         - record: opengeni:automation_runs:deployment_total
           expr: |
             max by (trigger_kind, outcome) (
               opengeni_automation_runs_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+              unless ignoring (trigger_kind, outcome)
+              (time() - opengeni_automation_runs_refreshed_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} > 600)
             )
         - record: opengeni:automation_runs:increase1h
           expr: |
@@ -369,12 +374,13 @@ spec:
             next_step: 'Look for a workspace with fold_error set in opengeni_private.usage_allowance_fold_state, a transaction open for minutes, or slow passes (opengeni_usage_allowance_fold_duration_seconds).'
             description: 'Queued usage is normally folded into the balances every second.'
         - alert: OpenGeniUsageAllowanceFoldSlow
-          # 10 s is a bucket bound, so the ratio is an exact count. The queue
-          # is folded every second; a pass this slow holds a connection and
-          # the locks of the workspaces it folded.
+          # 10 s is a bucket bound, so the difference is an exact count.
+          # Prometheus 2 stores that bound as "10", Prometheus 3 as "10.0". The
+          # queue is folded every second; a pass this slow holds a connection
+          # and the locks of the workspaces it folded.
           expr: |
             sum(increase(opengeni_usage_allowance_fold_duration_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[30m]))
-            - sum(increase(opengeni_usage_allowance_fold_duration_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},le="10"}[30m]))
+            - sum(increase(opengeni_usage_allowance_fold_duration_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},le=~"10(\\.0)?"}[30m]))
             >= 3
           for: 5m
           labels:
@@ -1831,6 +1837,31 @@ spec:
             headline: '{{ "{{ $labels.job }}" }}: service down'
             user_impact: 'If this is the API or web service, users may be unable to use the app; if it is a worker, agent turns may stall.'
             next_step: 'Check the {{ "{{ $labels.job }}" }} pods (crash, OOM, failed deploy) and their health endpoint; roll back if it followed a deploy.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        # The API answers /metrics even when its request pool admits nothing,
+        # so OpenGeniServiceDown does not see that outage. Requests must wait
+        # on every pod while none, on any pod, gets a connection within 10
+        # seconds. A few working connections behind an endless queue are an
+        # outage too, so slower admissions do not count. A pod that works
+        # admits at least the count read each scrape starts.
+        - alert: OpenGeniApiDatabaseReadsStalled
+          # Prometheus 3 stores the "10" bucket as le="10.0".
+          expr: |
+            min by (namespace, release) (
+              min_over_time(opengeni_database_pool_transactions_waiting{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api"}[5m])
+            ) > 0
+            unless
+            sum by (namespace, release) (
+              increase(opengeni_database_pool_transaction_admission_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api",outcome="completed",le=~"10(\\.0)?"}[5m])
+            ) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'No API request has got a database connection within 10 seconds for more than 5 minutes, and requests are waiting on every API pod.'
+            headline: 'API: database requests stuck'
+            user_impact: 'Pages and chats hang, because API requests wait for a database connection they do not get.'
+            next_step: 'Check that the database is up and what its connections wait on; if it is healthy, restart the API pods one at a time, because a pod does not always replace connections that stopped answering.'
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # A liveness kill or crash restarts the container in place, so the pod
         # keeps its Service endpoint and OpenGeniServiceDown never fires. Turn
