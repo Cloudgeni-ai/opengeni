@@ -86,11 +86,11 @@ nothing was decided and to ask in the chat before it goes on. Turning cards on
 again before that leaves them waiting; afterwards they don't come back.
 
 The worker asks for the cards that are due every ten seconds
-(`decision-card-assumptions`). The routine that lists them is installed without
-permission to run it, because the release before it would not start next to one
-that can run. Until a later release grants it, `post` refuses a card with `at`,
-so none promises a time that nothing keeps. The agent then leaves `at` out and
-closes the card itself.
+(`decision-card-assumptions`). Migration 2233 installs the routine that lists
+them without permission to run it, because the release before it would not start
+next to one that can run, and 2239 grants it. While a database withholds it,
+`post` refuses a card with `at`, so none promises a time that nothing keeps. The
+agent then leaves `at` out and closes the card itself.
 
 ## The order
 
@@ -176,10 +176,10 @@ its person: a deleted chat, a workspace they left, or one that turned cards off
 sends nothing. An FYI never alerts. Something that can't wait for the person to
 look needs a call.
 
-The database routine that queues these alerts is installed without permission to
-run it, because the release before it would not start next to one that can run.
-Phones are alerted once a later release grants it; until then cards wait in the
-stack without a phone alert.
+Migration 2143 installs the database routine that queues these alerts without
+permission to run it, because the release before it would not start next to one
+that can run, and 2239 grants it. While a database withholds it, cards wait in
+the stack without a phone alert, and the agent is told so.
 
 ## Archiving
 

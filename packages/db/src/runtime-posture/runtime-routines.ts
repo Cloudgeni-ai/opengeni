@@ -239,8 +239,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * notice about one; until both are granted, nobody is told.
  * 2127 withholds the due list that also names automations with a held event;
  * until it is granted, the dispatcher uses the first version.
- * 2143 withholds queueing phone alerts about decision cards; until it is
- * granted, a card alerts no phone.
+ * 2143 withheld queueing phone alerts about decision cards and 2239 grants it.
  * 2148 withholds the allowance balance check; until it is granted, balances
  * are not compared with the ledger and the worker exports none of its gauges.
  * 2246 withholds the list of organizations automatic top-up has work for;
@@ -254,8 +253,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * verifying until someone verifies it again (as before).
  * 2217 withholds the passkey load that returns nothing when nothing changed;
  * until it is granted, every browser action loads the person's passkeys.
- * 2233 withholds the list of decision cards whose agent goes on without an
- * answer; until it is granted, only the agent itself closes one that way.
+ * 2233 withheld the list of decision cards whose agent goes on without an
+ * answer and 2239 grants it.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -273,7 +272,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "list_due_event_trigger_tasks_v2(integer)",
-  "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
   "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
   "signup_rule_facts_v1(uuid, boolean)",
@@ -281,7 +279,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "unused_agent_browsers_v1(bigint, integer, uuid)",
   "list_verifying_rig_changes_v1(uuid, integer)",
   "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
-  "list_due_decision_cards_v1(integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**

@@ -4791,7 +4791,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "list_due_event_trigger_tasks_v2(integer)",
-      "sync_decision_card_pushes_v1(uuid)",
       "check_usage_allowance_balances_v1(integer, integer)",
       "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
       "signup_rule_facts_v1(uuid, boolean)",
@@ -4799,7 +4798,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "unused_agent_browsers_v1(bigint, integer, uuid)",
       "list_verifying_rig_changes_v1(uuid, integer)",
       "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
-      "list_due_decision_cards_v1(integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
