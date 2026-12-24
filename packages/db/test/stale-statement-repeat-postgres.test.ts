@@ -376,7 +376,8 @@ describe.each(variants.slice(0, 2))(
         await write.cancel();
         expect(await other).toBe("ok");
         // The server may have run it before the cancel arrived; its caller knows.
-        expect(await savedIds()).toEqual((await outcome) === "ok" ? [1] : []);
+        const saved = (await outcome) === "ok" ? [1] : [];
+        expect(await savedIds()).toEqual(saved);
       } finally {
         await sql.end({ timeout: 1 });
       }
