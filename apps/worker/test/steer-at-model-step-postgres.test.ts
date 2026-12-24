@@ -368,7 +368,8 @@ test("a Steer withdrawn before the handover commits leaves the turn working", as
 function approvalStepRuntime(
   ctx: Ctx,
   sessionId: string,
-  onApproved: () => void = () => {},
+  onApproved: () => void | Promise<void> = () => {},
+  options: { approvals?: 1 | 2; steerDuringStep?: boolean } = {},
 ): OpenGeniRuntime {
   const scripted = new ScriptedModel([
     {
@@ -376,12 +377,14 @@ function approvalStepRuntime(
       output: [
         functionCall("local_fixture", {}, "call-1"),
         functionCall("needs_approval", {}, "call-2"),
+        ...(options.approvals === 2 ? [functionCall("needs_approval", {}, "call-3")] : []),
       ],
     },
     { id: `answer-${sessionId}`, output: [assistantMessage("Status: started.")] },
   ]);
   const base = scriptedRuntime(scripted, async () => {
-    await send(ctx, sessionId, "What is the status?", "steer");
+    if (options.steerDuringStep !== false)
+      await send(ctx, sessionId, "What is the status?", "steer");
   });
   return {
     ...base,
@@ -395,7 +398,7 @@ function approvalStepRuntime(
           strict: false,
           needsApproval: true,
           execute: async () => {
-            onApproved();
+            await onApproved();
             return "approved step done";
           },
         }),
@@ -574,6 +577,73 @@ test.each(["the worker dies", "the activity fails"] as const)(
       "result",
       "user:status",
       "assistant",
+    ]);
+  },
+);
+
+test.each(["before the worker is lost", "while the approved tool runs"] as const)(
+  "a Steer sent %s takes over when only one of two approvals is answered",
+  async (sent) => {
+    const ctx = await fixture();
+    const session = await startSession(ctx);
+    const steerDuringStep = sent === "before the worker is lost";
+    let approvedRuns = 0;
+    const runtime = approvalStepRuntime(
+      ctx,
+      session.id,
+      async () => {
+        approvedRuns += 1;
+        if (!steerDuringStep) await send(ctx, session.id, "What is the status?", "steer");
+      },
+      { approvals: 2, steerDuringStep },
+    );
+    const ended = steerDuringStep
+      ? spyOn(opengeniDb, "resolveWaitingSteer").mockImplementation(async () => {
+          throw new Error("attempt ended");
+        })
+      : null;
+    try {
+      await runTurn(ctx, session.id, runtime);
+    } finally {
+      ended?.mockRestore();
+    }
+    const requested = (await events(ctx, session.id)).find(
+      (event) => event.type === "session.requiresAction",
+    );
+    const { approvals } = requested!.payload as { approvals: Array<{ id: string }> };
+    expect(approvals).toHaveLength(2);
+    const decision = await acceptSessionApprovalDecision(app.db, {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      subjectId: ctx.subjectId,
+      payload: { approvalId: approvals[0]!.id, decision: "approve" },
+      clientEventId: crypto.randomUUID(),
+    });
+    if (decision.action !== "accepted") throw new Error(`decision ${decision.action}`);
+    const activities = createActivityTestHarness({
+      settings: testSettings({ databaseUrl: shared.appUrl, sandboxBackend: "none" }),
+      db: app.db,
+      bus: new MemoryEventBus(),
+      runtime,
+    });
+    const resumed = await activities.runAgentTurn({
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      trigger: { kind: "approval", triggerEventId: decision.event.id },
+    });
+    expect(resumed.status).toBe("idle");
+    expect((await turns(session.id)).map((turn) => turn.status)).toEqual(["superseded", "queued"]);
+    expect((await runTurn(ctx, session.id, runtime)).status).toBe("idle");
+    // The answered call ran once and the unanswered one never did.
+    expect(approvedRuns).toBe(1);
+    expect((await turns(session.id)).map((turn) => turn.status)).toEqual([
+      "superseded",
+      "completed",
     ]);
   },
 );
