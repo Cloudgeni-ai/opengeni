@@ -21,6 +21,67 @@ async function bytesOf(presentation: Presentation): Promise<Uint8Array> {
   return new Uint8Array(await (await PresentationFile.exportPptx(presentation)).arrayBuffer());
 }
 
+const EMU = 9_525;
+
+function placeAt(left: number, top: number, width: number, height: number): string {
+  return (
+    `<a:xfrm><a:off x="${left * EMU}" y="${top * EMU}"/>` +
+    `<a:ext cx="${width * EMU}" cy="${height * EMU}"/></a:xfrm>`
+  );
+}
+
+function placeholderShape(name: string, attributes: string, properties = "", body = ""): string {
+  return (
+    `<p:sp><p:nvSpPr><p:cNvPr id="9" name="${name}"/><p:cNvSpPr/>` +
+    `<p:nvPr><p:ph ${attributes}/></p:nvPr></p:nvSpPr><p:spPr>${properties}</p:spPr>` +
+    `<p:txBody>${body || "<a:bodyPr/><a:p><a:r><a:t>Click to edit</a:t></a:r></a:p>"}</p:txBody></p:sp>`
+  );
+}
+
+function addToTree(shapes: string): (xml: string) => string {
+  return (xml) => xml.replace("</p:spTree>", `${shapes}</p:spTree>`);
+}
+
+/** The usual form of a PowerPoint deck: the slide leaves places and sizes to its layout. */
+async function placeholderDeck(): Promise<Uint8Array> {
+  const deck = Presentation.create();
+  deck.slides.add();
+  const text = (value: string, runProperties = "") =>
+    `<a:bodyPr/><a:lstStyle/><a:p><a:r>${runProperties}<a:t>${value}</a:t></a:r></a:p>`;
+  const parts: Record<string, string> = {
+    "ppt/slideMasters/slideMaster1.xml":
+      placeholderShape(
+        "Master title",
+        'type="title"',
+        placeAt(48, 24, 864, 90),
+        '<a:bodyPr anchor="ctr"/><a:p><a:r><a:t>Click to edit</a:t></a:r></a:p>',
+      ) + placeholderShape("Master body", 'type="body" idx="1"', placeAt(1, 1, 5, 5)),
+    "ppt/slideLayouts/slideLayout1.xml":
+      placeholderShape("Layout title", 'type="title"') +
+      placeholderShape(
+        "Layout left",
+        'sz="half" idx="1"',
+        placeAt(48, 120, 400, 300),
+        '<a:bodyPr/><a:lstStyle><a:lvl1pPr><a:defRPr sz="2800"/></a:lvl1pPr></a:lstStyle><a:p/>',
+      ) +
+      placeholderShape(
+        "Layout right",
+        'sz="half" idx="2"',
+        `${placeAt(480, 120, 400, 300)}<a:solidFill><a:srgbClr val="AABBCC"/></a:solidFill>`,
+      ),
+    "ppt/slides/slide1.xml":
+      placeholderShape("Title", 'type="title"', "", text("Hello deck")) +
+      placeholderShape("Left", 'idx="1"', "", text("First point")) +
+      placeholderShape("Right", 'idx="2"', "", text("Second", '<a:rPr sz="1800" b="1"/>')) +
+      placeholderShape("Own place", 'idx="2"', placeAt(10, 20, 30, 40), text("Again")),
+  };
+  let bytes = await bytesOf(deck);
+  for (const [part, shapes] of Object.entries(parts)) {
+    bytes = await rewriteZipText(bytes, part, addToTree(shapes));
+  }
+  return bytes;
+}
+
 async function rewriteZipText(
   source: Uint8Array,
   partName: string,
@@ -427,6 +488,117 @@ describe("bounded PPTX import and regeneration", () => {
     );
     await expect(PresentationFile.importPptx(negative)).rejects.toMatchObject({
       code: "invalid-package",
+    });
+  });
+
+  test("places and styles slide placeholders from their layout and master", async () => {
+    const source = await placeholderDeck();
+    const imported = await PresentationFile.importPptx(source);
+    const slide = imported.slides.items[0]!;
+    const shape = (name: string) => slide.shapes.items.find((item) => item.name === name)!;
+
+    expect(shape("Title").text.toString()).toBe("Hello deck");
+    // The layout doesn't place the title, so its master does.
+    expect(shape("Title").position).toEqual({ left: 48, top: 24, width: 864, height: 90 });
+    expect(shape("Title").text.style).toMatchObject({
+      fontSize: 4400 / 75,
+      alignment: "center",
+      verticalAlignment: "middle",
+    });
+    expect(shape("Title").fill).toBe("none");
+
+    // Two content placeholders of one layout differ only by index.
+    expect(shape("Left").position).toEqual({ left: 48, top: 120, width: 400, height: 300 });
+    expect(shape("Left").placeholder).toEqual({ type: "obj", index: 1 });
+    expect(shape("Left").text.style).toMatchObject({ fontSize: 2800 / 75, alignment: "left" });
+    expect(shape("Right").position).toEqual({ left: 480, top: 120, width: 400, height: 300 });
+    expect(shape("Right").fill).toBe("#aabbcc");
+    // What the slide sets itself wins.
+    expect(shape("Right").text.style).toMatchObject({ fontSize: 24, bold: true });
+    expect(shape("Own place").position).toEqual({ left: 10, top: 20, width: 30, height: 40 });
+
+    // The editor shows one placeholder per type and index, so a repeated one
+    // stays on the slide as an ordinary shape.
+    expect(shape("Own place").placeholder).toBeUndefined();
+    expect(shape("Own place").text.toString()).toBe("Again");
+
+    // An unedited deck still exports as the original bytes.
+    expect(await bytesOf(imported)).toEqual(source);
+  });
+
+  test("reads a barely visible picture crop and names a larger one", async () => {
+    const deck = Presentation.create();
+    deck.slides.add().images.add({
+      dataUrl: TINY_PNG_DATA_URL,
+      name: "Photo",
+      alt: "Photo",
+      position: { left: 1, top: 2, width: 3, height: 4 },
+    });
+    const source = await bytesOf(deck);
+    const cropped = async (attributes: string) =>
+      await rewriteZipText(source, "ppt/slides/slide1.xml", (xml) => {
+        const rewritten = xml
+          .replace(/<a:srcRect[^>]*\/>|<a:srcRect[\s\S]*?<\/a:srcRect>/g, "")
+          .replace("<a:stretch", `<a:srcRect ${attributes}/><a:stretch`);
+        expect(rewritten).not.toBe(xml);
+        return rewritten;
+      });
+    const cropOf = async (attributes: string) =>
+      (await PresentationFile.importPptx(await cropped(attributes))).slides.items[0]!.images
+        .items[0]!.crop;
+
+    expect(await cropOf('l="0" t="0" r="0" b="0"')).toEqual({
+      left: 0,
+      top: 0,
+      right: 0,
+      bottom: 0,
+    });
+    expect(await cropOf('l="500" b="1000"')).toEqual({
+      left: 0.005,
+      top: 0,
+      right: 0,
+      bottom: 0.01,
+    });
+    await expect(cropOf('t="12500"')).rejects.toMatchObject({
+      name: "PresentationSecurityError",
+      message: expect.stringContaining("Cropped pictures are not supported"),
+    });
+  });
+
+  test("places a picture that takes its position from the layout", async () => {
+    const deck = Presentation.create();
+    deck.slides.add().images.add({
+      dataUrl: TINY_PNG_DATA_URL,
+      name: "Photo",
+      alt: "Photo",
+      position: { left: 1, top: 2, width: 3, height: 4 },
+    });
+    const withPicture = await rewriteZipText(
+      await bytesOf(deck),
+      "ppt/slides/slide1.xml",
+      (xml) => {
+        const rewritten = xml.replace(
+          /(<p:nvPicPr>[\s\S]*?)<p:nvPr><\/p:nvPr>([\s\S]*?<p:spPr>)\s*<a:xfrm>[\s\S]*?<\/a:xfrm>/,
+          '$1<p:nvPr><p:ph type="pic" idx="2"/></p:nvPr>$2',
+        );
+        expect(rewritten).not.toBe(xml);
+        return rewritten;
+      },
+    );
+    await expect(PresentationFile.importPptx(withPicture)).rejects.toMatchObject({
+      code: "invalid-package",
+    });
+    const placed = await rewriteZipText(
+      withPicture,
+      "ppt/slideLayouts/slideLayout1.xml",
+      addToTree(placeholderShape("Picture", 'type="pic" idx="2"', placeAt(100, 110, 120, 130))),
+    );
+    const imported = await PresentationFile.importPptx(placed);
+    expect(imported.slides.items[0]!.images.items[0]!.position).toEqual({
+      left: 100,
+      top: 110,
+      width: 120,
+      height: 130,
     });
   });
 

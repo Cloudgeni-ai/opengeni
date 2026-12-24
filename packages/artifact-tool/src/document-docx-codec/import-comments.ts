@@ -4,26 +4,21 @@ import {
   DocumentParagraph,
   type TrackedChange,
 } from "../document";
-import type {
-  ImportedComment,
-  ImportedDocument,
-  ImportedParagraph,
-  ImportedStyle,
-} from "../document-docx-import";
+import type { ImportedComment, ImportedDocument, ImportedParagraph } from "../document-docx-import";
 import { UnsupportedArtifactFeatureError } from "../errors";
 import {
   validateNonCrossingComments,
   validateNonOverlappingChanges,
   validateReviewMarkupForDocx,
 } from "./export-review";
-import { resolveImportedStyle } from "./import-styles";
+import { type ImportedStyleMap, resolveImportedStyle } from "./import-styles";
 import { type ParagraphProjection, appendMap, initials } from "./values";
 
 export function importComments(
   document: Document,
   comments: readonly ImportedComment[],
   paragraphs: ReadonlyMap<string, readonly ParagraphProjection[]>,
-  styles: ReadonlyMap<string, ImportedStyle>,
+  styles: ImportedStyleMap,
 ): void {
   type ExtendedComment = ImportedComment & { parentId?: string; resolved?: boolean };
   const byId = new Map(comments.map((comment) => [comment.id, comment as ExtendedComment]));
@@ -158,10 +153,7 @@ export function validateImportedReviewProjection(document: Document): void {
   }
 }
 
-function importedCommentText(
-  comment: ImportedComment,
-  styles: ReadonlyMap<string, ImportedStyle>,
-): string {
+function importedCommentText(comment: ImportedComment, styles: ImportedStyleMap): string {
   const paragraph = comment.blocks[0];
   if (
     comment.blocks.length !== 1 ||
