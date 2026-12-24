@@ -334,20 +334,6 @@ export function referenceKey(ref: SecretReference): string {
   return `${ref.kind}|${target}|${ref.otp ? "otp" : ""}|${ref.previous ? "previous" : ""}`;
 }
 
-/** Remove escapes (`\{{secret:…}}` → `{{secret:…}}`); references stay as written. */
-export function unescapeSecretText(text: string): string {
-  if (!containsSecretReference(text)) return text;
-  return tokenizeSecretText(text)
-    .map((token) =>
-      token.type === "text"
-        ? token.value
-        : token.type === "reference"
-          ? token.reference.raw
-          : token.raw,
-    )
-    .join("");
-}
-
 function walkStrings(value: unknown, visit: (text: string) => void, seen: Set<object>): void {
   if (typeof value === "string") {
     visit(value);

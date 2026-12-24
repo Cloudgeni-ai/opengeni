@@ -77,7 +77,6 @@ export {
   AGENT_PROMPT_MODULE_IDS,
   AgentPromptModuleId,
   AGENT_PROMPT_MODULE_TITLES,
-  AGENT_CAPABILITY_PROMPT_MODULES,
 } from "./agent-config/capability-descriptions";
 export {
   agentConfigFirstPartyMcpTools,
