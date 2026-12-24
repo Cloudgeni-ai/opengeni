@@ -6138,7 +6138,10 @@ on the open connection. This covers every agent, and every viewer whose token sa
 its client renews. An agent presents each replaced credential, and a current web
 client renews about halfway to the expiry through the API, which runs the same
 access check as opening a stream. Any rollout order works. An agent without
-in-connection renewal is disconnected at expiry and connects again. A viewer
+in-connection renewal is disconnected after expiry and connects again. A machine's
+renewal can wait behind output that a slow viewer holds up, so the relay first reads
+what the machine sent earlier: it ends the connection once the machine's socket has had
+nothing to read for a second, and at the latest five minutes after the expiry. A viewer
 whose client or API predates renewal keeps its connection beyond the expiry.
 `opengeni_relay_expired_disconnects_total` counts the connections that ended this
 way.
