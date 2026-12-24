@@ -19,12 +19,15 @@ import { normalizeWorkspaceMembershipPermissions } from "../workspace-membership
 const mayControl = (permissions: readonly Permission[]) =>
   permissions.includes("sessions:control") || permissions.includes("workspace:admin");
 
-/** What a person may do in the workspace right now, or null when they have no access. */
-async function livePersonPermissions(
+type PersonScope = { accountId: string; workspaceId: string; subjectId: string };
+
+/** Reads as this person, and puts the caller's own subject back afterwards. */
+async function asPerson<T>(
   db: Database,
-  input: { accountId: string; workspaceId: string; subjectId: string },
-): Promise<Permission[] | null> {
-  // A nested transaction puts the caller's own subject back whatever happens.
+  input: PersonScope,
+  read: (tx: Database) => Promise<T>,
+): Promise<T> {
+  // A nested transaction, so a failed read leaves the caller's scope as it was.
   return await withRlsContext(db, input, async (tx) => {
     const priorSubjectId = await rlsSubjectIdOrEmpty(tx);
     const [prior] = await rawRows<{ value: string | null }>(
@@ -32,26 +35,61 @@ async function livePersonPermissions(
       sql`select current_setting('opengeni.organization_tenancy_lifecycle', true) as value`,
     );
     await setSubjectRlsContext(tx, input.subjectId);
-    const live = await subjectHasLiveWorkspaceAuthorityInScope(tx, input);
-    const [membership] = live
-      ? await rawRows<{ permissions: unknown }>(
-          tx,
-          sql`select permissions from workspace_memberships
-            where workspace_id = ${input.workspaceId} and subject_id = ${input.subjectId}
-              and ${rawMembershipOutsidePersonalWorkspace("workspace_memberships")} limit 1`,
-        )
-      : [];
+    const result = await read(tx);
     await tx.execute(
       sql`select set_config('opengeni.subject_id', ${priorSubjectId}, true),
         set_config('opengeni.organization_tenancy_lifecycle', ${prior?.value ?? ""}, true)`,
     );
-    if (!live) return null;
+    return result;
+  });
+}
+
+/** What a person may do in the workspace right now, or null when they have no access. */
+async function livePersonPermissions(
+  db: Database,
+  input: PersonScope,
+): Promise<Permission[] | null> {
+  return await asPerson(db, input, async (tx) => {
+    if (!(await subjectHasLiveWorkspaceAuthorityInScope(tx, input))) return null;
+    const [membership] = await rawRows<{ permissions: unknown }>(
+      tx,
+      sql`select permissions from workspace_memberships
+        where workspace_id = ${input.workspaceId} and subject_id = ${input.subjectId}
+          and ${rawMembershipOutsidePersonalWorkspace("workspace_memberships")} limit 1`,
+    );
     if (!membership) return [...managedPersonalWorkspacePermissions];
     const stored = membership.permissions;
     return normalizeWorkspaceMembershipPermissions(
       typeof stored === "string" ? JSON.parse(stored) : stored,
     );
   });
+}
+
+/**
+ * Whether the chat works on the personal machine of someone other than the
+ * automation's owner. Only the machine's owner can start work there, so the run
+ * would be refused after it ended a turn. Asked as the automation's owner,
+ * since the runtime isn't granted `sessionMachineOwnerSubject` yet
+ * (`machine-owner-wait.ts`). An automation nobody owns has no one to ask as.
+ */
+async function chatIsOnAnotherPersonsMachine(
+  tx: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+  ownerSubjectId: string | null,
+): Promise<boolean> {
+  if (ownerSubjectId === null || ownerSubjectId.startsWith("api_key:"))
+    return (await sessionMachineOwnerSubject(tx, input)) !== null;
+  const [machine] = await asPerson(
+    tx,
+    { ...input, subjectId: ownerSubjectId },
+    async (scoped) =>
+      await rawRows<{ is_owner: boolean | null }>(
+        scoped,
+        sql`select (get_session_machine_access(${input.accountId}::uuid,
+          ${input.workspaceId}::uuid, ${input.sessionId}::uuid) ->> 'isOwner')::boolean as is_owner`,
+      ),
+  );
+  return machine?.is_owner === false;
 }
 
 /** What a live API key may do in the workspace, or null when it no longer works there. */
@@ -208,8 +246,7 @@ export async function decideScheduledTaskRunSteerOutcomeInTransaction(
       session: { visibility: row.visibility, ownerSubjectId: row.sessionOwnerSubjectId },
     });
     if (!allowed) return "waits_no_access";
-    const machineOwner = await sessionMachineOwnerSubject(tx, input);
-    if (machineOwner !== null && machineOwner !== row.ownerSubjectId)
+    if (await chatIsOnAnotherPersonsMachine(tx, input, row.ownerSubjectId))
       return "waits_personal_machine";
     return (await runOnlyCarriesOwnEvents(tx, input)) ? "waits_own_event" : "interrupts";
   };
