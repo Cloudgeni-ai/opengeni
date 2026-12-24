@@ -111,6 +111,23 @@ Existing pre-upgrade Slack post intents retain their original renderer only for
 repair after a ledger digest conflict. Repair reuses the same operation identity;
 it never posts a replacement under a fresh identity.
 
+### Who a call reaches
+
+Some calls name their target only by ID. For these, the review saves what the
+provider says about the target when the call is held: the recipients, subject and
+text of an Outlook draft or reply (`email`), or the event, its time and guests, or
+the Teams chat or channel (`affected`). The read uses the call's own account and
+existing access and stops after 2.5 seconds. A failed read never fails the turn;
+the review says what could not be loaded.
+
+Names in `affected` go only to the person whose account was read. Other viewers
+and Slack get its `shared` text, such as "3 guests".
+
+The review also saves a digest of what was read. The approved call reads the
+target again before it runs, and does not run if the target changed or cannot be
+read. A review without a digest, because the read failed, a list may be cut or an
+older worker saved it, runs as approved.
+
 ## Diagnostics
 
 Protected request and operation records retain policy source, immutable digest,
