@@ -267,8 +267,10 @@ export function registerDecisionCardTool(input: {
       }
       try {
         switch (args.action) {
-          case "post":
-            return json(await asItIsNow(() => post(owner.subjectId, args)));
+          case "post": {
+            const read: AnswersRead = {};
+            return json(await asItIsNow(() => post(owner.subjectId, args, read)));
+          }
           case "withdraw":
             return json(await asItIsNow(() => withdraw(args.key)));
           case "list":
@@ -350,14 +352,23 @@ export function registerDecisionCardTool(input: {
     }
   };
 
-  const post = async (subjectId: string, args: Args) => {
+  /** How many answers the card had when a call first read it. */
+  type AnswersRead = { answers?: number };
+
+  const post = async (subjectId: string, args: Args, read: AnswersRead) => {
     const { key, card: draft } = args;
     if (!key || !draft) throw new ToolArgumentError("post needs key and card");
     const previous = await ownCard(key);
     if (previous && !args.deciders && !previous.deciders.includes(subjectId)) {
       throw new ToolArgumentError(
-        `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key. Naming someone in deciders would move that card to them and take it from the people it asks now.`,
+        `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key. Naming people in deciders here moves that card to them and away from the people it asks now.`,
       );
+    }
+    // One given since then the agent can't know of, whatever it wrote in card.changed.
+    const answers = previous?.answersTotal ?? 0;
+    read.answers ??= answers;
+    if (previous && answers > read.answers) {
+      throw new DecisionCardConflictError("answered", previous.id);
     }
     const deciders = args.deciders
       ? (await Promise.all(args.deciders.map((each) => requireMember(deps, grant, each)))).map(
