@@ -1227,7 +1227,14 @@ export {
   perCatalogEntry,
   withKnownCatalogEntries,
 } from "./known-entries";
-export { isSharedJson, sharedJson, sharedJsonFrom } from "./shared-json";
+export {
+  type KnownJsonText,
+  isSharedJson,
+  jsonTextBytes,
+  knownJsonText,
+  sharedJson,
+  sharedJsonFrom,
+} from "./shared-json";
 export * from "./declarations";
 export * from "./errors";
 export * from "./input-issues";

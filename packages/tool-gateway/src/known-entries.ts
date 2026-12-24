@@ -6,7 +6,7 @@ import {
   type ToolGatewayCatalogEntry as ToolGatewayCatalogEntryValue,
 } from "@opengeni/contracts";
 import { canonicalJsonText, compareCanonicalStrings } from "./canonical-json";
-import { deepFreeze, isJson, isPlainObject } from "./shared-json";
+import { deepFreeze, isJson, isPlainObject, jsonTextDigest, knownJsonText } from "./shared-json";
 
 /**
  * Tool definitions, validated once per process.
@@ -14,8 +14,8 @@ import { deepFreeze, isJson, isPlainObject } from "./shared-json";
  * Every turn attempt builds a catalog of a few hundred tools, and nearly all
  * of them are the tools the previous attempts had. Validating, copying,
  * freezing, measuring and digesting them again was the largest part of a
- * turn's own CPU. A definition is therefore looked up by the digest of its
- * exact JSON text. The first time a text is seen it goes through the full
+ * turn's own CPU. A definition is therefore looked up by a digest of its
+ * exact JSON (`entryKey`). The first time a text is seen it goes through the full
  * contract; after that the same deeply frozen entry is handed out again, with
  * its canonical text and its size beside it.
  *
@@ -40,10 +40,11 @@ export const KNOWN_CATALOG_ENTRIES_MAX_BYTES = 8 * 1024 * 1024;
 /** A single entry larger than this is validated every time instead. */
 const KNOWN_CATALOG_ENTRY_MAX_BYTES = KNOWN_CATALOG_ENTRIES_MAX_BYTES / 16;
 
-const entriesByText = new Map<string, ToolGatewayCatalogEntryValue>();
-let entriesByTextBytes = 0;
+const entriesByKey = new Map<string, ToolGatewayCatalogEntryValue>();
+let entriesByKeyBytes = 0;
 
 const entryFields = new Set(Object.keys(ToolGatewayCatalogEntry.shape));
+const schemaFields = new Set(["inputSchema", "outputSchema"]);
 
 /**
  * The catalog entry this input describes. Known from here on: deeply frozen,
@@ -57,26 +58,27 @@ export function admitCatalogEntry(input: unknown): ToolGatewayCatalogEntryValue 
     return input as ToolGatewayCatalogEntryValue;
   // JSON would silently drop or change some values the contract refuses
   // (undefined or NaN inside a schema), so those are judged as they are.
-  if (!isEntryJson(input)) return ToolGatewayCatalogEntry.parse(input);
-  const text = JSON.stringify(input);
-  const key = createHash("sha256").update(text, "utf8").digest("base64");
-  const known = entriesByText.get(key);
+  const key = entryKey(input);
+  if (key === undefined) return ToolGatewayCatalogEntry.parse(input);
+  const known = entriesByKey.get(key);
   if (known) {
-    entriesByText.delete(key);
-    entriesByText.set(key, known);
+    entriesByKey.delete(key);
+    entriesByKey.set(key, known);
     return known;
   }
   // Parsed from the text, so nothing the caller still holds is shared.
-  const entry = deepFreeze(ToolGatewayCatalogEntry.parse(JSON.parse(text)));
+  const entry = ToolGatewayCatalogEntry.parse(JSON.parse(JSON.stringify(input)));
+  // Measured before it is frozen, which makes writing it out much slower.
   const jsonBytes = Buffer.byteLength(JSON.stringify(entry), "utf8");
   facts.set(entry, { canonicalJson: canonicalJsonText(entry), jsonBytes });
+  deepFreeze(entry);
   if (jsonBytes <= KNOWN_CATALOG_ENTRY_MAX_BYTES) {
-    entriesByText.set(key, entry);
-    entriesByTextBytes += jsonBytes;
-    for (const [oldestKey, oldest] of entriesByText) {
-      if (entriesByTextBytes <= KNOWN_CATALOG_ENTRIES_MAX_BYTES) break;
-      entriesByText.delete(oldestKey);
-      entriesByTextBytes -= facts.get(oldest)!.jsonBytes;
+    entriesByKey.set(key, entry);
+    entriesByKeyBytes += jsonBytes;
+    for (const [oldestKey, oldest] of entriesByKey) {
+      if (entriesByKeyBytes <= KNOWN_CATALOG_ENTRIES_MAX_BYTES) break;
+      entriesByKey.delete(oldestKey);
+      entriesByKeyBytes -= facts.get(oldest)!.jsonBytes;
     }
   }
   return entry;
@@ -161,13 +163,27 @@ export function perCatalogEntry<Result>(
   };
 }
 
-/** Whether the contract can judge this input by its JSON text alone. */
-function isEntryJson(input: unknown): boolean {
-  if (!isPlainObject(input)) return false;
+/**
+ * The same for two inputs exactly when their JSON is, in the same order of
+ * keys; undefined when the contract can't judge the input by its JSON alone.
+ * The schemas, nearly all of a definition, enter by their own digest: a
+ * shared one's is known, so it is neither walked nor written out again.
+ */
+function entryKey(input: unknown): string | undefined {
+  if (!isPlainObject(input)) return undefined;
+  const parts: [field: string, text: string][] = [];
   for (const [field, value] of Object.entries(input)) {
-    if (!entryFields.has(field)) return false;
+    if (!entryFields.has(field)) return undefined;
     // An absent optional field may be spelled `undefined`.
-    if (value !== undefined && !isJson(value)) return false;
+    if (value === undefined) continue;
+    const isSchema = schemaFields.has(field);
+    let text = isSchema ? knownJsonText(value)?.digest : undefined;
+    if (text === undefined) {
+      if (!isJson(value)) return undefined;
+      text = JSON.stringify(value);
+      if (isSchema) text = jsonTextDigest(text);
+    }
+    parts.push([field, text]);
   }
-  return true;
+  return jsonTextDigest(JSON.stringify(parts));
 }

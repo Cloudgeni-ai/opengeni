@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { MCPServer } from "@openai/agents";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { McpAccountRouteLabel } from "@opengeni/contracts";
+import { estimateSerializedValueTokens } from "../src/compaction/token-estimates";
 import {
   type McpAccountParameter,
   withAccountParameterDefaults,
@@ -131,6 +132,78 @@ test("each account's tools name that account, and share their schemas with the o
   expect(ann!.description).toContain("ann");
   expect(bob!.description).toContain("bob");
   expect(bob!.inputSchema).toBe(ann!.inputSchema);
+});
+
+test("the same server and account name on two connectors never share a tool", async () => {
+  const label = (connector: string, defaultAccount?: string): McpAccountRouteLabel => ({
+    connector,
+    providerDomain: `${connector.toLowerCase()}.example`,
+    model: `${connector} — ann`,
+    account: "ann",
+    ...(defaultAccount ? { defaultAccount } : {}),
+  });
+  const labels = [label("Docs"), label("Wiki"), label("Wiki", "Wiki — bob")];
+  const listed = [];
+  for (const route of labels) {
+    const [tool] = await expectOnePerProcess({ account: route }, (source) => ({
+      ...source,
+      description: withAccountLine({ ...route, only: false }, source.description),
+    }));
+    listed.push(tool!);
+  }
+  expect(new Set(listed.map((tool) => tool.name)).size).toBe(1);
+  expect(listed[0]!.description).toContain("Docs — ann");
+  expect(listed[1]!.description).toContain("Wiki — ann");
+  expect(listed[2]!.description).toContain("bob");
+});
+
+test("a tool listed with other account parameters is another tool", async () => {
+  const parameter = (name: string): McpAccountParameter => ({
+    name,
+    resolver: { toolName: "find", arguments: {} },
+    valueField: "id",
+    labelFields: ["name"],
+  });
+  const sets = [[parameter("site")], [parameter("id")], [parameter("site"), parameter("id")]];
+  const texts = new Set<string>();
+  for (const parameters of sets) {
+    const [tool] = await expectOnePerProcess({ parameters }, (source) => ({
+      ...source,
+      inputSchema: withAccountParameterDefaults(source.inputSchema, parameters)
+        .inputSchema as object,
+    }));
+    texts.add(JSON.stringify(tool));
+  }
+  expect(texts.size).toBe(sets.length);
+});
+
+test("listing known tools again writes none of them out", async () => {
+  const long = (name: string) => ({ ...definition(name), description: `${name} é `.repeat(2_000) });
+  const cache = new McpToolListCache();
+  cache.set("key", [long("find"), long("save")]);
+  const tools = cache.get("key")!.tools;
+  const server = () =>
+    prefixed({ ...listing(() => []), listTools: async () => [...tools] as never }, "docs", {
+      account: account("ann"),
+    });
+  const before = server();
+  const listed = await before.listTools();
+  const written = spyOn(JSON, "stringify");
+  try {
+    const again = server();
+    expect(await again.listTools()).toEqual(listed);
+    cache.set("key", tools);
+    let characters = 0;
+    for (const { value } of written.mock.results) characters += String(value ?? "").length;
+    expect(characters).toBeLessThan(2_000);
+    expect(again.modelToolSchemaTokens()).toBe(before.modelToolSchemaTokens());
+  } finally {
+    written.mockRestore();
+  }
+  // The estimate is the one a plain copy of the same list gets.
+  expect(before.modelToolSchemaTokens()).toBe(
+    estimateSerializedValueTokens(JSON.parse(JSON.stringify(listed))),
+  );
 });
 
 test("the same tool on two servers keeps its own name", async () => {

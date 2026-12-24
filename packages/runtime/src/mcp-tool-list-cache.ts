@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isSharedJson, sharedJson } from "@opengeni/tool-gateway";
+import { isSharedJson, jsonTextBytes, sharedJson } from "@opengeni/tool-gateway";
 
 /**
  * Remote MCP tool lists kept across turns in this worker process.
@@ -90,13 +90,13 @@ export class McpToolListCache {
     let bytes: number;
     let copy: readonly unknown[];
     try {
-      bytes = Buffer.byteLength(JSON.stringify(tools), "utf8");
       copy = Object.freeze(
         tools.map((tool) => {
           const shared = sharedJson(tool);
           return isSharedJson(shared) ? shared : frozenCopy(tool);
         }),
       );
+      bytes = jsonTextBytes(copy);
     } catch {
       this.delete(key);
       return;
