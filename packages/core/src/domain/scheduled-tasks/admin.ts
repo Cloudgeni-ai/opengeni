@@ -1,6 +1,11 @@
 import type { Settings } from "@opengeni/config";
 import type { AccessGrant, ScheduledTask } from "@opengeni/contracts";
-import { type Database, recordAuditEvent, updateScheduledTask } from "@opengeni/db";
+import {
+  type Database,
+  recordAuditEvent,
+  updateScheduledTask,
+  withScheduledTaskEventsUndo,
+} from "@opengeni/db";
 import {
   rearmScheduledTaskEventsOnResume,
   scheduledTaskFinishedOnce,
@@ -119,7 +124,10 @@ export async function resumeScheduledTaskAsAdmin(
       {
         status: "active",
         beforeUpdateCommit: async (tx: Database) => {
-          await rearmScheduledTaskEventsOnResume(tx, existing);
+          const events = await withScheduledTaskEventsUndo(tx, existing, (scoped) =>
+            rearmScheduledTaskEventsOnResume(scoped, existing),
+          );
+          if (events) restoreState.events = events;
           await recordScheduledTaskAdminToggle(
             tx,
             grant,

@@ -36,6 +36,7 @@ import {
   recordEventDelivery,
   withWorkspaceRls,
   type DbClient,
+  recordAppSyncKeys,
 } from "@opengeni/db";
 import { insertSessionTurnRowForTest } from "@opengeni/db/session-turn-fixtures";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -1224,6 +1225,83 @@ test("changing what a personal sync runs clears its opt-ins", async () => {
   expect(await page({ paging: null })).toBe(false);
 });
 
+test("an edit the scheduler refuses keeps people's opt-ins and the keys the sync wrote", async () => {
+  const f = await fixture();
+  for (const name of ["mine", "other"])
+    await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, {
+      accessMode: "per_viewer",
+    });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Mine",
+    collection: "mine",
+    mode: "personal",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+  const optIn = (person: typeof f.alice) =>
+    f.request(person, "PUT", `/${f.siteId}/syncs/${syncId}/subscription`);
+  await optIn(f.alice);
+  const writeKey = (key: string) =>
+    recordAppSyncKeys(f.deps.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspace.id,
+      taskId: syncId,
+      subjectId: f.alice.subjectId,
+      pass: crypto.randomUUID(),
+      keys: [key],
+    });
+  await writeKey("o-1");
+  const stored = async () => ({
+    optIns: [
+      ...(await shared.admin`select to_jsonb(s) as row from app_sync_subscriptions s
+        where task_id = ${syncId} order by subject_id`),
+    ],
+    keys: [
+      ...(await shared.admin`select to_jsonb(k) as row from app_sync_keys k
+        where task_id = ${syncId} order by record_key`),
+    ],
+  });
+  const before = await stored();
+  expect([before.optIns.length, before.keys.length]).toEqual([1, 1]);
+
+  const workflow = f.deps.workflowClient as unknown as {
+    syncScheduledTask: (input: {
+      onFailure?: (tx: never, error: unknown) => Promise<Error | null>;
+    }) => Promise<void>;
+  };
+  const original = workflow.syncScheduledTask;
+  let between: Awaited<ReturnType<typeof stored>> | undefined;
+  workflow.syncScheduledTask = async ({ onFailure }) => {
+    // Until the scheduler answers, nobody has agreed to the changed sync.
+    between = await stored();
+    await optIn(f.owner);
+    await writeKey("o-2");
+    const error = new ScheduledTaskScheduleRefusedError(new Error("too many schedules"));
+    const rejected = await db.db.transaction((tx) => onFailure!(tx as never, error));
+    if (rejected) throw rejected;
+  };
+  try {
+    const refused = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
+      collection: "other",
+    });
+    expect(refused.status, JSON.stringify(refused.json)).toBe(503);
+  } finally {
+    workflow.syncScheduledTask = original;
+  }
+  expect(between).toEqual({ optIns: [], keys: [] });
+  expect(await stored()).toEqual(before);
+
+  // Saved, the same edit clears both.
+  const saved = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
+    collection: "other",
+  });
+  expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+  expect(await stored()).toEqual({ optIns: [], keys: [] });
+});
+
 test("each person's run uses their own account, and a new owner's shared sync uses theirs", async () => {
   const f = await fixture();
   inventories(f, {
@@ -1909,12 +1987,27 @@ test("saves that fail narrow nothing; a sync the scheduler only couldn't reach y
     workflow.syncScheduledTask = original;
     const saved = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, body("archive", hourly));
     expect(saved.status, JSON.stringify(saved.json)).toBe(201);
+    const { source } = await createEventSource(f.deps.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspace.id,
+      createdBySubjectId: f.owner.subjectId,
+      kind: "webhook",
+      adapter: "standard",
+      name: "Deploys",
+      ownerSubjectId: f.owner.subjectId,
+      visibility: "workspace",
+      secretEncrypted: "encrypted-secret",
+    });
     failWith(new ScheduledTaskScheduleRefusedError(new Error("too many schedules")));
     const retarget = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${saved.json.id}`, {
       collection: "orders",
       schedule: { type: "interval", everySeconds: 7200 },
+      events: { triggers: [{ sourceId: source.id, eventTypes: ["deploy.finished"] }] },
     });
-    expect(retarget.status, JSON.stringify(retarget.json)).toBeGreaterThanOrEqual(400);
+    expect(retarget.status, JSON.stringify(retarget.json)).toBe(503);
+    expect(
+      await shared.admin`select id from event_triggers where task_id = ${saved.json.id}`,
+    ).toHaveLength(0);
     const [kept] = (await f.request(f.owner, "GET", `/${f.siteId}/syncs`)).json.syncs;
     expect(kept.collection).toBe("archive");
     await unchanged();

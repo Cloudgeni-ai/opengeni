@@ -1,8 +1,10 @@
 import type { ScheduledTask } from "@opengeni/contracts";
 import { errorMessage } from "@opengeni/contracts/values";
 import {
+  type AppSyncClearedState,
   type Database,
   type KnowledgeContext,
+  type ScheduledTaskEventsUndo,
   ScheduledTaskHeadChangedError,
   type TemporalScheduleCleanupClaim,
   type UpdateScheduledTaskInput,
@@ -13,6 +15,8 @@ import {
   getScheduledTaskIncludingDeletedForUpdate,
   parkScheduledTaskScheduleReconciliation,
   requeueScheduledTaskScheduleReconciliation,
+  restoreAppSyncState,
+  restoreScheduledTaskEvents,
   saveAgentLearningSettings,
   updateScheduledTask,
   wakeScheduledTaskEventSubscriptions,
@@ -21,6 +25,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { isDeepStrictEqual } from "node:util";
 import type { SessionWorkflowClient } from "../../dependencies";
+import { eventMatchesTrigger } from "../event-triggers/matching";
 import { noteSecretReferencesSaved } from "../vaults/saved-references";
 
 export type ScheduledTaskRestoreState = {
@@ -31,6 +36,10 @@ export type ScheduledTaskRestoreState = {
     settings: import("@opengeni/contracts").AgentLearningOverridePatch;
     expectedVersion: number;
   };
+  /** Set by the edit when it changed the event triggers or armed them again. */
+  events?: ScheduledTaskEventsUndo;
+  /** Set by an app sync's edit when it cleared people's opt-ins or the sync's keys. */
+  appSync?: AppSyncClearedState;
 };
 
 /**
@@ -63,7 +72,7 @@ export async function restoreScheduledTask(
   db: Database,
   previous: ScheduledTaskRestoreState,
 ): Promise<ScheduledTask> {
-  const { task } = previous;
+  const { task, events, appSync } = previous;
   const restored = {
     name: task.name,
     status: task.status,
@@ -95,6 +104,10 @@ export async function restoreScheduledTask(
   return await updateScheduledTask(db, task.workspaceId, task.id, {
     ...restored,
     clonePersonalResourceAuthorityFromRevision: task.authorityRevision,
+    beforeUpdateCommit: async (tx) => {
+      if (events) await restoreScheduledTaskEvents(tx, events, eventMatchesTrigger);
+      if (appSync) await restoreAppSyncState(tx, appSync);
+    },
   });
 }
 

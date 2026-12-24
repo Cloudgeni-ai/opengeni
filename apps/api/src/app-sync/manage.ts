@@ -28,8 +28,7 @@ import {
 } from "@opengeni/core";
 import {
   appSyncActionOf,
-  clearAppSyncKeys,
-  clearAppSyncSubscriptions,
+  clearAppSyncState,
   countAppSyncSubscriptions,
   createScheduledTask,
   eventSourceVisibleTo,
@@ -39,6 +38,7 @@ import {
   latestAppSyncRuns,
   listAppSyncTaskIds,
   updateScheduledTask,
+  withScheduledTaskEventsUndo,
 } from "@opengeni/db";
 import {
   type SiteDataAccess,
@@ -554,9 +554,14 @@ export async function updateAppSync(
       },
       previous,
     );
-    if (events) await writeScheduledTaskEvents(tx, next, events);
-    if (consentChanged) await clearAppSyncSubscriptions(tx, grant.workspaceId, task.id);
-    if (keysMoved) await clearAppSyncKeys(tx, grant.workspaceId, task.id);
+    if (events) {
+      const undo = await withScheduledTaskEventsUndo(tx, next, (scoped) =>
+        writeScheduledTaskEvents(scoped, next, events),
+      );
+      if (undo) previous.events = undo;
+    }
+    const cleared = await clearAppSyncState(tx, next, { optIns: consentChanged, keys: keysMoved });
+    if (cleared) previous.appSync = cleared;
     return next;
   });
   await syncUpdatedScheduledTask({

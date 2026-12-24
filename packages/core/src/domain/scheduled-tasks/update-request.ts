@@ -11,6 +11,7 @@ import {
   markScheduledTaskApiBilled,
   saveAgentLearningSettings,
   updateScheduledTask,
+  withScheduledTaskEventsUndo,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import type { AccessGrantAuthorization } from "../../access";
@@ -59,7 +60,13 @@ export async function updateScheduledTaskForApi(
           workspaceId,
           taskId,
         });
-      await beforeUpdateCommit?.(tx);
+      if (!beforeUpdateCommit) return;
+      const events = await withScheduledTaskEventsUndo(
+        tx,
+        { accountId: grant.accountId, workspaceId, id: taskId },
+        beforeUpdateCommit,
+      );
+      if (events && restoreState) restoreState.events = events;
     },
   };
   if (learning) {

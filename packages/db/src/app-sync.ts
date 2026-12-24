@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import {
   AppSyncAction,
   AppSyncRunSummary,
@@ -411,20 +411,66 @@ export async function setAppSyncSubscription(
   return input.optedIn;
 }
 
-/** Remove everyone's opt-in to a sync (its tool or target changed); returns how many. */
-export async function clearAppSyncSubscriptions(
+/** What an edit of a sync cleared, as the rows' JSON; null for what it kept. */
+export type AppSyncClearedState = {
+  workspaceId: string;
+  taskId: string;
+  optIns: string | null;
+  keys: string | null;
+};
+
+/**
+ * Clear what an edit of a sync makes invalid, in the transaction that saves
+ * it, so no run of the changed sync acts for people who agreed to the old one:
+ * everyone's opt-in (its tool or target changed) and the keys it wrote (it now
+ * writes somewhere else). Returns what `restoreAppSyncState` needs when the
+ * edit is undone, or null when nothing was to be cleared.
+ */
+export async function clearAppSyncState(
   db: Database,
-  workspaceId: string,
-  taskId: string,
-): Promise<number> {
+  task: { workspaceId: string; id: string },
+  clear: { optIns: boolean; keys: boolean },
+): Promise<AppSyncClearedState | null> {
+  if (!clear.optIns && !clear.keys) return null;
+  const { workspaceId, id: taskId } = task;
   return await withWorkspaceRls(db, workspaceId, async (tx) => {
-    const rows = await rawRows<{ subject_id: string }>(
-      tx,
-      sql`delete from app_sync_subscriptions
-          where workspace_id = ${workspaceId}::uuid and task_id = ${taskId}::uuid
-          returning subject_id`,
-    );
-    return rows.length;
+    const take = async (table: SQL) => {
+      const [row] = await rawRows<{ rows: string }>(
+        tx,
+        sql`with cleared as (
+              delete from ${table}
+              where workspace_id = ${workspaceId}::uuid and task_id = ${taskId}::uuid
+              returning *
+            ) select coalesce(jsonb_agg(to_jsonb(cleared)), '[]'::jsonb)::text as rows from cleared`,
+      );
+      return row!.rows;
+    };
+    return {
+      workspaceId,
+      taskId,
+      optIns: clear.optIns ? await take(sql`app_sync_subscriptions`) : null,
+      keys: clear.keys ? await take(sql`app_sync_keys`) : null,
+    };
+  });
+}
+
+/**
+ * Put back what an edit cleared, in the transaction that undoes it. An opt-in
+ * or key from the time between was for the undone edit, so it goes.
+ */
+export async function restoreAppSyncState(
+  db: Database,
+  { workspaceId, taskId, optIns, keys }: AppSyncClearedState,
+): Promise<void> {
+  await withWorkspaceRls(db, workspaceId, async (tx) => {
+    const putBack = async (table: SQL, rows: string) => {
+      await tx.execute(sql`delete from ${table}
+        where workspace_id = ${workspaceId}::uuid and task_id = ${taskId}::uuid`);
+      await tx.execute(sql`insert into ${table}
+        select * from jsonb_populate_recordset(null::${table}, ${rows}::text::jsonb)`);
+    };
+    if (optIns !== null) await putBack(sql`app_sync_subscriptions`, optIns);
+    if (keys !== null) await putBack(sql`app_sync_keys`, keys);
   });
 }
 
