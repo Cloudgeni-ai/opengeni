@@ -158,6 +158,7 @@ export async function settleModelResponse(
     onClaimed: () => {
       modelStream.currentToolBatchCallIds = new Set<string>();
       modelStream.currentToolBatchCompletedCallIds = new Set<string>();
+      modelStream.reply.clear();
       // Items streamed before this claim belong to this response.
       const streamedBeforeClaim = modelStream.streamedResponseItems;
       modelStream.streamedResponseItems = null;

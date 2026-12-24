@@ -12,6 +12,8 @@ export type ScriptedCall = {
   args?: unknown;
   /** A Responses `tool_search_call`, which the provider sends as its own item type. */
   toolSearch?: true;
+  /** What the model writes after this call, in the formats that keep an order. */
+  then?: string;
 };
 
 export type Reply = {
@@ -29,11 +31,12 @@ export type Reply = {
   withoutUsage?: true;
   /**
    * How the response ends. `length`: the output limit. `failed`: the provider
-   * reports a failure. `cut-off`: the stream ends without a final event.
+   * reports a failure. `cut-off`: the stream ends without a final event. `broken`:
+   * the connection drops at that point instead.
    * `hang`: nothing more is sent until the request is aborted. `reset`: the
    * connection breaks after the headers, before anything of the answer arrives.
    */
-  end?: "completed" | "length" | "failed" | "cut-off" | "hang" | "reset";
+  end?: "completed" | "length" | "failed" | "cut-off" | "broken" | "hang" | "reset";
   /** Runs after the content is sent and before the response ends. */
   whileStreaming?: () => Promise<void>;
 };
@@ -66,6 +69,8 @@ export type Chat = {
   answer: (response: unknown) => Promise<void>;
   /** The person presses Stop, and the session workflow cancels the running attempt. */
   stop: () => Promise<void>;
+  /** The worker that runs the attempt is gone, and the session workflow takes the turn back. */
+  loseWorker: () => Promise<void>;
   requestCompaction: () => Promise<void>;
   /** Waits until the chat has stored this many events of a kind. */
   stored: (type: string, count?: number) => Promise<void>;
@@ -507,6 +512,108 @@ export const SCENARIOS: readonly Scenario[] = [
       },
     }),
   },
+  ...(["stop", "loseWorker"] as const).flatMap((end): Scenario[] => {
+    const cut = (chat: Chat): ScriptedTool => ({
+      run: async () => {
+        // The other call of the reply has finished by now.
+        await Bun.sleep(200);
+        await chat[end]();
+        return "too late";
+      },
+    });
+    const play = (chat: Chat) => async () => {
+      await chat.turn();
+      if (end === "stop") await chat.send("What is the status?");
+      await chat.turn();
+    };
+    const after = end === "stop" ? "stopped" : "worker lost";
+    return [
+      {
+        name: `${after} while the call of a written reply runs`,
+        apis: every,
+        script: (chat) => ({
+          replies: [
+            {
+              reasoning: "The log says why.",
+              text: ["The disk ", "is full."],
+              calls: [{ id: "c1", name: "cut" }],
+            },
+            { text: ["Picking up."] },
+          ],
+          tools: { cut: cut(chat) },
+          play: play(chat),
+        }),
+      },
+      {
+        name: `${after} while one of a written reply's calls runs`,
+        apis: every,
+        script: (chat) => ({
+          replies: [
+            { text: ["Looking."], calls: [{ id: "c0", name: "quick" }] },
+            {
+              reasoning: "Two places to look.",
+              text: ["I look in both."],
+              calls: [
+                { id: "c1", name: "cut", then: "And in the other." },
+                { id: "c2", name: "step", then: "That is all." },
+              ],
+            },
+            { text: ["Picking up."] },
+          ],
+          tools: { step, quick: { run: () => "quick done" }, cut: cut(chat) },
+          play: play(chat),
+        }),
+      },
+      {
+        // The search's result is read before the rest of the reply.
+        name: `${after} while a call beside a tool search runs`,
+        apis: every,
+        searchable: { file_a_report: () => "report filed" },
+        script: (chat, api) => ({
+          replies: [
+            {
+              text: ["Is there a tool for it?"],
+              calls: [
+                {
+                  id: "s1",
+                  name: "tool_search",
+                  args: { query: "file a report" },
+                  ...(api === "responses" ? { toolSearch: true as const } : {}),
+                },
+                { id: "c1", name: "step", then: "One more look." },
+                { id: "c2", name: "cut", then: "That is all." },
+              ],
+            },
+            { text: ["Picking up."] },
+          ],
+          tools: { step, cut: cut(chat) },
+          play: play(chat),
+        }),
+      },
+    ];
+  }),
+  {
+    name: "stopped while a written reply's call waits for approval",
+    apis: every,
+    script: (chat) => ({
+      replies: [
+        {
+          reasoning: "This needs a yes.",
+          calls: [
+            { id: "c1", name: "step" },
+            { id: "c2", name: "guarded", then: "Then I can go on." },
+          ],
+        },
+        { text: ["Picking up."] },
+      ],
+      tools: { step, guarded: { ...step, needsApproval: true } },
+      play: async () => {
+        await chat.turn();
+        await chat.send("What is the status?", "steer");
+        await chat.turn();
+      },
+    }),
+  },
   {
     name: "a steer read at the next model step",
     apis: every,
@@ -627,18 +734,23 @@ export const SCENARIOS: readonly Scenario[] = [
       },
     }),
   })),
-  {
-    name: "a connection that breaks before the first token",
+  ...(
+    [
+      ["a connection that breaks before the first token", "reset"],
+      ["a stream that ends before the first token", "cut-off"],
+    ] as const
+  ).map(([name, end]): Scenario => ({
+    name,
     apis: every,
     script: (chat) => ({
-      replies: [{ calls: [{ id: "c1", name: "step" }] }, { end: "reset" }, done],
+      replies: [{ calls: [{ id: "c1", name: "step" }] }, { end }, done],
       tools: { step },
       play: async () => {
         await chat.turn();
         await chat.turn();
       },
     }),
-  },
+  })),
   {
     name: "a note for the person between two calls",
     apis: ["anthropic-messages"],
@@ -722,23 +834,69 @@ export const SCENARIOS: readonly Scenario[] = [
       },
     }),
   },
-  {
-    name: "a stream that ends without a final event",
-    apis: every,
-    script: (chat) => ({
-      replies: [
-        { calls: [{ id: "c1", name: "step" }] },
-        { text: ["Half an ans"], end: "cut-off", whileStreaming: () => chat.stored(delta) },
-        done,
-      ],
-      tools: { step },
-      play: async () => {
-        await chat.turn();
-        await chat.send("Go on.");
-        await chat.turn();
-      },
-    }),
-  },
+  // A proxy often turns a dropped connection into a clean close, so both must
+  // look the same to the person and to the model.
+  ...(
+    [
+      ["a stream that ends without a final event", "cut-off"],
+      ["a connection that breaks while the answer streams", "broken"],
+    ] as const
+  ).flatMap(([name, end]): Scenario[] => [
+    {
+      name,
+      apis: every,
+      script: (chat) => ({
+        replies: [
+          { calls: [{ id: "c1", name: "step" }] },
+          { text: ["Half an ans"], end, whileStreaming: () => chat.stored(delta) },
+          done,
+          done,
+        ],
+        tools: { step },
+        play: async () => {
+          await chat.turn();
+          await chat.turn();
+          await chat.send("Go on.");
+          await chat.turn();
+        },
+      }),
+    },
+    // The pause before the next try ends with the person: no request is made for the old one.
+    ...(["stopped", "steered"] as const).map((person): Scenario => ({
+      name: `${name}, ${person} before the next try`,
+      apis: every,
+      script: (chat) => ({
+        replies: [
+          { calls: [{ id: "c1", name: "step" }] },
+          { text: ["Half an ans"], end, whileStreaming: () => chat.stored(delta) },
+          { text: ["Status: fine."] },
+        ],
+        tools: { step },
+        play: async () => {
+          await chat.turn();
+          if (person === "stopped") {
+            await chat.stop();
+            await chat.turn();
+            await chat.send("What is the status?");
+          } else await chat.send("What is the status?", "steer");
+          await chat.turn();
+        },
+      }),
+    })),
+    {
+      // The call was written in full, but its answer never finished: it must not run.
+      name: `${name}, after a tool call`,
+      apis: every,
+      script: (chat) => ({
+        replies: [{ calls: [{ id: "c1", name: "step" }], end }, done],
+        tools: { step },
+        play: async () => {
+          await chat.turn();
+          await chat.turn();
+        },
+      }),
+    },
+  ]),
   {
     name: "a response the provider fails",
     apis: ["responses"],

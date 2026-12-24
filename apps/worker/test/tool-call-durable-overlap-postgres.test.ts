@@ -2,9 +2,10 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tool, type ModelRequest, type StreamEvent } from "@openai/agents";
+import { tool, toolSearchTool, type ModelRequest, type StreamEvent } from "@openai/agents";
 import { ToolCallCommandNotStartedError } from "@opengeni/runtime";
 import { ModalCommandStartPreDispatchUnavailableError } from "../../../packages/runtime/src/sandbox/providers/modal-command-router-wire";
+import * as dbModule from "@opengeni/db";
 import type postgres from "postgres";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -88,6 +89,7 @@ class WireScriptedModel extends ScriptedModel {
     steps: ConstructorParameters<typeof ScriptedModel>[0],
     /** The Responses adapter also passes on the provider's own terminal event. */
     private readonly wireFormat: "chat" | "responses" = "chat",
+    private readonly terminalResponse: Record<string, unknown> = {},
   ) {
     super(steps);
   }
@@ -100,11 +102,21 @@ class WireScriptedModel extends ScriptedModel {
     if (modelMs > 0) await Bun.sleep(modelMs);
     yield* super.getStreamedResponse(request);
     if (this.wireFormat === "responses")
-      yield { type: "model", event: { type: "response.completed", response: {} } } as StreamEvent;
+      yield {
+        type: "model",
+        event: { type: "response.completed", response: this.terminalResponse },
+        providerData: { rawModelEventSource: "openai-responses" },
+      } as StreamEvent;
   }
 }
 
-async function startSession(ctx: Ctx) {
+async function startSession(
+  ctx: Ctx,
+  asked: { model: string; latencyMode: "standard" | "fast" } = {
+    model: "scripted-model",
+    latencyMode: "standard",
+  },
+) {
   const session = await createSession(app.db, {
     accountId: ctx.accountId,
     workspaceId: ctx.workspaceId,
@@ -113,9 +125,8 @@ async function startSession(ctx: Ctx) {
     resources: [],
     tools: [],
     metadata: {},
-    model: "scripted-model",
+    ...asked,
     reasoningEffort: "medium",
-    latencyMode: "standard",
     sandboxBackend: "none",
   });
   await initializeSessionStartAtomically(app.db, {
@@ -247,6 +258,186 @@ test("bench: response end to next dispatch over a multi-step local turn", async 
 
 test("bench: the same turn with the provider's own terminal event in the stream", async () => {
   await benchLocalTurn("responses");
+});
+
+/** Runs a turn in fast mode whose provider reports the standard tier in its terminal event only. */
+async function turnAnsweredInStandardMode(providerId?: string) {
+  const ctx = await fixture();
+  const model = "gpt-5.6-sol";
+  const session = await startSession(ctx, { model, latencyMode: "fast" });
+  const scripted = new WireScriptedModel(
+    [{ output: [functionCall("local_fixture", {}, "call")] }, { outputText: "done" }],
+    "responses",
+    { service_tier: "default" },
+  );
+  let executions = 0;
+  const runtime = scriptedRuntime(scripted, async () => `run ${++executions}`);
+  const resolveTurnModel = runtime.resolveTurnModel;
+  runtime.resolveTurnModel = (...args) => {
+    const resolved = resolveTurnModel(...args)!;
+    return { ...resolved, provider: { ...resolved.provider, id: providerId ?? "test-chat" } };
+  };
+  const settings = testSettings({
+    databaseUrl: shared.appUrl,
+    openaiModel: model,
+    sandboxBackend: "none",
+  });
+  const { status } = await createActivityTestHarness({
+    settings,
+    db: app.db,
+    bus: new MemoryEventBus(),
+    runtime,
+    observability: recordingObservability(settings).observability,
+  }).runAgentTurn({
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  return { status, modelCalls: scripted.calls, executions };
+}
+
+test("a provider that didn't answer in fast mode fails the turn before the reply's tool runs", async () => {
+  expect(await turnAnsweredInStandardMode()).toEqual({
+    status: "failed",
+    modelCalls: 1,
+    executions: 0,
+  });
+});
+
+test("a Codex subscription isn't held to the tier it reports", async () => {
+  expect(await turnAnsweredInStandardMode("codex-subscription")).toEqual({
+    status: "idle",
+    modelCalls: 2,
+    executions: 1,
+  });
+});
+
+test("a running call's receipt holds its reply, also what was read after it was stored", async () => {
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  const search = {
+    type: "tool_search_call",
+    id: "search",
+    status: "completed",
+    arguments: { query: "anything" },
+    providerData: { call_id: "search", execution: "client" },
+  } as const;
+  const scripted = new WireScriptedModel(
+    [
+      {
+        output: [
+          assistantMessage("Looking."),
+          functionCall("local_fixture", {}, "a"),
+          assistantMessage("Behind it."),
+        ],
+      },
+      { output: [functionCall("local_fixture", {}, "b")] },
+      {
+        // The search runs with the response, before any other call. Its result
+        // is read before the rest of the reply, and stores the receipts so far.
+        output: [
+          search,
+          functionCall("local_fixture", {}, "c"),
+          assistantMessage("Between."),
+          functionCall("local_fixture", {}, "d"),
+          assistantMessage("The end."),
+        ],
+      },
+      { output: [assistantMessage("Done.")] },
+    ],
+    "responses",
+  );
+  const receipts = async () => {
+    const rows = await sql<{ id: string; reply: Array<Record<string, any>> }[]>`
+      select call_id as id, tied_reasoning_items as reply from session_pending_tool_calls
+      where session_id = ${session.id} order by call_id`;
+    return rows.map(({ id, reply }) => [
+      id,
+      ...reply.map((item) => item.content?.[0].text ?? `at ${item.callId}`),
+    ]);
+  };
+  const whileRunning: Record<string, unknown> = {};
+  const runtime = scriptedRuntime(scripted, async (callId) => {
+    let held = await receipts();
+    // The last text can be read just after its call started.
+    const complete = () => callId !== "d" || held.flat().includes("The end.");
+    for (let wait = 0; !complete() && wait < 200; wait++) {
+      await Bun.sleep(50);
+      held = await receipts();
+    }
+    whileRunning[callId] = held;
+    return "ran";
+  });
+  // Each write of the receipts read one by one, and what ended before the next.
+  const writes: string[] = [];
+  const { updatePendingSessionToolCallReply: update } = dbModule;
+  const { registerPendingSessionToolCallInTransaction: register } = dbModule;
+  const updated = spyOn(dbModule, "updatePendingSessionToolCallReply");
+  updated.mockImplementation(async (db, input) => {
+    // Longer than the next write takes: whoever doesn't wait for this one is seen.
+    await Bun.sleep(1_000);
+    const result = await update(db, input);
+    writes.push(`${input.callId} updated`);
+    return result;
+  });
+  const registered = spyOn(dbModule, "registerPendingSessionToolCallInTransaction");
+  registered.mockImplementation(async (tx, input, fence) => {
+    writes.push(`${input.callId} stored`);
+    return await register(tx, input, fence);
+  });
+  const build = runtime.buildAgent;
+  runtime.buildAgent = (...args) => {
+    const agent = build(...args);
+    agent.tools.push(toolSearchTool({ execution: "client", execute: async () => [] }) as never);
+    return agent;
+  };
+  const settings = testSettings({
+    databaseUrl: shared.appUrl,
+    openaiModel: "scripted-model",
+    sandboxBackend: "none",
+  });
+  const { status } = await createActivityTestHarness({
+    settings,
+    db: app.db,
+    bus: new MemoryEventBus(),
+    runtime,
+    observability: recordingObservability(settings).observability,
+  })
+    .runAgentTurn({
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    })
+    .finally(() => {
+      updated.mockRestore();
+      registered.mockRestore();
+    });
+  expect(status).toBe("idle");
+  // "Between." moves from c's receipt to d's in the write that stores d's.
+  expect(writes).toEqual([
+    "a stored",
+    "b stored",
+    "search stored",
+    "c stored",
+    "c updated",
+    "d stored",
+    "d updated",
+  ]);
+  expect(whileRunning).toEqual({
+    a: [["a", "Looking.", "at a", "Behind it."]],
+    b: [["b"]],
+    c: expect.anything(),
+    d: [["c"], ["d", "Between.", "at d", "The end."], ["search"]],
+  });
+  expect(await receipts()).toEqual([]);
 });
 
 test("a failed function batch keeps the completed peer when a command cannot start", async () => {

@@ -265,6 +265,9 @@ export const sessionPendingToolCalls = pgTable(
     callItem: losslessOrderedJson("call_item_ordered").$type<Record<string, unknown>>().notNull(),
     callItemCodecVersion: losslessCodecVersion("call_item_codec_version"),
     interruptionKind: text("interruption_kind"),
+    // What the model's reply holds around this call (see ReplyItemsAroundCall).
+    // A call that waits for a person keeps only the reasoning tied to it: the
+    // pause has put the rest of the reply in history.
     tiedReasoningItems: losslessOrderedJson("tied_reasoning_items_ordered")
       .$type<Array<Record<string, unknown>>>()
       .notNull()

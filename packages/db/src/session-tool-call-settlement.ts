@@ -1,9 +1,11 @@
 import type { SessionEvent } from "@opengeni/contracts";
 import { canonicalizePersistedHistoryItem, omitOutputOnlyHistoryItemFields } from "@opengeni/codex";
-import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, inArray, sql, type SQL } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 import type { Database } from "./database";
 import { fromPostgresLosslessJson, LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
+import { closedReplyItems, jsonValuesEqual } from "./session-tool-call-reply";
 import * as schema from "./schema";
 import { cancelUnacceptedVideoGenerationsForToolCallsInTransaction } from "./video-generation";
 
@@ -353,6 +355,11 @@ async function callIdsStillAwaitingApproval(
   return new Set(candidates.filter((callId) => !approvedIds.has(callId)));
 }
 
+/** When the row's transaction began, exact enough to order two transactions of one attempt. */
+function transactionMicroseconds(createdAt: PgColumn): SQL<number> {
+  return sql`(extract(epoch from ${createdAt}) * 1000000)::bigint`.mapWith(Number);
+}
+
 /**
  * Order one turn's pending calls as the model made them. All calls of a
  * response commit in one transaction and so share `created_at`; their created
@@ -379,7 +386,9 @@ export function pendingToolCallModelOrder(): SQL[] {
  * are held. Recoverable transitions preserve interruption rows because those
  * rows are the exact open-suffix resume authority for a replacement attempt;
  * ordinary in-flight rows still receive durable outcome-unknown settlement.
- * Terminal and superseding transitions close every row. Durable results win;
+ * Terminal and superseding transitions close every row. The reply that made the
+ * calls goes into history around them, since its text and reasoning have not
+ * reached it yet (see ReplyItemsAroundCall). Durable results win;
  * repeated settlement is an exact no-op after the selected ledger rows are
  * deleted.
  */
@@ -390,7 +399,10 @@ export async function closePendingSessionToolCallsInTransaction(
   if (!input.preserveInterruptionRows) await settleInterruptedCodemodeCallsInTransaction(tx, input);
   const notStartedCallIds = new Set(input.notStartedCallIds ?? []);
   const pendingRows = await tx
-    .select()
+    .select({
+      ...getTableColumns(schema.sessionPendingToolCalls),
+      storedAt: transactionMicroseconds(schema.sessionPendingToolCalls.createdAt),
+    })
     .from(schema.sessionPendingToolCalls)
     .where(
       and(
@@ -406,6 +418,10 @@ export async function closePendingSessionToolCallsInTransaction(
     .map((row) => ({
       ...row,
       callItem: fromPostgresLosslessJson(row.callItem, row.callItemCodecVersion),
+      // A trigger fills the column, which itself allows null.
+      replyItems: Array.isArray(row.tiedReasoningItems)
+        ? fromPostgresLosslessJson(row.tiedReasoningItems, row.tiedReasoningItemsCodecVersion)
+        : [],
       resultItem:
         row.resultItem === null
           ? null
@@ -429,6 +445,7 @@ export async function closePendingSessionToolCallsInTransaction(
       item: schema.sessionHistoryItems.item,
       itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
       active: schema.sessionHistoryItems.active,
+      storedAt: transactionMicroseconds(schema.sessionHistoryItems.createdAt),
     })
     .from(schema.sessionHistoryItems)
     .where(
@@ -535,20 +552,38 @@ export async function closePendingSessionToolCallsInTransaction(
     };
   });
 
-  for (const resolution of resolutions) {
-    if (
-      !resolution.completeDurablePair &&
-      !resolution.activeCall &&
-      resolution.result &&
-      resolution.rawCallIsValid
-    ) {
+  // A checkpoint that stored some of the reply after its calls were registered
+  // (a pause, or a stop the runner still reached) is never repeated.
+  const unmatchedHistory = [...decodedHistory];
+  const storedSince = (storedAt: number) => (item: Record<string, unknown>) => {
+    const at = unmatchedHistory.findIndex(
+      (row) => row.storedAt > storedAt && jsonValuesEqual(row.item, item),
+    );
+    if (at >= 0) unmatchedHistory.splice(at, 1);
+    return at >= 0;
+  };
+  for (const { call, ...resolution } of resolutions) {
+    if (resolution.completeDurablePair || resolution.activeCall) continue;
+    const items = closedReplyItems(
+      call.replyItems,
+      {
+        callType: call.callType,
+        callId: call.callId,
+        item:
+          resolution.result && resolution.rawCallIsValid
+            ? omitOutputOnlyHistoryItemFields(call.callItem)
+            : null,
+      },
+      storedSince(call.storedAt),
+    );
+    for (const item of items) {
       historyValues.push({
         accountId: input.accountId,
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
         turnId: input.turnId,
         position: nextPosition++,
-        item: omitOutputOnlyHistoryItemFields(resolution.call.callItem),
+        item,
         itemCodecVersion: LOSSLESS_CONTENT_CODEC_VERSION,
         active: true,
       });

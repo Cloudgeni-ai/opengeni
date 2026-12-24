@@ -5979,6 +5979,10 @@ logical turn `recovering` and the loop dispatches its next attempt. This is not
 prompt-queue work and not an automatic Temporal retry of side-effectful work:
 the resumed attempt sees everything durably checkpointed, including explicit
 `interrupted / outcome unknown` tool results when an effect cannot be proven.
+A finished model reply enters history with its tools' results. When the turn
+ends before that (Stop, Pause, Steer or a lost worker), its text and reasoning
+are written from the receipts of its calls (`replyItemsAroundCall`), in the order
+the model wrote them: the reply first, then the results.
 The dying activity never writes a competing cancellation or authoritative late
 result.
 A per-turn redispatch counter persisted on the turn row (ceiling 3) breaks

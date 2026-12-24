@@ -167,7 +167,7 @@ test("only the provider's own terminal event repeats a response that is settling
     data: { type: "model", event: { type } },
   });
   expect(repeatsTerminalResponse(raw("response.completed"))).toBe(true);
-  expect(repeatsTerminalResponse(raw("response.incomplete"))).toBe(true);
+  expect(repeatsTerminalResponse(raw("response.done"))).toBe(true);
   for (const type of ["response.created", "response.failed", "message_stop"])
     expect(repeatsTerminalResponse(raw(type))).toBe(false);
   expect(

@@ -403,6 +403,7 @@ export {
   type PendingSessionToolCallInput,
   registerPendingSessionToolCallInTransaction,
   registerPendingSessionToolCall,
+  updatePendingSessionToolCallReply,
   recordPendingSessionToolCallResultInTransaction,
   recordPendingSessionToolCallResult,
   type OpenSuffixInterruptionKind,

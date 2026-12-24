@@ -14,6 +14,7 @@ import {
   lockTurnAttemptWriteFenceTx,
 } from "../session-attempt-fence";
 import { readSessionHistoryToolIdentities } from "../session-history-tool-identities";
+import { type ReplyItemsAroundCall, jsonValuesEqual } from "../session-tool-call-reply";
 import {
   TOOL_RESULT_TYPE_BY_CALL_TYPE,
   historyCallId,
@@ -35,6 +36,10 @@ export type PendingSessionToolCallInput = {
   callId: string;
   callType: string;
   callItem: Record<string, unknown>;
+  /** What the model's reply holds around this call. */
+  replyItems?: ReplyItemsAroundCall;
+  /** The reply's call before this one, when this call changes what its stored receipt holds. */
+  earlierCall?: { callId: string; replyItems: ReplyItemsAroundCall } | undefined;
   modelToolOutputTruncationTokens?: number;
 };
 
@@ -48,34 +53,6 @@ function assertPendingToolOutputPolicyMatches(
       `SDK tool call ${callId} changed model tool-output policy from ${stored} to ${supplied}`,
     );
   }
-}
-
-// Receipt inputs have already passed the strict JSON storage boundary. Compare
-// exact keys structurally: locale collation can equate distinct Unicode keys.
-function pendingToolCallItemsEqual(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (left === null || right === null || typeof left !== "object" || typeof right !== "object")
-    return false;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return (
-      Array.isArray(left) &&
-      Array.isArray(right) &&
-      left.length === right.length &&
-      left.every((value, index) => pendingToolCallItemsEqual(value, right[index]))
-    );
-  }
-  const keys = Object.keys(left);
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every(
-      (key) =>
-        Object.hasOwn(right, key) &&
-        pendingToolCallItemsEqual(
-          (left as Record<string, unknown>)[key],
-          (right as Record<string, unknown>)[key],
-        ),
-    )
-  );
 }
 
 /**
@@ -97,20 +74,25 @@ export async function registerPendingSessionToolCallInTransaction(
     .insert(schema.sessionPendingToolCalls)
     .values(
       withLosslessContentWriteVersion(
-        {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: input.turnId,
-          executionGeneration: input.executionGeneration,
-          attemptId: input.attemptId,
-          callId: input.callId,
-          callType: input.callType,
-          callItem: input.callItem,
-          modelToolOutputTruncationTokens: input.modelToolOutputTruncationTokens ?? null,
-        },
-        "callItem",
-        "callItemCodecVersion",
+        withLosslessContentWriteVersion(
+          {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            executionGeneration: input.executionGeneration,
+            attemptId: input.attemptId,
+            callId: input.callId,
+            callType: input.callType,
+            callItem: input.callItem,
+            tiedReasoningItems: input.replyItems ?? [],
+            modelToolOutputTruncationTokens: input.modelToolOutputTruncationTokens ?? null,
+          },
+          "callItem",
+          "callItemCodecVersion",
+        ),
+        "tiedReasoningItems",
+        "tiedReasoningItemsCodecVersion",
       ),
     )
     .onConflictDoNothing({
@@ -147,7 +129,7 @@ export async function registerPendingSessionToolCallInTransaction(
       !pending ||
       pending.accountId !== input.accountId ||
       pending.callType !== input.callType ||
-      !pendingToolCallItemsEqual(
+      !jsonValuesEqual(
         fromPostgresLosslessJson(pending.callItem, pending.callItemCodecVersion),
         input.callItem,
       )
@@ -172,8 +154,36 @@ export async function registerPendingSessionToolCallInTransaction(
         })
         .where(eq(schema.sessionPendingToolCalls.id, pending.id));
     }
+  } else if (input.earlierCall) {
+    // What moves from one receipt to the other is never in neither.
+    await updateReplyItemsInTransaction(tx, { ...input, ...input.earlierCall });
   }
   return { accepted: true, registered: inserted.length === 1 };
+}
+
+async function updateReplyItemsInTransaction(
+  tx: Database,
+  input: Pick<PendingSessionToolCallInput, "workspaceId" | "sessionId" | "turnId" | "callId"> & {
+    replyItems: ReplyItemsAroundCall;
+  },
+): Promise<void> {
+  await tx
+    .update(schema.sessionPendingToolCalls)
+    .set(
+      withLosslessContentWriteVersion(
+        { tiedReasoningItems: input.replyItems },
+        "tiedReasoningItems",
+        "tiedReasoningItemsCodecVersion",
+      ),
+    )
+    .where(
+      and(
+        eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),
+        eq(schema.sessionPendingToolCalls.sessionId, input.sessionId),
+        eq(schema.sessionPendingToolCalls.turnId, input.turnId),
+        eq(schema.sessionPendingToolCalls.callId, input.callId),
+      ),
+    );
 }
 
 export function assertPendingToolCallCheckpointScope(
@@ -247,6 +257,29 @@ export async function registerPendingSessionToolCall(
     );
   }
   return result;
+}
+
+/** Store what the model's reply holds around a registered call, with what was read since. */
+export async function updatePendingSessionToolCallReply(
+  db: Database,
+  input: Omit<
+    PendingSessionToolCallInput,
+    "callType" | "callItem" | "replyItems" | "earlierCall"
+  > & {
+    replyItems: ReplyItemsAroundCall;
+  },
+): Promise<{ accepted: boolean }> {
+  return await retryRlsPersistence(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    { stage: "session_pending_tool_call_reply", correlationId: input.callId },
+    async (tx) => {
+      const fence = await lockTurnAttemptWriteFenceTx(tx, { ...input, rowProjection: "event" });
+      if (!fence.allowed) return { accepted: false };
+      await updateReplyItemsInTransaction(tx, input);
+      return { accepted: true };
+    },
+  );
 }
 
 /** Record the raw SDK result without dropping the call receipt. */
