@@ -828,6 +828,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
           sessionId,
           attemptId: result.attemptId,
           timeoutType: "HEARTBEAT",
+          returned: { exitReason: result.exitReason ?? "unspecified" },
         },
       );
       await settled();

@@ -27,6 +27,9 @@ const OWNED_BOX_SETUP_OPERATIONS = sql`('lazyOwnedSandboxSetup', 'eagerOwnedSand
  *   `worker_death_redispatch_exhausted` failure. The workflow records these
  *   only after Temporal's heartbeat timeout, so the worker had stopped
  *   heartbeating at least that long before the closure.
+ * - the attempt's activity returned without settling its turn: the same
+ *   `lease_lost_recoverable`, or `failed` with `attempt_returned_exhausted`.
+ *   Its code had ended before the workflow recorded the closure.
  *
  * The attempt must have closed at least the process-exit deadline ago, with no
  * Pause/Steer interruption row. A closed attempt admits nothing new, and every
@@ -121,7 +124,9 @@ export async function settleExitedWorkerAdmissions(
                   and failure.turn_id = attempt.turn_id
                   and failure.turn_attempt_id = attempt.id
                   and failure.type = 'turn.failed'
-                  and failure.payload ->> 'code' = 'worker_death_redispatch_exhausted'
+                  and failure.payload ->> 'code' in (
+                    'worker_death_redispatch_exhausted', 'attempt_returned_exhausted'
+                  )
               )
             )
           )
