@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { readFile } from "node:fs/promises";
 import {
   OPEN_SUFFIX_RUN_STATE_BLOB,
   type McpPersonalConnectionDelegation,
@@ -719,5 +720,50 @@ test.each([
     const error = await failureOf(chat.claim());
     expect(String((error as Error).message)).toContain("does not match the session owner");
     expect(refusedSystemUpdate(error)).toBeNull();
+  },
+);
+
+// A migration with a later number may have changed the function first.
+test.each(["as it is", "with another rule"] as const)(
+  "migration 2136 only adds its own rule to the claim's function, %s",
+  async (before) => {
+    const migration = await readFile(
+      new URL("../drizzle/2136_removed_person_work_goes_on.sql", import.meta.url),
+      "utf8",
+    );
+    const rolledBack = new Error("rolled back");
+    await shared.admin
+      .begin(async (tx) => {
+        const definition = async () => {
+          const [row] = await tx<Array<{ definition: string }>>`select pg_get_functiondef(
+            'prepare_session_attempt_personal_document_reads(uuid,uuid,uuid,uuid)'::regprocedure
+          ) as definition`;
+          return row!.definition;
+        };
+        const once = (text: string, part: string | RegExp, by: string) => {
+          expect(text.split(part)).toHaveLength(2);
+          return text.replace(part, () => by);
+        };
+        let expected = await definition();
+        if (before === "with another rule") {
+          const place =
+            "      IF member_row.personal_workspace_id IS DISTINCT FROM p_workspace_id THEN\n";
+          expected = once(expected, place, `      -- Another rule.\n${place}`);
+        }
+        const without = once(
+          expected,
+          / {10}-- Work that was left goes on[^]*?\n {10}END IF;\n/,
+          "",
+        );
+        expect(without).not.toContain("'compaction'");
+        await tx.unsafe(without);
+        expect(await definition()).toBe(without);
+        await tx.unsafe(migration);
+        expect(await definition()).toBe(expected);
+        throw rolledBack;
+      })
+      .catch((error: unknown) => {
+        if (error !== rolledBack) throw error;
+      });
   },
 );
