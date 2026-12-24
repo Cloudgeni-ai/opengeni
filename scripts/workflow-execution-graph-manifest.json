@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "09fdfb267782c22daa7f2efcf5e4067fae2cef11ba1d23f1e6c640a5df090c83"
+      "sha256": "942df9f011c839449d98c42b232c1eab920843a4a5cfdbaaccb931aa44005634"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1877,7 +1877,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "shared",
       "step": "Test the shared modules' direct unit files",
-      "sha256": "21616121ec32cf8275c3709d6d19dcf187144c9cb555d43d49f12fa566757304"
+      "sha256": "d581545f864dff40e769f55bc4e06acc181950e773f607bf5d1cd684dbf53650"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",

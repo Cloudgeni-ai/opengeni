@@ -83,6 +83,14 @@ export const PR_SHARED_TEST_FAN_IN = 80;
 export const PR_SHARED_SHARD_SECONDS = 100;
 export const PR_SHARED_SHARD_CAP = 6;
 /**
+ * Dependency patches. They reach tests through node_modules, which the
+ * dependency graph does not follow, so a test that a patch breaks looked
+ * unrelated and first failed a whole batch (#9399). A PR that changes one
+ * runs every unit test, in as many shards as ci.yml's unit shards.
+ */
+export const PR_PATCH_DIRECTORY = "patches/";
+export const PR_PATCH_SHARDS = 14;
+/**
  * Estimated seconds one unit file adds to the fast job's unit step, by how
  * run-unit-shard.ts runs it. From Batch CI's per-file times (Batch CI run
  * 46811840630, 4,756 files): an ordinary file averaged 1.6–2.1 s and a real
@@ -1169,10 +1177,11 @@ export function changedTestFanIn(
  * what the fast job already selects. The least shared module's tests go
  * first; tests past PR_SHARED_SHARD_CAP shards of PR_SHARED_SHARD_SECONDS are
  * deferred to Batch, which runs the whole impacted set anyway (authored ones
- * with deferredAuthoredUnitWarning).
+ * with deferredAuthoredUnitWarning). A PR that changes a dependency patch
+ * defers nothing: every other impacted unit test runs, in PR_PATCH_SHARDS.
  */
 export function selectPrSharedTests(
-  plan: Pick<ImpactPlan, "mode" | "unitTests">,
+  plan: Pick<ImpactPlan, "mode" | "unitTests" | "changedFiles">,
   fastUnitTests: readonly string[],
   signals: Pick<PrSelectionSignals, "directTestDependents"> | undefined,
   seconds: (path: string) => number = (path) => estimatedUnitSeconds(path, readSource(path)),
@@ -1180,13 +1189,15 @@ export function selectPrSharedTests(
 ) {
   const inventory = new Set(plan.unitTests);
   const fast = new Set(fastUnitTests);
+  const patched =
+    plan.mode !== "docs" && plan.changedFiles.some((path) => path.startsWith(PR_PATCH_DIRECTORY));
   const modules =
     plan.mode === "docs"
       ? []
       : [...(signals?.directTestDependents ?? new Map<string, readonly string[]>())]
           .filter(([, tests]) => tests.length <= PR_SHARED_TEST_FAN_IN)
           .sort(([a, x], [b, y]) => x.length - y.length || (a < b ? -1 : a > b ? 1 : 0));
-  const budget = PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS;
+  const budget = patched ? Infinity : PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS;
   const unitTests: string[] = [];
   const seen = new Set<string>();
   const deferred: string[] = [];
@@ -1205,7 +1216,7 @@ export function selectPrSharedTests(
     authoredCount += 1;
     estimatedSeconds += cost;
   }
-  for (const [, tests] of modules) {
+  for (const tests of patched ? [plan.unitTests] : modules.map((entry) => entry[1])) {
     for (const path of tests) {
       if (seen.has(path) || fast.has(path) || !inventory.has(path)) continue;
       seen.add(path);
@@ -1221,14 +1232,17 @@ export function selectPrSharedTests(
   const shards =
     unitTests.length === 0
       ? 0
-      : Math.min(
-          PR_SHARED_SHARD_CAP,
-          Math.max(1, Math.ceil(estimatedSeconds / PR_SHARED_SHARD_SECONDS)),
-        );
+      : patched
+        ? Math.min(PR_PATCH_SHARDS, unitTests.length)
+        : Math.min(
+            PR_SHARED_SHARD_CAP,
+            Math.max(1, Math.ceil(estimatedSeconds / PR_SHARED_SHARD_SECONDS)),
+          );
   return {
     unitTests: unitTests.sort(),
     matrix: shardMatrix(shards),
     summary: {
+      dependencyPatch: patched,
       fanInCap: PR_SHARED_TEST_FAN_IN,
       authoredCount,
       authoredDeferred,
