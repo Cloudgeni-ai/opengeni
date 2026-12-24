@@ -15,7 +15,7 @@ import {
 import {
   Image,
   Pressable,
-  ScrollView,
+  type ScrollView,
   Text,
   View,
   type TextProps,
@@ -45,6 +45,7 @@ import {
 import { PlainTextMessage } from "./plain-text-message";
 import { PROSE_LINE_BREAK } from "./prose-text";
 import { Icon } from "./icon";
+import { SidewaysScroll } from "./message-body";
 import { isStandaloneLinkGroup, soleTextGroupOf } from "./markdown-standalone-links";
 import { DisplayMath, InlineMath } from "./markdown-math";
 import { markdownItMath } from "./markdown-math-parser";
@@ -251,7 +252,7 @@ function CodeFence({
           paddingVertical: 10,
         }}
       >
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <SidewaysScroll showsHorizontalScrollIndicator={false}>
           <Text
             selectable
             style={{
@@ -263,7 +264,7 @@ function CodeFence({
           >
             {content}
           </Text>
-        </ScrollView>
+        </SidewaysScroll>
       </View>
       <View
         onLayout={(event) => {
@@ -402,9 +403,8 @@ function MarkdownTable({
       ) : null}
       {scrolls ? (
         <View>
-          <ScrollView
-            ref={scroller}
-            horizontal
+          <SidewaysScroll
+            scrollRef={scroller}
             nestedScrollEnabled
             directionalLockEnabled
             showsHorizontalScrollIndicator
@@ -417,7 +417,7 @@ function MarkdownTable({
             accessibilityHint={m.scrollTableHint}
           >
             <View style={{ width: scrollWidth }}>{body}</View>
-          </ScrollView>
+          </SidewaysScroll>
           {atEnd ? null : (
             <Svg
               pointerEvents="none"
