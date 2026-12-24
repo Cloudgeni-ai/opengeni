@@ -304,13 +304,7 @@ const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
 
 // Decision cards (docs/decision-cards.md) reach the web after the phone.
 // Remove the entries when the web inbox shows them.
-const pendingDecisionCardMethods = [
-  "answerDecisionCard",
-  "getDecisionCardSettings",
-  "listDecisionCards",
-  "setDecisionCardSettings",
-  "updateDecisionCard",
-];
+const pendingDecisionCardMethods = ["getDecisionCardSettings", "setDecisionCardSettings"];
 
 // SDK callers read one agent's usage; the web's agent page no longer shows its
 // cost (Insights > Usage groups by Agent through its own usage source).
