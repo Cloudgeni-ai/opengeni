@@ -42,6 +42,17 @@ const gone = (pid: number) =>
     return stat === null || stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z") ? true : null;
   });
 
+/**
+ * As a released process runs. CI's `bun test --no-orphans` hands its setting
+ * down in the environment. With it, Bun has the kernel end a direct child the
+ * moment its parent dies, before that child can end what it started itself.
+ */
+const parentEnvironment = (scratch: string) => ({
+  ...process.env,
+  BUN_FEATURE_FLAG_NO_ORPHANS: undefined,
+  TMPDIR: scratch,
+});
+
 async function inScratch<T>(work: (scratch: string) => Promise<T>): Promise<T> {
   const scratch = await mkdtemp(join(tmpdir(), "isolated-test-"));
   try {
@@ -200,7 +211,7 @@ describe("isolated process", () => {
             )});
           await runIsolatedProcess(${JSON.stringify({ script: WITH_DESCENDANT, args: { file }, limits })});`,
           ],
-          { stdio: "ignore", env: { ...process.env, TMPDIR: scratch } },
+          { stdio: "ignore", env: parentEnvironment(scratch) },
         );
         const ids = await processIds(file);
         parent.kill("SIGKILL");
@@ -226,7 +237,7 @@ describe("isolated process", () => {
             )});
           await runIsolatedProcess(${JSON.stringify({ script, args: { file }, limits })});`,
           ],
-          { stdio: "ignore", env: { ...process.env, TMPDIR: scratch } },
+          { stdio: "ignore", env: parentEnvironment(scratch) },
         );
         const ids = await processIds(file);
         parent.kill("SIGKILL");
