@@ -13,6 +13,7 @@ import {
   createVault,
   decryptEnvironmentValue,
   getConnectionMetadata,
+  linkProviderVault,
   type DbClient,
 } from "@opengeni/db";
 import { createProviderCallBudget, VaultProviderError } from "@opengeni/vaults";
@@ -1316,6 +1317,78 @@ describe("1Password connection management", () => {
     expect(removed.status, removed.text).toBe(200);
     expect(removed.body.connection.status).toBe("revoked");
     expect(await vaultsLeft(connection.vaultId)).toBe(1);
+  });
+
+  test("a vault linked during a disconnect is never left on the revoked connection", async () => {
+    if (!available) return;
+    await resetOnePasswordFakeProvidersForTests();
+    const workspace = await freshWorkspace();
+    const waitingOn = async (statement: string) => {
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        const waiting = await shared!.admin`
+          select 1 from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+            and query ilike ${`%${statement}%`}`;
+        if (waiting.length > 0) return;
+        await Bun.sleep(25);
+      }
+      throw new Error(`nothing waited on a lock for ${statement}`);
+    };
+    const link = (db: DbClient["db"], connectionId: string, name: string) =>
+      linkProviderVault(
+        db,
+        {
+          accountId: workspace.accountId,
+          workspaceId: workspace.workspaceId,
+          subjectId: "subject-a",
+          kind: "subject",
+        },
+        {
+          ownerKind: "workspace",
+          name,
+          source: "onepassword",
+          providerConnectionId: connectionId,
+          providerVaultRef: name,
+          mode: "read_only",
+        },
+      );
+    const left = async (connectionId: string) =>
+      (await shared!.admin`select id from vaults where provider_connection_id = ${connectionId}`)
+        .length;
+
+    for (const suffix of ["", "/1password"]) {
+      const installed = await install(workspace, { token: FAKE_HEALTHY, ownership: "workspace" });
+      const connectionId = installed.body.connectionId as string;
+      const remove = () =>
+        callAs(workspace, "subject-a", "DELETE", `/connections/${connectionId}${suffix}`, MANAGE);
+
+      // The link holds the connection: the disconnect waits, then refuses.
+      let overlapping!: ReturnType<typeof remove>;
+      await client.db.transaction(async (tx) => {
+        await link(tx as unknown as DbClient["db"], connectionId, `overlap-${suffix.length}`);
+        overlapping = remove();
+        await waitingOn("connections");
+      });
+      expect((await overlapping).status).toBe(409);
+      expect(await left(connectionId)).toBe(1);
+      expect((await remove()).status).toBe(200);
+      expect(await left(connectionId)).toBe(0);
+
+      // The disconnect holds the connection: the link waits, then is refused.
+      const second = await install(workspace, { token: FAKE_HEALTHY, ownership: "workspace" });
+      const secondId = second.body.connectionId as string;
+      let late!: Promise<unknown>;
+      await shared!.admin.begin(async (tx) => {
+        await tx`update connections set status = 'revoked' where id = ${secondId}`;
+        late = link(client.db, secondId, `late-${suffix.length}`).then(
+          () => "linked",
+          (error: { code?: string }) => error.code,
+        );
+        await waitingOn("link_provider_vault");
+      });
+      expect(await late).toBe("vault_not_found");
+      expect(await left(secondId)).toBe(0);
+    }
   });
 });
 

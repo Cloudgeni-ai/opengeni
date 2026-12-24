@@ -391,7 +391,8 @@ export async function requireOnePasswordDisconnectAuthority(
  * Unlinks the vaults this workspace reaches through the connection and revokes
  * its stored credential, together or not at all. An organization vault that
  * excludes this workspace stays listed, but its values can't be read. Nothing
- * changes at the provider.
+ * changes at the provider. A vault linked meanwhile refuses the disconnect, so
+ * a retry takes it along.
  */
 async function disconnectVaultConnection(
   c: Context,
@@ -404,9 +405,12 @@ async function disconnectVaultConnection(
   const { grant } = authorization;
   const context = vaultContextFor(authorization, workspaceId);
   return deps.db.transaction(async (tx) => {
+    const linkedVaults = async () =>
+      (await listVaultsForSubject(tx, context, { workspaceId })).filter(
+        (row) => row.providerConnectionId === connection.id,
+      );
     const unlinkedVaultIds: string[] = [];
-    for (const row of await listVaultsForSubject(tx, context, { workspaceId })) {
-      if (row.providerConnectionId !== connection.id) continue;
+    for (const row of await linkedVaults()) {
       await deleteVault(tx, context, {
         vaultId: row.id,
         confirmName: row.name,
@@ -423,6 +427,9 @@ async function disconnectVaultConnection(
       { audit: disconnectAuditActor(c, { subjectId: grant.subjectId, grant }) },
     );
     if (!revoked) throw new HTTPException(409, { message: conflictMessage });
+    // Linking holds the connection row, so the revoke above waited for it.
+    if ((await linkedVaults()).length > 0)
+      throw new HTTPException(409, { message: conflictMessage });
     return { connection: revoked, unlinkedVaultIds };
   });
 }
@@ -1029,8 +1036,8 @@ export function registerVaultProviderRoutes(
     );
   });
 
-  // Disconnect: unlink every vault linked through the connection (nothing is
-  // deleted in 1Password) and revoke the stored token.
+  // Disconnect: unlink the vaults this workspace reaches through the connection
+  // (nothing is deleted in 1Password) and revoke the stored token.
   app.delete("/v1/workspaces/:workspaceId/connections/:connectionId/1password", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const requestedConnectionId = c.req.param("connectionId");
