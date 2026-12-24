@@ -14,7 +14,7 @@ import type {
   protocol,
 } from "@openai/agents-core";
 import { getToolSearchOutputReplacementKey } from "@openai/agents-core/utils";
-import { getTurnInput } from "./items";
+import { historyItemsOf } from "./items";
 import type { NextStep } from "./steps";
 import { toolKey } from "./tool-identity";
 
@@ -33,7 +33,13 @@ type LoadedToolRegistry = {
 export class RunState {
   /** Model calls started so far. */
   _currentTurn = 0;
-  _generatedItems: RunItem[] = [];
+  /** Everything the run produced, with the calls that wait for a person's approval. */
+  readonly _generatedItems: RunItem[] = [];
+  /**
+   * The conversation: what the run started with and what it produced, as the next
+   * request sends it. Items are only ever added, never changed, moved or removed.
+   */
+  readonly history: readonly AgentInputItem[];
   _lastTurnResponse: ModelResponse | undefined;
   _currentStep: NextStep | undefined;
   _currentAgentSpan: Span<AgentSpanData> | undefined;
@@ -49,11 +55,18 @@ export class RunState {
     readonly _currentAgent: Agent<any, any>,
     /** `null` means no limit. */
     readonly _maxTurns: number | null,
-  ) {}
+  ) {
+    this.history = [..._originalInput];
+  }
 
-  /** The items the run started with and what it produced, as the next request's input. */
-  get history(): AgentInputItem[] {
-    return getTurnInput(this._originalInput, this._generatedItems);
+  /**
+   * Adds a model response together with the results of its calls. A call and its
+   * result always arrive in one addition, so a call without a result here has
+   * none: it waits for approval, and stays out of the history.
+   */
+  addResponse(items: RunItem[]): void {
+    this._generatedItems.push(...items);
+    (this.history as AgentInputItem[]).push(...historyItemsOf(items));
   }
 
   /** What the run's model calls used together, as far as the provider reported it. */

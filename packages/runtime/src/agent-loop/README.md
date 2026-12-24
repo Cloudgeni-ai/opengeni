@@ -9,6 +9,14 @@ It began as a copy of the loop in `@openai/agents-core` 0.14.3 (MIT, see
 package. Only its public entries are used, because hosts install
 `@opengeni/runtime` with the SDK as published.
 
+## The history of a run
+
+`RunState.history` is one list that only grows. The loop adds a model response in
+one place, as one unit: an answer before its items are announced, a response with
+calls once every call has its result. What is in the list is never changed, moved
+or removed, because requests have sent it and the worker has saved it. Tests freeze
+every item to keep it so (`scripts/test/frozen-history.ts`).
+
 ## Helpers that repeat the SDK's
 
 The SDK doesn't export these. Compare them with the named file, under

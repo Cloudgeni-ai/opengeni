@@ -4,7 +4,6 @@ import {
   addActiveSessionHistoryFootprint,
   appendSessionHistoryItems,
   appendSessionHistoryItemsInTransaction,
-  toolResultCallId,
   upsertSandboxSessionEnvelope,
   type ActiveSessionHistoryFootprint,
   type ActiveSessionHistoryRecovery,
@@ -21,18 +20,20 @@ import type { SharedActivityServices } from "../types";
 import { compactGeneratedImageHistory } from "../generated-images";
 import { compactRetainedScreenshotHistory } from "../retained-screenshots/run-state";
 import type { turnInput } from "../run-input";
-import { safeErrorDiagnostic } from "./errors/diagnostics";
 import {
-  historyRowsToAppend,
-  isModelOrToolProgressHistoryItem,
-  isProviderSettledHostedCall,
-} from "./history";
+  recordSavedHistoryChanged,
+  recordSavedHistoryChecked,
+} from "../../observability-metrics/saved-history";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
+import { historyRows, isModelOrToolProgressHistoryItem } from "./history";
 import { runMandatoryHistoryPersistenceStep } from "./quiescence";
 import type { TurnMediaArtifacts } from "./media-artifacts";
-import { HistoryPrefixGuard } from "./history-prefix";
+import { HistoryPrefixGuard, SavedHistoryChangedError } from "./history-prefix";
+import { UnsavedHistory } from "./unsaved-history";
 
 export type TurnHistorySinkDeps = {
   db: SharedActivityServices["db"];
+  observability: Pick<SharedActivityServices["observability"], "warn" | "incrementCounter">;
   accountId: string;
   workspaceId: string;
   sessionId: string;
@@ -50,98 +51,38 @@ type HistoryCheckpointOptions = {
   completedToolCallIds?: string[];
   /** Commit the prepared history with a structural event's existing write fence. */
   persist?: (history: SessionEventMutation<"event">) => Promise<boolean>;
-  /**
-   * The SDK run items of the model response this checkpoint commits with
-   * (`persist` carries its usage and events). A response that settles no
-   * call of ours (a reply: messages, reasoning and provider-settled hosted
-   * calls) commits its history items in that same write, although the SDK
-   * adds them to its history only after it.
-   */
-  responseItems?: readonly unknown[] | null;
 };
 
-// A response of only these items leaves no tool call for us to settle: the
-// SDK history the run reaches next is the current one followed by them. A
-// provider-hosted call (web search, image generation) qualifies once the
-// provider settled it: its call and result are one item, nothing to pair.
-const REPLY_ITEM_TYPES = new Set(["message_output_item", "reasoning_item"]);
-
-function isReplyItem(item: unknown): item is object {
-  if (!item || typeof item !== "object") return false;
-  const { type, rawItem } = item as { type?: unknown; rawItem?: unknown };
-  if (REPLY_ITEM_TYPES.has(String(type))) return true;
-  return type === "tool_call_item" && isProviderSettledHostedCall(rawItem);
-}
-
-function replyItems(items: readonly unknown[] | null | undefined): object[] {
-  if (!items?.length) return [];
-  const objects = items.filter(isReplyItem);
-  return objects.length === items.length ? objects : [];
-}
-
 /**
- * `state.history` as the SDK will compute it once it has added `items` to
- * its generated items: the SDK's own getter, evaluated over a view whose
- * generated items end with the ones it does not hold yet. Items it already
- * holds are not added again. Null when the state has no generated items.
- */
-function sdkHistoryWith(
-  state: object,
-  items: readonly object[],
-): { history: unknown; missing: object[] } | null {
-  const generated = (state as { _generatedItems?: unknown })._generatedItems;
-  if (!Array.isArray(generated)) return null;
-  const missing = items.filter((item) => !generated.includes(item));
-  if (missing.length === 0) return { history: (state as { history?: unknown }).history, missing };
-  const view = Object.create(state, {
-    _generatedItems: { value: [...generated, ...missing] },
-  }) as { history?: unknown };
-  return { history: view.history, missing };
-}
-
-/**
- * Dual-write of conversation truth (issue #35): completed items are reconciled
- * into session_history_items after every model response and at every turn-end
- * path (idempotent on position), and the sandbox recovery envelope is upserted
- * alongside. Provider dispatch and settlement require durable persistence;
- * the prefix guard rejects SDK history removal/reordering before slicing.
+ * Saves the run's conversation (issue #35): what it gained goes into
+ * session_history_items after every model response and at every turn-end path,
+ * and the sandbox recovery envelope is upserted alongside. Provider dispatch and
+ * settlement require the save to succeed.
  *
- * Orphaned-tool-output guard: `stream.state.history` is NOT a plain
- * append-only array — it is a computed getter
- * (`getTurnInput(originalInput, generatedItems)`) that runs the SDK's
- * `dropOrphanToolCalls` on every access, so a `function_call` with no settling
- * result yet is transiently ABSENT from history and a later reconcile sees a
- * DIFFERENT, shorter/reordered list. A blind length watermark with
- * onConflictDoNothing-on-position then freezes the first shape of a position
- * and can persist a `function_call_result` at a tail position while its
- * `function_call` was pruned away in an earlier slice and never written — the
- * orphan that bricks the session. We defend against it at the stream boundary
- * with the turn-scoped pending-tool ledger. A partial parallel batch records
- * raw results but does not call this reconciler. Once every registered call has
- * a result, the SDK history is stable and this scalar append watermark is valid
- * again. The sanitizer remains the final call/result pairing guard for every
- * other reconcile.
+ * The run only ever adds to its conversation, and adds a response as one unit
+ * (`RunState.addResponse`): an answer before its items are announced, so the save
+ * that carries its usage and shows it finds it there; a response with calls once
+ * every call has its result. Until then its calls are safe in the turn's pending
+ * tool ledger, never in the history, where a call without a result would make
+ * every later request invalid.
  *
- * A reply commits ahead of the SDK. The response's `agent.message.completed`
- * commits with its usage, and the SDK adds the response's items to its
- * history only after that commit. Their history rows commit in the same write
- * (`responseItems`), so a reply is never shown without being in history. Until
- * the SDK holds those items, every checkpoint reads history with them.
+ * The prefix guard still compares the whole conversation with what was saved, and
+ * refuses to save anything after a difference.
  */
 export class TurnHistorySink {
   private readonly prefix = new HistoryPrefixGuard();
+  private countedCheck = false;
+  private countedChange = false;
   private checkpointTail: Promise<void> = Promise.resolve();
-  // Reply items this sink made durable before the SDK added them to the
-  // state's history (see `responseItems`), for that state only.
-  private aheadOfSdk: { state: object; items: object[] } | null = null;
+  private unsaved = new UnsavedHistory();
   // Serialized form of the envelope this sink last made durable. This sink is
   // the envelope's only writer, and reconcile runs at every model-call and
   // turn boundary, so an unchanged envelope needs no further write.
   private persistedEnvelope: string | null = null;
   // Completed calls whose receipts a history write may not have cleared yet.
   // The database clears a receipt only once the call and its result are both
-  // in the turn's history, and a checkpoint can name a call before the SDK
-  // history holds its pair (a native tool search completes first). Every
+  // in the turn's history, and a checkpoint can name a call before the
+  // conversation holds its pair (a native tool search completes first). Every
   // history write carries these IDs until one makes the result durable, so the
   // write that adds the pair also retires the receipt.
   private readonly unsettledCompletedToolCallIds = new Set<string>();
@@ -154,6 +95,7 @@ export class TurnHistorySink {
           ? input
           : (input as { history?: unknown[] })?.history;
     if (!Array.isArray(items)) throw new Error("Conversation history seed is unavailable");
+    this.unsaved = new UnsavedHistory(items, count);
     this.prefix.seed(
       items as Array<Record<string, unknown>>,
       count,
@@ -231,6 +173,28 @@ export class TurnHistorySink {
     return checkpoint;
   };
 
+  /** Compares the conversation with what is saved, and counts each turn attempt once. */
+  private verifySavedItems(
+    conversation: Array<Record<string, unknown>>,
+    toolOutputTruncationTokens: number,
+    turnId: string,
+  ): void {
+    const { observability, workspaceId, sessionId } = this.deps;
+    if (!this.countedCheck) {
+      this.countedCheck = true;
+      recordSavedHistoryChecked(observability);
+    }
+    try {
+      this.prefix.verify(conversation, toolOutputTruncationTokens);
+    } catch (error) {
+      if (error instanceof SavedHistoryChangedError && !this.countedChange) {
+        this.countedChange = true;
+        recordSavedHistoryChanged(observability, { workspaceId, sessionId, turnId }, error);
+      }
+      throw error;
+    }
+  }
+
   private reconcile = async (options: HistoryCheckpointOptions) => {
     const { media } = this.deps;
     for (const callId of options.completedToolCallIds ?? []) {
@@ -244,32 +208,24 @@ export class TurnHistorySink {
     const durableTurnId = turnId;
     let persistenceAttempted = false;
     try {
-      const state = stream.state as object;
-      const carried = this.aheadOfSdk?.state === state ? this.aheadOfSdk.items : [];
-      const reply = replyItems(options.persist ? options.responseItems : null);
-      const ahead = [...carried, ...reply.filter((item) => !carried.includes(item))];
-      const withAhead = ahead.length > 0 ? sdkHistoryWith(state, ahead) : null;
-      const rawHistory = withAhead
-        ? withAhead.history
-        : (stream.state as { history?: unknown[] }).history;
-      // Without generated items the reply cannot be placed: it commits later.
-      if (!withAhead) this.aheadOfSdk = null;
-      if (Array.isArray(rawHistory)) {
-        const typedHistory = rawHistory as Array<Record<string, unknown>>;
-        const verifiedKeys = this.prefix.verify(
-          typedHistory,
-          this.deps.getModelRunSettings().modelToolOutputTruncationTokens,
-        );
-        await media.retainNativeGeneratedImagesFromHistory(typedHistory);
-        const durableHistory = compactGeneratedImageHistory(
-          compactRetainedScreenshotHistory(typedHistory, media.retainedScreenshotReceiptsByCallId),
-          media.generatedImageReceiptsByProviderItemId,
-        );
-        const { rows, nextWatermark, nextPosition } = historyRowsToAppend(
-          durableHistory,
-          this.persistedHistoryCount,
-          this.nextHistoryPosition,
-          this.deps.getModelRunSettings().modelToolOutputTruncationTokens,
+      const conversation = (stream.state as { history?: unknown }).history;
+      if (Array.isArray(conversation)) {
+        const toolOutputTruncationTokens =
+          this.deps.getModelRunSettings().modelToolOutputTruncationTokens;
+        this.verifySavedItems(conversation, toolOutputTruncationTokens, durableTurnId);
+        const unsaved = [...this.unsaved.collect(conversation)];
+        const identities = this.prefix.identify(unsaved, toolOutputTruncationTokens);
+        await media.retainNativeGeneratedImagesFromHistory(unsaved);
+        const rows = historyRows(
+          compactGeneratedImageHistory(
+            compactRetainedScreenshotHistory(unsaved, media.retainedScreenshotReceiptsByCallId),
+            media.generatedImageReceiptsByProviderItemId,
+          ),
+          {
+            savedCount: this.persistedHistoryCount,
+            firstPosition: this.nextHistoryPosition,
+            toolOutputTruncationTokens,
+          },
         );
         const hasModelOrToolProgress = rows.some((row) =>
           isModelOrToolProgressHistoryItem(row.item),
@@ -289,8 +245,7 @@ export class TurnHistorySink {
               turnId: durableTurnId,
               expectedExecutionGeneration: this.deps.getExecutionGeneration(),
               expectedAttemptId: this.deps.attemptId,
-              modelToolOutputTruncationTokens:
-                this.deps.getModelRunSettings().modelToolOutputTruncationTokens,
+              modelToolOutputTruncationTokens: toolOutputTruncationTokens,
               items: shouldAppendRows ? rows : [],
               ...(completedToolCallIds.length ? { completedToolCallIds } : {}),
             };
@@ -340,18 +295,20 @@ export class TurnHistorySink {
         // applying this history. Never advance the durable watermark for it.
         if (!checkpointAccepted) return;
         if (shouldAppendRows || !options.skipInputOnlyRows) {
-          this.prefix.acknowledge(verifiedKeys, nextWatermark);
-          this.persistedHistoryCount = nextWatermark;
-          this.nextHistoryPosition = nextPosition;
-          if (withAhead) {
-            this.aheadOfSdk = withAhead.missing.length ? { state, items: withAhead.missing } : null;
+          this.unsaved.markSaved();
+          this.prefix.acknowledge(identities);
+          this.persistedHistoryCount += identities.length;
+          this.nextHistoryPosition += rows.length;
+        }
+        if (writes) {
+          // That write, or an earlier one that also carried them, made their
+          // pairs durable and cleared their receipts.
+          for (const callId of completedToolCallIds) {
+            if (this.unsaved.hasResult(callId)) this.unsettledCompletedToolCallIds.delete(callId);
           }
         }
-        if (writes) this.retireSettledCompletedToolCallIds(durableHistory, completedToolCallIds);
       } else if (options.requireDurable) {
-        throw new Error(
-          "SDK conversation history is unavailable at a mandatory persistence boundary",
-        );
+        throw new Error("Conversation history is unavailable at a mandatory persistence boundary");
       }
       // W1 defensive strip: persist deployment-constant env names only. Built
       // lazily: only an envelope that carries env needs the settings lookup.
@@ -387,24 +344,6 @@ export class TurnHistorySink {
       if (options.requireDurable) throw persistError;
     }
   };
-
-  /**
-   * After an accepted write that carried `carried`, stop carrying the calls
-   * whose result is in the durable history: that write (or an earlier one that
-   * also carried them) made their pair durable and cleared their receipts.
-   */
-  private retireSettledCompletedToolCallIds(
-    durableHistory: ReadonlyArray<Record<string, unknown>>,
-    carried: readonly string[],
-  ) {
-    const open = new Set(carried);
-    for (let index = this.persistedHistoryCount - 1; index >= 0 && open.size > 0; index -= 1) {
-      const item = durableHistory[index];
-      const callId = item ? toolResultCallId(item) : null;
-      if (callId === null || !open.delete(callId)) continue;
-      this.unsettledCompletedToolCallIds.delete(callId);
-    }
-  }
 }
 
 export function createTurnHistorySink(deps: TurnHistorySinkDeps): TurnHistorySink {

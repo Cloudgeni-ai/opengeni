@@ -370,6 +370,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     });
     const historySink = createTurnHistorySink({
       db,
+      observability,
       accountId: input.accountId,
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,

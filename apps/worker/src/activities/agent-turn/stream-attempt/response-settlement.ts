@@ -123,15 +123,10 @@ export async function settleModelResponse(
           checkpoint: async (persist) => {
             // The response's items commit with its usage (below), so
             // its history items commit there too: a reply is never
-            // shown without being in conversation history. The SDK
-            // adds them to its history only after this commit.
-            const items = claimedResponseItems;
-            if (items) await items.closed;
-            return await historySink.reconcileConversationTruth({
-              requireDurable: true,
-              persist,
-              responseItems: items?.streamedItems() ?? null,
-            });
+            // shown without being in conversation history. The run has
+            // added a reply to it before its items could be read.
+            await claimedResponseItems?.closed;
+            return await historySink.reconcileConversationTruth({ requireDurable: true, persist });
           },
         }
       : {}),
@@ -236,7 +231,7 @@ export async function settleModelResponse(
       });
       attempt.providerRecoveryObservation = undefined;
     }
-    const rawStreamHistory = (settledStream.state as { history?: unknown[] }).history;
+    const rawStreamHistory = (settledStream.state as { history?: unknown }).history;
     if (Array.isArray(rawStreamHistory)) {
       // The completed image item is normally retained from its own
       // run-item event above. Scan once at the terminal response as

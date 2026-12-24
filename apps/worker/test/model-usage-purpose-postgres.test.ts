@@ -300,6 +300,7 @@ test("real history savepoint failure retains response truth and can be reconcile
   const turn = await claimedTurn();
   const input = terminalInput(turn, "response-history-failure");
   const sink = createTurnHistorySink({
+    observability: { warn: () => {}, incrementCounter: () => {} },
     db: client.db,
     ...turn,
     getTurnId: () => turn.turnId,

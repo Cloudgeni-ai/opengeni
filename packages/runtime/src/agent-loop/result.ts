@@ -48,8 +48,9 @@ export class StreamedRunResult {
     }
   }
 
+  /** The conversation so far. */
   get history(): AgentInputItem[] {
-    return this.state.history;
+    return [...this.state.history];
   }
 
   get interruptions(): RunToolApprovalItem[] {

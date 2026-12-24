@@ -5,7 +5,7 @@ import { normalizeProtocolJsonValue, repairHistoryProtocolItems } from "@opengen
  * An item's durable identity: its canonical JSON tree (protocol-normalized,
  * keys sorted). The tree is built afresh for every item and shares only
  * immutable primitives with the input, so a retained identity cannot change
- * when the SDK later mutates or replaces the item it was taken from. Two
+ * when the item it was taken from is later changed or replaced. Two
  * identities are equal exactly when their `JSON.stringify` forms are equal,
  * which compares by structure without serializing or hashing the whole history
  * on every model call.
@@ -26,56 +26,72 @@ type BuiltIdentity = {
   readonly truncationTokens: number | undefined;
 };
 
+/** An item that is saved already is no longer the same at its place. */
+export class SavedHistoryChangedError extends Error {
+  readonly itemType: string;
+
+  constructor(
+    readonly position: number,
+    item: Record<string, unknown> | undefined,
+  ) {
+    // No content in diagnostics: this may include private user/tool data.
+    super(
+      `Conversation history durable prefix changed at item ${position}; refusing to skip unsaved work`,
+    );
+    this.name = "SavedHistoryChangedError";
+    this.itemType = typeof item?.type === "string" ? item.type : "missing";
+  }
+}
+
 /**
  * A position is an append cursor only while the items before it stay identical.
  *
  * Each `verify` takes the identity of every item of the current history (as
  * its stored row would be written) and compares the durable prefix structurally
- * with the identities retained at the last `seed`/`acknowledge`.
+ * with the identities retained since the last `seed`.
  *
- * A long turn verifies its history several times per model call, and the SDK
- * returns the same item objects each time. An identity is therefore built once
+ * A long turn verifies its history several times per model call, and the run
+ * keeps the same item objects. An identity is therefore built once
  * per item object and reused while the object still matches it in place, a
  * comparison that builds nothing. An object that changed in any way, or a new
  * object, gets its identity built again, so the decision is always the one a
  * full rebuild gives.
  *
- * The identities `verify` returns become the retained ones on `acknowledge`,
- * so they keep referencing the live history's strings.
+ * The identities `identify` returns join the retained ones on `acknowledge`, so
+ * they keep referencing the live history's strings.
  */
 export class HistoryPrefixGuard {
   private persisted: HistoryPrefixKey[] = [];
   private readonly built = new WeakMap<Record<string, unknown>, BuiltIdentity>();
 
   seed(items: Array<Record<string, unknown>>, count: number, truncationTokens: number) {
-    const keys = this.keys(items, truncationTokens);
+    const keys = this.identify(repairHistoryProtocolItems(items), truncationTokens);
     if (keys.length < count)
       throw new Error("Conversation history seed is shorter than its durable prefix");
     this.persisted = keys.slice(0, count);
   }
 
-  verify(items: Array<Record<string, unknown>>, truncationTokens: number): HistoryPrefixKey[] {
-    const keys = this.keys(items, truncationTokens);
+  /** Throws when an item that is saved already is no longer the same at its place. */
+  verify(items: ReadonlyArray<Record<string, unknown>>, truncationTokens: number): void {
+    const repaired = repairHistoryProtocolItems(items);
+    const keys = this.identify(repaired, truncationTokens);
     for (let i = 0; i < this.persisted.length; i++) {
       if (i >= keys.length || !sameCanonicalJson(keys[i], this.persisted[i])) {
-        // No content in diagnostics: this may include private user/tool data.
-        throw new Error(
-          `Conversation history durable prefix changed at item ${i}; refusing to skip unsaved work`,
-        );
+        throw new SavedHistoryChangedError(i, repaired[i]);
       }
     }
-    return keys;
   }
 
-  acknowledge(keys: HistoryPrefixKey[], count: number) {
-    this.persisted = keys.slice(0, count);
-  }
-
-  private keys(
-    items: Array<Record<string, unknown>>,
+  /** The identities of items about to be saved, for `acknowledge` once they are. */
+  identify(
+    items: ReadonlyArray<Record<string, unknown>>,
     truncationTokens: number,
   ): HistoryPrefixKey[] {
-    return repairHistoryProtocolItems(items).map((item) => this.identity(item, truncationTokens));
+    return items.map((item) => this.identity(item, truncationTokens));
+  }
+
+  acknowledge(saved: HistoryPrefixKey[]) {
+    this.persisted.push(...saved);
   }
 
   private identity(

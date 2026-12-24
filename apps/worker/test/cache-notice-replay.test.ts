@@ -1,7 +1,7 @@
 import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { expect, test } from "bun:test";
 import { prepareRunInput, buildRemoteCompactionV2PromptInput } from "@opengeni/runtime";
-import { historyRowsToAppend } from "../src/activities/agent-turn/history";
+import { rowsToSave } from "./rows-to-save";
 
 test("turn notices preserve the full previous prefix across turns and compaction", async () => {
   const first = await prepareRunInput({} as any, {
@@ -17,12 +17,7 @@ test("turn notices preserve the full previous prefix across turns and compaction
     content: [{ type: "output_text", text: "done" }],
   };
   const seen = [...firstInput, response];
-  const rows = historyRowsToAppend(
-    seen,
-    first.persistedHistoryCount,
-    undefined,
-    DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-  );
+  const rows = rowsToSave(seen, first.persistedHistoryCount);
   expect(rows.rows).toHaveLength(2);
   const durable = [firstInput[0]!, ...rows.rows.map((row) => row.item)];
   const next = await prepareRunInput({} as any, {
@@ -36,12 +31,7 @@ test("turn notices preserve the full previous prefix across turns and compaction
   const compact = buildRemoteCompactionV2PromptInput(durable as any);
   expect(JSON.stringify(compact)).toContain("codex_apps disconnected");
   expect(JSON.stringify(durable)).toContain("historical context, not current availability");
-  const replay = historyRowsToAppend(
-    seen,
-    rows.nextWatermark,
-    rows.nextPosition,
-    DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-  );
+  const replay = rowsToSave(seen, rows.savedCount, rows.nextPosition);
   expect(replay.rows).toEqual([]);
 });
 
@@ -54,12 +44,5 @@ test("SDK-normalized turn notices remain durable without admitting unscoped syst
   const notice = (prepared.input as Array<Record<string, unknown>>)[0]!;
   const normalized = { ...notice, content: [{ type: "input_text", text: notice.content }] };
   const unscoped = { type: "message", role: "system", content: "legacy transient instruction" };
-  expect(
-    historyRowsToAppend(
-      [normalized, unscoped],
-      0,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    ).rows.map((row) => row.item),
-  ).toEqual([normalized]);
+  expect(rowsToSave([normalized, unscoped], 0).rows.map((row) => row.item)).toEqual([normalized]);
 });

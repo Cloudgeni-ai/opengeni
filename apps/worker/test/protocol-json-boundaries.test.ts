@@ -7,10 +7,10 @@ import {
 } from "../../../packages/contracts/test/hostile-values";
 import {
   completedToolCallFromSdkEvent,
-  historyRowsToAppend,
   pendingToolCallFromSdkEvent,
 } from "../src/activities/agent-turn/history";
 import { HistoryPrefixGuard } from "../src/activities/agent-turn/history-prefix";
+import { rowsToSave } from "./rows-to-save";
 
 /**
  * The worker's history and tool-receipt boundaries store what a turn
@@ -69,12 +69,7 @@ describe("worker protocol JSON boundaries with hostile values", () => {
     for (const seed of seeds) {
       const { items, graphs } = hostileItems(seed);
       const before = fingerprint(items);
-      const { rows } = historyRowsToAppend(
-        items,
-        0,
-        undefined,
-        DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-      );
+      const { rows } = rowsToSave(items, 0);
       expect(rows.length).toBe(items.length);
       for (const row of rows) expect(isStrictJson(row.item)).toBe(true);
       // This turn seeds its guard from the live items; the next turn verifies

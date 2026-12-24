@@ -414,7 +414,7 @@ Idle [omits grace](run-lifecycle.md), retaining durable fences.
 Worker tool checkpoints commit each pending call/result receipt with its
 structural timeline event under one exact-attempt fence. The ordered stream
 batcher carries the transaction-local mutation; it never delays an individual
-result for its siblings. Stable SDK history and proven receipt retirement then
+result for its siblings. A settled response's history and proven receipt retirement then
 share their own checkpoint, preserving canonical history and recovery ordering.
 See [run lifecycle](run-lifecycle.md) for the durability and retry boundaries.
 
@@ -2088,7 +2088,7 @@ Tools/host-gated `schedules`; shortcut sends only request/time zone.
 
 Reading/management/host selection: [Skill design](design/skills-system.md).
 
-Follow-up provider requests reconcile complete SDK history into durable call/results;
+Follow-up provider requests save the run's complete history as durable call/results;
 first requests flush nothing. Empty Responses terminals reconstruct observed
 `output_item.done` by numeric `output_index`, without synthetic sparse-index
 items; duplicates remain invalid.

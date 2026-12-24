@@ -316,7 +316,7 @@ async function recordStreamEvent(
   }
   if (record.newlyDurableToolCallId) {
     // The exact call/result receipt and structural output event are now
-    // durable even when parallel SDK history is still non-monotonic.
+    // durable even while parallel calls of the same response still run.
     // Release only this result owner's completed foreground ops. A
     // missing/duplicate receipt cannot license new output collection;
     // the complete-turn hook remains its later durability boundary.

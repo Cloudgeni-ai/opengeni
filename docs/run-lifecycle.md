@@ -2975,14 +2975,21 @@ interruption or cancellation is not evidence of completion. The batcher carries
 the database-only mutation with that
 structural event through its ordered drain. Internal SDK registration items
 without a timeline projection retain their standalone receipt path.
-Once the SDK's entire parallel batch is stable, its canonical history append
-and proven receipt retirement share one transaction. History content, ordering,
-prefix verification and the call/result-pair proof are unchanged.
+Once every call of a response has its result, the run adds the response and the
+results to its conversation as one unit. That history append and proven receipt
+retirement share one transaction.
+
+A run only adds to its conversation. Each save writes what was added since the last
+one (`UnsavedHistory` in `apps/worker/src/activities/agent-turn/unsaved-history.ts`)
+and first compares the items saved before with the ones in memory. A difference
+fails the turn, is logged with the item's position and type, and is counted in
+`opengeni_worker_saved_history_turns_total{outcome="changed"}`; `outcome="checked"`
+counts the turn attempts that compared.
 
 That proof runs under the session's append fence, so it never reads the turn.
 It looks the pending calls up by `session_history_items.tool_call_id`, which a
 trigger derives from every written item (migration 1979, indexed by 1980), and
-checks each match against the decoded item. A call whose pair the SDK history
+checks each match against the decoded item. A call whose pair the run's history
 does not hold yet (a native tool search completes first) costs one empty index
 probe: the turn history sink carries its ID on every later history write until
 one makes its result durable, and that write retires the receipt. Rows written
@@ -2991,8 +2998,8 @@ until its turn settles; rolling migration 1981 retired the completed receipts
 whose pairs earlier releases had already written.
 
 A newly committed completed-tool checkpoint permits final acknowledgement of that exact tool's completed
-Connected Machine foreground operations. It does not wait for parallel SDK
-history to stabilize: attempt-ending recovery preserves the recorded result.
+Connected Machine foreground operations. It does not wait for parallel calls
+to finish: attempt-ending recovery preserves the recorded result.
 Missing or duplicate receipts do not permit this incremental release. The
 complete-turn durability hook remains the boundary for other accepted output;
 session-owned background output uses its separate lifecycle. A complete verified

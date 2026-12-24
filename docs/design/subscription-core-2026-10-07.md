@@ -7669,7 +7669,7 @@ never deletes: the schema comment says the full transcript stays as an audit
 trail, and `clearSessionContext` does the same with one boundary marker.
 Rows are deleted only by an archive purge, and an archived session runs no
 turns. The `session.context.compacted` event records `summaryPosition`, and
-`session_events` keeps the timeline. In the worker, `historyRowsToAppend`
+`session_events` keeps the timeline. In the worker, `historyRows`
 (`history.ts`) appends to the active view, `HistoryPrefixGuard`
 (`history-prefix.ts`) refuses a changed durable prefix, and
 `TurnHistorySink.reconcileConversationTruth` (`history-sink.ts`) makes a

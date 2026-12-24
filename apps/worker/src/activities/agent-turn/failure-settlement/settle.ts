@@ -1735,8 +1735,8 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // never promises a retry that will not happen.
   if (failure.retryable === true) failure = automaticRecoveryUnavailableFailure(failure);
   // A partial/malformed stream may have emitted assistant/tool items (and
-  // external side effects) before its terminal error. Persist every item the
-  // SDK state observed before marking the turn failed so a later user revive
+  // external side effects) before its terminal error. Persist every item
+  // the run kept before marking the turn failed so a later user revive
   // never replays work from an incomplete history. This does not retry or
   // rotate the ambiguous request.
   await flushRuntimeBatcher();

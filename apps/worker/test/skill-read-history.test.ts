@@ -188,6 +188,7 @@ test("skill_read returns a short receipt while the same revision is in active mo
     );
     let stream: Awaited<ReturnType<Runner["run"]>> | undefined;
     const sink = createTurnHistorySink({
+      observability: { warn: () => {}, incrementCounter: () => {} },
       db,
       accountId,
       workspaceId,

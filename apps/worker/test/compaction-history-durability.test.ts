@@ -37,6 +37,7 @@ const seed = [
 
 test("a first message may seed an empty durable prefix", () => {
   const sink = createTurnHistorySink({
+    observability: { warn: () => {}, incrementCounter: () => {} },
     getModelRunSettings: () => testSettings(),
   } as TurnHistorySinkDeps);
   expect(() => sink.seedHistory("first message", 0)).not.toThrow();
@@ -58,10 +59,13 @@ test("rejects history shrinkage and same-length replacement, including a long tu
       DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     ),
   ).toThrow("durable prefix changed");
-  const next = [...seed, assistantMessage("answer")];
-  const keys = guard.verify(next, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
-  guard.acknowledge(keys, next.length);
-  expect(guard.verify(next, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(keys);
+  const answer = assistantMessage("answer");
+  const verify = (items: Array<Record<string, unknown>>) => () =>
+    guard.verify(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
+  expect(verify([...seed, answer])).not.toThrow();
+  guard.acknowledge(guard.identify([answer], DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS));
+  expect(verify([...seed, answer])).not.toThrow();
+  expect(verify([...seed, assistantMessage("another answer")])).toThrow("durable prefix changed");
 });
 
 test("a run sends and keeps the whole input, also across a compaction item", async () => {
@@ -146,6 +150,7 @@ for (const callCount of [1, 45]) {
     });
     let stream: Awaited<ReturnType<Runner["run"]>> | undefined;
     const sink = createTurnHistorySink({
+      observability: { warn: () => {}, incrementCounter: () => {} },
       db: app.db,
       accountId,
       workspaceId,

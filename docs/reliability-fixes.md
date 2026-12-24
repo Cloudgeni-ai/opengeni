@@ -16,7 +16,7 @@ over this summary. Canonical sources:
 - `apps/worker/src/workflows/session.ts` — the session workflow loop +
   continueAsNew.
 - `apps/worker/src/activities/agent-turn/` — the turn activity, the
-  conversation-truth reconcile, `historyRowsToAppend`, `modelUsageSourceKey`.
+  conversation-truth reconcile, `UnsavedHistory`, `modelUsageSourceKey`.
 - `packages/db/src/sessions/` — `claimNextSessionExecution`, the reusable-session locked update.
 - `packages/core/src/domain/scheduled-tasks/` — the manual-trigger idempotency
   helpers and `assertReusableSessionRevivable`.
@@ -143,7 +143,7 @@ persistedHistoryCount = sanitizeHistoryItemsForModel(
 
 The sanitized seed is already orphan-free, so it is a **stable prefix** of the
 re-sanitized history and the slice begins exactly at the first genuinely-new
-item. `historyRowsToAppend` holds steady (`sanitized.length <=
+item. `historyRowsToAppend` (since replaced by `UnsavedHistory`) holds steady (`sanitized.length <=
 persistedHistoryCount → no rows`) when prior rows already exceed the sanitized
 length, so a legacy orphan can no longer push the watermark past unwritten items.
 The **preempt-path reconcile** uses the same `persistedHistoryCount` basis, so the

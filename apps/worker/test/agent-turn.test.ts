@@ -99,7 +99,6 @@ import {
   filterUnmaterializedSandboxFileDownloads,
   finalizeDurableTurnOpStreams,
   connectedSubscriptionImageGenerationAuthority,
-  historyRowsToAppend,
   hostedWebSearchForTurn,
   isLazySandboxProvisionRetryable,
   isTransientProviderError,
@@ -189,6 +188,9 @@ import {
 } from "../src/activities/agent-turn/stream-attempt/model-input";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 import { moduleSource } from "@opengeni/testing/module-source";
+import { historyRows } from "../src/activities/agent-turn/history";
+import { UnsavedHistory } from "../src/activities/agent-turn/unsaved-history";
+import { rowsToSave } from "./rows-to-save";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();
 
@@ -1055,31 +1057,23 @@ async function actualCodexNullBodyFailure(): Promise<{ calls: number; error: unk
   return { calls, error };
 }
 
-/**
- * Drive a sequence of reconcile passes the way the live worker does: each
- * element is the SDK's computed `state.history` at one reconcile point, and the
- * watermark carries forward. Returns every row that would have been persisted,
- * in position order, after onConflictDoNothing-on-position is applied (a
- * position is frozen by the first row written to it).
- */
-function persistAcrossReconciles(snapshots: Array<Array<Record<string, unknown>>>) {
-  const persistedByPosition = new Map<number, Record<string, unknown>>();
-  let watermark = 0;
-  for (const snapshot of snapshots) {
-    const { rows, nextWatermark } = historyRowsToAppend(
-      snapshot,
-      watermark,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
-    for (const row of rows) {
-      if (!persistedByPosition.has(row.position)) {
-        persistedByPosition.set(row.position, row.item);
-      }
-    }
-    watermark = nextWatermark;
-  }
-  return [...persistedByPosition.entries()].sort((a, b) => a[0] - b[0]).map(([, item]) => item);
+/** Saves a growing conversation after each step, the way a turn does. Returns what each save wrote. */
+function savesOf(additions: Array<Array<Record<string, unknown>>>) {
+  const conversation: Array<Record<string, unknown>> = [];
+  const unsaved = new UnsavedHistory();
+  let savedCount = 0;
+  return additions.map((added) => {
+    conversation.push(...added);
+    const items = [...unsaved.collect(conversation)];
+    const rows = historyRows(items, {
+      savedCount,
+      firstPosition: savedCount,
+      toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    });
+    unsaved.markSaved();
+    savedCount += items.length;
+    return rows;
+  });
 }
 
 describe("turn exact-content boundaries", () => {
@@ -1087,12 +1081,7 @@ describe("turn exact-content boundaries", () => {
 
   test("preserves current history exactly before durable append", () => {
     const item = userMessage(`tool output ${syntheticValue}`);
-    const result = historyRowsToAppend(
-      [item],
-      0,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
+    const result = rowsToSave([item], 0);
 
     expect(result.rows).toEqual([{ position: 0, item }]);
     expect(JSON.stringify(result.rows)).toContain(syntheticValue);
@@ -1100,12 +1089,7 @@ describe("turn exact-content boundaries", () => {
 
   test("preserves provider citations in the structured durable assistant item", () => {
     const cited = citedAssistantMessage();
-    const result = historyRowsToAppend(
-      [cited],
-      0,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
+    const result = rowsToSave([cited], 0);
 
     expect(result.rows).toEqual([{ position: 0, item: cited }]);
     expect(
@@ -1136,12 +1120,7 @@ describe("turn exact-content boundaries", () => {
       },
     };
 
-    const result = historyRowsToAppend(
-      [hostedToolCall],
-      0,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
+    const result = rowsToSave([hostedToolCall], 0);
 
     expect(hostedToolCall).toHaveProperty("output", undefined);
     expect(result.rows).toEqual([
@@ -1636,28 +1615,20 @@ describe("accepted turn execution identity", () => {
 });
 
 describe("conversation-truth reconcile (orphaned tool output guard)", () => {
-  test("does not treat a reverse-completing parallel call batch as an append-only history", () => {
+  test("saves parallel calls with their results in one step, in the order of the conversation", () => {
     const user = userMessage("run A and B in parallel");
-    const callA = functionCall("call_a");
-    const callB = functionCall("call_b");
-    const resultA = functionResult("call_a");
-    const resultB = functionResult("call_b");
-
-    // B completes first. The SDK's computed history temporarily drops A, then
-    // inserts A back before the already-visible B pair once A completes. A
-    // scalar length watermark cannot represent that prefix insertion.
-    const unsafe = persistAcrossReconciles([
-      [user],
-      [user, callB, resultB],
-      [user, callA, callB, resultB, resultA],
+    // B completes first; the run adds the whole batch once both have a result.
+    const batch = [
+      functionCall("call_a"),
+      functionCall("call_b"),
+      functionResult("call_b"),
+      functionResult("call_a"),
+    ];
+    expect(savesOf([[user], batch, [userMessage("next")]])).toEqual([
+      [{ position: 0, item: user }],
+      batch.map((item, index) => ({ position: 1 + index, item })),
+      [{ position: 5, item: userMessage("next") }],
     ]);
-    expect(unsafe).not.toEqual([user, callA, callB, resultB, resultA]);
-
-    // The live worker's durable receipt gate deliberately skips the partial B
-    // snapshot (the response batch is not settled) and reconciles only after both
-    // raw results exist, when the SDK history is stable again.
-    const persisted = persistAcrossReconciles([[user], [user, callA, callB, resultB, resultA]]);
-    expect(persisted).toEqual([user, callA, callB, resultB, resultA]);
   });
 
   test("interrupted tool results are valid SDK model items without invented computer state", () => {
@@ -1762,74 +1733,34 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     );
   });
 
-  test("never persists a function_call_result whose function_call was pruned mid-batch", () => {
-    // Reproduces the live orphan: a parallel tool-call batch where the SDK's
-    // computed history is non-monotonic across reconciles, then an abnormal
-    // turn end (goal-pause / interrupt) settles only part of the batch. The old
-    // blind length watermark could freeze a position and later persist a result
-    // whose call had been pruned away in an earlier slice.
-    //
-    // Snapshot 1: model emitted two parallel calls; neither has a result yet,
-    // so the SDK's dropOrphanToolCalls prunes BOTH from state.history.
-    const snap1 = [userMessage("do A and B")];
-    // Snapshot 2: tool A settled; A's call+result are now present, B still
-    // pending and pruned. History grew but at DIFFERENT positions than a naive
-    // append-only view assumed.
-    const snap2 = [userMessage("do A and B"), functionCall("call_a"), functionResult("call_a")];
-    // Snapshot 3 (abnormal end): the goal paused; B was cancelled mid-batch and
-    // never produced a result, so B stays pruned. Final history is A's settled
-    // pair only.
-    const snap3 = [userMessage("do A and B"), functionCall("call_a"), functionResult("call_a")];
-
-    const persisted = persistAcrossReconciles([snap1, snap2, snap3]);
-
-    // Every persisted result has its call earlier in the persisted rows.
-    const callIds = new Set(
-      persisted.filter((item) => item.type === "function_call").map((item) => item.callId),
-    );
-    for (const item of persisted) {
-      if (item.type === "function_call_result") {
-        expect(callIds.has(item.callId)).toBe(true);
-      }
-    }
-    // No trace of the cancelled call B leaked through (neither orphaned result
-    // nor dangling call).
-    expect(persisted.some((item) => item.callId === "call_b")).toBe(false);
-    // The settled A pair is intact and ordered.
-    expect(persisted).toEqual([
-      userMessage("do A and B"),
-      functionCall("call_a"),
-      functionResult("call_a"),
+  test("never saves half of a call, in the step it came in or later", () => {
+    const saves = savesOf([
+      [userMessage("do A and B")],
+      // B was cancelled and has no result.
+      [functionCall("call_a"), functionCall("call_b"), functionResult("call_a")],
+      // A result whose call isn't in the conversation.
+      [functionResult("call_b"), userMessage("and now?")],
     ]);
+    expect(saves.map((rows) => rows.map((row) => row.item))).toEqual([
+      [userMessage("do A and B")],
+      [functionCall("call_a"), functionResult("call_a")],
+      [userMessage("and now?")],
+    ]);
+    expect(saves.flat().map((row) => row.position)).toEqual([0, 1, 2, 3]);
   });
 
-  test("defers a dangling call until its result lands, then persists the pair together", () => {
-    // A trailing call with no result yet must NOT be persisted alone (it would
-    // dangle and 400). It is deferred and the next reconcile writes call+result.
-    const snapWithDanglingCall = [userMessage("go"), functionCall("call_x")];
-    // The SDK prunes the dangling call, so the reconcile persists only the user
-    // message and the watermark stays at 1.
-    const first = historyRowsToAppend(
-      snapWithDanglingCall,
-      0,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
-    expect(first.rows.map((row) => row.item)).toEqual([userMessage("go")]);
-    expect(first.nextWatermark).toBe(1);
-    // Next reconcile: the result arrived; call and result persist together.
-    const snapSettled = [userMessage("go"), functionCall("call_x"), functionResult("call_x")];
-    const second = historyRowsToAppend(
-      snapSettled,
-      first.nextWatermark,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
-    expect(second.rows.map((row) => row.item)).toEqual([
-      functionCall("call_x"),
-      functionResult("call_x"),
+  test("a call that got no result can still be saved when it returns with one", () => {
+    const saves = savesOf([
+      [userMessage("go"), functionCall("call_x")],
+      [functionCall("call_x"), functionResult("call_x")],
+      // The same call once more: its id is used now.
+      [functionCall("call_x"), functionResult("call_x")],
     ]);
-    expect(second.nextWatermark).toBe(3);
+    expect(saves.map((rows) => rows.map((row) => row.item))).toEqual([
+      [userMessage("go")],
+      [functionCall("call_x"), functionResult("call_x")],
+      [],
+    ]);
   });
 
   test("holds steady when prior rows already exceed the sanitized length (legacy orphans)", () => {
@@ -1837,14 +1768,9 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     // (DB row count) can exceed the sanitized history length. Nothing new is
     // appended and the watermark does not move backward or rewrite rows.
     const sanitizedShorter = [userMessage("hi")];
-    const result = historyRowsToAppend(
-      sanitizedShorter,
-      5,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
+    const result = rowsToSave(sanitizedShorter, 5);
     expect(result.rows).toEqual([]);
-    expect(result.nextWatermark).toBe(5);
+    expect(result.savedCount).toBe(5);
   });
 
   test("appends at fresh absolute positions after a compaction (slice index decoupled from position)", () => {
@@ -1861,12 +1787,7 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
       functionCall("call_z"), // slice idx 3 — NEW
       functionResult("call_z"), // slice idx 4 — NEW
     ];
-    const result = historyRowsToAppend(
-      sanitized,
-      /* persistedHistoryCount */ 2,
-      /* nextPosition */ 10,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
+    const result = rowsToSave(sanitized, /* persistedHistoryCount */ 2, /* nextPosition */ 10);
     expect(result.rows.map((row) => row.position)).toEqual([10, 11, 12]);
     expect(result.rows.map((row) => row.item)).toEqual([
       userMessage("brand new turn"),
@@ -1875,7 +1796,7 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     ]);
     // Slice watermark advances to the in-memory length; the next absolute
     // position advances past the rows just written.
-    expect(result.nextWatermark).toBe(5);
+    expect(result.savedCount).toBe(5);
     expect(result.nextPosition).toBe(13);
   });
 
@@ -1883,12 +1804,7 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     // When callers omit nextPosition (the common, never-compacted path) the
     // absolute position equals the slice index, exactly as before this change.
     const sanitized = [userMessage("a"), userMessage("b"), userMessage("c")];
-    const result = historyRowsToAppend(
-      sanitized,
-      1,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
+    const result = rowsToSave(sanitized, 1);
     expect(result.rows.map((row) => row.position)).toEqual([1, 2]);
     expect(result.nextPosition).toBe(3);
   });
@@ -1910,15 +1826,14 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
       content: [{ type: "output_text", text: "Handled the durable input." }],
     };
 
-    const result = historyRowsToAppend(
+    const result = rowsToSave(
       [durableMachineBatch, attemptLocalNotice, assistant],
       /* persistedHistoryCount */ 1,
       /* nextPosition */ 1,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     );
 
     expect(result.rows).toEqual([{ position: 1, item: assistant }]);
-    expect(result.nextWatermark).toBe(3);
+    expect(result.savedCount).toBe(3);
     expect(result.nextPosition).toBe(2);
   });
 });
@@ -1959,22 +1874,12 @@ describe("reconcile seed watermark (issue-61 skew: raw vs sanitized active count
     // OLD behavior (raw seed = 3): the slice starts 1 item too late and skips the
     // genuinely-new "new trigger" item; worse, on a multi-step turn it can skip a
     // function_call while later persisting its function_call_result alone.
-    const old = historyRowsToAppend(
-      stateHistory,
-      rawActiveCount,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
+    const old = rowsToSave(stateHistory, rawActiveCount);
     expect(old.rows.map((row) => row.item)).not.toContainEqual(userMessage("new trigger"));
 
     // FIXED behavior (sanitized seed = 2): the slice starts exactly at the first
     // genuinely-new item; every new item is persisted and no result is stranded.
-    const fixed = historyRowsToAppend(
-      stateHistory,
-      seed,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
+    const fixed = rowsToSave(stateHistory, seed);
     expect(fixed.rows.map((row) => row.item)).toEqual([
       userMessage("new trigger"),
       functionCall("call_new"),
@@ -2003,24 +1908,14 @@ describe("reconcile seed watermark (issue-61 skew: raw vs sanitized active count
     ];
 
     // OLD (raw seed = 3): slice(3) keeps only the trailing result — the orphan
-    // the API 400s on. historyRowsToAppend re-sanitizes, so a single call here is
+    // the API 400s on. Saving pairs calls and results again, so a single call here is
     // dropped as dangling; but had the call sat below the slice boundary in a
     // longer history its result would persist alone. Assert the FIXED seed never
     // produces that skip.
-    const oldRows = historyRowsToAppend(
-      stateHistory,
-      rawActiveCount,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
+    const oldRows = rowsToSave(stateHistory, rawActiveCount);
     expect(oldRows.rows).toEqual([]); // raw seed >= sanitized length: nothing new captured, the real new pair is lost
 
-    const fixedRows = historyRowsToAppend(
-      stateHistory,
-      seed,
-      undefined,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    );
+    const fixedRows = rowsToSave(stateHistory, seed);
     const persisted = fixedRows.rows.map((row) => row.item);
     const callIds = new Set(
       persisted.filter((item) => item.type === "function_call").map((item) => item.callId),

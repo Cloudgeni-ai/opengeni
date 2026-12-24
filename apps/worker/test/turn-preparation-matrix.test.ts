@@ -17,7 +17,7 @@ import {
   toPostgresLosslessJson,
 } from "../../../packages/db/src/lossless-json";
 import { anthropicMessages } from "../../../packages/runtime/src/anthropic-messages/messages";
-import { historyRowsToAppend } from "../src/activities/agent-turn/history";
+import { rowsToSave } from "./rows-to-save";
 import { HistoryPrefixGuard } from "../src/activities/agent-turn/history-prefix";
 import { projectTurnHistoryForProvider } from "../src/activities/search-record-form";
 
@@ -304,12 +304,7 @@ function storedTurns(round: string): Item[] {
  */
 const storageRoundTrips: Array<{ stored: Item; loaded: Item }> = [];
 function persistedAndLoaded(history: Item[]): Item[] {
-  return historyRowsToAppend(
-    history,
-    0,
-    undefined,
-    DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-  ).rows.map(({ item }) => {
+  return rowsToSave(history, 0).rows.map(({ item }) => {
     const loaded = fromPostgresLosslessJson(
       JSON.parse(JSON.stringify(toPostgresLosslessJson(item))) as Item,
       LOSSLESS_CONTENT_CODEC_VERSION,
@@ -432,16 +427,14 @@ describe("turn preparation for every persisted item kind", () => {
           // the SDK's clone) verifies against the same durable prefix.
           const guard = new HistoryPrefixGuard();
           expect(() => guard.seed(next, input.length)).not.toThrow();
-          const keys = guard.verify(next, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
-          expect(
-            guard.verify(
-              JSON.parse(JSON.stringify(next)),
-              DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-            ),
-          ).toEqual(keys);
-          expect(
-            guard.verify(structuredClone(next), DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
-          ).toEqual(keys);
+          const identify = (items: Item[]) =>
+            guard.identify(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
+          for (const copy of [JSON.parse(JSON.stringify(next)) as Item[], structuredClone(next)]) {
+            expect(() =>
+              guard.verify(copy, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+            ).not.toThrow();
+            expect(identify(copy)).toEqual(identify(next));
+          }
 
           // Every prepared item crosses the protocol JSON boundary losing
           // nothing but request-local marks.

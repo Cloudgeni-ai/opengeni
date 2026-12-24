@@ -16,10 +16,9 @@
  *
  * This module is the reliability net: before history items are sent to the
  * model they pass through `sanitizeHistoryItemsForModel`, which removes any
- * item that would make the request invalid. It mirrors the SDK's own
- * `dropOrphanToolCalls` continuation logic (which only runs over the SDK's
- * in-memory `state.history`, not over rows we reload from the database) so a
- * reloaded history is shaped exactly like a freshly-generated one.
+ * item that would make the request invalid. A running turn applies the same rules
+ * to what it adds before it saves it, so a reloaded history is shaped exactly like
+ * a freshly generated one.
  *
  * It is a pure function over plain JSON item shapes (no SDK import, no I/O) so
  * it is cheap to unit-test exhaustively. It NEVER mutates its input items and
@@ -109,7 +108,7 @@ const callIdOf = toolCallIdFromSdkItem;
  *     before the conversation can continue; a dangling call left in replayed
  *     history 400s with "No tool output found for function call…". Dropping
  *     the dangling call (rather than synthesizing a fake output) is what the
- *     SDK itself does for in-memory continuation, so a reloaded history is
+ *     agent loop itself does with what it adds, so a reloaded history is
  *     shaped identically. The matching result, if it later exists, is kept;
  *     only genuinely unpaired calls are removed.
  *
@@ -143,8 +142,12 @@ export type OpenSuffixMember<T extends HistoryItem = HistoryItem> = {
   reasoningItems: T[];
 };
 
+/** The call ids a conversation has used, by the item type that settles such a call. */
+export type UsedCallIds = Map<string, Set<string>>;
+
 function analyzeHistoryProtocolItems<T extends HistoryItem>(
   items: readonly T[],
+  seenCallIdsByResultType: UsedCallIds = new Map(),
 ): {
   dropped: Set<number>;
   danglingCallIndices: Set<number>;
@@ -162,7 +165,6 @@ function analyzeHistoryProtocolItems<T extends HistoryItem>(
   // call identities are single-use: a later call with the same identity is a
   // legacy duplicate, not another independently pairable call.
   const openCallIndicesByResultType = new Map<string, Map<string, number>>();
-  const seenCallIdsByResultType = new Map<string, Set<string>>();
   const duplicateOpenCountsByResultType = new Map<string, Map<string, number>>();
 
   items.forEach((item, index) => {
@@ -216,10 +218,11 @@ function analyzeHistoryProtocolItems<T extends HistoryItem>(
 
   // Rule 2: any first-seen call still open after the full scan has no result
   // after it — a dangling call the API rejects.
-  for (const open of openCallIndicesByResultType.values()) {
-    for (const index of open.values()) {
+  for (const [resultType, open] of openCallIndicesByResultType) {
+    for (const [callId, index] of open) {
       dropped.add(index);
       danglingCallIndices.add(index);
+      seenCallIdsByResultType.get(resultType)?.delete(callId);
     }
   }
 
@@ -238,10 +241,6 @@ function analyzeHistoryProtocolItems<T extends HistoryItem>(
     }
   }
   return { dropped, danglingCallIndices };
-}
-
-function unpairedHistoryItemIndices<T extends HistoryItem>(items: readonly T[]): Set<number> {
-  return analyzeHistoryProtocolItems(items).dropped;
 }
 
 /**
@@ -289,12 +288,19 @@ export function extractOpenSuffixMembers<T extends HistoryItem>(
   return members;
 }
 
-export function repairHistoryProtocolItems<T extends HistoryItem>(items: readonly T[]): T[] {
+/**
+ * Applies the pairing rules above. For items added to a conversation that is
+ * already repaired, pass the call ids it has used: the added ones join them.
+ */
+export function repairHistoryProtocolItems<T extends HistoryItem>(
+  items: readonly T[],
+  usedCallIds?: UsedCallIds,
+): T[] {
   if (items.length === 0) {
     return [];
   }
 
-  const dropped = unpairedHistoryItemIndices(items);
+  const { dropped } = analyzeHistoryProtocolItems(items, usedCallIds);
 
   const paired =
     dropped.size === 0 ? (items as T[]) : items.filter((_item, index) => !dropped.has(index));

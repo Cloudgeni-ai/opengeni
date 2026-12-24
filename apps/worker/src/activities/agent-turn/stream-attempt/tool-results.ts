@@ -244,10 +244,8 @@ export async function recordToolResult(
         )[0] ?? completedToolCall.resultItem)
       : completedToolCall.resultItem;
   // Keep every parallel result in the attempt ledger until the full
-  // call batch has settled. The SDK's computed history is
-  // non-monotonic while parallel calls complete (a later call may
-  // appear before an earlier persisted pair), so reconciling a
-  // partial batch through a scalar watermark can create an orphan.
+  // call batch has settled: the run adds a response to its conversation
+  // only then, with the results of all its calls.
   record.toolCheckpoint = async (tx, fence) => {
     if (!fence.allowed) {
       throw new TurnAttemptFencedError("turn attempt ended while recording a tool-call result");
@@ -295,7 +293,7 @@ export async function recordToolResult(
   const standaloneStableResult =
     !belongsToCurrentBatch && record.modelStream.currentToolBatchCallIds.size === 0;
   if (currentBatchIsStable || standaloneStableResult) {
-    // The final output commits the stable SDK history and retires the
+    // The final output commits the response to history and retires the
     // complete batch in its existing result/event transaction. Partial
     // parallel batches retain their individual recovery receipts.
     record.stableToolCallIdsToClear = currentBatchIsStable

@@ -559,7 +559,7 @@ export {
   hasOpaqueProviderArtifact,
   projectRejectedReasoningArtifact,
 } from "./history-sanitizer";
-export type { HistoryItem, OpenSuffixMember } from "./history-sanitizer";
+export type { HistoryItem, OpenSuffixMember, UsedCallIds } from "./history-sanitizer";
 export {
   OpenSuffixUnresumableError,
   OPEN_SUFFIX_MAX_JSON_BYTES,

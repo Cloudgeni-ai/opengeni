@@ -181,10 +181,7 @@ function dropReasoningItemsPrecedingDroppedCalls(
   return kept.reverse();
 }
 
-/** The model input of a step: the items the turn started with, then what the turn produced. */
-export function getTurnInput(
-  originalInput: AgentInputItem[],
-  generatedItems: RunItem[],
-): AgentInputItem[] {
-  return [...originalInput, ...dropOrphanToolCalls(extractOutputItemsFromRunItems(generatedItems))];
+/** A model response and the results of its calls, as later requests send them. */
+export function historyItemsOf(responseItems: RunItem[]): AgentInputItem[] {
+  return dropOrphanToolCalls(extractOutputItemsFromRunItems(responseItems));
 }

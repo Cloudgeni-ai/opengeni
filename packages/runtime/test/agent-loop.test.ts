@@ -6,6 +6,7 @@ import {
   handoff,
   setTracingDisabled,
   tool,
+  type AgentInputItem,
   type AgentOutputItem,
   type Trace,
   type TracingProcessor,
@@ -146,6 +147,72 @@ describe("agent loop", () => {
       "function_call",
       "function_call_result",
     ]);
+  });
+
+  test("an answer is part of the history before its items are announced", async () => {
+    const { agent } = agentThatCalls(
+      [functionCall("step", {}, "c1")],
+      [testTool("step", () => "ok")],
+    );
+
+    const result = await new Runner().run(agent, "go", { stream: true });
+    const announced: [string, boolean][] = [];
+    for await (const event of result) {
+      if (event.type !== "run_item_stream_event") continue;
+      const item = event.item.rawItem as AgentInputItem;
+      announced.push([item.type!, result.state.history.includes(item)]);
+    }
+
+    expect(announced).toEqual([
+      // A call joins the history with its result, so it isn't there while it runs.
+      ["function_call", false],
+      ["function_call_result", true],
+      ["message", true],
+    ]);
+    expect(result.history.map((item) => item.type)).toEqual([
+      "message",
+      "function_call",
+      "function_call_result",
+      "message",
+    ]);
+  });
+
+  test("a call that waits for approval stays out of the history, with its reasoning", async () => {
+    const { agent } = agentThatCalls(
+      [
+        functionCall("step", {}, "c1"),
+        { type: "reasoning", id: "rs_1", content: [] },
+        functionCall("send", {}, "c2"),
+      ],
+      [testTool("step", () => "ok"), testTool("send", () => "sent", { needsApproval: true })],
+    );
+
+    const result = await new Runner().run(agent, "go");
+
+    expect(result.interruptions).toHaveLength(1);
+    expect(result.history.map((item) => [item.type, (item as { callId?: string }).callId])).toEqual(
+      [
+        ["message", undefined],
+        ["function_call", "c1"],
+        ["function_call_result", "c1"],
+      ],
+    );
+  });
+
+  test("nothing can change an item of the history while tests run", async () => {
+    const { agent } = agentThatCalls(
+      [functionCall("step", {}, "c1")],
+      [testTool("step", () => ({ nested: ["ok"] }))],
+    );
+
+    const { history } = await new Runner().run(agent, [
+      { type: "message", role: "user", content: [{ type: "input_text", text: "go" }] },
+    ]);
+
+    const [question, call] = history as unknown as Record<string, any>[];
+    expect(() => (question!.content[0].text = "stop")).toThrow(TypeError);
+    expect(() => (call!.arguments = '{"changed":true}')).toThrow(TypeError);
+    expect(() => delete call!.name).toThrow(TypeError);
   });
 
   test("counts what all model calls of the run used", async () => {

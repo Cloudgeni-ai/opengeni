@@ -1,13 +1,13 @@
 import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
-import { normalizeProtocolJsonValue, sanitizeHistoryItemsForModel } from "@opengeni/runtime";
-import { historyRowsToAppend } from "../src/activities/agent-turn/history";
 import {
-  HistoryPrefixGuard,
-  type HistoryPrefixKey,
-  sameCanonicalJson,
-} from "../src/activities/agent-turn/history-prefix";
+  normalizeProtocolJsonValue,
+  repairHistoryProtocolItems,
+  sanitizeHistoryItemsForModel,
+} from "@opengeni/runtime";
+import { HistoryPrefixGuard, sameCanonicalJson } from "../src/activities/agent-turn/history-prefix";
+import { rowsToSave } from "./rows-to-save";
 
 /**
  * The guard compares canonical item trees instead of hashing their JSON. This
@@ -234,23 +234,25 @@ test("canonical comparison decides exactly as the SHA-256 identity on randomized
     const seeded = outcome(() => legacy.seed(history, count, truncation));
     expect(outcome(() => current.seed(history, count, truncation))).toBe(seeded);
     if (seeded !== "ok") continue;
+    let saved = count;
     for (let step = 0; step < 12; step++) {
       history =
         rng.next() < 0.6 ? mutate(rng, history) : [...history, historyItem(rng, history.length)];
       let legacyKeys: string[] = [];
-      let currentKeys: HistoryPrefixKey[] = [];
       const expected = outcome(() => (legacyKeys = legacy.verify(history, truncation)));
-      expect(outcome(() => (currentKeys = current.verify(history, truncation)))).toBe(expected);
+      expect(outcome(() => current.verify(history, truncation))).toBe(expected);
       if (expected !== "ok") {
         rejected++;
         continue;
       }
       accepted++;
-      expect(currentKeys).toHaveLength(legacyKeys.length);
+      const items = repairHistoryProtocolItems(history);
+      expect(items).toHaveLength(legacyKeys.length);
       if (rng.next() < 0.7) {
-        const watermark = rng.int(legacyKeys.length + 1);
-        legacy.acknowledge(legacyKeys, watermark);
-        current.acknowledge(currentKeys, watermark);
+        const savedNow = saved + rng.int(items.length - saved + 1);
+        legacy.acknowledge(legacyKeys, savedNow);
+        current.acknowledge(current.identify(items.slice(saved, savedNow), truncation));
+        saved = savedNow;
       }
     }
   }
@@ -367,16 +369,13 @@ function mutableHistory(): Array<Record<string, unknown>> {
 test.each(IN_PLACE)("an item changed in place is decided as before: %s", (_name, change) => {
   for (const position of [0, 2]) {
     for (const truncation of [undefined, 32]) {
-      for (const verifiedFirst of [false, true]) {
+      for (const savedLater of [false, true]) {
         const history = mutableHistory();
         const legacy = new LegacyHistoryPrefixGuard();
         const current = new HistoryPrefixGuard();
         legacy.seed(history, history.length, truncation);
-        current.seed(history, history.length, truncation);
-        if (verifiedFirst) {
-          legacy.acknowledge(legacy.verify(history, truncation), history.length);
-          current.acknowledge(current.verify(history, truncation), history.length);
-        }
+        current.seed(history, savedLater ? 0 : history.length, truncation);
+        if (savedLater) current.acknowledge(current.identify(history, truncation));
         change(history[position]);
         expect(outcome(() => current.verify(history, truncation))).toBe(
           outcome(() => legacy.verify(history, truncation)),
@@ -411,13 +410,11 @@ test("an unchanged item object keeps its retained identity, any other is built a
   Object.assign(history[0]!, { unset: undefined, [Symbol("request-mark")]: "local" });
   const guard = new HistoryPrefixGuard();
   guard.seed(history, history.length, 32);
-  const first = guard.verify(history, 32);
-  guard.acknowledge(first, history.length);
-  const next = [...history, { type: "message", role: "user", content: "more" }];
-  const second = guard.verify(next, 32);
-  expect(second.slice(0, 3).every((key, index) => key === first[index])).toBe(true);
+  const first = guard.identify(history, 32);
+  const second = guard.identify(history, 32);
+  expect(second.every((key, index) => key === first[index])).toBe(true);
   const copied = [structuredClone(history[0]!), ...history.slice(1)];
-  const third = guard.verify(copied, 32);
+  const third = guard.identify(copied, 32);
   expect(third[0]).not.toBe(first[0]);
   expect(third[0]).toEqual(first[0]);
   expect(third[1]).toBe(first[1]);
@@ -434,9 +431,9 @@ test("only unsaved items are bounded, with the rows and cursors of the whole his
       position: 7 + offset,
       item: normalizeProtocolJsonValue(item, "$", MARKS_OMITTED),
     }));
-    expect(historyRowsToAppend(history, persisted, 7, truncation)).toEqual({
+    expect(rowsToSave(history, persisted, 7, truncation)).toEqual({
       rows,
-      nextWatermark: Math.max(whole.length, persisted),
+      savedCount: Math.max(whole.length, persisted),
       nextPosition: 7 + rows.length,
     });
   }

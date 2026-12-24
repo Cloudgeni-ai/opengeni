@@ -189,6 +189,7 @@ export const WORKER_SOURCE_FILES = [
   "apps/worker/src/activities/agent-turn/turn-sandbox-access.ts",
   "apps/worker/src/activities/agent-turn/turn-start-reads.ts",
   "apps/worker/src/activities/agent-turn/unattended.ts",
+  "apps/worker/src/activities/agent-turn/unsaved-history.ts",
   "apps/worker/src/activities/agent-turn/unstarted-turn-failure.ts",
   "apps/worker/src/activities/agent-turn/user-setup-card.ts",
   "apps/worker/src/activities/agent-turn/video-reference-sandbox.ts",

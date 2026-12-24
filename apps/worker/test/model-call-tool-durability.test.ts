@@ -191,7 +191,6 @@ test("a response's items close for its usage commit once every streamed item is 
   expect(await closed(hostedReply)).toBe(false);
   hostedReply.read(message);
   expect(await closed(hostedReply)).toBe(true);
-  expect(hostedReply.streamedItems()).toEqual([search, message]);
 
   // Or after the consumer has read them all.
   const late = createResponseItemBundle<string, string>();

@@ -25,7 +25,6 @@ import {
   type SandboxRunConfig,
 } from "@openai/agents-core/sandbox";
 import { finishWithErrorHandler, type RunErrorHandlers } from "./error-handlers";
-import { getTurnInput } from "./items";
 import { prepareModelCall, streamModelCall } from "./model-call";
 import {
   processModelResponse,
@@ -223,7 +222,7 @@ export class Runner extends EventEmitter<RunEvents> {
     const sandboxModel = await this.#resolveSandboxModel(agent);
     const { executionAgent, turnInput } = await run.sandboxRuntime.prepareAgent({
       currentAgent: agent,
-      turnInput: getTurnInput(state._originalInput, state._generatedItems),
+      turnInput: [...state.history],
       ...(sandboxModel ? { runConfigModel: sandboxModel } : {}),
       ...(state._currentTurnSpan ? { tracingParent: state._currentTurnSpan } : {}),
     });
@@ -255,6 +254,12 @@ export class Runner extends EventEmitter<RunEvents> {
       toolNotFoundBehavior: options.toolNotFoundBehavior,
       resolveMissingFunctionTool: options.resolveMissingFunctionTool,
     });
+    // An answer that waits for nothing is part of the history before anyone hears of
+    // it, so whoever saves it with its usage finds it there.
+    const complete = !processed.hasToolResults;
+    if (complete) {
+      state.addResponse(processed.newItems);
+    }
     streamRunItems(result, processed.newItems);
     await options.beforeToolExecution?.({ agent, items: processed.newItems });
 
@@ -264,8 +269,10 @@ export class Runner extends EventEmitter<RunEvents> {
       state,
       result.signal,
     );
-    streamRunItems(result, newStepItems.slice(processed.newItems.length));
-    state._generatedItems = [...state._generatedItems, ...newStepItems];
+    if (!complete) {
+      state.addResponse(newStepItems);
+      streamRunItems(result, newStepItems.slice(processed.newItems.length));
+    }
     state._currentStep = nextStep;
     return nextStep.type === "next_step_run_again";
   }
