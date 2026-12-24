@@ -8,6 +8,7 @@ import {
 import { eventTriggersUseGitHub, requireAgentTriggerReady } from "../ready-made-setup-readiness";
 import { scheduledTaskWorkspaceRunSubjectId } from "../scheduled-task-run-as";
 import { automationChatId, runChat, triggerBringsRepository } from "./repository-sources";
+import type { ScheduledTaskRestoreState } from "./schedule-sync";
 import { withScheduledTaskAuthorityWriteErrors } from "./task-authority";
 
 /** Audit actions for an admin turning a schedule they may not edit off or on. */
@@ -47,19 +48,26 @@ export async function pauseScheduledTaskAsAdmin(
   db: Database,
   grant: AccessGrant,
   existing: AdminToggledTask,
+  restoreState: ScheduledTaskRestoreState,
 ): Promise<ScheduledTask> {
   return await withScheduledTaskAuthorityWriteErrors(() =>
-    updateScheduledTask(db, existing.workspaceId, existing.id, {
-      status: "paused",
-      beforeUpdateCommit: async (tx: Database) => {
-        await recordScheduledTaskAdminToggle(
-          tx,
-          grant,
-          existing,
-          SCHEDULED_TASK_ADMIN_PAUSED_AUDIT_ACTION,
-        );
+    updateScheduledTask(
+      db,
+      existing.workspaceId,
+      existing.id,
+      {
+        status: "paused",
+        beforeUpdateCommit: async (tx: Database) => {
+          await recordScheduledTaskAdminToggle(
+            tx,
+            grant,
+            existing,
+            SCHEDULED_TASK_ADMIN_PAUSED_AUDIT_ACTION,
+          );
+        },
       },
-    }),
+      restoreState,
+    ),
   );
 }
 
@@ -77,6 +85,7 @@ export async function resumeScheduledTaskAsAdmin(
   grant: AccessGrant,
   existing: ScheduledTask,
   settings: Settings,
+  restoreState: ScheduledTaskRestoreState,
 ): Promise<ScheduledTask> {
   // An active one is already on, unless it ran once and needs re-arming.
   if (existing.status === "active" && !(await scheduledTaskFinishedOnce(db, existing)))
@@ -103,18 +112,24 @@ export async function resumeScheduledTaskAsAdmin(
     },
   );
   return await withScheduledTaskAuthorityWriteErrors(() =>
-    updateScheduledTask(db, existing.workspaceId, existing.id, {
-      status: "active",
-      beforeUpdateCommit: async (tx: Database) => {
-        await rearmScheduledTaskEventsOnResume(tx, existing);
-        await recordScheduledTaskAdminToggle(
-          tx,
-          grant,
-          existing,
-          SCHEDULED_TASK_ADMIN_RESUMED_AUDIT_ACTION,
-        );
+    updateScheduledTask(
+      db,
+      existing.workspaceId,
+      existing.id,
+      {
+        status: "active",
+        beforeUpdateCommit: async (tx: Database) => {
+          await rearmScheduledTaskEventsOnResume(tx, existing);
+          await recordScheduledTaskAdminToggle(
+            tx,
+            grant,
+            existing,
+            SCHEDULED_TASK_ADMIN_RESUMED_AUDIT_ACTION,
+          );
+        },
       },
-    }),
+      restoreState,
+    ),
   );
 }
 

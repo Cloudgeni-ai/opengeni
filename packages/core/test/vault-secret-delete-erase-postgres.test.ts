@@ -453,12 +453,18 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         payload: task(`Sign in with ${refText(`${inSchedule}/password`)}`),
       });
       const plain = await createValidatedScheduledTask({ ...deps, payload: task("Check Acme") });
-      await updateScheduledTaskForApi(w.db, w.grant, plain.id, {
-        agentConfig: {
-          ...plain.agentConfig,
-          prompt: `Sign in with ${refText(`${inEdit}/password`)}`,
+      await updateScheduledTaskForApi(
+        w.db,
+        w.grant,
+        plain.id,
+        {
+          agentConfig: {
+            ...plain.agentConfig,
+            prompt: `Sign in with ${refText(`${inEdit}/password`)}`,
+          },
         },
-      });
+        null,
+      );
       for (const path of [inSession, inWorkspace, inSchedule, inEdit]) {
         expect(await a.remove(path, true)).toMatchObject({ archived: true });
       }
@@ -758,7 +764,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
           },
         }),
       });
-      await updateScheduledTaskForApi(w.db, w.grant, task.id, update);
+      await updateScheduledTaskForApi(w.db, w.grant, task.id, update, null);
       expect(await origins()).toBe(0);
     });
 
@@ -824,7 +830,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
           },
         }),
       });
-      await updateScheduledTaskForApi(w.db, w.grant, task.id, { name: "Check Acme later" });
+      await updateScheduledTaskForApi(w.db, w.grant, task.id, { name: "Check Acme later" }, null);
       // The note's routine is unavailable (here: its runtime grant is missing,
       // which readiness reports as degraded), so noting fails.
       const [routine] = await shared!.admin<Array<{ signature: string }>>`

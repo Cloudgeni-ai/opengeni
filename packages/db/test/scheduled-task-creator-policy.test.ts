@@ -102,14 +102,14 @@ function fixture() {
         where: () => ({ returning: async () => apply(values) }),
       }),
     }),
-    select: (fields: Record<string, unknown>) => ({
+    select: (fields?: Record<string, unknown>) => ({
       from: () => ({
         where: () => {
           const rows = row
             ? [
                 {
                   ...row,
-                  ...(fields.firstPartyMcpTools
+                  ...(fields?.firstPartyMcpTools
                     ? {
                         firstPartyMcpTools: row.creatorFirstPartyMcpTools,
                         firstPartyMcpPermissions: row.creatorFirstPartyMcpPermissions,

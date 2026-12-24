@@ -5,6 +5,7 @@ import {
   type KnowledgeContext,
   ScheduledTaskHeadChangedError,
   type TemporalScheduleCleanupClaim,
+  type UpdateScheduledTaskInput,
   acknowledgeScheduledTaskScheduleReconciliation,
   deleteScheduledTask,
   discardScheduledTaskScheduleReconciliation,
@@ -32,6 +33,32 @@ export type ScheduledTaskRestoreState = {
   };
 };
 
+/**
+ * What an edit can change on the row. The rest of the update input says how to
+ * save it; of the two chat fields a run mode uses one.
+ */
+type ScheduledTaskEditedField = Exclude<
+  keyof UpdateScheduledTaskInput,
+  | "reusableSessionId"
+  | "targetSessionId"
+  | "accessRefreshOnly"
+  | "refreshPersonalResourceAuthority"
+  | "clonePersonalResourceAuthorityFromRevision"
+  | "authorityUpdatedBy"
+  | "authorityUpdatedByContext"
+  | "authorityUpdatedByActor"
+  | "beforeUpdateCommit"
+  | "captureLinkAuthority"
+  | "expectedExecutionDigest"
+  | "creatorFirstPartyPolicy"
+>;
+
+/**
+ * Undo an edit the scheduler refused. Its author reads that nothing was saved,
+ * so a field left out here keeps the edit: leaving out who can see the
+ * automation would show it to the whole workspace. A new field of the update
+ * has to be restored, or named above, before this compiles.
+ */
 export async function restoreScheduledTask(
   db: Database,
   previous: ScheduledTaskRestoreState,
@@ -40,6 +67,7 @@ export async function restoreScheduledTask(
   const restored = {
     name: task.name,
     status: task.status,
+    visibility: task.visibility === "private" ? "user_private" : "workspace_shared",
     schedule: task.schedule,
     runMode: task.runMode,
     overlapPolicy: task.overlapPolicy,
@@ -49,9 +77,9 @@ export async function restoreScheduledTask(
       ? { targetSessionId: task.targetSessionId }
       : { reusableSessionId: task.reusableSessionId }),
     rigId: task.rigId,
+    vaultPolicy: task.vaultPolicy,
     metadata: task.metadata,
-    clonePersonalResourceAuthorityFromRevision: task.authorityRevision,
-  };
+  } satisfies UpdateScheduledTaskInput & Record<ScheduledTaskEditedField, unknown>;
   // The old payload is saved again, with the references it keeps; an item
   // one of them names may have been created since they were first saved.
   // Best effort: the payload was noted when it was first saved, and this runs
@@ -64,7 +92,10 @@ export async function restoreScheduledTask(
     subjectId: task.ownerSubjectId ?? task.createdBy.subjectId,
     value: restored,
   }).catch(() => undefined);
-  return await updateScheduledTask(db, task.workspaceId, task.id, restored);
+  return await updateScheduledTask(db, task.workspaceId, task.id, {
+    ...restored,
+    clonePersonalResourceAuthorityFromRevision: task.authorityRevision,
+  });
 }
 
 /**

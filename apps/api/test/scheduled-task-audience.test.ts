@@ -1,12 +1,19 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { SessionWorkflowClient } from "@opengeni/core";
+import {
+  ScheduledTaskScheduleRefusedError,
+  type SessionWorkflowClient,
+  syncUpdatedScheduledTask,
+} from "@opengeni/core";
 import {
   createDb,
   createOrganizationApiKey,
+  createRig,
   createSession,
   createWorkspace,
   ensureExternalIdentity,
+  getScheduledTask,
+  updateScheduledTask,
   withSessionRlsActorContext,
   type DbClient,
 } from "@opengeni/db";
@@ -61,6 +68,16 @@ async function fixture(settingsOverrides: Parameters<typeof testSettings>[0] = {
       "account:admin",
     ],
   });
+  const workflowClient = {
+    signalUserMessage: noop,
+    wakeSessionWorkflow: noop,
+    requestSessionWorkflowWakeDispatch: noop,
+    signalApprovalDecision: noop,
+    signalSessionControl: noop,
+    syncScheduledTask: noop,
+    deleteScheduledTaskSchedule: noop,
+    triggerScheduledTask: noop,
+  } as unknown as SessionWorkflowClient;
   const app = createApp({
     db: db.db,
     bus: new MemoryEventBus(),
@@ -69,16 +86,7 @@ async function fixture(settingsOverrides: Parameters<typeof testSettings>[0] = {
       sandboxBackend: "none",
       ...settingsOverrides,
     }),
-    workflowClient: {
-      signalUserMessage: noop,
-      wakeSessionWorkflow: noop,
-      requestSessionWorkflowWakeDispatch: noop,
-      signalApprovalDecision: noop,
-      signalSessionControl: noop,
-      syncScheduledTask: noop,
-      deleteScheduledTaskSchedule: noop,
-      triggerScheduledTask: noop,
-    } as unknown as SessionWorkflowClient,
+    workflowClient,
     managedAuth: null,
   } as unknown as AppDependencies);
   const source = "example:instance";
@@ -137,7 +145,7 @@ async function fixture(settingsOverrides: Parameters<typeof testSettings>[0] = {
         ...body,
       }),
     });
-  return { app, accountId, workspace, base, owner, other, admin, create };
+  return { app, accountId, workspace, base, owner, other, admin, create, workflowClient };
 }
 
 test("an Only me schedule is hidden from other members and summarized for admins", async () => {
@@ -598,4 +606,202 @@ test("an admin turns someone else's shared schedule off and on again with the sa
     body: JSON.stringify({ name: "Mine now" }),
   });
   expect(lockedRename.status).toBe(403);
+});
+
+/** The scheduler refuses each write for now, so the edit is undone. */
+function refuseSync(client: SessionWorkflowClient) {
+  client.syncScheduledTask = async ({ onFailure }) => {
+    const rejected = await db.db.transaction(
+      async (tx) =>
+        (await onFailure?.(
+          tx as never,
+          new ScheduledTaskScheduleRefusedError(new Error("too many schedules")),
+        )) ?? null,
+    );
+    if (rejected) throw rejected;
+  };
+}
+
+test("an edit the scheduler refuses leaves who can see the automation as it was", async () => {
+  const f = await fixture();
+  for (const [before, after, colleague] of [
+    ["private", "workspace", 404],
+    ["workspace", "private", 200],
+  ] as const) {
+    const sync = f.workflowClient.syncScheduledTask;
+    const created = await f.create(f.owner.headers, { visibility: before });
+    const { id } = (await created.json()) as { id: string };
+    refuseSync(f.workflowClient);
+    const refused = await f.app.request(`${f.base}/${id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({
+        visibility: after,
+        vaultPolicy: { mode: "selected", vaultIds: [] },
+      }),
+    });
+    expect(refused.status).toBe(503);
+    expect(((await refused.json()) as { error: { message: string } }).error.message).toContain(
+      "was not saved",
+    );
+    const read = await f.app.request(`${f.base}/${id}`, { headers: f.owner.headers });
+    expect(await read.json()).toMatchObject({ visibility: before, vaultPolicy: { mode: "all" } });
+    expect((await f.app.request(`${f.base}/${id}`, { headers: f.other.headers })).status).toBe(
+      colleague,
+    );
+    f.workflowClient.syncScheduledTask = sync;
+  }
+});
+
+test("a refused edit keeps an Only me its owner chose while the edit was being saved", async () => {
+  for (const by of [
+    "owner's edit",
+    "owner's edit of what it learns",
+    "owner's resume",
+    "admin's resume",
+  ] as const) {
+    const f = await fixture();
+    const created = await f.create(f.owner.headers, { visibility: "workspace", status: "paused" });
+    const { id } = (await created.json()) as { id: string };
+    const url = `${f.base}/${id}`;
+    const colleague = async () => (await f.app.request(url, { headers: f.other.headers })).status;
+    expect(await colleague()).toBe(200);
+    refuseSync(f.workflowClient);
+    const agentLearning = {
+      scope: "workspace",
+      operationId: crypto.randomUUID(),
+      expectedVersion: 0,
+      settings: { knowledge: "off" },
+    };
+    // The request reads the automation, then waits here for the owner's choice.
+    let refused!: Promise<Response>;
+    await shared.admin.begin(async (tx) => {
+      const [{ pid }] = (await tx`select pg_backend_pid() as pid`) as unknown as [{ pid: number }];
+      await tx`update scheduled_tasks set visibility = 'user_private' where id = ${id}`;
+      refused = Promise.resolve(
+        by.startsWith("owner's edit")
+          ? f.app.request(url, {
+              method: "PATCH",
+              headers: f.owner.headers,
+              body: JSON.stringify({
+                name: "Renamed",
+                ...(by === "owner's edit" ? {} : { agentLearning }),
+              }),
+            })
+          : f.app.request(`${url}/resume`, {
+              method: "POST",
+              headers: by === "admin's resume" ? f.admin.headers : f.owner.headers,
+              body: "{}",
+            }),
+      );
+      for (let waits = false; !waits; await Bun.sleep(20)) {
+        const [row] = await shared.admin`
+          select exists (select 1 from pg_stat_activity
+            where ${pid}::int = any (pg_blocking_pids(pid))) as waits`;
+        waits = row!.waits;
+      }
+    });
+    expect((await refused).status, by).toBe(503);
+    expect(await colleague(), by).toBe(404);
+    const read = await f.app.request(url, { headers: f.owner.headers });
+    expect(await read.json()).toMatchObject({ visibility: "private", status: "paused" });
+  }
+});
+
+test("undoing a refused edit restores everything the edit changed", async () => {
+  const f = await fixture();
+  const created = await f.create(f.owner.headers, { visibility: "private", status: "paused" });
+  const { id } = (await created.json()) as { id: string };
+  const chat = await createSession(db.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspace.id,
+    initialMessage: "Team chat",
+    resources: [],
+    metadata: {},
+    createdBy: { kind: "subject", subjectId: f.owner.subjectId },
+    model: "test-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  const rig = await createRig(db.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspace.id,
+    name: "Team rig",
+  });
+  const row = async () => {
+    const [found] = await shared.admin`select * from scheduled_tasks where id = ${id}`;
+    return found as Record<string, unknown>;
+  };
+  const asOwner = <T>(work: () => Promise<T>) =>
+    withSessionRlsActorContext({ subjectId: f.owner.subjectId }, work);
+  const before = await row();
+  const previous = await asOwner(() => getScheduledTask(db.db, f.workspace.id, id));
+  const task = await asOwner(() =>
+    updateScheduledTask(db.db, f.workspace.id, id, {
+      name: "Changed",
+      // A pause would stand; turning it on is undone.
+      status: "active",
+      visibility: "workspace_shared",
+      schedule: { type: "interval", everySeconds: 60 },
+      runMode: "existing_session",
+      targetSessionId: chat.id,
+      overlapPolicy: "buffer_one",
+      agentConfig: { ...previous!.agentConfig, prompt: "Changed" },
+      rigId: rig.id,
+      vaultPolicy: { mode: "selected", vaultIds: [] },
+      metadata: { changed: true },
+    }),
+  );
+  const edited = await row();
+  const differing = (after: Record<string, unknown>) =>
+    Object.keys(before).filter(
+      (column) => JSON.stringify(after[column]) !== JSON.stringify(before[column]),
+    );
+  // A new column an edit can change belongs in the edit above, not in this list.
+  const notEdited = [
+    "account_id",
+    "action",
+    "authority_inserted_at",
+    "authority_revision",
+    "billing_origin",
+    "claude_provider_account_authority_snapshot",
+    "codex_provider_account_authority_snapshot",
+    "created_at",
+    "created_by_context",
+    "created_by_kind",
+    "created_by_subject_id",
+    "creator_first_party_mcp_permissions",
+    "creator_first_party_mcp_tools",
+    "creator_locked",
+    "creator_session_policy",
+    "deleted_at",
+    "id",
+    "owner_subject_id",
+    "personal_connection_delegations",
+    "subscription_authority",
+    "temporal_schedule_id",
+    "variable_set_id",
+    "workspace_id",
+    "xai_provider_account_authority_snapshot",
+  ];
+  const changed = differing(edited);
+  expect(
+    Object.keys(before)
+      .filter((column) => !changed.includes(column))
+      .sort(),
+  ).toEqual(notEdited);
+  refuseSync(f.workflowClient);
+  await expect(
+    asOwner(() =>
+      syncUpdatedScheduledTask({
+        db: db.db,
+        workflowClient: f.workflowClient,
+        previous: { task: previous! },
+        task,
+      }),
+    ),
+  ).rejects.toMatchObject({ persistenceRestored: true });
+  // Undoing is a save of its own.
+  expect(differing(await row()).sort()).toEqual(["authority_revision", "updated_at"]);
 });

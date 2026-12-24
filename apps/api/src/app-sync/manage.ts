@@ -20,6 +20,7 @@ import {
   noteSecretReferencesSaved,
   scheduledTaskTemporalScheduleId,
   syncCreatedScheduledTask,
+  type ScheduledTaskRestoreState,
   syncUpdatedScheduledTask,
   validateScheduledTaskEvents,
   withScheduledTaskEvents,
@@ -537,15 +538,22 @@ export async function updateAppSync(
     stableJson(action.target ?? null) !== stableJson(nextAction.target ?? null) ||
     action.key !== nextAction.key ||
     action.mode !== nextAction.mode;
+  const previous: ScheduledTaskRestoreState = { task };
   // One transaction: a change that needs new consent never saves without
   // ending the old one, and saving it again would find nothing changed.
   const updated = await deps.db.transaction(async (tx) => {
-    const next = await updateScheduledTask(tx, grant.workspaceId, task.id, {
-      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
-      ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
-      action: nextAction,
-    });
+    const next = await updateScheduledTask(
+      tx,
+      grant.workspaceId,
+      task.id,
+      {
+        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
+        action: nextAction,
+      },
+      previous,
+    );
     if (events) await writeScheduledTaskEvents(tx, next, events);
     if (consentChanged) await clearAppSyncSubscriptions(tx, grant.workspaceId, task.id);
     if (keysMoved) await clearAppSyncKeys(tx, grant.workspaceId, task.id);
@@ -554,7 +562,7 @@ export async function updateAppSync(
   await syncUpdatedScheduledTask({
     db: deps.db,
     workflowClient: deps.workflowClient,
-    previous: { task },
+    previous,
     task: updated,
   });
   const [view] = await syncViews(deps, [updated]);
