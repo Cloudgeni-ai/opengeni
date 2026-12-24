@@ -10,6 +10,7 @@ import {
   type VaultProviderOperations,
 } from "@opengeni/contracts";
 import {
+  advanceConnectionCacheEpochs,
   getProviderVaultItemRef,
   VaultError,
   type Database,
@@ -27,6 +28,7 @@ import {
   type VaultProviderContext,
   type VaultProviderRegistry,
 } from "@opengeni/vaults";
+import { matchFieldChanges } from "./field-changes";
 import {
   intersectProviderOperations,
   providerOperationsForMode,
@@ -34,7 +36,12 @@ import {
   withoutProviderWrites,
 } from "./mapping";
 import { vaultErrorCodeForProvider } from "./provider-registry";
-import { syncLinkedProviderVault, type ProviderVaultSyncResult } from "./provider-sync";
+import {
+  storableProviderRef,
+  storableVersion,
+  syncLinkedProviderVault,
+  type ProviderVaultSyncResult,
+} from "./provider-sync";
 import { prepareTypedFields, standardFieldKind } from "./typed-fields";
 
 /**
@@ -230,10 +237,12 @@ function planFieldWrites(
   fields: readonly ProviderFieldChange[],
   existing: readonly VaultFieldRow[],
 ): PlannedField[] {
-  return fields.map((input) => {
+  const matches = matchFieldChanges(fields, existing);
+  const removed = new Set(matches.map(({ input, current }) => (input.remove ? current?.id : null)));
+  return matches.map(({ input, current: matched }) => {
     const named = existing.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
     const byId = !creating && input.fieldId !== undefined;
-    const current = byId ? existing.find((field) => field.id === input.fieldId) : named;
+    const current = byId && matched?.id !== input.fieldId ? undefined : matched;
     // An id names the field to change; its name never picks another one.
     if (byId && !current) {
       throw new VaultError(
@@ -249,10 +258,24 @@ function planFieldWrites(
         { field: input.name, fieldId: input.fieldId, vaultId: vault.id },
       );
     }
-    const kind: VaultFieldKind = input.kind ?? current?.kind ?? defaultKind(type, input.name);
+    // The mirror keeps a field's name through a rename that changes only its
+    // number, or that a provider does not make, so the old name could go on
+    // reading the renamed field.
+    if (!creating && !matched && named && !removed.has(named.id)) {
+      throw new VaultError(
+        "vault_name_conflict",
+        `${named.name} is renamed in the same save; save the rename first, then add the new field`,
+        { field: input.name, vaultId: vault.id },
+      );
+    }
+    // A new field under a name this save frees keeps the kind that name had.
+    const freedKind = !creating && named && named.kind !== "file" ? named.kind : undefined;
+    const kind: VaultFieldKind =
+      input.kind ?? current?.kind ?? freedKind ?? defaultKind(type, input.name);
     const base: ProviderWriteField = {
       ...(current?.providerFieldRef ? { externalFieldId: current.providerFieldRef } : {}),
-      name: input.name,
+      // A removal names the field as the mirror does, whatever the caller sent.
+      name: input.remove && current ? current.name : input.name,
       ...(byId && !named ? { renamed: true as const } : {}),
       kind,
     };
@@ -392,12 +415,19 @@ function providerFailure(error: unknown): never {
  * A provider mutation that failed. Only a provider's own definitive answer is
  * a failure; anything else (a timeout, a dropped connection, an adapter
  * defect, or a provider that says so) leaves the outcome unknown, and the
- * mutation is not retried.
+ * mutation is not retried. It may have been applied, so the vault is read again
+ * before the caller hears that.
  */
-function mutationFailure(vault: VaultRow, error: unknown, what: string): never {
+async function mutationFailure(
+  deps: ProviderWriteDeps,
+  vault: VaultRow,
+  error: unknown,
+  what: string,
+): Promise<never> {
   if (isVaultProviderError(error) && error.code !== "provider_outcome_unknown") {
     return providerFailure(error);
   }
+  await refreshAfterWrite(deps, vault);
   throw new VaultError(
     "provider_outcome_unknown",
     `${vault.name} did not confirm ${what}. It may have been applied: check the vault before trying again.`,
@@ -427,11 +457,19 @@ function mutationContext(deps: ProviderWriteDeps, vault: VaultRow): VaultProvide
   };
 }
 
-/** Refresh after a confirmed write; never turns the confirmed write into a failure. */
+/**
+ * Refresh after a write that was or may have been applied; never turns a
+ * confirmed write into a failure. First the cache epoch of every vault on the
+ * same connection is advanced, also those this caller can't see: the item may
+ * be in several of them, and no process may use a value it read before the
+ * write. That doesn't wait for the refresh, which a rate limit may skip.
+ */
 async function refreshAfterWrite(
   deps: ProviderWriteDeps,
   vault: VaultRow,
 ): Promise<ProviderVaultSyncResult["status"] | "error"> {
+  // If this fails, the refresh still advances the vault's own epoch.
+  await advanceConnectionCacheEpochs(deps.db, deps.context, vault.id).catch(() => undefined);
   try {
     const result = await syncLinkedProviderVault({
       db: deps.db,
@@ -559,9 +597,14 @@ export async function writeProviderVaultItemOutcome(
       fields,
     });
   } catch (error) {
-    return mutationFailure(vault, error, existing ? `the change to ${name}` : `saving ${name}`);
+    return await mutationFailure(
+      deps,
+      vault,
+      error,
+      existing ? `the change to ${name}` : `saving ${name}`,
+    );
   }
-  return await refreshAndFind(deps, vault, written.externalItemId);
+  return await refreshAndFind(deps, vault, storableProviderRef(written.externalItemId));
 }
 
 /** Thrown when a confirmed provider write is not listed yet: it must not be saved again. */
@@ -703,12 +746,17 @@ export async function observeProviderItemVersion(
       },
       vault.providerVaultRef ?? "",
     );
-    const item = inventory.items.find((meta) => meta.externalItemId === input.providerItemRef);
+    const item = inventory.items.find(
+      (meta) => storableProviderRef(meta.externalItemId) === input.providerItemRef,
+    );
     // An item the connected account archived is not one a move may copy from.
     if (!item || item.archivedAt) return { listed: false, consistent: inventory.consistent };
     return {
       listed: true,
-      version: typeof item.version === "string" && item.version.length > 0 ? item.version : null,
+      version:
+        typeof item.version === "string" && item.version.length > 0
+          ? storableVersion(item.version)
+          : null,
     };
   } catch (error) {
     if (isVaultProviderError(error)) {
@@ -752,7 +800,7 @@ export async function archiveProviderVaultItem(
       ref.providerItemRef,
     );
   } catch (error) {
-    mutationFailure(vault, error, "archiving the item");
+    await mutationFailure(deps, vault, error, "archiving the item");
   }
   await refreshAfterWrite(deps, vault);
   return { archiveKind };

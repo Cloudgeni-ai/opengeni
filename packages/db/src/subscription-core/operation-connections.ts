@@ -299,8 +299,11 @@ export const subscriptionCoreOperationConnections = memoByProvider(
         policy: (loaded) => subscriptionCoreRefreshPolicy(provider.adapter, loaded.credential),
         load: () => load(db, settings, scope, connectionId, ref),
         embeddedExpiry: (loaded) => provider.adapter.credential.expiry(loaded.credential),
-        refresh: (loaded) =>
-          refreshCredential(db, settings, scope, connectionId, ref, loaded.refreshGeneration, deps),
+        refresh: (loaded, wait) =>
+          refreshCredential(db, settings, scope, connectionId, ref, loaded.refreshGeneration, {
+            ...deps,
+            wait,
+          }),
         snapshot: (loaded) => snapshot(loaded),
         refreshedSnapshot: (outcome, loaded) =>
           snapshot(loaded, outcome.credential, outcome.refreshGeneration),

@@ -52,6 +52,13 @@ export {
 export type { ConnectAttemptHints, ConnectWindowHost } from "./connect-window-host";
 export type { ConnectView } from "./hooks/use-connect";
 export type { ConnectAttempt, ConnectController, ConnectNavigation } from "@opengeni/connect";
+export { ConnectPopupClosedError, findConnectRecoveryAccount } from "@opengeni/connect";
+export { findConnectRecoveryTarget } from "./app/lib/connect-recovery-account";
+export {
+  ConnectionStepUpNotFinishedError,
+  stepUpFromCard,
+  type CardStepUpOutcome,
+} from "./app/lib/connection-step-up";
 export { useConnect } from "./hooks/use-connect";
 export { connectionCardSubtitle, showsMcpServerLabel } from "./components/mcp-server-label";
 export {

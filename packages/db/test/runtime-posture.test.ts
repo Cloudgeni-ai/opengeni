@@ -49,6 +49,7 @@ import * as runtimePosture from "../src/runtime-posture";
 import {
   postureBeforeMigration,
   privateRoutinesCreatedAfter,
+  subscriptionRoutinesCreatedAfter,
   targetRoutinesCreatedAfter,
   privateTablesCreatedAfter,
   publicTablesCreatedAfter,
@@ -1068,6 +1069,10 @@ describe("runtime database posture evaluator", () => {
       ],
       routinesCreatedByLaterMigrations: privateRoutinesCreatedAfter(automation, true),
       targetRoutinesCreatedByLaterMigrations: targetRoutinesCreatedAfter(automation, true),
+      subscriptionRoutinesCreatedByLaterMigrations: subscriptionRoutinesCreatedAfter(
+        automation,
+        true,
+      ),
     });
     // Private tables a later file creates are named with their schema.
     const grants = "1800_maintenance_claim_grants.sql";
@@ -1105,6 +1110,64 @@ describe("runtime database posture evaluator", () => {
         targetRoutinesCreatedByLaterMigrations: ["set_integration_backend"],
       }),
     ).not.toContain(missing);
+  });
+
+  test("a predecessor database may lack only the owner-only subscription routines a later file creates", () => {
+    const lease = "2162_subscription_refresh_lease.sql";
+    const later = subscriptionRoutinesCreatedAfter(lease, true);
+    expect(later).toEqual([
+      "await_subscription_refresh_lease",
+      "claim_subscription_refresh_lease",
+      "release_subscription_refresh_lease",
+      "renew_subscription_refresh_lease",
+      "resume_subscription_refresh_lease",
+      "set_subscription_refresh_row_access",
+    ]);
+    expect(subscriptionRoutinesCreatedAfter(lease, false)).toEqual([]);
+
+    const signatures = [
+      "grant_subscription_codex_owner_capability(text, uuid, uuid, text, uuid)",
+      "drop_subscription_codex_owner_capabilities(uuid)",
+      ...SUBSCRIPTION_M3_OWNER_ONLY_PRIVATE_ROUTINES,
+      ...SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES,
+    ];
+    const withRoutines = (keep: (name: string) => boolean) => {
+      const posture = safePosture();
+      posture.subscriptionOwnerRoutines = [...new Set(signatures)].filter(keep).map((name) => ({
+        name,
+        owner: "opengeni_migrator",
+        execute: false,
+        publicExecute: false,
+        securityDefiner: false,
+        configuration: ["search_path=pg_catalog, public, opengeni_private, pg_temp"],
+      }));
+      return posture;
+    };
+    const isLater = (name: string) => later.includes(name.slice(0, name.indexOf("(")));
+    const refused = (name: string) =>
+      `subscription owner implementation ${name} is missing or unsafe`;
+    const leaseSignatures = SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES.filter(isLater);
+    expect(leaseSignatures).toHaveLength(6);
+    const predecessor = { ...options, subscriptionRoutinesCreatedByLaterMigrations: later };
+    const beforeLease = withRoutines((name) => !isLater(name));
+    expect(evaluateRuntimeDatabasePosture(beforeLease, predecessor)).toEqual([]);
+    // Readiness names no later migration, so it still refuses every one of them.
+    expect(evaluateRuntimeDatabasePosture(beforeLease, options).sort()).toEqual(
+      leaseSignatures.map(refused).sort(),
+    );
+    // A routine that is there is checked in full, and any other absent one is refused.
+    for (const name of leaseSignatures) {
+      const unsafe = withRoutines(() => true);
+      unsafe.subscriptionOwnerRoutines!.find((routine) => routine.name === name)!.execute = true;
+      expect(evaluateRuntimeDatabasePosture(unsafe, predecessor)).toContain(refused(name));
+    }
+    const earlier = "drop_subscription_codex_owner_capabilities(uuid)";
+    expect(
+      evaluateRuntimeDatabasePosture(
+        withRoutines((name) => name !== earlier),
+        predecessor,
+      ),
+    ).toEqual([refused(earlier)]);
   });
 
   test("predecessor definer lists come from the private functions later migration files create", () => {
@@ -4446,6 +4509,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "sandboxes",
     "enrollments",
     "rigs",
+    "rig_changes",
     "session_background_commands",
     "browser_sessions",
     "browser_session_associations",
@@ -4474,6 +4538,10 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "agent_calls",
     "vaults",
     "vault_items",
+    "vault_item_fields",
+    "vault_field_versions",
+    "vault_passkey_leases",
+    "secret_approval_rules",
     "slack_agent_update_settings",
     "sandbox_leases",
     "sandbox_lease_holders",
@@ -4535,6 +4603,9 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "usage_allowance_fold_state",
     "usage_allowance_balance_checks",
     "usage_allowance_balance_rounds",
+    "signup_rule_evaluations",
+    "signup_rule_changes",
+    "signup_owner_email_domains",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4688,7 +4759,11 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "signup_rule_facts_v1(uuid, boolean)",
+      "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
       "unused_agent_browsers_v1(bigint, integer, uuid)",
+      "list_verifying_rig_changes_v1(uuid, integer)",
+      "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4708,7 +4783,11 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_due_event_trigger_tasks_v2(integer)",
       "sync_decision_card_pushes_v1(uuid)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "signup_rule_facts_v1(uuid, boolean)",
+      "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
       "unused_agent_browsers_v1(bigint, integer, uuid)",
+      "list_verifying_rig_changes_v1(uuid, integer)",
+      "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
       "list_due_decision_cards_v1(integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);

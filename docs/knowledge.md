@@ -796,12 +796,11 @@ Memory opt-outs map to Knowledge Off. Historical per-record learning source
 exceptions remain in the frozen old policy history: they are not new task/chat
 policies. The old evidence-to-behavior proposal writers are retired. Configure any
 future workflow exception on its chat or scheduled task in Agent learning.
-Already accepted legacy confirmations still use their original immutable proof.
+The tool that finished the old confirmations (`remember_confirm`) is retired too:
+a tool selection may still name it, and gets nothing for it.
 
 Pending native instruction proposals remain attached to their original inactive
-revisions. Chats that saved the old `remember_confirm` tool still list it, but it
-no longer finishes anything: it answers that the confirmation is unavailable. Old
-pending workspace preference proposals
+revisions. Old pending workspace preference proposals
 become inactive Skill folder revisions linked to the unchanged original revision;
 the converted folder needs normal Skill review, not the old text-only confirmation.
 

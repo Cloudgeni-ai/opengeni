@@ -103,6 +103,12 @@ const RULES: Rule[] = [
       "Disconnect a password manager and unlink its local vault mirrors. Removes the workspace's stored access; never deletes upstream vaults or items.",
   },
   {
+    method: "PATCH",
+    pattern: /\/vaults\/:vaultId$/,
+    text: () =>
+      "Rename a vault, change its description or the workspaces it is available in, or choose where new secrets go: `takesNewSecrets: true` makes the person's agents save new secrets in this connected Only me vault (such as Bitwarden) instead of Private; false goes back to Private.",
+  },
+  {
     method: "GET",
     pattern: /\/(codex|claude|supergrok)\/accounts$/,
     text: ({ provider, scope }) =>

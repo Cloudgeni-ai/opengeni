@@ -45,46 +45,17 @@ export function protocolItemsFromGeneratedItems(generatedItems: unknown): Histor
   return items;
 }
 
-export function extractOpenSuffixFromSerializedRunState(serialized: string): OpenSuffixMember[] {
-  try {
-    const parsed = JSON.parse(serialized) as {
-      generatedItems?: unknown;
-      _generatedItems?: unknown;
-    };
-    return extractOpenSuffixMembers(
-      protocolItemsFromGeneratedItems(parsed.generatedItems ?? parsed._generatedItems),
-    );
-  } catch {
-    return [];
-  }
-}
-
+/** The open calls of a live run, which holds its own items in `_generatedItems`. */
 export function extractOpenSuffixFromRunState(state: unknown): OpenSuffixMember[] {
   if (!state || typeof state !== "object") {
     return [];
   }
-  const record = state as {
-    generatedItems?: unknown;
-    _generatedItems?: unknown;
-    history?: unknown;
-    toString?: () => string;
-  };
-  const generatedItems = record.generatedItems ?? record._generatedItems;
-  if (Array.isArray(generatedItems)) {
-    // A programmatic approval can pause with every SDK call already paired.
-    // An empty suffix is complete evidence, not a reason to serialize history.
-    return extractOpenSuffixMembers(protocolItemsFromGeneratedItems(generatedItems));
-  }
-  if (Array.isArray(record.history)) {
-    return extractOpenSuffixMembers(record.history as HistoryItem[]);
-  }
-  if (typeof record.toString === "function") {
-    const serialized = record.toString();
-    if (serialized !== "[object Object]") {
-      return extractOpenSuffixFromSerializedRunState(serialized);
-    }
-  }
-  return [];
+  const record = state as { generatedItems?: unknown; _generatedItems?: unknown };
+  // A programmatic approval can pause with every SDK call already paired: an
+  // empty suffix is complete evidence.
+  return extractOpenSuffixMembers(
+    protocolItemsFromGeneratedItems(record.generatedItems ?? record._generatedItems),
+  );
 }
 
 export function interruptionKindForCallItem(
@@ -183,9 +154,22 @@ export type PreparedAgentToolResult = {
   eventOutput: unknown;
 };
 
-export async function invokePreparedAgentTool(input: {
-  agent: Agent<any, any>;
+/**
+ * What the model reads when the tool of a paused call is gone by the time the
+ * person answers. A call that waited for approval never started; one its
+ * server paused with a question had, so only its end is certain.
+ */
+function missingResumedToolMessage(input: {
   toolName: string;
+  answersServerQuestion?: boolean;
+}): string {
+  const gone = `${input.toolName} is no longer available: its connector or account changed, or could not be used, while the call waited for the person's answer.`;
+  return input.answersServerQuestion
+    ? `This call could not continue. ${gone} Check what it did before trying again.`
+    : `This call was not run, so nothing was sent or changed. ${gone} To still do it, find the tool again and make a new call; the approval does not carry over.`;
+}
+
+export type PreparedAgentToolCall = {
   argumentsJson: string;
   callId: string;
   /**
@@ -194,7 +178,33 @@ export async function invokePreparedAgentTool(input: {
    * (`mcpInputRequestOf`) when the server asks again.
    */
   mcpInputAnswer?: McpInputAnswer;
-}): Promise<PreparedAgentToolResult> {
+};
+
+/** Find the tool, then run it: `prepareAgentToolInvocation` and its call in one step. */
+export async function invokePreparedAgentTool(
+  input: { agent: Agent<any, any>; toolName: string } & PreparedAgentToolCall,
+): Promise<PreparedAgentToolResult> {
+  const { agent, toolName, ...call } = input;
+  return await (
+    await prepareAgentToolInvocation({
+      agent,
+      toolName,
+      answersServerQuestion: call.mcpInputAnswer !== undefined,
+    })
+  )(call);
+}
+
+/**
+ * Find the agent's tool, listing its MCP servers' tools, and return the
+ * function that runs it. Nothing takes effect until that function is called,
+ * so a caller can record the call's start in between.
+ */
+export async function prepareAgentToolInvocation(input: {
+  agent: Agent<any, any>;
+  toolName: string;
+  /** The call's server already ran up to a question that the person has answered or declined. */
+  answersServerQuestion?: boolean;
+}): Promise<(call: PreparedAgentToolCall) => Promise<PreparedAgentToolResult>> {
   const hosted = input.agent.tools.find(
     (tool) => tool.type === "function" && tool.name === input.toolName,
   );
@@ -227,23 +237,23 @@ export async function invokePreparedAgentTool(input: {
       )
     : found;
   if (!tool || tool.type !== "function") {
-    throw new OpenSuffixUnresumableError(
-      `Open suffix cannot invoke missing tool ${input.toolName}`,
-    );
+    throw new OpenSuffixUnresumableError(missingResumedToolMessage(input));
   }
-  const invoke = async () =>
-    await tool.invoke(new RunContext(), input.argumentsJson, {
-      toolCall: {
-        type: "function_call",
-        callId: input.callId,
-        name: input.toolName,
-        arguments: input.argumentsJson,
-      },
-    });
-  const output: unknown = input.mcpInputAnswer
-    ? await runWithMcpInputAnswer({ callId: input.callId, answer: input.mcpInputAnswer }, invoke)
-    : await invoke();
-  return { output, eventOutput: failed ? failedToolCallEventOutput(output) : output };
+  return async (call) => {
+    const invoke = async () =>
+      await tool.invoke(new RunContext(), call.argumentsJson, {
+        toolCall: {
+          type: "function_call",
+          callId: call.callId,
+          name: input.toolName,
+          arguments: call.argumentsJson,
+        },
+      });
+    const output: unknown = call.mcpInputAnswer
+      ? await runWithMcpInputAnswer({ callId: call.callId, answer: call.mcpInputAnswer }, invoke)
+      : await invoke();
+    return { output, eventOutput: failed ? failedToolCallEventOutput(output) : output };
+  };
 }
 
 /**

@@ -3,6 +3,7 @@
 
 use compute_fleet::{Demand, HostId};
 use compute_protocol::host::Id;
+use serde::Serialize;
 use tokio_postgres::types::Json;
 
 use super::hosts::{HOST_COLUMNS, host_row};
@@ -68,13 +69,30 @@ impl PostgresStore {
     }
 }
 
+/// A place as it is stored. A build from before places were their
+/// sandbox's reads no host's row that lacks `by`, the wake that asked for
+/// the place last: none of its wakes has this number, so none gives the
+/// place up.
+#[derive(Debug, Serialize)]
+struct Stored {
+    #[serde(flatten)]
+    place: Arriving,
+    by: u64,
+}
+
 /// Writes the places `row` keeps; the number of the change.
 async fn write(tx: &deadpool_postgres::Transaction<'_>, row: &HostRow) -> Result<u64> {
+    let places: Vec<Stored> = (row.arriving.iter())
+        .map(|place| Stored {
+            place: *place,
+            by: 0,
+        })
+        .collect();
     let written = tx
         .query_one(
             "update compute_hosts set arriving = $2, changed = nextval('compute_changes') \
              where id = $1 returning changed",
-            &[&big(row.id.0)?, &Json(&row.arriving)],
+            &[&big(row.id.0)?, &Json(&places)],
         )
         .await
         .map_err(database)?;

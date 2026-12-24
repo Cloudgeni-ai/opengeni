@@ -22,6 +22,7 @@ import {
   sessionGroupDisclosurePlan,
   sessionGroupRowCounter,
   sessionGroupWindowNodes,
+  sessionGroupWindowRows,
 } from "../../../lib/session-group-window";
 import {
   type SessionListDirtyScopes,
@@ -405,10 +406,14 @@ export function useGroupPagination({
         loadedGroupWindows.current.set(group.key, {
           generation: requestGeneration,
           group,
-          rows:
+          rows: sessionGroupWindowRows(
             !rebased && previousWindow?.generation === requestGeneration
-              ? previousWindow.rows + receivedRowCount
-              : Math.max(pageSize, receivedRowCount),
+              ? previousWindow.rows
+              : undefined,
+            receivedRowCount,
+            pageSize,
+            current.nextCursor !== undefined,
+          ),
         });
         setGroupContinuations((states) => {
           if (!requestIsCurrent()) return states;

@@ -19,7 +19,8 @@ export type LabScenarioId =
   | "writing-options"
   | "updates"
   | "connect"
-  | "questions";
+  | "questions"
+  | "decision-cards";
 
 export interface LabScenario {
   id: LabScenarioId;
@@ -590,6 +591,47 @@ function writingOptions(): LabScenario {
   return { id: "writing-options", title: "Writing options", events: r.events, running: true };
 }
 
+function decisionCards(): LabScenario {
+  const r = recorder("lab-decision-cards");
+  const say = (turnId: string, text: string) => {
+    r.push("agent.message.completed", { text }, turnId, 2_000);
+    r.push("turn.completed", { output: text }, turnId, 200);
+  };
+  const card = (turnId: string, cardId: string, title: string, kind = "decision") =>
+    r.push("session.card.posted", { cardId, kind, title, revision: 1 }, turnId);
+  const merge = "Merge the new search?";
+  r.push("user.message", { text: "Get the new search ready." }, "turn-cards-1");
+  r.push("turn.started", {}, "turn-cards-1", 400);
+  r.tool("turn-cards-1", "c1", "exec_command", { cmd: "bun test search" }, "128 passed", 6_000);
+  card("turn-cards-1", "card-merge", merge);
+  card("turn-cards-1", "card-name", "Call it Search or Find?");
+  say("turn-cards-1", "The new search is ready and tested. Two decisions wait in your inbox.");
+  r.push(
+    "user.message",
+    {
+      text: "Merge",
+      modelContext: `This message answers your decision card ${JSON.stringify(merge)} (key "merge"). They answered by picking a choice.`,
+    },
+    "turn-cards-2",
+    60_000,
+  );
+  r.push("turn.started", {}, "turn-cards-2", 400);
+  r.tool("turn-cards-2", "c2", "exec_command", { cmd: "gh pr merge 42" }, "Merged", 3_000);
+  r.push(
+    "session.card.withdrawn",
+    { cardId: "card-name", title: "Call it Search or Find?" },
+    "turn-cards-2",
+  );
+  card(
+    "turn-cards-2",
+    "card-rollout",
+    "Turn the new search on for everyone today, or start with one in ten people until Monday?",
+  );
+  card("turn-cards-2", "card-merged", "The new search is merged", "fyi");
+  say("turn-cards-2", "Merged. One question is left before I turn it on.");
+  return { id: "decision-cards", title: "Decision cards", events: r.events, running: false };
+}
+
 export function labScenarios(): LabScenario[] {
   return [
     answer(),
@@ -608,6 +650,7 @@ export function labScenarios(): LabScenario[] {
     updates(),
     connect(),
     questions(),
+    decisionCards(),
   ];
 }
 

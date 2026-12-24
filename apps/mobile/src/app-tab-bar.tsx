@@ -2,7 +2,6 @@ import {
   BAR_MAX_FONT_SCALE,
   fontStyle,
   Icon,
-  nativeInboxAttentionCount,
   nativeInboxHasUpdates,
   useNativeKeyboardFrame,
   useNativeTimelineTheme,
@@ -30,7 +29,7 @@ import {
   visibleAppTabs,
   type AppTab,
 } from "@/app-tabs";
-import { useAppInbox } from "@/inbox-store";
+import { useAppInbox, useInboxAttention } from "@/inbox-store";
 import { useKeyboardShown } from "@/keyboard-frame";
 import { isCapturing, useMeetingRecorder } from "@/meetings";
 import { dismissToHome } from "@/navigation";
@@ -134,7 +133,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
       void refreshInbox();
     }, [refreshInbox]),
   );
-  const badge = tabBadge(nativeInboxAttentionCount(inbox.data));
+  const badge = tabBadge(useInboxAttention());
   const updates = badge === null && nativeInboxHasUpdates(inbox.data);
   const tabs = visibleAppTabs(useSidebarHiddenEntries(), {
     current,
@@ -276,7 +275,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
 }
 
 /** The chats-menu button a place above Home shows where Back would be. */
-function ChatsMenuButton() {
+export function ChatsMenuButton() {
   const theme = useNativeTimelineTheme();
   return (
     <Pressable

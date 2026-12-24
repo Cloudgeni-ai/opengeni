@@ -1859,6 +1859,25 @@ export function prefixChat(
     requests,
     addToolBatch,
     turn,
+    /** The chat's durable history, in stored order. */
+    historyItems(): AgentInputItem[] {
+      return [...history];
+    },
+    /**
+     * Replace the durable history with the same items read back from
+     * storage, one for one: each keeps the turn and write time of the item it
+     * stands for, so only the items' own bytes can change the next request.
+     */
+    replaceHistory(items: readonly AgentInputItem[]) {
+      if (items.length !== history.length) {
+        throw new Error(`read back ${items.length} history items for ${history.length}`);
+      }
+      history = items.map((item, index) => {
+        const row = rows.get(history[index]!);
+        if (row) rows.set(item, row);
+        return item;
+      });
+    },
     /** Name the transition applied before the next turn. */
     transition(name: string) {
       transition = name;
