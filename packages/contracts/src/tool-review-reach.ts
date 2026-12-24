@@ -74,6 +74,39 @@ const TEMPLATE = /^(dynamic)?template(model|data|variables)$/;
 
 /** Microsoft Graph's "chats_createmessages": posts at once, unlike "me_createmessages", which saves a draft. */
 const POSTS_TO_CHAT = /(^| )(chats|channels)( .*)? create(messages|replies)$/;
+/** Somebody a tool's name can say it writes to or calls. */
+const SOMEBODY =
+  "(all|attendee|candidate|channel|client|colleague|contact|customer|employee|everybody|everyone|group|guest|lead|manager|me|member|number|owner|participant|patient|people|person|recipient|staff|subscriber|supplier|team|teammate|tenant|them|user|vendor)s?";
+/** "notify user", "schedule message", "make call", "text customer": reaches someone without the word "send". */
+const REACHES_OUT = new RegExp(
+  [
+    "notify",
+    "schedule( .*)? (e?mail|message|text|sms|dm|whatsapp|notification|reminder|call)s?",
+    "(make|place|start|create|initiate)( (a|an|new|phone|voice|video|audio|outbound|outgoing))* calls?$",
+    `(e?mail|text|message|sms|dm|whatsapp|call|phone|dial)( (a|an|the|all|new|my|our|your|team|project|sales))* ${SOMEBODY}`,
+  ]
+    .map((part) => `(^| )${part}(?= |$)`)
+    .join("|"),
+);
+/** Before it, another verb: "cancel schedule message", "get call participants", "create email contact". */
+const OTHER_VERB =
+  /(^| )(un)?(add|cancel|check|count|create|delete|describe|disable|edit|enable|export|fetch|find|get|import|list|log|lookup|modify|patch|read|remove|save|search|set|stop|subscribe|sync|track|undo|update|upsert|validate|verify|view)( |$)/;
+/** After it, what is done with the record it names: "email contacts list", "notify settings update". */
+const ABOUT_RECORDS =
+  /(^| )(cleanup|config(uration)?|count|create|delete|export|fields?|get|history|ids?|import|list|logs?|polic(y|ies)|preferences?|read|rules?|search|settings?|sync|templates?|update)$/;
+
+/** Each part of "find and email customer" is read on its own. */
+function reachesOut(phrase: string): boolean {
+  return phrase.split(/ (?:and|or|then) /).some((part) => {
+    const found = REACHES_OUT.exec(part);
+    return (
+      found !== null &&
+      !OTHER_VERB.test(part.slice(0, found.index)) &&
+      !ABOUT_RECORDS.test(part.slice(found.index + found[0].length))
+    );
+  });
+}
+
 /** Microsoft Graph's sharing of a file: "drives_…_createlink", "drives_…_invite". */
 const SHARES_FILE = /(^| )drives? .*(createlink|create link|invite)$/;
 const PERSON_NOUN =
@@ -202,6 +235,8 @@ function toolReach(toolName: string, generic = false): ToolReach {
       replies ||
       has(/^send(mail|activitynotification)$/) ||
       POSTS_TO_CHAT.test(phrase) ||
+      // A generic path has IDs in it; its operation's own verb is read above.
+      (!generic && reachesOut(phrase)) ||
       (answers && message && has(/^forward$/)) ||
       (has(/^(message|sms|dm|notification)s?$/) &&
         has(MESSAGE_VERB) &&
