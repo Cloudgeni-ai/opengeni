@@ -671,7 +671,7 @@ async function prepareRunCredentialsObserved(
     const renewable = initial.bindings.filter(
       (binding) => !binding.unavailable || heldGitBindings.has(heldGitBindingKey(binding)),
     );
-    const renewed = renewedGitBindings;
+    const writtenBindings = renewedGitBindings;
     const controllers = renewable.map((initialBinding) => {
       let pendingBinding: typeof initialBinding | undefined;
       let writtenUnavailable = options.refreshNow ? undefined : initialBinding.unavailable;
@@ -744,7 +744,7 @@ async function prepareRunCredentialsObserved(
           );
           writtenUnavailable = unavailable;
           const key = heldGitBindingKey(written);
-          renewed.set(key, written);
+          writtenBindings.set(key, written);
           // It had a pass until now: later loops go on asking for one.
           if (unavailable) heldGitBindings.add(key);
           // Not renewed: the loop retries with its backoff, and a later

@@ -68,8 +68,9 @@ const realRunningCommand = realBackgroundCommands.sessionHasRunningBackgroundCom
 const ownSessions = new WeakSet<object>();
 mock.module("@opengeni/db/session-background-commands", () => ({
   ...realBackgroundCommands,
-  sessionHasRunningBackgroundCommandOnBox: async (...args: Parameters<typeof realRunningCommand>) =>
-    args[1].workspaceId === WORKSPACE ? false : await realRunningCommand(...args),
+  sessionHasRunningBackgroundCommandOnBox: async (
+    ...args: Parameters<typeof realRunningCommand>
+  ) => (args[1].workspaceId === WORKSPACE ? false : await realRunningCommand(...args)),
 }));
 mock.module("@opengeni/db", () => ({
   ...realDb,
