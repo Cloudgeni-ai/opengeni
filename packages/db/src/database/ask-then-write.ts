@@ -16,6 +16,9 @@ type Row = Record<string, unknown>;
 /** One statement's rows; throws that statement's own failure when it has none. */
 export type Answer = <T extends Row = Row>() => T[];
 
+export type Questions<Name extends string> = Readonly<Record<Name, SQL | undefined>>;
+export type Answers<Name extends string> = Readonly<Record<Name, Answer>>;
+
 /**
  * One transaction that waits on the database twice, however many statements it
  * takes: once for everything it asks, once for everything it writes.
@@ -51,32 +54,22 @@ export async function askThenWrite<Name extends string>(
   db: Database,
   context: RlsContext,
   steps: {
-    ask: Readonly<Record<Name, SQL | undefined>>;
-    write: (answers: Readonly<Record<Name, Answer>>) => readonly SQL[];
+    ask: Questions<Name>;
+    write: (answers: Answers<Name>) => readonly SQL[];
   },
   transactionConfig?: RlsTransactionConfig,
 ): Promise<Row[][]> {
-  const send = (tx: Database) =>
-    (Object.entries(steps.ask) as [Name, SQL | undefined][]).map(
-      ([name, statement]) =>
-        [name, statement ? sent(rawRows(tx, statement)) : Promise.resolve([])] as const,
-    );
-  let asked: ReturnType<typeof send> | undefined;
+  let asked: Promise<Answers<Name>> | undefined;
   let writing: Promise<Row[]>[] = [];
   try {
     await withOwnRlsScope(
       db,
       rlsContextScope(context),
       async (tx) => {
-        const questions = asked ?? send(tx);
-        const outcomes = await Promise.allSettled(questions.map(([, answer]) => answer));
-        const statements = steps.write(
-          Object.fromEntries(
-            questions.map(([name], index) => [name, answerOf(outcomes[index]!)]),
-          ) as Record<Name, Answer>,
-        );
+        const answers = await (asked ?? askTogether(tx, steps.ask));
+        const statements = steps.write(answers);
         // Nothing is written after a failed question, also one nobody read.
-        for (const outcome of outcomes) answerOf(outcome)();
+        throwUnanswered(answers);
         // Built before any is sent: one that cannot be must refuse the others.
         const built = statements.map((statement) => tx.execute(statement));
         writing = built.map((statement) => sent(sent(statement).then((rows) => rowsOf<Row>(rows))));
@@ -88,7 +81,7 @@ export async function askThenWrite<Name extends string>(
         sendFirst: (opening) => {
           // The pool repeats a transaction whose prepared statement became stale.
           writing = [];
-          asked = send(opening);
+          asked = askTogether(opening, steps.ask);
         },
       },
     );
@@ -98,6 +91,34 @@ export async function askThenWrite<Name extends string>(
     throw error;
   }
   return await inOrder(writing);
+}
+
+/**
+ * Send all these questions before this returns, in the order written, and
+ * resolve once every one is answered. It never rejects: each answer throws its
+ * own question's failure when read. The rules for questions above apply.
+ */
+export function askTogether<Name extends string>(
+  tx: Database,
+  questions: Questions<Name>,
+): Promise<Answers<Name>> {
+  const names = Object.keys(questions) as Name[];
+  return Promise.allSettled(
+    names.map((name) => {
+      const question = questions[name];
+      return question ? sent(rawRows(tx, question)) : [];
+    }),
+  ).then(
+    (outcomes) =>
+      Object.fromEntries(
+        outcomes.map((outcome, index) => [names[index]!, answerOf(outcome)]),
+      ) as Record<Name, Answer>,
+  );
+}
+
+/** Throws the failure of the first question that has one. */
+export function throwUnanswered(answers: Answers<string>): void {
+  for (const answer of Object.values(answers)) answer();
 }
 
 function answerOf(outcome: PromiseSettledResult<Row[]>): Answer {

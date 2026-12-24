@@ -789,12 +789,17 @@ export async function assertSubscriptionTurnLeaseCurrent(
 ): Promise<boolean> {
   const [row] = await rawRows<{ current: boolean }>(
     db,
-    sql`select exists (
-      select 1 from subscription_leases
-      where ${turnLeaseWhere(input)} and leased_until > clock_timestamp()
-    ) as current`,
+    sql`select ${subscriptionTurnLeaseCurrentSql(input)} as current`,
   );
   return row?.current ?? false;
+}
+
+/** The same fence as a condition. */
+export function subscriptionTurnLeaseCurrentSql(input: SubscriptionTurnLeaseIdentity): SQL {
+  return sql`exists (
+      select 1 from subscription_leases
+      where ${turnLeaseWhere(input)} and leased_until > clock_timestamp()
+    )`;
 }
 
 /** Release is fenced by turn, connection, holder and generation. */
