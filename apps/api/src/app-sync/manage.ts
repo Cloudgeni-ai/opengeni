@@ -522,7 +522,25 @@ export async function updateAppSync(
     subjectId: grant.subjectId,
     value: { action: nextAction, events: patch.events },
   });
+  // People opted in to run one tool with one set of arguments into one
+  // collection; anything else needs their consent again.
+  const consentChanged =
+    !sameTool(connectorToolOf(action), connectorToolOf(nextAction)) ||
+    stableJson(action.arguments) !== stableJson(nextAction.arguments) ||
+    // Paging fills in arguments of its own on every call.
+    stableJson(action.paging ?? null) !== stableJson(nextAction.paging ?? null) ||
+    action.collection !== nextAction.collection ||
+    action.mode !== nextAction.mode;
+  // Keys this sync wrote name records in one place; written elsewhere they
+  // mean nothing, so removeMissing starts over.
+  const keysMoved =
+    syncTargetName(action) !== syncTargetName(nextAction) ||
+    stableJson(action.target ?? null) !== stableJson(nextAction.target ?? null) ||
+    action.key !== nextAction.key ||
+    action.mode !== nextAction.mode;
   const previous: ScheduledTaskRestoreState = { task };
+  // One transaction: a change that needs new consent never saves without
+  // ending the old one, and saving it again would find nothing changed.
   const updated = await deps.db.transaction(async (tx) => {
     const next = await updateScheduledTask(
       tx,
@@ -537,28 +555,10 @@ export async function updateAppSync(
       previous,
     );
     if (events) await writeScheduledTaskEvents(tx, next, events);
+    if (consentChanged) await clearAppSyncSubscriptions(tx, grant.workspaceId, task.id);
+    if (keysMoved) await clearAppSyncKeys(tx, grant.workspaceId, task.id);
     return next;
   });
-  // People opted in to run one tool with one set of arguments into one
-  // collection; anything else needs their consent again.
-  if (
-    !sameTool(connectorToolOf(action), connectorToolOf(nextAction)) ||
-    stableJson(action.arguments) !== stableJson(nextAction.arguments) ||
-    // Paging fills in arguments of its own on every call.
-    stableJson(action.paging ?? null) !== stableJson(nextAction.paging ?? null) ||
-    action.collection !== nextAction.collection ||
-    action.mode !== nextAction.mode
-  )
-    await clearAppSyncSubscriptions(deps.db, grant.workspaceId, task.id);
-  // Keys this sync wrote name records in one place; written elsewhere they
-  // mean nothing, so removeMissing starts over.
-  if (
-    syncTargetName(action) !== syncTargetName(nextAction) ||
-    stableJson(action.target ?? null) !== stableJson(nextAction.target ?? null) ||
-    action.key !== nextAction.key ||
-    action.mode !== nextAction.mode
-  )
-    await clearAppSyncKeys(deps.db, grant.workspaceId, task.id);
   await syncUpdatedScheduledTask({
     db: deps.db,
     workflowClient: deps.workflowClient,

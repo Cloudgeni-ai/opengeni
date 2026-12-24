@@ -13,7 +13,6 @@ import {
   resolveTurnExecutionPolicyV1,
   type Settings,
 } from "@opengeni/config";
-import { selectCodexCredentialId } from "@opengeni/codex";
 import {
   byokPaidCreditRefusalMessage,
   byokPlatformFeeActive,
@@ -278,17 +277,6 @@ export function legacyTurnExecutionPolicyInput(
     latencyMode: turn.latencyMode,
     latencyModeSource: explicit ? "explicit" : "continuation",
   };
-}
-
-/** A retryable provider fault recovers the accepted turn itself. Goal state is
- * irrelevant: autonomous continuation and infrastructure recovery are separate
- * concerns. */
-export function selectCodexCredentialForTurn(args: {
-  sessionPinnedCredentialId: string | null;
-  activeCredentialId: string | null;
-  connectedIds: Set<string>;
-}): string | null {
-  return selectCodexCredentialId(args);
 }
 
 export function stableHumanInputRequestId(

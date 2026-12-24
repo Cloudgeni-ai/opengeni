@@ -85,3 +85,11 @@ export const SESSION_LIST_MAX_SESSION_IDS = 200;
 
 /** A folded automation row counts at most this many runs; beyond it the count is a lower bound. */
 export const SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT = 100;
+
+/**
+ * Bounds of one project preview read. Together they stay within
+ * {@link SESSION_LIST_MAX_SESSION_IDS}, so its chats are one ordinary list read;
+ * callers with more projects ask again for the rest.
+ */
+export const SESSION_PROJECT_PREVIEW_MAX_PROJECTS = 40;
+export const SESSION_PROJECT_PREVIEW_MAX_CHATS = 5;

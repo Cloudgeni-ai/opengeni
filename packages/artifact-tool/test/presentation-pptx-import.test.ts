@@ -217,6 +217,22 @@ function mixedPresentation(): Presentation {
 }
 
 describe("bounded PPTX import and regeneration", () => {
+  test("keeps chart axis titles", async () => {
+    const presentation = Presentation.create();
+    presentation.slides.add().charts.add("bar", {
+      name: "arr",
+      position: { left: 90, top: 170, width: 700, height: 270 },
+      categories: ["Q1", "Q2"],
+      series: [{ name: "Revenue", values: [12, 18] }],
+      xAxis: { title: "Quarter" },
+      yAxis: { title: "R&D <EUR>" },
+    });
+    const imported = await PresentationFile.importPptx(await bytesOf(presentation));
+    const chart = imported.slides.items[0]!.charts.items[0]!;
+    expect(chart.xAxis?.title).toBe("Quarter");
+    expect(chart.yAxis?.title).toBe("R&D <EUR>");
+  });
+
   test("imports editable geometry, text, images, tables, charts, notes, and canonical z-order", async () => {
     const imported = await PresentationFile.importPptx(await bytesOf(mixedPresentation()));
     const slide = imported.slides.items[0]!;
@@ -323,6 +339,95 @@ describe("bounded PPTX import and regeneration", () => {
     expect(PresentationFile.lossPreservationEnvelope(reimported)?.unsupportedParts).not.toContain(
       customPart,
     );
+  });
+
+  test("opens decks with the thumbnail and extra parts PowerPoint saves", async () => {
+    const thumbnail = '<Default Extension="jpeg" ContentType="image/jpeg"/>';
+    const addRelationship = (type: string, target: string) => (bytes: Uint8Array) =>
+      new TextEncoder().encode(
+        new TextDecoder()
+          .decode(bytes)
+          .replace(
+            "</Relationships>",
+            `<Relationship Id="rIdExtra" Type="${type}" Target="${target}"/></Relationships>`,
+          ),
+      );
+    const source = await rewriteFixtureZip(
+      await bytesOf(mixedPresentation()),
+      new Map([
+        [
+          "[Content_Types].xml",
+          (bytes: Uint8Array) => {
+            const xml = new TextDecoder().decode(bytes);
+            return new TextEncoder().encode(
+              xml.includes('Extension="jpeg"')
+                ? xml
+                : xml.replace("<Default ", `${thumbnail}<Default `),
+            );
+          },
+        ],
+        [
+          "_rels/.rels",
+          addRelationship(
+            "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+            "docProps/thumbnail.jpeg",
+          ),
+        ],
+        [
+          "ppt/_rels/presentation.xml.rels",
+          addRelationship(
+            "http://schemas.microsoft.com/office/2015/10/relationships/revisionInfo",
+            "revisionInfo.xml",
+          ),
+        ],
+      ]),
+      new Map([
+        ["docProps/thumbnail.jpeg", new Uint8Array([0xff, 0xd8, 0xff, 0xd9])],
+        [
+          "ppt/revisionInfo.xml",
+          new TextEncoder().encode(
+            '<p1510:revInfo xmlns:p1510="http://schemas.microsoft.com/office/powerpoint/2015/10/main"/>',
+          ),
+        ],
+      ]),
+    );
+    const imported = await PresentationFile.importPptx(source);
+    expect(imported.slides.items.length).toBeGreaterThan(0);
+    const unsupported = PresentationFile.lossPreservationEnvelope(imported)?.unsupportedParts;
+    expect(unsupported).toContain("ppt/revisionInfo.xml");
+    expect(unsupported).not.toContain("docProps/thumbnail.jpeg");
+  });
+
+  test("opens slides with horizontal and vertical lines", async () => {
+    const deck = Presentation.create();
+    const slide = deck.slides.add();
+    for (const name of ["Horizontal", "Vertical"]) {
+      slide.shapes.add({
+        geometry: "line",
+        name,
+        position: { left: 40, top: 30, width: 200, height: 100 },
+      });
+    }
+    let index = 0;
+    const source = await rewriteZipText(await bytesOf(deck), "ppt/slides/slide1.xml", (xml) =>
+      xml.replace(/<a:ext cx="1905000" cy="952500"\/>/g, () =>
+        index++ === 0 ? '<a:ext cx="1905000" cy="0"/>' : '<a:ext cx="0" cy="952500"/>',
+      ),
+    );
+    expect(index).toBe(2);
+    const imported = await PresentationFile.importPptx(source);
+    const [horizontal, vertical] = imported.slides.items[0]!.shapes.items;
+    expect(horizontal!.position).toMatchObject({ left: 40, top: 30, width: 200 });
+    expect(horizontal!.position.height).toBeCloseTo(0, 3);
+    expect(vertical!.position).toMatchObject({ left: 40, top: 30, height: 100 });
+    expect(vertical!.position.width).toBeCloseTo(0, 3);
+
+    const negative = await rewriteZipText(source, "ppt/slides/slide1.xml", (xml) =>
+      xml.replace('cx="1905000" cy="0"/>', 'cx="1905000" cy="-1"/>'),
+    );
+    await expect(PresentationFile.importPptx(negative)).rejects.toMatchObject({
+      code: "invalid-package",
+    });
   });
 
   test("keeps source-preservation state internal and immutable to callers", async () => {

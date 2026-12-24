@@ -118,13 +118,16 @@ async function runningAttempt(): Promise<{ attempt: Attempt; subjectId: string }
   };
 }
 
-async function storeCatalog(attempt: Attempt): Promise<string> {
+async function storeCatalog(
+  attempt: Attempt,
+  entries: AttemptToolCatalog["entries"] = [],
+): Promise<string> {
   const unsigned: Omit<AttemptToolCatalog, "digest"> = {
     version: 1,
     ...attempt,
     generation: 1,
     createdAt: new Date().toISOString(),
-    entries: [],
+    entries,
   };
   const digest = digestAttemptToolCatalog(unsigned);
   await persistAttemptToolCatalog(client.db, { ...unsigned, digest });
@@ -132,7 +135,9 @@ async function storeCatalog(attempt: Attempt): Promise<string> {
 }
 
 /** Builds the app and token first, so only the request itself is timed by callers. */
-async function prepareCatalogRequest(attempt: Attempt): Promise<() => Promise<Response>> {
+async function prepareCatalogRequest(
+  attempt: Attempt,
+): Promise<(query?: string) => Promise<Response>> {
   const authorization = `Bearer ${await signDelegatedAccessToken(SECRET, {
     accountId: attempt.accountId,
     workspaceId: attempt.workspaceId,
@@ -156,8 +161,8 @@ async function prepareCatalogRequest(attempt: Attempt): Promise<() => Promise<Re
     bus: new MemoryEventBus(),
     workflowClient: {} as SessionWorkflowClient,
   });
-  return async () =>
-    await app.request(`/v1/workspaces/${attempt.workspaceId}/codemode/catalog`, {
+  return async (query = "") =>
+    await app.request(`/v1/workspaces/${attempt.workspaceId}/codemode/catalog${query}`, {
       headers: { authorization },
     });
 }
@@ -217,4 +222,40 @@ describe("a Codemode request before the attempt catalog is stored (real PostgreS
     expect(answered.status).toBe(409);
     expect(JSON.stringify(await answered.json())).toContain("inactive");
   });
+});
+
+test("a catalog request that names tools gets those entries and the whole catalog's digest (real PostgreSQL)", async () => {
+  if (!available) return;
+  const { attempt } = await runningAttempt();
+  const entry = (server: string, tool: string): AttemptToolCatalog["entries"][number] => ({
+    identity: { serverId: server, toolName: tool },
+    modelName: `${server}__${tool}`,
+    codemodePath: [server, tool],
+    inputSchema: { type: "object", properties: {} },
+    source: "mcp",
+    approval: "none",
+  });
+  const digest = await storeCatalog(attempt, [
+    entry("chat", "send"),
+    entry("mail", "read"),
+    entry("mail", "send"),
+  ]);
+  const send = await prepareCatalogRequest(attempt);
+  const read = async (query: string) => {
+    const response = await send(query);
+    expect(response.status).toBe(200);
+    const catalog = (await response.json()) as AttemptToolCatalog;
+    expect(catalog.digest).toBe(digest);
+    expect(catalog.attemptId).toBe(attempt.attemptId);
+    return catalog.entries.map((found) => found.codemodePath.join("."));
+  };
+  const whole = ["chat.send", "mail.read", "mail.send"];
+  expect(await read("")).toEqual(whole);
+  expect(await read("?tool=mail.send")).toEqual(["mail.send"]);
+  expect(await read("?tool=mail__send&tool=mail.read")).toEqual(["mail.read", "mail.send"]);
+  // A name two tools share keeps both, and a miss needs the whole catalog.
+  expect(await read("?tool=send")).toEqual(["chat.send", "mail.send"]);
+  expect(await read("?tool=mail.missing")).toEqual(whole);
+  // The catalog kept in memory is not changed by a narrower answer.
+  expect(await read("")).toEqual(whole);
 });

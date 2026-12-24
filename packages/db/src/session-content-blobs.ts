@@ -409,6 +409,7 @@ export function encodeModelContextSnapshotContent(
       ? { providerRequest: { ...snapshot.providerRequest, body: null } }
       : {}),
   };
+  cache?.releaseBody();
   return { stored, refs, blobs };
 }
 
@@ -480,53 +481,51 @@ function isJsonObjectText(text: string): boolean {
 }
 
 /**
- * Whether `text`, the body after `basis.text`, is a JSON object, known without
- * parsing all of it: `basis.text` was one, and `text` keeps its start into one
- * of its top-level arrays (up to that `[` or an item separator) and its end
- * from that array's `]`. The items in between then decide it: they must parse
- * as a non-empty array. False when the texts are not shaped that way.
+ * Whether `body`, the one after `basis`, is a JSON object, known without
+ * parsing all of it: `basis` was one, and `body` keeps its start into one of
+ * its top-level arrays (up to that `[` or an item separator) and its end from
+ * that array's `]`. The items in between then decide it: they must parse as a
+ * non-empty array. False when the bodies are not shaped that way.
  */
-function extendsJsonObject(
-  text: string,
-  structure: BodyStructure,
-  basis: BodyBasis | undefined,
-): boolean {
-  if (!basis) return false;
-  const { opens, separators, closes } = structure;
+function extendsJsonObject(body: BodyChunks, basis: BodyBasis | undefined): boolean {
+  if (!basis || !body.structure) return false;
+  const { opens, separators, closes } = body.structure;
   // Below `same` both texts are equal, and so are their positions. The array
   // still open there, and the start of its last item that starts before it:
-  const same = commonPrefixLength(text, basis.text, basis.shared);
+  const same = basis.shared;
   const array = firstAtLeast(closes, same);
   const open = opens[array];
-  if (open === undefined || open >= same || array >= basis.structure.closes.length) return false;
+  const basisEnd = basis.closes[array];
+  if (open === undefined || open >= same || basisEnd === undefined) return false;
   const separator = separators[firstAtLeast(separators, same) - 1] ?? -1;
   const start = (separator > open ? separator : open) + 1;
   const end = closes[array]!;
-  const basisEnd = basis.structure.closes[array]!;
-  if (
-    text.length - end !== basis.text.length - basisEnd ||
-    !text.endsWith(basis.text.slice(basisEnd))
-  ) {
-    return false;
-  }
+  // A chunk starts at every `]`, so equal ends have equal chunks from there.
+  const ending = chunksFrom(body, end);
+  if (ending === null || ending !== chunksFrom(basis, basisEnd)) return false;
   try {
-    const items: unknown = JSON.parse(`[${text.slice(start, end)}]`);
+    const items: unknown = JSON.parse(`[${body.text.slice(start, end)}]`);
     return Array.isArray(items) && items.length > 0;
   } catch {
     return false;
   }
 }
 
-/** How long a prefix `a` and `b` share; they are known to share `from` code units. */
-function commonPrefixLength(a: string, b: string, from: number): number {
-  const limit = Math.min(a.length, b.length);
-  let length = from;
-  // Native comparisons of whole blocks first, then one code unit at a time.
-  while (length + 1024 <= limit && a.startsWith(b.slice(length, length + 1024), length)) {
-    length += 1024;
-  }
-  while (length < limit && a.charCodeAt(length) === b.charCodeAt(length)) length += 1;
-  return length;
+/** The digests of the chunks from `offset` on, or null when no chunk starts there. */
+function chunksFrom(body: BodyDigests, offset: number): string | null {
+  let start = 0;
+  let index = 0;
+  while (index < body.lengths.length && start < offset) start += body.lengths[index++]!;
+  return start === offset ? body.digests.slice(index).join() : null;
+}
+
+/** Identifies a text: equal for equal texts only, lone surrogates included. */
+function textDigest(text: string): string {
+  // ES2024, which the configured library types predate.
+  const wellFormed = (text as string & { isWellFormed(): boolean }).isWellFormed();
+  return wellFormed
+    ? createHash("sha256").update(text, "utf8").digest("base64")
+    : `utf16:${createHash("sha256").update(text, "utf16le").digest("base64")}`;
 }
 
 /** The leading `system` text blocks whose texts, joined, are the instructions. */
@@ -660,11 +659,15 @@ type BodyFieldName = "instructions" | "tools";
 const BODY_FIELD_MEMBERS = ["system", "tools"] as const;
 type BodyFieldMember = (typeof BODY_FIELD_MEMBERS)[number];
 type LocatedBodyField = { field: ModelContextBodyField; digest: string };
-type BodyChunks = {
-  readonly text: string;
-  readonly chunks: readonly string[];
+/** What is kept of a body between requests: enough to recognize its chunks, none of its text. */
+type BodyDigests = {
+  /** Code units of each chunk. */
+  readonly lengths: readonly number[];
   /** Whether each chunk is sealed (see `chunkTextFrom`). */
   readonly sealed: readonly boolean[];
+  /** `textDigest(chunk)` per chunk. */
+  readonly texts: readonly string[];
+  /** The digest each chunk is stored under. */
   readonly digests: readonly string[];
   /** `Buffer.byteLength(JSON.stringify(chunk))` per chunk. */
   readonly jsonBytes: readonly number[];
@@ -672,11 +675,15 @@ type BodyChunks = {
   structure?: BodyStructure;
   /** Whether the text is a JSON object, once a body field asked. */
   jsonObject?: boolean;
+};
+type BodyChunks = BodyDigests & {
+  readonly text: string;
+  readonly chunks: readonly string[];
   /** The previous body, a JSON object, until `jsonObject` is known. */
   basis?: BodyBasis | undefined;
 };
 /** A body that is a JSON object, and how much of it the next body starts with. */
-type BodyBasis = { text: string; structure: BodyStructure; shared: number };
+type BodyBasis = BodyDigests & { closes: readonly number[]; shared: number };
 type FieldMemo = {
   /** Private copy: never handed out, so nothing can change it after the fact. */
   copy: unknown;
@@ -696,17 +703,23 @@ const FIELD_MEMO_DEPTH = 2;
  * request repeats the previous request's instructions, layers, tools and
  * skills, and its body starts with the previous body. The memo recognizes a
  * repeated value by comparing it with a private copy (structure and every
- * primitive) and the shared prefix of a body chunk by chunk, so only new
- * content is serialized and hashed. Every digest, chunk and byte count is
- * exactly what the uncached functions compute.
+ * primitive) and the shared prefix of a body by a digest of each chunk, so only
+ * new content is serialized. A body is as large as the chat and the next one may
+ * be minutes away, so its text goes as soon as it is encoded (`releaseBody`).
+ * Every digest, chunk and byte count is exactly what the uncached functions
+ * compute.
  */
 export class ModelContextSnapshotContentCache {
   private readonly fields = new Map<SnapshotContentField, FieldMemo[]>();
+  /** The body being encoded. */
   private body: BodyChunks | null = null;
+  /** The body encoded before it. */
+  private previous: BodyDigests | null = null;
   private readonly bodyFields = new Map<
     BodyFieldName,
     {
       field: FieldMemo;
+      /** `textDigest` of the member's text. */
       text: string | undefined;
       located: { plan: BodyFieldPlan; digest: string } | null;
     }
@@ -759,9 +772,8 @@ export class ModelContextSnapshotContentCache {
     const field = this.current.get(name);
     if (!field) return locate();
     const memo = this.bodyFields.get(name);
-    if (memo?.field === field && memo.text === text) {
-      // Keep the current body's slice: an earlier one keeps its whole body alive.
-      memo.text = text;
+    const member = text === undefined ? undefined : textDigest(text);
+    if (memo?.field === field && memo.text === member) {
       return (
         memo.located && {
           field: bodyFieldFromPlan(memo.located.plan, value),
@@ -772,7 +784,7 @@ export class ModelContextSnapshotContentCache {
     const located = locate();
     this.bodyFields.set(name, {
       field,
-      text,
+      text: member,
       located: located && { plan: bodyFieldPlan(located.field), digest: located.digest },
     });
     return located;
@@ -781,26 +793,31 @@ export class ModelContextSnapshotContentCache {
   /** `chunkTextByContent(text)` and each chunk's digest, reusing the shared prefix. */
   bodyChunks(text: string): BodyChunks {
     if (this.body?.text === text) return this.body;
+    this.releaseBody();
+    const { previous } = this;
     const chunks: string[] = [];
+    const lengths: number[] = [];
     const sealed: boolean[] = [];
+    const texts: string[] = [];
     const digests: string[] = [];
     const jsonBytes: number[] = [];
-    const previous = this.body;
     let offset = 0;
+    // How much of the previous body this one starts with, by whole chunks.
+    let shared = 0;
     if (previous && text.length > CHUNK_MIN_UNITS) {
-      // Only a sealed chunk is a chunk of every text that starts with it.
-      for (let index = 0; index < previous.chunks.length; index += 1) {
-        if (!previous.sealed[index]) break;
-        const chunk = previous.chunks[index]!;
-        if (!text.startsWith(chunk, offset)) break;
-        // Slice the reused chunk out of the new text: the old chunk is a
-        // substring of the previous body and would keep that whole body alive,
-        // so a long run would retain every earlier request body.
-        chunks.push(text.slice(offset, offset + chunk.length));
+      for (let index = 0; index < previous.lengths.length; index += 1) {
+        const chunk = text.slice(shared, shared + previous.lengths[index]!);
+        if (textDigest(chunk) !== previous.texts[index]) break;
+        shared += chunk.length;
+        // Only a sealed chunk is a chunk of every text that starts with it.
+        if (!previous.sealed[index] || offset + chunk.length !== shared) continue;
+        chunks.push(chunk);
+        lengths.push(chunk.length);
         sealed.push(true);
+        texts.push(previous.texts[index]!);
         digests.push(previous.digests[index]!);
         jsonBytes.push(previous.jsonBytes[index]!);
-        offset += chunk.length;
+        offset = shared;
       }
     }
     const reused = chunks.length;
@@ -813,17 +830,28 @@ export class ModelContextSnapshotContentCache {
       chunkTextFrom(text, offset, structure, chunks, sealed);
     }
     for (let index = reused; index < chunks.length; index += 1) {
-      const encoded = canonicalJsonForContentDigest(chunks[index]!);
+      const chunk = chunks[index]!;
+      const encoded = canonicalJsonForContentDigest(chunk);
+      lengths.push(chunk.length);
+      texts.push(textDigest(chunk));
       digests.push(createHash("sha256").update(encoded, "utf8").digest("hex"));
       jsonBytes.push(Buffer.byteLength(encoded, "utf8"));
     }
-    const body: BodyChunks = { text, chunks, sealed, digests, jsonBytes };
+    const body: BodyChunks = { text, chunks, lengths, sealed, texts, digests, jsonBytes };
     if (structure) body.structure = structure;
     if (previous?.jsonObject && previous.structure) {
-      body.basis = { text: previous.text, structure: previous.structure, shared: offset };
+      body.basis = { ...previous, closes: previous.structure.closes, shared };
     }
     this.body = body;
     return body;
+  }
+
+  /** Let go of the current body's text. The next body still reuses its chunks. */
+  releaseBody(): void {
+    if (!this.body) return;
+    const { text: _text, chunks: _chunks, basis: _basis, ...digests } = this.body;
+    this.previous = digests;
+    this.body = null;
   }
 
   /**
@@ -835,8 +863,7 @@ export class ModelContextSnapshotContentCache {
     const memo = this.bodyChunks(text);
     if (memo.jsonObject === undefined) {
       memo.structure ??= bodyStructure(text);
-      memo.jsonObject =
-        extendsJsonObject(text, memo.structure, memo.basis) || isJsonObjectText(text);
+      memo.jsonObject = extendsJsonObject(memo, memo.basis) || isJsonObjectText(text);
       memo.basis = undefined;
     }
     return memo.jsonObject ? memo.structure! : null;
