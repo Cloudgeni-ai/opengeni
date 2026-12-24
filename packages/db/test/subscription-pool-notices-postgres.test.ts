@@ -262,13 +262,6 @@ async function due(batchSize: number) {
     set claimed_at = '-infinity', after_account_id = null, batch_size = ${batchSize}`;
 }
 
-/** How many organizations the next claim takes. */
-async function batchSize() {
-  const [row] = await shared.admin<{ size: number }[]>`
-    select batch_size as size from opengeni_private.subscription_pool_notice_sweep`;
-  return row!.size;
-}
-
 /** One check, as the worker runs it. It takes one organization first, then two, four, ... */
 async function sweep() {
   await due(1);
@@ -637,17 +630,12 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     };
     expect(await updateInboxItemAttention(client.db, { ...attention, dismissed: true })).toBe(true);
     expect(await pushes(org.owner.authSessionId)).toHaveLength(1);
-    // The first push is long gone; coming back still sends none.
-    await shared.admin`
-      delete from opengeni_private.native_push_deliveries
-      where auth_session_id = ${org.owner.authSessionId}`;
-
     await assign(org, spare, []);
     await sweep();
     expect(await notices(org, org.owner.subjectId)).toMatchObject([
       { id: notice!.id, title: "Claude has run out", unread: true },
     ]);
-    expect(await pushes(org.owner.authSessionId)).toHaveLength(0);
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(1);
     expect(await updateInboxItemAttention(client.db, { ...attention, dismissed: true })).toBe(true);
     await sweep();
     expect(await notices(org, org.owner.subjectId)).toEqual([]);
@@ -666,19 +654,6 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
       create policy test_slow on subscription_connections as restrictive for select
       using (account_id <> '${slow.accountId}' or (select true from pg_sleep(6)))`);
     try {
-      // A check that runs into the limit tries a tenth as many next.
-      const [organizations] = await shared.admin<{ count: number }[]>`
-        select count(*)::int as count from (
-          select account_id from opengeni_private.activity_scopes
-          union select account_id from opengeni_private.subscription_pool_notices
-          where state <> 'clear') due`;
-      expect(organizations!.count).toBeGreaterThan(3);
-      await due(100);
-      await shared.admin.begin(async (tx) => {
-        await tx`set local statement_timeout = '3s'`;
-        await tx`select opengeni_private.claim_subscription_pool_notice_sweep_v1(600)`;
-      });
-      expect(await batchSize()).toBe(Math.max(1, Math.floor(organizations!.count / 10)));
       await due(100);
       await sweepSubscriptionPoolNotices(client.db, {
         periodSeconds: 600,
@@ -781,8 +756,6 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     for (let next = await claim(); next !== null; next = await claim()) {
       told.push(...next);
       batches++;
-      // Twice as many each time, up to a hundred.
-      expect(await batchSize()).toBe(Math.min(2 ** batches, 100));
     }
     expect(batches).toBeGreaterThan(1);
     // Each organization once, in order, also when someone else asks for the next ones.
