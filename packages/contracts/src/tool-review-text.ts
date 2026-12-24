@@ -1,0 +1,205 @@
+import type {
+  ToolReviewEditable,
+  ToolReviewEditedFields,
+  ToolReviewTextPart,
+} from "./tool-review-edits";
+
+/**
+ * Reading and changing a person's version of an email, for the card that edits
+ * it and the server that checks it. No schema library, so a client can load it.
+ */
+
+/** The fields of an email a person may edit, in the order a card shows them. */
+export const TOOL_REVIEW_EMAIL_FIELDS = ["to", "cc", "bcc", "subject", "body"] as const;
+export type ToolReviewEmailField = (typeof TOOL_REVIEW_EMAIL_FIELDS)[number];
+
+export const TOOL_REVIEW_SUBJECT_MAX = 998;
+/** As much text as a review can hold; a longer email is approved as it is. */
+export const TOOL_REVIEW_EDIT_TEXT_MAX = 262_144;
+
+const EMAIL_ADDRESS = /^[^\s<>@,;:"()[\]\\]+@[^\s<>@,;:"()[\]\\]+\.[^\s<>@,;:"()[\]\\]+$/u;
+
+/**
+ * One recipient as a mail program writes it, "anna@example.com" or
+ * "Anna Berg <anna@example.com>", or null when it isn't one.
+ */
+export function emailRecipient(value: string): string | null {
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(value)) return null;
+  const text = value.trim();
+  if (EMAIL_ADDRESS.test(text)) return text;
+  const named = /^(.*?)\s*<\s*([^<>]+?)\s*>$/u.exec(text);
+  if (!named || !EMAIL_ADDRESS.test(named[2]!)) return null;
+  const quoted = /^"((?:[^"\\]|\\.)*)"$/u.exec(named[1]!);
+  const name = (quoted ? quoted[1]!.replace(/\\(.)/gu, "$1") : named[1]!).trim();
+  if (!name) return named[2]!;
+  if (/[<>]/u.test(name)) return null;
+  // A name with a character that has a meaning in an address list is quoted.
+  return /[",;:()@[\]\\.]/u.test(name)
+    ? `"${name.replace(/["\\]/gu, "\\$&")}" <${named[2]!}>`
+    : `${name} <${named[2]!}>`;
+}
+
+/** A recipient line split at its commas, semicolons and line breaks, outside names and brackets. */
+export function splitEmailRecipients(line: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quoted = false;
+  let bracket = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index]!;
+    if (quoted && character === "\\" && index + 1 < line.length) {
+      current += character + line[(index += 1)]!;
+      continue;
+    }
+    if (character === '"') quoted = !quoted;
+    else if (!quoted && character === "<") bracket = true;
+    else if (!quoted && character === ">") bracket = false;
+    else if (!quoted && !bracket && /[,;\r\n]/u.test(character)) {
+      out.push(current);
+      current = "";
+      continue;
+    }
+    current += character;
+  }
+  out.push(current);
+  return out.map((entry) => entry.trim()).filter(Boolean);
+}
+
+/** The text as a card shows it: a reference by its own words, never its value. */
+export function toolReviewPartsText(parts: readonly ToolReviewTextPart[]): string {
+  return parts.map((part) => ("text" in part ? part.text : part.reference)).join("");
+}
+
+/**
+ * The parts after one change in a text field, whose whole text is now `next`.
+ * Only what the change left alone keeps its references: the same words typed
+ * or pasted are plain text, and a reference that was cut into is no longer one.
+ * Text back as it was `original`ly has its references again.
+ */
+export function changedToolReviewText(
+  current: readonly ToolReviewTextPart[],
+  next: string,
+  original: readonly ToolReviewTextPart[] = current,
+): ToolReviewTextPart[] {
+  if (next === toolReviewPartsText(original)) return joined(original);
+  const before = toolReviewPartsText(current);
+  const shorter = Math.min(before.length, next.length);
+  let start = 0;
+  while (start < shorter && before[start] === next[start]) start += 1;
+  let end = 0;
+  while (end < shorter - start && before[before.length - 1 - end] === next[next.length - 1 - end])
+    end += 1;
+  const cutTo = before.length - end;
+  const head: ToolReviewTextPart[] = [];
+  const tail: ToolReviewTextPart[] = [];
+  let at = 0;
+  for (const part of current) {
+    const text = "text" in part ? part.text : part.reference;
+    const from = at;
+    at += text.length;
+    if (at <= start) head.push(part);
+    else if (from >= cutTo) tail.push(part);
+    else {
+      if (from < start) head.push({ text: text.slice(0, start - from) });
+      if (at > cutTo) tail.push({ text: text.slice(cutTo - from) });
+    }
+  }
+  return joined([...head, { text: next.slice(start, next.length - end) }, ...tail]);
+}
+
+const sameParts = (a: readonly ToolReviewTextPart[], b: readonly ToolReviewTextPart[]) =>
+  JSON.stringify(joined(a)) === JSON.stringify(joined(b));
+
+/** Neighbouring stretches of text as one, and no empty ones. */
+function joined(parts: readonly ToolReviewTextPart[]): ToolReviewTextPart[] {
+  const out: ToolReviewTextPart[] = [];
+  for (const part of parts) {
+    const last = out.at(-1);
+    if ("reference" in part) out.push({ reference: part.reference });
+    else if (part.text === "") continue;
+    else if (last && "text" in last) last.text += part.text;
+    else out.push({ text: part.text });
+  }
+  return out;
+}
+
+/** Why an edited email can't be sent as it is, as a code a host words itself. */
+export type ToolReviewEditProblem =
+  | { code: "recipient_invalid"; field: "to" | "cc" | "bcc"; value: string }
+  | { code: "no_recipient" }
+  | { code: "too_long"; field: "subject" | "body" }
+  | { code: "reference_unknown"; field: "subject" | "body" };
+
+/**
+ * The person's version checked against what the review offered: recipients as a
+ * mail program writes them, only the agent's own references, and only the
+ * fields that really changed.
+ */
+export function checkToolReviewEdits(
+  editable: ToolReviewEditable,
+  fields: ToolReviewEditedFields,
+  options: { sends: boolean },
+): { ok: true; fields: ToolReviewEditedFields } | { ok: false; problem: ToolReviewEditProblem } {
+  const changed: ToolReviewEditedFields = {};
+  for (const field of ["to", "cc", "bcc"] as const) {
+    const next = fields[field];
+    if (next === undefined) continue;
+    const recipients: string[] = [];
+    for (const value of next) {
+      const recipient = emailRecipient(value);
+      if (!recipient) return { ok: false, problem: { code: "recipient_invalid", field, value } };
+      recipients.push(recipient);
+    }
+    if (JSON.stringify(recipients) !== JSON.stringify(editable[field])) changed[field] = recipients;
+  }
+  for (const field of ["subject", "body"] as const) {
+    const next = fields[field];
+    if (next === undefined) continue;
+    // A subject is one line; a pasted line break reads as a space.
+    const parts = joined(
+      field === "subject"
+        ? next.map((part) =>
+            "text" in part ? { text: part.text.replace(/[\r\n]+/gu, " ") } : part,
+          )
+        : next,
+    );
+    if (sameParts(parts, editable[field])) continue;
+    if (
+      toolReviewPartsText(parts).length >
+      (field === "subject" ? TOOL_REVIEW_SUBJECT_MAX : TOOL_REVIEW_EDIT_TEXT_MAX)
+    )
+      return { ok: false, problem: { code: "too_long", field } };
+    const left = editable[field].flatMap((part) => ("reference" in part ? [part.reference] : []));
+    for (const part of parts) {
+      if (!("reference" in part)) continue;
+      const at = left.indexOf(part.reference);
+      if (at < 0) return { ok: false, problem: { code: "reference_unknown", field } };
+      left.splice(at, 1);
+    }
+    changed[field] = parts;
+  }
+  const recipients = (["to", "cc", "bcc"] as const).flatMap(
+    (field) => changed[field] ?? editable[field],
+  );
+  if (options.sends && recipients.length === 0)
+    return { ok: false, problem: { code: "no_recipient" } };
+  return { ok: true, fields: changed };
+}
+
+/** One sentence per problem, for the API's own error. */
+export function toolReviewEditProblemText(problem: ToolReviewEditProblem): string {
+  switch (problem.code) {
+    case "recipient_invalid":
+      return `"${problem.value}" is not an email address`;
+    case "no_recipient":
+      return "The email needs at least one recipient";
+    case "too_long":
+      return `The ${problem.field === "subject" ? "subject" : "message"} is too long`;
+    case "reference_unknown":
+      return `The ${problem.field === "subject" ? "subject" : "message"} refers to a secret the agent did not use there`;
+  }
+}
+
+export const hasToolReviewEdits = (fields: ToolReviewEditedFields | null | undefined): boolean =>
+  TOOL_REVIEW_EMAIL_FIELDS.some((field) => fields?.[field] !== undefined);

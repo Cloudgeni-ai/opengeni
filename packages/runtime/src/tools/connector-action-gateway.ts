@@ -334,7 +334,9 @@ function connectorActionGatewayLifecycle(input: {
             }
           };
           if (settlement.outcome === "failed") {
-            const outcome = connectorActionOutcome(settlement.error);
+            const outcome = settlement.notStarted
+              ? "not_executed"
+              : connectorActionOutcome(settlement.error);
             const saved = await save(outcome);
             if (!saved && outcome === "uncertain") markConnectorActionUncertain(settlement.error);
             return;

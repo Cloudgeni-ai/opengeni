@@ -133,7 +133,12 @@ export type ToolGatewayCall = {
 
 export type ToolGatewayCallSettlement =
   | { outcome: "completed"; result: ToolGatewayResultValue }
-  | { outcome: "failed"; error: unknown };
+  | {
+      outcome: "failed";
+      error: unknown;
+      /** The executor was never called, so nothing reached the provider. */
+      notStarted?: true;
+    };
 
 /**
  * A person's own version of an approved call, read from the durable approval
@@ -417,14 +422,19 @@ export class ToolGateway {
                 : args;
             let executeArguments = await resolve(callArguments);
             const begun = await measureMcpPhase("lifecycle_begin", () => lifecycle?.begin?.());
-            let result: ToolGatewayResultValue;
-            try {
-              if (begun) {
-                const { approvedArguments } = begun;
+            if (begun) {
+              const { approvedArguments } = begun;
+              try {
                 executeArguments = approvedArguments.assemble(
                   await resolve(approvedArguments.resolve),
                 );
+              } catch (error) {
+                await lifecycle?.complete?.({ outcome: "failed", error, notStarted: true });
+                throw error;
               }
+            }
+            let result: ToolGatewayResultValue;
+            try {
               result = ToolGatewayResult.parse(
                 await definition.execute(executeArguments, {
                   operationId,

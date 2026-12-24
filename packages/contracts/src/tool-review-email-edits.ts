@@ -1,15 +1,18 @@
 import type { ToolReviewContext } from "./tool-action-review";
 import { decodeReviewArguments, emailMessageText } from "./tool-review-presentation";
+import { tokenizeSecretText } from "./secret-references";
+import type {
+  ToolReviewEditable,
+  ToolReviewEditedFields,
+  ToolReviewTextPart,
+} from "./tool-review-edits";
 import {
   emailRecipient,
   splitEmailRecipients,
   TOOL_REVIEW_EDIT_TEXT_MAX,
-  type ToolReviewEditable,
-  type ToolReviewEditedFields,
+  TOOL_REVIEW_SUBJECT_MAX,
   toolReviewPartsText,
-  type ToolReviewTextPart,
-  toolReviewTextParts,
-} from "./tool-review-edits";
+} from "./tool-review-text";
 
 type ReviewEmail = NonNullable<ToolReviewContext["email"]>;
 
@@ -26,6 +29,15 @@ export const editableEmailToolSends = (toolName: string): boolean =>
 
 const lines = (text: string) => text.replace(/\r\n?/gu, "\n");
 const literal = (text: string): ToolReviewTextPart[] => (text ? [{ text }] : []);
+
+/** A saved argument's text: what the agent escaped is text, what it referred to stays a reference. */
+export function toolReviewTextParts(text: string): ToolReviewTextPart[] {
+  return tokenizeSecretText(text).map((token) =>
+    token.type === "text"
+      ? { text: token.value }
+      : { reference: token.type === "reference" ? token.reference.raw : token.raw },
+  );
+}
 
 /**
  * What the person may edit in an email that waits for approval, or undefined
@@ -69,7 +81,7 @@ export function editableReviewEmail(
   if (!body) return undefined;
   const subject = text(email.subject, args.subject);
   if (
-    toolReviewPartsText(subject).length > 998 ||
+    toolReviewPartsText(subject).length > TOOL_REVIEW_SUBJECT_MAX ||
     toolReviewPartsText(body).length > TOOL_REVIEW_EDIT_TEXT_MAX ||
     subject.length + body.length > 1000
   )

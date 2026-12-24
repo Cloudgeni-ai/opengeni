@@ -497,5 +497,10 @@ export {
   toolReviewFieldLabel,
   toolReviewFields,
 } from "./tool-review-presentation";
+export * from "./tool-review-text";
 export * from "./tool-review-edits";
-export { editableEmailToolSends, editableReviewEmail, editedReviewEmail } from "./tool-review-email-edits";
+export {
+  editableEmailToolSends,
+  editableReviewEmail,
+  editedReviewEmail,
+} from "./tool-review-email-edits";

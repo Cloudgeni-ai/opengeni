@@ -391,16 +391,20 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
   ): Promise<any> {
     const requestContext = { signal: options?.signal, mutationSubmitted: false };
     // The agent reads what the person changed, also when sending it failed.
-    const personsVersion = () => {
-      const approved = args ? takeApprovedEmail(args) : undefined;
-      return approved ? approvedEmailNote(approved.email) : {};
-    };
+    let personsVersion: Record<string, unknown> | undefined;
     try {
       const input = args ?? {};
       if (options?.signal?.aborted) throw new GmailRestInputError("Gmail operation cancelled");
-      const operation = async () => await this.execute(toolName, input, meta, options?.signal);
+      const approved = takeApprovedEmail(input);
+      if (approved) personsVersion = approvedEmailNote(approved.email);
+      const operation = async () =>
+        approved
+          ? await this.executeApprovedEmail(toolName, approved, meta, options?.signal)
+          : await this.execute(toolName, input, meta, options?.signal);
       const executed = await this.requestContext.run(requestContext, operation);
-      const output = { ...(executed as Record<string, unknown>), ...personsVersion() };
+      const output = personsVersion
+        ? { ...(executed as Record<string, unknown>), ...personsVersion }
+        : executed;
       return {
         content: [{ type: "text", text: JSON.stringify(output) }],
         structuredContent: output,
@@ -421,8 +425,12 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         );
       return {
         isError: true,
-        content: [{ type: "text", text: safeErrorMessage(error) }],
+        content: [
+          { type: "text", text: safeErrorMessage(error) },
+          ...(personsVersion ? [{ type: "text", text: JSON.stringify(personsVersion) }] : []),
+        ],
         structuredContent: {
+          ...personsVersion,
           error: {
             connectorActionOutcome: "not_executed",
             outcomeUnknown: false,
@@ -454,15 +462,6 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     meta?: Record<string, unknown> | null,
     signal?: AbortSignal,
   ): Promise<unknown> {
-    const approved = takeApprovedEmail(args);
-    if (approved)
-      return await this.executeWithApprovedEmail(
-        toolName,
-        approved.args,
-        approved.email,
-        meta,
-        signal,
-      );
     switch (toolName) {
       case "list_labels":
         return await this.listLabels(args);
@@ -493,10 +492,9 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     }
   }
 
-  private async executeWithApprovedEmail(
+  private async executeApprovedEmail(
     toolName: string,
-    args: Record<string, unknown>,
-    email: ApprovedEmail,
+    { args, email }: { args: Record<string, unknown>; email: ApprovedEmail },
     meta?: Record<string, unknown> | null,
     signal?: AbortSignal,
   ): Promise<unknown> {
