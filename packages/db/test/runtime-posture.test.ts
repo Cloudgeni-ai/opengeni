@@ -4660,7 +4660,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "check_usage_allowance_balances_v1(integer, integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
-      "session_machine_owner_subject_v1(uuid, uuid, uuid)",
       "session_secret_redaction_rows_v1(uuid, uuid[], text, uuid, integer)",
       "redact_session_secret_cells_v1(uuid, text, jsonb)",
       "list_organization_member_names_v1(uuid)",

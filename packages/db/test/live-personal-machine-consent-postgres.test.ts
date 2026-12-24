@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   acquireRestrictedRuntimeTestDatabase,
-  grantDeferredRuntimeAccess,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
@@ -63,9 +62,6 @@ beforeAll(async () => {
   // The harness preinstalls pgcrypto in public; attachment digests resolve
   // extensions in the dedicated data schema, as deployed.
   await shared.admin.unsafe(`ALTER EXTENSION pgcrypto SET SCHEMA ${shared.schema}`);
-  // Run as the runtime will once the machine-owner lookup 0978 withholds is
-  // granted; the last test checks the behaviour while it is still withheld.
-  await grantDeferredRuntimeAccess(shared.admin);
   client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
   app = postgres(shared.appUrl, {
     max: 2,
@@ -1918,7 +1914,7 @@ describe("messages from other people on a personal machine", () => {
     expect(await pendingSteer(f, session.id, ownerTurn.turn.id)).toBe(false);
   }, 120_000);
 
-  test("until the machine-owner lookup is granted, nothing waits and nothing claims it does", async () => {
+  test("with the machine-owner lookup withheld, nothing waits, and another member's Steer ends the owner's turn", async () => {
     const f = await fixture();
     const session = await chatOnOwnersMachine(f);
     const lookup = "opengeni_private.session_machine_owner_subject_v1(uuid, uuid, uuid)";
@@ -1929,6 +1925,11 @@ describe("messages from other people on a personal machine", () => {
       const message = await submitAs(f, session.id, f.member, "Member: please check the logs");
       expect(message.waitsForMachineOwner).toBe(false);
       expect(await pendingSteer(f, session.id, ownerTurn.turn.id)).toBe(false);
+      // What the grant prevents: the owner's turn is told to hand over to work
+      // that can't start on this machine.
+      const steer = await submitAs(f, session.id, f.member, "Member: restart it", "steer");
+      expect(steer.waitsForMachineOwner).toBe(false);
+      expect(await pendingSteer(f, session.id, ownerTurn.turn.id)).toBe(true);
       const access = await getSessionMachineAccess(client.db, {
         ...f,
         sessionId: session.id,
@@ -1937,7 +1938,7 @@ describe("messages from other people on a personal machine", () => {
       expect(access).not.toBeNull();
       expect(access).not.toHaveProperty("waitingMessages");
     } finally {
-      await grantDeferredRuntimeAccess(shared.admin);
+      await shared.admin.unsafe(`GRANT EXECUTE ON FUNCTION ${lookup} TO opengeni_app`);
     }
   }, 120_000);
 });

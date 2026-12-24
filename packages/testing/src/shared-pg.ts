@@ -241,8 +241,7 @@ export async function acquireSharedTestDatabase(
 /**
  * Grant the runtime role what a migration withholds until the previous
  * release knows it (runtime-posture DEFERRED_RUNTIME_PRIVATE_ROUTINES):
- * EXECUTE on the personal-machine owner lookup (0978), the held browser
- * routines (1002), the secret history scrub's reader and cell writer (1091),
+ * EXECUTE on the held browser routines (1002), the secret history scrub's reader and cell writer (1091),
  * the agent call and native push v2 routines (1107), the lock-free external
  * identity read (1172), the names-only member list (1211) and the inventory
  * of meeting tracks not yet kept compact (1240, withheld again by 1283; 1361 grants it). Tests that
@@ -254,8 +253,6 @@ export async function grantDeferredRuntimeAccess(
 ): Promise<void> {
   const grantee = `"${role.replaceAll('"', '""')}"`;
   await admin.unsafe(`
-    GRANT EXECUTE ON FUNCTION opengeni_private.session_machine_owner_subject_v1(uuid, uuid, uuid)
-      TO ${grantee};
     GRANT EXECUTE ON FUNCTION opengeni_private.session_secret_redaction_rows_v1(uuid, uuid[], text, uuid, integer)
       TO ${grantee};
     GRANT EXECUTE ON FUNCTION opengeni_private.redact_session_secret_cells_v1(uuid, text, jsonb)

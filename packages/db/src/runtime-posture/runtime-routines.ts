@@ -165,9 +165,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * (and provisioning) waits until a binary that knows it is the previous
  * release; until then readiness accepts the routine with or without runtime
  * EXECUTE. 0937 withheld the first five and 0947 granted them; 0946 withheld
- * the recording retention inventory and 0950 granted it. 0978 withholds the
- * personal-machine owner lookup; until a later migration grants it, the
- * runtime treats the lookup as unavailable and keeps the earlier behaviour.
+ * the recording retention inventory and 0950 granted it. 0978 withheld the
+ * personal-machine owner lookup and 2189 granted it.
  * 0984 withheld the connected-command re-arm the same way and 1101 granted
  * it. 0988 withheld the queued-turn hold summary and 1274 granted it.
  * 1002 withheld the held-browser inventory and 1093 granted it.
@@ -236,7 +235,6 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * are not compared with the ledger and the worker exports none of its gauges.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
-  "session_machine_owner_subject_v1(uuid, uuid, uuid)",
   "session_secret_redaction_rows_v1(uuid, uuid[], text, uuid, integer)",
   "redact_session_secret_cells_v1(uuid, text, jsonb)",
   "list_organization_member_names_v1(uuid)",
