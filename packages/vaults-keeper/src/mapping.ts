@@ -402,9 +402,17 @@ function changedExpiry(
   }
   const text = value.trim();
   const current = expiryParts(before);
+  const digits = /^\d+$/.test(text);
+  // The part as stored passes, also one that is no real month or year.
+  const possible =
+    text === "" ||
+    text === current[part] ||
+    (digits &&
+      (part === "month"
+        ? Number(text) >= 1 && Number(text) <= 12
+        : text.length === 2 || text.length === 4));
   const next = { ...current, [part]: text };
   const date = cardExpiry(next.month, next.year);
-  const digits = /^\d+$/.test(text);
   const wanted = {
     ...current,
     [part]: !digits
@@ -416,12 +424,12 @@ function changedExpiry(
           : text,
   };
   const saved = expiryParts(date);
-  if (saved.month !== wanted.month || saved.year !== wanted.year) {
+  if (!possible || saved.month !== wanted.month || saved.year !== wanted.year) {
     throw new VaultProviderError(
       "provider_conflict",
       part === "month"
         ? `Keeper can't store this value as "${field.name}"; give the month as a number from 1 to 12`
-        : `Keeper can't store this value as "${field.name}"; give the year as four digits`,
+        : `Keeper can't store this value as "${field.name}"; give the year as two or four digits`,
     );
   }
   return date;
@@ -778,8 +786,12 @@ function buildLoginData(item: ProviderWriteItem): KeeperRecordData {
     else if (field.kind === "totp" && otp === null) otp = totpValue(field, title);
     else custom.push(customEntry(field, title));
   }
-  const [first, ...rest] = item.websites.filter((url) => url.trim().length > 0);
-  custom.push(...rest.map(websiteEntry));
+  const websites = item.websites.filter((url) => url.trim().length > 0);
+  // A given field called "website" keeps that name, so the record's own URL
+  // field, which has it too, stays out.
+  const first = custom.some((entry) => nameKey(labelOf(entry)) === "website")
+    ? undefined
+    : websites.shift();
   // An empty password would be the item's main value instead of the one given.
   const passwordGiven =
     password !== null || !item.fields.some((field) => field.kind === "concealed");
@@ -787,15 +799,36 @@ function buildLoginData(item: ProviderWriteItem): KeeperRecordData {
     type: "login",
     title,
     notes: "",
-    fields: [
-      { type: "login", value: login === null ? [] : [login] },
-      ...(passwordGiven ? [{ type: "password", value: password === null ? [] : [password] }] : []),
-      { type: "url", value: first ? [first] : [] },
-      { type: "fileRef", value: [] },
-      { type: "oneTimeCode", value: otp === null ? [] : [otp] },
-    ],
-    custom,
+    fields: withoutTakenNames(
+      [
+        { type: "login", value: login === null ? [] : [login] },
+        ...(passwordGiven
+          ? [{ type: "password", value: password === null ? [] : [password] }]
+          : []),
+        { type: "url", value: first ? [first] : [] },
+        { type: "fileRef", value: [] },
+        { type: "oneTimeCode", value: otp === null ? [] : [otp] },
+      ],
+      custom,
+    ),
+    custom: [...custom, ...websites.map(websiteEntry)],
   };
+}
+
+/**
+ * A new record's standard fields without the empty ones whose name a given
+ * custom field has: standard fields are listed first, so the given field
+ * would get a number behind its name.
+ */
+function withoutTakenNames(
+  fields: KeeperFieldEntry[],
+  given: readonly KeeperFieldEntry[],
+): KeeperFieldEntry[] {
+  const names = new Set(given.map((entry) => nameKey(labelOf(entry))));
+  const taken = new Set(
+    [...templateSlots(fields)].filter(([name]) => names.has(name)).map(([, slot]) => slot.entry),
+  );
+  return fields.filter((entry, index) => !taken.has(index) || !!entry.value?.length);
 }
 
 function buildNoteData(item: ProviderWriteItem): KeeperRecordData {
@@ -809,18 +842,20 @@ function buildNoteData(item: ProviderWriteItem): KeeperRecordData {
   const custom = item.fields
     .filter((field) => field !== note)
     .map((field) => customEntry(field, title));
-  custom.push(...item.websites.filter((url) => url.trim()).map(websiteEntry));
   return {
     type: "encryptedNotes",
     title,
     notes: "",
-    fields: [
-      ...(note || !item.fields.length
-        ? [{ type: "note", value: note ? [textValue(note)] : [] }]
-        : []),
-      { type: "date", value: [] },
-    ],
-    custom,
+    fields: withoutTakenNames(
+      [
+        ...(note || !item.fields.length
+          ? [{ type: "note", value: note ? [textValue(note)] : [] }]
+          : []),
+        { type: "date", value: [] },
+      ],
+      custom,
+    ),
+    custom: [...custom, ...item.websites.filter((url) => url.trim()).map(websiteEntry)],
   };
 }
 
@@ -1072,12 +1107,19 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   if (!item.unchanged?.name) data.title = title;
   // An unchanged list leaves the website fields as this write set them.
   if (websitesChanged) {
+    const before = meta.websites.map(listed);
     writeWebsites(data, websites, {
       listed,
       urlsOf,
-      before: meta.websites.map(listed),
+      before,
       gaveField: (entry, url) => renamed.has(entry) || !(urlsBefore.get(entry) ?? []).includes(url),
     });
+    if (JSON.stringify(mapRecord(record).meta.websites.map(listed)) === JSON.stringify(before)) {
+      throw new VaultProviderError(
+        "provider_conflict",
+        "Keeper lists websites in the order of the record's fields, so this order can't be saved and nothing was saved; leave the websites as they were",
+      );
+    }
   }
 }
 

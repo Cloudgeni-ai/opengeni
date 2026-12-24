@@ -181,6 +181,15 @@ function nameStem(name: string): string {
   return nameKey(name).replace(/(?: \(\d+\))+$/, "");
 }
 
+/**
+ * Whether a change renames its field. A mirrored name keeps its number when
+ * same-named fields come and go, so a name that differs only there is a
+ * rename only when the caller made it.
+ */
+export function renamesField(field: ProviderWriteItem["fields"][number], current: string): boolean {
+  return field.renamed === true || nameStem(field.name) !== nameStem(current);
+}
+
 // Mirrors Opengeni's secret-name rule: no / { } # \ or control characters,
 // 1..120 characters, not "id:..."; field names may not be "otp".
 // oxlint-disable-next-line no-control-regex
@@ -985,10 +994,8 @@ export function updateRequest(
       continue;
     }
     const entry = fields[existing.index]!;
-    // A mirrored name keeps its number when same-named fields come and go, so
-    // a name that differs only there is a rename only when the caller made it.
     // An earlier change of this write may have renamed the field already.
-    const renames = field.renamed || nameStem(field.name) !== nameStem(target.name);
+    const renames = renamesField(field, target.name);
     const given = renames ? field.name : target.name;
     if (renames && isItemTypeMarkerName(given)) {
       throw new WriteRefused("provider_conflict", `"${given}" is reserved for the item type`);

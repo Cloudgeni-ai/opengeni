@@ -248,7 +248,7 @@ export function refuseHostedOnlyChanges(
       const key = current?.id ?? `new:${index}`;
       if (input.remove) fields.delete(key);
       else {
-        const kind = input.kind ?? current?.kind ?? defaultKind(type, input.name);
+        const kind = input.kind ?? fields.get(key)?.kind ?? defaultKind(type, input.name);
         fields.set(key, { name: input.name, kind });
       }
     },
@@ -298,7 +298,7 @@ function planFieldWrites(
 ): PlannedField[] {
   const matches = matchFieldChanges(fields, existing);
   const removed = new Set(matches.map(({ input, current }) => (input.remove ? current?.id : null)));
-  return matches.map(({ input, current: matched }) => {
+  const planned = matches.map(({ input, current: matched }): PlannedField => {
     const named = existing.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
     const byId = !creating && input.fieldId !== undefined;
     const current = byId && matched?.id !== input.fieldId ? undefined : matched;
@@ -409,6 +409,30 @@ function planFieldWrites(
       }
     }
     return { input, base, kind, current };
+  });
+  return lastChanges(planned);
+}
+
+/**
+ * One change per existing field: the last one, as an Opengeni vault keeps it.
+ * A kind given by an earlier change of the field still holds.
+ */
+function lastChanges(planned: readonly PlannedField[]): PlannedField[] {
+  return planned.flatMap((change, index) => {
+    const id = change.current?.id;
+    if (id === undefined) return [change];
+    if (planned.slice(index + 1).some((later) => later.current?.id === id)) return [];
+    if (change.input.remove || change.input.kind !== undefined || change.kind === "file") {
+      return [change];
+    }
+    const kind = planned
+      .slice(0, index)
+      .filter(
+        ({ current, input }) =>
+          current?.id === id && !input.remove && input.kind !== undefined && input.kind !== "file",
+      )
+      .at(-1)?.input.kind;
+    return [kind === undefined ? change : { ...change, kind, base: { ...change.base, kind } }];
   });
 }
 

@@ -630,6 +630,31 @@ describe("1Password adapter", () => {
       expect(stored().notes).toBe("SHA256:x");
     });
 
+    test("a removed field's name can be taken, and a failed upload keeps the old file", async () => {
+      const { fake, stored, write } = setup({
+        fields: [
+          { id: "fb", title: "a", fieldType: "Concealed", value: "1" },
+          { id: "fc", title: "b", fieldType: "Concealed", value: "2" },
+        ],
+      });
+      await write([
+        { externalFieldId: "fc", name: "b", kind: "concealed", remove: true },
+        { externalFieldId: "fb", name: "b", renamed: true, kind: "concealed", value: "3" },
+      ]);
+      expect(stored().fields.map(({ id, title, value }) => [id, title, value])).toEqual([
+        ["fb", "b", "3"],
+      ]);
+      const file = (byte: number) => ({ name: "cert", bytes: new Uint8Array([byte]) });
+      await write([{ name: "cert", kind: "file", file: file(1) }]);
+      const files = structuredClone(stored().files);
+      const externalFieldId = `@file:${stored().files![0]!.attributes.id}`;
+      fake.failNext("items.files.attach", () => new Error("connection reset by peer"));
+      await expect(
+        write([{ externalFieldId, name: "cert", kind: "file", file: file(2) }]),
+      ).rejects.toBeInstanceOf(Error);
+      expect(stored().files).toEqual(files);
+    });
+
     test("a title 1Password does not keep is reported", async () => {
       const { fake, stored, write } = setup();
       fake.titles.kept = true;

@@ -387,11 +387,17 @@ anything is written. With `provider_conflict`:
   name, so renaming it is refused; changing only letter case is accepted and
   keeps that name. Keeper and Bitwarden know a custom field by its name, so it
   gets a new id when renamed.
+- A replaced file keeps the name it has in the provider, whatever the uploaded
+  file is called, unless the save renames the field.
+- When one save changes a field more than once, the last change counts.
 - Keeper stores a card's expiry as one date. A month that is not 1 to 12, or a
-  year that is not two or four digits, is refused.
+  year that is not two or four digits, is refused. Sending back the part Keeper
+  already has is always accepted.
 - Every URL field of a Keeper record is one of its websites. Taking a website
   off the list is refused when a URL field with a name of its own holds it;
-  change or remove that field instead.
+  change or remove that field instead. Keeper lists websites in the order of
+  the record's fields, so a save that would leave the list as it was is
+  refused too.
 - `opengeni.type` is reserved (see [Item types](#item-types)).
 
 With `vault_operation_unsupported`, and `details.operation` naming the part:

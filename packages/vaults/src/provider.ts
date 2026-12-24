@@ -112,6 +112,7 @@ export interface ProviderWriteField {
    * refuse with `provider_conflict` when the item lists a field of that name.
    * Never match by name instead; the name can belong to another field, as a
    * mirrored field keeps its name when same-named fields come and go.
+   * Opengeni sends at most one change per existing field.
    */
   externalFieldId?: string;
   /**

@@ -1361,14 +1361,20 @@ describe("writes", () => {
     for (const change of [
       { from: month, value: "December" },
       { from: month, value: "123" },
+      { from: month, value: "13" },
+      { from: month, value: "0" },
+      { from: month, value: "00" },
       { from: year, value: "next year" },
+      { from: year, value: "203" },
+      { from: year, value: "5" },
+      { from: year, value: "0" },
       { from: year, value: "20301" },
     ]) {
       const before = raw();
       const error = await errorOf(save([change, { from: "number", value: "5555" }]));
       expect(error.code).toBe("provider_conflict");
       expect(error.message).toContain(change.from);
-      expect(error.message).not.toContain(change.value);
+      expect(error.message).not.toContain(`"${change.value}"`);
       expect(raw()).toBe(before);
     }
     await save([
@@ -1377,6 +1383,10 @@ describe("writes", () => {
     ]);
     expect(stored().cardExpirationDate).toBe("12/31");
     expect([await read(month), await read(year)]).toEqual(["12", "2031"]);
+    // An impossible part already in Keeper can be sent back as it is.
+    stored().cardExpirationDate = "13/2031";
+    await save([{ from: month, value: await read(month) }]);
+    expect(stored().cardExpirationDate).toBe("13/2031");
     // A date typed as words in Keeper: one part alone would lose the other.
     stored().cardExpirationDate = "end of 2031";
     const id = (part: string) => `f:paymentCard.cardExpirationDate:${part}`;
@@ -1400,16 +1410,46 @@ describe("writes", () => {
     expect(stored().cardExpirationDate).toBe("07/2032");
     // A new card is refused the same way.
     const count = w.fake.records.size;
-    const created = await errorOf(
-      w.provider.writeItem(ctx(), w.rw, {
-        name: "New",
-        type: "card",
-        websites: [],
-        fields: [{ name: month, kind: "text", value: "December" }],
-      }),
-    );
-    expect(created.code).toBe("provider_conflict");
+    for (const value of ["December", "13"]) {
+      const created = await errorOf(
+        w.provider.writeItem(ctx(), w.rw, {
+          name: "New",
+          type: "card",
+          websites: [],
+          fields: [{ name: month, kind: "text", value }],
+        }),
+      );
+      expect(created.code).toBe("provider_conflict");
+    }
     expect(w.fake.records.size).toBe(count);
+  });
+
+  test("a website list Keeper would list as before is refused; kept fields stay whole", async () => {
+    const w = await world();
+    const { data, raw, save, listed } = saver(w, w.login);
+    const docs = "https://docs.example.test";
+    const [site, extra] = ["https://login.example.test", "https://extra.example.test"];
+    data().custom.push(
+      { type: "url", label: "docs", value: [docs] },
+      { type: "url", label: "website", value: [extra], required: true },
+    );
+    const before = raw();
+    const error = await errorOf(save([], { websites: [docs, site, extra] }));
+    expect(error.code).toBe("provider_conflict");
+    expect(raw()).toBe(before);
+    // A website field the new list still holds keeps its other properties.
+    const added = "https://added.example.test";
+    await save([], { websites: [site, docs, extra, added] });
+    expect(data().custom).toContainEqual({
+      type: "url",
+      label: "website",
+      value: [extra],
+      required: true,
+    });
+    // A URL this save gives the website field stays, also when "docs" has it.
+    await save([{ from: "website", value: docs }], { websites: [docs] });
+    expect(data().fields.find((entry) => entry.type === "url")!.value).toEqual([docs]);
+    expect((await listed()).websites).not.toContain(site);
   });
 
   test("a website kept in a field with another name is never silently left", async () => {
@@ -1472,6 +1512,21 @@ describe("writes", () => {
       fields: [{ name: "host", kind: "text", value: "db" }],
     });
     expect(names(only)).toContain("host");
+    // Also when the name is a standard field's, with another kind.
+    const site = "https://site.example.test";
+    const value = "given";
+    for (const [type, websites, field] of [
+      ["login", [], { name: "username", kind: "concealed", value }],
+      ["login", [], { name: "password", kind: "text", value }],
+      ["login", [], { name: "website", kind: "text", value }],
+      ["login", [site], { name: "website", kind: "text", value }],
+      ["note", [], { name: "date", kind: "text", value }],
+    ] as const) {
+      const { externalItemId } = await create({ type, websites: [...websites], fields: [field] });
+      const saved = saver(w, externalItemId);
+      expect(await saved.read(field.name)).toBe(value);
+      for (const url of websites) expect((await saved.listed()).websites).toContain(url);
+    }
   });
 
   test("a title the caller left alone stays as Keeper has it", async () => {

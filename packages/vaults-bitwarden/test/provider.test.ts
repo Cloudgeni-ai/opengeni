@@ -1424,6 +1424,82 @@ describe("Bitwarden adapter beyond the contract", () => {
     expect(names()).toEqual(["other.pem", "release.pem"]);
   });
 
+  test("a file's new name is judged as the save leaves the item", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    const bytes = (text: string) => new TextEncoder().encode(text);
+    type Change = { from: string; to?: string };
+    const save = async (label: string, attachment: string, changes: Change[]) => {
+      const id = fake.addCipher(fake.login("Files", { username: "u" }));
+      const cipher = fake.ciphers.get(id)!;
+      cipher.fields = [
+        {
+          name: encryptString(label, fake.userKey),
+          value: encryptString("v", fake.userKey),
+          type: 1,
+          linkedId: null,
+        },
+      ];
+      fake.addAttachment(id, attachment, bytes("one"), fake.userKey);
+      const listed = async () =>
+        (await provider.listItems({ ...context(), forceRefresh: true }, PERSONAL_VAULT_ID)).find(
+          (item) => item.externalItemId === id,
+        )!;
+      const before = JSON.stringify(cipher);
+      const { fields } = await listed();
+      const code = await provider
+        .writeItem(context(), PERSONAL_VAULT_ID, {
+          externalItemId: id,
+          name: "Files",
+          type: "login",
+          websites: [],
+          fields: changes.map(({ from, to }) => {
+            const field = fields.find((candidate) => candidate.name === from)!;
+            const { externalFieldId, kind } = field;
+            if (to === undefined) {
+              return { externalFieldId, kind, name: from, remove: true as const };
+            }
+            const content =
+              kind === "file" ? { file: { name: to, bytes: bytes("two") } } : { value: "v2" };
+            return { externalFieldId, kind, name: to, renamed: true as const, ...content };
+          }),
+        })
+        .then(
+          () => null,
+          (error: VaultProviderError) => error.code,
+        );
+      return {
+        code,
+        same: JSON.stringify(fake.ciphers.get(id)) === before,
+        names: (await listed()).fields
+          .filter(({ name }) => name !== "username")
+          .map(({ name, kind }) => [name, kind]),
+      };
+    };
+    expect(
+      await save("a", "f1", [
+        { from: "a", to: "z" },
+        { from: "f1", to: "a" },
+      ]),
+    ).toMatchObject({
+      code: null,
+      names: [
+        ["z", "concealed"],
+        ["a", "file"],
+      ],
+    });
+    expect(await save("doc", "f1", [{ from: "doc" }, { from: "f1", to: "doc" }])).toMatchObject({
+      code: null,
+      names: [["doc", "file"]],
+    });
+    expect(
+      await save("a", "f1", [
+        { from: "a", to: "z" },
+        { from: "f1", to: "z" },
+      ]),
+    ).toMatchObject({ code: "provider_conflict", same: true });
+  });
+
   test("renaming a built-in field or the notes is refused with nothing saved", async () => {
     const fake = await FakeBitwarden.create();
     const login = fake.addCipher({

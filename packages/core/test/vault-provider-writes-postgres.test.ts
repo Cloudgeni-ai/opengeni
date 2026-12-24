@@ -891,6 +891,28 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(await refusal(update({ ...removal, primaryFieldName: "password" }))).toEqual(primary);
       const left = await update({ ...removal, primaryFieldName: "pin" });
       expect(left.primaryFieldId).toBe(left.fields.find(({ name }) => name === "pin")!.id);
+
+      // Several changes to one field reach the provider as the last one.
+      written.length = 0;
+      const fieldId = left.fields.find(({ name }) => name === "pin")!.id;
+      const sent = async (...fields: object[]) => {
+        await update({ fields: fields.map((field) => ({ fieldId, ...field })) });
+        return written.splice(0)[0]!.fields.map(({ externalFieldId: _, ...field }) => field);
+      };
+      expect(await sent({ name: "x", value: "2" }, { name: "pin", value: "3" })).toEqual([
+        { name: "pin", kind: "concealed", value: "3" },
+      ]);
+      expect(
+        await sent({ name: "pin", kind: "text", value: "4" }, { name: "pin", value: "5" }),
+      ).toEqual([{ name: "pin", kind: "text", value: "5" }]);
+      expect(await sent({ name: "x", value: "6" }, { name: "y", value: "7" })).toEqual([
+        { name: "y", renamed: true, kind: "text", value: "7" },
+      ]);
+      const now = await service.getItem(actor, grant.workspaceId, item.id);
+      const { name } = now.fields.find((field) => field.id === fieldId)!;
+      expect(await sent({ name: "x", value: "8" }, { name, remove: true })).toEqual([
+        { name, kind: "text", remove: true },
+      ]);
     });
   },
 );
