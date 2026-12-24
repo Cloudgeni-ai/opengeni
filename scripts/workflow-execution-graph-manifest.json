@@ -186,7 +186,7 @@
     },
     {
       "path": ".github/workflows/runtime-posture-compatibility.yml",
-      "sha256": "cd469ebb6ed69b4ab63bfb0bc3741f286fe5e0030f07323ae0cbf54e145e339b"
+      "sha256": "c8b16ae747a1facf79b7bfa09a49017ab4c207b7cec7c6bed443701ec695ebfe"
     },
     {
       "path": ".github/workflows/seal-release-head.yml",
@@ -2930,6 +2930,12 @@
       "job": "compatibility",
       "step": "Previous release's API never reads a file read only through its chat",
       "sha256": "0e793d25502ff77b8e0d3f3d20d54d6bffd3eea32e4511be54ce12a8c0fff5b1"
+    },
+    {
+      "workflow": ".github/workflows/runtime-posture-compatibility.yml",
+      "job": "compatibility",
+      "step": "Start PostgreSQL",
+      "sha256": "cfed5977bf99125b85e8215cd4e6ddc24df1b56cfa07711b5103724fdc7b4b25"
     },
     {
       "workflow": ".github/workflows/runtime-posture-compatibility.yml",
