@@ -49,6 +49,7 @@ import * as runtimePosture from "../src/runtime-posture";
 import {
   postureBeforeMigration,
   privateRoutinesCreatedAfter,
+  subscriptionRoutinesCreatedAfter,
   targetRoutinesCreatedAfter,
   privateTablesCreatedAfter,
   publicTablesCreatedAfter,
@@ -1068,6 +1069,10 @@ describe("runtime database posture evaluator", () => {
       ],
       routinesCreatedByLaterMigrations: privateRoutinesCreatedAfter(automation, true),
       targetRoutinesCreatedByLaterMigrations: targetRoutinesCreatedAfter(automation, true),
+      subscriptionRoutinesCreatedByLaterMigrations: subscriptionRoutinesCreatedAfter(
+        automation,
+        true,
+      ),
     });
     // Private tables a later file creates are named with their schema.
     const grants = "1800_maintenance_claim_grants.sql";
@@ -1105,6 +1110,64 @@ describe("runtime database posture evaluator", () => {
         targetRoutinesCreatedByLaterMigrations: ["set_integration_backend"],
       }),
     ).not.toContain(missing);
+  });
+
+  test("a predecessor database may lack only the owner-only subscription routines a later file creates", () => {
+    const lease = "2162_subscription_refresh_lease.sql";
+    const later = subscriptionRoutinesCreatedAfter(lease, true);
+    expect(later).toEqual([
+      "await_subscription_refresh_lease",
+      "claim_subscription_refresh_lease",
+      "release_subscription_refresh_lease",
+      "renew_subscription_refresh_lease",
+      "resume_subscription_refresh_lease",
+      "set_subscription_refresh_row_access",
+    ]);
+    expect(subscriptionRoutinesCreatedAfter(lease, false)).toEqual([]);
+
+    const signatures = [
+      "grant_subscription_codex_owner_capability(text, uuid, uuid, text, uuid)",
+      "drop_subscription_codex_owner_capabilities(uuid)",
+      ...SUBSCRIPTION_M3_OWNER_ONLY_PRIVATE_ROUTINES,
+      ...SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES,
+    ];
+    const withRoutines = (keep: (name: string) => boolean) => {
+      const posture = safePosture();
+      posture.subscriptionOwnerRoutines = [...new Set(signatures)].filter(keep).map((name) => ({
+        name,
+        owner: "opengeni_migrator",
+        execute: false,
+        publicExecute: false,
+        securityDefiner: false,
+        configuration: ["search_path=pg_catalog, public, opengeni_private, pg_temp"],
+      }));
+      return posture;
+    };
+    const isLater = (name: string) => later.includes(name.slice(0, name.indexOf("(")));
+    const refused = (name: string) =>
+      `subscription owner implementation ${name} is missing or unsafe`;
+    const leaseSignatures = SUBSCRIPTION_CORE_NEUTRAL_OWNER_ROUTINES.filter(isLater);
+    expect(leaseSignatures).toHaveLength(6);
+    const predecessor = { ...options, subscriptionRoutinesCreatedByLaterMigrations: later };
+    const beforeLease = withRoutines((name) => !isLater(name));
+    expect(evaluateRuntimeDatabasePosture(beforeLease, predecessor)).toEqual([]);
+    // Readiness names no later migration, so it still refuses every one of them.
+    expect(evaluateRuntimeDatabasePosture(beforeLease, options).sort()).toEqual(
+      leaseSignatures.map(refused).sort(),
+    );
+    // A routine that is there is checked in full, and any other absent one is refused.
+    for (const name of leaseSignatures) {
+      const unsafe = withRoutines(() => true);
+      unsafe.subscriptionOwnerRoutines!.find((routine) => routine.name === name)!.execute = true;
+      expect(evaluateRuntimeDatabasePosture(unsafe, predecessor)).toContain(refused(name));
+    }
+    const earlier = "drop_subscription_codex_owner_capabilities(uuid)";
+    expect(
+      evaluateRuntimeDatabasePosture(
+        withRoutines((name) => name !== earlier),
+        predecessor,
+      ),
+    ).toEqual([refused(earlier)]);
   });
 
   test("predecessor definer lists come from the private functions later migration files create", () => {
