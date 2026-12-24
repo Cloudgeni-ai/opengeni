@@ -224,6 +224,19 @@ describe("content wider than its message scrolls sideways", () => {
     });
   }
 
+  test("a table keeps its place while the reply goes on below it", async () => {
+    const row = (more: string) => (
+      <AgentMessageRow item={{ ...agent(true), text: `${TEXT}\n\n${more}` }} context={context} />
+    );
+    const view = await renderComponent(row("The"));
+    unmount = () => view.unmount();
+    const scroller = words(view.container, "Two large renewals").closest("[data-sideways]");
+    await view.rerender(row("The north grew"));
+    // The same scroller, so the reader's scroll position and the columns stay.
+    expect(words(view.container, "The north grew")).toBeDefined();
+    expect(words(view.container, "Two large renewals").closest("[data-sideways]")).toBe(scroller);
+  });
+
   test("a tap on a table still shows the message's copy and time", async () => {
     const container = await render(<AgentMessageRow item={agent(false)} context={context} />);
     const before = container.innerHTML.length;
