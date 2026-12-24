@@ -189,6 +189,7 @@ export const sessionsMessages = {
   "sessionChrome.automation": "Automation",
   "sessionChrome.blocked": "Blocked",
   "sessionChrome.blockedBySessionFailure": "Blocked by session failure",
+  "sessionChrome.childCannotStart": "Child can't start",
   "sessionChrome.childNeedsInput": "Child needs input",
   "sessionChrome.childPaused": "Child paused",
   "sessionChrome.childProgress": "Child progress",
