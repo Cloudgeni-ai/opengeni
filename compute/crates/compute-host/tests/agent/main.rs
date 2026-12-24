@@ -32,6 +32,7 @@ use tokio::time::{Instant, sleep};
 mod admission;
 mod capture;
 mod checkpoint;
+mod checkpoint_gives_way;
 mod commands;
 mod disk_lengths;
 mod disk_reading;

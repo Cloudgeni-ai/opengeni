@@ -56,6 +56,7 @@ old one; old records stay as history.
 | 49 | [A disk grows where its sandbox runs](0049-a-disk-grows-where-its-sandbox-runs.md) | Accepted |
 | 50 | [A machine going down saves its VMs first](0050-a-machine-going-down-saves-its-vms-first.md) | Accepted |
 | 51 | [A sandbox leaves a draining host at a wake](0051-a-sandbox-leaves-a-draining-host-at-a-wake.md) | Accepted |
+| 51 | [A checkpoint gives way](0051-a-checkpoint-gives-way.md) | Accepted |
 
 ## Format
 
