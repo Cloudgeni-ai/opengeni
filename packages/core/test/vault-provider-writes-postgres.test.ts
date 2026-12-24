@@ -4,12 +4,16 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { parseSecretReference, SecretSaveInput, type SecretPrincipal } from "@opengeni/contracts";
 import {
+  claimSessionWorkForAttempt,
   createDb,
+  createSession,
   createVault,
   ensureManagedAccessForUser,
   getVault,
   getVaultItem,
+  initializeSessionStartAtomically,
   linkProviderVault,
+  setSessionVaultPolicy,
   type DbClient,
   type VaultDbContext,
 } from "@opengeni/db";
@@ -215,20 +219,25 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
           { externalVaultId: "shared", name: "Team" },
         ],
       });
-      let down = false;
+      let writeFails: VaultProviderError | null = null;
+      /** The provider's listings leave the item out for a while. */
+      let unlisted = false;
       const providers = createVaultProviderRegistry({
         host: async () =>
-          down
+          writeFails
             ? {
                 ...host,
                 writeItem: async () => {
-                  throw new VaultProviderError(
-                    "provider_unavailable",
-                    "The server did not answer.",
-                  );
+                  throw writeFails;
                 },
               }
-            : host,
+            : unlisted
+              ? {
+                  ...host,
+                  listItems: async (...input) =>
+                    (await host.listItems(...input)).filter((item) => item.name !== "Not listed"),
+                }
+              : host,
       });
       const service = createVaultService({
         db,
@@ -313,12 +322,89 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       // Unreachable, unavailable here or read-only: refused, and saved nowhere else.
       const text = (reason: string) =>
         `New secrets are saved in Two, which this person chose, and it can't be used now: ${reason}. Nothing was saved. Try again later, or ask the person before saving somewhere else with \`vault\`.`;
-      down = true;
+      writeFails = new VaultProviderError("provider_unavailable", "The server did not answer.");
       expect(await refusal(save("Lost"))).toEqual({
         code: "provider_unavailable",
         message: text("The server did not answer"),
       });
-      down = false;
+      // A vault the agent named itself is not the person's choice.
+      for (const vault of ["One", "Two"])
+        expect(await refusal(save("Lost", { vault }))).toEqual({
+          code: "provider_unavailable",
+          message: "The server did not answer.",
+        });
+      // It may have been saved, or was saved but isn't listed: never "Nothing was saved".
+      writeFails = new VaultProviderError("provider_outcome_unknown", "No answer.");
+      const unknown = await refusal(save("Lost"));
+      expect(unknown.code).toBe("provider_outcome_unknown");
+      expect(unknown.message).toContain("It may have been applied");
+      expect(unknown.message).not.toContain("Nothing was saved");
+      writeFails = null;
+      unlisted = true;
+      const saved = await refusal(save("Not listed"));
+      expect(saved.code).toBe("provider_inventory_incomplete");
+      expect(saved.message).toContain("Saved Not listed in Two");
+      expect(saved.message).not.toContain("Nothing was saved");
+      unlisted = false;
+
+      // A chat with its own list of vaults: the choice counts also when the list leaves Private out.
+      const session = await createSession(db, {
+        accountId,
+        workspaceId,
+        initialMessage: "save a secret",
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+        createdBy: { kind: "subject", subjectId },
+        subjectId,
+      });
+      await initializeSessionStartAtomically(db, {
+        accountId,
+        workspaceId,
+        sessionId: session.id,
+        reasoningEffortFallback: "low",
+        createdEventPayload: {},
+      });
+      const attemptId = crypto.randomUUID();
+      const claimed = await claimSessionWorkForAttempt(db, workspaceId, {
+        sessionId: session.id,
+        workflowId: `session-${session.id}`,
+        workflowRunId: crypto.randomUUID(),
+        dispatchId: crypto.randomUUID(),
+        attemptId,
+        trigger: { kind: "next" },
+      });
+      if (claimed.action !== "claimed") throw new Error(`claim failed: ${claimed.reason}`);
+      const inChat = async (item: string, vaultIds: string[]) => {
+        await setSessionVaultPolicy(db, context, {
+          sessionId: session.id,
+          policy: { mode: "selected", vaultIds },
+        });
+        return await service.saveForAgent(
+          {
+            kind: "attempt",
+            accountId,
+            workspaceId,
+            sessionId: session.id,
+            turnId: claimed.turn.id,
+            attemptId,
+            executionGeneration: claimed.turn.executionGeneration,
+          },
+          SecretSaveInput.parse({ item, fields: [{ name: "password", value: "p" }] }),
+        );
+      };
+      expect((await inChat("Only the choice", [two])).item.vaultId).toBe(two);
+      const leftOut = {
+        code: "secret_save_forbidden",
+        message: text(
+          "this chat's own list of vaults leaves it out. The person can add it there, or choose another vault for new secrets",
+        ),
+      };
+      expect(await refusal(inChat("Neither", [one]))).toEqual(leftOut);
+      expect(await refusal(inChat("Only Private", [privateVault.id]))).toEqual(leftOut);
       const admin = shared!.admin;
       const [other] = await admin<{ id: string }[]>`
         insert into workspaces (account_id, name) values (${accountId}::uuid, 'Elsewhere')

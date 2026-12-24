@@ -1208,10 +1208,13 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     fallback: DefaultVaultRow,
     input: SecretSaveInput,
   ): Promise<{ vault: VaultRow; existing: VaultItemRow | null; chosen: boolean }> {
-    const existing = await itemNamed(context, fallback.id, input.item);
-    const choice = fallback.newSecretsVault;
-    if (existing || !choice || input.type === "passkey")
-      return { vault: fallback, existing, chosen: false };
+    const choice = input.type === "passkey" ? null : fallback.newSecretsVault;
+    const existing = await itemNamed(context, fallback.id, input.item).catch((error: unknown) => {
+      // This chat's own list may leave the default vault out; the choice still counts.
+      if (choice && isVaultError(error) && error.code === "vault_not_found") return null;
+      throw error;
+    });
+    if (existing || !choice) return { vault: fallback, existing, chosen: false };
     if (!choice.reachable)
       throw chosenVaultUnusable(
         choice.name,
