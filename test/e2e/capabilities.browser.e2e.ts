@@ -188,6 +188,12 @@ describe("capabilities browser e2e", () => {
         catalog: () => [
           capability(true),
           { ...capability(false), id: "mcp:not-connected", name: `Second ${capabilityName}` },
+          {
+            ...capability(false),
+            id: "mcp:needs-key",
+            name: `Keyed ${capabilityName}`,
+            authKind: "api_key",
+          },
         ],
       });
       await openCatalog(page);
@@ -210,6 +216,11 @@ describe("capabilities browser e2e", () => {
       await page.setViewportSize({ width: 320, height: 844 });
       await catalogRow(page, `Second ${capabilityName}`).click();
       await expectVisible(detail);
+      await assertBounded(page);
+      // A page that asks for a key also has a form, whose submit button names the capability.
+      await detail.getByRole("button", { name: "Capabilities", exact: true }).click();
+      await catalogRow(page, `Keyed ${capabilityName}`).click();
+      await expectVisible(detail.getByRole("button", { name: `Connect Keyed ${capabilityName}` }));
       await assertBounded(page);
     } finally {
       await context.close();

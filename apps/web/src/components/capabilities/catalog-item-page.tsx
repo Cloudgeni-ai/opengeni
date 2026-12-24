@@ -670,7 +670,7 @@ export function CatalogItemPage({
           title={`Connect ${title}`}
           description="Use a key for your own account or a service account. It is stored encrypted."
         >
-          <div className="grid max-w-md gap-5">
+          <div className="grid max-w-md grid-cols-[minmax(0,1fr)] gap-5">
             {ownershipChoice}
             <CredentialForm
               fields={plan.fields}
