@@ -46,6 +46,8 @@ type HostProps = {
   accessibilityRole?: string;
   accessibilityElementsHidden?: boolean;
   pointerEvents?: string;
+  scrollEnabled?: boolean;
+  scrollsToTop?: boolean;
   style?: unknown;
   onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
 };
@@ -73,6 +75,9 @@ function host(tag: string) {
         "data-role": props.accessibilityRole,
         "aria-hidden": props.accessibilityElementsHidden ? "true" : undefined,
         "data-untouchable": props.pointerEvents === "none" ? "" : undefined,
+        // The deck's own page, and whether it scrolls.
+        "data-page": props.scrollsToTop === false ? "" : undefined,
+        "data-scrolls": props.scrollEnabled ? "" : undefined,
         "data-bottom": bottomPadding(props.style),
       },
       props.children,
@@ -91,6 +96,8 @@ const connections = new Set<(online: boolean) => void>();
 /** The phone under the deck; every test starts on an iPhone with the keyboard down. */
 let platform: "ios" | "android" = "ios";
 const WINDOW = { width: 390, height: 844 };
+/** How large the person has set text to be. */
+let fontScale = 1;
 let keyboard: { screenY: number; height: number } | undefined;
 /** Told of the keyboard, by the name of what they listen for. */
 const keyboardListeners = new Set<{ name: string; tell: () => void }>();
@@ -211,7 +218,7 @@ mock.module("react-native", () => {
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
     Text: host("span"),
     TextInput,
-    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
+    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale }),
     View: host("div"),
   };
 });
@@ -906,7 +913,7 @@ describe("the stack of decision cards on a phone", () => {
     expect(text()).not.toContain(LOST);
   });
 
-  test("without room for both, the next card waits until the notice is put away", async () => {
+  test("without room for both, the page scrolls to the card under the notice", async () => {
     await open("answered-elsewhere");
     await tap("Merge");
     await flush(6_000);
@@ -917,21 +924,32 @@ describe("the stack of decision cards on a phone", () => {
         layouts.get(node!)!({ nativeEvent: { layout: { width: 366, height } } });
       });
     const notice = () => mounted.container.querySelector(`[aria-label="${LOST}"]`)!;
-    const cards = mounted.container.querySelector("[data-card]")!.parentElement!;
+    const page = () => mounted.container.querySelector("[data-page]")!;
     await measured(notice(), 230);
-    await measured(cards, 560);
-    expect(button("Pick What's left")).toBeDefined();
-    await measured(cards, 540);
-    // Its buttons would stand there without what they are about.
-    expect(button("Pick What's left")).toBeUndefined();
-    expect(text()).toContain(LOST);
-    await tap("Dismiss");
+    await measured(page().parentElement!, 550);
+    expect(page().getAttribute("data-scrolls")).toBeNull();
+    // Larger text needs a taller card.
+    fontScale = 1.5;
+    await measured(page().parentElement!, 709);
+    expect(page().getAttribute("data-scrolls")).toBe("");
+    await measured(page().parentElement!, 710);
     await flush(300);
-    // What comes up takes no press yet, as any card.
+    expect(page().getAttribute("data-scrolls")).toBeNull();
+    fontScale = 1;
+    await settled();
+
+    await measured(page().parentElement!, 540);
+    expect(page().getAttribute("data-scrolls")).toBe("");
+    // It moved, so a press meant for what stood there before doesn't answer it.
     await tapNow("Pick What's left");
     expect(topCard().textContent).toContain(USAGE);
     await tap("Pick What's left");
     expect(topCard().textContent).not.toContain(USAGE);
+    expect(text()).toContain(LOST);
+
+    await tap("Dismiss");
+    await flush(300);
+    expect(page().getAttribute("data-scrolls")).toBeNull();
   });
 
   test("a press or a swipe that comes too early does nothing, and counts a moment later", async () => {

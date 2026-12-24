@@ -79,6 +79,8 @@ type Leaving = {
 /** From this width the list fits beside the cards. */
 const WIDE = 840;
 const SWIPED = "opengeni:decision-cards:swiped";
+/** A slot takes 220 ms to close; until then the page still scrolls. */
+const SLOT_CLOSES_MS = 240;
 const nothing = () => undefined;
 
 function readSwiped(): boolean {
@@ -94,18 +96,19 @@ function layerOpen(): boolean {
   return document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]') !== null;
 }
 
-/** Whether the notice above the cards leaves a card too little to be read. */
-function useNoRoom(both: RefObject<HTMLDivElement | null>, notice: string | undefined): boolean {
-  const [none, setNone] = useState(false);
+/** Whether the notice above the cards leaves a card less than the height it needs. */
+function useShort(room: RefObject<HTMLDivElement | null>, notice: string | undefined): boolean {
+  const [short, setShort] = useState(false);
   useLayoutEffect(() => {
-    const node = both.current;
-    if (!node || notice === undefined) return setNone(false);
-    const told = node.querySelector<HTMLElement>("[data-lost-answer]");
+    const node = room.current;
+    if (!node || notice === undefined) return setShort(false);
+    // With the gap under it.
+    const told = node.querySelector<HTMLElement>("[data-lost-answer]")?.parentElement;
     const measure = () => {
       const { clientHeight } = node;
       // A page nobody sees has no height.
       const left = clientHeight - (told?.offsetHeight ?? 0);
-      setNone(clientHeight > 0 && left < DECISION_CARD_MIN_HEIGHT);
+      setShort(clientHeight > 0 && left < DECISION_CARD_MIN_HEIGHT);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -113,9 +116,23 @@ function useNoRoom(both: RefObject<HTMLDivElement | null>, notice: string | unde
     watch.observe(node);
     if (told) watch.observe(told);
     return () => watch.disconnect();
-  }, [both, notice]);
-  return none;
+  }, [notice, room]);
+  return notice !== undefined && short;
 }
+
+/** Whether it is so, and for a while after it was. */
+function useLingering(now: boolean, ms: number): boolean {
+  const [was, setWas] = useState(now);
+  useEffect(() => {
+    if (now) return setWas(true);
+    const timer = setTimeout(() => setWas(false), ms);
+    return () => clearTimeout(timer);
+  }, [ms, now]);
+  return now || was;
+}
+
+const atEnd = (node: HTMLElement): boolean =>
+  node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
 
 export function DecisionDeck(props: DecisionDeckProps) {
   const { askedCardId, onAsked, store, subjectId } = props;
@@ -127,7 +144,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
 
   const page = useRef<HTMLDivElement>(null);
   const deck = useRef<HTMLDivElement>(null);
-  /** The cards, and an answer that didn't count above them. */
+  /** The room for the cards, and for an answer that didn't count above them. */
+  const room = useRef<HTMLDivElement>(null);
+  /** The same two, which scroll where there isn't room for both. */
   const both = useRef<HTMLDivElement>(null);
   /** Undo, and what became of a card. */
   const bar = useRef<HTMLDivElement>(null);
@@ -268,6 +287,13 @@ export function DecisionDeck(props: DecisionDeckProps) {
     setWritten(null);
   };
 
+  /** Brings the card on top wholly on screen; true when it already was. */
+  const reach = useCallback((): boolean => {
+    const node = both.current;
+    if (!node || atEnd(node)) return true;
+    node.scrollTop = node.scrollHeight;
+    return false;
+  }, []);
   const show = useCallback(
     (cardId: string) => {
       keepFocus();
@@ -275,8 +301,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
       setOpened(null);
       setListOpen(false);
       store.show(cardId);
+      reach();
     },
-    [store],
+    [reach, store],
   );
   /** What the agent chose stands. */
   const leave = () => {
@@ -341,7 +368,6 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (!radio && isTextEntryTarget(target)) return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     const browse = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[key];
-    if (covered && key !== "u" && key !== "z") return;
     if (browse !== undefined) {
       // On a choice, up and down go through the choices.
       if (radio && event.key.startsWith("Arrow")) return;
@@ -361,6 +387,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
       return;
     }
     if (!current || panel !== "none" || !inPlace.counts()) return;
+    // A key answers what can be seen: the first one brings the card there.
+    const answers = ["ArrowLeft", "ArrowRight", "l", "m"].includes(key) || /^[1-9]$/u.test(key);
+    if (answers && short && !reach()) return run(inPlace.begin);
     if (isRequestCard(current)) {
       // Its own buttons answer it, never a key pressed in passing.
       if (key === "l") run(() => setPanel("later"));
@@ -451,18 +480,27 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const lostHere = roomy
     ? undefined
     : stack.lost.filter((each) => each.cardId === currentId).at(-1);
-  // Without room for both, the answer that didn't count comes before the next
-  // card: never buttons whose question can't be seen.
-  const covered = useNoRoom(both, lost?.id) && lost !== undefined;
+  // Without room for both, the card keeps the height it needs under the notice,
+  // and the page scrolls to the rest of it.
+  const short = useShort(room, lost?.id);
+  const paged = useLingering(short, SLOT_CLOSES_MS);
+  useEffect(() => {
+    // It moved, so it counts as having just come up.
+    inPlace.begin();
+  }, [inPlace, short]);
+  /** The page is at its end, so all of the card is on screen. */
+  const [whole, setWhole] = useState(false);
+  useEffect(() => setWhole(false), [paged]);
   const put = useRef(false);
   useEffect(() => {
-    if (!covered) inPlace.begin();
-  }, [covered, inPlace]);
-  useEffect(() => {
+    // The notice is read first.
+    if (lost && both.current) both.current.scrollTop = 0;
     // Where they put the notice away, the card is next.
     if (put.current) top.current?.focus({ preventScroll: true });
     put.current = false;
-  }, [covered, lost?.id]);
+    // Once for each answer.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [lost?.id]);
   const told = lostHere ? (
     <LostLine key={lostHere.id} lost={lostHere} onClose={() => store.dismissLost(lostHere.id)} />
   ) : news ? (
@@ -638,140 +676,157 @@ export function DecisionDeck(props: DecisionDeckProps) {
               </div>
             )}
             {/* It takes its room from the card's text: the buttons stay where they are. */}
-            <div ref={both} className="flex min-h-0 flex-col">
-              <LineSlot>
-                {lost ? (
-                  <LostAnswer
-                    key={lost.id}
-                    lost={lost}
-                    onDismiss={() => {
-                      store.dismissLost(lost.id);
-                      put.current = true;
-                    }}
-                  />
-                ) : null}
-              </LineSlot>
+            <div ref={room} className="relative min-h-0">
               <div
-                ref={deck}
-                {...inertProps(covered)}
-                className={cn("relative min-h-0 flex-1", covered && "invisible")}
-              >
-                {current ? (
-                  <>
-                    <Edge className="inset-x-5 -bottom-[11px]" shown={under > 1} />
-                    <Edge className="inset-x-2.5 -bottom-1.5" shown={under > 0} />
-                  </>
-                ) : stack.loading ? (
-                  <div className="grid h-full place-items-center" aria-busy="true">
-                    <LoaderCircleIcon
-                      aria-hidden="true"
-                      className="size-5 text-og-fg-muted motion-safe:animate-og-tw-spin"
-                    />
-                  </div>
-                ) : !stack.loaded ? (
-                  <Empty title={t("decisionCards.couldnTLoad")}>
-                    <Button type="button" variant="outline" onClick={() => void store.refresh()}>
-                      {t("decisionCards.tryAgain")}
-                    </Button>
-                  </Empty>
-                ) : (
-                  <Empty
-                    title={t(
-                      props.moreWaiting
-                        ? "decisionCards.noCardsWaiting"
-                        : "decisionCards.nothingIsWaiting",
-                    )}
-                    detail={[
-                      stack.withAgents.length > 0 &&
-                        t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),
-                      stack.away.length > 0 &&
-                        t("decisionCards.awayCount", { count: stack.away.length }),
-                    ]
-                      .filter(Boolean)
-                      .join(". ")}
-                  >
-                    {!wide && stack.withAgents.length + stack.away.length + stack.settled.length ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
-                        onClick={() => setListOpen(true)}
-                      >
-                        {t("decisionCards.seeAllCards")}
-                      </Button>
-                    ) : null}
-                  </Empty>
+                ref={both}
+                data-scrolls={paged ? "" : undefined}
+                // A drag brings up the card itself before it scrolls the card's text.
+                data-below={paged && !whole ? "" : undefined}
+                onScroll={(event) => setWhole(atEnd(event.currentTarget))}
+                className={cn(
+                  "group/page absolute flex flex-col",
+                  paged
+                    ? // To the sides, or a card on its way out would be cut off, and over
+                      // the hint, which waits meanwhile: there it shows that more follows.
+                      "top-0 -bottom-10 overflow-x-hidden overflow-y-auto overscroll-contain pb-10 **:overscroll-auto motion-safe:scroll-smooth"
+                    : "inset-0",
+                  paged && (wide ? "-inset-x-6 px-6" : "-inset-x-3 px-3"),
                 )}
-                {shown.map(({ card, mode, way, from }) => {
-                  const choiceId = decisionCardChoice(card, stack);
-                  const swipes = !isRequestCard(card);
-                  const yes = decisionCardYes(card, choiceId, t);
-                  const no = swipes ? decisionCardNo(card) : null;
-                  const right: SwipeSide =
-                    !swipes || !yes.move
-                      ? null
-                      : {
-                          label: yes.label,
-                          icon: "check",
-                          onAnswer: swipe(yes.move),
-                        };
-                  const left: SwipeSide = no
-                    ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
-                    : // Something to know has one answer, whichever way it goes.
-                      card.kind === "fyi"
-                      ? right
-                      : null;
-                  const live = mode === "current";
-                  return (
-                    <DecisionCardView
-                      key={card.id}
-                      ref={live ? top : undefined}
-                      card={card}
-                      mode={mode}
-                      inPlace={inPlace}
-                      way={way}
-                      enter={entering?.id === card.id ? entering.way : null}
-                      swipes={swipes && panel === "none"}
-                      yes={right}
-                      no={left}
-                      choiceId={choiceId}
-                      onPick={(picked) => store.pick(card, picked)}
-                      onGone={() =>
-                        setLeaving((now) => now.filter((each) => each.card.id !== card.id))
-                      }
-                      onRequestMove={(move) => answerRequest(card, move)}
-                      attempt={attempts.current.get(card.id) ?? 0}
-                      panelOpen={(live ? panel : (from?.panel ?? "none")) !== "none"}
-                      footer={
-                        <DecisionCardFooter
-                          card={card}
-                          choiceId={choiceId}
-                          panel={live ? panel : (from?.panel ?? "none")}
-                          onPanel={live ? setPanel : nothing}
-                          onMove={live ? (move) => void act.current(card, move) : nothing}
-                          onLeave={live && stack.changing ? leave : undefined}
-                          focusPanel={openedHere !== null}
-                          text={live ? text : (from?.text ?? "")}
-                          onText={live ? setText : nothing}
-                          voice={voice}
-                        />
-                      }
+              >
+                <LineSlot>
+                  {lost ? (
+                    <LostAnswer
+                      key={lost.id}
+                      lost={lost}
+                      onDismiss={() => {
+                        store.dismissLost(lost.id);
+                        put.current = true;
+                      }}
                     />
-                  );
-                })}
+                  ) : null}
+                </LineSlot>
+                <div
+                  ref={deck}
+                  className={cn("relative flex-1", paged ? "min-h-[320px] shrink-0" : "min-h-0")}
+                >
+                  {current ? (
+                    <>
+                      <Edge className="inset-x-5 -bottom-[11px]" shown={under > 1} />
+                      <Edge className="inset-x-2.5 -bottom-1.5" shown={under > 0} />
+                    </>
+                  ) : stack.loading ? (
+                    <div className="grid h-full place-items-center" aria-busy="true">
+                      <LoaderCircleIcon
+                        aria-hidden="true"
+                        className="size-5 text-og-fg-muted motion-safe:animate-og-tw-spin"
+                      />
+                    </div>
+                  ) : !stack.loaded ? (
+                    <Empty title={t("decisionCards.couldnTLoad")}>
+                      <Button type="button" variant="outline" onClick={() => void store.refresh()}>
+                        {t("decisionCards.tryAgain")}
+                      </Button>
+                    </Empty>
+                  ) : (
+                    <Empty
+                      title={t(
+                        props.moreWaiting
+                          ? "decisionCards.noCardsWaiting"
+                          : "decisionCards.nothingIsWaiting",
+                      )}
+                      detail={[
+                        stack.withAgents.length > 0 &&
+                          t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),
+                        stack.away.length > 0 &&
+                          t("decisionCards.awayCount", { count: stack.away.length }),
+                      ]
+                        .filter(Boolean)
+                        .join(". ")}
+                    >
+                      {!wide &&
+                      stack.withAgents.length + stack.away.length + stack.settled.length ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
+                          onClick={() => setListOpen(true)}
+                        >
+                          {t("decisionCards.seeAllCards")}
+                        </Button>
+                      ) : null}
+                    </Empty>
+                  )}
+                  {shown.map(({ card, mode, way, from }) => {
+                    const choiceId = decisionCardChoice(card, stack);
+                    const swipes = !isRequestCard(card);
+                    const yes = decisionCardYes(card, choiceId, t);
+                    const no = swipes ? decisionCardNo(card) : null;
+                    const right: SwipeSide =
+                      !swipes || !yes.move
+                        ? null
+                        : {
+                            label: yes.label,
+                            icon: "check",
+                            onAnswer: swipe(yes.move),
+                          };
+                    const left: SwipeSide = no
+                      ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
+                      : // Something to know has one answer, whichever way it goes.
+                        card.kind === "fyi"
+                        ? right
+                        : null;
+                    const live = mode === "current";
+                    return (
+                      <DecisionCardView
+                        key={card.id}
+                        ref={live ? top : undefined}
+                        card={card}
+                        mode={mode}
+                        inPlace={inPlace}
+                        way={way}
+                        enter={entering?.id === card.id ? entering.way : null}
+                        swipes={swipes && panel === "none"}
+                        yes={right}
+                        no={left}
+                        choiceId={choiceId}
+                        onPick={(picked) => store.pick(card, picked)}
+                        onGone={() =>
+                          setLeaving((now) => now.filter((each) => each.card.id !== card.id))
+                        }
+                        onRequestMove={(move) => answerRequest(card, move)}
+                        attempt={attempts.current.get(card.id) ?? 0}
+                        panelOpen={(live ? panel : (from?.panel ?? "none")) !== "none"}
+                        footer={
+                          <DecisionCardFooter
+                            card={card}
+                            choiceId={choiceId}
+                            panel={live ? panel : (from?.panel ?? "none")}
+                            onPanel={live ? setPanel : nothing}
+                            onMove={live ? (move) => void act.current(card, move) : nothing}
+                            onLeave={live && stack.changing ? leave : undefined}
+                            focusPanel={openedHere !== null}
+                            text={live ? text : (from?.text ?? "")}
+                            onText={live ? setText : nothing}
+                            voice={voice}
+                          />
+                        }
+                      />
+                    );
+                  })}
+                </div>
               </div>
             </div>
             {/* Always as high, so the buttons never move under a finger. */}
             <div
               aria-hidden={unsent ? undefined : true}
               className={cn(
-                "text-center text-xs leading-4 text-og-fg-muted",
+                "pointer-events-none text-center text-xs leading-4 text-og-fg-muted",
                 wide ? "h-[42px] pt-5" : "h-10 pt-4",
               )}
             >
-              {unsent ? <p className="truncate">{unsent}</p> : null}
+              {unsent && !paged ? <p className="truncate">{unsent}</p> : null}
               {/* A card doesn't swipe while you write, speak or pick a date. */}
-              {swipeHint && !unsent && !covered ? (
+              {swipeHint && !unsent && !paged ? (
                 <p
                   className={cn(
                     "hidden truncate pointer-coarse:block",
@@ -781,7 +836,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                   {swipeHint}
                 </p>
               ) : null}
-              {wide && current && !unsent && !covered ? (
+              {wide && current && !unsent && !paged ? (
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
                   {panel === "none" ? (
                     <>

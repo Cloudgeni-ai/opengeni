@@ -18,6 +18,8 @@ export type DecisionFrame = {
   hidesActions: boolean;
   /** The card has just come up: a press meant for the one before it does nothing. */
   early: boolean;
+  /** Whether its text scrolls: not while a drag has to bring up the card itself. */
+  scrolls: boolean;
   /** The button as it was pressed: "Send email" says more than "Approved". */
   onPressed: (label: string) => void;
 };
@@ -32,10 +34,10 @@ const TEXT = { xs: 13, sm: 13, base: 15, md: 15 };
 const RADIUS = { md: 12 };
 
 export function DecisionFrameProvider(props: DecisionFrame & { children: ReactNode }) {
-  const { children, early, hidesActions, onPressed } = props;
+  const { children, early, hidesActions, onPressed, scrolls } = props;
   const frame = useMemo(
-    () => ({ early, hidesActions, onPressed }),
-    [early, hidesActions, onPressed],
+    () => ({ early, hidesActions, onPressed, scrolls }),
+    [early, hidesActions, onPressed, scrolls],
   );
   return (
     <Frame.Provider value={frame}>
@@ -79,6 +81,8 @@ export function FramedDecision(props: { children: ReactNode; actions: ReactNode 
   return (
     <View style={{ flex: 1 }}>
       <ScrollView
+        nestedScrollEnabled
+        scrollEnabled={frame?.scrolls ?? true}
         ref={scroller}
         style={{ flex: 1 }}
         keyboardShouldPersistTaps="handled"

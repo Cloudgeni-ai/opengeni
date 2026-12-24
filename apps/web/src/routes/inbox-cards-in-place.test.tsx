@@ -194,9 +194,9 @@ test("a card the agent has just changed takes no press meant for the one before"
   expect(store.getSnapshot().undoable?.cardId).toBe(id);
 });
 
-test("on a short screen a notice stands alone, and no key answers the card behind it", async () => {
-  // The notice takes 230 pixels of 540.
-  const heights = { clientHeight: 540, offsetHeight: 230 };
+test("on a short screen the page scrolls to the card under a notice, and a key brings it there first", async () => {
+  // The notice takes 230 pixels of 540, so the card reaches past the end.
+  const heights = { clientHeight: 540, offsetHeight: 230, scrollHeight: 590 };
   const before = Object.keys(heights).map(
     (name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)] as const,
   );
@@ -209,24 +209,27 @@ test("on a short screen a notice stands alone, and no key answers the card behin
     await key("ArrowRight");
     await actRun(() => store.flush());
     await until(() => document.querySelector("section[data-lost-answer]") !== null);
+    const page = card().parentElement!.parentElement!;
+    expect(page.dataset.scrolls).toBe("");
+    expect(page.scrollTop).toBe(0);
     const id = store.getSnapshot().current!.id;
     clock += IN_PLACE;
-    for (const name of ["ArrowRight", "ArrowDown", "l"]) await key(name);
-    expect(store.getSnapshot().current!.id).toBe(id);
+    await key("ArrowRight");
+    expect(page.scrollTop).toBe(590);
     expect(store.getSnapshot().undoable).toBeNull();
-    expect(card().closest("[inert]")).not.toBeNull();
+    // The second half of a double press doesn't answer it either.
+    clock += IN_PLACE - 1;
+    await key("ArrowRight");
+    expect(store.getSnapshot().undoable).toBeNull();
+    clock += 1;
+    await key("ArrowRight");
+    expect(store.getSnapshot().undoable?.cardId).toBe(id);
 
     const dismiss = [
       ...document.querySelectorAll<HTMLElement>("section[data-lost-answer] button"),
     ].find((each) => each.textContent === "Dismiss")!;
     await press(dismiss);
-    expect(card().closest("[inert]")).toBeNull();
-    // It has just come up, so it takes no answer yet.
-    await key("ArrowRight");
-    expect(store.getSnapshot().undoable).toBeNull();
-    clock += IN_PLACE;
-    await key("ArrowRight");
-    expect(store.getSnapshot().undoable?.cardId).toBe(id);
+    await until(() => page.dataset.scrolls === undefined);
   } finally {
     for (const [name, descriptor] of before) {
       if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);

@@ -907,6 +907,12 @@
 :where(.og-root).inset-0,:where(.og-root) .inset-0 {
     inset: calc(var(--spacing) * 0);
   }
+:where(.og-root).-inset-x-3,:where(.og-root) .-inset-x-3 {
+    inset-inline: calc(var(--spacing) * -3);
+  }
+:where(.og-root).-inset-x-6,:where(.og-root) .-inset-x-6 {
+    inset-inline: calc(var(--spacing) * -6);
+  }
 :where(.og-root).inset-x-0,:where(.og-root) .inset-x-0 {
     inset-inline: calc(var(--spacing) * 0);
   }
@@ -1050,6 +1056,9 @@
   }
 :where(.og-root).-bottom-1\.5,:where(.og-root) .-bottom-1\.5 {
     bottom: calc(var(--spacing) * -1.5);
+  }
+:where(.og-root).-bottom-10,:where(.og-root) .-bottom-10 {
+    bottom: calc(var(--spacing) * -10);
   }
 :where(.og-root).-bottom-\[11px\],:where(.og-root) .-bottom-\[11px\] {
     bottom: calc(11px * -1);
@@ -2107,6 +2116,9 @@
   }
 :where(.og-root).min-h-\[76px\],:where(.og-root) .min-h-\[76px\] {
     min-height: 76px;
+  }
+:where(.og-root).min-h-\[320px\],:where(.og-root) .min-h-\[320px\] {
+    min-height: 320px;
   }
 :where(.og-root).min-h-\[var\(--og-session-chrome-chip-min-height\)\],:where(.og-root) .min-h-\[var\(--og-session-chrome-chip-min-height\)\] {
     min-height: var(--og-session-chrome-chip-min-height);
@@ -6444,6 +6456,11 @@
       touch-action: var(--tw-pan-x,) var(--tw-pan-y,) var(--tw-pinch-zoom,);
     }
   }
+:where(.og-root).\*\*\:overscroll-auto,:where(.og-root) .\*\*\:overscroll-auto {
+    :is(& *) {
+      overscroll-behavior: auto;
+    }
+  }
 :where(.og-root).not-first\:pt-2\.5,:where(.og-root) .not-first\:pt-2\.5 {
     &:not(*:first-child) {
       padding-top: calc(var(--spacing) * 2.5);
@@ -6912,6 +6929,11 @@
 :where(.og-root).group-aria-expanded\/select-trigger\:rotate-180,:where(.og-root) .group-aria-expanded\/select-trigger\:rotate-180 {
     &:is(:where(.group\/select-trigger)[aria-expanded="true"] *) {
       rotate: 180deg;
+    }
+  }
+:where(.og-root).group-data-below\/page\:overflow-y-hidden,:where(.og-root) .group-data-below\/page\:overflow-y-hidden {
+    &:is(:where(.group\/page)[data-below] *) {
+      overflow-y: hidden;
     }
   }
 :where(.og-root).group-data-\[active\=true\]\/nav-item\:opacity-100,:where(.og-root) .group-data-\[active\=true\]\/nav-item\:opacity-100 {
@@ -10182,6 +10204,11 @@
 :where(.og-root).motion-safe\:animate-og-tw-spin,:where(.og-root) .motion-safe\:animate-og-tw-spin {
     @media (prefers-reduced-motion: no-preference) {
       animation: og-spin 1s linear infinite;
+    }
+  }
+:where(.og-root).motion-safe\:scroll-smooth,:where(.og-root) .motion-safe\:scroll-smooth {
+    @media (prefers-reduced-motion: no-preference) {
+      scroll-behavior: smooth;
     }
   }
 :where(.og-root).motion-safe\:transition-\[left\,top\,width\,height\],:where(.og-root) .motion-safe\:transition-\[left\,top\,width\,height\] {

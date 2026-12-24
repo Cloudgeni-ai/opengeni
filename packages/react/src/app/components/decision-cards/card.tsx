@@ -116,7 +116,7 @@ function RequestMiddle(props: {
     <div
       aria-busy={state === "loading" ? "true" : undefined}
       className={cn(
-        "flex min-h-0 flex-1 flex-col items-start gap-3.5 overflow-y-auto overscroll-contain pt-3.5 pb-5",
+        "flex min-h-0 flex-1 flex-col items-start gap-3.5 overflow-y-auto overscroll-contain pt-3.5 pb-5 group-data-below/page:overflow-y-hidden",
         wide ? "px-7" : "px-5",
       )}
     >
@@ -393,7 +393,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
           <div
             ref={scroller}
             data-decision-card-scroller
-            className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [container-type:size]"
+            className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [container-type:size] group-data-below/page:overflow-y-hidden"
           >
             <DecisionCardBody
               card={card}
