@@ -1187,10 +1187,11 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       // Several changes to one field reach the provider as the last one.
       written.length = 0;
       const fieldId = left.fields.find(({ name }) => name === "pin")!.id;
-      // The first change's kind still holds, so "pin" is no longer the primary.
+      // The first change's kind still holds: a text field is no pick beside a concealed one.
       const retyped = [
         { fieldId, name: "pin", kind: "text", value: "2" },
         { fieldId, name: "pin", value: "3" },
+        { name: "code", kind: "concealed", value: "4" },
       ];
       expect(await refusal(update({ fields: retyped, primaryFieldName: "pin" }))).toEqual(primary);
       expect(written).toEqual([]);
@@ -1233,6 +1234,142 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       const added = { name: "password", kind: "concealed", value: "p" };
       expect(await refusal(twin("pin", [added]))).toEqual(primary);
       await twin("pin");
+    });
+
+    test("a connected item's primary field is the asked one, or the save says it is not", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const userId = `vault-provider-primary-${crypto.randomUUID()}`;
+      const access = await ensureManagedAccessForUser(db, {
+        userId,
+        email: `${userId}@example.test`,
+        name: "Provider primary",
+      });
+      const grant = access.workspaceGrants[0]!;
+      const context: VaultDbContext = {
+        kind: "subject",
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        subjectId: `user:${userId}`,
+      };
+      const fake = createFakeVaultProvider({
+        vaults: [{ externalVaultId: "host-rw", name: "Host RW", items: [] }],
+      });
+      let writes = 0;
+      const host: VaultProvider = {
+        ...fake,
+        writeItem: async (ctx, vaultRef, item) => {
+          writes += 1;
+          return await fake.writeItem(ctx, vaultRef, item);
+        },
+      };
+      const providers = createVaultProviderRegistry({ host: async () => host });
+      const service = createVaultService({ db, encryptionKey: null, providers });
+      const vault = await linkProviderVault(db, context, {
+        ownerKind: "workspace",
+        name: "Host RW",
+        source: "host",
+        providerVaultRef: "host-rw",
+        mode: "read_write",
+      });
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+      const actor = { grant, viaApiKey: false } as Parameters<typeof service.updateItem>[0];
+      type Item = Awaited<ReturnType<typeof service.createItem>>;
+      type Field = { name: string; kind: "text" | "concealed"; value: string };
+      const text = (name: string): Field => ({ name, kind: "text", value: "v" });
+      const concealed = (name: string): Field => ({ name, kind: "concealed", value: "v" });
+      let count = 0;
+      const create = (
+        fields: Field[],
+        primaryFieldName?: string,
+        type: "login" | "note" = "login",
+      ) =>
+        service.createItem(actor, grant.workspaceId, vault.id, {
+          type,
+          name: `Item ${(count += 1)}`,
+          fields,
+          ...(primaryFieldName ? { primaryFieldName } : {}),
+        });
+      const update = (item: Item, change: object) =>
+        service.updateItem(actor, grant.workspaceId, item.id, {
+          expectedGeneration: item.generation,
+          ...change,
+        });
+      const primaryOf = (item: Item) =>
+        item.fields.find(({ id }) => id === item.primaryFieldId)?.name;
+      const change = (item: Item, name: string, to: object) => ({
+        fieldId: item.fields.find((field) => field.name === name)!.id,
+        name,
+        ...to,
+      });
+      const failure = async (work: Promise<unknown>) => {
+        const error = await work.then(
+          () => null,
+          (thrown: unknown) => thrown,
+        );
+        if (!isVaultError(error)) throw new Error("the save did not fail");
+        return [error.code, error.details?.operation, error.details?.saved];
+      };
+      const refused = ["vault_operation_unsupported", "primaryFieldName", undefined];
+
+      // Without a field to pick by name or kind, the first one is the primary.
+      expect(primaryOf(await create([text("username")], "username", "note"))).toBe("username");
+      expect(await failure(create([text("a"), text("b")], "b", "note"))).toEqual(refused);
+      const token = await create([text("token"), concealed("pin")], "pin");
+      const left = await update(token, {
+        fields: [change(token, "pin", { remove: true })],
+        primaryFieldName: "token",
+      });
+      expect(primaryOf(left)).toBe("token");
+
+      // The primary stays through a new kind or name while no better pick appears.
+      const single = await create([concealed("pin")]);
+      const retyped = { fields: [change(single, "pin", { kind: "text", value: "2" })] };
+      expect(primaryOf(await update(single, { ...retyped, primaryFieldName: "pin" }))).toBe("pin");
+      const pair = async () => {
+        const pin = await create([concealed("pin")], "pin");
+        const both = await update(pin, { fields: [text("note 1"), concealed("code")] });
+        expect(primaryOf(both)).toBe("pin");
+        return both;
+      };
+      const stays = await pair();
+      const rename = (item: Item) =>
+        change(item, "pin", { name: "secret", value: "2" }) as { name: string };
+      const before = writes;
+      expect(
+        await failure(update(stays, { fields: [rename(stays)], primaryFieldName: "code" })),
+      ).toEqual(refused);
+      expect(
+        await failure(
+          update(stays, {
+            fields: [change(stays, "pin", { kind: "text", value: "2" })],
+            primaryFieldName: "pin",
+          }),
+        ),
+      ).toEqual(refused);
+      expect(writes).toBe(before);
+      const renamed = await update(stays, {
+        fields: [rename(stays)],
+        primaryFieldName: "secret",
+      });
+      expect(primaryOf(renamed)).toBe("secret");
+
+      // Whether a renamed field stays the primary is up to the provider's ids:
+      // the save goes through, and says when the choice did not.
+      const later = await create([text("code"), concealed("pin")], "pin");
+      const behind = await update(later, {
+        fields: [change(later, "code", { kind: "concealed", value: "3" })],
+        primaryFieldName: "pin",
+      });
+      const open = { fields: [rename(behind)], primaryFieldName: "code" };
+      expect(await failure(update(behind, open))).toEqual([
+        "provider_outcome_unknown",
+        "primaryFieldName",
+        true,
+      ]);
+      const saved = await service.getItem(actor, grant.workspaceId, behind.id);
+      expect(saved.fields.map(({ name }) => name)).toEqual(["code", "secret"]);
+      expect(primaryOf(saved)).toBe("secret");
     });
   },
 );

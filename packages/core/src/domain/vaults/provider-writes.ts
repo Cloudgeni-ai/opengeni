@@ -18,6 +18,7 @@ import {
   type Database,
   type VaultDbContext,
   type VaultFieldRow,
+  type VaultItemRow,
   type VaultRow,
 } from "@opengeni/db";
 import {
@@ -39,7 +40,7 @@ import {
 } from "./mapping";
 import { vaultErrorCodeForProvider } from "./provider-registry";
 import {
-  providerPrimaryFieldId,
+  mirroredPrimaryFieldId,
   storableProviderRef,
   storableVersion,
   syncLinkedProviderVault,
@@ -254,32 +255,51 @@ export function refuseHostedOnlyChanges(
       }
     },
   );
-  const picked = (from: ReadonlyMap<string, { name: string; kind: VaultFieldKind }>) =>
-    providerPrimaryFieldId({
-      type,
-      fields: [...from].map(([externalFieldId, field]) => ({ externalFieldId, ...field })),
-    });
-  // The mirror keeps an item's primary field when same-named fields come in
-  // another order, so it stays while this save changes neither it nor the pick.
-  const mirrored = existing?.fields.find(({ id }) => id === existing.primaryFieldId);
-  const kept = mirrored && fields.get(mirrored.id);
-  let primary = picked(fields);
-  if (
-    mirrored &&
-    kept?.kind === mirrored.kind &&
-    secretNameKey(kept.name) === secretNameKey(mirrored.name) &&
-    primary === picked(new Map(existing!.fields.map((field) => [field.id, field])))
-  ) {
-    primary = mirrored.id;
-  }
+  const item = {
+    type,
+    fields: [...fields].map(([externalFieldId, field]) => ({ externalFieldId, ...field })),
+  };
+  const previous = existing?.primaryFieldId ?? null;
+  const primary = mirroredPrimaryFieldId(item, previous);
   const name = primary === null ? undefined : fields.get(primary)?.name;
-  if (name === undefined || secretNameKey(name) !== secretNameKey(change.primaryFieldName)) {
+  const names = [name];
+  // Some providers list a renamed field as a new one, which then isn't the primary's successor.
+  const before = existing?.fields.find(({ id }) => id === previous)?.name;
+  if (previous !== null && before !== undefined && fields.get(previous)?.name !== before) {
+    const renewed = mirroredPrimaryFieldId(item, null);
+    if (renewed !== null) names.push(fields.get(renewed)?.name);
+  }
+  const asked = secretNameKey(change.primaryFieldName);
+  if (!names.some((possible) => possible !== undefined && secretNameKey(possible) === asked)) {
     throw new VaultError(
       "vault_operation_unsupported",
       `${vault.name} is a connected password manager, so the item's primary field can't be chosen${name === undefined ? "" : `: it is ${name}`}. Nothing was saved: leave the primary field out, and name the field in the reference instead.`,
       { operation: "primaryFieldName", vaultId: vault.id },
     );
   }
+}
+
+/**
+ * Says so when a saved item ended up with another primary field than the one
+ * asked for, which only the provider's own listing can settle in some saves.
+ */
+export function assertPrimaryFieldKept(
+  vault: VaultRow,
+  item: Pick<VaultItemRow, "id" | "name" | "primaryFieldId" | "fields">,
+  primaryFieldName: string | undefined,
+): void {
+  if (primaryFieldName === undefined) return;
+  const asked = item.fields.find(
+    ({ name }) => secretNameKey(name) === secretNameKey(primaryFieldName),
+  );
+  // A field the provider lists under a name of its own can't be compared.
+  if (!asked || asked.id === item.primaryFieldId) return;
+  const primary = item.fields.find(({ id }) => id === item.primaryFieldId);
+  throw new VaultError(
+    "provider_outcome_unknown",
+    `Saved ${item.name} in ${vault.name}, but its primary field is ${primary?.name ?? "not set"}, not ${asked.name}: a connected password manager has no place for that choice. Do not save it again; name the field in the reference instead.`,
+    { saved: true, operation: "primaryFieldName", vaultId: vault.id, itemId: item.id },
+  );
 }
 
 /** Refuses a provider operation Opengeni never performs, with the reason. */

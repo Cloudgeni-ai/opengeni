@@ -274,6 +274,44 @@ export function providerPrimaryFieldId(
   return candidates.find((field) => field.kind === "concealed")?.externalFieldId ?? null;
 }
 
+/** A name key without its trailing numbers, as `pin` of `pin (2)`. */
+function nameStem(name: string): string {
+  let stem = nameKey(name);
+  for (;;) {
+    const shorter = stem.replace(/ (?:\([0-9]*\)?)?$/u, "");
+    if (shorter === stem) return stem;
+    stem = shorter;
+  }
+}
+
+/**
+ * The primary field `upsert_provider_vault_items` (migration 2181) stores for
+ * an item listed with these fields, whose primary field was `previous`.
+ */
+export function mirroredPrimaryFieldId(
+  item: Pick<ProviderItemMeta, "type" | "fields">,
+  previous: string | null,
+): string | null {
+  const ref = providerPrimaryFieldId(item);
+  const typeDefault = VAULT_DEFAULT_PRIMARY_FIELD[item.type]?.toLowerCase();
+  const picked =
+    item.fields.find((field) => field.externalFieldId === ref) ??
+    item.fields.find((field) => nameKey(field.name) === typeDefault) ??
+    item.fields.find((field) => field.kind !== "text") ??
+    item.fields[0];
+  const current = item.fields.find((field) => field.externalFieldId === previous);
+  if (!picked || !current) return picked?.externalFieldId ?? null;
+  const stem = nameStem(picked.name);
+  const sameName =
+    nameStem(current.name) === stem && (current.kind === "totp") === (picked.kind === "totp");
+  const sameKind =
+    current.kind === picked.kind ||
+    (current.kind !== "text" && picked.kind !== "text" && picked.externalFieldId !== ref);
+  const pickedByName =
+    stem === typeDefault || (PRIMARY_FIELD_FALLBACK as readonly string[]).includes(stem);
+  return (sameName || (sameKind && !pickedByName) ? current : picked).externalFieldId;
+}
+
 /**
  * Deterministic mirror projection. Items are ordered by provider name then
  * external id before de-duplication, so the same provider state always yields

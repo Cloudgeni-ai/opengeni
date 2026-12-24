@@ -406,7 +406,10 @@ anything is written. With `provider_conflict`:
 
 With `vault_operation_unsupported`, and `details.operation` naming the part:
 an expiry date (`expiresAt`), and a `primaryFieldName` other than the field a
-reference without a field already reads. Only Opengeni vaults store these.
+reference without a field reads after the save. Only Opengeni vaults store
+these. When only the provider's own listing settles which field that is, as
+after some renames, the save goes through; if it is another field, it fails
+with `provider_outcome_unknown` and `details.saved: true`.
 
 PostgreSQL cannot store the NUL character or half of an emoji. Where a
 provider sends one, the mirrored name, website or passkey user name shows `�`
