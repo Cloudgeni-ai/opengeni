@@ -31,16 +31,32 @@ export function usedBrowser(workspaceId: string, browserSessionId: string): Used
   };
 }
 
-/** The browsers whose windows are on this desktop now. */
+/** The browsers whose windows can be on this desktop now: every one on its
+ * machine, also when another computer session or none is linked to it. Only a
+ * headless or offscreen one has no window; one whose controller doesn't say may
+ * have one. */
 export function browsersOnComputer(workspaceId: string, computerSessionId: string): UsedBrowsers {
   return {
     workspaceId,
     browsers: and(
-      eq(schema.browserSessions.linkedComputerSessionId, computerSessionId),
       eq(schema.browserSessions.placementKind, "connected_machine"),
       eq(schema.browserSessions.lifecycle, "active"),
+      sql`browser_sessions.connected_sandbox_id = (
+        select computer.connected_sandbox_id from computer_sessions computer
+        where computer.workspace_id = ${workspaceId} and computer.id = ${computerSessionId}::uuid)`,
+      sql`(browser_sessions.linked_computer_session_id is not null
+        or (not browser_sessions.headless
+          and browser_sessions.display is distinct from 'offscreen'))`,
     )!,
   };
+}
+
+/** Lock the browsers in one order, so two uses of a desktop never deadlock. */
+async function lockUsedBrowsers(tx: Database, used: UsedBrowsers): Promise<void> {
+  await tx.execute(sql`
+    select browser_sessions.id from browser_sessions
+    where browser_sessions.workspace_id = ${used.workspaceId} and ${used.browsers}
+    order by browser_sessions.id for update`);
 }
 
 /**
@@ -92,6 +108,7 @@ export async function useBrowsersOnComputer(
   used: UsedBrowsers,
   input: InteractionUse & { at: Date; linkChat: boolean },
 ): Promise<void> {
+  await lockUsedBrowsers(tx, used);
   await tx
     .update(schema.browserSessions)
     .set({
@@ -117,10 +134,14 @@ export async function recordBrowserSignIn(
     "browserSessionId" in input
       ? usedBrowser(input.workspaceId, input.browserSessionId)
       : browsersOnComputer(input.workspaceId, input.computerSessionId);
-  await withRlsContext(db, input, async (scopedDb) => {
-    await scopedDb
-      .update(schema.browserSessions)
-      .set({ personLastUsedAt: new Date() })
-      .where(and(eq(schema.browserSessions.workspaceId, used.workspaceId), used.browsers));
-  });
+  await withRlsContext(db, input, async (scopedDb) =>
+    scopedDb.transaction(async (txRaw) => {
+      const tx = txRaw as unknown as Database;
+      await lockUsedBrowsers(tx, used);
+      await tx
+        .update(schema.browserSessions)
+        .set({ personLastUsedAt: new Date() })
+        .where(and(eq(schema.browserSessions.workspaceId, used.workspaceId), used.browsers));
+    }),
+  );
 }

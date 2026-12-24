@@ -2696,9 +2696,11 @@ When it is on, the control worker's browser maintenance (every 15 minutes)
 ends a browser that nobody has used for that many days, if all of this holds:
 
 - an agent opened it, and nobody but agents ever used, watched, stopped or
-  answered for it, also not through the desktop its window is on. An app or API
-  key counts as a person, because its purpose is unknown. Someone who sits at
-  the machine itself is not seen;
+  answered for it, also not through the desktop its window is on. Using a
+  machine's desktop counts for every browser there that can have a window. An
+  app or API key counts as a person, because its purpose is unknown. Someone who
+  sits at the machine itself, or uses its desktop from another workspace, is not
+  seen;
 - it does not work from a saved identity, no sign-in run was made in it, and no
   agent used a saved password or passkey in it. An agent that signed in any
   other way is not seen;

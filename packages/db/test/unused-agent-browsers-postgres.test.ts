@@ -16,6 +16,7 @@ import {
   endUnusedAgentBrowser,
   getBrowserSession,
   getUnusedBrowserRemovalMessage,
+  listBrowserSessions,
   listUnusedAgentBrowsers,
   prepareBrowserSessionCreate,
   prepareBrowserSessionEnd,
@@ -28,6 +29,8 @@ import {
   touchComputerSessionController,
   unusedAgentBrowserCleanupAvailable,
 } from "../src";
+import { linkUsingChat, lockChatToLink, usedBrowser } from "../src/browser-sessions/use";
+import { withRlsContext } from "../src/database";
 
 const DAY = 24 * 60 * 60;
 const idleSeconds = 30 * DAY;
@@ -102,7 +105,10 @@ async function browser(
   input: {
     actorSubjectId?: string;
     sessionId?: string;
+    /** Its window is linked to this desktop. */
     computer?: Awaited<ReturnType<typeof computer>>;
+    /** It runs on this machine, linked to no desktop. */
+    on?: { sandboxId: string; headless?: boolean; display?: "window" | "offscreen" };
   } = {},
 ) {
   const operationId = crypto.randomUUID();
@@ -116,11 +122,11 @@ async function browser(
     initialUrl: "https://example.com/",
     placement: {
       kind: "connected_machine",
-      sandboxId: input.computer?.sandboxId ?? crypto.randomUUID(),
+      sandboxId: input.computer?.sandboxId ?? input.on?.sandboxId ?? crypto.randomUUID(),
     },
     driverId: "opengeni.cdp.v1",
     engine: "chromium",
-    headless: !input.computer,
+    headless: !input.computer && (input.on?.headless ?? !input.on),
     linkedComputerSessionId: input.computer?.computerSessionId ?? null,
     identityId: null,
     baseRevisionId: null,
@@ -139,6 +145,7 @@ async function browser(
     browserSessionId,
     controller: { controllerId: "browserd:test", controllerGeneration, placementInstanceId: "m" },
     engineVersion: "151.0.7922.108",
+    ...(input.on?.display ? { display: input.on.display } : {}),
   });
   await age(browserSessionId);
   return {
@@ -150,9 +157,8 @@ async function browser(
 }
 
 /** The desktop of a machine, that a browser's window can be on. */
-async function computer(scope: Scope) {
+async function computer(scope: Scope, sandboxId: string = crypto.randomUUID()) {
   const operationId = crypto.randomUUID();
-  const sandboxId = crypto.randomUUID();
   const { session } = await prepareComputerSessionCreate(client.db, {
     accountId: scope.accountId,
     workspaceId: scope.workspaceId,
@@ -375,6 +381,71 @@ describe("agents' unused browsers", () => {
     expect(await listed(elsewhere.browserSessionId)).toBe(true);
   }, 120_000);
 
+  test("using a machine's desktop uses every browser there that can have a window", async () => {
+    if (!shared) return;
+    const scope = await fixture();
+    const desktop = await computer(scope);
+    const { sandboxId } = desktop;
+    // A person may type into any of these windows.
+    const windows = [
+      await browser(scope, { on: { sandboxId, display: "window" } }),
+      await browser(scope, { on: { sandboxId } }),
+      await browser(scope, { computer: await computer(scope, sandboxId) }),
+    ];
+    const without = [
+      await browser(scope, { on: { sandboxId, display: "offscreen" } }),
+      await browser(scope, { on: { sandboxId, headless: true } }),
+      await browser(scope, { on: { sandboxId: crypto.randomUUID(), display: "window" } }),
+    ];
+    const kept = async (targets: typeof windows) =>
+      await Promise.all(targets.map(async (target) => !(await listed(target.browserSessionId))));
+
+    await touchComputerSessionController(client.db, desktop);
+    expect(await kept(windows)).toEqual([true, true, true]);
+    for (const target of windows) await age(target.browserSessionId);
+    expect(await kept(windows)).toEqual([false, false, false]);
+
+    await touchComputerSessionController(client.db, { ...desktop, usedByPerson: true });
+    for (const target of windows) await age(target.browserSessionId);
+    expect(await kept(windows)).toEqual([true, true, true]);
+    expect(await kept(without)).toEqual([false, false, false]);
+  }, 120_000);
+
+  test("two uses of a desktop lock its browsers in one order", async () => {
+    if (!shared) return;
+    const scope = await fixture();
+    const desktop = await computer(scope);
+    const [low, high] = [
+      await browser(scope, { computer: desktop }),
+      await browser(scope, { computer: desktop }),
+    ]
+      .map((each) => each.browserSessionId)
+      .sort() as [string, string];
+    const uses = [
+      () => touchComputerSessionController(client.db, { ...desktop, usedByPerson: true }),
+      () =>
+        recordBrowserSignIn(client.db, {
+          accountId: desktop.accountId,
+          workspaceId: desktop.workspaceId,
+          computerSessionId: desktop.computerSessionId,
+        }),
+    ];
+    for (const use of uses) {
+      // Without an order the use would reach the higher one first.
+      await age(high, 50);
+      await age(low, 40);
+      let using!: Promise<unknown>;
+      await shared.admin.begin(async (tx) => {
+        await tx`select id from browser_sessions where id = ${low} for update`;
+        using = use();
+        using.catch(() => undefined);
+        await Bun.sleep(500);
+        await tx`select id from browser_sessions where id = ${high} for update`;
+      });
+      await using;
+    }
+  }, 60_000);
+
   test("a saved login used in it, or on its desktop, keeps it", async () => {
     if (!shared) return;
     const scope = await fixture();
@@ -425,6 +496,13 @@ describe("agents' unused browsers", () => {
       { session_id: scope.sessionId, relationship: "created" },
       { session_id: other, relationship: "using" },
     ]);
+    // It isn't among the browsers of the chat that only used it.
+    const browsersOf = async (associatedSessionId: string) =>
+      (await listBrowserSessions(client.db, { ...target, associatedSessionId })).sessions.map(
+        (session) => session.id,
+      );
+    expect(await browsersOf(other)).toEqual([]);
+    expect(await browsersOf(scope.sessionId)).toEqual([target.browserSessionId]);
     // What a caller sees of the browser stays as it was.
     expect((await getBrowserSession(client.db, target)).associations).toEqual(shown);
 
@@ -433,6 +511,27 @@ describe("agents' unused browsers", () => {
     await archive(other);
     expect(await endUnusedAgentBrowser(client.db, target, { idleSeconds })).toBe(true);
   }, 120_000);
+
+  test("a chat is linked only to a browser on a machine", async () => {
+    if (!shared) return;
+    const scope = await fixture();
+    const target = await browser(scope);
+    await shared.admin`update browser_sessions
+      set placement_kind = 'external_provider', connected_sandbox_id = null,
+        external_provider_id = 'provider', external_placement_id = 'placement',
+        controller_host_sandbox_group_id = gen_random_uuid()
+      where id = ${target.browserSessionId}`;
+    const usingChat = { sessionId: await chat(scope), actorSubjectId: AGENT };
+    const used = usedBrowser(target.workspaceId, target.browserSessionId);
+    await withRlsContext(client.db, target, async (db) => {
+      expect(await lockChatToLink(db, used, { usingChat })).toBe(false);
+      await linkUsingChat(db, used, usingChat);
+    });
+    expect(
+      await shared.admin`select relationship from browser_session_associations
+        where browser_session_id = ${target.browserSessionId}`,
+    ).toMatchObject([{ relationship: "created" }]);
+  }, 60_000);
 
   test("linking a chat never deadlocks with work that holds the chat and then its browser", async () => {
     if (!shared) return;
