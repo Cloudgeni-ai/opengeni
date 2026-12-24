@@ -172,7 +172,7 @@ const DELIVERY_KIND = /^(e?mail|sms|text|push|whatsapp|voice|in[ _-]?app|none)$/
 const DESTINATION_FIELD =
   /^((to)?(chat|space|room|conversation|session|user|phone|phonenumber)(id|name)?s?|tonumbers?|(to)?receive(r|rid|id)s?)$/;
 /** Who a file or record is shared with, and what they may do with it. */
-const SHARE_FIELD = /^(type|role|domain|allowfilediscovery)$/;
+const SHARE_FIELD = /^(type|roles?|scope|domain|allowfilediscovery)$/;
 /** What a public reply says and answers. */
 const PUBLIC_REPLY_FIELD = /^(text|inreplytoid)$/;
 /** What the people named are sent or invited to. */
@@ -216,9 +216,14 @@ const MESSAGE_VERB = /^(push|broadcast|post|create)$/;
 const ABOUT_MESSAGES = /^(templates?|rules?|filters?|folders?|commit|drafts?|queues?|schemas?)$/;
 /** "create notification channel", "create message batch": sets something up without sending it. */
 const SETS_UP =
-  /(^| )create( .*)? notifications? .|(^| )create .+ notifications?$|(^| )create( .*)? (message|sms|dm)s? (thread|batch|campaign)(e?s)?$|(^| )notifications? (channel|polic(y|ie)|subscription|setting|preference|config(uration)?)s?$/;
+  /(^| )create alert notifications?$|(^| )create( .*)? (message|sms|dm)s? (thread|batch|campaign)(e?s)?$|(^| )notifications? (channel|polic(y|ie)|subscription|setting|preference|config(uration)?)s?$/;
 /** The values a template is filled with. They're content, even when one is an address. */
 const TEMPLATE = /^(dynamic)?template(model|data|variables)$/;
+
+/** Microsoft Graph's "chats_createmessages": posts at once, unlike "me_createmessages", which saves a draft. */
+const POSTS_TO_CHAT = /(^| )(chats|channels)( .*)? create(messages|replies)$/;
+/** Microsoft Graph's sharing of a file: "drives_…_createlink", "drives_…_invite". */
+const SHARES_FILE = /(^| )drives .*(createlink|create link|invite)$/;
 
 type ToolReach = {
   sends: boolean;
@@ -247,6 +252,7 @@ function toolReach(toolName: string): ToolReach {
     sends:
       replies ||
       has(/^sendmail$/) ||
+      POSTS_TO_CHAT.test(phrase) ||
       (answers && message && has(/^forward$/)) ||
       (has(/^(message|sms|dm|notification)s?$/) &&
         has(MESSAGE_VERB) &&
@@ -255,7 +261,7 @@ function toolReach(toolName: string): ToolReach {
         !has(/^(update|edit|delete|remove|get|list|read|search)$/)) ||
       (send && (message || !(has(NOT_A_MESSAGE) || SERVER_REQUEST.test(phrase)))),
     invites: has(/^(invite|event|meeting|calendar)s?$/),
-    shares: has(/^(permission|share|sharing|collaborator)s?$/),
+    shares: has(/^(permission|share|sharing|collaborator)s?$/) || SHARES_FILE.test(phrase),
     postsReply: /(^| )post reply( |$)/.test(phrase),
     replies,
     repliesToAll,

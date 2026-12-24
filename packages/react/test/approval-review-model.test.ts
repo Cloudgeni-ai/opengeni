@@ -510,7 +510,7 @@ test("what a call's ids reach is shown, and what couldn't be loaded withholds Ap
   for (const [tool, label] of [
     ["delete_event", "Event"],
     ["me_messages_message_send", "Recipients"],
-    ["chats_chat_createmessages", "Chat members"],
+    ["chats_createmessages", "Chat members"],
   ] as const)
     expect(shown(reaching(tool, {}, [], [label]))).toEqual({
       facts: [],
@@ -579,6 +579,41 @@ test("a template's values are content, never who the email reaches", () => {
     complete: false,
   });
   expect(reach({ template_id: "1", template_data: { user_id: "5" } }).complete).toBe(false);
+});
+
+test("Microsoft's own tool names show where a message goes and who a file is shared with", () => {
+  const api = { kind: "api" } as Parameters<typeof toolReviewFields>[1];
+  const reach = (tool: string, args: unknown) => approvalReach(saved(tool, args, api), t);
+  const values = (tool: string, args: unknown) =>
+    reach(tool, args).facts.flatMap((fact) => fact.values);
+  const body = { body: { content: "Hi" } };
+  const channel = { "team-id": "team-1", "channel-id": "channel-1" };
+  expect(values("chats_createmessages", { path: { "chat-id": "19:x" }, body })).toContain("19:x");
+  for (const tool of ["teams_channels_createmessages", "teams_channels_messages_createreplies"])
+    expect(values(tool, { path: channel, body })).toEqual(
+      expect.arrayContaining(["team-1", "channel-1"]),
+    );
+  expect(reach("chats_createmessages", { body }).complete).toBe(false);
+  // These save a draft, so nobody is reached yet.
+  for (const tool of ["me_createmessages", "me_messages_message_createreply"])
+    expect([tool, reach(tool, { body: { subject: "Hi" } }).complete]).toEqual([tool, true]);
+  expect(
+    values("drives_items_invite", {
+      body: { recipients: [{ email: "eva@example.com" }], roles: ["write"] },
+    }),
+  ).toEqual(expect.arrayContaining(["eva@example.com", "write"]));
+  expect(values("drives_items_createlink", { body: { type: "edit", scope: "anonymous" } })).toEqual(
+    expect.arrayContaining(["edit", "anonymous"]),
+  );
+});
+
+test("a notification created for a person shows that person", () => {
+  for (const tool of ["create_push_notification", "create_notification_for_user"])
+    expect(
+      approvalReach(saved(tool, { user_id: "U1", title: "Hi" }), t).facts.flatMap(
+        (fact) => fact.values,
+      ),
+    ).toContain("U1");
 });
 
 test("a meeting's times read as dates in the event's own zone", () => {
