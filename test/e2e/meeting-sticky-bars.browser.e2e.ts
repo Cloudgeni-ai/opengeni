@@ -60,8 +60,9 @@ describe("a meeting's sticky bars", () => {
     });
     await page.goto(
       `${url}?scroller=${options.scroller ?? "padded"}&theme=${options.theme ?? "light"}`,
+      { timeout: 90_000 },
     );
-    await page.getByRole("button", { name: "Transcribe again" }).waitFor({ timeout: 90_000 });
+    await loaded(page);
     // The host's floating button and the text caret are no part of the page.
     await page.addStyleTag({
       content: "[data-host-floating]{display:none!important} *{caret-color:transparent!important}",
@@ -69,7 +70,40 @@ describe("a meeting's sticky bars", () => {
     return page;
   }
 
+  /**
+   * The meeting, its notes, transcript, pictures, audio and models are separate
+   * requests, so one part on the page doesn't mean that the others are. Each
+   * that is still to come would move what a test measures.
+   */
+  async function loaded(page: Page): Promise<void> {
+    const card = page.locator('[data-slot="detail-aside"]');
+    for (const part of [
+      page.locator('.sticky input[type="range"]'),
+      page.locator('[data-meeting-tab="summary"]'),
+      page.locator('form:has([data-og-sticky-edge="bottom"])'),
+      card.locator("img").first(),
+      card.getByText("Tomas Eriksen", { exact: true }).first(),
+      // The version's line has the model's id until the models are there.
+      card.getByText("Scribe v2"),
+      card.getByRole("button", { name: "Transcribe again" }),
+    ]) {
+      await part.waitFor({ timeout: 90_000 });
+    }
+    await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+  }
+
+  /** Pictures load when they come into view: waits for those that are. */
+  const picturesShown = (page: Page) =>
+    page.waitForFunction(() =>
+      [...document.images].every((image) => {
+        const { width, top, bottom } = image.getBoundingClientRect();
+        const inView = width > 0 && bottom > 0 && top < window.innerHeight;
+        return !inView || (image.complete && image.naturalWidth > 0);
+      }),
+    );
+
   async function pixels(page: Page): Promise<Pixels> {
+    await picturesShown(page);
     const png = (await page.screenshot({ animations: "disabled" })).toString("base64");
     const decoded = await decoder.evaluate(async (source) => {
       const image = new Image();
@@ -90,14 +124,24 @@ describe("a meeting's sticky bars", () => {
     return { ...decoded, data: Buffer.from(decoded.data, "base64") };
   }
 
-  /** Scrolls to `part` of the way down (0 to 1), and then `past` px further. */
+  /**
+   * Scrolls to `part` of the way down (0 to 1), and then `past` px further.
+   * Again if the page changed height meanwhile, so it ends up where it was asked.
+   */
   const scrollTo = (page: Page, part: number, past = 0) =>
     page.evaluate(
-      (to) => {
+      async (to) => {
         const frame = document.querySelector("[data-host-scroll-frame]")!;
         const scroller =
           getComputedStyle(frame).overflowY === "auto" ? frame : document.scrollingElement!;
-        scroller.scrollTop = to.part * (scroller.scrollHeight - scroller.clientHeight) + to.past;
+        const twoFrames = () =>
+          new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        let height: number;
+        do {
+          height = scroller.scrollHeight;
+          scroller.scrollTop = to.part * (height - scroller.clientHeight) + to.past;
+          await twoFrames();
+        } while (scroller.scrollHeight !== height);
       },
       { part, past },
     );
