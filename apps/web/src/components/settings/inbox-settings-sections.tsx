@@ -5,12 +5,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { useDecisionCards } from "@opengeni/react/app/lib/inbox";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { ChoiceCard, ChoiceCards } from "@opengeni/react/ui/choice-cards";
 import { Section } from "@opengeni/react/ui/section";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { Switch } from "@opengeni/react/ui/switch";
+import { CardKeeperRow } from "./card-keeper-row";
 
 /** The id the Inbox page's settings icon opens Preferences at. */
 export const INBOX_SETTINGS_ANCHOR = "inbox";
@@ -53,6 +55,7 @@ export function InboxSettingsSections({
   const [settings, setSettings] = useState<InboxSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const members = useMemberNotifications(workspaceId);
+  const cards = useDecisionCards().stack?.enabled === true;
   const sectionRef = useRef<HTMLElement>(null);
   const loaded = settings !== null;
   useLayoutEffect(() => {
@@ -102,6 +105,7 @@ export function InboxSettingsSections({
           <SkeletonRows count={3} />
         ) : (
           <SettingRowGroup>
+            <CardKeeperRow workspaceId={workspaceId} />
             <SettingRow
               label="Paused goals"
               description="When an agent pauses a goal it's working on for you. Off keeps them in their sessions only."
@@ -153,7 +157,11 @@ export function InboxSettingsSections({
       </Section>
       <Section
         title="What agents can do in your inbox"
-        description="Agents never answer or approve for you. This decides what they may see, snooze and clear."
+        description={
+          cards
+            ? "Agents never approve for you, and answer a card only with what you told them. This decides what else they may see, snooze and clear."
+            : "Agents never answer or approve for you. This decides what they may see, snooze and clear."
+        }
       >
         {settings === null ? (
           <SkeletonRows count={3} />

@@ -64,7 +64,13 @@ import {
   sentThinkingFingerprints,
   withReplayTransformations,
 } from "./anthropic-messages/thinking-replay";
-import { type Json, type Message, object, text } from "./anthropic-messages/values";
+import {
+  type Json,
+  type Message,
+  object,
+  text,
+  toolArgumentsObject,
+} from "./anthropic-messages/values";
 import { AnthropicRequestError } from "./anthropic-request-error";
 import {
   ANTHROPIC_IMAGE_MAX_ENCODED_BYTES,
@@ -704,7 +710,7 @@ export class AnthropicMessagesModel implements Model {
     partial.blocks = blocks;
     let message: Json | undefined;
     let finalDelta = false;
-    let invalidToolInput = false;
+    let invalidServerToolInput = false;
     for await (const event of anthropicSse(
       response.body,
       this.provider.anthropic?.streamIdleTimeoutMs ?? 600000,
@@ -871,17 +877,16 @@ export class AnthropicMessagesModel implements Model {
           const state = blocks.get(event.index);
           if (!state || state.stopped)
             throw new AnthropicProtocolError("Invalid Claude block stop");
-          if (
-            (state.block.type === "tool_use" || state.block.type === "server_tool_use") &&
-            state.json
-          ) {
+          const { type } = state.block;
+          if ((type === "tool_use" || type === "server_tool_use") && state.json) {
+            const input = toolArgumentsObject(state.json);
+            if (input) state.block.input = input;
+            // Arguments that are no JSON object stay as Claude wrote them: the
+            // tool step answers such a call with an error, as on every provider.
+            else if (type === "tool_use") state.block.input = state.json;
             // Input cut off by the output limit is not whole JSON. The stop
             // reason that says so comes later, so message_stop decides.
-            try {
-              state.block.input = object(JSON.parse(state.json));
-            } catch {
-              invalidToolInput = true;
-            }
+            else invalidServerToolInput = true;
           }
           state.stopped = true;
           break;
@@ -926,7 +931,7 @@ export class AnthropicMessagesModel implements Model {
             .sort(([a], [b]) => a - b)
             .map(([, state]) => state.block);
           this.acceptedApiKey(response);
-          if (invalidToolInput) {
+          if (invalidServerToolInput) {
             const requestId = response.headers.get("request-id");
             throw new AnthropicProtocolError(
               message.stop_reason === "max_tokens"

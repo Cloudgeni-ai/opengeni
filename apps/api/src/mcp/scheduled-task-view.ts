@@ -5,6 +5,7 @@ import type {
   ScheduledTaskScheduleSpec,
   ToolRef,
 } from "@opengeni/contracts";
+import { SCHEDULED_TASK_INTERRUPT } from "./scheduled-task-input";
 import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
 
 export const SCHEDULED_TASK_MCP_MAX_BYTES = 64 * 1024;
@@ -371,7 +372,7 @@ export function scheduledTaskMcpSummary(task: ScheduledTask) {
     status: task.status,
     schedule: schedule.schedule,
     runMode: task.runMode,
-    overlapPolicy: task.overlapPolicy,
+    overlapPolicy: task.steersAnyTurn ? SCHEDULED_TASK_INTERRUPT : task.overlapPolicy,
     action:
       action.kind === "agent_turn"
         ? { kind: "agent_turn" as const }

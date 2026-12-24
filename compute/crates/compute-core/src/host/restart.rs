@@ -51,6 +51,7 @@ impl Host {
                     out.push(Action::Cancel {
                         sandbox: id,
                         op: flight.op,
+                        gives_way: false,
                     });
                 }
             }

@@ -3,11 +3,12 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::time::Duration;
 
 use crate::ids::{BalloonRequest, CacheId, HoldId, LoanId, OpId, SandboxId, ShrinkRequest};
 use crate::level::{Level, Priority, State, Step};
 use crate::policy::{HostPolicy, PolicyError, SleepPolicy};
-use crate::sandbox::{InFlight, QueueKey, Sandbox, Wake};
+use crate::sandbox::{GaveWay, InFlight, QueueKey, Sandbox, Wake};
 use crate::time::At;
 
 mod admission;
@@ -124,6 +125,9 @@ pub enum Input {
         key: SandboxId,
         /// What it waits for.
         disk: DiskSpace,
+        /// Whether it is for a new sandbox, which another host could take
+        /// instead: it then leaves a starving checkpoint its room.
+        create: bool,
     },
     /// Something the host keeps on local disk only to go faster, such as
     /// a template or a cached image, that nothing uses now: removing it
@@ -152,7 +156,10 @@ pub enum Input {
     /// while it sleeps with no VM: counted as disk relief while its copy
     /// is archived in object storage and it is idle (see
     /// [`Host::reclaimable_disk`]). Forgotten when it wakes or its copy
-    /// goes, until measured again.
+    /// goes, until measured again. While a checkpoint runs, that copy is
+    /// the clone of its disk, which holds alone what its guest wrote over
+    /// since: an estimate will do, since only a disk reading taken after
+    /// the clone went lets anything in.
     LocalCopy {
         /// The sandbox.
         sandbox: SandboxId,
@@ -561,6 +568,10 @@ pub enum Action {
         sandbox: SandboxId,
         /// The op to cancel.
         op: OpId,
+        /// Whether work waits for the disk it frees, a checkpoint that
+        /// gives way: the blocks of its clone must then be free before it
+        /// finishes, whatever still has the clone open.
+        gives_way: bool,
     },
     /// Delete the sandbox's VM and local state, after any step still running
     /// for it has ended.
@@ -704,6 +715,18 @@ pub enum Notice {
     /// with [`Input::PausedForMemory`], so the sandbox still wakes by
     /// itself.
     PausedForMemory(Option<u64>),
+    /// The sandbox runs, and its checkpoint is late: overdue by as long as
+    /// it may take to come due at all, so losing the host would cost twice
+    /// what it should. Told as that comes and each time its checkpoint
+    /// gives way after, until one is done.
+    CheckpointLate {
+        /// How long it has been due.
+        overdue: Duration,
+        /// How many of its checkpoints gave way since the last one done.
+        gave_way: u32,
+        /// What the last of them gave way to.
+        to: Option<GaveWay>,
+    },
 }
 
 /// The decision core for one host.
@@ -767,7 +790,7 @@ pub struct Host {
     /// Things kept on local disk only to go faster; see [`Input::Cache`].
     caches: HashMap<CacheId, disk::Cache>,
     /// Local disk that work waits for; see [`Input::Wants`].
-    wants: HashMap<SandboxId, DiskSpace>,
+    wants: HashMap<SandboxId, disk::Want>,
     /// Whether it decides nothing of its own; see [`Host::suspend`].
     suspended: bool,
     /// Local disk that work outside any step may still write; see
@@ -1183,6 +1206,12 @@ impl Host {
             return;
         };
         slot.in_flight = None;
+        if flight.step == Step::Checkpoint {
+            // Its clone went, and with it what that held alone, which only
+            // the next reading shows.
+            let clone = core::mem::take(&mut slot.local_disk.copy);
+            self.disk_freed = self.disk_freed.add(clone);
+        }
         if flight.throttled {
             self.in_flight[flight.step.index()] -= 1;
         }
@@ -1332,6 +1361,7 @@ impl Host {
                 out.push(Action::Cancel {
                     sandbox: id,
                     op: flight.op,
+                    gives_way: false,
                 });
             }
         }
@@ -1389,6 +1419,7 @@ impl Host {
         slot.expire_holds(now);
         self.settle_squeeze(id, out);
         self.settle_restart(id, out);
+        self.settle_checkpoint(id, now, out);
         let Some(slot) = self.sandboxes.get_mut(&id) else {
             return;
         };
@@ -1427,6 +1458,7 @@ impl Host {
                 out.push(Action::Cancel {
                     sandbox: id,
                     op: flight.op,
+                    gives_way: false,
                 });
             }
         } else if let Some(flight) = &mut slot.in_flight
@@ -1448,6 +1480,7 @@ impl Host {
             out.push(Action::Cancel {
                 sandbox: id,
                 op: flight.op,
+                gives_way: false,
             });
         }
         let wanted = slot
@@ -1492,13 +1525,13 @@ impl Host {
     /// [`crate::Admission`]. Returns whether other sandboxes must be
     /// reconciled because of it.
     fn admit(&mut self, now: At, out: &mut Vec<Action>) -> bool {
-        let mut left = self.left();
+        let mut left = self.left(now);
         let mut changed = false;
         for step in Step::ALL {
             if let Some(left) = left.as_mut().filter(|_| admission::needs_memory(step)) {
                 changed |= self.admit_measured(now, step, left, out);
             } else if step == Step::Checkpoint {
-                self.admit_checkpoints(left.as_mut(), out);
+                self.admit_checkpoints(now, left.as_mut(), out);
             } else {
                 let index = step.index();
                 let limit = self.policy.limits.get(step);
@@ -1567,6 +1600,7 @@ impl Host {
             op,
             step,
             cancel_sent: false,
+            gives_way: false,
             throttled: true,
         });
         self.in_flight[step.index()] += 1;

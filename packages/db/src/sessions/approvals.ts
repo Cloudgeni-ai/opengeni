@@ -5,6 +5,7 @@ import {
   type SessionEvent,
   type SessionStatus,
   type SessionTurnStatus,
+  type ToolReviewEdits,
   approvalIdentifier,
   resolveMcpElicitationContent,
 } from "@opengeni/contracts";
@@ -17,6 +18,10 @@ import {
   boundedConnectorActionText,
   insertConnectorActionAudit,
 } from "../connections/connector-actions";
+import {
+  approvalEditsDigest,
+  approvedActionEditsInTransaction,
+} from "../connections/connector-action-edits";
 import { type Database, withSessionActivityRlsContext } from "../database";
 import { isGitHubGatewayApprovalId } from "../github-gateway";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
@@ -155,6 +160,11 @@ export async function acceptSessionApprovalDecision(
     sessionId: string;
     subjectId: string;
     payload: Record<string, unknown>;
+    /**
+     * The person's own version of the action. Stored with the action in this
+     * transaction; the decision event keeps only its digest.
+     */
+    edits?: ToolReviewEdits;
     /** Validated/encrypted by the API; never copied into the decision event. */
     mcpCredentialUpdates?: UpdateSessionMcpServerCredentialsInput[];
     /** Bounded decider kind for the parent's resolution notice; `human` when omitted. */
@@ -177,8 +187,18 @@ export async function acceptSessionApprovalDecision(
 ): Promise<AcceptSessionApprovalDecisionResult> {
   // Defense in depth for internal callers: this field is ingress-only even
   // when a caller accidentally passes the complete public request payload.
-  const { mcpCredentialUpdates: _writeOnlyCredentials, ...requestedPayload } = input.payload;
-  let payload = requestedPayload;
+  const {
+    mcpCredentialUpdates: _writeOnlyCredentials,
+    edits: _storedWithTheAction,
+    editsDigest: _derivedHere,
+    ...requestedPayload
+  } = input.payload;
+  const edits = input.edits;
+  const editsDigest = edits ? approvalEditsDigest(edits) : undefined;
+  let payload: Record<string, unknown> = {
+    ...requestedPayload,
+    ...(editsDigest ? { editsDigest } : {}),
+  };
   return await withSessionActivityRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
@@ -216,7 +236,8 @@ export async function acceptSessionApprovalDecision(
             if (
               existing.type !== "user.approvalDecision" ||
               existingPayload.approvalId !== payload.approvalId ||
-              existingPayload.decision !== payload.decision
+              existingPayload.decision !== payload.decision ||
+              existingPayload.editsDigest !== editsDigest
             ) {
               throw new Error("clientEventId belongs to a different approval decision");
             }
@@ -361,6 +382,8 @@ export async function acceptSessionApprovalDecision(
             // rather than report its credentials as stored.
             if (
               prior.payload.decision !== payload.decision ||
+              // Another version than the approved one is not what will run.
+              prior.payload.editsDigest !== editsDigest ||
               (input.mcpCredentialUpdates?.length ?? 0) > 0
             ) {
               return approvalConflict(sessionStatus, "already_decided", prior.payload.decision);
@@ -444,6 +467,21 @@ export async function acceptSessionApprovalDecision(
           }
         }
         payload = approvalDecisionPayloadWithAnswer(pendingApproval, payload);
+        if (edits && payload.decision !== "approve") {
+          throw new SessionApprovalAnswerError("Only an approval can change the action");
+        }
+        const approvedEdits = edits
+          ? await approvedActionEditsInTransaction(tx as unknown as Database, {
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              turnId: liveTurn.id,
+              approvalId,
+              edits,
+              byPerson:
+                input.decidedBySignedInPerson === true &&
+                (input.respondedByKind ?? "human") === "human",
+            })
+          : null;
         if (input.interactionIntervention) {
           const expectedInteractionDecision =
             input.interactionIntervention.outcome === "completed" ? "approve" : "reject";
@@ -556,6 +594,7 @@ export async function acceptSessionApprovalDecision(
             .update(schema.connectorActionRequests)
             .set({
               status: approvalDecision === "approve" ? "approved" : "rejected",
+              ...(approvedEdits ?? {}),
               decision: approvalDecision,
               decisionBySubjectId: boundedConnectorActionText(
                 input.subjectId,
@@ -585,6 +624,9 @@ export async function acceptSessionApprovalDecision(
               subjectId: input.subjectId,
               extra: {
                 decision: approvalDecision,
+                ...(approvedEdits
+                  ? { editedFields: Object.keys(approvedEdits.approvedEdits).sort() }
+                  : {}),
                 ...(connectorRequest.inputRound > 0
                   ? { inputRound: connectorRequest.inputRound }
                   : {}),

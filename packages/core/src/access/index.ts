@@ -90,6 +90,7 @@ export {
   requireLiteralPermission,
   hasLiteralPermission,
   hasPermission,
+  turnPersonRefusalFor,
   withheldFromTurnPerson,
 } from "./permission-checks";
 export {

@@ -7,6 +7,7 @@
  * harness without charging every production process for both dependency trees.
  */
 import { createDocumentServices } from "@opengeni/documents";
+import { speakerMemory } from "./activities/recording-memory";
 import { createProductionAgentRuntime, summarizeForCompaction } from "@opengeni/runtime";
 import { createControlActivities, createControlActivitiesFromServices } from "./activities-control";
 import { createTurnActivities, createTurnActivitiesFromServices } from "./activities-turn";
@@ -71,7 +72,9 @@ export function createActivityTestHarness(dependencies: ActivityDependencies = {
         turnClaimStallMs: dependencies.turnClaimStallMs,
         summarizeContextForCompaction:
           dependencies.summarizeContextForCompaction ?? summarizeForCompaction,
-        documentServices: dependencies.documentServices ?? createDocumentServices(common.settings),
+        documentServices:
+          dependencies.documentServices ??
+          createDocumentServices(common.settings, {}, { memory: speakerMemory }),
       };
     })();
     return await servicesPromise;
@@ -161,6 +164,7 @@ export const reconcileRecentModelCallFacts = defaultControlActivities.reconcileR
 export const recordRecentTurnTimingProfiles =
   defaultControlActivities.recordRecentTurnTimingProfiles;
 export const sweepUnusedNangoConnections = defaultControlActivities.sweepUnusedNangoConnections;
+export const settleEndedRigVerifications = defaultControlActivities.settleEndedRigVerifications;
 export const beginOrgAgentPublishMove = defaultControlActivities.beginOrgAgentPublishMove;
 export const moveOrgAgentChatsBatch = defaultControlActivities.moveOrgAgentChatsBatch;
 export const finishOrgAgentPublishMove = defaultControlActivities.finishOrgAgentPublishMove;

@@ -1,6 +1,7 @@
 import { type SQL, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
+import { readsTogether } from "../database/reads-together";
 import { visibleBackgroundCommandAs } from "../session-background-commands/commands";
 import {
   TARGET_PATH_PROJECTION_LIMIT,
@@ -468,9 +469,15 @@ export async function evaluateSessionControls(
       `Locked workspace control ${options.workspaceControl.workspaceId} does not match ${workspaceId}`,
     );
   }
+  const lock = options.lock ?? "share";
+  if (!options.workspaceControl && lock === "none" && uniqueIds.length > 1) {
+    // Nothing is locked, so nothing has to wait for the control row either.
+    return await evaluateTargetControls(db, workspaceId, uniqueIds, (tx) =>
+      lockWorkspaceInferenceControl(tx, workspaceId, lock),
+    );
+  }
   const workspace =
-    options.workspaceControl ??
-    (await lockWorkspaceInferenceControl(db, workspaceId, options.lock ?? "share"));
+    options.workspaceControl ?? (await lockWorkspaceInferenceControl(db, workspaceId, lock));
   if (uniqueIds.length === 1) {
     const sessionId = uniqueIds[0]!;
     const target = await loadSingleTargetControlRow(db, workspaceId, sessionId);
@@ -501,13 +508,32 @@ export async function evaluateSessionControls(
       ],
     ]);
   }
-  const stopping = await settlementAttemptCounts(db, workspaceId, uniqueIds);
-  const stoppingCommands = await stoppingBackgroundCommandCounts(db, workspaceId, uniqueIds);
+  return await evaluateTargetControls(db, workspaceId, uniqueIds, async () => workspace);
+}
+
+/** Several sessions' controls; the reads don't need each other and go out together. */
+async function evaluateTargetControls(
+  db: Database,
+  workspaceId: string,
+  uniqueIds: string[],
+  readWorkspace: (db: Database) => Promise<WorkspaceControlRow>,
+): Promise<Map<string, EffectiveSessionControl>> {
+  const readFacts = <T>(readAncestry: (tx: Database) => Promise<T>) =>
+    readsTogether((tx, start) =>
+      Promise.all([
+        start(readWorkspace(tx)),
+        start(settlementAttemptCounts(tx, workspaceId, uniqueIds)),
+        start(stoppingBackgroundCommandCounts(tx, workspaceId, uniqueIds)),
+        start(readAncestry(tx)),
+      ]),
+    )(db);
   const result = new Map<string, EffectiveSessionControl>();
   if (uniqueIds.length <= TARGET_PATH_PROJECTION_LIMIT) {
     // PostgreSQL's direct target-path plan is substantially faster for the
     // ordinary one-session and paged-list cases. Keep its bounded row shape.
-    const ancestry = await loadTargetAncestryRows(db, workspaceId, uniqueIds);
+    const [workspace, stopping, stoppingCommands, ancestry] = await readFacts((tx) =>
+      loadTargetAncestryRows(tx, workspaceId, uniqueIds),
+    );
     const ancestryByTarget = new Map<string, AncestryRow[]>();
     for (const row of ancestry) {
       const rows = ancestryByTarget.get(row.targetId);
@@ -532,7 +558,9 @@ export async function evaluateSessionControls(
   // Large sets fetch each shared ancestor exactly once. Returning one row per
   // target/ancestor pair makes a 10k-session tree explode into millions of
   // protocol objects even though the tree itself contains only 10k nodes.
-  const ancestry = await loadAncestryNodes(db, workspaceId, uniqueIds);
+  const [workspace, stopping, stoppingCommands, ancestry] = await readFacts((tx) =>
+    loadAncestryNodes(tx, workspaceId, uniqueIds),
+  );
   for (const sessionId of uniqueIds) {
     result.set(
       sessionId,

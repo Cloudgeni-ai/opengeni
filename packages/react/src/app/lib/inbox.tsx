@@ -18,6 +18,11 @@ import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalS
 import { toast } from "./toast";
 
 import { useAppContext, type AppContextValue } from "../app-context";
+import {
+  DecisionStackStore,
+  decisionCardsNeedingYou,
+  type DecisionStackSnapshot,
+} from "../../decision-cards-model";
 import { OpenGeniContext } from "../../session-context";
 import { userErrorText } from "../../ui/api-error";
 import {
@@ -114,7 +119,14 @@ export class InboxStore {
   /** Notices dismissed here; a read that started before the server applied it can't bring them back. */
   private dismissedBillingIds = new Set<string>();
 
-  constructor(private readonly client: InboxClient) {}
+  /** When the person's decision cards were last read (epoch ms). */
+  private cardsReadAt: number | null = null;
+
+  constructor(
+    private readonly client: InboxClient,
+    /** Their stack of decision cards, read at the same moments; null where nothing serves it. */
+    readonly cards: DecisionStackStore | null = null,
+  ) {}
 
   get snapshot(): InboxState {
     return this.state;
@@ -154,6 +166,8 @@ export class InboxStore {
    */
   invalidate = (): void => {
     if (!this.active) return;
+    // The hint is all that says decision cards were just turned on.
+    this.readCards(true);
     if (this.inFlight) {
       this.changedDuringRead = true;
       return;
@@ -168,6 +182,7 @@ export class InboxStore {
     this.readsStarted += 1;
     // A later read replaces what the page load listed.
     this.loadRead = null;
+    this.readCards(false);
     const path = currentPath();
     const read: Promise<readonly InboxEntry[] | null> = this.client
       .listInbox()
@@ -204,6 +219,22 @@ export class InboxStore {
     this.inFlight = read;
     return read;
   }
+
+  private readCards(hinted: boolean): void {
+    const { cards } = this;
+    if (!cards) return;
+    const first = this.cardsReadAt === null;
+    if (!hinted && this.cardsReadAt !== null) {
+      if (Date.now() - this.cardsReadAt < MOUNT_READ_REUSE_MS) return;
+    }
+    this.cardsReadAt = Date.now();
+    void (first ? cards.start() : hinted ? cards.refresh() : cards.poll());
+  }
+
+  /** The first read of the cards, where no inbox is on screen to make it (Settings). */
+  startCards = (): void => {
+    if (this.active && this.cardsReadAt === null) this.readCards(true);
+  };
 
   /**
    * A reader's first read on mount: the rail entry and the Inbox page mount
@@ -255,6 +286,7 @@ export class InboxStore {
   /** Retire the old viewer's cache and pending responses before exposing a new viewer. */
   retire() {
     this.active = false;
+    this.cards?.stop();
     this.generation++;
     this.state = EMPTY;
   }
@@ -388,6 +420,21 @@ function withCounts(data: InboxView, items: InboxEntry[], now: number): InboxVie
   };
 }
 
+/** Only a person has a stack, and only a server that knows decision cards serves it. */
+function cardsFor(
+  context: Pick<AppContextValue, "client" | "accessContext">,
+): DecisionStackStore | null {
+  const { accessContext, client } = context;
+  if (!hasInbox(accessContext) || typeof client.listDecisionCards !== "function") return null;
+  let storage: Storage | null = null;
+  try {
+    storage = localStorage;
+  } catch {
+    // Blocked storage: an unsent answer lives as long as the page.
+  }
+  return new DecisionStackStore({ client, subjectId: accessContext.subjectId, storage });
+}
+
 const stores = new WeakMap<InboxClient, { identity: string; store: InboxStore }>();
 
 export function inboxStoreFor(
@@ -401,7 +448,7 @@ export function inboxStoreFor(
   let current = stores.get(client);
   if (!current || current.identity !== identity) {
     current?.store.retire();
-    current = { identity, store: new InboxStore(client) };
+    current = { identity, store: new InboxStore(client, cardsFor(context)) };
     stores.set(client, current);
   }
   return current.store;
@@ -451,6 +498,23 @@ export function useInbox(
     };
   }, [enabled, pollMs, store]);
 
+  const { cards } = store;
+  useEffect(() => {
+    if (!enabled || !cards) return;
+    // Leaving the page is the end of the time to undo; back online, waiting answers go out.
+    const leave = () => {
+      if (document.visibilityState === "hidden") cards.flush();
+    };
+    window.addEventListener("pagehide", cards.flush);
+    window.addEventListener("online", cards.retry);
+    document.addEventListener("visibilitychange", leave);
+    return () => {
+      window.removeEventListener("pagehide", cards.flush);
+      window.removeEventListener("online", cards.retry);
+      document.removeEventListener("visibilitychange", leave);
+    };
+  }, [cards, enabled]);
+
   const refresh = useCallback(() => store.refresh(), [store]);
   const patchItems = useCallback(
     (update: (items: InboxEntry[]) => InboxEntry[]) => store.patchItems(update),
@@ -485,6 +549,29 @@ export function useInbox(
     markBillingRead: store.markBillingRead,
     dismissBilling: store.dismissBilling,
   };
+}
+
+const NO_STACK_SUBSCRIPTION = () => () => undefined;
+const NO_STACK = () => null;
+
+/** The person's stack of decision cards, kept up to date while {@link useInbox} is on screen. */
+export function useDecisionCards(): {
+  store: DecisionStackStore | null;
+  stack: DecisionStackSnapshot | null;
+} {
+  const context = useAppContext();
+  const inbox = inboxStoreFor(context);
+  const { cards } = inbox;
+  const person = hasInbox(context.accessContext);
+  useEffect(() => {
+    if (person) inbox.startCards();
+  }, [inbox, person]);
+  const stack = useSyncExternalStore<DecisionStackSnapshot | null>(
+    cards?.subscribe ?? NO_STACK_SUBSCRIPTION,
+    cards?.getSnapshot ?? NO_STACK,
+    NO_STACK,
+  );
+  return { store: cards, stack };
 }
 
 /** Questions, approvals and paused goals wait on the person; notes and replies don't. */
@@ -528,15 +615,19 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
  * - `updates`: unread notes, replies and notices, and unread billing rows that
  *   don't need the person. They show as a dot, never as a number.
  *
+ * - Decision cards that wait on the person count like any other question.
+ *
  * API chat counts keep their historical meaning.
  */
 export function inboxRailBadge(
   data: InboxView | ListInboxResponse | null,
   billingNeedsYou: (group: BillingNoticeGroup) => boolean = (group) => group.blocking,
+  stack: DecisionStackSnapshot | null = null,
 ): { count: number; updates: number } {
-  if (!data) return { count: 0, updates: 0 };
+  const cards = decisionCardsNeedingYou(stack);
+  if (!data) return { count: cards, updates: 0 };
   const attention = inboxResponseAttention(data);
-  let count = inboxBadgeCount(attention);
+  let count = inboxBadgeCount(attention) + cards;
   let updates = attention.updates;
   for (const group of groupBillingNotices(data.billingNotifications ?? [])) {
     if (billingNeedsYou(group)) count += 1;

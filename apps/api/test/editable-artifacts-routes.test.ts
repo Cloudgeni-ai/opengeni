@@ -1023,6 +1023,17 @@ describe("editable artifact Office import route", () => {
     expect((await importArtifact(missing, await bearer())).status).toBe(422);
     expect(missing.importCalls).toHaveLength(0);
 
+    const refused = routeFixture();
+    refused.officeImportError.value = new EditableArtifactOfficeImportError(
+      "unsupported_content",
+      "Spreadsheet pictures are not supported",
+    );
+    const refusedResponse = await importArtifact(refused, await bearer());
+    expect(refusedResponse.status).toBe(422);
+    expect(await refusedResponse.text()).toContain(
+      "cannot be imported as this artifact modality. Reason: Spreadsheet pictures are not supported",
+    );
+
     const changed = routeFixture();
     changed.officeImportError.value = new EditableArtifactOfficeImportError("source_changed");
     expect((await importArtifact(changed, await bearer())).status).toBe(409);

@@ -12,6 +12,7 @@ import type {
   SessionHumanInputRequest,
   ChatSession as SessionSummary,
   SubmitHumanInputResponseRequest,
+  ToolReviewEdits,
 } from "@opengeni/sdk";
 import type { ChatClient } from "@opengeni/sdk";
 import { OpenGeniApiError } from "@opengeni/sdk";
@@ -19,6 +20,7 @@ import { ChevronDownIcon, CornerDownRightIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { PendingApproval } from "../../../approvals";
+import { AnswerNotUsedError } from "../../../answer-not-used";
 import type { HumanInputFormProps } from "../../../components/human-input-form";
 import { usePolledValue } from "../../../hooks/internal";
 import { useHumanInputRequests } from "../../../hooks/use-human-input";
@@ -26,6 +28,7 @@ import {
   delegatedHumanInputRequestIds,
   humanInputDelegationMessage,
 } from "../../../human-input-delegation";
+import { secretAnswerRefusalText } from "../../../human-input-model";
 import { useOpenGeniText } from "../../../messages/runtime";
 import {
   ApprovalSurface,
@@ -92,6 +95,8 @@ export type DescendantRequestsProps = {
   allowedSaveTo?: HumanInputFormProps["allowedSaveTo"];
   /** Safety-net re-read of questions while shown (live hints drive the rest). */
   pollIntervalMs?: number | undefined;
+  /** An answer given here came too late; the host tells the person above its composer. */
+  onAnswerNotUsed?: ((error: AnswerNotUsedError) => void) | undefined;
   /** Asks a provider for access an action's account lacks, before approving it. */
   onAllowAccess?: ApprovalSurfaceProps["onAllowAccess"];
   /** Open browser or computer hand-offs of the waiting sub-sessions, read by the host. */
@@ -261,6 +266,7 @@ function DescendantRequestItem({
   allowedSaveTo,
   pollIntervalMs = DEFAULT_POLL_MS,
   onAllowAccess,
+  onAnswerNotUsed,
   onDismiss,
   interventions,
 }: DescendantRequestsProps & {
@@ -277,6 +283,14 @@ function DescendantRequestItem({
     events: NO_EVENTS,
     pollIntervalMs,
   });
+  // This card leaves with its question, so the page says it.
+  const { mutationError, clearMutationError } = humanInput;
+  const answerNotUsed = mutationError instanceof AnswerNotUsedError ? mutationError : null;
+  useEffect(() => {
+    if (!answerNotUsed || !onAnswerNotUsed) return;
+    onAnswerNotUsed(answerNotUsed);
+    clearMutationError();
+  }, [answerNotUsed, clearMutationError, onAnswerNotUsed]);
   // The SDK's event page read takes no abort signal; an unmounted item's
   // last read finishes and is dropped.
   const loadActivity = useCallback(async () => {
@@ -346,12 +360,14 @@ function DescendantRequestItem({
     approval: PendingApproval,
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
+    edits?: ToolReviewEdits,
   ) => {
     try {
       await client.sendApprovalDecision(workspaceId, sessionId, {
         approvalId: approval.id,
         decision,
         ...answer,
+        ...(edits ? { edits } : {}),
       });
     } catch (error) {
       // Already decided (elsewhere, or by an earlier Approve all): no news.
@@ -423,7 +439,10 @@ function DescendantRequestItem({
               loadSkillReview={loadSkillReview}
               allowedSaveTo={allowedSaveTo}
               respondingRequestId={humanInput.respondingRequestId}
-              error={humanInput.mutationError?.message}
+              error={
+                secretAnswerRefusalText(humanInput.mutationError) ??
+                humanInput.mutationError?.message
+              }
               // Never take the caret from the parent's composer.
               autoFocus={false}
               defaultCollapsed={compact}
@@ -456,10 +475,15 @@ function DescendantRequestItem({
             />
             <ApprovalSurface
               className="py-0"
+              // This item goes with its last approval, so the chat itself says
+              // when a version of the person's own wasn't sent.
+              unsentEditsScope={parentSessionId}
+              showUnsentEdits={false}
               approvals={approvals}
               loadReview={loadReview}
               loadDetails={loadDetails}
               onApprove={(approval, answer) => decide(approval, "approve", answer)}
+              onApproveEdited={(approval, edits) => decide(approval, "approve", undefined, edits)}
               onReject={(approval) => decide(approval, "reject")}
               onAllowAccess={onAllowAccess}
             />

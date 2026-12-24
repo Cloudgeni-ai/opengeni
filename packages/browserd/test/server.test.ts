@@ -794,6 +794,24 @@ describe("BrowserControlServer", () => {
           })
         ).status,
       ).toBe(400);
+      // Only a caller that asks for the tag gets one: older ones parse strictly.
+      const tagged = { ...body, credentials: [], credentialsTag: "set-1" };
+      for (const [query, sent, answered] of [
+        ["?backupFlags=1&credentialsTag=1", body, null],
+        ["?backupFlags=1&credentialsTag=1", tagged, "set-1"],
+        ["?credentialsTag=1", body, "set-1"],
+        ["?backupFlags=1", body, undefined],
+        ["", body, undefined],
+      ] as const) {
+        const response = await request(server, `${path}${query}`, {
+          method: "POST",
+          token: controlToken,
+          body: sent,
+        });
+        const { data } = (await json(response)) as { data: Record<string, unknown> };
+        expect(data["credentialsTag"]).toBe(answered);
+        expect("credentialsTag" in data).toBe(answered !== undefined);
+      }
       const credential = {
         rpId: "localhost",
         credentialId: "Y3JlZA==",

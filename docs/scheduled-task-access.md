@@ -74,6 +74,28 @@ accepted snapshot. `memoryScope` and `agentAccess` only narrow: the chat gets
 the narrower of the setting and the creator's own policy. An existing-chat
 schedule rejects them. The agent schedule tools do not offer these fields.
 
+With `steersAnyTurn: true` and `overlapPolicy: "steer"`, a run into an existing
+or reusable chat interrupts it whoever started the running turn (see
+[architecture](architecture.md)). Saving it needs `sessions:control` and access
+to the chat, both for the person saving and for the identity the runs act as
+(422 where runs don't steer a chat, 403 without the permission, 404 for a chat
+they can't see). Each run checks its identity again when it is dispatched; if it
+no longer may, the run waits for the turn and its `steerOutcome` says
+`waits_no_access`. The option ends by itself when the automation stops steering
+a chat, for example when it moves to a new chat per run. In the agent schedule
+tools the choice is `overlapPolicy: "interrupt"`, which stands for both fields.
+
+Such a run also interrupts a turn a person started. That turn ends at its next
+model step, what it did stays in the chat, and the run is told to finish the
+work and answer the person once its own instructions are done. A message that is
+still queued is never read by a run's turn: it waits for one run at most, then
+has a turn of its own before the next run.
+
+Only workspace events name the chat they happened in. A chat that writes to
+GitHub or Slack as a person can therefore wake and interrupt itself through the
+event its own message causes there, until loop protection or the hourly limit
+stops it. Filter such an automation on who wrote the message.
+
 With `overlapPolicy: "skip"`, a `new_session_per_run` occurrence is skipped
 (`scheduled_session_not_idle`) while the chat of the task's previous run is
 still working, so a slow run is never doubled up. When that chat is paused
@@ -147,8 +169,11 @@ pending schedule. A pause is the exception: undoing it would set the task
 active again while its schedule keeps firing, so a refused pause is kept and
 reconciled like an unreachable scheduler (fires check the saved status, so the
 saved pause already stops runs); it succeeds even when its reconciliation
-cannot be queued, and the next sync of the task brings the scheduler in line. Other scheduler errors keep their `500`
-(`scheduled_task_scheduler_error`, not retryable); either error says whether
+cannot be queued, and the next sync of the task brings the scheduler in line. A schedule that can't be
+built as written (on Temporal, a one-time run outside the years 2000 to 2100) is
+undone too and fails with a `422 validation_failed`. Other scheduler errors keep
+their `500`. Both have `details.code` `scheduled_task_scheduler_error` and are not
+retryable; every one of these errors says whether
 the change was saved, with `outcomeUnknown` when it could not be undone. A new task's schedule
 registration commits with its row (`scheduled_task_schedule_outbox`, due after
 a short grace), and the create settles it once the schedule is registered. A

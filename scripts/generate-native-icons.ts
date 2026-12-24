@@ -48,6 +48,8 @@ const ICONS: Record<string, string> = {
   "loader-circle": "LoaderCircleIcon",
   "list-ordered": "ListOrderedIcon",
   "key-round": "KeyRoundIcon",
+  "undo-2": "Undo2Icon",
+  layers: "LayersIcon",
   menu: "MenuIcon",
   "message-circle-question": "MessageCircleQuestionIcon",
   "message-square": "MessageSquareIcon",

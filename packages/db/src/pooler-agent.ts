@@ -1,6 +1,7 @@
 import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import postgres from "postgres";
+import { assertDatabaseUrl } from "@opengeni/config";
 import {
   databasePasswordFileOptionsFromEnvironment,
   databaseUrlPassword,
@@ -99,11 +100,13 @@ type PoolerServer = {
 };
 
 export function poolerServer(databaseUrl: string): PoolerServer {
+  // The value holds a password, so no error may repeat it.
+  assertDatabaseUrl(databaseUrl, "OPENGENI_DATABASE_URL");
   let url: URL;
   try {
     url = new URL(databaseUrl);
+    decodeURIComponent(url.pathname);
   } catch {
-    // The value holds a password, so it is never repeated.
     throw new Error("OPENGENI_DATABASE_URL must be a postgres:// URL with a single host");
   }
   const user = decodeURIComponent(url.username);

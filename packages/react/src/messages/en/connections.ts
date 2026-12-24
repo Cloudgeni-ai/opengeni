@@ -110,6 +110,8 @@ export const connectionsMessages = {
     "Connection setup could not continue. Refresh its status before trying again.",
   "connectSetup.signInAsTheConnectedAccount": "Sign in as {account} to reconnect.",
   "connectSetup.signInToTheSameAccount": "Sign in with the previously connected account.",
+  "connectSetup.notEveryPermissionAllowed":
+    "Not every permission was allowed on the sign-in page. Try again and tick them all.",
   "connectSetup.continue": "Continue",
   "connectSetup.copyAdminApprovalLink": "Copy approval link",
   "connectSetup.copyMessageForIt": "Copy message for IT",
@@ -289,6 +291,8 @@ export const connectionsMessages = {
     "This tab cannot safely continue with the new server version. Reload it before sending or controlling work.",
   "sessionAuthRecommendation.reconnectThisIntegrationToUse":
     "Reconnect this connected tool to use its tools in this conversation.",
+  "sessionAuthRecommendation.signInStoppedWorking":
+    "The sign-in for this account stopped working. Sign in again so the agent can use it.",
   "sessionAuthRecommendation.reviewPermissionToUseYour":
     "Review permission to use your personal account in this conversation.",
   "sessionCapabilityFrame.checking": "Checking…",

@@ -12,6 +12,7 @@ mod grow;
 mod holds;
 mod images;
 mod moves;
+mod places;
 mod reach;
 mod requests;
 mod templates;
@@ -101,6 +102,21 @@ pub enum Failure {
     Store(#[from] StoreError),
     #[error("the archive store: {0}")]
     Archive(String),
+}
+
+impl Failure {
+    /// This failure to reach a sandbox, as a create that already made it
+    /// answers it. "No capacity" from a create means it made nothing, so
+    /// its caller may go on to make another; this one exists.
+    #[must_use]
+    pub(crate) fn of_a_made_sandbox(self) -> Self {
+        match self {
+            Self::NoCapacity => {
+                Self::Unavailable("it was made, but no host has room to wake it now".into())
+            }
+            other => other,
+        }
+    }
 }
 
 /// What a host's error answer means to a caller.
@@ -279,7 +295,7 @@ pub struct Service<S> {
     group_prefix: tokio::sync::OnceCell<String>,
     /// Whose turn it is to place each sandbox nobody owns, on this
     /// replica ([`Service::turn`]).
-    turns: std::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    turns: std::sync::Mutex<HashMap<Id, std::sync::Weak<reach::Turn>>>,
     /// The last adopt of each sandbox this replica saw a host refuse as
     /// full: that host holds nothing of it under that owner epoch, for
     /// good ([`Service::held_nothing`]).
@@ -503,11 +519,8 @@ impl<S: Store> Service<S> {
         reply: &Answered,
     ) -> Result<(Next, Option<SandboxRow>), Failure> {
         let outcome = reply.outcome();
-        let archived = if asked.op == Op::Wake && outcome == Outcome::NotFound {
-            self.archived(id).await?
-        } else {
-            false
-        };
+        let archived =
+            asked.op == Op::Wake && outcome == Outcome::NotFound && self.archived(id).await?;
         loop {
             let Some(mut row) = self.store.sandbox(id).await? else {
                 return Ok((Next::Nothing, None));

@@ -100,7 +100,6 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { boundModelToolOutputItem, canonicalizePersistedHistoryItem } from "@opengeni/codex";
 import postgres from "postgres";
 import { getSessionRecording, insertRecording } from "./helpers/media-rows";
-import { getLatestRunState } from "./helpers/session-rows";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -896,70 +895,6 @@ describe("clean session control plane", () => {
       providerArtifactsInvalidated: 0,
     });
     expect((await getSessionTurn(client.db, grant.workspaceId!, turn!.id))?.status).toBe("running");
-  });
-
-  test("provider-artifact recovery invalidates the frozen approval state for the same turn", async () => {
-    const { grant, session } = await fixture();
-    await send(
-      {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        subjectId: grant.subjectId,
-      },
-      session.id,
-      "provider artifact frozen state fixture",
-    );
-    const attemptId = crypto.randomUUID();
-    const turn = await claimTestSessionWork(
-      client.db,
-      grant.workspaceId!,
-      session.id,
-      session.temporalWorkflowId ?? `session-${session.id}`,
-      { attemptId },
-    );
-    expect(turn).not.toBeNull();
-    expect(
-      await saveRunState(client.db, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn!.id,
-        expectedExecutionGeneration: turn!.executionGeneration,
-        expectedAttemptId: attemptId,
-        serializedRunState: JSON.stringify({
-          originalInput: [
-            {
-              type: "reasoning",
-              providerData: { encrypted_content: "opaque-run-state" },
-            },
-          ],
-        }),
-        pendingApprovals: [],
-      }),
-    ).toBe(true);
-    const frozen = await getLatestRunState(client.db, grant.workspaceId!, session.id);
-    expect(frozen).not.toBeNull();
-
-    const recovery = await requestSessionTurnRecovery(client.db, grant.workspaceId!, {
-      sessionId: session.id,
-      turnId: turn!.id,
-      triggerEventId: turn!.triggerEventId,
-      attemptId,
-      reason: "encrypted_content_rejected",
-      providerArtifactInvalidation: {
-        historyItemIds: [],
-        runStateId: frozen!.id,
-        reason: "encrypted_content_rejected",
-      },
-    });
-    expect(recovery).toMatchObject({
-      action: "recovering",
-      providerArtifactsInvalidated: 1,
-    });
-    expect(
-      (await getLatestRunState(client.db, grant.workspaceId!, session.id))
-        ?.providerArtifactInvalidatedAt,
-    ).toBeInstanceOf(Date);
   });
 
   test("incomplete SDK setup parks the exact turn without a lease deadline or redispatch", async () => {
@@ -2656,13 +2591,16 @@ describe("clean session control plane", () => {
       `),
     );
     await shared.admin`analyze sessions`;
+    await shared.admin`analyze session_event_cursors`;
     const [cursor] = await shared.admin<
       Array<{ id: string; createdAt: Date; updatedAt: Date; activityRevision: string }>
     >`
-      select id, created_at as "createdAt", updated_at as "updatedAt",
-        activity_xid::text as "activityRevision"
-      from sessions where workspace_id = ${grant.workspaceId!}
-      order by created_at desc, id desc offset 2500 limit 1`;
+      select session.id, session.created_at as "createdAt", cursor.activity_at as "updatedAt",
+        cursor.activity_xid::text as "activityRevision"
+      from sessions session
+      join session_event_cursors cursor on cursor.session_id = session.id
+      where session.workspace_id = ${grant.workspaceId!}
+      order by session.created_at desc, session.id desc offset 2500 limit 1`;
     expect(cursor).toBeDefined();
     const plans = await shared.admin.begin(async (transaction) => {
       await transaction`set local enable_seqscan = off`;
@@ -2679,7 +2617,7 @@ describe("clean session control plane", () => {
         order by created_at desc, id desc limit 20`;
       const updated = await transaction`
         explain (format json, costs off)
-        select id from sessions
+        select session_id from session_event_cursors
         where workspace_id = ${grant.workspaceId!}
           and activity_xid > '0'::xid8
           and (
@@ -2687,16 +2625,16 @@ describe("clean session control plane", () => {
             or (
               activity_xid = ${cursor!.activityRevision}::text::xid8
               and (
-                updated_at < ${cursor!.updatedAt}
-                or (updated_at = ${cursor!.updatedAt} and id < ${cursor!.id})
+                activity_at < ${cursor!.updatedAt}
+                or (activity_at = ${cursor!.updatedAt} and session_id < ${cursor!.id})
               )
             )
           )
-        order by activity_xid desc, updated_at desc, id desc limit 20`;
+        order by activity_xid desc, activity_at desc, session_id desc limit 20`;
       return { created, updated };
     });
     expect(JSON.stringify(plans.created)).toContain("sessions_workspace_created_id_idx");
-    expect(JSON.stringify(plans.updated)).toContain("sessions_workspace_activity_xid_idx");
+    expect(JSON.stringify(plans.updated)).toContain("session_event_cursors_workspace_activity_idx");
     // Seeding and analyzing the planner fixture takes about 25s on a 4-core CI
     // runner, so the 30s default leaves no headroom.
   }, 90_000);

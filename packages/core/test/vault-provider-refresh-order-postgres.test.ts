@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { parseSecretReference } from "@opengeni/contracts";
 import {
+  advanceConnectionCacheEpochs,
   createDb,
   ensureManagedAccessForUser,
   getVault,
@@ -58,11 +59,19 @@ async function world() {
   });
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const registry = (version: string, paused = false, failure: boolean | "rate_limited" = false) =>
-    createVaultProviderRegistry({
+  /** `paused`: the first listing waits for `release`; what is read after it is `current`. */
+  const registry = (
+    version: string,
+    paused = false,
+    failure: boolean | "rate_limited" = false,
+    current = version,
+  ) => {
+    let passes = 0;
+    return createVaultProviderRegistry({
       host: async () => ({
         ...fake,
         async listVaults(ctx) {
+          if ((passes += 1) > 1) version = current;
           ctx.onFreshness?.({
             state: "current",
             lastCheckedAt: null,
@@ -76,7 +85,7 @@ async function world() {
           ];
         },
         async listItems() {
-          if (paused) {
+          if (paused && passes === 1) {
             started.resolve();
             await release.promise;
           }
@@ -106,6 +115,7 @@ async function world() {
         },
       }),
     });
+  };
   const sync = (providers: ReturnType<typeof registry>, force = true) =>
     syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force });
   return { db, context, vault, registry, sync, started, release };
@@ -115,14 +125,17 @@ for (const failure of [false, true]) {
   test(`a late ${failure ? "failure" : "complete inventory"} cannot overwrite a newer completed refresh`, async () => {
     if (!client) return;
     const w = await world();
-    const older = w.sync(w.registry("old", true, failure));
+    const older = w.sync(w.registry("old", true, failure, "new"));
     await w.started.promise;
     try {
       expect((await w.sync(w.registry("new"))).status).toBe("synced");
     } finally {
       w.release.resolve();
     }
-    expect((await older).status).toBe("superseded");
+    // What was read too early is dropped and read again; a refusal is not asked again.
+    expect(await older).toMatchObject(
+      failure ? { status: "superseded", code: "provider_unavailable" } : { status: "synced" },
+    );
     const row = await getVault(w.db, w.context, { vaultId: w.vault.id });
     expect(
       (await getProviderVaultSyncTarget(w.db, w.context, w.vault.id)).providerContentVersion,
@@ -142,14 +155,14 @@ test("an unchanged newer check also fences a late complete inventory", async () 
   if (!client) return;
   const w = await world();
   await w.sync(w.registry("new"));
-  const older = w.sync(w.registry("old", true));
+  const older = w.sync(w.registry("old", true, false, "new"));
   await w.started.promise;
   try {
     expect((await w.sync(w.registry("new"), false)).status).toBe("unchanged");
   } finally {
     w.release.resolve();
   }
-  expect((await older).status).toBe("superseded");
+  expect((await older).status).toBe("synced");
   const row = await getVault(w.db, w.context, { vaultId: w.vault.id });
   expect(
     (await getProviderVaultSyncTarget(w.db, w.context, w.vault.id)).providerContentVersion,
@@ -161,7 +174,7 @@ test("a reference miss rereads candidates after another refresh supersedes its i
   if (!client) return;
   const w = await world();
   const resolver = createSecretResolver(
-    { db: w.db, encryptionKey: null, providers: w.registry("old", true) },
+    { db: w.db, encryptionKey: null, providers: w.registry("old", true, false, "new") },
     {
       kind: "human",
       accountId: w.context.accountId,
@@ -198,9 +211,37 @@ test("an older inventory cannot clear the rate limit from a newer completed chec
   } finally {
     w.release.resolve();
   }
-  expect((await older).status).toBe("superseded");
+  // Reading again respects the wait.
+  expect((await older).status).toBe("skipped_rate_limited");
   expect((await getVault(w.db, w.context, { vaultId: w.vault.id })).syncStatus).toBe(
     "rate_limited",
   );
   expect((await w.sync(w.registry("new"))).status).toBe("skipped_rate_limited");
+}, 180_000);
+
+test("a refresh that writes keep overtaking gives up after four reads and stores none of them", async () => {
+  if (!client) return;
+  const w = await world();
+  await w.sync(w.registry("known"));
+  let reads = 0;
+  const provider = await w
+    .registry("late")
+    .forVault({ source: "host", providerConnectionId: null });
+  const result = await w.sync(
+    createVaultProviderRegistry({
+      host: async () => ({
+        ...provider,
+        async listItems(ctx, vaultId) {
+          reads += 1;
+          await advanceConnectionCacheEpochs(w.db, w.context, w.vault.id);
+          return provider.listItems(ctx, vaultId);
+        },
+      }),
+    }),
+  );
+  expect(result).toMatchObject({ status: "superseded" });
+  expect(reads).toBe(4);
+  expect(
+    (await listVaultItems(w.db, w.context, { vaultId: w.vault.id })).items.map((item) => item.name),
+  ).toEqual(["known"]);
 }, 180_000);

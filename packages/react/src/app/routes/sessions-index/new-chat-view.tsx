@@ -154,7 +154,7 @@ export function NewChatView({
     createProject,
     composerAgent,
   } = choices;
-  const { attachments, composerAttachments, newSessionDraft } = draftState;
+  const { attachments, composerAttachments, newSessionDraft, cannotStart } = draftState;
   const {
     busy,
     selectedPolicyRow,
@@ -248,7 +248,7 @@ export function NewChatView({
                 set={starterSet}
                 hostStarters={hostStarters}
                 fileUploads={context.clientConfig.fileUploads.enabled === true}
-                disabled={busy || newSessionDraft.loading}
+                disabled={setupDisabled}
                 onSelect={(prompt) => {
                   setMessage(prompt);
                   composerRegionRef.current
@@ -342,7 +342,7 @@ export function NewChatView({
         chatList || agentChip || visibilitySetup ? (
           <SessionSetupStrip
             placement="above"
-            disabled={busy || newSessionDraft.loading}
+            disabled={setupDisabled}
             agent={agentChip}
             agentError={composerAgent.blocker}
             project={
@@ -381,7 +381,7 @@ export function NewChatView({
             composer={createComposer}
             attachments={composerAttachments}
             autoFocus
-            disabled={newSessionDraft.loading || submitting}
+            disabled={newSessionDraft.loading || submitting || cannotStart}
             fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}
             placeholder={wording.placeholder}
             messages={wording.composerMessages}
@@ -398,7 +398,7 @@ export function NewChatView({
                       error: connectionAccounts.error,
                       accessDenied: connectionAccounts.accessDenied,
                       onRefresh: () => void connectionAccounts.refresh(),
-                      disabled: busy || newSessionDraft.loading,
+                      disabled: setupDisabled,
                     },
                   }}
                   menuSide="top"
@@ -427,7 +427,7 @@ export function NewChatView({
                     : {})}
                   agentCapabilities={{
                     ...composerAgentCapabilities,
-                    disabled: busy || newSessionDraft.loading,
+                    disabled: setupDisabled,
                   }}
                   draftChatSettings={{
                     workspaceId,
@@ -440,7 +440,7 @@ export function NewChatView({
                       setDraft((current) => ({ ...current, agentLearning })),
                   }}
                   workspaceId={workspaceId}
-                  disabled={busy || newSessionDraft.loading}
+                  disabled={setupDisabled}
                   fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}
                   servers={context.toolMcpServers}
                   firstPartyTools={firstPartyToolOptions}
@@ -448,7 +448,7 @@ export function NewChatView({
                     mcpServerIds: context.selectedCapabilityToolIds,
                     firstPartyToolIds: draft.firstPartyMcpTools,
                   }}
-                  toolsDisabled={busy || newSessionDraft.loading}
+                  toolsDisabled={setupDisabled}
                   connectorCustomizing={connectorCustomizing}
                   onConnectorCustomizingChange={(next) => {
                     if (next) setConnectorCustomizing(true);
@@ -461,11 +461,11 @@ export function NewChatView({
                     ? {
                         usageLimit: {
                           summary: sessionUsageLimitDraftSummary(usageLimitDraft),
-                          disabled: busy || newSessionDraft.loading,
+                          disabled: setupDisabled,
                           panel: (
                             <UsageLimitMenuBody
                               value={usageLimitDraft}
-                              disabled={busy || newSessionDraft.loading}
+                              disabled={setupDisabled}
                               showRequiredError={usageLimitSendBlocked}
                               onChange={setUsageLimitDraft}
                             />
@@ -480,11 +480,11 @@ export function NewChatView({
                             context.selectedRepoIds.size +
                             context.selectedPersonalGitHubRepoIds.size +
                             context.manualRepos.filter((repo) => repo.url.trim().length > 0).length,
-                          disabled: busy || newSessionDraft.loading,
+                          disabled: setupDisabled,
                           panel: (
                             <WorkspaceRepositoryMenuBody
                               workspaceId={workspaceId}
-                              disabled={busy || newSessionDraft.loading}
+                              disabled={setupDisabled}
                               catalogRefresh={repositoryCatalogRefresh}
                               onConnectWorkspaceApp={githubAppConnect.open}
                             />
@@ -496,14 +496,14 @@ export function NewChatView({
                     ? {
                         secrets: {
                           summary: sessionSecretsSummary(draftVaultPolicy, draftVaultRows),
-                          disabled: busy || newSessionDraft.loading,
+                          disabled: setupDisabled,
                           panel: (
                             <SessionSecretsMenuBody
                               vaults={draftVaultRows}
                               policy={draftVaultPolicy}
                               narrowedByParent={false}
                               canEdit
-                              disabled={busy || newSessionDraft.loading}
+                              disabled={setupDisabled}
                               loading={draftVaults.loading}
                               error={draftVaults.error}
                               onRetry={() => void draftVaults.refresh()}
@@ -533,7 +533,7 @@ export function NewChatView({
                       composerAgentCapabilities.draft.values,
                       composerAgentCapabilities.availability,
                     )}
-                    disabled={busy || newSessionDraft.loading}
+                    disabled={setupDisabled}
                     onOpen={() =>
                       setCapabilitiesOpenRequest((current) => ({
                         panel: "capabilities",
@@ -552,7 +552,7 @@ export function NewChatView({
                   )}
                   modelCatalog={modelCatalog}
                   policyError={newSessionPolicyError}
-                  disabled={busy || newSessionDraft.loading}
+                  disabled={setupDisabled}
                   workspaceId={workspaceId}
                   onPolicyChosen={() => setModelProvided(true)}
                 />
@@ -615,7 +615,7 @@ export function NewChatView({
 
           {/* A refused start, until the person changes what they send. */}
           <NewSessionCreateFailureNotice
-            message={createFailureMessage}
+            message={cannotStart ? null : createFailureMessage}
             onDismiss={() => setCreateFailure(null)}
             className="mt-3"
           />
@@ -638,7 +638,7 @@ export function NewChatView({
 
           {/* Accounts load quietly with the composer: only a problem shows here,
               never a loading line behind an open menu. */}
-          {accountsFailure || connectionAccounts.accountChoiceMessage ? (
+          {!cannotStart && (accountsFailure || connectionAccounts.accountChoiceMessage) ? (
             <div role="alert" className="mt-3">
               <Notice
                 tone="waiting"
@@ -669,7 +669,7 @@ export function NewChatView({
             draft={draft}
             onChange={setDraft}
             onComputeChange={setExplicitComputeDraft}
-            disabled={busy || newSessionDraft.loading}
+            disabled={setupDisabled}
             personalResourceAccess={{
               names: selectedPersonalResourceNames,
               visibility: createVisibility,
@@ -679,7 +679,7 @@ export function NewChatView({
             rigs={selectableRigs}
             workspaceDefaultRigId={workspace?.defaultRigId ?? null}
             catalogRecovery={{
-              error: fixedResourceCatalogError,
+              error: !cannotStart && fixedResourceCatalogError,
               refreshing: personalResourceCatalogRefreshPending,
               onRetry: () => void refreshPersonalResourceCatalogs(),
             }}

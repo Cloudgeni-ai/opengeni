@@ -1,6 +1,7 @@
 import { SubscriptionPlanCatalog, type BillingPlanBalance } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
+import { evaluateSignupRules } from "./signup-decisions";
 
 /** No cache: changes made with `bun run plans:catalog` are effective immediately. */
 export async function readSubscriptionPlanCatalog(db: Database) {
@@ -119,6 +120,7 @@ export async function freePlanCreditEligible(db: Database, accountId: string): P
     await tx.execute(
       sql`select pg_catalog.set_config('opengeni.free_credit_card_claim', 'on', true)`,
     );
+    await evaluateSignupRules(tx, accountId);
     const [row] = await rawRows<{ eligible: boolean }>(
       tx,
       sql`select free_plan_credit_eligible(${accountId}::uuid) as eligible`,

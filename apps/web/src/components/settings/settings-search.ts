@@ -265,6 +265,7 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
       search: { view: "agent-defaults" },
     },
     { label: "Agent activity", keywords: ["pause agents", "resume agents", "stop"] },
+    { label: "Decision cards", keywords: ["inbox", "questions", "approve", "swipe"] },
     { label: "Default machine", keywords: ["computer", "runs on", "new session", "schedule"] },
     { label: "Sandbox environment", keywords: ["default sandbox", "rig"] },
     { label: "Sandbox image", keywords: ["docker", "container"] },
@@ -353,6 +354,8 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
         "focus",
         "teammates",
         "tidy",
+        "decision cards",
+        "order of cards",
       ],
     },
     {

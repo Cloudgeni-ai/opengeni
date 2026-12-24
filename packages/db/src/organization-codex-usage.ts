@@ -16,9 +16,11 @@ import { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-
 import { buildCodexTokenResolver, type CodexAuthDeps } from "./codex-token-resolver";
 import { organizationAdministeredConnection } from "./subscription-core/access";
 import {
-  persistSubscriptionCoreAdministratorRefresh,
-  resolveSubscriptionConnectionId,
-} from "./subscription-core-repository";
+  claimSubscriptionRefreshAsAdministrator,
+  knowsSubscriptionRefreshLeases,
+  withSubscriptionRefreshLease,
+} from "./subscription-core/refresh-lease";
+import { resolveSubscriptionConnectionId } from "./subscription-core-repository";
 import { recordSubscriptionUsageReading } from "./subscription-core/usage-reading";
 import { usageReadTransportJoin } from "./usage-read-transport";
 
@@ -163,7 +165,7 @@ export async function readOrganizationCodexUsage(
       input.signal?.throwIfAborted();
       joinedTransport(fetchImpl);
       // Resolve under current administrator authority, then freeze this exact
-      // identity for reads, refresh locking and generation-fenced writes.
+      // identity for reads, refresh leases and generation-fenced writes.
       const canonical = await scoped(db, (tx) =>
         resolveSubscriptionConnectionId(tx, {
           accountId: input.organizationId,
@@ -200,7 +202,8 @@ export async function readOrganizationCodexUsage(
           await tx.execute(sql`set local lock_timeout = '5s'`);
           if (deadline !== undefined) remainingCoreUsageBudget(deadline);
           await tx.execute(
-            sql`select pg_advisory_xact_lock(hashtextextended(${`subscription-refresh:${credentialId}`}, 0))`,
+            sql`select ${knowsSubscriptionRefreshLeases},
+              pg_advisory_xact_lock(hashtextextended(${`subscription-refresh:${credentialId}`}, 0))`,
           );
           if (deadline !== undefined) remainingCoreUsageBudget(deadline);
           return await use(tx);
@@ -286,10 +289,7 @@ export async function readOrganizationCodexUsage(
         }
         if (result.status !== 401) return normalizeCodexUsage(result.status, result.payload);
         if (attempt === 1) {
-          const marked = await deps.setStatus(db, input.organizationId, "needs_relogin", null, {
-            id: credentialId,
-            version: generation,
-          });
+          const marked = await access.markNeedsRelogin(db, generation);
           if (marked) throw new CodexReloginRequired("Sign in to ChatGPT again");
           throw new Error("Codex account changed while checking usage");
         }
@@ -317,8 +317,8 @@ export async function readOrganizationCodexUsage(
 
 /**
  * An organization administrator's access to one organization-managed Codex
- * connection: its credential row, the per-connection refresh lock and the
- * generation-fenced refresh writes. Shared by usage inspection and usage
+ * connection: its credential row, its refresh lease and the generation-fenced
+ * needs-relogin write. Shared by usage inspection and usage
  * limit reset redemption; it never changes quota, allocation or assignments.
  */
 function organizationCodexCredentialAccess(
@@ -331,9 +331,11 @@ function organizationCodexCredentialAccess(
   const input = { organizationId };
   let credentialId = initialCredentialId;
   const condition = () =>
-    sql`account_id = ${input.organizationId}::uuid and id = ${credentialId}::uuid
-        and provider = 'codex' and kind = 'subscription' and ownership = 'shared'
-        and ${organizationAdministeredConnection()} and disconnected_at is null`;
+    sql`connection.account_id = ${input.organizationId}::uuid
+        and connection.id = ${credentialId}::uuid and connection.provider = 'codex'
+        and connection.kind = 'subscription' and connection.ownership = 'shared'
+        and ${organizationAdministeredConnection("connection")}
+        and connection.disconnected_at is null`;
   const scoped = withAdministrator;
   const deps: CodexAuthDeps = {
     refreshKeyScope: `organization-usage:${input.organizationId}`,
@@ -349,7 +351,7 @@ function organizationCodexCredentialAccess(
             expires_at, last_refresh_at, plan_type,
             provider_account_id,
             coalesce((provider_state->>'isFedramp')::boolean, false) as is_fedramp
-          from subscription_connections where ${condition()}
+          from subscription_connections connection where ${condition()}
         `,
         );
         const row = rows[0];
@@ -392,53 +394,53 @@ function organizationCodexCredentialAccess(
           exhaustedRevision: 0,
         };
       }),
-    withRefreshLock: (targetDb, _scope, refreshCredentialId, use) =>
-      scoped(targetDb, async (tx) => {
-        await tx.execute(sql`set local lock_timeout = '30s'`);
-        const key = `subscription-refresh:${refreshCredentialId}`;
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
-        return await use(tx);
-      }),
-    // OAuth can rotate a one-use refresh token. Once admitted under the refresh
-    // lock, retain its outcome even if maintenance or quarantine starts during
-    // the provider call. Generation CAS still fences a replacement credential;
-    // fresh authority/health checks below decide whether usage may be fetched.
-    recordRefresh: (targetDb, next) =>
-      withAdministrator(targetDb, async (tx) => {
-        // The shared refresh write (with the plan the new token reports), on
-        // the row this administrator may refresh.
-        const locked = await rawRows<Record<string, unknown>>(
-          tx,
-          sql`select id from subscription_connections where ${condition()} for update`,
-        );
-        if (locked.length === 0) return false;
-        return await persistSubscriptionCoreAdministratorRefresh(tx, {
+    // OAuth can rotate a one-use refresh token. Once claimed under current
+    // administrator authority, its outcome is stored on the lease alone, even
+    // if that authority ends during the provider call; the checks around every
+    // usage request decide whether usage may still be fetched.
+    withRefreshLease: (targetDb, credential, work, options) =>
+      withSubscriptionRefreshLease(
+        targetDb,
+        {
           provider: "codex",
           accountId: input.organizationId,
-          connectionId: credentialId,
-          expectedRefreshGeneration: next.version,
-          credentialEncrypted: next.credentialEncrypted,
-          expiresAt: next.expiresAt,
-          lastRefreshAt: next.lastRefreshAt,
-          planType: next.planType ?? null,
-        });
-      }),
-    setStatus: (targetDb, _scope, status, _error, target) =>
-      scoped(targetDb, async (tx) => {
-        const rows = await rawRows<Record<string, unknown>>(
-          tx,
-          sql`
-          update subscription_connections set status = ${status},
-            last_error = 'Sign in to ChatGPT again', updated_at = clock_timestamp()
-          where ${condition()} and refresh_generation = ${target.version} and status = 'active'
-          returning id
-        `,
-        );
-        return rows.length > 0;
-      }),
+          workspaceId: null,
+          connectionId: credential.id,
+        },
+        credential.version,
+        (request) =>
+          scoped(targetDb, (tx) =>
+            claimSubscriptionRefreshAsAdministrator(tx, credential.id, request, condition()),
+          ),
+        {
+          exchange: (_current, call) => work.exchange(call),
+          record: (settle, exchanged) =>
+            work.record(
+              { ...settle, fail: () => settle.fail("Sign in to ChatGPT again") },
+              exchanged,
+            ),
+        },
+        options,
+      ),
   };
+  /** The provider refused even a refreshed bearer of this generation. */
+  const markNeedsRelogin = (targetDb: Database, generation: number) =>
+    scoped(targetDb, async (tx) => {
+      const rows = await rawRows<Record<string, unknown>>(
+        tx,
+        sql`
+          update subscription_connections connection set status = 'needs_relogin',
+            last_error = 'Sign in to ChatGPT again', updated_at = clock_timestamp()
+          where ${condition()} and connection.refresh_generation = ${generation}
+            and connection.status = 'active'
+          returning connection.id
+        `,
+      );
+      return rows.length > 0;
+    });
   return {
     deps,
+    markNeedsRelogin,
     scoped,
     condition,
     setCredentialId: (next: string) => {
@@ -475,7 +477,7 @@ export async function findOrganizationCodexConnection(
     access.setCredentialId(canonical);
     const [row] = await rawRows<{ status: string }>(
       tx,
-      sql`select status from subscription_connections where ${access.condition()}`,
+      sql`select status from subscription_connections connection where ${access.condition()}`,
     );
     return row ? { credentialId: canonical, status: String(row.status) } : null;
   });
@@ -484,7 +486,7 @@ export async function findOrganizationCodexConnection(
 /**
  * The bearer of one organization-managed Codex connection (canonical id) for
  * an organization administrator, with the usage path's staleness refresh under
- * the same per-connection refresh lock and generation fence.
+ * the same per-connection refresh lease and generation fence.
  */
 export function buildOrganizationCodexConnectionTokenResolver(
   db: Database,
