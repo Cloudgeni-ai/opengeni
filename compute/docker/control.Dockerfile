@@ -14,25 +14,22 @@
 # The binary is linked statically against musl and runs on a distroless
 # base as an unprivileged user; it needs no system libraries and no CA
 # bundle of the image (its TLS roots are built in, its hosts' authority
-# and certificates are mounted). The toolchain is pinned here, not taken
-# from rust-toolchain.toml's channel, so a rebuild of a commit uses the same
-# compiler. Paths are remapped, so the binary does not depend on where it
+# and certificates are mounted). rust-toolchain.toml pins the compiler, not
+# the base image's tag, so a rebuild of a commit uses the same one that
+# Compute CI tested. Paths are remapped, so the binary does not depend on where it
 # was built.
-ARG RUST_VERSION=1.99.1
-
-FROM rust:${RUST_VERSION}-bookworm AS build
-ARG RUST_VERSION
+FROM rust:1-bookworm AS build
 RUN apt-get update -qq \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends musl-tools >/dev/null \
-  && rm -rf /var/lib/apt/lists/* \
-  && rustup target add x86_64-unknown-linux-musl
+  && rm -rf /var/lib/apt/lists/*
 # Rust links musl targets against its own bundled musl; musl-gcc only
 # compiles the C the crates carry (ring, jemalloc, zstd). Linking with
 # musl-gcc would mix the distribution's musl into Rust's and crash.
-ENV RUSTUP_TOOLCHAIN=${RUST_VERSION} \
-    CC_x86_64_unknown_linux_musl=musl-gcc \
+ENV CC_x86_64_unknown_linux_musl=musl-gcc \
     RUSTFLAGS="--remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/src=/compute"
 WORKDIR /src
+COPY rust-toolchain.toml .
+RUN rustup toolchain install
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
