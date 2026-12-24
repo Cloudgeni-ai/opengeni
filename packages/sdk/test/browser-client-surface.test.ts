@@ -300,6 +300,16 @@ const workspacePageMethods = ["listWorkspacesPage"];
 // product decision). Remove the entry when a browser consumer lands.
 const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
 
+// Decision cards (docs/decision-cards.md) reach the web after the phone.
+// Remove the entries when the web inbox shows them.
+const pendingDecisionCardMethods = [
+  "answerDecisionCard",
+  "getDecisionCardSettings",
+  "listDecisionCards",
+  "setDecisionCardSettings",
+  "updateDecisionCard",
+];
+
 // SDK callers read one agent's usage; the web's agent page no longer shows its
 // cost (Insights > Usage groups by Agent through its own usage source).
 const agentUsageMethods = ["getWorkspaceInsightsUsage"];
@@ -398,6 +408,7 @@ describe("browser client runtime surface", () => {
         ...retiredDeadWebComponentMethods,
         ...workspacePageMethods,
         ...pendingAttentionCountMethods,
+        ...pendingDecisionCardMethods,
         ...agentUsageMethods,
         ...organizationInstructionHistoryMethods,
       ].sort(),

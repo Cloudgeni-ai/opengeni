@@ -1654,7 +1654,7 @@
       "id": 39,
       "type": "timeseries",
       "title": "Bytes moved by step",
-      "description": "Bytes each kind of step moves, by why it ran: uploaded to and copied within object storage, fetched from it, and disk space given back; of the disks fetches bring back, also what was written on the host and what stayed shared with the image there. Scheduled checkpoints here are the disk backups of running sandboxes.",
+      "description": "Bytes each kind of step moves, by why it ran: uploaded to and copied within object storage, fetched from it, and disk space given back; of the disks fetches bring back, also what was written on the host and what stayed shared with the image there; of the files copies store, what was read here to find what changed, and what was read again to pack it anew. Scheduled checkpoints here are the disk backups of running sandboxes.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

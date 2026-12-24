@@ -711,5 +711,86 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(back.item).toMatchObject({ type: "api_key", category: "database" });
       expect(await read("Team/Warehouse copy/password")).toBe("warehouse-secret");
     });
+
+    test("an update by field id renames the provider's field only when the caller changes the name", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const userId = `vault-provider-rename-${crypto.randomUUID()}`;
+      const access = await ensureManagedAccessForUser(db, {
+        userId,
+        email: `${userId}@example.test`,
+        name: "Provider renames",
+      });
+      const grant = access.workspaceGrants[0]!;
+      const context: VaultDbContext = {
+        kind: "subject",
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        subjectId: `user:${userId}`,
+      };
+      const field = (externalFieldId: string, name: string) => ({
+        externalFieldId,
+        name,
+        value: `value-of-${externalFieldId}`,
+      });
+      const host = createFakeVaultProvider({
+        vaults: [
+          {
+            externalVaultId: "host-rw",
+            name: "Host RW",
+            items: [
+              {
+                name: "Door",
+                fields: [field("k", "Key (1)"), field("a", "pin"), field("b", "pin")],
+              },
+            ],
+          },
+        ],
+      });
+      const providers = createVaultProviderRegistry({ host: async () => host });
+      const service = createVaultService({ db, encryptionKey: null, providers });
+      const vault = await linkProviderVault(db, context, {
+        ownerKind: "workspace",
+        name: "Host RW",
+        source: "host",
+        providerVaultRef: "host-rw",
+        mode: "read_write",
+      });
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+
+      const actor = { grant, viaApiKey: false } as Parameters<typeof service.updateItem>[0];
+      const [item] = await shared.admin<{ id: string }[]>`
+        select id from vault_items where vault_id = ${vault.id}`;
+      const stored = async () =>
+        Object.fromEntries(
+          (
+            await shared!.admin<{ id: string; ref: string; name: string }[]>`
+              select id, provider_field_ref as ref, name from vault_item_fields
+              where item_id = ${item!.id}`
+          ).map((row) => [row.ref, row]),
+        );
+      const listed = async () => {
+        const ctx = { connectionId: null, budget: createProviderCallBudget(20) };
+        const [door] = await host.listItems(ctx, "host-rw");
+        return Object.fromEntries(door!.fields.map((f) => [f.externalFieldId, f.name]));
+      };
+      const update = async (ref: string, name: string) => {
+        const [row] = await shared!.admin<{ generation: string }[]>`
+          select generation from vault_items where id = ${item!.id}`;
+        await service.updateItem(actor, grant.workspaceId, item!.id, {
+          expectedGeneration: Number(row!.generation),
+          fields: [{ fieldId: (await stored())[ref]!.id, name, value: "changed" }],
+        });
+      };
+
+      // The stored name differs from the listed one only by its duplicate number: no rename.
+      expect((await stored()).b!.name).toBe("pin (2)");
+      await update("b", "pin (2)");
+      expect(await listed()).toEqual({ k: "Key (1)", a: "pin", b: "pin" });
+      // The caller changes only the title's own number: the provider is told it is a rename.
+      await update("k", "Key (2)");
+      expect(await listed()).toEqual({ k: "Key (2)", a: "pin", b: "pin" });
+      expect((await stored()).k!.name).toBe("Key (2)");
+    });
   },
 );

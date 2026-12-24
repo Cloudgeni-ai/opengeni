@@ -41,6 +41,7 @@ export * from "./schema/capabilities";
 export * from "./schema/composer-drafts";
 export * from "./schema/connections";
 export * from "./schema/connector-actions";
+export * from "./schema/decision-cards";
 export * from "./schema/feedback";
 export * from "./schema/files";
 export * from "./schema/github";

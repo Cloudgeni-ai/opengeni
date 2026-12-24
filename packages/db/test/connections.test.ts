@@ -138,7 +138,10 @@ function resolverDeps(overrides: Partial<ConnectionBrokerDeps> = {}): {
     refreshInputs: [],
   };
   const deps: ConnectionBrokerDeps = {
-    withRefreshLock: async (database, _credential, work) => work(database),
+    withRefreshLease: async (_database, _credential, work) => ({
+      status: "completed",
+      recorded: await work.record(undefined, await work.exchange(new AbortController().signal)),
+    }),
     loadCredential: async (_db, _settings, input) => {
       counts.load += 1;
       counts.loadInputs.push(input);
@@ -2300,7 +2303,7 @@ describe("buildConnectionTokenResolver", () => {
   });
 
   test.each(["revoked", "replaced"] as const)(
-    "refresh does not exchange credentials %s while waiting for the lock",
+    "refresh does not exchange credentials %s while waiting for the lease",
     async (change) => {
       const stale = brokerCredential({
         id: `waiting-${change}`,
@@ -2313,12 +2316,12 @@ describe("buildConnectionTokenResolver", () => {
       let current = stale;
       const { deps, counts } = resolverDeps({
         loadCredential: async () => current,
-        withRefreshLock: async (database, _credential, work) => {
+        withRefreshLease: async () => {
           current =
             change === "revoked"
               ? { ...stale, status: "revoked" }
               : { ...stale, authorityGeneration: 2, version: stale.version + 1 };
-          return work(database);
+          return { status: "changed" };
         },
       });
       const result = await buildConnectionTokenResolver(

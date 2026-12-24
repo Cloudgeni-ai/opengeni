@@ -229,6 +229,7 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "opengeni_private.subscription_person_preference_visible(uuid,uuid,text,text)": POLICY_HELPER,
   "opengeni_private.subscription_personal_connection_visible(uuid,uuid,uuid,text,text,text)": POLICY_HELPER,
   "opengeni_private.succeed_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,text,text,bigint,text,text,timestamp with time zone,name)": DYNAMIC_NAMED,
+  "opengeni_private.sync_decision_card_pushes_v1(uuid)": SCOPE,
   "opengeni_private.sync_scheduled_task_blocker_inbox_notice_v1(uuid)": TENANT_WRITE,
   "opengeni_private.update_artifact_pin(uuid,uuid,text,text,boolean)": SCOPE,
   "opengeni_private.update_organization_integration_policy(uuid,text,jsonb)": TENANT,

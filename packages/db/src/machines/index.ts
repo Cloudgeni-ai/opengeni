@@ -54,6 +54,7 @@ export {
 export {
   createEnrollment,
   getEnrollment,
+  getLiveConnectionInstance,
   getLiveEnrollmentConnection,
   updateEnrollmentOperationPolicy,
   updateOrganizationMachineReach,

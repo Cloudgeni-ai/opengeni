@@ -102,7 +102,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "c033764b8ad8156f4625152a96e34f1599ff9f019d809a869030a9b40943a9b6"
+      "sha256": "3fab315cbf0eb3fb58607e3eb7f0933c5066cf07da11d97b4cd74053457934cc"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1740,6 +1740,12 @@
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "fast",
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "35cadd7168d3251bbc6af70f4dafba6f8055ef1f4c481406f403be3173f6dcc4"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "fast",
       "step": "Fast lint gate",
       "sha256": "d5782d2936c1af91b374c32dba950ef4ccae16fa4fbcf9f1c2692e0d3d1b142a"
     },
@@ -1776,6 +1782,12 @@
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "b248a4b4f482725874124cbb7d7f844ebc44f6de704b79a9d7672e91c589e304"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "plan",
       "step": "Plan all affected files",
       "sha256": "e8660efb3e02d939e0ed980a16f9445058a77590fdbc41230865ceb332920ff9"
     },
@@ -1796,6 +1808,12 @@
       "job": "ready",
       "step": "Require all selected hosted work",
       "sha256": "e3da2c4a4651bb6bc21b40b50b2e6514a702d5e9b5e7bc50a593cfa94b40c0d5"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "shared",
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "a2b451c1b1cc8cb29b85baa6162ed1eb45e4295c1170d94e1dcb0ee900da0c4c"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
