@@ -43,6 +43,8 @@ export type MicrosoftReviewReader = {
 const BODY_LIMIT = 262_144;
 const ADDRESSES_LIMIT = 32_000;
 const ATTACHMENTS_LIMIT = 100;
+/** Names nothing private, so everyone who can decide reads it. */
+const MORE_ATTACHMENTS = "This draft has more attachments than are listed.";
 /** Graph returns at most this many chat members with a chat, without saying more exist. */
 const EXPANDED_MEMBERS_LIMIT = 25;
 
@@ -184,7 +186,7 @@ async function readDraft(
     },
     affected: {
       facts: moreAttachments
-        ? [{ label: "More attachments", value: "This draft has more attachments than are listed." }]
+        ? [{ label: "More attachments", value: MORE_ATTACHMENTS, shared: MORE_ATTACHMENTS }]
         : [],
       sha256,
     },

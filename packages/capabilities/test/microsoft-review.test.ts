@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ToolReviewContext } from "@opengeni/contracts";
+import { ToolReviewContext, toolReviewContextForViewer } from "@opengeni/contracts";
 import {
   MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION as calendar,
   MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION as mail,
@@ -151,6 +151,22 @@ describe("Outlook mail", () => {
       ["GET", "Bearer own-account"],
       ["GET", "Bearer own-account"],
     ]);
+  });
+
+  test("everyone who can decide reads that a draft has more attachments than are listed", async () => {
+    const { review } = graph(mail, {
+      "/me/messages/m1": draft,
+      "/me/messages/m1/attachments": {
+        ...files,
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages/m1/attachments?$skip=1",
+      },
+    });
+    const context: ToolReviewContext = { kind: "generic", ...(await review("mail_send", args)) };
+    const text = "This draft has more attachments than are listed.";
+    for (const seesAccountValues of [true, false]) {
+      const seen = toolReviewContextForViewer(context, seesAccountValues);
+      expect(seen?.affected?.facts.map((fact) => fact.value)).toEqual([text]);
+    }
   });
 
   test("a draft edited after the approval is not the approved draft", async () => {

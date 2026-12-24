@@ -125,3 +125,41 @@ test("an attachment whose size the provider didn't give shows its name alone", (
     "a.pdf\nb.pdf (2 KB)",
   ]);
 });
+
+test("an HTML-only email says when it has pictures or parts its words leave out", () => {
+  const message = (htmlBody: string) =>
+    rows(
+      {},
+      {
+        kind: "api",
+        email: {
+          from: "",
+          to: "ann@example.com",
+          cc: "",
+          bcc: "",
+          subject: "",
+          textBody: "",
+          htmlBody,
+          contentSha256: "a".repeat(64),
+          attachments: [],
+        },
+      },
+    ).at(-1);
+  const notice =
+    "This email has pictures or parts that only some mail apps show. They are not shown here.";
+  for (const extra of [
+    '<img src="https://pay.example/offer.png">',
+    "<!--[if mso]><p>Pay account 999</p><![endif]-->",
+    '<div style="background-image: url(https://pay.example/a.png)"></div>',
+    '<table background="https://pay.example/a.png"></table>',
+  ]) {
+    const row = message(`<p>Hello</p>${extra}`);
+    expect(row?.slice(0, 2)).toEqual(["/$email/htmlBody", "Message"]);
+    expect(row?.[2]).toStartWith(`${notice}\n\n`);
+    expect(row?.[2]).toContain("Hello");
+  }
+  expect(message('<img src="cid:offer">')?.[2]).toBe(`${notice}\n\nNo readable text`);
+  // Ordinary styling and words that only mention these need no notice.
+  expect(message("<style>p{color:red}</style><p>Hello</p>")?.[2]).toBe("Hello");
+  expect(message("<p>Our background: Hello</p>")?.[2]).toBe("Our background: Hello");
+});

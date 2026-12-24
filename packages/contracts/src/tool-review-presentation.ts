@@ -788,6 +788,11 @@ function plainHtml(html: string): boolean {
   return true;
 }
 
+// What the words of an HTML message leave out: pictures and comments that only
+// some mail apps show. Ordinary styling is not worth a notice on every email.
+const HTML_BEYOND_WORDS =
+  /<(?:img|image|picture|svg|video|object|embed|v:)|\burl\s*\(|\bbackground\s*=|<!(?:--)?\s*\[if\b/i;
+
 /**
  * What an email's HTML part says, unless it surely reads like its plain text
  * part. Most mail apps show the HTML part, so a person approving the email
@@ -807,6 +812,14 @@ function differingHtmlMessage(email: {
     (reading.targets ?? []).every((target) => showsTarget(email.textBody, target));
   if (sameWords && plainHtml(email.htmlBody)) return undefined;
   const text = reading.text || "No readable text";
+  // Without a plain text part there is nothing to compare the words with.
+  if (!email.textBody.trim())
+    return {
+      preview: HTML_BEYOND_WORDS.test(email.htmlBody)
+        ? `This email has pictures or parts that only some mail apps show. They are not shown here.\n\n${text}`
+        : text,
+      truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,
+    };
   return {
     // Said first, because the words alone would look like a repeat.
     preview: sameWords
