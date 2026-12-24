@@ -827,9 +827,11 @@ export class Dictation {
       );
       return;
     }
-    // Such as that the recording stopped early; never over a newer dictation.
-    if (notice && !this.active) this.notice("info", notice);
-    else this.show({ kind: "hidden" });
+    // Never over a newer dictation. A notice is such as that the recording stopped early.
+    if (!this.active) {
+      if (notice) this.notice("info", notice);
+      else this.show({ kind: "hidden" });
+    }
     this.tellActivity({ phase: "done" });
     if (previous !== null) {
       // Put the person's clipboard back once the app has read the text, unless

@@ -27,12 +27,16 @@ const idle = () => ({ start: () => {}, stop: () => {} });
 
 // The photos this phone still holds; the camera and the upload are stood in for.
 let phonePhotos: PendingMeetingPhoto[] = [];
+const photoListeners = new Set<() => void>();
 const asked: string[] = [];
 const alerts: { title: string; buttons?: { text: string; onPress?: () => void }[] }[] = [];
 mock.module(new URL("../src/meetings/meeting-photos.ts", import.meta.url).pathname, () => ({
   meetingPhotoQueue: () => ({
     photos: () => phonePhotos,
-    subscribe: () => () => undefined,
+    subscribe: (listener: () => void) => {
+      photoListeners.add(listener);
+      return () => photoListeners.delete(listener);
+    },
     add: async () => {
       throw new Error("no camera in tests");
     },
@@ -332,20 +336,24 @@ function phonePhoto(imageId: string, more: Partial<PendingMeetingPhoto> = {}): P
   };
 }
 
-describe("photos that couldn't be uploaded", () => {
-  const HEADING = "Photos that couldn't be uploaded";
-  async function renderPhotos(photos: PendingMeetingPhoto[], props: Record<string, unknown> = {}) {
+describe("photos not uploaded yet", () => {
+  const HEADING = "Photos not uploaded yet";
+  async function renderPhotos(
+    photos: PendingMeetingPhoto[],
+    props: Record<string, unknown> = {},
+    answer: "one" | "fail" = "one",
+  ) {
     phonePhotos = photos;
     asked.length = 0;
     alerts.length = 0;
-    const sdk = client(["one"]);
+    const sdk = client([answer]);
     const view = await renderComponent(
       <MeetingRecorderProvider client={sdk} workspaceId="ws-1" storeScope="account">
         {list(sdk, props)}
       </MeetingRecorderProvider>,
     );
     const text = () => view.container.textContent ?? "";
-    await waitFor(() => text().includes("Weekly planning"));
+    await waitFor(() => text().includes(answer === "one" ? "Weekly planning" : "couldn't load"));
     const labels = () =>
       [...view.container.querySelectorAll("[aria-label]")].map((each) =>
         each.getAttribute("aria-label"),
@@ -360,7 +368,7 @@ describe("photos that couldn't be uploaded", () => {
   test("one of a meeting deleted elsewhere can be sent again or removed", async () => {
     const { view, text, labels, tap } = await renderPhotos([
       phonePhoto("a", { failed: true }),
-      phonePhoto("b"),
+      phonePhoto("b", { recordingId: "rec-1" }),
     ]);
     try {
       expect(text()).toContain(HEADING);
@@ -391,13 +399,49 @@ describe("photos that couldn't be uploaded", () => {
     }
   });
 
-  test("they show where recording is turned off, and not when none failed", async () => {
+  test("one sent again stays listed until it is sent", async () => {
+    // Its meeting is in the list, so only the tap here keeps it.
+    const { view, text, tap } = await renderPhotos([
+      phonePhoto("a", { failed: true, recordingId: "rec-1" }),
+    ]);
+    try {
+      await tap("Retry: Photo from Dec 8, 2025");
+      const change = async (photos: PendingMeetingPhoto[]) =>
+        await act(async () => {
+          phonePhotos = photos;
+          for (const listener of photoListeners) listener();
+        });
+      await change([phonePhoto("a", { failed: false, recordingId: "rec-1" })]);
+      expect(text()).toContain(HEADING);
+      expect(text()).toContain("Uploading");
+      await change([]);
+      expect(text()).not.toContain(HEADING);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a waiting one shows when its meeting isn't listed", async () => {
+    // Such as after opening the app again, which forgets that it failed.
+    const gone = await renderPhotos([phonePhoto("a")]);
+    expect(gone.text()).toContain(HEADING);
+    expect(gone.text()).toContain("Uploading");
+    await gone.view.unmount();
+    const offline = await renderPhotos([phonePhoto("a", { recordingId: "rec-1" })], {}, "fail");
+    expect(offline.text()).toContain(HEADING);
+    await offline.view.unmount();
+    const elsewhere = await renderPhotos([phonePhoto("a", { workspaceId: "ws-2" })]);
+    expect(elsewhere.text()).not.toContain(HEADING);
+    await elsewhere.view.unmount();
+  });
+
+  test("they show where recording is turned off, and not when the meeting has them", async () => {
     const off = await renderPhotos([phonePhoto("a", { failed: true })], {
       recordingOff: <span>Recording is off</span>,
     });
     expect(off.text()).toContain(HEADING);
     await off.view.unmount();
-    const none = await renderPhotos([phonePhoto("a")]);
+    const none = await renderPhotos([phonePhoto("a", { recordingId: "rec-1" })]);
     expect(none.text()).not.toContain(HEADING);
     await none.view.unmount();
   });

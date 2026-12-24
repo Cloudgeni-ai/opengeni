@@ -744,6 +744,7 @@ describe("dictation", () => {
     const notice = "Recording stopped early.";
     for (const [output, said] of [
       ["paste", notice],
+      ["paste", undefined],
       ["copy", notice],
       ["copy", undefined],
     ] as const) {
@@ -762,6 +763,7 @@ describe("dictation", () => {
       tap(newer.keys);
       await wait(10);
       expect(newer.shown.filter((state) => state.kind === "notice")).toEqual([]);
+      expect(newer.last()?.kind).not.toBe("hidden");
       newer.dictation.stop();
     }
 

@@ -218,6 +218,36 @@ describe("prepareRecordingsForSignOut", () => {
       expect(removed).toEqual(["mine"]);
     });
 
+    test("discarding removes what was found, even if the store can't be listed again", async () => {
+      for (const second of [blocked, () => new Promise<never>(() => {})]) {
+        let calls = 0;
+        const { store, inner } = await failing(async () => {
+          calls += 1;
+          return calls === 1 ? await inner.listRecordings() : await second();
+        });
+        const { asked } = answer("discard");
+        const options = { store, readMilliseconds: 10 };
+        expect(await prepareRecordingsForSignOut("a@example.com", options)).toBe(true);
+        expect(asked).toEqual([1]);
+        expect(await ids(inner)).toEqual([]);
+      }
+    });
+
+    test("one recording that can't be deleted doesn't keep the others", async () => {
+      answer("discard");
+      for (const stuck of [blocked, () => new Promise<never>(() => {})]) {
+        const inner = await storeWith(recording("a"), recording("b"));
+        const store: RecordingChunkStore = {
+          ...inner,
+          deleteRecording: async (recordingId) =>
+            recordingId === "a" ? await stuck() : await inner.deleteRecording(recordingId),
+        };
+        const options = { store, readMilliseconds: 10 };
+        expect(await prepareRecordingsForSignOut("a@example.com", options)).toBe(true);
+        expect(await ids(inner)).toEqual(["a"]);
+      }
+    });
+
     test("a store that never answers is asked about too, and doesn't hold up signing out", async () => {
       const { asked } = answer("discard");
       const { store } = await failing(() => new Promise(() => {}));

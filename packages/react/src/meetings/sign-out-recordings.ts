@@ -131,10 +131,13 @@ export async function prepareRecordingsForSignOut(
       await within(limit, () => capture.discard());
     }
     // Listed again: the store may answer now, or hold what a capture just wrote.
-    const left = (await within(limit, read)) ?? [];
-    await within(limit, async () => {
-      for (const { recordingId } of left) await store?.deleteRecording(recordingId);
-    });
+    const left = (await within(limit, read)) ?? held ?? [];
+    // Each on its own, so one that can't be deleted doesn't keep the others.
+    await Promise.all(
+      left.map(({ recordingId }) =>
+        within(limit, async () => await store?.deleteRecording(recordingId)),
+      ),
+    );
     return true;
   } catch {
     return true;

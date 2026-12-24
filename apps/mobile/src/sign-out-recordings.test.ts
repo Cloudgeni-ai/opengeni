@@ -100,8 +100,12 @@ test("photos that can't be counted are asked about too", async () => {
   expect(alerts.map((alert) => alert.title)).toEqual([
     "Photos may not have been uploaded",
     "Photos may not have been uploaded",
-    "Recordings and photos haven't been uploaded",
+    "Recordings are still uploading",
   ]);
+  expect(alerts.at(-1)!.message).toBe(
+    "A recording on this device hasn't finished uploading, and meeting photos can't be checked right now. Signing out now deletes anything that hasn't been uploaded.",
+  );
+  expect(stays.at(-1)).toBe("Stay signed in");
 });
 
 test("recordings that can't be read are asked about before they are deleted", async () => {
@@ -121,14 +125,24 @@ test("recordings that can't be read are asked about before they are deleted", as
   expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(false);
   expect(alerts.map((alert) => alert.title)).toEqual([
     "Recordings may not have been uploaded",
+    "Recordings are still uploading",
     "Recordings may not have been uploaded",
-    "Recordings may not have been uploaded",
-    "Recordings and photos may not have been uploaded",
+    "A photo hasn't been uploaded",
   ]);
+  // What is known to be lost comes first, then what can't be checked.
+  expect(alerts[1]!.message).toBe(
+    "A recording on this device hasn't finished uploading, and some recordings can't be checked right now. Signing out now deletes anything that hasn't been uploaded.",
+  );
+  expect(alerts[3]!.message).toBe(
+    "A meeting photo is only on this device, and some recordings can't be checked right now. Signing out now deletes anything that hasn't been uploaded.",
+  );
   expect(new Set(stays)).toEqual(new Set(["Stay signed in"]));
   answer = "discard";
   expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(true);
   expect(alerts).toHaveLength(5);
+  photos = -1;
+  await prepareAccountRecordingsForSignOut("work", true);
+  expect(alerts.at(-1)!.title).toBe("Recordings and photos may not have been uploaded");
 });
 
 test("storage that never answers is asked about, and doesn't hold up signing out", async () => {

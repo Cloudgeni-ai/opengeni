@@ -223,7 +223,20 @@ export function MeetingsList({
           }
         />
       ) : null}
-      {recorder ? <FailedPhotos recorder={recorder} /> : null}
+      {recorder ? (
+        <UnsentPhotos
+          recorder={recorder}
+          unlisted={(photo) =>
+            !list.loading &&
+            !externalRef &&
+            photo.workspaceId === (workspaceId ?? photo.workspaceId) &&
+            // One recorded on this phone just now may not be in the list yet.
+            photo.recordingId !== recorder.recordingId &&
+            !recorder.uploads[photo.recordingId] &&
+            !list.recordings.some((recording) => recording.id === photo.recordingId)
+          }
+        />
+      ) : null}
       {/* The heading names a list, so it shows only over meetings: never over the
           loading spinner, an empty or failed list, or the host's own states. */}
       {list.recordings.length > 0 ? (
@@ -328,18 +341,35 @@ function ListHeading({ children }: { children: string }) {
   );
 }
 
-/* Every photo on this phone that couldn't be uploaded, to send again or
-   remove. A meeting shows its own too, but it may have been deleted since, and
-   a photo with damaged details belongs to none. */
-function FailedPhotos({ recorder }: { recorder: MeetingRecorder }) {
+/* The photos on this phone that need a look: ones that couldn't be uploaded,
+   to send again or remove, and waiting ones no listed meeting shows. A meeting
+   shows its own too, but it may have been deleted since, and a photo with
+   damaged details belongs to none. */
+function UnsentPhotos({
+  recorder,
+  unlisted,
+}: {
+  recorder: MeetingRecorder;
+  /** Whether no meeting on this screen shows the photo. */
+  unlisted: (photo: MeetingRecorder["photos"][number]) => boolean;
+}) {
   const msg = useOpenGeniText();
-  const failed = recorder.photos.filter((photo) => photo.failed);
-  if (failed.length === 0) return null;
+  // One sent again from here stays until it is sent, instead of seeming gone.
+  const [retried, setRetried] = useState<ReadonlySet<string>>(new Set());
+  const photos = recorder.photos.filter(
+    (photo) => photo.failed || retried.has(photo.imageId) || unlisted(photo),
+  );
+  if (photos.length === 0) return null;
+  const { retryPhoto } = recorder;
+  const retry = (imageId: string) => {
+    setRetried((before) => new Set(before).add(imageId));
+    retryPhoto?.call(recorder, imageId);
+  };
   return (
     <View>
-      <ListHeading>{msg("native.meetings.photos.couldntBeUploaded")}</ListHeading>
+      <ListHeading>{msg("native.meetings.photos.notUploadedYet")}</ListHeading>
       <View style={{ paddingHorizontal: 4 }}>
-        {failed.map((photo) => {
+        {photos.map((photo) => {
           const date = meetingDateLabel(msg, photo.capturedAt);
           return (
             <MeetingImageRow
@@ -348,7 +378,7 @@ function FailedPhotos({ recorder }: { recorder: MeetingRecorder }) {
               label={msg("native.meetings.photos.photoFrom", { date })}
               heading={date}
               onOpen={null}
-              onRetry={recorder.retryPhoto?.bind(recorder)}
+              onRetry={retryPhoto ? retry : undefined}
               onRemove={recorder.removePhoto?.bind(recorder)}
             />
           );
