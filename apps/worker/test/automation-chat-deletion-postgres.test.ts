@@ -569,6 +569,12 @@ test("a run of a chat made Only me stays hidden from others when the chat is del
     expect(await runsAs(ctx, grant.subjectId)).toHaveLength(1);
     expect(await runs(ctx)).toHaveLength(1);
   }
+
+  // Without the chat's deletion record nobody can tell whose it was: only the system sees the run.
+  await shared.admin`delete from deleted_sessions where session_id = ${open.sessionId}`;
+  expect(await runsAs(stillShared, other)).toEqual([]);
+  expect(await runsAs(stillShared, grant.subjectId)).toEqual([]);
+  expect(await runs(stillShared)).toHaveLength(1);
 });
 
 test("only the deletion of its chat sets which chat a run lost", async () => {
