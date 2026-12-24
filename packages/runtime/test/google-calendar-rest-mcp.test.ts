@@ -976,11 +976,11 @@ describe("Google Calendar REST bridge", () => {
       const { instance } = server({
         fetchImpl: () => Response.json(meeting({ attendeesOmitted: true })),
       });
-      const review = await instance.reviewContext("update_event", {
+      const context = await instance.reviewContext("update_event", {
         eventId: "evt_1",
         addAttendees: ["new@example.com"],
       });
-      expect(JSON.stringify([review.before, review.after])).not.toContain("ann@example.com");
+      expect(JSON.stringify([context.before, context.after])).not.toContain("ann@example.com");
     });
   });
 });
