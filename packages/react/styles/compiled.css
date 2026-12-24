@@ -1837,6 +1837,9 @@
 :where(.og-root).max-h-\(--radix-select-content-available-height\),:where(.og-root) .max-h-\(--radix-select-content-available-height\) {
     max-height: var(--radix-select-content-available-height);
   }
+:where(.og-root).max-h-15,:where(.og-root) .max-h-15 {
+    max-height: calc(var(--spacing) * 15);
+  }
 :where(.og-root).max-h-20,:where(.og-root) .max-h-20 {
     max-height: calc(var(--spacing) * 20);
   }

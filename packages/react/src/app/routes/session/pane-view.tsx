@@ -290,7 +290,10 @@ export function SessionChatPaneView({
     failureRecovery,
     creditRefusalNotice,
     modelRecoveryNotice,
+    answerNotUsedNotice,
+    showAnswerNotUsed,
     reviewDetailPane,
+    humanInputError,
   } = notices;
 
   return createElement(
@@ -477,7 +480,7 @@ export function SessionChatPaneView({
                                           )}
                                           requests={props.humanInput.requests}
                                           respondingRequestId={props.humanInput.respondingRequestId}
-                                          error={props.humanInput.mutationError?.message}
+                                          error={humanInputError}
                                           onSubmit={async (requestId, response) => {
                                             // A failed send resolves null. Reject so the card
                                             // keeps what was typed (including a secret) to retry.
@@ -610,6 +613,7 @@ export function SessionChatPaneView({
           {repositories.removalDialog}
 
           {phoneTouch ? null : modelRecoveryNotice}
+          {phoneTouch ? null : answerNotUsedNotice}
 
           {/* One slim status row above the composer: the agent's wait, queue,
           goal and activity. Hides entirely when there are no signals. */}
@@ -621,6 +625,7 @@ export function SessionChatPaneView({
             <div className={cn("mx-auto w-full max-w-3xl", phoneTouch && "relative")}>
               {/* On a phone the retry notice joins the row, so the chips float above it. */}
               {phoneTouch ? modelRecoveryNotice : null}
+              {phoneTouch ? answerNotUsedNotice : null}
               {/* Here, not in the conversation: it continues (and offers
               Continue) even while the conversation shows nothing. */}
               {cardContinue}
@@ -743,6 +748,7 @@ export function SessionChatPaneView({
                       onResumingChange={onSubSessionResumingChange}
                       refreshSignal={props.descendantRefreshSignal}
                       onAllowAccess={props.onAllowAccess}
+                      onAnswerNotUsed={showAnswerNotUsed}
                       loadSkillReview={loadSkillReview}
                       allowedSaveTo={secretSaveTargets(
                         context.accessContext,

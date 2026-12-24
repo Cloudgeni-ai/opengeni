@@ -48334,6 +48334,8 @@
       "AgentMessageItem": "type",
       "AllowMachineClient": "type",
       "allowMachineForChat": "value",
+      "ANSWER_NOT_USED_MESSAGE": "value",
+      "AnswerNotUsedError": "value",
       "ApprovalDecisionOptions": "type",
       "approvalsDecidable": "value",
       "approvalsFromRequiresAction": "value",
