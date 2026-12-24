@@ -997,9 +997,9 @@ describe("notify_user in a chat whose cards replace it", () => {
     const progress = (title: string) => release.notify({ title, key: "p" });
     await progress("7 of 10 done");
     expect(await progress("8 of 10 done")).toMatchObject({ delivered: true, updatedInPlace: true });
-    const [card] = await stack();
-    expect(card).toMatchObject({ title: "8 of 10 done", revision: 2 });
-    expect((await answer(release, card!.id, { answer: "seen", revision: 2 })).status).toBe(200);
+    const [note] = await stack();
+    expect(note).toMatchObject({ title: "8 of 10 done", revision: 2 });
+    expect((await answer(release, note!.id, { answer: "seen", revision: 2 })).status).toBe(200);
     expect(await progress("8 of 10 done")).toMatchObject({
       delivered: false,
       undeliveredReason: "dismissed_unchanged",
