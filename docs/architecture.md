@@ -187,8 +187,11 @@ See [Connected Machines](connected-machines.md#control-transport-recovery).
 API replicas share the `opengeni-agent-state-ingestion` Core NATS queue group
 for machine heartbeat/event and Hello persistence. One member handles each
 delivery; other machine-event subscribers remain broadcast. Queue delivery is
-not durable or globally ordered: exact-runner database fences remain authoritative,
-and heartbeat renewal commits before optional inventory or telemetry work.
+not durable or globally ordered: exact-runner database fences remain authoritative.
+The regular heartbeat renews the connection, marks an unchanged inventory without
+profiles as seen and stores the metrics in one transaction. Anything else, or a
+failure there, renews by itself first, so optional inventory or telemetry work
+never costs a machine its connection.
 Attached-browser inventory liveness is stored once per enrollment; unchanged
 profiles are neither rewritten nor row-locked. Connected-profile reads derive
 their last-seen time from that inventory observation, and disconnects freeze it.

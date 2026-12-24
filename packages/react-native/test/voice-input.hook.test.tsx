@@ -197,6 +197,59 @@ describe("dictation robustness", () => {
     expect(fake.discarded).toEqual(["file:///seg-1.m4a", "file:///seg-2.m4a"]);
   });
 
+  test("cancelling while a segment rolls over closes the microphone and drops the segment", async () => {
+    for (const stage of ["stop", "start"] as const) {
+      const sent: string[] = [];
+      const { hook, fake, draft } = await startRecording({
+        maxDurationSeconds: 10,
+        transcribe: async (recording) => {
+          sent.push(recording.uri);
+          return "text";
+        },
+      });
+      let open = true;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const stop = fake.recorder.stop;
+      const start = fake.recorder.start;
+      fake.recorder.stop = async () => {
+        if (stage === "stop") await held;
+        open = false;
+        return await stop();
+      };
+      fake.recorder.start = async () => {
+        if (stage === "start") await held;
+        await start();
+        open = true;
+      };
+      fake.recorder.cancel = async () => {
+        open = false;
+      };
+      fake.advance(9.5);
+      await tick(150);
+      await act(async () => hook.result.current.cancel());
+      release();
+      await tick(30);
+      expect(open).toBe(false);
+      expect(fake.discarded).toEqual(["file:///seg-1.m4a"]);
+      expect(hook.result.current.status).toBe("idle");
+      if (stage === "stop") expect(sent).toEqual([]);
+
+      // A new dictation starts clean, without the cancelled segment.
+      await act(async () => hook.result.current.start());
+      await tick(40);
+      expect(hook.result.current.status).toBe("recording");
+      expect(open).toBe(true);
+      fake.advance(2);
+      await act(async () => hook.result.current.stop());
+      await tick(40);
+      expect(draft()).toBe("text");
+      await hook.unmount();
+    }
+  });
+
   test("the reported length never exceeds the server limit", async () => {
     const sent: number[] = [];
     const { hook, fake } = await startRecording({

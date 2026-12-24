@@ -35,7 +35,11 @@ import {
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { currentActivityContext } from "./streaming";
-import { deliverFailedChildTurnToParent, notifyParentOfChildIdle } from "./parent-wake";
+import {
+  deliverChildLifecycleOutboxToParent,
+  deliverFailedChildTurnToParent,
+  notifyParentOfChildIdle,
+} from "./parent-wake";
 import { interactionInterventionMetricObserver } from "@opengeni/observability";
 import { recordRefusedUpdate } from "../observability-metrics/refused-updates";
 import { recordTurnsQueuedGauge } from "../observability-metrics/turn-queue";
@@ -116,6 +120,7 @@ export type SessionStateActivityOverrides = Partial<{
   markSessionAttemptQuiesced: typeof markSessionAttemptQuiesced;
   publishDurableSessionEvents: typeof publishDurableSessionEvents;
   deliverFailedChildTurnToParent: typeof deliverFailedChildTurnToParent;
+  deliverChildLifecycleOutboxToParent: typeof deliverChildLifecycleOutboxToParent;
   notifyParentOfChildIdle: typeof notifyParentOfChildIdle;
   recordTurnsQueuedGauge: typeof recordTurnsQueuedGauge;
   recordWorkerDeathRecoveryMetrics: typeof recordWorkerDeathRecoveryMetrics;
@@ -185,6 +190,8 @@ export function createSessionStateActivities(
     overrides.publishDurableSessionEvents ?? publishDurableSessionEvents;
   const deliverFailedChildTurnToParentFn =
     overrides.deliverFailedChildTurnToParent ?? deliverFailedChildTurnToParent;
+  const deliverChildLifecycleOutboxToParentFn =
+    overrides.deliverChildLifecycleOutboxToParent ?? deliverChildLifecycleOutboxToParent;
   const notifyParentOfChildIdleFn = overrides.notifyParentOfChildIdle ?? notifyParentOfChildIdle;
   const recordTurnsQueuedGaugeFn = overrides.recordTurnsQueuedGauge ?? recordTurnsQueuedGauge;
   const recordWorkerDeathRecoveryMetricsFn =
@@ -307,15 +314,23 @@ export function createSessionStateActivities(
         );
         // An answered wait that may no longer resume makes way for a Steer that
         // waited for it; the workflow then claims that one.
-        if (
+        const handedOver =
           blocked.action === "blocked" &&
           (await handOverCurrentWaitToSteerFn(db, bus, {
             accountId: input.accountId,
             workspaceId: input.workspaceId,
             sessionId: input.sessionId,
-          })) !== null
-        )
-          return { action: "stale" };
+          })) !== null;
+        // A parent that waits for this child learns it now; the reaper covers a
+        // crash between the two.
+        if (blocked.parentNoticeKey)
+          await deliverChildLifecycleOutboxToParentFn(
+            { db, bus, settings, observability, wakeSessionWorkflow },
+            input.workspaceId,
+            input.sessionId,
+            blocked.parentNoticeKey,
+          );
+        if (handedOver) return { action: "stale" };
         return { action: blocked.action };
       }
       if (preClaimFailureDisposition === "permanent" && input.trigger) {

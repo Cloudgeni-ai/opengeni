@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { dialog, Notification } from "electron";
+import { dialog, net, Notification } from "electron";
 import type { AppUpdater } from "electron-updater";
 
 import type { DesktopUpdateState } from "../contract";
@@ -46,7 +46,7 @@ export type UpdateMenuState =
  */
 export class AppUpdates {
   private updater: AppUpdater | null = null;
-  private loading: Promise<AppUpdater | null> | null = null;
+  private loading: Promise<AppUpdater> | null = null;
   private lastUrl: string | null = null;
   private state: UpdateMenuState = { kind: "idle" };
   private announcedVersion: string | null = null;
@@ -129,8 +129,10 @@ export class AppUpdates {
     if (this.kind() === "idle") this.setState({ kind: "checking" });
     try {
       const updater = await this.load();
-      const url = await resolveUpdateFeedUrl(this.feed);
-      if (!updater || !url) {
+      // Electron's own fetch, as the updater uses: it follows the system's proxy.
+      const url = await resolveUpdateFeedUrl(this.feed, ((input: string, init?: RequestInit) =>
+        net.fetch(input, init)) as typeof fetch);
+      if (!url) {
         this.noUpdate(interactive);
         return;
       }
@@ -155,7 +157,11 @@ export class AppUpdates {
         });
       }
     } catch (error) {
-      if (this.kind() !== "ready") this.setState({ kind: "idle" });
+      if (this.kind() !== "ready") {
+        // The person sees the Update button again; a later download doesn't restart unasked.
+        this.restartWhenReady = false;
+        this.setState({ kind: "idle" });
+      }
       if (interactive) {
         void dialog.showMessageBox({
           type: "warning",
@@ -182,7 +188,7 @@ export class AppUpdates {
     });
   }
 
-  private load(): Promise<AppUpdater | null> {
+  private load(): Promise<AppUpdater> {
     this.loading ??= import("electron-updater")
       .then(({ autoUpdater }) => {
         autoUpdater.autoDownload = true;
@@ -223,7 +229,10 @@ export class AppUpdates {
         this.updater = autoUpdater;
         return autoUpdater;
       })
-      .catch(() => null);
+      .catch((caught: unknown) => {
+        this.loading = null;
+        throw caught;
+      });
     return this.loading;
   }
 

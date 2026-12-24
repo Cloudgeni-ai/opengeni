@@ -228,8 +228,6 @@ export type CodexCapacityWaitRef = {
   wakeRevision: number;
 };
 
-export type XaiCapacityWaitRef = CodexCapacityWaitRef & { provider: "xai" };
-
 export type GetCodexCapacityWaitInput = {
   workspaceId: string;
   sessionId: string;
@@ -251,8 +249,6 @@ export type ReconcileCodexCapacityWaitResult =
   | { action: "resumed" | "paused" | "superseded" | "stale" };
 
 export type ActivityDependencies = Partial<ActivityServices>;
-export type ControlActivityDependencies = Partial<ControlActivityServices>;
-export type TurnActivityDependencies = Partial<TurnActivityServices>;
 
 export type RunAgentTurnInput = {
   accountId: string;
