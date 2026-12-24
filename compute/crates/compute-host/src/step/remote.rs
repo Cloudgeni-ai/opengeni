@@ -17,8 +17,8 @@ use crate::layout::{remove_if_present, write_atomic};
 use crate::observe::{Alarm, notes};
 use crate::state::{Change, Disk, unix_ms_now};
 use crate::store::{
-    Archive, FetchInto, FetchedMemory, JailedFile, Owned, OwnerEpoch, Receipt, SavedFiles,
-    SavedImage, Store,
+    Archive, DiskChunks, FetchInto, FetchedMemory, JailedFile, Owned, OwnerEpoch, Receipt,
+    SavedFiles, SavedImage, Store,
 };
 
 impl<E: Engine, S: Store> Job<E, S> {
@@ -74,8 +74,10 @@ impl<E: Engine, S: Store> Job<E, S> {
         if let Err(error) = blocking(move || learned::take(&written, &kept, memory_len)).await {
             tracing::warn!(id = %self.id, %error, "learned profile not taken");
         }
+        let disk = JailedFile::new(&self.paths.disk);
+        let disk_chunks = self.unchanged_chunks(&disk).await;
         let files = SavedFiles {
-            disk: JailedFile::new(&self.paths.disk),
+            disk,
             memory: memory.as_ref().map(|(image, chunks)| SavedImage {
                 state: images.state(image.generation()),
                 memory: images.memory(image.generation()),
@@ -87,6 +89,7 @@ impl<E: Engine, S: Store> Job<E, S> {
             }),
             profile: profile.exists().then_some(profile),
             image: self.record.config.image,
+            disk_chunks,
         };
         let receipt = match self.archive_files(&files).await {
             Ok(receipt) => receipt,
@@ -107,6 +110,22 @@ impl<E: Engine, S: Store> Job<E, S> {
             Ok(()) => Outcome::Done,
             Err(error) => state_failure(&error),
         }
+    }
+
+    /// The chunks of `disk`, which nothing writes to, that are still the
+    /// ones of the image it started as, where the host has that image and
+    /// the two share their blocks: an archive reads none of them.
+    pub(super) async fn unchanged_chunks(&self, disk: &JailedFile) -> Option<DiskChunks> {
+        let held = match self.record.config.image {
+            Some(image) => Some(self.rootfs.hold_now(image).await.ok()?),
+            None => None,
+        };
+        let image = held
+            .as_ref()
+            .map_or_else(|| self.base_image.clone(), |held| held.path.clone());
+        self.store
+            .unchanged_chunks(disk, &image, held, &self.cancel)
+            .await
     }
 
     /// Archives `files` as this owner's next save: the receipt of the
@@ -226,12 +245,25 @@ impl<E: Engine, S: Store> Job<E, S> {
         {
             return io_failure(OP, error);
         }
+        // The disk probably still mostly matches the image it started as,
+        // held until the fetch ends so nothing removes it meanwhile.
+        let held = match self.record.config.image {
+            Some(image) => Some(self.rootfs.hold_now(image).await),
+            None => None,
+        };
+        let seed = match &held {
+            Some(held) => held
+                .as_ref()
+                .map(|held| held.path.clone())
+                .map_err(|why| *why),
+            None => Ok(self.base_image.clone()),
+        };
         let into = FetchInto {
             disk: paths.disk.clone(),
             scratch: scratch.clone(),
             profile: wake_profile(&paths),
             memory: self.record.image,
-            seed: Some(self.disk_image.clone()),
+            seed,
         };
         let fetched = match self.store.fetch(self.id, &into).await {
             Ok(fetched) => fetched,
@@ -240,6 +272,7 @@ impl<E: Engine, S: Store> Job<E, S> {
                 return failure(&error);
             }
         };
+        drop(held);
         let images = images_of(&paths);
         let memory_len = self.spec.memory_bytes();
         // The disk comes back as long as it was saved, which is how long

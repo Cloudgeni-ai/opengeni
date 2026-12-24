@@ -23,7 +23,9 @@ export * from "./pagination";
 export {
   digestAttemptToolCatalog,
   parseVerifiedAttemptToolCatalog,
+  perCatalogEntry,
   verifyAttemptToolCatalog,
+  withKnownCatalogEntries,
 } from "./attempt-tool-catalog";
 export * from "./attempt-tool-environment";
 export * from "./client";

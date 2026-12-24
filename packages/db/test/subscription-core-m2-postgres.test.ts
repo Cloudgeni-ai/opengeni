@@ -1304,9 +1304,11 @@ describe("shared subscription core M2 PostgreSQL contracts", () => {
         ),
       );
       expect(finalized).toEqual({ subscriptions: "1", claude: "0" });
-      const [remaining] = await shared!.admin<{ count: number }[]>`
-      select count(*)::int as count from subscription_connections where id = ${connectionId}::uuid`;
-      expect(remaining?.count).toBe(0);
+      // Emptied, as when its owner disconnects it: other people's usage refers to it.
+      const [remaining] = await shared!.admin`
+      select status, credential_encrypted as credential, disconnected_at is not null as disconnected
+      from subscription_connections where id = ${connectionId}::uuid`;
+      expect(remaining).toEqual({ status: "disabled", credential: "", disconnected: true });
       const [revokedAuthority] = await shared!.admin<{ status: string }[]>`
       select status from organization_user_resource_authorities where id = ${authorityId}::uuid`;
       expect(revokedAuthority?.status).toBe("revoked");

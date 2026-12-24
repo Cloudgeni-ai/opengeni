@@ -421,7 +421,8 @@ export async function startApi(options: StartApiOptions = {}) {
     // does not pay the provider import/build latency. This mirrors the turn
     // worker's startup boundary and is a no-op for provider-native image IDs,
     // public images, and non-Modal backends.
-    const { ensureModalRegistryImage } = await import("@opengeni/runtime/sandbox");
+    const { ensureModalRegistryImage, prepareModalSdk } = await import("@opengeni/runtime/sandbox");
+    prepareModalSdk(settings);
     await retryStartupDependency(
       "Modal private-registry image",
       () => ensureModalRegistryImage(settings),

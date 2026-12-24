@@ -913,6 +913,43 @@ describe("immutable session turn initiators", () => {
       });
     });
 
+    test("numbers count at the length PostgreSQL prints them", async () => {
+      // JavaScript writes 1e21 as `1e+21`; jsonb stores and prints all 22 digits.
+      const row = await record({ occurrenceId: "run-42", samples: Array(300).fill(1e21) });
+      expect(row.context).toEqual({
+        label: initiator.label,
+        occurrenceId: "run-42",
+        contextTruncated: true,
+      });
+    });
+
+    test("a context with numbers in exponent form is kept whole up to PostgreSQL's own limit", async () => {
+      const at = (size: number) => ({
+        samples: [1e21, -1.25e25, 1.5e-7, -2.5e-10, 5e-324, 1.7976931348623157e308, 0.5, -3],
+        notes: "x".repeat(size),
+      });
+      const base = await record(at(1));
+      expect(base.context).toEqual({ ...at(1), label: initiator.label });
+      const whole = await record(at(4096 - base.bytes + 1));
+      expect(whole.bytes).toBe(4096);
+      expect(whole.context).not.toHaveProperty("contextTruncated");
+      const over = await record(at(4096 - base.bytes + 2));
+      expect(over.context).toMatchObject({ contextTruncated: true, samples: at(1).samples });
+      expect(over.context).not.toHaveProperty("notes");
+    });
+
+    test("an oversized host value under a billing key gives way, the others stay", async () => {
+      const attribution = { kind: "human", initiatingHumanSubjectId: "user:owner" };
+      for (const model of ["x".repeat(4070), Array(300).fill(1e21)]) {
+        const row = await record({ model, creditDebitAttribution: attribution, note: "short" });
+        expect(row.context).toEqual({
+          label: initiator.label,
+          creditDebitAttribution: attribution,
+          contextTruncated: true,
+        });
+      }
+    });
+
     test("any label is recorded", async () => {
       const row = await record({ via: agentHops }, "🧱".repeat(3000));
       expect(row.context.label).toBe("🧱".repeat(256));

@@ -214,3 +214,47 @@ Canonical implementation: `packages/runtime/src/operational-instructions.ts`
 `packages/core/src/session-authorization.ts`,
 `packages/db/src/session-control.ts`, `packages/db/src/sessions/list-filters.ts`,
 `apps/api/src/routes/sessions/`, and `apps/api/src/mcp/`.
+
+## When the person a turn works for has left
+
+A chat can go on after the person it works for was removed from the workspace,
+suspended, or revoked from the organization: a goal continues, or a child
+reports. The turn keeps naming that person for history, billing and
+subscriptions, but it reads none of their private things:
+
+- Their personal Skills are not in the Skill index, and `skill_read`,
+  `skill_search` and `skill_checkout` don't find them.
+- Their [personal instructions](workspace-instruction-policies.md) are left out.
+- In a chat that learns for them, every Knowledge read and write is refused.
+  Chats that learn for the workspace go on with its shared Knowledge.
+- Their Only me schedules, with the prompt, Sites, agents and event sources, and
+  their own sidebar, read as if they didn't exist: in lists, details, a chat's
+  facts and by name. Only me documents, spreadsheets and presentations don't open
+  either. What they shared stays, and so does what the person's work may change
+  and is limited to. What the work still makes belongs to the person, and is Only
+  me where it would have been.
+- A repository can't be watched through their own GitHub connection, and their
+  own event sources can't be added.
+- Their Only me files are neither listed nor opened by id. Files already in the
+  chat stay readable there, and files the chat still makes stay private to them.
+- A host or [credential provider](workspace-integrations.md) that gives the turn
+  credentials isn't told who they were, so it can't give their own. Workspace
+  credentials still work.
+- MCP servers aren't told who they were either (`_meta.opengeni`), from the next
+  turn on.
+
+What the workspace shares stays available, nothing already sent to the model
+changes, nothing is deleted, and everything applies again once the person is
+back.
+
+One rule decides this: the database function `opengeni_private.private_subject`
+(migration 2126), which `packages/db/src/private-subject.ts` puts in statements
+and the check on Only me documents calls. It answers with
+the person whose private things may be read, or null, inside the statement that
+already proves the live attempt, so it costs no extra round trip and access lost
+during a turn counts from the next tool call or API request. Readers of private
+things take that answer as a `PrivateSubjectId`; the raw person id of a turn
+does not type-check there. A new reader of private things should do the same.
+A request about something with an audience carries both (`AudienceSubjects`):
+`subjectId`, the person, for what they own, may change and are limited to, and
+`privateSubject` for what may be read.

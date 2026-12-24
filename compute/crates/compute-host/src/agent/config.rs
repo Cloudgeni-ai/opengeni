@@ -51,6 +51,9 @@ pub struct HostConfig {
     /// How often running guests are checked for having stopped, on a host
     /// with a restore notice port.
     pub guest_checks: GuestChecks,
+    /// How running guests are asked which commands they run, on a host with
+    /// a restore notice port.
+    pub command_asks: CommandAsks,
     /// The user id of the sandbox with ordinal 0. Every sandbox on a host
     /// has its own ordinal, and its VMM runs as user and group
     /// `first_uid + ordinal`, so no two VMMs share a user. Must not be 0,
@@ -86,10 +89,23 @@ pub struct HostConfig {
     pub stream_idle: Duration,
     /// How long a hand-off refuses wakes of its sandbox. A hand-off is
     /// meant to take seconds; a wake that comes later, as while a slow
-    /// store still takes the sandbox's copy, cancels it, and the sandbox
-    /// runs again here from its local copy, its newest. The control
-    /// service waits longer than this for a hand-off.
+    /// store still takes the sandbox's copy, cancels it if the host has
+    /// room for that wake, and the sandbox runs again here from its local
+    /// copy, its newest. The control service waits longer than this for a
+    /// hand-off.
     pub hand_off_unwakeable: Duration,
+    /// How long a hand-off that takes its sandbox off a host on its way out
+    /// even while it is awake refuses wakes of it
+    /// ([`crate::protocol::Request::HandOff`]'s `leaving` with `awake`). Far
+    /// longer, since a wake that cancels it keeps the sandbox on a host
+    /// that is to go, where the next hand-off starts over; still bounded,
+    /// so a store that takes nothing keeps no sandbox asleep for good.
+    pub leaving_unwakeable: Duration,
+    /// How long after it was first told that a sandbox is to leave it the
+    /// host lets a wake move it with something left to store
+    /// ([`crate::protocol::Request::HandOff`]'s `once_stored`), and how long
+    /// it waits before it lets another, if a wake cancelled that.
+    pub leaves_within: Duration,
     /// What the host runs, as status reports it. The runtime is the
     /// engine's; whatever is set here is replaced.
     pub about: About,
@@ -136,6 +152,11 @@ impl HostConfig {
     pub const STREAM_IDLE: Duration = Duration::from_secs(10 * 60);
     /// The default for [`HostConfig::hand_off_unwakeable`].
     pub const HAND_OFF_UNWAKEABLE: Duration = Duration::from_secs(120);
+    /// The default for [`HostConfig::leaving_unwakeable`]: a memory image
+    /// of 16 GiB gets there at 28 MB/s.
+    pub const LEAVING_UNWAKEABLE: Duration = Duration::from_secs(600);
+    /// The default for [`HostConfig::leaves_within`].
+    pub const LEAVES_WITHIN: Duration = Duration::from_secs(30 * 60);
     /// The default for [`HostConfig::summary_every`].
     pub const SUMMARY_EVERY: Duration = Duration::from_secs(3600);
     /// The default for [`HostConfig::recovery_retry`].
@@ -202,6 +223,38 @@ impl GuestChecks {
     /// minutes from the first to the last.
     pub const DEFAULT: Self = Self {
         every: Duration::from_secs(30),
+        misses: 5,
+    };
+}
+
+/// How the agent asks running guests which commands keep them awake, so
+/// memory pressure leaves those sandboxes alone (see
+/// [`crate::restore_notice::ask_commands`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandAsks {
+    /// Between two asks of one guest.
+    pub every: Duration,
+    /// Only a sandbox last active this long ago is asked, and an answer
+    /// speaks for commands started this long before it: a guest registers
+    /// one within it. With `answer` on top it should stay below
+    /// [`compute_core::Admission::busy_grace`]: until a guest answered, its
+    /// sandbox counts as in use, so a later answer delays the relief.
+    pub quiet: Duration,
+    /// How long a guest that took the connection may take to answer.
+    pub answer: Duration,
+    /// Asks in a row a guest may leave unanswered before only its activity
+    /// counts; at least one.
+    pub misses: u32,
+}
+
+impl CommandAsks {
+    /// Every three seconds once quiet for two, two to answer: known in time
+    /// for a busy grace of seven. After five missed in a row, 14 to 30
+    /// seconds, a guest's last answer counts no more.
+    pub const DEFAULT: Self = Self {
+        every: Duration::from_secs(3),
+        quiet: Duration::from_secs(2),
+        answer: Duration::from_secs(2),
         misses: 5,
     };
 }
@@ -291,6 +344,9 @@ pub(super) fn check_config(config: &HostConfig) -> Result<(), String> {
     }
     if config.guest_checks.misses == 0 || config.guest_checks.every.is_zero() {
         return Err("guest checks need a period and at least one miss".into());
+    }
+    if config.command_asks.misses == 0 || config.command_asks.every.is_zero() {
+        return Err("asking for commands needs a period and at least one miss".into());
     }
     if let Some(network) = &config.network {
         network.check()?;

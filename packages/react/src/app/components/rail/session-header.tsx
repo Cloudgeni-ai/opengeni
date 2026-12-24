@@ -233,6 +233,7 @@ export function SessionHeader({
   modelLabel,
   modelLogoUrl,
   policyLoading,
+  accountForNextModel = false,
 }: {
   session: Session;
   /** Root-to-direct-parent order. */
@@ -307,6 +308,11 @@ export function SessionHeader({
    * Avoids flashing session defaults (wrong provider) before admitted truth.
    */
   policyLoading?: boolean | undefined;
+  /**
+   * The account control is for the next message's model, on another provider
+   * than the last run: the run's model words are left out beside it.
+   */
+  accountForNextModel?: boolean | undefined;
 }) {
   const uiEvents = useUiEventTarget("document");
   const page = usePage();
@@ -349,7 +355,7 @@ export function SessionHeader({
   // Subscription rails → clickable account chip, the same for every provider.
   // Other rails → static provider icon only (never invent a text
   // "Opengeni"/"BYOK" word). Don't key off `accountSlot != null`.
-  const isSubscriptionRail = SUBSCRIPTION_RAILS.has(resolvedBilling);
+  const isSubscriptionRail = accountForNextModel || SUBSCRIPTION_RAILS.has(resolvedBilling);
   const policyBits = [
     resolvedModel,
     labelEffort(displayEffort),
@@ -406,6 +412,7 @@ export function SessionHeader({
   const findKeys = useActionShortcut("chat.find");
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const pinKeys = useActionShortcut("chat.pin");
+  const renameKeys = useActionShortcut("chat.rename");
   const archiveKeys = useActionShortcut("chat.archive");
   const panelKeys = useActionShortcut("view.workspacePanel");
   const hasCrumb =
@@ -737,19 +744,21 @@ export function SessionHeader({
                 {providerControl}
                 {/* The words only where the header itself has room (a chat
                     beside another narrows it): the title keeps its space. */}
-                <span
-                  className={cn(
-                    "min-w-0 truncate font-normal",
-                    calm && "hidden @min-[40rem]/titlebar:block",
-                  )}
-                >
-                  {policyBits.map((bit, index) => (
-                    <span key={bit}>
-                      {index > 0 ? " · " : null}
-                      {bit}
-                    </span>
-                  ))}
-                </span>
+                {accountForNextModel ? null : (
+                  <span
+                    className={cn(
+                      "min-w-0 truncate font-normal",
+                      calm && "hidden @min-[40rem]/titlebar:block",
+                    )}
+                  >
+                    {policyBits.map((bit, index) => (
+                      <span key={bit}>
+                        {index > 0 ? " · " : null}
+                        {bit}
+                      </span>
+                    ))}
+                  </span>
+                )}
               </span>
             )}
           </div>
@@ -980,12 +989,14 @@ export function SessionHeader({
               {findKeys ? <DropdownMenuShortcut>{findKeys.label}</DropdownMenuShortcut> : null}
             </DropdownMenuItem>
             <DropdownMenuItem
+              aria-keyshortcuts={renameKeys?.ariaKeys}
               onSelect={() => {
                 afterMenuClose.current = rename.startEditing;
               }}
             >
               <PencilIcon />
               Rename
+              {renameKeys ? <DropdownMenuShortcut>{renameKeys.label}</DropdownMenuShortcut> : null}
             </DropdownMenuItem>
             {canEditProfile ? (
               <DropdownMenuItem

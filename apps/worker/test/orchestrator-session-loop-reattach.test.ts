@@ -177,6 +177,38 @@ describe("session loop re-attach (review proof)", () => {
     expect(calls.map((call) => call.name)).toEqual(["turn.processed", "peek"]);
   });
 
+  test.each([
+    ["capacity_wait_lease_lost", "capacity_wait_lease_lost"],
+    // A turn worker of the previous release names no exit.
+    [undefined, "unspecified"],
+  ])(
+    "a cancelled result (exit %s) is recovered as a returned attempt",
+    async (exitReason, sent) => {
+      const { host, calls } = fakeHost({
+        claimCounters: counters({ wake: 1 }),
+        attached: attachedTurn(counters({ wake: 1 })),
+        outcome: Promise.resolve({
+          kind: "result",
+          result: { status: "cancelled", attemptId: "a1", ...(exitReason ? { exitReason } : {}) },
+        } as never),
+        control: { recoverDispatch: { action: "recovering" } },
+      });
+      await runSessionLoop(host);
+      expect(calls[0]).toEqual({
+        name: "recoverDispatch",
+        input: {
+          accountId: "acc",
+          workspaceId: "ws",
+          sessionId: "s1",
+          attemptId: "a1",
+          timeoutType: "HEARTBEAT",
+          returned: { exitReason: sent },
+        },
+      });
+      expect(calls.slice(1, 3).map((call) => call.name)).toEqual(["turn.processed", "peek"]);
+    },
+  );
+
   test("a message that arrived during a deferred turn is not baselined away at re-attach", async () => {
     // A wake landed while the turn ran (wake 1 -> 2) and coordinator B
     // re-attached; the turn then deferred until the next wake.

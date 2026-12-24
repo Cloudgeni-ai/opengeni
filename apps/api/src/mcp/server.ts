@@ -13,7 +13,7 @@ import {
 import {
   type ApiRouteDeps,
   hasPermission,
-  scheduledTaskViewerForGrant,
+  privateSubjectForGrant,
   siteViewerForGrant,
 } from "@opengeni/core";
 import { listWorkspaceArtifacts } from "@opengeni/db";
@@ -35,6 +35,7 @@ import { registerFikenTools } from "./fiken-tools";
 import { registerGitHubConnectTool, registerGitHubRepositoryTools } from "./github-tools";
 import { registerGoalTools } from "./goal-tools";
 import { registerKnowledgeEntryTools } from "./knowledge-entries";
+import { registerDecisionCardTool } from "./decision-card-tool";
 import { registerConnectedMachineTools, registerFleetTools } from "./machine-tools";
 import { registerMeetingTools } from "./meeting-tools";
 import { registerNotificationTools } from "./notification-tools";
@@ -80,7 +81,6 @@ export {
   assertGoalReactivationAllowed,
   WAIT_FOR_INPUT_DESCRIPTION,
 } from "./goal-tools";
-export * from "./memory-slack-publication-actor";
 export * from "./policy-server";
 export { repositoryWithScheduledTaskResource } from "./scheduled-task-tool-inputs";
 export * from "./server-options";
@@ -124,6 +124,11 @@ export function isOpenGeniMcpProtocolOnlyMessage(message: unknown): boolean {
   // holds no in-flight request a cancellation could reach.
   return method.startsWith("notifications/") && !("id" in message);
 }
+
+const setSessionTitleInput = {
+  title: z4.string().min(1).max(200).optional(),
+  ...sessionProfileToolInputShape,
+};
 
 export function buildOpenGeniMcpServer(
   deps: ApiRouteDeps,
@@ -234,10 +239,7 @@ export function buildOpenGeniMcpServer(
       "set_session_title",
       {
         description: `Name this chat. Once a new chat has a task, question or subject (not while it holds only a greeting or small talk), give it a concise 3-7 word topic label in the language the person writes in: a stable noun phrase about the actual task or subject, never a quote/prefix of a prompt, greeting, request boilerplate, URL, identifier, credential, token, or other sensitive value. After that, rename it only when the topic materially changes or the person asks, never as routine setup after a continuation, resume, or interruption, or merely to reassert the same title. ${SESSION_PROFILE_TOOL_GUIDANCE}`,
-        inputSchema: {
-          title: z4.string().min(1).max(200).optional(),
-          ...sessionProfileToolInputShape,
-        },
+        inputSchema: setSessionTitleInput,
       },
       async (input) => {
         await authorizeFirstPartySession(deps, grant, sessionId, "session.title.write");
@@ -277,7 +279,8 @@ export function buildOpenGeniMcpServer(
       wake: () => sessionLinkWake,
       wakeTarget: async (link) =>
         await sessionLinkGitHubWakeTarget(deps, grant.workspaceId, link, async () => {
-          const { subjectId } = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
+          // A personal GitHub connection is its owner's alone.
+          const subjectId = await privateSubjectForGrant(deps.db, grant);
           return subjectId ? { accountId: grant.accountId, subjectId } : null;
         }),
       json,
@@ -315,6 +318,22 @@ export function buildOpenGeniMcpServer(
     });
     // Calling the person: their phones ring (see agent-call-tools.ts).
     registerAgentCallTools({
+      server,
+      deps,
+      grant,
+      sessionId,
+      authorize: async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      attempt: () => exactAgentCommandContext(grant, sessionId),
+      json,
+    });
+  }
+
+  // What the agent needs its person for, in their decision stack
+  // (decision-card-tool.ts); only where the workspace has it on.
+  if (sessionId !== null && attemptClaims !== null && options.decisionCards === true) {
+    registerDecisionCardTool({
       server,
       deps,
       grant,

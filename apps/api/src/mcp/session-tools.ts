@@ -91,7 +91,7 @@ import {
   decodeSessionEventSearchCursor,
   encodeSessionEventSearchCursor,
 } from "./session-event-search";
-import { workspaceIdToolInput } from "./session-other-workspace";
+import { listWorkspaceIdToolInput, workspaceIdToolInput } from "./session-other-workspace";
 import { type SessionToolHelpers, createSessionToolHelpers } from "./session-tool-helpers";
 import {
   SESSION_EVENT_MCP_MAX_BYTES,
@@ -127,6 +127,10 @@ import {
 // decomposed forms, and ordinary whitespace folding without reopening the
 // API-wide request-body ceiling for this 200-code-point field.
 const MCP_DISCOVERY_QUERY_MAX_UTF16_CODE_UNITS = WORK_DISCOVERY_QUERY_MAX_CHARS * 8;
+
+const sessionMessageStatusInput = { sessionId: z4.string().uuid(), updateId: z4.string().uuid() };
+
+const sessionTargetSetInput = SetSessionTargetRequest.shape;
 
 function registerSessionTargetTools(
   server: McpServer,
@@ -173,7 +177,7 @@ function registerSessionTargetTools(
       {
         description:
           "Follow the exact update ID returned by session_queue_message or session_steer. Returns a plain summary, delivery state (pending until the target gets it), the turn that read it and an exact outcome read when present; acceptance or another turn finishing is not completion. Never resends. Use session_wait for changes, then read again. A paused pending target requires an explicitly authorized resume; do not silently steer it.",
-        inputSchema: { sessionId: z4.string().uuid(), updateId: z4.string().uuid() },
+        inputSchema: sessionMessageStatusInput,
       },
       async ({ sessionId, updateId }) => {
         await authorizeFirstPartySession(deps, grant, sessionId, "session.events.read");
@@ -243,7 +247,7 @@ function registerSessionTargetTools(
         {
           description:
             "Select an accessible session as conversational context, or clear with sessionId=null. Read session_target_get first and pass its version. Does not dispatch work, change authority or transfer/restart voice. Keep the same operationId for an exact retry.",
-          inputSchema: SetSessionTargetRequest.shape,
+          inputSchema: sessionTargetSetInput,
         },
         async (request) => {
           await authorizeFirstPartySession(
@@ -270,6 +274,211 @@ function registerSessionTargetTools(
   }
 }
 
+const sessionsListInput = {
+  limit: z4.number().int().positive().max(100).optional(),
+  cursor: z4.string().max(512).optional(),
+  detail: z4
+    .enum(["compact", "full"])
+    .optional()
+    .describe(
+      "compact (default) omits empty diagnostics but retains positive descendant attention counts and incomplete-tree loss facts; full restores the legacy bounded rows and pagination diagnostics.",
+    ),
+  includeRelatedWork: z4.boolean().optional(),
+  includeLastMessage: z4.boolean().optional(),
+  orderBy: z4.enum(["createdAt", "updatedAt", "relevance"]).optional(),
+  updatedAfter: z4.string().max(64).optional(),
+  query: z4.string().max(MCP_DISCOVERY_QUERY_MAX_UTF16_CODE_UNITS).optional(),
+  statuses: z4
+    .array(
+      z4.enum([
+        "queued",
+        "running",
+        "idle",
+        "requires_action",
+        "recovering",
+        "waiting_capacity",
+        "failed",
+        "cancelled",
+      ]),
+    )
+    .max(8)
+    .optional(),
+  activeOnly: z4.boolean().optional(),
+  mineOnly: z4
+    .boolean()
+    .optional()
+    .describe(
+      "true keeps only sessions you started or prompted, with their child sessions. Keep unchanged when paging.",
+    ),
+  visibility: z4
+    .enum(["private", "workspace"])
+    .optional()
+    .describe(
+      "private: only you can see it; workspace: shared with everyone. Keep unchanged when paging.",
+    ),
+  originSiteId: z4
+    .string()
+    .uuid()
+    .optional()
+    .describe(
+      "Conversations created through this app, regardless of their project. Keep unchanged when paging.",
+    ),
+  recentHours: z4.number().int().positive().max(WORK_DISCOVERY_RECENT_HOURS_MAX).optional(),
+  projectId: z4
+    .string()
+    .uuid()
+    .nullable()
+    .optional()
+    .describe(
+      "Filter by workspace project; null selects unfiled sessions. Keep unchanged when paging.",
+    ),
+  rootSessionId: z4.string().uuid().optional(),
+  parentSessionId: z4.string().uuid().nullable().optional(),
+  subject: z4
+    .object({
+      namespace: z4.string().min(1).max(WORK_CLAIM_NAMESPACE_MAX_BYTES),
+      type: WorkClaimSubjectType,
+      canonicalKey: z4.string().min(1).max(WORK_CLAIM_CANONICAL_KEY_MAX_BYTES),
+    })
+    .strict()
+    .optional(),
+  claimLimit: z4.number().int().positive().max(WORK_CLAIM_DISCOVERY_LIMIT).optional(),
+  workspaceId: listWorkspaceIdToolInput(),
+};
+
+const sessionGetInput = {
+  sessionId: z4
+    .string()
+    .uuid()
+    .optional()
+    .describe(
+      "Omit only to read the authenticated current agent session, never its parent or root. Sessionless callers must provide an explicit ID.",
+    ),
+  detail: z4.enum(["compact", "full"]).optional(),
+  workspaceId: workspaceIdToolInput(),
+};
+
+const sessionEventsInput = {
+  sessionId: z4.string().uuid(),
+  view: z4.enum(["conversation", "results", "tools", "debug"]).optional(),
+  query: z4
+    .string()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe(
+      "Literal, case-insensitive search of user/assistant messages, newest first: each matching message's sequence and a snippet. Read around one with before/after.",
+    ),
+  cursor: z4.string().max(4096).optional(),
+  callId: z4.string().max(512).optional(),
+  toolName: z4
+    .string()
+    .min(1)
+    .max(256)
+    .optional()
+    .describe(
+      "Exact tool name; selects calls in view=tools. With includeOutput=true each call carries its result.",
+    ),
+  includeArguments: z4.boolean().optional(),
+  includeOutput: z4.boolean().optional(),
+  after: z4.number().int().nonnegative().optional(),
+  before: z4.number().int().positive().optional(),
+  limit: z4
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("Page size, 1–50 for conversation/results/tools. Continuations preserve it."),
+  direction: z4.enum(SessionEventReadDirection.options).optional(),
+  mode: z4.enum(SessionEventReadMode.options).optional(),
+  payloadMode: z4.enum(SessionEventPayloadMode.options).optional(),
+  resultMode: z4.enum(SessionEventResultMode.options).optional(),
+  includeTypes: z4
+    .array(z4.string())
+    .max(100)
+    .superRefine((values, context) =>
+      addUnknownSessionEventTypeIssues(
+        values,
+        (value) => SessionEventType.safeParse(value).success,
+        (issue) => context.addIssue(issue),
+      ),
+    )
+    .describe(
+      "Debug audit event types, e.g. turn.completed, user.message, agent.message.completed, agent.toolCall.output. Validated against the canonical event-type registry.",
+    )
+    .optional(),
+  excludeTypes: z4
+    .array(z4.string())
+    .max(100)
+    .superRefine((values, context) =>
+      addUnknownSessionEventTypeIssues(
+        values,
+        (value) => SessionEventType.safeParse(value).success,
+        (issue) => context.addIssue(issue),
+      ),
+    )
+    .describe(
+      "Debug audit event types to exclude; validated against the canonical event-type registry.",
+    )
+    .optional(),
+  includeClasses: z4
+    .array(z4.enum(SessionEventSemanticClass.options))
+    .max(SessionEventSemanticClass.options.length)
+    .optional(),
+  excludeClasses: z4
+    .array(z4.enum(SessionEventSemanticClass.options))
+    .max(SessionEventSemanticClass.options.length)
+    .optional(),
+  latest: z4.enum(SessionEventLatestClass.options).optional(),
+  workspaceId: workspaceIdToolInput(),
+};
+
+const commandReadPaging = {
+  cursor: z4.string().max(128).optional(),
+  waitSeconds: z4.number().int().min(0).max(COMMAND_READ_MAX_WAIT_SECONDS).optional(),
+  maxOutputBytes: z4.number().int().min(4).max(COMMAND_OUTPUT_MAX_BYTES).optional(),
+};
+
+const commandReadInput = { commandId: z4.string().uuid(), ...commandReadPaging };
+
+const commandWaitInput = {
+  commandId: z4.string().uuid().optional(),
+  commandIds: z4.array(z4.string().uuid()).min(1).max(COMMAND_WAIT_MAX_COMMANDS).optional(),
+  waitFor: z4.enum(["all", "any"]).optional(),
+  cursors: z4.array(z4.string().max(128)).max(COMMAND_WAIT_MAX_COMMANDS).optional(),
+  ...commandReadPaging,
+};
+
+const sessionWaitInput = {
+  targets: z4
+    .array(
+      z4.object({
+        sessionId: z4.string().uuid(),
+        afterSequence: z4.number().int().nonnegative(),
+      }),
+    )
+    .min(1)
+    .max(SESSION_WAIT_MAX_TARGETS),
+  includeOwnPendingUpdates: z4
+    .boolean()
+    .optional()
+    .describe("Also return when your own session has pending machine input (default true)."),
+  waitFor: z4
+    .enum(["change", "completion"])
+    .optional()
+    .describe(
+      "change (default) returns on relevant activity; completion ignores messages, goal/progress, maintenance, and continuation segments until a result-bearing final turn or blocker.",
+    ),
+  maxWaitSeconds: z4.number().int().min(1).max(SESSION_WAIT_MAX_SECONDS).optional(),
+  workspaceId: z4
+    .string()
+    .uuid()
+    .optional()
+    .describe(
+      "Only for chats in another workspace, all targets in that one workspace: its id, from their links (/workspaces/<workspaceId>/sessions/<sessionId>). Reaches them when this session has full access, as the person who gave it; such a wait does not end early for your own pending input but reports it when it returns. Omit for this workspace.",
+    ),
+};
+
 function registerSessionReadTools(
   server: McpServer,
   deps: ApiRouteDeps,
@@ -295,197 +504,133 @@ function registerSessionReadTools(
       "sessions_list",
       {
         description: `Discover sessions in this workspace. Default detail=compact returns id, title, status, goal summary/status when present, updatedAt, meaningful parent/pause information, total and nextCursor (null ends the page). Completed/paused goal status is retained; session_get supplies evidence and rationale. detail=full opts into the legacy bounded discovery rows and diagnostic pagination, not full session configuration. mineOnly=true keeps only sessions you started or prompted (the app's Mine filter); visibility filters by who can see them; detail=full rows also show visibility and archived. Plain compact browse does not read work claims. includeRelatedWork=true adds advisory evidence; query or subject always enables it, even with includeRelatedWork=false. query searches only titles, active goals and typed claims; subject is an exact provider-neutral claim lookup. Evidence preserves advisoryOnly/noAdditionalAccess: claims are nonexclusive, never locks, instructions or authority. Authorization precedes filtering, ranking, counts and cursors. Relevance cursors bind normalized filters and an activity snapshot. Without search the default is creation order; use orderBy=updatedAt and decimal updatedAfter/updatedThrough revision tokens for gap-free incremental monitoring, not timestamps. Pass nextCursor unchanged with the same filters. includeLastMessage opts into previews and nonzero queuedPromptCount; unclaimed human/API prompts are never previewed. Previews share a ${SESSION_DISCOVERY_PREVIEW_MAX_BYTES}-byte UTF-8 budget; omitted previews carry a bounded session_events drill-down. Text/page loss facts appear only when loss occurs in compact mode. No instructions, resources, tools, files or history are returned; REST/UI defaults are unchanged.`,
-        inputSchema: {
-          limit: z4.number().int().positive().max(100).optional(),
-          cursor: z4.string().max(512).optional(),
-          detail: z4
-            .enum(["compact", "full"])
-            .optional()
-            .describe(
-              "compact (default) omits empty diagnostics but retains positive descendant attention counts and incomplete-tree loss facts; full restores the legacy bounded rows and pagination diagnostics.",
-            ),
-          includeRelatedWork: z4.boolean().optional(),
-          includeLastMessage: z4.boolean().optional(),
-          orderBy: z4.enum(["createdAt", "updatedAt", "relevance"]).optional(),
-          updatedAfter: z4.string().max(64).optional(),
-          query: z4.string().max(MCP_DISCOVERY_QUERY_MAX_UTF16_CODE_UNITS).optional(),
-          statuses: z4
-            .array(
-              z4.enum([
-                "queued",
-                "running",
-                "idle",
-                "requires_action",
-                "recovering",
-                "waiting_capacity",
-                "failed",
-                "cancelled",
-              ]),
-            )
-            .max(8)
-            .optional(),
-          activeOnly: z4.boolean().optional(),
-          mineOnly: z4
-            .boolean()
-            .optional()
-            .describe(
-              "true keeps only sessions you started or prompted, with their child sessions. Keep unchanged when paging.",
-            ),
-          visibility: z4
-            .enum(["private", "workspace"])
-            .optional()
-            .describe(
-              "private: only you can see it; workspace: shared with everyone. Keep unchanged when paging.",
-            ),
-          originSiteId: z4
-            .string()
-            .uuid()
-            .optional()
-            .describe(
-              "Conversations created through this app, regardless of their project. Keep unchanged when paging.",
-            ),
-          recentHours: z4.number().int().positive().max(WORK_DISCOVERY_RECENT_HOURS_MAX).optional(),
-          projectId: z4
-            .string()
-            .uuid()
-            .nullable()
-            .optional()
-            .describe(
-              "Filter by workspace project; null selects unfiled sessions. Keep unchanged when paging.",
-            ),
-          rootSessionId: z4.string().uuid().optional(),
-          parentSessionId: z4.string().uuid().nullable().optional(),
-          subject: z4
-            .object({
-              namespace: z4.string().min(1).max(WORK_CLAIM_NAMESPACE_MAX_BYTES),
-              type: WorkClaimSubjectType,
-              canonicalKey: z4.string().min(1).max(WORK_CLAIM_CANONICAL_KEY_MAX_BYTES),
-            })
-            .strict()
-            .optional(),
-          claimLimit: z4.number().int().positive().max(WORK_CLAIM_DISCOVERY_LIMIT).optional(),
-        },
+        inputSchema: sessionsListInput,
       },
-      async ({
-        limit,
-        cursor,
-        detail,
-        includeRelatedWork,
-        includeLastMessage,
-        orderBy: requestedOrderBy,
-        updatedAfter,
-        query,
-        statuses,
-        activeOnly,
-        mineOnly,
-        visibility,
-        originSiteId,
-        recentHours,
-        rootSessionId,
-        projectId,
-        parentSessionId,
-        subject,
-        claimLimit,
-      }) => {
-        const authorizationScope = await requireSessionAuthorizationListScope(
-          deps,
-          grant,
-          "first_party_mcp",
-        );
-        // Mine is the person the agent's turn acts for. The worker signs every
-        // agent call under its own subject, which starts and prompts nothing;
-        // a turn that acts for no person keeps it, so its Mine stays empty.
-        const attempt = mineOnly === true ? exactAgentAttemptClaims(grant) : null;
-        const mineSubjectId = attempt
-          ? ((await requireLiveAgentAttemptAuthorization(deps.db, grant, attempt.sessionId))
-              .initiatingHumanSubjectId ?? grant.subjectId)
-          : grant.subjectId;
-        const startedAtMs = performance.now();
-        const mode = subject ? "subject" : query?.trim() ? "query" : "browse";
-        const metricAuthorizationScope =
-          authorizationScope?.kind === "scoped" ? "scoped" : "workspace";
-        const decodedCursor = cursor ? decodeSessionDiscoveryCursor(cursor) : undefined;
-        const relevanceRequested = Boolean(query?.trim() || subject);
-        const relatedWorkRequested = sessionMcpIncludesRelatedWork({
+      inThisWorkspaceOr(
+        "sessions_list",
+        async ({
+          limit,
+          cursor,
           detail,
           includeRelatedWork,
+          includeLastMessage,
+          orderBy: requestedOrderBy,
+          updatedAfter,
           query,
+          statuses,
+          activeOnly,
+          mineOnly,
+          visibility,
+          originSiteId,
+          recentHours,
+          rootSessionId,
+          projectId,
+          parentSessionId,
           subject,
-        });
-        try {
-          const orderBy: SessionDiscoveryOrderBy =
-            requestedOrderBy ??
-            decodedCursor?.orderBy ??
-            (relevanceRequested ? "relevance" : "createdAt");
-          if (decodedCursor && decodedCursor.orderBy !== orderBy) {
-            throw new ToolArgumentError("sessions_list cursor order does not match orderBy");
-          }
-          const normalizedUpdatedAfter =
-            updatedAfter !== undefined
-              ? normalizeSessionDiscoveryRevision(updatedAfter, "updatedAfter")
-              : (decodedCursor?.updatedAfter ?? undefined);
-          if (normalizedUpdatedAfter !== undefined && orderBy !== "updatedAt") {
-            throw new ToolArgumentError("sessions_list updatedAfter requires orderBy=updatedAt");
-          }
-          if (decodedCursor && decodedCursor.updatedAfter !== (normalizedUpdatedAfter ?? null)) {
-            throw new ToolArgumentError("sessions_list cursor does not match updatedAfter");
-          }
-          const page = await listSessionDiscoverySummaries(deps.db, grant.workspaceId, {
-            limit: boundedSessionDiscoveryLimit(limit),
-            ...(decodedCursor ? { cursor: decodedCursor } : {}),
-            includeLastMessage: includeLastMessage === true,
-            orderBy,
-            ...(normalizedUpdatedAfter ? { updatedAfter: normalizedUpdatedAfter } : {}),
-            ...(query?.trim() ? { query } : {}),
-            ...(statuses ? { statuses: statuses as SessionStatus[] } : {}),
-            activeOnly: activeOnly === true,
-            ...(mineOnly === true ? { mineOnly: true } : {}),
-            ...(visibility ? { visibility } : {}),
-            ...(originSiteId ? { originSiteId } : {}),
-            ...(recentHours !== undefined ? { recentHours } : {}),
-            ...(rootSessionId ? { rootSessionId } : {}),
-            ...(projectId !== undefined ? { channelId: projectId } : {}),
-            ...(parentSessionId !== undefined ? { parentSessionId } : {}),
-            ...(subject ? { subject: subject as WorkClaimSubjectFilter } : {}),
-            ...(claimLimit !== undefined ? { claimLimit } : {}),
-            includeWorkDiscovery: relatedWorkRequested,
-            subjectId: grant.subjectId,
-            ...(mineOnly === true ? { mineSubjectId } : {}),
-            ...(authorizationScope ? { authorizationScope } : {}),
+          claimLimit,
+        }) => {
+          const authorizationScope = await requireSessionAuthorizationListScope(
+            deps,
+            grant,
+            "first_party_mcp",
+          );
+          // Mine is the person the agent's turn acts for. The worker signs every
+          // agent call under its own subject, which starts and prompts nothing;
+          // a turn that acts for no person keeps it, so its Mine stays empty.
+          const attempt = mineOnly === true ? exactAgentAttemptClaims(grant) : null;
+          const mineSubjectId = attempt
+            ? ((await requireLiveAgentAttemptAuthorization(deps.db, grant, attempt.sessionId))
+                .initiatingHumanSubjectId ?? grant.subjectId)
+            : grant.subjectId;
+          const startedAtMs = performance.now();
+          const mode = subject ? "subject" : query?.trim() ? "query" : "browse";
+          const metricAuthorizationScope =
+            authorizationScope?.kind === "scoped" ? "scoped" : "workspace";
+          const decodedCursor = cursor ? decodeSessionDiscoveryCursor(cursor) : undefined;
+          const relevanceRequested = Boolean(query?.trim() || subject);
+          const relatedWorkRequested = sessionMcpIncludesRelatedWork({
+            detail,
+            includeRelatedWork,
+            query,
+            subject,
           });
-          const result =
-            detail === "full"
-              ? capSessionDiscoveryPage(page, includeLastMessage === true, { chatUrl: chatUrlFor })
-              : capSessionDiscoveryCompactPage(page, {
-                  includeLastMessage: includeLastMessage === true,
-                  includeRelatedWork: relatedWorkRequested,
-                  chatUrl: chatUrlFor,
-                });
-          observeWorkDiscovery(deps.observability, {
-            surface: "first_party_mcp",
-            mode,
-            outcome: result.sessions.length === 0 ? "empty" : "ok",
-            authorizationScope: metricAuthorizationScope,
-            durationMs: performance.now() - startedAtMs,
-            responseBytes: Buffer.byteLength(JSON.stringify(result, null, 2), "utf8"),
-            ...summarizeWorkDiscoveryRows(result.sessions),
-          });
-          return json(result);
-        } catch (error) {
-          observeWorkDiscovery(deps.observability, {
-            surface: "first_party_mcp",
-            mode,
-            outcome: "error",
-            authorizationScope: metricAuthorizationScope,
-            durationMs: performance.now() - startedAtMs,
-            responseBytes: 0,
-            resultCount: 0,
-            overlapCount: 0,
-            matchCounts: {},
-          });
-          throw error;
-        }
-      },
+          try {
+            const orderBy: SessionDiscoveryOrderBy =
+              requestedOrderBy ??
+              decodedCursor?.orderBy ??
+              (relevanceRequested ? "relevance" : "createdAt");
+            if (decodedCursor && decodedCursor.orderBy !== orderBy) {
+              throw new ToolArgumentError("sessions_list cursor order does not match orderBy");
+            }
+            const normalizedUpdatedAfter =
+              updatedAfter !== undefined
+                ? normalizeSessionDiscoveryRevision(updatedAfter, "updatedAfter")
+                : (decodedCursor?.updatedAfter ?? undefined);
+            if (normalizedUpdatedAfter !== undefined && orderBy !== "updatedAt") {
+              throw new ToolArgumentError("sessions_list updatedAfter requires orderBy=updatedAt");
+            }
+            if (decodedCursor && decodedCursor.updatedAfter !== (normalizedUpdatedAfter ?? null)) {
+              throw new ToolArgumentError("sessions_list cursor does not match updatedAfter");
+            }
+            const page = await listSessionDiscoverySummaries(deps.db, grant.workspaceId, {
+              limit: boundedSessionDiscoveryLimit(limit),
+              ...(decodedCursor ? { cursor: decodedCursor } : {}),
+              includeLastMessage: includeLastMessage === true,
+              orderBy,
+              ...(normalizedUpdatedAfter ? { updatedAfter: normalizedUpdatedAfter } : {}),
+              ...(query?.trim() ? { query } : {}),
+              ...(statuses ? { statuses: statuses as SessionStatus[] } : {}),
+              activeOnly: activeOnly === true,
+              ...(mineOnly === true ? { mineOnly: true } : {}),
+              ...(visibility ? { visibility } : {}),
+              ...(originSiteId ? { originSiteId } : {}),
+              ...(recentHours !== undefined ? { recentHours } : {}),
+              ...(rootSessionId ? { rootSessionId } : {}),
+              ...(projectId !== undefined ? { channelId: projectId } : {}),
+              ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+              ...(subject ? { subject: subject as WorkClaimSubjectFilter } : {}),
+              ...(claimLimit !== undefined ? { claimLimit } : {}),
+              includeWorkDiscovery: relatedWorkRequested,
+              subjectId: grant.subjectId,
+              ...(mineOnly === true ? { mineSubjectId } : {}),
+              ...(authorizationScope ? { authorizationScope } : {}),
+            });
+            const result =
+              detail === "full"
+                ? capSessionDiscoveryPage(page, includeLastMessage === true, {
+                    chatUrl: chatUrlFor,
+                  })
+                : capSessionDiscoveryCompactPage(page, {
+                    includeLastMessage: includeLastMessage === true,
+                    includeRelatedWork: relatedWorkRequested,
+                    chatUrl: chatUrlFor,
+                  });
+            observeWorkDiscovery(deps.observability, {
+              surface: "first_party_mcp",
+              mode,
+              outcome: result.sessions.length === 0 ? "empty" : "ok",
+              authorizationScope: metricAuthorizationScope,
+              durationMs: performance.now() - startedAtMs,
+              responseBytes: Buffer.byteLength(JSON.stringify(result, null, 2), "utf8"),
+              ...summarizeWorkDiscoveryRows(result.sessions),
+            });
+            return json(result);
+          } catch (error) {
+            observeWorkDiscovery(deps.observability, {
+              surface: "first_party_mcp",
+              mode,
+              outcome: "error",
+              authorizationScope: metricAuthorizationScope,
+              durationMs: performance.now() - startedAtMs,
+              responseBytes: 0,
+              resultCount: 0,
+              overlapCount: 0,
+              matchCounts: {},
+            });
+            throw error;
+          }
+        },
+      ),
     );
 
     server.registerTool(
@@ -493,17 +638,7 @@ function registerSessionReadTools(
       {
         description:
           "Get an authorized session. Omit sessionId to read only the authenticated current agent session (a child reads itself, never its parent or root); sessionless/operator callers must provide an explicit ID. Both forms retain live-attempt and target authorization checks. Default detail=compact returns status, goal (including completion evidence or pause rationale), latest recorded goal progress, meaningful pause/wait state, queue counts, active turn and snapshot lastSequence. Queued status and updatedAt are not proof of execution; inspect the active turn and durable results. An unchanged snapshot is not new evidence of a child's progress: do not poll it between session_wait calls as a ritual. For a long or uncertain child wait, call wait_for_input instead; no preliminary snapshot or short wait is required. Its terminal result wakes you and carries its final answer (payload.finalAnswer). Meaningful user/task/Skill monitoring cadences remain supported. Goal completion is not a terminal child result: join with session_wait waitFor=completion from the last consumed event cursor (0 if none), not this snapshot lastSequence, which may already include an unread completion. For an already-settled child, retrieve its result-bearing completion with session_events or join from the last consumed cursor. Use detail=full for the legacy bounded configuration including resources, persisted tool refs and effectiveToolPolicy. Full mode is configuration, not a substitute for compact goal/progress facts. Self reads inspect session state, not conversation history, which is supplied directly. Text loss is explicit; REST/UI defaults are unchanged.",
-        inputSchema: {
-          sessionId: z4
-            .string()
-            .uuid()
-            .optional()
-            .describe(
-              "Omit only to read the authenticated current agent session, never its parent or root. Sessionless callers must provide an explicit ID.",
-            ),
-          detail: z4.enum(["compact", "full"]).optional(),
-          workspaceId: workspaceIdToolInput(),
-        },
+        inputSchema: sessionGetInput,
       },
       inThisWorkspaceOr("session_get", async ({ sessionId: requestedSessionId, detail }) => {
         const sessionId = requestedSessionId ?? exactAgentAttemptClaims(grant)?.sessionId;
@@ -568,80 +703,7 @@ function registerSessionReadTools(
       {
         description:
           "Read session history. Default view=conversation returns roughly ten complete user/assistant messages, including completed commentary, in a 16 KiB envelope; no token deltas or execution records. To reread a whole conversation, page through this default view with nextCursor and keep notes outside your context (for example a scratch file); do not pull view=tools, view=debug or raw events for that. Prefer fewer complete messages; a single oversized message has fragment offsets and a lossless nextCursor continuation over retained source text, including large legacy rows. Fragment unit is codepoint for plain text or utf16 for codec text; pass the opaque v2 cursor unchanged (v1 cursors must restart). Pass cursor=nextCursor with sessionId, omitting other selectors; it preserves the view, detail, direction and page size. Copy nextCursor byte-for-byte, never retype or build one; when you cannot, repeat the call with before=nextBefore (or after=nextAfter) instead. limit is 1–50 for content views; larger values are rejected. after/nextAfter and before/nextBefore only change position, never view or detail; use nextCursor when present to avoid skipping a message fragment. view=results returns final turn answers and actionable outcomes without duplicate message-completion text. view=tools returns compact call/result identities; toolName finds exact named calls across retained history. includeArguments/includeOutput opt into one text or JSON-encoded value, and callId selects an exact call (sparse scans can return an empty advancing page). toolName with includeOutput=true returns each named call with its result, limit 1-3 (default 1, the newest unless direction=after). sourceExact=false and sourceOmitted identify oversized structured values that were omitted, never partial JSON presented as complete; scalar text remains resumable. Conversation/results/tools omit never-claimed human/API prompts and stale duplicate events. view=debug exposes the existing authorized audit query with explicit type/class filters, mode=monitoring|forensic and payloadMode=none|summary|full; raw deltas and never-claimed prompts require mode=forensic. Explicit legacy audit selectors remain supported without view. latest is an exclusive semantic-class lookup; resultMode=compact requires latest. No read observes commands or changes append-only history. REST behavior is unchanged.",
-        inputSchema: {
-          sessionId: z4.string().uuid(),
-          view: z4.enum(["conversation", "results", "tools", "debug"]).optional(),
-          query: z4
-            .string()
-            .min(1)
-            .max(200)
-            .optional()
-            .describe(
-              "Literal, case-insensitive search of user/assistant messages, newest first: each matching message's sequence and a snippet. Read around one with before/after.",
-            ),
-          cursor: z4.string().max(4096).optional(),
-          callId: z4.string().max(512).optional(),
-          toolName: z4
-            .string()
-            .min(1)
-            .max(256)
-            .optional()
-            .describe(
-              "Exact tool name; selects calls in view=tools. With includeOutput=true each call carries its result.",
-            ),
-          includeArguments: z4.boolean().optional(),
-          includeOutput: z4.boolean().optional(),
-          after: z4.number().int().nonnegative().optional(),
-          before: z4.number().int().positive().optional(),
-          limit: z4
-            .number()
-            .int()
-            .positive()
-            .optional()
-            .describe("Page size, 1–50 for conversation/results/tools. Continuations preserve it."),
-          direction: z4.enum(SessionEventReadDirection.options).optional(),
-          mode: z4.enum(SessionEventReadMode.options).optional(),
-          payloadMode: z4.enum(SessionEventPayloadMode.options).optional(),
-          resultMode: z4.enum(SessionEventResultMode.options).optional(),
-          includeTypes: z4
-            .array(z4.string())
-            .max(100)
-            .superRefine((values, context) =>
-              addUnknownSessionEventTypeIssues(
-                values,
-                (value) => SessionEventType.safeParse(value).success,
-                (issue) => context.addIssue(issue),
-              ),
-            )
-            .describe(
-              "Debug audit event types, e.g. turn.completed, user.message, agent.message.completed, agent.toolCall.output. Validated against the canonical event-type registry.",
-            )
-            .optional(),
-          excludeTypes: z4
-            .array(z4.string())
-            .max(100)
-            .superRefine((values, context) =>
-              addUnknownSessionEventTypeIssues(
-                values,
-                (value) => SessionEventType.safeParse(value).success,
-                (issue) => context.addIssue(issue),
-              ),
-            )
-            .describe(
-              "Debug audit event types to exclude; validated against the canonical event-type registry.",
-            )
-            .optional(),
-          includeClasses: z4
-            .array(z4.enum(SessionEventSemanticClass.options))
-            .max(SessionEventSemanticClass.options.length)
-            .optional(),
-          excludeClasses: z4
-            .array(z4.enum(SessionEventSemanticClass.options))
-            .max(SessionEventSemanticClass.options.length)
-            .optional(),
-          latest: z4.enum(SessionEventLatestClass.options).optional(),
-          workspaceId: workspaceIdToolInput(),
-        },
+        inputSchema: sessionEventsInput,
       },
       inThisWorkspaceOr(
         "session_events",
@@ -912,37 +974,7 @@ function registerSessionReadTools(
       "session_wait",
       {
         description: `Wait once for durable session changes, your pending machine input, or maxWaitSeconds (default ${SESSION_WAIT_DEFAULT_SECONDS}, max ${SESSION_WAIT_MAX_SECONDS}). This is an optional in-turn execution wait, not a prerequisite for wait_for_input. Pass targets with sessionId and afterSequence: the last consumed cursor, or 0. Never substitute session_get.lastSequence, which may include an unread completion. waitFor=change returns on turn lifecycle, settled answers, terminal commands, blockers, goal facts, or session control. waitFor=completion joins a child result: only a result-bearing final turn or blocker qualifies, not commentary, goal.completed, background commands, maintenance turns, or continuation segments. Neither mode wakes on raw deltas, progress commentary, or tool receipts. Each target contains up to ${SESSION_WAIT_EVENTS_PER_TARGET} bounded summaries, latestSequence (the next afterSequence), and hasMore. For omitted rows use session_events view=results after=latestSequence for final outcomes, or view=debug with explicit filters for diagnostics; the default conversation view does not contain execution records. Byte limits can leave events=[] with hasMore=true. ownPendingUpdates > 0 means input will arrive when your next turn is claimed: finish this turn, or use includeOwnPendingUpdates=false to keep waiting. timedOut=true means no matching change; liveFanout=false means the deadline re-check supplied durable truth without the live bus. Do not immediately repeat a timeout without new evidence; an unchanged session_get snapshot between waits is not new evidence. For long or uncertain waits, including a child that needs minutes, call wait_for_input once and end the turn: the child's terminal result wakes you and carries its final answer (payload.finalAnswer). Use meaningful user/task/Skill monitoring cadences when needed; an out-of-turn wait may span hours or days within its own limits.`,
-        inputSchema: {
-          targets: z4
-            .array(
-              z4.object({
-                sessionId: z4.string().uuid(),
-                afterSequence: z4.number().int().nonnegative(),
-              }),
-            )
-            .min(1)
-            .max(SESSION_WAIT_MAX_TARGETS),
-          includeOwnPendingUpdates: z4
-            .boolean()
-            .optional()
-            .describe(
-              "Also return when your own session has pending machine input (default true).",
-            ),
-          waitFor: z4
-            .enum(["change", "completion"])
-            .optional()
-            .describe(
-              "change (default) returns on relevant activity; completion ignores messages, goal/progress, maintenance, and continuation segments until a result-bearing final turn or blocker.",
-            ),
-          maxWaitSeconds: z4.number().int().min(1).max(SESSION_WAIT_MAX_SECONDS).optional(),
-          workspaceId: z4
-            .string()
-            .uuid()
-            .optional()
-            .describe(
-              "Only for chats in another workspace, all targets in that one workspace: its id, from their links (/workspaces/<workspaceId>/sessions/<sessionId>). Reaches them when this session has full access, as the person who gave it; such a wait does not end early for your own pending input but reports it when it returns. Omit for this workspace.",
-            ),
-        },
+        inputSchema: sessionWaitInput,
       },
       inThisWorkspaceOr(
         "session_wait",
@@ -1065,26 +1097,7 @@ function registerSessionReadTools(
             description: multi
               ? `Wait for background commands owned by the current session to finish, across sandbox and Connected Machine providers, then read them like command_read. Pass commandId, or commandIds (up to ${COMMAND_WAIT_MAX_COMMANDS}) with waitFor "all" (default) or "any", and optionally the cursor of each command. Returns when the commands finish or after waitSeconds (default ${COMMAND_WAIT_DEFAULT_SECONDS}, at most ${COMMAND_READ_MAX_WAIT_SECONDS}); new output alone does not end the wait. Returns each command's state, exit code and output; the output budget is shared across the commands. ${commandReadNotes}`
               : `Read a background command owned by the current session, across sandbox and Connected Machine providers. While it runs, waits for it to finish for up to waitSeconds (default ${COMMAND_READ_DEFAULT_SECONDS}, at most ${COMMAND_READ_MAX_WAIT_SECONDS}; pass 0 to read at once); new output alone does not end the wait. Returns state, exit code and output. ${commandReadNotes}`,
-            inputSchema: {
-              commandId: multi ? z4.string().uuid().optional() : z4.string().uuid(),
-              ...(multi
-                ? {
-                    commandIds: z4
-                      .array(z4.string().uuid())
-                      .min(1)
-                      .max(COMMAND_WAIT_MAX_COMMANDS)
-                      .optional(),
-                    waitFor: z4.enum(["all", "any"]).optional(),
-                    cursors: z4
-                      .array(z4.string().max(128))
-                      .max(COMMAND_WAIT_MAX_COMMANDS)
-                      .optional(),
-                  }
-                : {}),
-              cursor: z4.string().max(128).optional(),
-              waitSeconds: z4.number().int().min(0).max(COMMAND_READ_MAX_WAIT_SECONDS).optional(),
-              maxOutputBytes: z4.number().int().min(4).max(COMMAND_OUTPUT_MAX_BYTES).optional(),
-            },
+            inputSchema: (multi ? commandWaitInput : commandReadInput) as z4.ZodRawShape,
           },
           async (args, extra) => {
             const { commandId, cursor, waitSeconds, maxOutputBytes } = args as {
@@ -1105,8 +1118,8 @@ function registerSessionReadTools(
               sessionId: callerSessionId,
             };
             // Durable checks after the first reauthorize at most once a
-            // second, so a revoked caller stops waiting at its next recheck
-            // however many commands it waits on.
+            // second, however many commands it waits on: a revoked caller
+            // stops waiting at its next recheck and never gets another read.
             let authorizedAt = Date.now();
             const reauthorize = async () => {
               if (Date.now() - authorizedAt < 900) return;
@@ -1144,8 +1157,15 @@ function registerSessionReadTools(
                 (multi ? COMMAND_WAIT_DEFAULT_SECONDS : COMMAND_READ_DEFAULT_SECONDS),
               ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
               ...(extra?.signal === undefined ? {} : { signal: extra.signal }),
-              subscribe: (onEvents: Parameters<typeof deps.bus.subscribe>[2]) =>
-                deps.bus.subscribe(grant.workspaceId, callerSessionId, onEvents),
+              subscribe: (
+                onEvents: Parameters<typeof deps.bus.subscribe>[2],
+                onTerminated: () => void,
+              ) =>
+                deps.bus.subscribe(grant.workspaceId, callerSessionId, onEvents, { onTerminated }),
+              subscribeRecovery: deps.bus.sessionEventDurableFanout
+                ? (onRecovery: () => void) =>
+                    deps.bus.sessionEventDurableFanout!.subscribeRecovery(() => onRecovery())
+                : undefined,
               yieldTo: async () => await callerTurnSteerPending(callerSessionId),
               ...(drain === undefined ? {} : { drain }),
             };

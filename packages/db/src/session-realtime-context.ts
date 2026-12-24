@@ -6,9 +6,14 @@ import {
   parseAcceptedMcpAccountBindings,
   parseConnectionAccountIntent,
 } from "./mcp-account-bindings";
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
 import type { Database, SessionActivityDatabase } from "./database";
+import {
+  readTurnAppActionGrant,
+  recordTurnAppActionGrant,
+  type TurnAppActionGrant,
+} from "./session-admin-access";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "./lossless-json";
 import * as schema from "./schema";
 import { callConnectionAccounts } from "./sessions/own-messages";
@@ -220,6 +225,37 @@ function mapProjection(
 }
 
 /**
+ * What the call's last accepted delegation may do through app actions. A
+ * refused one has no turn, so it says nothing about the speaker's access.
+ */
+async function lastAcceptedDelegationGrant(
+  db: Database,
+  input: { workspaceId: string; realtimeId: string; subjectId: string },
+): Promise<TurnAppActionGrant | null> {
+  const entries = schema.sessionRealtimeEntries;
+  const [accepted] = await db
+    .select({ turnId: entries.turnId })
+    .from(entries)
+    .where(
+      and(
+        eq(entries.realtimeId, input.realtimeId),
+        eq(entries.direction, "provider_in"),
+        eq(entries.kind, "delegation_call"),
+        isNotNull(entries.turnId),
+      ),
+    )
+    .orderBy(desc(entries.sequence))
+    .limit(1);
+  return accepted?.turnId
+    ? await readTurnAppActionGrant(db, {
+        workspaceId: input.workspaceId,
+        turnId: accepted.turnId,
+        subjectId: input.subjectId,
+      })
+    : null;
+}
+
+/**
  * Codex-style end fence: route only finalized voice transcript after the last
  * delegation into the same canonical Steer-or-start path used by a human.
  */
@@ -233,6 +269,16 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     ownerSubjectId: string;
     /** The owner's own label (their email) when a request carries it. */
     ownerSubjectLabel?: string | null | undefined;
+    /**
+     * The owner's own app-action access when their request ends the call; null
+     * when that request has none, which nothing earlier replaces.
+     */
+    appActionGrant?: TurnAppActionGrant | null | undefined;
+    /**
+     * Without a request (the call ran out), use what the owner's last accepted
+     * delegation in this same call was accepted with.
+     */
+    inheritAppActionGrant?: boolean | undefined;
     now?: Date;
   },
 ): Promise<SessionRealtimeContextProjection | null> {
@@ -354,6 +400,14 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
       connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
     },
   );
+  const appActionGrant =
+    input.appActionGrant === undefined && input.inheritAppActionGrant
+      ? await lastAcceptedDelegationGrant(db, {
+          workspaceId: input.workspaceId,
+          realtimeId: mode.id,
+          subjectId: input.ownerSubjectId,
+        })
+      : (input.appActionGrant ?? null);
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -392,6 +446,17 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     source: "api",
     surface: "voice",
     ...accounts,
+    ...(appActionGrant
+      ? {
+          captureTurnAuthority: (tx: Database, turnId: string) =>
+            recordTurnAppActionGrant(tx, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              turnId,
+              grant: appActionGrant,
+            }),
+        }
+      : {}),
   });
   const now = input.now ?? new Date();
   const [projection] = await db

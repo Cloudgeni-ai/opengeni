@@ -5,14 +5,21 @@
    browser test can read the colour every text is painted in and the fill it
    ends up on, at rest, hovered and highlighted. `theme=dark` or `theme=light`
    picks the theme and `bg=<colour>` the host page's background; without `bg`
-   the stock surfaces are used.
+   the stock surfaces are used. `tinted` shows text on washes of a tone instead.
    -------------------------------------------------------------------------- */
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { SlashCommand } from "../src/commands/types";
+import { defaultChatComposerMessages } from "../src/composer-messages";
+import { ConfirmBar } from "../src/components/composer/confirmations";
+import { ConnectionStatusPill } from "../src/components/machine-status-pill";
+import { SessionStatus } from "../src/components/session-status";
 import { useHostTheme } from "../src/lib/host-theme";
+import { useOpenGeniText } from "../src/messages/runtime";
 import { ChoiceCard, ChoiceCards } from "../src/ui/choice-cards";
 import { ListRow, RowList } from "../src/ui/list-row";
 import { StandaloneOverlayRoot } from "../src/ui/portal-container";
+import { SegmentedControl } from "../src/ui/segmented-control";
 import { SelectMenu } from "../src/ui/select-menu";
 import "@opengeni/react/compiled.css";
 
@@ -108,6 +115,55 @@ const OPTIONS = [
   { value: "monthly", label: "Every month", description: "On the first", meta: "12 a year" },
 ];
 
+const FILTERS = [
+  { value: "open", label: "Open", count: 12 },
+  { value: "done", label: "Done", count: 48 },
+];
+
+const CLEAR: SlashCommand = {
+  name: "clear",
+  description: "Clears the list",
+  run: () => ({ status: "ok" }),
+};
+
+/** Text on washes of a tone, on every surface a component can lie on. */
+function TintedTexts() {
+  const messages = defaultChatComposerMessages(useOpenGeniText());
+  return ["bg", "surface-1", "surface-2"].map((surface) => (
+    <section
+      key={surface}
+      aria-label={surface}
+      style={{
+        background: `var(--og-color-${surface})`,
+        border: "1px solid var(--og-color-border)",
+        borderRadius: 12,
+        padding: 16,
+        display: "grid",
+        gap: 12,
+      }}
+    >
+      <SegmentedControl
+        aria-label="Reports"
+        variant="outlined"
+        options={FILTERS}
+        defaultValue="open"
+      />
+      <div style={{ display: "flex", gap: 8 }}>
+        <SessionStatus status="cancelled" />
+        <SessionStatus status="archived" />
+        <SessionStatus status="failed" />
+        <ConnectionStatusPill status="offline" />
+      </div>
+      <ConfirmBar
+        command={CLEAR}
+        messages={messages}
+        onCancel={() => undefined}
+        onConfirm={() => undefined}
+      />
+    </section>
+  ));
+}
+
 function Harness() {
   const root = useRef<HTMLDivElement>(null);
   const host = useHostTheme(root, { theme, surface: background ? "host" : "theme" });
@@ -122,35 +178,41 @@ function Harness() {
       style={host.style}
     >
       <main ref={setSource} style={{ padding: 24, display: "grid", gap: 24, maxWidth: 520 }}>
-        <RowList label="Reports">
-          <ListRow
-            title="Water the office plants"
-            description="Every Monday"
-            meta={["Updated yesterday"]}
-            onOpen={() => undefined}
-          />
-          <ListRow
-            title="Collect the lunch orders"
-            description="Every Friday"
-            meta={["Updated today"]}
-            selected
-            onOpen={() => undefined}
-          />
-        </RowList>
-        <StandaloneOverlayRoot source={source}>
-          <SelectMenu
-            aria-label="Schedule"
-            variant="menu"
-            options={OPTIONS}
-            value={schedule}
-            onValueChange={setSchedule}
-          />
-        </StandaloneOverlayRoot>
-        <ChoiceCards aria-label="Frequency" value={schedule} onValueChange={setSchedule}>
-          {OPTIONS.map(({ value, label, description }) => (
-            <ChoiceCard key={value} value={value} title={label} description={description} />
-          ))}
-        </ChoiceCards>
+        {params.has("tinted") ? (
+          <TintedTexts />
+        ) : (
+          <>
+            <RowList label="Reports">
+              <ListRow
+                title="Water the office plants"
+                description="Every Monday"
+                meta={["Updated yesterday"]}
+                onOpen={() => undefined}
+              />
+              <ListRow
+                title="Collect the lunch orders"
+                description="Every Friday"
+                meta={["Updated today"]}
+                selected
+                onOpen={() => undefined}
+              />
+            </RowList>
+            <StandaloneOverlayRoot source={source}>
+              <SelectMenu
+                aria-label="Schedule"
+                variant="menu"
+                options={OPTIONS}
+                value={schedule}
+                onValueChange={setSchedule}
+              />
+            </StandaloneOverlayRoot>
+            <ChoiceCards aria-label="Frequency" value={schedule} onValueChange={setSchedule}>
+              {OPTIONS.map(({ value, label, description }) => (
+                <ChoiceCard key={value} value={value} title={label} description={description} />
+              ))}
+            </ChoiceCards>
+          </>
+        )}
       </main>
     </div>
   );

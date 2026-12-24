@@ -286,7 +286,7 @@ export async function settlePendingApprovals(
             }),
           });
     if (!attached.accepted) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "open_calls_attach_refused" });
     }
     // History plus the exact approval suffix now own the complete response.
     await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
@@ -357,22 +357,29 @@ export async function settlePendingApprovals(
         },
       }))
     ) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({
+        status: "cancelled",
+        exitReason: "requires_action_settlement_refused",
+      });
     }
-    await observeOpenedInteractionRequests(modelStream.run, interactionInterventionInterruptions);
-    // The interruption and its preceding tool results are now durable.
-    await finalizeTurnOpStreamOps();
     // A Steer that was waiting for this turn's next model step would
     // otherwise wait behind the approval or question: it replaces the
-    // wait now, as it would if it had arrived after the wait began.
-    if (
-      await handOverWaitToSteer(db, bus, {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        turnId: modelStream.run.activeTurnId,
-      })
-    ) {
+    // wait now, as it would if it had arrived after the wait began. Nothing
+    // repeats this once the attempt ends, so it comes before any other step.
+    const steered = await handOverWaitToSteer(db, bus, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: modelStream.run.activeTurnId,
+    });
+    // The interruption and its preceding tool results are now durable.
+    await finalizeTurnOpStreamOps();
+    // A metric only: failing to read it must not fail the settled turn.
+    await observeOpenedInteractionRequests(
+      modelStream.run,
+      interactionInterventionInterruptions,
+    ).catch(() => undefined);
+    if (steered) {
       control.turnMetricOutcome = "cancelled";
       control.activityStatus = "idle";
       return claimedResult({ status: "idle" });

@@ -114,13 +114,18 @@ export type SubscriptionCoreServingScope = {
   workspaceId: string;
   subjectId: string | null;
   acceptedPersonalAuthority?: SubscriptionPersonalAuthorityV2 | undefined;
+  /**
+   * Count shared connections in any health or "used for new work" state: who
+   * may serve this work, not who can right now.
+   */
+  sharedInAnyState?: boolean | undefined;
 };
 
 /**
  * Whether new work may use the person's own accounts of this provider at all.
  * An entry restricted to one shared session never covers another session.
  */
-function personalAccountsAuthorized(
+export function personalAccountsAuthorized(
   provider: SubscriptionCoreProvider,
   accepted: SubscriptionPersonalAuthorityV2 | undefined,
 ): boolean {
@@ -174,8 +179,8 @@ export async function listSubscriptionCoreServingConnections(
       const shared = world.filter((connection) => {
         if (
           connection.ownership.kind !== "shared" ||
-          connection.health !== "healthy" ||
-          !connection.allocatorEnabled
+          (!input.sharedInAnyState &&
+            (connection.health !== "healthy" || !connection.allocatorEnabled))
         )
           return false;
         const scope = connection.ownership.scope;

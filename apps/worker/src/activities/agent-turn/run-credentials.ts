@@ -29,6 +29,7 @@ import {
   mintPersonalGitHubRunGitCredentials,
   mintRunGitCredentials,
   mintRunGitCredentialBinding,
+  type RunGitCredentialOptions,
   sandboxEnvironmentForRun,
   type GitHubTokenMintAuthorization,
   type MintedRunGitCredentials,
@@ -48,6 +49,7 @@ import type { mergeResourceRefs } from "../common";
 import type { withFirstPartyTools } from "../goals";
 import { expandMcpAccountRoutes } from "../mcp-account-routes";
 import { startGitCredentialRenewalLoop } from "../git-credential-renewal";
+import { credentialRequestWithout, type TurnPersonWhoLeft } from "../host-credential-identity";
 import {
   RUN_CREDENTIAL_EXPIRY_LEAD_MS,
   startRunCredentialRenewalLoop,
@@ -116,6 +118,7 @@ export type PrepareRunCredentialsDeps = {
   session: ClaimTurnOk["session"];
   turnExecutionPolicy: ClaimTurnOk["turnExecutionPolicy"];
   fileAuthoritySubjectId: ClaimTurnOk["fileAuthoritySubjectId"];
+  personWhoLeft: TurnPersonWhoLeft;
   runSettings: GovernanceModelOk["runSettings"];
   turnResources: ReturnType<typeof mergeResourceRefs>;
   requiredGeneratedVideoFiles: Array<{
@@ -222,6 +225,7 @@ async function prepareRunCredentialsObserved(
     session,
     turnExecutionPolicy,
     fileAuthoritySubjectId,
+    personWhoLeft,
     runSettings,
     turnResources,
     requiredGeneratedVideoFiles,
@@ -283,6 +287,7 @@ async function prepareRunCredentialsObserved(
                 db,
                 settings: accountRoutes.settings,
                 initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
+                personWhoLeft,
                 connectionCredentials: connectionCredentials ?? null,
                 localMcpServerIds: deps.localMcpServerIds ?? [],
                 effectiveTools: accountRoutes.tools,
@@ -425,6 +430,13 @@ async function prepareRunCredentialsObserved(
   );
   // The chat's place in its tree never changes, so the claimed session names its root.
   const hostCredentialRootSessionId = needsHostCredentialRoot ? session.rootSessionId : null;
+  /** The host's Git port, which never hears of a person who left. */
+  const hostGitCredentials = (when: "start" | "now") => {
+    const port = connectionCredentials?.gitCredentials;
+    if (!port) return undefined;
+    return async (request: Parameters<typeof port>[0]) =>
+      await port(credentialRequestWithout(request, await personWhoLeft(when)));
+  };
   const gitCredentialAuthority =
     (connectionCredentials?.gitCredentials || personalGitHubCredentials) &&
     hostCredentialRootSessionId
@@ -435,6 +447,32 @@ async function prepareRunCredentialsObserved(
           turn,
         })
       : undefined;
+  const gitCredentialOptions: RunGitCredentialOptions = {
+    scope: connectionScope,
+    ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
+    gitCredentials: hostGitCredentials("now"),
+    personalGitHubCredentials: personalGitHubCredentials ?? undefined,
+    authorizeGitHubTokenMint,
+  };
+  const machineGitBrokerOrigin = connectedMachinePersonalGitBrokerOrigin(runSettings);
+  // Every mint for a managed sandbox. A turn without the person's GitHub
+  // access keeps running; Git for those repositories stops with the reason,
+  // as it does on a Connected Machine.
+  const managedGitCredentialOptions: RunGitCredentialOptions = {
+    ...gitCredentialOptions,
+    personalGitHubUnavailable: {
+      brokerOrigin: machineGitBrokerOrigin,
+      setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
+      onUnavailable: (error) => {
+        observability.warn("Your GitHub is unavailable for Git in a managed sandbox", {
+          sessionId: input.sessionId,
+          turnId: attempt.turnId,
+          errorClass: error.name,
+          reason: error.message,
+        });
+      },
+    },
+  };
   const credentialRestriction = turnCredentialRestriction(turnExecutionPolicy, session.metadata);
   const codemodeAuthority = {
     sessionId: input.sessionId,
@@ -465,11 +503,8 @@ async function prepareRunCredentialsObserved(
             activeSandboxBackend === "selfhosted" ? "transient_exec" : "managed_file",
           deferGitHubToken:
             activeSandboxBackend !== "selfhosted" && establishPolicy === "on-demand",
-          scope: connectionScope,
-          ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-          gitCredentials: connectionCredentials?.gitCredentials,
-          personalGitHubCredentials: personalGitHubCredentials ?? undefined,
-          authorizeGitHubTokenMint,
+          ...managedGitCredentialOptions,
+          gitCredentials: hostGitCredentials("start"),
           codemodeAuthority,
         }),
       ),
@@ -509,7 +544,6 @@ async function prepareRunCredentialsObserved(
   // or shared Git config (connected-machine-personal-git.ts). Minted on the
   // first command that runs there, so managed sandboxes never mint it.
   const initialPersonalRepositoryUris = personalRepositoryUrisForMachine(platformGitResources);
-  const machineGitBrokerOrigin = connectedMachinePersonalGitBrokerOrigin(runSettings);
   const transientPersonalGitEnvironment =
     initialPersonalRepositoryUris.length > 0
       ? createPersonalGitExecEnvironment({
@@ -518,11 +552,7 @@ async function prepareRunCredentialsObserved(
               runSettings,
               await attachedRepositoryResources(liveSession, platformGitResources),
               {
-                scope: connectionScope,
-                ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-                gitCredentials: connectionCredentials?.gitCredentials,
-                personalGitHubCredentials: personalGitHubCredentials ?? undefined,
-                authorizeGitHubTokenMint,
+                ...gitCredentialOptions,
                 ...(machineGitBrokerOrigin
                   ? { personalGitBrokerOrigin: machineGitBrokerOrigin }
                   : {}),
@@ -586,13 +616,7 @@ async function prepareRunCredentialsObserved(
           const minted = await mintRunGitCredentials(
             runSettings,
             await attachedRepositoryResources(liveSession, credentialResources()),
-            {
-              scope: connectionScope,
-              ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-              gitCredentials: connectionCredentials?.gitCredentials,
-              personalGitHubCredentials: personalGitHubCredentials ?? undefined,
-              authorizeGitHubTokenMint,
-            },
+            managedGitCredentialOptions,
           );
           return minted;
         },
@@ -602,40 +626,62 @@ async function prepareRunCredentialsObserved(
     );
     return runGitCredentialsMint;
   };
+  // Bindings this attempt had a pass for. One that is unavailable now keeps its
+  // routes and its renewal, which restores the pass when access comes back.
+  const heldGitBindings = new Set<string>();
+  const heldGitBindingKey = (binding: { provider: string; credentialBindingId: string }): string =>
+    `${binding.provider}\u0000${binding.credentialBindingId}`;
+
+  /** Stop renewal and wait for its writes, before a setup writes other credentials. */
+  const stopGitCredentialRenewal = async (): Promise<void> => {
+    // Listed until stopped, so a turn that ends meanwhile waits for them too.
+    const previous = renewals.gitCredentialRenewals;
+    await Promise.all(previous.map(async (controller) => await controller.stop()));
+    if (renewals.gitCredentialRenewals === previous) renewals.gitCredentialRenewals = [];
+  };
+
   const attachGitCredentialRenewal = async (
     tokenSession: GitCredentialTokenWriterSession,
     initial: MintedRunGitCredentials | undefined,
     initialSandbox?: ResumedTurnSandbox,
+    /** `refreshNow`: the setup may not have written `initial`, so write it all now. */
+    options: { refreshNow?: boolean } = {},
   ): Promise<void> => {
     initial = latestGitCredentials ?? initial;
     if (!initial || initial.bindings.length === 0) return;
-    const previous = renewals.gitCredentialRenewals;
-    renewals.gitCredentialRenewals = [];
-    await Promise.all(previous.map(async (controller) => await controller.stop()));
+    await stopGitCredentialRenewal();
     if (renewals.gitCredentialRenewalClosed) return;
 
-    const controllers = initial.bindings.map((initialBinding) => {
+    // A binding unavailable since the turn started has nothing to renew; the
+    // next turn tries again.
+    const renewable = initial.bindings.filter(
+      (binding) => !binding.unavailable || heldGitBindings.has(heldGitBindingKey(binding)),
+    );
+    const controllers = renewable.map((initialBinding) => {
       let pendingBinding: typeof initialBinding | undefined;
+      let writtenUnavailable = options.refreshNow ? undefined : initialBinding.unavailable;
+      // Without a pass there is no expiry: try again soon.
+      const initialExpiresAt = initialBinding.unavailable
+        ? new Date(0).toISOString()
+        : initialBinding.expiresAt;
       return startGitCredentialRenewalLoop({
         expectedProviders: [initialBinding.provider],
         ...(initialBinding.transport?.kind === "http_broker" ? { expiryLeadMs: 60_000 } : {}),
-        initialExpiresAt: initialBinding.expiresAt
-          ? { [initialBinding.provider]: initialBinding.expiresAt }
-          : {},
+        initialExpiresAt: initialExpiresAt ? { [initialBinding.provider]: initialExpiresAt } : {},
         mint: async () => {
           const binding = await mintRunGitCredentialBinding(
             runSettings,
             await attachedRepositoryResources(liveSession, credentialResources()),
             initialBinding.provider,
             initialBinding.credentialBindingId,
-            {
-              scope: connectionScope,
-              ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-              gitCredentials: connectionCredentials?.gitCredentials,
-              personalGitHubCredentials: personalGitHubCredentials ?? undefined,
-              authorizeGitHubTokenMint,
-            },
+            managedGitCredentialOptions,
           );
+          if (binding?.unavailable) {
+            // The box keeps its routes; only the pass gives way to the reason.
+            const { expiresAt: _expiresAt, ...withoutExpiry } = initialBinding;
+            pendingBinding = { ...withoutExpiry, token: "", unavailable: binding.unavailable };
+            return { bindings: [pendingBinding], gitTokens: {}, expiresAt: {} };
+          }
           if (binding) {
             assertGitCredentialRenewalTransportUnchanged(initialBinding, binding);
           }
@@ -652,10 +698,16 @@ async function prepareRunCredentialsObserved(
           if (!pendingBinding) {
             throw new Error("credential renewal produced no binding token");
           }
+          const { unavailable } = pendingBinding;
+          if (unavailable && unavailable === writtenUnavailable) {
+            throw new Error("Your GitHub is still unavailable for this binding");
+          }
           const targetSandbox = sandboxState.resolvedSandbox ?? initialSandbox;
           if (!targetSandbox) {
             throw new Error("Git credential renewal has no exact sandbox lease target");
           }
+          // A write that reports an error may still have landed.
+          writtenUnavailable = undefined;
           await runWorkspaceMutationForSandbox(
             targetSandbox,
             "gitCredentialRenewal",
@@ -674,6 +726,10 @@ async function prepareRunCredentialsObserved(
                   : {}),
               }),
           );
+          writtenUnavailable = unavailable;
+          // Not renewed: the loop retries with its backoff, and a later
+          // success replaces the reason with a pass.
+          if (unavailable) throw new Error("Your GitHub became unavailable for this binding");
         },
         onSuccess: ({ providers: renewedProviders }) => {
           for (const provider of renewedProviders) {
@@ -707,6 +763,9 @@ async function prepareRunCredentialsObserved(
       return;
     }
     renewals.gitCredentialRenewals = controllers;
+    if (options.refreshNow) {
+      for (const controller of controllers) void controller.refreshNow();
+    }
   };
 
   /**
@@ -719,21 +778,36 @@ async function prepareRunCredentialsObserved(
     resource: Extract<ResourceRef, { kind: "repository" }>,
   ): Promise<MintedRunGitCredentials | undefined> => {
     if (activeSandboxBackend === "selfhosted") return undefined;
-    const minted = await gitCredentialTargets.mintWith(
-      resource,
-      async (resources) =>
-        await mintRunGitCredentials(
-          runSettings,
-          await attachedRepositoryResources(liveSession, resources),
-          {
-            scope: connectionScope,
-            ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-            gitCredentials: connectionCredentials?.gitCredentials,
-            personalGitHubCredentials: personalGitHubCredentials ?? undefined,
-            authorizeGitHubTokenMint,
-          },
-        ),
-    );
+    const held =
+      latestGitCredentials ??
+      (await runGitCredentialsMint?.catch(() => undefined)) ??
+      initialGitCredentials;
+    const minted = await gitCredentialTargets.mintWith(resource, async (resources) => {
+      const credentials = await mintRunGitCredentials(
+        runSettings,
+        await attachedRepositoryResources(liveSession, resources),
+        managedGitCredentialOptions,
+      );
+      // Without access to this repository the turn keeps what it has.
+      const denied = credentials?.bindings.some(
+        (binding) =>
+          binding.unavailable &&
+          binding.transport?.repositories.some((route) => route.repositoryUri === resource.uri),
+      );
+      if (!credentials || denied) return undefined;
+      const bindings = credentials.bindings.map((binding) => {
+        if (!binding.unavailable) return binding;
+        const key = heldGitBindingKey(binding);
+        const earlier = held?.bindings.find((candidate) => heldGitBindingKey(candidate) === key);
+        if (!earlier?.transport || (earlier.unavailable && !heldGitBindings.has(key))) {
+          return binding;
+        }
+        // Its access is gone just now: keep its real routes for the renewal.
+        heldGitBindings.add(key);
+        return { ...binding, transport: earlier.transport };
+      });
+      return { ...credentials, bindings };
+    });
     // Nothing minted keeps the credentials this attempt already holds.
     if (!minted) return undefined;
     latestGitCredentials = minted;
@@ -1121,6 +1195,7 @@ async function prepareRunCredentialsObserved(
     transientExecEnvironment,
     initialGitCredentials,
     startRunGitCredentialsMint,
+    stopGitCredentialRenewal,
     attachGitCredentialRenewal,
     mintGitCredentialsForAttachedRepository,
     prepareCodemodeTokenSeed,

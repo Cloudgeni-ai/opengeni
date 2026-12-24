@@ -210,15 +210,18 @@ The [activity protocol](session-activity-xid.md) covers rollout compatibility,
 decimal token namespaces, relevance ceilings and the later gate-object contract.
 
 `session_event_cursors` transactionally verifies appends/monotonic sequencing/public
-`lastSequence`; `sessions.last_sequence` is compatibility-only. Semantic writers
-lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
+`lastSequence`, and carries the session's activity (`activity_at`,
+`activity_xid`); `sessions` has no sequence column (migration 2113). Semantic
+writers lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
 hold session `FOR KEY SHARE`, serialize cursors, never update sessions. Legacy
 SQL rebases at the DB boundary; late raw events roll back/retry semantic admission
 before rejected audit persistence.
-The cursor trigger projects semantic sequence and activity together in one
-session-row update. Plain appends do not repeat that write; real lifecycle
-mutations still update their own fields. Activity uses PostgreSQL statement time
-without moving an existing session timestamp backwards.
+The cursor trigger advances the sequence and, for semantic events, the activity
+in the cursor row it already locks; an event append never writes the wide
+`sessions` row. Real lifecycle mutations still update their own fields, and a
+session write that moves `updated_at` is copied to the cursor. Session-list
+hints for activity come from the cursor's `activity_at`. Activity uses
+PostgreSQL statement time without moving an existing timestamp backwards.
 Receipt and operation checkpoints explicitly request the same narrow fence
 projection as plain event appends; they do not fetch frozen prompts or catalogs
 they never read. Plain mutation callbacks retain their full-row contract. Both
@@ -1690,8 +1693,15 @@ Queued, withdrawn and admission-rejected prompts remain hidden until consumed.
 The turn does not wait for that boundary on its own schedule. A Steer watch
 per attempt (`steer-watch.ts`) subscribes to the session's live events
 (`session.control.steer_requested`, `session.queue.changed`,
-`system.update.pending`), re-reads the same predicate on each one, and rechecks
-every 10 seconds in case a live event is lost. Admission's own Steer read runs
+`system.update.pending`) and re-reads the same predicate on each one. In case a
+live event is lost, each turn worker reads every 3 seconds, once per workspace
+for all its running turns there (`running-turn-checks.ts`), whether an attempt was
+interrupted and whether something waits that may be a Steer; the watch then
+reads its own predicate, at most every 10 seconds. While that shared read is
+not up to date, the watch rechecks alone every 10 seconds. The turn heartbeat
+(`turn-heartbeat.ts`) uses the same read: with live events and the read both up
+to date it beats every 15 seconds, only to show that the worker is alive, and
+otherwise every 3 seconds or faster. Admission's own Steer read runs
 alongside its slower checks, so when the watch has already fired, a negative
 admission read is read again before the watch is re-armed as withdrawn, and a
 re-armed watch reads at once (events that arrived while it was tripped were
@@ -1866,6 +1876,20 @@ chats retain that intent; an accepted occurrence retains its exact catalog.
 Ordinary `notify_user` notifications reach the calling turn's initiating human,
 not the destination chat's creator. A turn with no human has no default recipient.
 
+An inbox item posted again under the same key follows one rule for every kind
+(`opengeni_private.inbox_item_reopens_v1`, migration 2144): a settled or
+withdrawn item opens again; one the person dismissed opens again, unread and
+with its alert, exactly when there is something new to read or it became
+time-sensitive; an unchanged repeat stays dismissed; an open item changes in
+place without an alert. The database decides under the item's row lock and
+leaves the outcome of a posted notification in the transaction-local setting
+`opengeni_inbox.notice_outcome`, which `notify_user` reads before the post
+commits, so an agent is never told that a hidden post was delivered; a schedule's late
+note, filed at once under a newer run's, counts as not delivered. Each reply is
+a new message, even in the same words. The notice of a chat waiting for
+capacity compares the facts it was built from: a dismissed one comes back for a
+new reason, never for another expected time.
+
 A schedule's notes to that person form one thread (`schedule:<task id>`,
 migrations 1954-1957): the thread is the posting turn's timed, manual or first
 run, or else the run the scheduler started the chat for, while no later run of
@@ -1902,6 +1926,10 @@ active organization's billing notices that need them). Unread updates (notes,
 replies, notices, and on the rail other unread billing notices) show as a dot
 on the Inbox, with no number, on the web rail and the phone's tab bar; the
 Dock and the phone's app icon show the number only.
+
+A workspace that turns on decision cards also gives each person one ordered
+stack that agents post to and that answers into the chat as a message. Canonical:
+[`decision-cards.md`](decision-cards.md).
 
 Conversational schedules default to the signed calling session. Existing-session
 messages inherit the destination's execution settings at admission and run on its
@@ -2296,20 +2324,24 @@ tokens per second is derived, not stored:
 `1000 * output_tokens / (duration_ms - time_to_first_token_ms)` when the denominator is
 positive.
 
-A Responses request the provider ends as `failed` or `incomplete` still bills the
-usage it reports, but the Agents SDK throws before `response_done`. The transport
-reports such a terminal's usage through the model-call lifecycle
-(`onUnsuccessfulModelResponse`) before the request fails, streamed or not and on
-subscription transports too. The worker records it as a `model_call_facts` row
+A request that fails after the provider processed it still bills the usage it
+reports, but the run never sees a `response_done`: a Responses request that ends
+as `failed` or `incomplete`, a refused or unusable Claude response, or a Chat
+completion without a usable finish. The transport reports that usage through the
+model-call lifecycle (`onUnsuccessfulModelResponse`) before the request fails,
+streamed or not. A subscription transport that throws the terminal event attaches
+its id, status and usage to the error. The worker records it as a `model_call_facts` row
 alone, keyed by the provider's response id and marked in `response_status`, priced
 for the provider-cost estimate but with `priced_cost_micros` zero: no usage event,
 credit debit or token-cap use. A retry is a new response with its own row; the
 same response is never recorded twice.
 
 A response that is interrupted after the provider created it also bills, but
-reports no usage. A stream that ends without a terminal (the turn cancelled,
-the connection lost, an `error` event) is reported as `interrupted` with its
-response id and streamed text; a request that ends before the provider created
+its usage is not fully reported. A stream that ends without a terminal (the turn
+cancelled, the connection lost, an `error` event) is reported as `interrupted`
+with its response id, streamed text and any usage the provider did report (Claude
+reports the input when it starts), which replaces that part of the estimate
+below; a request that ends before the provider created
 its response (a refusal or rate limit) is not billed and is not reported. A
 Steer that supersedes the turn ends the request with its own preempted
 `response_done`, marked when the provider had already started streaming it.
@@ -3765,6 +3797,7 @@ Topics: [`README.md`](README.md). Rules for each area, short and required readin
 | Turn claim, execution, settlement, or recovery | `apps/worker/src/activities/agent-turn/`, `packages/runtime/src/provider-quota.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Session Debug model-visible context | `packages/runtime/src/model-request-capture.ts`, `packages/runtime/src/model-provider-client.ts`, `packages/runtime/src/model-context-inspector.ts`, `packages/react/src/app/components/session/model-context-inspector.tsx`, `packages/react/src/app/components/session/context-text-reader.tsx` | [`run-lifecycle.md`](run-lifecycle.md#debug-context-capture) |
 | Goals and continuations | `apps/worker/src/activities/goals.ts`, `packages/db/src/` | [`goals.md`](goals.md) |
+| Decision cards | `packages/db/src/decision-cards/`, `packages/core/src/domain/decision-cards.ts`, `apps/api/src/mcp/decision-card-tool.ts`, `apps/api/src/routes/decision-cards.ts` | [`decision-cards.md`](decision-cards.md) |
 | Approval or structured human input | `apps/worker/src/activities/agent-turn/stream-attempt/open-waits.ts`, `apps/api/src/routes/sessions/` | [`human-input.md`](human-input.md) |
 | Schedules | `packages/core/src/domain/scheduled-tasks/`, `apps/api/src/temporal-schedule-sync.ts`, `apps/worker/src/activities/scheduled-tasks/` | [`reliability-fixes.md`](reliability-fixes.md), [`scheduled-task-access.md`](scheduled-task-access.md), [`slack-bot.md`](slack-bot.md) |
 | Event-triggered automations | `packages/core/src/domain/event-triggers/` | [`automations-and-events.md`](design/automations-and-events.md) |

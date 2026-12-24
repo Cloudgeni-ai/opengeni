@@ -22,6 +22,7 @@ import type { PresentedAppActionPage } from "@opengeni/contracts/session-history
 import {
   findWorkspaceByExternalIdentity,
   listConfirmedAppActionChanges,
+  resolveSessionAdminAuthority,
   resolveSessionAppActionAuthority,
   withAccountRls,
   type Database,
@@ -237,6 +238,12 @@ export type SessionAdminReach = {
    * right now (turned off, expired, or that person lost the workspace).
    */
   fullAccessPerson(): Promise<OrganizationActionContext | null>;
+  /**
+   * Whether the session itself has full access right now. When it does and
+   * `fullAccessPerson` is null, only this turn can't use it: the person who
+   * gave it didn't send its message.
+   */
+  sessionHasFullAccess(): Promise<boolean>;
 };
 
 export function createSessionAdminReach(input: {
@@ -287,6 +294,13 @@ export function createSessionAdminReach(input: {
               workspaceScope: { kind: "selected", workspaceIds: [grant.workspaceId] },
             }),
     },
+    // A change the person confirms here may be about another workspace, and so
+    // may what organization administration reads. A credential limited to
+    // selected workspaces never passed that on (see turnAppActionGrant).
+    ...(acting.kind === "confirm" ||
+    (acting.kind === "read_only" && acting.permissions.includes("account:admin"))
+      ? { personInChat: true }
+      : {}),
     // The agent of this exact session turn acts for the person.
     auditProvenance: {
       source: "agent",
@@ -307,8 +321,33 @@ export function createSessionAdminReach(input: {
       const current = await authority();
       return current.kind === "full_access" ? actAs(current) : null;
     },
+    async sessionHasFullAccess() {
+      return (
+        (await resolveSessionAdminAuthority(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          sessionId,
+        })) !== null
+      );
+    },
   };
 }
+
+const adminActionsSearchInput = {
+  query: z4
+    .string()
+    .max(200)
+    .default("")
+    .describe("Words to look for, for example 'invite', 'usage' or 'default model'."),
+  limit: z4.number().int().min(1).max(50).default(20).describe("Results per page."),
+  offset: z4.number().int().min(0).default(0).describe("Results to skip, for paging."),
+};
+
+const adminActionDescribeInput = {
+  id: z4.string().min(1).max(300).describe("An action id from admin_actions_search."),
+};
+
+const appActionCallInput = CallInput.shape;
 
 /**
  * Register the app-action tools. The server lists them in a chat a person
@@ -334,15 +373,7 @@ export function registerSessionAdminAccessTools(input: {
       title: "Find app actions",
       description:
         "Find what the person could do themselves in the app's pages and settings, so you can do it for them here instead of sending them there: switch or set models, invite people and share chats, check their plan, credits and usage, change workspace and organization settings, set whether an integration's tools run without asking (Allow, Ask or Block), and manage sessions, connections, schedules, files, knowledge and keys. When a setting blocks what the person asked for, find its action and make the change here. With full access this reaches every workspace the person who gave it can use, including reading, messaging or managing chats and sessions in another workspace; the ordinary session tools also reach such a chat when given its workspaceId. Returns action ids for admin_action_describe and admin_action_call. An empty query lists everything, page by page.",
-      inputSchema: {
-        query: z4
-          .string()
-          .max(200)
-          .default("")
-          .describe("Words to look for, for example 'invite', 'usage' or 'default model'."),
-        limit: z4.number().int().min(1).max(50).default(20).describe("Results per page."),
-        offset: z4.number().int().min(0).default(0).describe("Results to skip, for paging."),
-      },
+      inputSchema: adminActionsSearchInput,
       annotations: { readOnlyHint: true },
     },
     async ({ query, limit, offset }) => {
@@ -370,9 +401,7 @@ export function registerSessionAdminAccessTools(input: {
       title: "Describe an app action",
       description:
         "Show an app action's method, path, path parameters, the JSON schema of its input and whether it changes anything, so admin_action_call can run it correctly.",
-      inputSchema: {
-        id: z4.string().min(1).max(300).describe("An action id from admin_actions_search."),
-      },
+      inputSchema: adminActionDescribeInput,
       annotations: { readOnlyHint: true },
     },
     async ({ id }) => {
@@ -396,7 +425,7 @@ export function registerSessionAdminAccessTools(input: {
       title: "Run an app action",
       description:
         "Run one app action as the person, with exactly what they can do in the app and nothing more. A read (changes: false) runs right away. A change first shows the person a confirmation in this chat and runs only if they allow it, unless they gave this session full access; only the person who sent the message can allow it, and if they decline, don't ask again. Actions that create, show or rotate keys, passwords or other secrets are left to the app unless the session has full access. Pass path parameters (for example workspaceId), query parameters and a JSON body. Returns the HTTP status and response; 403 means the person can't do it. Tell them plainly what changed.",
-      inputSchema: CallInput.shape,
+      inputSchema: appActionCallInput,
       annotations: { readOnlyHint: false, openWorldHint: false },
     },
     async (args) => {

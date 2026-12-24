@@ -26,6 +26,27 @@ import {
   type KnowledgeMetricsSink,
 } from "../knowledge-observability";
 
+const knowledgeSearchInput = KnowledgeSearchToolRequest.omit({ view: true }).shape;
+
+const knowledgeBrowseInput = {
+  groupId: z.uuid().optional(),
+  cursor: z.string().optional(),
+  limit: z.number().int().positive().max(50).optional(),
+};
+
+const knowledgeGetInput = {
+  entryId: z.uuid(),
+  revisionId: z.uuid().optional(),
+  offset: z.number().int().nonnegative().optional(),
+  maxChars: z
+    .number()
+    .int()
+    .positive()
+    .max(KNOWLEDGE_READ_MAX_CHARS)
+    .default(KNOWLEDGE_READ_DEFAULT_CHARS),
+  find: z.string().max(KNOWLEDGE_FIND_MAX_CHARS).optional(),
+};
+
 /** The docs endpoint is a transport for canonical Knowledge retrieval. Legacy
  * chunk/base retrieval is retired: it cannot bypass pending Knowledge review. */
 export function buildDocumentsMcpServer(
@@ -50,13 +71,14 @@ export function buildDocumentsMcpServer(
   const server = new FirstPartyMcpServer(
     { name: "opengeni-knowledge", version: "2.0.0" },
     options.observability,
+    workspaceId,
   );
   server.registerTool(
     "knowledge_search",
     {
       description:
         "Find published Knowledge by subject or entity name across authorized scopes. Returns 5 matches by default; use cursor for more. Open matches with knowledge_get for full text and revision IDs. A snippet marked truncated is only the start of its passage. A match's at (and each more[].at) is where its passage starts in the revision that was searched: to read a long source there, pass it as knowledge_get offset together with the match's revisionId. If knowledge_get then answers found=false, that revision is no longer readable: search again and do not reuse the offset. If empty, retry the key name alone or browse groups.",
-      inputSchema: KnowledgeSearchToolRequest.omit({ view: true }).shape,
+      inputSchema: knowledgeSearchInput,
     },
     async (input) => ({
       content: [
@@ -83,11 +105,7 @@ export function buildDocumentsMcpServer(
     "knowledge_browse",
     {
       description: "Browse Knowledge groups or entries in one group, across sources.",
-      inputSchema: {
-        groupId: z.uuid().optional(),
-        cursor: z.string().optional(),
-        limit: z.number().int().positive().max(50).optional(),
-      },
+      inputSchema: knowledgeBrowseInput,
     },
     async (input) => ({
       content: [
@@ -108,18 +126,7 @@ export function buildDocumentsMcpServer(
     {
       description:
         "Read an exact published Knowledge revision and its evidence. Long source text is paginated: contentRange.nextOffset continues it. Pass find (a phrase or a few words) to list where it occurs and start the page at the first match, or pass offset from a search match's at together with that match's revisionId. Offsets belong to one revision: keep revision.id as revisionId when continuing with nextOffset or find.more. found=false with a revisionId means that revision is no longer readable; search again and do not reuse its offsets. If the phrase does not occur, find lists where the most of its words occur together as whole words. When find.more is true, repeat with offset just past the last match's at.",
-      inputSchema: {
-        entryId: z.uuid(),
-        revisionId: z.uuid().optional(),
-        offset: z.number().int().nonnegative().optional(),
-        maxChars: z
-          .number()
-          .int()
-          .positive()
-          .max(KNOWLEDGE_READ_MAX_CHARS)
-          .default(KNOWLEDGE_READ_DEFAULT_CHARS),
-        find: z.string().max(KNOWLEDGE_FIND_MAX_CHARS).optional(),
-      },
+      inputSchema: knowledgeGetInput,
     },
     async (input) => {
       const record = await getKnowledgeEntry(db, context, input.entryId, {

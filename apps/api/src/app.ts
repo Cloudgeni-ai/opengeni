@@ -123,6 +123,7 @@ import { registerAppSyncRoutes } from "./routes/app-sync";
 import { registerAppTemplateRoutes } from "./routes/app-templates";
 import { registerAppWebhookRoutes } from "./routes/app-webhooks";
 import { registerAppearanceRoutes } from "./routes/appearance";
+import { registerKeyboardShortcutRoutes } from "./routes/keyboard-shortcuts";
 import { registerArtifactCatalogRoutes } from "./routes/artifact-catalog";
 import { registerAutomationTemplateRoutes } from "./routes/automation-templates";
 import { registerBillingRoutes } from "./routes/billing";
@@ -160,6 +161,7 @@ import { registerFeedbackRoutes } from "./routes/feedback";
 import { registerFileRoutes } from "./routes/files";
 import { registerGitHubRoutes } from "./routes/github";
 import { registerImageProxyRoutes } from "./routes/image-proxy";
+import { registerDecisionCardRoutes } from "./routes/decision-cards";
 import { registerInboxRoutes } from "./routes/inbox";
 import { registerInsightsRoutes } from "./routes/insights";
 import { registerInsightsUsageRoutes } from "./routes/insights-usage";
@@ -883,6 +885,8 @@ export function createAppComposition(
 
   registerAppearanceRoutes(app, routeDeps);
 
+  registerKeyboardShortcutRoutes(app, routeDeps);
+
   registerModelPickerPreferencesRoutes(app, routeDeps);
 
   registerAccountDeletionRoutes(app, routeDeps);
@@ -1146,6 +1150,7 @@ export function createAppComposition(
   // they register before the session module's fail-closed middleware, which
   // only classifies the session module's own paths.
   registerInboxRoutes(app, routeDeps);
+  registerDecisionCardRoutes(app, routeDeps);
 
   registerSessionRoutes(app, routeDeps);
 

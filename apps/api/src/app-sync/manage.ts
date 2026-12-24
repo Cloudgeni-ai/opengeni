@@ -43,6 +43,7 @@ import {
   type SiteDataAccess,
   type SiteDataAuthority,
   type SiteDataSurface,
+  isPublishedViewer,
   resolveSiteDataAccess,
 } from "../site-data/service";
 import { SiteSqlError } from "../site-sql/access";
@@ -535,6 +536,8 @@ export async function updateAppSync(
   if (
     !sameTool(connectorToolOf(action), connectorToolOf(nextAction)) ||
     stableJson(action.arguments) !== stableJson(nextAction.arguments) ||
+    // Paging fills in arguments of its own on every call.
+    stableJson(action.paging ?? null) !== stableJson(nextAction.paging ?? null) ||
     action.collection !== nextAction.collection ||
     action.mode !== nextAction.mode
   )
@@ -628,6 +631,14 @@ export async function appSyncStatusForSite(
   const tasks = await siteSyncTasks(deps, scope, siteId);
   if (tasks.length === 0) return { syncs: [] };
   const ids = tasks.map((task) => task.id);
+  // A shared run's error can quote the connector: it is for the App's members,
+  // not for visitors from outside the workspace.
+  const outsider =
+    isPublishedViewer(authority) && authority.access !== undefined && authority.access !== "member";
+  const sharedRun = (run: AppSyncLastRun | undefined): AppSyncLastRun | null =>
+    run
+      ? { ...run, error: outsider && run.error !== null ? "The last run failed" : run.error }
+      : null;
   const [runs, own] = await Promise.all([
     latestAppSyncRuns(deps.db, scope.workspaceId, ids),
     access.subjectId
@@ -648,7 +659,7 @@ export async function appSyncStatusForSite(
           ...(action.target ? { table: action.target.table } : {}),
           mode: action.mode,
           active: task.status === "active",
-          lastRun: personal ? (subscription?.lastRun ?? null) : (runs.get(task.id) ?? null),
+          lastRun: personal ? (subscription?.lastRun ?? null) : sharedRun(runs.get(task.id)),
           optedIn: personal ? subscription !== undefined : null,
         },
       ];

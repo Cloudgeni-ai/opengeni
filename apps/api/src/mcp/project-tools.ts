@@ -24,6 +24,35 @@ import {
 import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
 import { type JsonResult, authorizeFirstPartySession } from "./tool-support";
 
+const projectIdSchema = z4.string().uuid();
+const nameSchema = z4.string().trim().min(1).max(80);
+const descriptionSchema = z4.string().max(2000);
+
+const projectGetInput = { projectId: projectIdSchema };
+
+const projectCreateInput = {
+  name: nameSchema,
+  description: descriptionSchema.optional(),
+  avatar: AvatarInput,
+};
+
+const projectUpdateInput = {
+  projectId: projectIdSchema,
+  name: nameSchema.optional(),
+  description: descriptionSchema.nullable().optional(),
+  avatar: AvatarInput,
+  pinned: z4.boolean().optional(),
+};
+
+const projectReorderInput = { projectIds: z4.array(projectIdSchema).min(1).max(200) };
+
+const projectDeleteInput = { projectId: projectIdSchema };
+
+const sessionSetProjectInput = {
+  sessionId: z4.string().uuid(),
+  projectId: projectIdSchema.nullable(),
+};
+
 export function registerProjectTools(
   server: McpServer,
   deps: ApiRouteDeps,
@@ -31,9 +60,6 @@ export function registerProjectTools(
   can: (permission: Permission) => boolean,
   json: JsonResult,
 ): void {
-  const projectIdSchema = z4.string().uuid();
-  const nameSchema = z4.string().trim().min(1).max(80);
-  const descriptionSchema = z4.string().max(2000);
   if (can("sessions:read")) {
     server.registerTool(
       "project_list",
@@ -49,7 +75,7 @@ export function registerProjectTools(
       {
         description:
           "Read one workspace project: name, description, avatar, pin state and order. Use sessions_list with projectId to find its visible sessions.",
-        inputSchema: { projectId: projectIdSchema },
+        inputSchema: projectGetInput,
       },
       async ({ projectId }) => {
         const project = await getChannel(deps.db, grant.workspaceId, projectId);
@@ -63,11 +89,7 @@ export function registerProjectTools(
       "project_create",
       {
         description: `Create a workspace-shared sidebar group for related sessions. A project is organizational metadata, not a repository, working directory, or inherited agent configuration. ${PROJECT_AVATAR_TOOL_GUIDANCE}`,
-        inputSchema: {
-          name: nameSchema,
-          description: descriptionSchema.optional(),
-          avatar: AvatarInput,
-        },
+        inputSchema: projectCreateInput,
       },
       async ({ name, description, avatar }) => {
         const exactAvatar = await projectAvatarFromToolInput(deps, grant, avatar);
@@ -96,13 +118,7 @@ export function registerProjectTools(
       "project_update",
       {
         description: `Rename, describe, set the avatar of, or pin/unpin a workspace project. Its name, description, avatar and pin state are shared by everyone in the workspace. Omitted fields stay unchanged; null clears the description. ${PROJECT_AVATAR_TOOL_GUIDANCE}`,
-        inputSchema: {
-          projectId: projectIdSchema,
-          name: nameSchema.optional(),
-          description: descriptionSchema.nullable().optional(),
-          avatar: AvatarInput,
-          pinned: z4.boolean().optional(),
-        },
+        inputSchema: projectUpdateInput,
       },
       async ({ projectId, avatar, ...update }) => {
         const exactAvatar = await projectAvatarFromToolInput(deps, grant, avatar);
@@ -119,7 +135,7 @@ export function registerProjectTools(
       {
         description:
           "Replace the shared sidebar project order. Pass every current project ID exactly once, from project_list. Pinned projects still appear first. If projects changed, list again before retrying.",
-        inputSchema: { projectIds: z4.array(projectIdSchema).min(1).max(200) },
+        inputSchema: projectReorderInput,
       },
       async ({ projectIds }) => {
         const projects = await reorderChannels(deps.db, grant.workspaceId, projectIds);
@@ -135,7 +151,7 @@ export function registerProjectTools(
       {
         description:
           "Delete a workspace-shared project. Its sessions are preserved and become unfiled; no running work is stopped.",
-        inputSchema: { projectId: projectIdSchema },
+        inputSchema: projectDeleteInput,
       },
       async ({ projectId }) => {
         if (!(await deleteChannel(deps.db, grant.workspaceId, projectId)))
@@ -150,7 +166,7 @@ export function registerProjectTools(
       {
         description:
           "File a session into a workspace project, or pass projectId=null to unfile it. Projects group root sessions in the user's sidebar. Filing changes organization only, not visibility, instructions, runtime, or history.",
-        inputSchema: { sessionId: z4.string().uuid(), projectId: projectIdSchema.nullable() },
+        inputSchema: sessionSetProjectInput,
       },
       async ({ sessionId, projectId }) => {
         await authorizeFirstPartySession(deps, grant, sessionId, "session.control");

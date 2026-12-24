@@ -85,9 +85,12 @@ import { SiteOriginLink } from "../../session/site-origin-link";
 import { ProjectGlyph } from "../project-glyph";
 import { useRail } from "../rail-context";
 import {
+  ARCHIVE_QUICK_ACTION_ICON,
+  PIN_QUICK_ACTION_ICON,
   RAIL_ROW_OVERFLOW_TRIGGER_CLASS,
   RAIL_ROW_QUICK_ACTIONS_CLASS,
   RailRowQuickAction,
+  UNPIN_QUICK_ACTION_ICON,
 } from "../rail-row-quick-actions";
 import {
   ActiveWorkMark,
@@ -154,6 +157,8 @@ export function SessionRow(props: {
   const chatOps = useChatOperations();
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const pinKeys = useActionShortcut("chat.pin");
+  const renameKeys = useActionShortcut("chat.rename");
+  const unreadKeys = useActionShortcut("chat.unread");
   const hasChildren = props.hasChildren;
   const focusEvents = useUiEventTarget("window");
   const creator = useResolvedCreator(props.session.workspaceId, railRowCreator(props.session));
@@ -526,9 +531,10 @@ export function SessionRow(props: {
             <ContextMenuSeparator />
           </>
         ) : null}
-        <ContextMenuItem onSelect={rename.startEditing}>
+        <ContextMenuItem aria-keyshortcuts={renameKeys?.ariaKeys} onSelect={rename.startEditing}>
           <PencilIcon className="size-4" />
           Rename
+          {renameKeys ? <ContextMenuShortcut>{renameKeys.label}</ContextMenuShortcut> : null}
         </ContextMenuItem>
         {canEditProfile ? (
           <ContextMenuItem onSelect={() => setProfileOpen(true)}>
@@ -558,6 +564,7 @@ export function SessionRow(props: {
               {pinKeys ? <ContextMenuShortcut>{pinKeys.label}</ContextMenuShortcut> : null}
             </ContextMenuItem>
             <ContextMenuItem
+              aria-keyshortcuts={unreadKeys?.ariaKeys}
               onSelect={() =>
                 void props.onUpdateAttention(props.session, { unread: !props.session.unread })
               }
@@ -568,6 +575,7 @@ export function SessionRow(props: {
                 <MailIcon className="size-4" />
               )}
               {props.session.unread ? "Mark as read" : "Mark as unread"}
+              {unreadKeys ? <ContextMenuShortcut>{unreadKeys.label}</ContextMenuShortcut> : null}
             </ContextMenuItem>
             <ContextMenuItem
               onSelect={() =>
@@ -704,7 +712,7 @@ export function RowQuickActions({
           data-session-actions-mode="quick"
           onActivate={() => void onPin(session, !session.pinned, "actions")}
         >
-          <PinIcon className={session.pinned ? "size-3.5 fill-current" : "size-3.5"} />
+          {session.pinned ? UNPIN_QUICK_ACTION_ICON : PIN_QUICK_ACTION_ICON}
         </RailRowQuickAction>
       ) : null}
       {archiveLabel ? (
@@ -716,7 +724,7 @@ export function RowQuickActions({
           data-session-action="archive"
           onActivate={() => void onArchive(target, true, "actions")}
         >
-          <ArchiveIcon className="size-3.5" />
+          {ARCHIVE_QUICK_ACTION_ICON}
         </RailRowQuickAction>
       ) : null}
     </div>
@@ -752,6 +760,8 @@ function RowActionsMenu({
   const chatOps = useChatOperations();
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const pinKeys = useActionShortcut("chat.pin");
+  const renameKeys = useActionShortcut("chat.rename");
+  const unreadKeys = useActionShortcut("chat.unread");
   const openToSide = useOpenToSide(session);
   // Filing is a root-session concept: the rail groups a whole tree by its
   // root's channel, so children offer no move affordance.
@@ -796,6 +806,7 @@ function RowActionsMenu({
           </>
         ) : null}
         <DropdownMenuItem
+          aria-keyshortcuts={renameKeys?.ariaKeys}
           onSelect={onRename}
           // The menu item lives inside the row; stop the synthetic click from
           // activating the session link.
@@ -803,6 +814,7 @@ function RowActionsMenu({
         >
           <PencilIcon className="size-4" />
           Rename
+          {renameKeys ? <DropdownMenuShortcut>{renameKeys.label}</DropdownMenuShortcut> : null}
         </DropdownMenuItem>
         <DropdownMenuItem
           aria-keyshortcuts={copyLinkKeys?.ariaKeys}
@@ -828,6 +840,7 @@ function RowActionsMenu({
               {pinKeys ? <DropdownMenuShortcut>{pinKeys.label}</DropdownMenuShortcut> : null}
             </DropdownMenuItem>
             <DropdownMenuItem
+              aria-keyshortcuts={unreadKeys?.ariaKeys}
               onSelect={() => void onUpdateAttention(session, { unread: !session.unread })}
               onClick={(event) => event.stopPropagation()}
             >
@@ -837,6 +850,7 @@ function RowActionsMenu({
                 <MailIcon className="size-4" />
               )}
               {session.unread ? "Mark as read" : "Mark as unread"}
+              {unreadKeys ? <DropdownMenuShortcut>{unreadKeys.label}</DropdownMenuShortcut> : null}
             </DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() =>

@@ -44,6 +44,7 @@ use compute_protocol::fleet::Ruling;
 mod busy;
 mod capture;
 mod check;
+mod commands;
 mod config;
 mod disk;
 mod disk_meter;
@@ -69,11 +70,12 @@ mod steps;
 mod usage;
 mod warm;
 
-pub use config::{BusyRule, GuestChecks, HostConfig, PagerConfig};
-pub use going_down::GoingDownSaves;
+pub use config::{BusyRule, CommandAsks, GuestChecks, HostConfig, PagerConfig};
 use open::{open_root, open_rootfs, prepare_network};
 pub use sample::DiskGauge;
 use sample::ShareCheck;
+use steps::Running;
+pub use {going_down::GoingDownSaves, owners::Going};
 
 /// How long a starting agent waits for the previous one to let go of the
 /// state root.
@@ -179,6 +181,9 @@ pub enum HostError {
     /// A hand-off was asked of a sandbox that is awake or held awake.
     #[error("sandbox {0} is awake; it is handed off only while it sleeps")]
     Awake(Id),
+    /// A hand-off was asked only of a sandbox with nothing left to store.
+    #[error("sandbox {0} is not all in the store yet; it leaves once it is")]
+    NotStored(Id),
     /// The sandbox is being handed off and takes no wake yet.
     #[error(
         "sandbox {0} is being handed off; it takes wakes again once that is done, or once the \
@@ -303,8 +308,7 @@ enum Command {
     HandOff {
         id: Id,
         owner: OwnerEpoch,
-        awake: bool,
-        keep_memory: bool,
+        going: Going,
         reply: Reply<()>,
     },
     /// The control service's rulings on the sandboxes the host listed when
@@ -468,6 +472,9 @@ enum Event<V> {
     /// A check of whether a guest still takes connections ended (see
     /// [`check`]).
     Checked(check::Checked),
+    /// A guest asked ahead of time which commands it runs answered, or did
+    /// not (see [`commands`]).
+    CommandsTold(commands::Told),
     /// The check of a template found on disk ended.
     TemplateChecked {
         shape: Shape,
@@ -591,18 +598,6 @@ pub(crate) struct Leftover {
 }
 
 #[derive(Debug)]
-struct Running {
-    op: OpId,
-    step: Step,
-    cancel: CancellationToken,
-    started: Instant,
-    /// Why it runs.
-    why: observe::Why,
-    /// Where the sandbox's state was when it started.
-    before: Option<State>,
-}
-
-#[derive(Debug)]
 struct Slot<V> {
     paths: Arc<Paths>,
     spec: Arc<VmSpec>,
@@ -638,6 +633,8 @@ struct Slot<V> {
     usage: usage::Usage,
     /// Whether its running guest still takes connections (see [`check`]).
     check: Option<check::Check>,
+    /// What its running guest was asked of its commands (see [`commands`]).
+    commands: Option<commands::Asks>,
     /// The incarnation of the running VM and its memory statistics when
     /// last sampled running; see [`HostAgent::memory_use`].
     stats: Option<(u64, MemoryStats)>,
@@ -909,11 +906,12 @@ pub struct HostAgent<E: Engine, S: Store> {
     ready: ready::Ready<E::Vm>,
     /// Hand-offs under way (see [`owners`]).
     handing_off: owners::HandOffs,
+    /// How long a hand-off refuses wakes, and which finished lately (see
+    /// [`owners`]).
+    hand_off_terms: owners::HandOffTerms,
     /// Whether wakes are taken, or refused as the machine goes down (see
     /// [`going_down`]).
     wakes: going_down::Wakes,
-    /// [`HostConfig::hand_off_unwakeable`].
-    hand_off_unwakeable: Duration,
     /// Restarts under way, with who waits for each (see [`restart`]).
     restarting: restart::Restarts,
     /// Sandboxes whose disk is being made longer where they are: steps
@@ -924,6 +922,7 @@ pub struct HostAgent<E: Engine, S: Store> {
     guest_ports: Arc<[GuestPort]>,
     restore_notice_port: Option<u32>,
     guest_checks: GuestChecks,
+    command_asks: CommandAsks,
     link: Option<compute_link::Hub>,
     #[cfg(target_os = "linux")]
     fetcher: Option<Arc<crate::lazy::Fetcher>>,
@@ -1030,6 +1029,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         let profile = engine.memory_profile();
         let allocation_unit = allocation_unit(&config.root)?;
         let save_copies = save_copies(&config.root)?;
+        let hand_off_terms = owners::HandOffTerms::of(&config);
         let rootfs = open_rootfs(&config, records.ownership()).await?;
         // Template VMs an earlier agent left are ended before any sandbox
         // can be given the user one of them ran as.
@@ -1063,6 +1063,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             memory_policy: config.policy.memory,
             ready: ready::Ready::new(ready),
             handing_off: HashMap::new(),
+            hand_off_terms,
             wakes: going_down::Wakes::Taken,
             restarting: HashMap::new(),
             growing: HashSet::new(),
@@ -1109,6 +1110,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             guest_ports: config.guest_ports.into(),
             restore_notice_port: config.restore_notice_port,
             guest_checks: config.guest_checks,
+            command_asks: config.command_asks,
             link: config.agent_link,
             busy: config.busy,
             can_compress: config.can_compress && profile.compress,
@@ -1121,7 +1123,6 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             commands_tx: commands_tx.downgrade(),
             observer: config.observer,
             summary_every: config.summary_every,
-            hand_off_unwakeable: config.hand_off_unwakeable,
             recovering: true,
             trace: None,
         };
@@ -1260,6 +1261,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 deferred: None,
                 usage: usage::Usage::default(),
                 check: None,
+                commands: None,
                 stats: None,
                 peak: 0,
                 reported: None,
@@ -1329,7 +1331,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 // Renewed, the core reconsiders every sandbox, and the
                 // frozen ones the service kept are taken back as the guard
                 // thaws them.
-                () = lease_changed(lease.as_ref()) => {
+                () = LeaseGate::any_change(lease.as_ref()) => {
                     let _turn = busy::Turn::of("a lease change");
                     self.thawing();
                     self.input(Input::Tick);
@@ -1415,14 +1417,6 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         }
         self.actions = actions;
         self.tell_clocks();
-    }
-}
-
-/// Returns when `lease` may have opened or closed; never without one.
-async fn lease_changed(lease: Option<&LeaseGate>) {
-    match lease {
-        Some(lease) => lease.changed().await,
-        None => std::future::pending().await,
     }
 }
 
