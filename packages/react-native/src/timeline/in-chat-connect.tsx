@@ -1706,7 +1706,7 @@ export function NativeAuthNeededRow({
             ) : null}
           </View>
         </View>
-        <Line tone="body" lines={2}>
+        <Line tone="body" lines={presentation.reasonFromAgent ? 2 : undefined}>
           {presentation.reasonLine}
         </Line>
         {presentation.variablesLine ? <Line tone="small">{presentation.variablesLine}</Line> : null}
