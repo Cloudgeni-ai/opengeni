@@ -370,6 +370,8 @@ export class BackupRunner {
         pg("pg_restore", targetService, [
           "--exit-on-error",
           "--single-transaction",
+          // The recovery server need not have the source's tablespaces.
+          "--no-tablespaces",
           `--dbname=service=${targetService}`,
         ]),
       ]);
@@ -381,7 +383,11 @@ export class BackupRunner {
         { ...(await this.restic(["dump", file.snapshot, `/${file.name}`])), outputMayClose: true },
         {
           binary: "pg_restore",
-          args: ["--file=-", ...sections.map((section) => `--section=${section}`)],
+          args: [
+            "--file=-",
+            "--no-tablespaces",
+            ...sections.map((section) => `--section=${section}`),
+          ],
         },
       ];
       await concatenate(

@@ -1346,6 +1346,10 @@ postgres:
     enabled: true
     size: 20Gi
     storageClassName: ""
+  # Extra volumes and mounts for the server, for example a second disk for a
+  # tablespace (README.md, "A second disk for PostgreSQL").
+  extraVolumes: []
+  extraVolumeMounts: []
   resources:
     requests:
       cpu: 250m
