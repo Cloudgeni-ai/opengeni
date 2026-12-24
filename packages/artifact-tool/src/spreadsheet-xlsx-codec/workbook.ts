@@ -1,8 +1,16 @@
 import type ExcelJS from "exceljs";
 import { sha256Hex } from "@opengeni/contracts/values";
 import { Workbook, type Worksheet } from "../spreadsheet";
-import { formatCellAddress, formatRangeAddress } from "../spreadsheet-address";
+import {
+  type RangeAddress,
+  formatCellAddress,
+  formatRangeAddress,
+  parseRangeAddress,
+} from "../spreadsheet-address";
 import type { CellValue } from "../spreadsheet-types";
+import { ADD_IMPORTED_MERGES } from "../spreadsheet/internal";
+import { SPREADSHEET_SNAPSHOT_LIMITS } from "../spreadsheet/serialized";
+import { assertRangesDoNotOverlap } from "../spreadsheet/snapshot-validation";
 import { applyCellFormat, importCellFormat } from "./cell-format";
 import { exportCellValue, formulaResultForExcel, normalizeFormula } from "./cell-values";
 import {
@@ -29,14 +37,21 @@ const COMMENT_RELATIONSHIP = /\/relationships\/(?:comments|vmlDrawing)$/;
 type ExcelRelationship = { Type: string; Target: string };
 
 type ExcelPackageModel = {
+  sheets?: Array<{ id: number }>;
+  definedNames?: unknown[];
+  worksheets: Array<{ id: number; mergeCells?: string[] }>;
   worksheetRels: Record<string, ExcelRelationship[] | undefined>;
-  drawings: Record<string, object | undefined>;
+  drawings: Record<string, { anchors?: Array<{ picture?: object } | undefined> } | undefined>;
   drawingRels: Record<string, ExcelRelationship[] | undefined>;
 };
+
+/** The merged ranges of a loaded workbook by sheet id, until importWorkbook applies them. */
+const PENDING_MERGES = new WeakMap<ExcelJS.Workbook, Map<number, string[]>>();
 
 /**
  * ExcelJS looks up worksheet parts by the literal relationship target Excel
  * writes, so the equally valid targets and prefixes openpyxl writes crash it.
+ * It also expands names, sheet ids and merged ranges; none of that reaches the model.
  */
 function prepareExcelImport(workbook: ExcelJS.Workbook): void {
   const reader = workbook.xlsx as unknown as {
@@ -65,8 +80,39 @@ function prepareExcelImport(workbook: ExcelJS.Workbook): void {
       // Preflight reports charts as opaque content.
       model.drawings[name] = { anchors: [] };
     }
+    assertPictureCount(model);
+    // Names are not imported, and ExcelJS creates an object for every cell one covers.
+    model.definedNames = [];
+    // ExcelJS stores sheets by id, so repeated ids would replace each other.
+    for (const [index, sheet] of (model.sheets ?? []).entries()) sheet.id = index + 1;
     reconcile(model, options);
+    const merges = new Map<number, string[]>();
+    for (const sheet of model.worksheets) {
+      if (!sheet.mergeCells?.length) continue;
+      merges.set(sheet.id, sheet.mergeCells);
+      sheet.mergeCells = [];
+    }
+    PENDING_MERGES.set(workbook, merges);
   };
+}
+
+/** Sheets can share a drawing, and ExcelJS copies its pictures for each of them. */
+function assertPictureCount(model: ExcelPackageModel): void {
+  const counts = new Map<string, number>();
+  for (const [name, drawing] of Object.entries(model.drawings)) {
+    counts.set(name, drawing?.anchors?.filter((anchor) => anchor?.picture).length ?? 0);
+  }
+  let pictures = 0;
+  for (const relationships of Object.values(model.worksheetRels)) {
+    for (const { Target } of relationships ?? []) {
+      // The pattern ExcelJS uses to find the drawing.
+      const name = /\/drawings\/([a-zA-Z0-9]+)[.][a-zA-Z]{3,4}$/.exec(Target)?.[1];
+      pictures += (name && counts.get(name)) || 0;
+    }
+  }
+  if (pictures > SPREADSHEET_SNAPSHOT_LIMITS.imagesTotal) {
+    throw securityError("Workbook exceeds the total picture limit", "limit-exceeded");
+  }
 }
 
 export type ImportedLegacyComment = {
@@ -74,6 +120,77 @@ export type ImportedLegacyComment = {
   cell: string;
   text: string;
 };
+
+type SparseExcelRow = {
+  number: number;
+  height?: number;
+  _cells: Array<ExcelJS.Cell | undefined>;
+};
+
+/** ExcelJS's own storage: arrays by row and column number, with holes for what is absent. */
+type SparseExcelSheet = {
+  _rows: Array<SparseExcelRow | undefined>;
+  _merges: Record<string, { range: string }>;
+};
+
+/**
+ * The filled entries of a sparse array, in order. ExcelJS's own iteration and `model` visit
+ * every index up to the last row or column, however few of them a sheet uses.
+ */
+function presentEntries<T>(entries: ReadonlyArray<T | undefined>): T[] {
+  const present: T[] = [];
+  for (const [index, entry] of Object.entries(entries)) {
+    // Leaves out a row without a number, as ExcelJS's own iteration does.
+    if (entry !== undefined && Number(index) >= 0) present.push(entry);
+  }
+  return present;
+}
+
+/** ExcelJS compares every merge with all earlier ones; here they are known not to overlap. */
+function mergeExcelCells(
+  sheet: ExcelJS.Worksheet,
+  references: Iterable<string>,
+  method: "mergeCells" | "mergeCellsWithoutStyle",
+): void {
+  const sparse = sheet as unknown as SparseExcelSheet;
+  const merges = sparse._merges;
+  for (const reference of references) {
+    sparse._merges = {};
+    sheet[method](reference);
+    Object.assign(merges, sparse._merges);
+  }
+  sparse._merges = merges;
+}
+
+/** Applies a sheet's merged ranges to its cells, and to the imported worksheet. */
+function importMerges(
+  source: ExcelJS.Workbook,
+  worksheet: Worksheet,
+  sourceSheet: ExcelJS.Worksheet,
+): void {
+  const pending = PENDING_MERGES.get(source)?.get(sourceSheet.id);
+  const references =
+    pending ??
+    Object.values((sourceSheet as unknown as SparseExcelSheet)._merges).map(({ range }) => range);
+  if (references.length === 0) return;
+  let ranges: RangeAddress[];
+  try {
+    ranges = references.map(parseRangeAddress);
+    assertRangesDoNotOverlap(
+      ranges.map((range, index) => ({ range, path: `${worksheet.name}!${references[index]}` })),
+    );
+  } catch (error) {
+    const failure = securityError(
+      "Worksheet merged ranges are invalid or overlap",
+      "invalid-package",
+    );
+    Object.defineProperty(failure, "cause", { value: error, enumerable: false });
+    throw failure;
+  }
+  // Each cell keeps the style it has in the file.
+  if (pending) mergeExcelCells(sourceSheet, pending, "mergeCellsWithoutStyle");
+  worksheet[ADD_IMPORTED_MERGES](ranges);
+}
 
 export function importWorkbook(
   source: ExcelJS.Workbook,
@@ -91,26 +208,25 @@ export function importWorkbook(
         if (view.xSplit) worksheet.freezePanes.freezeColumns(view.xSplit);
       }
 
-      // ExcelJS exposes sparse rows at runtime; its WorksheetModel declaration
-      // omits the field even though RowModel is public.
-      const rowModels = sourceSheet.model as ExcelJS.WorksheetModel & {
-        rows?: readonly ExcelJS.RowModel[];
-      };
-      for (const row of rowModels.rows ?? []) {
+      importMerges(source, worksheet, sourceSheet);
+      const sparse = sourceSheet as unknown as SparseExcelSheet;
+      for (const row of presentEntries(sparse._rows)) {
         if (row.height && row.height > 0) {
           worksheet.setRowHeight(row.number - 1, pointsToPixels(row.height));
         }
-      }
-      sourceSheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-        row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
+        for (const cell of presentEntries(row._cells)) {
+          // ExcelJS's ValueType.Null: a cell without a value.
+          if (cell.type === (0 as ExcelJS.ValueType)) continue;
+          const rowIndex = row.number - 1;
+          const columnIndex = Number(cell.col) - 1;
           // ExcelJS repeats a merge's value in every cell it covers; only its
           // first cell holds one, or a sum over the area counts it repeatedly.
           const content = cell.isMerged && cell.master !== cell ? null : cell.value;
           const value = importCellValue(content);
           const formula = formulaOf(content);
           worksheet.setCell(
-            rowNumber - 1,
-            columnNumber - 1,
+            rowIndex,
+            columnIndex,
             {
               value: formula ? null : value,
               formula,
@@ -118,21 +234,25 @@ export function importWorkbook(
             },
             "content",
           );
-          importDataValidation(worksheet, rowNumber - 1, columnNumber - 1, cell.dataValidation);
-        });
-      });
+          importDataValidation(worksheet, rowIndex, columnIndex, cell.dataValidation);
+        }
+      }
 
       for (const [column, definition] of (sourceSheet.columns ?? []).entries()) {
         const width = definition?.width;
         if (width && width > 0) worksheet.setColumnWidth(column, excelWidthToPixels(width));
       }
-      for (const merge of sourceSheet.model.merges ?? []) worksheet.mergeCells(merge);
       importTables(worksheet, sourceSheet);
       importImages(source, worksheet, sourceSheet);
       importConditionalFormattings(worksheet, sourceSheet);
     }
+    const commentSheets = new Map<string, Worksheet>();
     for (const comment of legacyComments) {
-      const worksheet = workbook.worksheets.getItem(comment.sheetName);
+      let worksheet = commentSheets.get(comment.sheetName);
+      if (!worksheet) {
+        worksheet = workbook.worksheets.getItem(comment.sheetName);
+        commentSheets.set(comment.sheetName, worksheet);
+      }
       workbook.comments.addThread({ cell: worksheet.getRange(comment.cell) }, comment.text);
     }
   });
@@ -195,7 +315,7 @@ export async function exportWorkbook(workbook: Workbook): Promise<ExcelJS.Workbo
     for (const [row, height] of worksheet.rowHeightEntries()) {
       sheet.getRow(row + 1).height = pixelsToPoints(height);
     }
-    for (const merge of worksheet.mergeRegions()) sheet.mergeCells(formatRangeAddress(merge));
+    mergeExcelCells(sheet, worksheet.mergeRegions().map(formatRangeAddress), "mergeCells");
     exportDataValidations(worksheet, sheet);
     exportConditionalFormattings(worksheet, sheet);
     exportTables(worksheet, sheet);

@@ -808,7 +808,7 @@ type ConnectionCredentialResolver = (
 
 function personalAuthorityUnavailable(
   request: ResolveConnectionCredentialInput,
-): ResolveConnectionCredentialResult {
+): Extract<ResolveConnectionCredentialResult, { status: "auth_needed" }> {
   const ref = request.connectionRef;
   return {
     status: "auth_needed",
@@ -821,11 +821,25 @@ function personalAuthorityUnavailable(
   };
 }
 
+/** Failures of the frozen account itself, which its owner fixes on that account. */
+const ACCOUNT_FAILURE_REASONS: ReadonlySet<string> = new Set([
+  "expired",
+  "refresh_failed",
+  "insufficient_scope",
+]);
+
 /**
  * Resolves subject-owned MCP credentials only through the exact authority
  * frozen on the causal turn. A direct human subject, worker Codemode caller,
  * retry, or recovery can identify the caller, but none may widen or replace
  * the persisted connection UUID.
+ *
+ * When the frozen account itself is what fails (its sign-in lapsed, or it lacks
+ * access), the refusal keeps that reason and names the account, so the chat can
+ * offer to fix that one: the person may have several accounts, and the others
+ * can be fine. A lapse also ends the account's frozen generation, so later
+ * requests of the turn are refused without a cause; they repeat the lapse.
+ * Every other refusal stays generic.
  */
 export function withFrozenPersonalConnectionDelegations(input: {
   resolveCredential: ConnectionCredentialResolver;
@@ -839,6 +853,10 @@ export function withFrozenPersonalConnectionDelegations(input: {
    */
   ownerHasWorkspaceMembership: (subjectId: string) => Promise<boolean>;
 }): ConnectionCredentialResolver {
+  const lapsed = new Map<
+    string,
+    Extract<ResolveConnectionCredentialResult, { status: "auth_needed" }>["reason"]
+  >();
   return async (request) => {
     let effectiveRequest = request;
     const nativeSubjectAuthority = isNativeSubjectConnectionRef(request.connectionRef);
@@ -905,7 +923,20 @@ export function withFrozenPersonalConnectionDelegations(input: {
     if (result.status === "ok" || !nativeSubjectAuthority) {
       return result;
     }
-    return personalAuthorityUnavailable(request);
+    const refusal = personalAuthorityUnavailable(request);
+    const connectionId = effectiveRequest.connectionRef.connectionId;
+    if (!connectionId) return refusal;
+    if (result.connectionId === connectionId && ACCOUNT_FAILURE_REASONS.has(result.reason)) {
+      if (result.reason !== "insufficient_scope") lapsed.set(connectionId, result.reason);
+      return {
+        ...refusal,
+        reason: result.reason,
+        connectionId,
+        ...(result.scopes ? { scopes: result.scopes } : {}),
+      };
+    }
+    const reason = lapsed.get(connectionId);
+    return reason ? { ...refusal, reason, connectionId } : refusal;
   };
 }
 

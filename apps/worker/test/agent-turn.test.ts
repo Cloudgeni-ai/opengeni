@@ -4974,6 +4974,9 @@ describe("worker shutdown preemption", () => {
         },
       },
       cancellationReason: new Error("STEER"),
+      onToolWritersSettled: async () => {
+        steps.push("tool-writers-settled");
+      },
       gitCredentialRenewals: [gitRenewal],
       codemodeTokenRenewal: {
         stop: async () => {
@@ -5005,6 +5008,8 @@ describe("worker shutdown preemption", () => {
       "tools-cancelled",
       "tools-draining",
       "tools-drained",
+      // Not held by the credential write still under way.
+      "tool-writers-settled",
     ]);
     expect(receipts).toBe(0);
 

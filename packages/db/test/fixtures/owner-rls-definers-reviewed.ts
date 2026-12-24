@@ -148,7 +148,6 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "opengeni_private.cleanup_expired_editable_artifact_live_tickets(integer,name)": DYNAMIC_NAMED,
   "opengeni_private.collect_session_content_garbage_v1(uuid,uuid,integer)": TENANT,
   "opengeni_private.compact_session_content_row(text,uuid,uuid,jsonb,jsonb)": TENANT,
-  "opengeni_private.complete_workspace_temporal_connector_cleanups(uuid,uuid)": SCOPE,
   "opengeni_private.consume_editable_artifact_live_ticket(text,name)": DYNAMIC_NAMED,
   "opengeni_private.copy_subscription_authority_compat(text,text,uuid,uuid,bigint)": SCOPE,
   "opengeni_private.dead_letter_editable_artifact_live_outbox(text,text,integer,text,name)": DYNAMIC_NAMED,

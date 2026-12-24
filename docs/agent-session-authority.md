@@ -245,11 +245,20 @@ below the permission check:
 - A host or [credential provider](workspace-integrations.md) that gives the turn
   credentials isn't told who they were, so it can't give their own. Workspace
   credentials still work.
+- None of their personal documents are admitted to the turn.
 - MCP servers aren't told who they were either (`_meta.opengeni`), from the next
   turn on.
 
 Nothing already sent to the model changes, nothing is deleted, and everything
 applies again once the person is back.
+
+Only work that is left goes on this way: a goal, a child's result or a
+compaction. New direction in their name does not. After a removal from only the
+workspace, a message of theirs that still waits is refused at the claim
+(`initiator_membership_required`) and runs once they are added again. An
+agent's message for them and their scheduled runs are refused for good. A chat
+that uses that person's own rig is still refused after such a removal, also for
+work that is left (`admit_session_attempt_personal_resources`).
 
 One rule decides this: the database function `opengeni_private.private_subject`
 (migration 2126), which `packages/db/src/private-subject.ts` puts in statements
