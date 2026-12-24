@@ -158,7 +158,17 @@ $$;
 CREATE OR REPLACE FUNCTION opengeni_private.validate_editable_artifact_projection() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
+    AS $$BEGIN
+  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_class relation
+    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID
+      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, 'USAGE')
+  ) THEN
+    RAISE EXCEPTION 'trigger % runs only on tables whose owner holds its function''s rights', TG_NAME
+      USING ERRCODE = '42501';
+  END IF;
+
 DECLARE checkpoint record;
 DECLARE blob record;
 DECLARE tx record;
@@ -554,4 +564,5 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
+END
 $$;

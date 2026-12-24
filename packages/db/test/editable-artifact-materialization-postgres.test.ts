@@ -822,16 +822,16 @@ describe("requesting a failed export again", () => {
     const where = shared.admin`account_id = ${fixture.accountId}
       and workspace_id = ${fixture.workspaceId} and artifact_id = ${fixture.artifactId}`;
     // Any role but the table owner is refused, even one that skips row security.
-    await shared.admin`create role export_reopen_probe bypassrls`;
+    // Roles are cluster-wide: name this one after the run.
+    const probe = `export_reopen_probe_${crypto.randomUUID().slice(0, 8)}`;
+    await shared.admin.unsafe(`create role ${probe} bypassrls`);
     try {
       await expect(
         shared.admin.begin(async (tx) => {
-          await tx`grant usage on schema public, opengeni_private to export_reopen_probe`;
-          await tx`grant execute on all functions in schema opengeni_private
-            to export_reopen_probe`;
-          await tx`grant select, update on editable_artifact_materialization_jobs
-            to export_reopen_probe`;
-          await tx`set local role export_reopen_probe`;
+          await tx.unsafe(`grant usage on schema public, opengeni_private to ${probe};
+            grant execute on all functions in schema opengeni_private to ${probe};
+            grant select, update on editable_artifact_materialization_jobs to ${probe};
+            set local role ${probe}`);
           await tx`update editable_artifact_materialization_jobs
             set state = 'pending', attempt_count = 0, settled_by_owner = null,
               error_code = null, started_at = null, completed_at = null
@@ -839,7 +839,7 @@ describe("requesting a failed export again", () => {
         }),
       ).rejects.toThrow("requires its owner capability");
     } finally {
-      await shared.admin`drop role export_reopen_probe`;
+      await shared.admin.unsafe(`drop role ${probe}`);
     }
     // Not even the owner may keep parts of the failed run.
     await expect(
