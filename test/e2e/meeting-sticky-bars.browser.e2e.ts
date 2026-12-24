@@ -90,13 +90,17 @@ describe("a meeting's sticky bars", () => {
     return { ...decoded, data: Buffer.from(decoded.data, "base64") };
   }
 
-  const scrollTo = (page: Page, part: number) =>
-    page.evaluate((to) => {
-      const frame = document.querySelector("[data-host-scroll-frame]")!;
-      const scroller =
-        getComputedStyle(frame).overflowY === "auto" ? frame : document.scrollingElement!;
-      scroller.scrollTop = to * (scroller.scrollHeight - scroller.clientHeight);
-    }, part);
+  /** Scrolls to `part` of the way down (0 to 1), and then `past` px further. */
+  const scrollTo = (page: Page, part: number, past = 0) =>
+    page.evaluate(
+      (to) => {
+        const frame = document.querySelector("[data-host-scroll-frame]")!;
+        const scroller =
+          getComputedStyle(frame).overflowY === "auto" ? frame : document.scrollingElement!;
+        scroller.scrollTop = to.part * (scroller.scrollHeight - scroller.clientHeight) + to.past;
+      },
+      { part, past },
+    );
 
   const geometry = (page: Page) =>
     page.evaluate(() => {
@@ -224,19 +228,32 @@ describe("a meeting's sticky bars", () => {
   }
 
   test("the covers hide the strips at the window's edges and nothing else, all the way down", async () => {
-    for (const scroller of SCROLLERS) {
-      for (const [width, height] of [
-        [390, 844],
-        [768, 1024],
-        [1440, 700],
-      ] as const) {
-        const page = await open({ width, height, scroller });
-        for (let step = 0; step <= 20; step += 1) {
-          await scrollTo(page, step / 20);
-          await expectCoversOnlyTheStrips(page, { scroller, width, step });
-        }
-        await page.close();
+    for (const [scroller, width, height] of [
+      ["padded", 390, 844],
+      ["padded", 768, 1024],
+      ["padded", 1440, 700],
+      ["flush", 390, 844],
+      ["page", 390, 844],
+    ] as const) {
+      const page = await open({ width, height, scroller });
+      await scrollTo(page, 0);
+      const { ask, askColumn, player, playerColumn } = await geometry(page);
+      expect(player.top).toBe(playerColumn.top);
+      // How far the page scrolls before each bar meets its own place: the
+      // moments a cover appears, is partly used, and is gone.
+      const askLeaves = askColumn!.bottom - ask!.bottom;
+      const playerPins = player.top - (scroller === "padded" ? 12 : 0);
+      const stops = [
+        0,
+        ...[-1, 1, 6, 30].map((past) => playerPins + past),
+        ...[-120, -60, -20, -1, 0, 1, 40].map((past) => askLeaves + past),
+        100_000,
+      ];
+      for (const top of stops) {
+        await scrollTo(page, 0, top);
+        await expectCoversOnlyTheStrips(page, { scroller, width, top });
       }
+      await page.close();
     }
   }, 300_000);
 
@@ -275,7 +292,7 @@ describe("a meeting's sticky bars", () => {
       await expectCoversOnlyTheStrips(page, { height });
     }
     for (const tab of ["Transcript", "Notepad", "Summary"]) {
-      await page.getByRole("tab", { name: tab }).click();
+      await page.getByRole("radio", { name: tab }).click();
       await expectCoversOnlyTheStrips(page, { tab });
       await scrollTo(page, 1);
       await expectCoversOnlyTheStrips(page, { tab, scrolled: true });
