@@ -80,6 +80,12 @@ no longer may, the run waits for the turn and its `steerOutcome` says
 a chat, for example when it moves to a new chat per run. In the agent schedule
 tools the choice is `overlapPolicy: "interrupt"`, which stands for both fields.
 
+Such a run also interrupts a turn a person started. That turn ends at its next
+model step, what it did stays in the chat, and the run is told to finish the
+work and answer the person once its own instructions are done. A message that is
+still queued is never read by a run's turn: it waits for one run at most, then
+has a turn of its own before the next run.
+
 Only workspace events name the chat they happened in. A chat that writes to
 GitHub or Slack as a person can therefore wake and interrupt itself through the
 event its own message causes there, until loop protection or the hourly limit

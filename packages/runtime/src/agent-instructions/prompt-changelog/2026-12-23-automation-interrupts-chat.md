@@ -14,6 +14,15 @@ What the model sees differently, only where these tools are loaded or listed:
   an automation. `scheduled_task_runs_list` gives its runs a `steerOutcome`:
   `interrupts`, or why the run waited (`waits_no_access`,
   `waits_personal_machine`, `waits_own_event`).
+- A run that may interrupt its chat has one more paragraph in its own message
+  (`SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE`): after its instructions, finish
+  the work it cut into and answer any message still without an answer, and use
+  `NO_REPLY` only when nothing of that is left. Without it, "the instructions
+  below are the task for this turn" could leave a person's request undone. It
+  is written when the run is delivered; other runs read the same as before.
+- A question that was answered, but whose turn could not resume because access
+  was withdrawn, shows the answer as its result when a Steer replaces it. It
+  used to say the outcome was unknown.
 - Two refusals: runs that open a new chat each time can't interrupt one, and
   the identity the runs act as must be allowed to control the chat.
 

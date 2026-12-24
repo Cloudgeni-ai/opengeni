@@ -335,6 +335,9 @@ export async function pendingInterruptingRunUpdateId(
     .orderBy(desc(events.sequence));
   if (waiting.length === 0) return null;
   const given = await currentTurnGivenSequence(db, workspaceId, sessionId, turnId);
+  if (given !== null && (await waitedMessageAwaitsItsFirstStep(db, workspaceId, turnId)))
+    return null;
+  if (await messageFollowsRunningRun(db, workspaceId, sessionId, turnId)) return null;
   for (const run of waiting) {
     if (given !== null && Number(run.given) <= given) return null;
     // The claim's own check: a run it would refuse, for example because the
@@ -363,6 +366,128 @@ export async function pendingSteerExists(
 }
 
 /**
+ * Correlated predicate over `message`, a `session_turns` row: an interrupting
+ * run's turn, `run_turn`, ended after the message was accepted.
+ */
+const RUN_TURN_ENDED_WHILE_MESSAGE_WAITED = sql`exists (
+    select 1 from scheduled_task_runs waited_for
+    where waited_for.workspace_id = run_turn.workspace_id
+      and waited_for.id = run_turn.scheduled_task_run_id
+      and waited_for.steer_outcome = 'interrupts')
+  and run_turn.workspace_id = message.workspace_id
+  and run_turn.session_id = message.session_id
+  and run_turn.finished_at > message.created_at`;
+
+/**
+ * Whether the chat's oldest ordinary message that can run goes ahead of the
+ * next interrupting run: it already waited for one, and no other ordinary
+ * message has had its turn since. So runs and waiting messages take turns.
+ * `waits` tells which messages wait for the personal machine's owner.
+ */
+export async function queuedMessageGoesBeforeRun(
+  tx: Database,
+  session: Pick<typeof schema.sessions.$inferSelect, "id" | "workspaceId">,
+  waits: SQL,
+): Promise<boolean> {
+  const [row] = await rawRows<{ first: boolean }>(
+    tx,
+    sql`with message as (
+        select id, workspace_id, session_id, created_at from session_turns
+        where workspace_id = ${session.workspaceId} and session_id = ${session.id}
+          and status = 'queued' and source in ('user', 'api')
+          and metadata->>'delivery' is distinct from 'steer' and not ${waits}
+        order by position, created_at, id limit 1)
+      select exists (
+        select 1 from message join session_turns run_turn on ${RUN_TURN_ENDED_WHILE_MESSAGE_WAITED}
+        where not exists (
+          select 1 from session_turns since
+          where since.workspace_id = message.workspace_id
+            and since.session_id = message.session_id
+            and since.source in ('user', 'api')
+            and since.metadata->>'delivery' is distinct from 'steer'
+            and since.started_at > run_turn.started_at)) as first`,
+  );
+  return row?.first === true;
+}
+
+/**
+ * Whether this turn is an interrupting run's at work, and a person's message
+ * goes next (`queuedMessageGoesBeforeRun`). Another run could not start before
+ * that message, so it doesn't end this turn: the message's turn would then
+ * take over the unfinished run's instructions. A run that only waits, for an
+ * approval, an answer or capacity, is still replaced.
+ */
+async function messageFollowsRunningRun(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<boolean> {
+  const turns = schema.sessionTurns;
+  const runs = schema.scheduledTaskRuns;
+  const [run] = await db
+    .select({ id: runs.id })
+    .from(turns)
+    .innerJoin(
+      runs,
+      and(eq(runs.workspaceId, turns.workspaceId), eq(runs.id, turns.scheduledTaskRunId)),
+    )
+    .where(
+      and(
+        eq(turns.workspaceId, workspaceId),
+        eq(turns.id, turnId),
+        eq(turns.status, "running"),
+        eq(runs.steerOutcome, "interrupts"),
+      ),
+    )
+    .limit(1);
+  if (!run) return false;
+  const owner = await sessionMachineOwnerSubject(db, { accountId: null, workspaceId, sessionId });
+  const [message] = await db
+    .select({ id: turns.id })
+    .from(turns)
+    .where(
+      and(
+        eq(turns.workspaceId, workspaceId),
+        eq(turns.sessionId, sessionId),
+        eq(turns.status, "queued"),
+        inArray(turns.source, PERSON_TURN_SOURCES),
+        sql`${turns.metadata} ->> 'delivery' is distinct from 'steer'`,
+        notWaitingForMachineOwnerSql(owner),
+      ),
+    )
+    .limit(1);
+  return message !== undefined;
+}
+
+/**
+ * Whether this current turn is a person's message that waited for an
+ * interrupting run and has not come through its first model step. The next run
+ * leaves it alone until then: a message taken over before the model answered
+ * it would never use its own files, model and approvals. A step that goes on to
+ * another one has made a tool call.
+ */
+async function waitedMessageAwaitsItsFirstStep(
+  db: Database,
+  workspaceId: string,
+  turnId: string,
+): Promise<boolean> {
+  const [row] = await rawRows<{ awaits: boolean }>(
+    db,
+    sql`select exists (
+        select 1 from session_turns message
+        join session_turns run_turn on ${RUN_TURN_ENDED_WHILE_MESSAGE_WAITED}
+        where message.workspace_id = ${workspaceId} and message.id = ${turnId}
+          and message.source in ('user', 'api') and message.status <> 'requires_action'
+          and not exists (
+            select 1 from session_events called
+            where called.workspace_id = message.workspace_id and called.turn_id = message.id
+              and called.type = 'agent.toolCall.created')) as awaits`,
+  );
+  return row?.awaits === true;
+}
+
+/**
  * The part of `pendingSteerExists` that takes no lock, since it runs before
  * every model request. `interrupting_run` is a run that may take over: only
  * `pendingInterruptingRunUpdateId`, which locks the run as its claim does, says
@@ -377,7 +502,9 @@ export async function waitingSteer(
   if ((await pendingSteerPromptId(db, workspaceId, sessionId, turnId)) !== null) return "steer";
   if ((await pendingAgentSteerId(db, workspaceId, sessionId, turnId)) !== null) return "steer";
   const automation = await waitingAutomationRun(db, workspaceId, sessionId, turnId);
-  return automation.own ? "steer" : automation.interrupts ? "interrupting_run" : null;
+  if (automation.own && !(await messageFollowsRunningRun(db, workspaceId, sessionId, turnId)))
+    return "steer";
+  return automation.interrupts ? "interrupting_run" : null;
 }
 
 /**

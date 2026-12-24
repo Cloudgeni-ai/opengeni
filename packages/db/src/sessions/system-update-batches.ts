@@ -34,7 +34,11 @@ import {
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { subscriptionAuthorityCompatForCarriersInTransaction } from "../subscription-core-acceptance-authority";
 import { namedSubjectLeftWorkspace } from "../workspaces/authority";
-import { agentSteerGivenAfter, runnableMachineSteerTx } from "./pending-steer";
+import {
+  agentSteerGivenAfter,
+  queuedMessageGoesBeforeRun,
+  runnableMachineSteerTx,
+} from "./pending-steer";
 import { readTurnDispatchMetadata } from "./turn-metadata";
 import { whileAdmitting } from "./update-refusal";
 
@@ -632,8 +636,6 @@ export async function markSteersRefused(
 export type QueuedSessionClaim = {
   /** Read by the claimed turn before its own batch; none of them ever runs. */
   before: Array<{ turn: typeof schema.sessionTurns.$inferSelect; waitedForMachineOwner: boolean }>;
-  /** The same, but given after the automation run that starts the turn, so read after it. */
-  after: QueuedSessionClaim["before"];
   /** The last one is the claimed turn. Empty when there is none to claim. */
   batch: Array<typeof schema.sessionTurns.$inferSelect>;
   /** Messages it would read, but whose sender has left: they end unread. */
@@ -769,29 +771,6 @@ async function turnsWhoseSenderLeft(
   return new Set(turns.filter((turn) => left.has(sender(turn) ?? "")).map((turn) => turn.id));
 }
 
-/** The most ordinary messages one interrupting run's turn reads; the oldest first. */
-const RUN_READS_SENDS_LIMIT = 50;
-
-/** When the pending update of an automation run arrived, on the session's event sequence. */
-async function automationRunGivenSequence(
-  tx: Database,
-  session: Pick<typeof schema.sessions.$inferSelect, "id" | "workspaceId">,
-  updateId: string,
-): Promise<number | null> {
-  const [row] = await rawRows<{ given: string | number }>(
-    tx,
-    sql`select given.sequence as given
-      from session_system_updates pending
-      join scheduled_task_runs run
-        on run.workspace_id = pending.workspace_id and run.id = pending.scheduled_task_run_id
-      join session_events given
-        on given.workspace_id = run.workspace_id and given.id = run.trigger_event_id
-      where pending.workspace_id = ${session.workspaceId}
-        and pending.session_id = ${session.id} and pending.id = ${updateId}`,
-  );
-  return row ? Number(row.given) : null;
-}
-
 /** The session lock must already be held. Shared with pre-claim failure settlement
  * so a failed batch claim is attributed to the same logical turn.
  *
@@ -808,20 +787,14 @@ async function automationRunGivenSequence(
  * empty batch both belong to the turn that the pending Agent Steer starts.
  *
  * An automation run that interrupts the chat goes ahead of ordinary queued
- * messages, so its turn reads them too (`before` and `after`, in the order
- * everything was given). Otherwise a run during every turn would hold a
- * person's message back forever. They are taken only with the run's own claim:
- * a run that is refused leaves them queued. */
+ * messages, but only one at a time: a message that waited for one goes ahead of
+ * the next (`queuedMessageGoesBeforeRun`), as a turn of its own. */
 export async function selectQueuedSessionClaimBatch(
   tx: Database,
   session: typeof schema.sessions.$inferSelect,
 ): Promise<QueuedSessionClaim> {
   const { agentSteerId: pendingAgentSteerId, interruptingRunUpdateId } =
     await runnableMachineSteerTx(tx, session.workspaceId, session.id);
-  // Both go ahead of ordinary queued messages, and a person's Steer ahead of
-  // both. A run's turn reads the ordinary messages as well.
-  const onlySteers = pendingAgentSteerId !== null;
-  const runReadsSends = interruptingRunUpdateId !== null;
   const machineOwner = await sessionMachineOwnerSubject(tx, {
     accountId: session.accountId,
     workspaceId: session.workspaceId,
@@ -831,6 +804,10 @@ export async function selectQueuedSessionClaimBatch(
     machineOwner === null
       ? sql`false`
       : sql`coalesce(${waitsForMachineOwnerSql(machineOwner)}, false)`;
+  // Either goes ahead of ordinary queued messages, and a person's Steer ahead of both.
+  const onlySteers =
+    pendingAgentSteerId !== null ||
+    (interruptingRunUpdateId !== null && !(await queuedMessageGoesBeforeRun(tx, session, waits)));
   // Only fetch full prompt/authority rows for the leading Steer run (or the
   // ordinary head) and the waiting messages it can take in. A long queue of
   // later Sends must not inflate claim memory.
@@ -865,8 +842,7 @@ export async function selectQueuedSessionClaimBatch(
       (select ${steerGivenSequenceSql()} from session_turns
         where session_turns.id = ordered.id) as given
     from ordered
-    where waits or sends = 0
-      or case when ${runReadsSends} then sends <= ${RUN_READS_SENDS_LIMIT} else runnable = 1 end
+    where waits or runnable = 1 or sends = 0
     order by position, created_at, id`,
     )
   ).map((row) => ({ ...row, given: row.given === null ? null : Number(row.given) }));
@@ -876,9 +852,7 @@ export async function selectQueuedSessionClaimBatch(
   // (a voice delegation, a message with files) as its own turn, which hands
   // over to the next before its first model request (`pendingSteerPromptId`).
   // The newest direction then decides, with every earlier one in its history.
-  const run = inSteerGivenOrder(
-    previews.filter((row) => !row.waits && !(runReadsSends && row.send)),
-  );
+  const run = inSteerGivenOrder(previews.filter((row) => !row.waits));
   // A refused Steer yields to any newer one that can run, also to a pending
   // Agent Steer.
   const newestRunnable = run.map((row) => row.refused).lastIndexOf(false);
@@ -913,14 +887,10 @@ export async function selectQueuedSessionClaimBatch(
     ),
     // Refused Steers given before it.
     ...run.filter((_, index) => yields[index] && index < headIndex),
-    // Ordinary messages the interrupting run's turn reads. A Steer's turn
-    // leaves them queued, for that run after it.
-    ...previews.filter((row) => runReadsSends && !head && !row.waits && row.send),
   ];
   if (claimable.length + taken.length === 0) {
     return {
       before: [],
-      after: [],
       batch: [],
       withdrawn: [],
       agentSteerId: pendingAgentSteerId,
@@ -1019,18 +989,10 @@ export async function selectQueuedSessionClaimBatch(
     session,
     read.map((row) => row.turn),
   );
-  const runGiven =
-    runReadsSends && read.length > 0
-      ? await automationRunGivenSequence(tx, session, interruptingRunUpdateId)
-      : null;
-  const readAfterRun = (row: (typeof read)[number]) =>
-    runGiven !== null && row.given !== null && row.given > runGiven && row.send;
-  const messages = (rows: typeof read) =>
-    rows.map((row) => ({ turn: row.turn, waitedForMachineOwner: row.waits }));
-  const inOrder = inSteerGivenOrder(read).filter((row) => !left.has(row.id));
   return {
-    before: messages(inOrder.filter((row) => !readAfterRun(row))),
-    after: messages(inOrder.filter(readAfterRun)),
+    before: inSteerGivenOrder(read)
+      .filter((row) => !left.has(row.id))
+      .map((row) => ({ turn: row.turn, waitedForMachineOwner: row.waits })),
     batch,
     withdrawn: read.filter((row) => left.has(row.id)).map((row) => row.turn),
     agentSteerId: pendingAgentSteerId,

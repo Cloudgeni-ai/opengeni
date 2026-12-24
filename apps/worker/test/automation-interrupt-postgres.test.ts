@@ -7,7 +7,11 @@ import {
   type ModelResponse,
   type StreamEvent,
 } from "@openai/agents";
-import { CreateScheduledTaskRequest, type AccessGrant } from "@opengeni/contracts";
+import {
+  CreateScheduledTaskRequest,
+  SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE,
+  type AccessGrant,
+} from "@opengeni/contracts";
 import { createValidatedScheduledTask, eventMatchesTrigger } from "@opengeni/core";
 import {
   acceptSessionApprovalDecision,
@@ -312,7 +316,12 @@ async function runTurn(ctx: Ctx, runtime: OpenGeniRuntime, answerEventId?: strin
   return result;
 }
 
-async function send(ctx: Ctx, text: string, delivery: "send" | "steer" = "send") {
+async function send(
+  ctx: Ctx,
+  text: string,
+  delivery: "send" | "steer" = "send",
+  resources: Parameters<typeof submitHumanPromptInTransaction>[1]["resources"] = [],
+) {
   await withWorkspaceSessionActivityRls(app.db, ctx.workspaceId, (db) =>
     db.transaction((tx) =>
       submitHumanPromptInTransaction(tx as unknown as Database, {
@@ -324,7 +333,7 @@ async function send(ctx: Ctx, text: string, delivery: "send" | "steer" = "send")
         operationKey: crypto.randomUUID(),
         delivery,
         text,
-        resources: [],
+        resources,
         source: "user",
         reasoningEffortFallback: "medium",
       }),
@@ -949,37 +958,72 @@ test("a paused chat stays paused: the run is refused as without the option", asy
   expect(await occurrenceStates(ctx)).toEqual([]);
 });
 
-test("a run's turn reads the messages queued in the chat too, in the order given", async () => {
+/** The chat's turns in the order they started: a run by its automation's name, a message by its text. */
+async function turnOrder(ctx: Ctx) {
+  const rows = await shared.admin<Array<{ name: string }>>`
+    select coalesce(task.name, turn.prompt) as name from session_turns turn
+      left join scheduled_task_runs run on run.id = turn.scheduled_task_run_id
+      left join scheduled_tasks task on task.id = run.task_id
+     where turn.session_id = ${ctx.sessionId} and turn.started_at is not null
+     order by turn.started_at`;
+  return rows.map((row) => row.name);
+}
+const TASK = "Work through the long task";
+/** The index of the first request the model got with this text in it. */
+const firstRead = (model: ScriptedModel, text: string) =>
+  model.requests.findIndex((request) => JSON.stringify(request.input).includes(text));
+
+test("runs and queued messages take turns, and each message gets its own", async () => {
   const ctx = await fixture();
-  const task = await automation(ctx);
-  const model = new ScriptedModel([step("call-1"), say("All answered.")]);
+  const first = await automation(ctx, { name: "First", prompt: FIRST });
+  const second = await automation(ctx, { name: "Second", prompt: SECOND });
+  const model = new ScriptedModel([
+    step("call-1"),
+    ...["One.", "Two.", "Three.", "Four."].map((text) => say(text)),
+  ]);
   const runtime = scriptedRuntime(model, async () => {
     await send(ctx, "Also keep notes");
-    await fire(ctx, task.id);
+    await fire(ctx, first.id);
     await send(ctx, "And save them");
+    await fire(ctx, second.id);
   });
   await drain(ctx, runtime);
-  expect(model.calls).toBe(2);
-  expect((await historyShape(ctx)).slice(2)).toEqual([
-    "result",
-    "user:other",
-    "user:automation",
-    "user:other",
-    "assistant",
+  expect(await turnOrder(ctx)).toEqual([
+    TASK,
+    "First",
+    "Also keep notes",
+    "Second",
+    "And save them",
   ]);
-  const read = JSON.stringify(model.requests.at(-1)!.input);
-  expect(read.indexOf("Also keep notes")).toBeLessThan(read.indexOf(PROMPT));
-  expect(read.indexOf("And save them")).toBeGreaterThan(read.indexOf(PROMPT));
+  // Each has exactly one request of its own, so nothing was read by another's turn.
+  expect(
+    [FIRST, "Also keep notes", SECOND, "And save them"].map((text) => firstRead(model, text)),
+  ).toEqual([1, 2, 3, 4]);
+  expect((await turns(ctx)).map((row) => row.status)).toEqual([
+    "superseded",
+    "completed",
+    "completed",
+    "completed",
+    "completed",
+  ]);
 });
 
-test("a queued message is read in the next turn, however many runs arrive", async () => {
+test("a queued message has its turn after one run, however many runs arrive", async () => {
   const ctx = await fixture();
   const task = await automation(ctx);
   const model = new ScriptedModel([
-    ...Array.from({ length: 6 }, (_, index) => step(`call-${index + 1}`)),
+    step("call-1"),
+    // A run finishes when a message waits for it, though another run waits too.
+    step("call-2"),
+    say("First run done."),
+    step("call-3"),
+    step("call-4"),
+    say("Second run done."),
+    step("call-5"),
+    step("call-6"),
     say("All answered."),
   ]);
-  // A new run arrives during every turn, and a person writes in two of them.
+  // A new run arrives during each of the first turns, and a person writes in two.
   const messages = new Map([
     [1, "Also keep notes"],
     [4, "And save them"],
@@ -989,20 +1033,148 @@ test("a queued message is read in the next turn, however many runs arrive", asyn
     turn += 1;
     const text = messages.get(turn);
     if (text) await send(ctx, text);
-    await fire(ctx, task.id);
+    if (turn < 5) await fire(ctx, task.id);
   });
   for (let index = 0; index < 7; index += 1)
     expect((await runTurn(ctx, runtime)).status).toBe("idle");
-  // Every run took over at once, so each request is a turn of its own.
-  expect(model.calls).toBe(7);
-  for (const [sentIn, text] of messages) {
-    const readIn = model.requests.findIndex((request) =>
-      JSON.stringify(request.input).includes(text),
-    );
-    expect(readIn).toBe(sentIn);
-  }
-  expect((await turns(ctx)).filter((row) => row.status === "queued")).toEqual([]);
+  const run = "Answer new messages";
+  expect(await turnOrder(ctx)).toEqual([
+    TASK,
+    run,
+    "Also keep notes",
+    // Two runs wait by now, so the first hands over to the second at once.
+    run,
+    run,
+    "And save them",
+    run,
+  ]);
+  expect(model.calls).toBe(9);
+  // A message is read in its own turn, which gets a model step of its own
+  // although a run waits, and is interrupted at the next one.
+  expect(firstRead(model, "Also keep notes")).toBe(3);
+  expect(firstRead(model, "And save them")).toBe(6);
+  expect((await turns(ctx)).map((row) => row.status).sort()).toEqual([
+    ...Array.from({ length: 3 }, () => "completed"),
+    ...Array.from({ length: 4 }, () => "superseded"),
+  ]);
+  // The interrupted message's work stays, and the run after it is told to finish it.
+  const after = JSON.stringify(model.requests[4]!.input);
+  expect(after.lastIndexOf(SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE)).toBeGreaterThan(
+    after.indexOf("Also keep notes"),
+  );
 });
+
+test("a message that waited for a run keeps its own file, also when the next run already waits", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const [file] = await shared.admin<Array<{ id: string }>>`
+    insert into files (account_id, workspace_id, status, filename, safe_filename, content_type,
+      size_bytes, bucket, object_key)
+    values (${ctx.accountId}, ${ctx.workspaceId}, 'ready', 'prices.csv', 'prices.csv', 'text/csv',
+      12, 'test', ${crypto.randomUUID()}) returning id`;
+  const resources = [{ kind: "file" as const, fileId: file!.id }];
+  const model = new ScriptedModel([step("call-1"), say("One."), say("Summarized."), say("Two.")]);
+  const runtime = scriptedRuntime(model, async () => {
+    await send(ctx, "Summarize the attached price list", "send", resources);
+    await fire(ctx, task.id);
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  await fire(ctx, task.id);
+  await drain(ctx, runtime);
+  const run = "Answer new messages";
+  expect(await turnOrder(ctx)).toEqual([TASK, run, "Summarize the attached price list", run]);
+  const [message] = await shared.admin<Array<{ status: string; resources: unknown }>>`
+    select status, resources from session_turns
+     where session_id = ${ctx.sessionId} and prompt = 'Summarize the attached price list'`;
+  expect(message).toMatchObject({
+    status: "completed",
+    resources: [expect.objectContaining({ kind: "file", fileId: file!.id })],
+  });
+  expect(firstRead(model, "Summarize the attached price list")).toBe(2);
+});
+
+test("only a run that may interrupt the chat is told to finish what it cut into", async () => {
+  for (const interrupts of [true, false]) {
+    const ctx = await fixture();
+    const task = await automation(ctx, { interrupts });
+    const model = new ScriptedModel([say("Task done."), say("Messages answered.")]);
+    const runtime = scriptedRuntime(model);
+    await drain(ctx, runtime);
+    await fire(ctx, task.id);
+    await drain(ctx, runtime);
+    const read = JSON.stringify(model.requests.at(-1)!.input);
+    expect(read).toContain(PROMPT);
+    expect(read.includes(SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE)).toBe(interrupts);
+  }
+});
+
+for (const steeredBy of ["run", "agent", "person"] as const)
+  test(`an answered question whose turn may no longer resume makes way for a ${steeredBy}'s steer, and the answer stays`, async () => {
+    for (const when of ["steer first", "refusal first", "refusal passes"] as const) {
+      const ctx = await fixture();
+      const task = await automation(ctx);
+      const give = async () => {
+        if (steeredBy === "run") await fire(ctx, task.id);
+        else if (steeredBy === "agent") await messageFromAnotherAgent(ctx, "steer");
+        else await send(ctx, "What is the status?", "steer");
+      };
+      const model = new ScriptedModel([
+        { id: crypto.randomUUID(), output: [askColour()] },
+        say("Done."),
+      ]);
+      const runtime = scriptedRuntime(model);
+      expect((await runTurn(ctx, runtime)).status).toBe("requires_action");
+      expect(await answer(ctx, "a question")).toBe("accepted");
+      if (when !== "refusal first") await give();
+      // What the workflow does when the claim that resumes the turn is refused.
+      const work = await peekSessionWork(app.db, ctx.workspaceId, ctx.sessionId, true);
+      if (work.kind !== "approval-pending") throw new Error(`expected the answer: ${work.kind}`);
+      const passes = when === "refusal passes";
+      const refused = await createActivityTestHarness({
+        settings: settings(),
+        db: app.db,
+        bus,
+        runtime,
+      }).failSessionAttempt({
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        sessionId: ctx.sessionId,
+        workflowId: `session-${ctx.sessionId}`,
+        attemptId: crypto.randomUUID(),
+        trigger: { kind: "approval", triggerEventId: work.triggerEventId },
+        admissionFence: work.admissionFence!,
+        admissionWakeRevision: work.admissionWakeRevision!,
+        preClaimFailure: passes
+          ? { disposition: "retryable", code: "db_lock_not_available" }
+          : {
+              disposition: "blocked",
+              code: "db_permission_denied",
+              sqlState: "42501",
+              reason: "personal_resource_grant_required",
+              retryPolicy: "explicit_recheck",
+            },
+      });
+      const [waiting] = await turns(ctx);
+      if (when === "refusal first") {
+        expect(refused.action).toBe("blocked");
+        expect(waiting!.status).toBe("requires_action");
+        await give();
+      } else {
+        expect(refused.action).not.toBe("blocked");
+        expect(waiting!.status).toBe(passes ? "requires_action" : "superseded");
+      }
+      expect((await getSession(app.db, ctx.workspaceId, ctx.sessionId))?.admissionBlock).toBeNull();
+      await drain(ctx, runtime);
+      expect((await turns(ctx)).map((row) => row.status)).toEqual(["superseded", "completed"]);
+      expect(model.calls).toBe(2);
+      const input = model.requests.at(-1)!.input as Array<Record<string, unknown>>;
+      const results = input.filter((item) => item.type === "function_call_result");
+      expect(results).toHaveLength(1);
+      expect(JSON.stringify(results[0])).toContain("teal");
+      expect(JSON.stringify(input)).not.toContain("outcome is unknown");
+    }
+  });
 
 test("the check before a model request only reads until a run waits", async () => {
   const ctx = await fixture();

@@ -232,7 +232,6 @@ export async function claimSessionWorkForAttempt(
         // Ordinary queued sends retain the established Agent-Steer priority.
         const {
           before: earlierMessages,
-          after: laterMessages,
           batch: queuedBatch,
           withdrawn: withdrawnMessages,
           interruptingRunUpdateId,
@@ -259,7 +258,6 @@ export async function claimSessionWorkForAttempt(
           if (session.compactRequested) return await claimCompactionTurn(scope);
           return await claimMachineInputTurn(scope, {
             earlierMessages,
-            laterMessages,
             withdrawnMessages,
             interruptingRunUpdateId,
           });

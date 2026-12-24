@@ -53,6 +53,7 @@ import {
   validProviderOverloadRecoveryDelay,
 } from "./agent-turn/provider-recovery-policy";
 import { writeSessionUsageReceipts } from "./agent-turn/session-usage-custody";
+import { handOverCurrentWaitToSteer } from "./agent-turn/waiting-steer";
 import { resolveWorkerShutdownTiming } from "../worker-shutdown";
 import type {
   ControlActivityServices,
@@ -89,6 +90,7 @@ export type SessionStateActivityOverrides = Partial<{
   enqueueSessionWorkflowWake: typeof enqueueSessionWorkflowWake;
   failSessionWorkBeforeAttemptClaim: typeof failSessionWorkBeforeAttemptClaim;
   blockSessionWorkBeforeAttemptClaim: typeof blockSessionWorkBeforeAttemptClaim;
+  handOverCurrentWaitToSteer: typeof handOverCurrentWaitToSteer;
   requestSessionTurnRecovery: typeof requestSessionTurnRecovery;
   recoverSessionDispatch: typeof recoverSessionDispatch;
   reconcileSettledSessionAttempt: typeof reconcileSettledSessionAttempt;
@@ -142,6 +144,8 @@ export function createSessionStateActivities(
     overrides.failSessionWorkBeforeAttemptClaim ?? failSessionWorkBeforeAttemptClaim;
   const blockSessionWorkBeforeAttemptClaimFn =
     overrides.blockSessionWorkBeforeAttemptClaim ?? blockSessionWorkBeforeAttemptClaim;
+  const handOverCurrentWaitToSteerFn =
+    overrides.handOverCurrentWaitToSteer ?? handOverCurrentWaitToSteer;
   const requestSessionTurnRecoveryFn =
     overrides.requestSessionTurnRecovery ?? requestSessionTurnRecovery;
   const recoverSessionDispatchFn = overrides.recoverSessionDispatch ?? recoverSessionDispatch;
@@ -298,6 +302,17 @@ export function createSessionStateActivities(
           input.sessionId,
           blocked.events,
         );
+        // An answered wait that may no longer resume makes way for a Steer that
+        // waited for it; the workflow then claims that one.
+        if (
+          blocked.action === "blocked" &&
+          (await handOverCurrentWaitToSteerFn(db, bus, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+          })) !== null
+        )
+          return { action: "stale" };
         return { action: blocked.action };
       }
       if (preClaimFailureDisposition === "permanent" && input.trigger) {

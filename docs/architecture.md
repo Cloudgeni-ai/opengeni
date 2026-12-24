@@ -1764,25 +1764,38 @@ finish, a response being generated is cut short with its finished items kept,
 and an approval, question or capacity wait is replaced at once
 (`resolveWaitingSteer`; a pending approval's call is not run). A wait whose
 answer or approval was already accepted is never replaced, by this or any other
-Steer: the turn resumes, applies it, and hands over at its next model step. A
-run is claimed before ordinary queued messages, and its turn reads up to 50 of
-them too, in the order everything was given, so a run during every turn never
-holds a person's message back. The newest direction wins, as between a
-person's and an agent's Steer: a message a person steers after the run arrived
-is read first, and the run follows it. A run its claim would refuse, for
-example because the chat's tools changed since the dispatch, never ends a turn.
-The run waits like plain `steer`, and says why, when the identity it runs as may
-no longer control the chat (`waits_no_access`; also checked when the option is
-saved), when the chat works on somebody else's personal machine
-(`waits_personal_machine`), or when every event of the run happened in this
-chat itself (`waits_own_event`), so a chat can't keep interrupting itself that
-way. A
-paused chat stays paused: unlike `session_steer`, which resumes it, a run is
-refused there whatever its overlap choice. A run is one update in the chat
-however often its dispatch is retried, so it interrupts at most once, and event
-batching, the hourly limit and loop protection apply before a run exists.
-An older release reads the task as plain `steer` and ignores the flag. If it
-changes `overlapPolicy` and leaves the flag on, the flag reads as off.
+Steer: the turn resumes, applies it, and hands over at its next model step. If
+that resume is refused for good, for example because access to the machine was
+withdrawn, the chat's admission block says so and the Steer replaces the wait
+after all, whether it came before or after the refusal; the typed answer stays
+in the chat as the question's result. A refusal that passes by itself, such as
+a lock timeout, sets no block and leaves the wait as it is.
+
+Runs and ordinary queued messages take turns: a run is claimed before them, but
+a message that has waited for one interrupting run goes before the next
+(`queuedMessageGoesBeforeRun`). It runs as a turn of its own, with its own
+files, model, approvals and sender, and the next run leaves it alone until its
+first model step is done. While such a message waits, a run at work also
+finishes its turn: another run could not start before the message anyway. After
+that a waiting run may interrupt it like any person's turn. The interrupted
+turn ends there, with everything it did kept in the chat, and the run's own
+instructions ask the agent to finish that work and answer any message still
+without an answer (`SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE`). The newest
+direction wins, as between a person's and an agent's Steer: a message a person
+steers after the run arrived is read first, and the run follows it. A run its
+claim would refuse, for example because the chat's tools changed since the
+dispatch, never ends a turn. The run waits like plain `steer`, and says why,
+when the identity it runs as may no longer control the chat (`waits_no_access`;
+also checked when the option is saved), when the chat works on somebody else's
+personal machine (`waits_personal_machine`), or when every event of the run
+happened in this chat itself (`waits_own_event`), so a chat can't keep
+interrupting itself that way. A paused chat stays paused: unlike
+`session_steer`, which resumes it, a run is refused there whatever its overlap
+choice. A run is one update in the chat however often its dispatch is retried,
+so it interrupts at most once, and event batching, the hourly limit and loop
+protection apply before a run exists. An older release reads the task as plain
+`steer` and ignores the flag. If it changes `overlapPolicy` and leaves the flag
+on, the flag reads as off.
 
 `steerQueueItem` with `interrupt: true` (an API option on the Steer's turn as
 `steerMessage` returned it; the web and React Native surfaces no longer offer
