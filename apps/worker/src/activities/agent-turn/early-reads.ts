@@ -1,6 +1,8 @@
 /** Older early answers are read again. Preparation normally needs a tenth of this. */
 export const EARLY_READ_MAX_AGE_MS = 2_000;
 
+type EarlyAnswer<T> = { startedAt: number; answer: Promise<{ value: T } | null> };
+
 /**
  * One read that steps of turn preparation need, started as soon as its inputs
  * are known, so that steps in sequence do not each wait for their own round
@@ -15,7 +17,7 @@ export const EARLY_READ_MAX_AGE_MS = 2_000;
  * Only for reads whose answer nothing in between changes for these steps.
  */
 export class EarlyRead<T> {
-  #early: { startedAt: number; answer: Promise<{ value: T } | null> } | null = null;
+  #early: EarlyAnswer<T> | null = null;
 
   constructor(
     private readonly read: () => Promise<T>,
@@ -24,11 +26,15 @@ export class EarlyRead<T> {
 
   /** Starts the read, unless it already was. */
   start(): this {
-    this.#early ??= {
+    if (this.#early) return this;
+    const early: EarlyAnswer<T> = {
       startedAt: this.now(),
       // Wrapped, so a read that throws at once is a failed read too.
       answer: (async () => ({ value: await this.read() }))().catch(() => null),
     };
+    this.#early = early;
+    // The turn holds its reads until it ends; no step uses an answer this old.
+    setTimeout(() => (early.answer = Promise.resolve(null)), EARLY_READ_MAX_AGE_MS).unref();
     return this;
   }
 

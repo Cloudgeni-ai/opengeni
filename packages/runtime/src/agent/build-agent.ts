@@ -19,6 +19,7 @@ import {
   resolveAgentMediaToolSurface,
   resolveAgentToolFamilies,
 } from "@opengeni/contracts";
+import { sharedJson } from "@opengeni/tool-gateway";
 import { z } from "zod";
 import { installCommandCompletionDelivery } from "../command-completion-delivery";
 import type { GitTokenSeeds } from "../git/credential-seeds";
@@ -408,7 +409,10 @@ export function buildOpenGeniAgent(
         })
       : null;
   if (embeddedSkillReadTool) agentTools.push(embeddedSkillReadTool);
-  const instructionInspection = inspectPersistentAgentInstructions(settings, instructionOptions);
+  // Most turns of a process have the same instructions; they hold one copy of them.
+  const instructionInspection = sharedJson(
+    inspectPersistentAgentInstructions(settings, instructionOptions),
+  );
   const reasoningSummary = options.reasoningSummary ?? "detailed";
   const baseConfig = {
     name: "Opengeni Agent",

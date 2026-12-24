@@ -688,9 +688,25 @@ type FieldMemo = {
   /** Private copy: never handed out, so nothing can change it after the fact. */
   copy: unknown;
   digest: string;
-  /** Measured from the copy on first reuse; equal plain data prints alike. */
+  /** Measured on first reuse; equal plain data prints alike. */
   jsonBytes?: number;
 };
+/** A long text in a private copy: recognized by its digest, so the memo doesn't hold it. */
+class LongText {
+  readonly length: number;
+  readonly digest: string;
+  constructor(text: string) {
+    this.length = text.length;
+    this.digest = textDigest(text);
+  }
+  is(value: unknown): boolean {
+    return (
+      typeof value === "string" && value.length === this.length && textDigest(value) === this.digest
+    );
+  }
+}
+/** From here a text costs more to hold for a whole turn than to digest per request. */
+const LONG_TEXT_UNITS = 1024;
 /**
  * Recent values per field. A wire-body capture supersedes its request's
  * SDK-prefix capture, but a run still alternates values (a compaction
@@ -731,7 +747,7 @@ export class ModelContextSnapshotContentCache {
   fieldJsonBytes(name: SnapshotContentField, value: unknown): number | undefined {
     const memo = this.match(name, value);
     if (!memo) return undefined;
-    memo.jsonBytes ??= Buffer.byteLength(JSON.stringify(memo.copy), "utf8");
+    memo.jsonBytes ??= Buffer.byteLength(JSON.stringify(value), "utf8");
     return memo.jsonBytes;
   }
 
@@ -740,12 +756,8 @@ export class ModelContextSnapshotContentCache {
     this.current.set(name, known);
     if (known) return known.digest;
     const digest = digestContentValue(value);
-    let copy: unknown;
-    try {
-      copy = structuredClone(value);
-    } catch {
-      return digest;
-    }
+    const copy = privateCopy(value);
+    if (copy === NOT_PLAIN) return digest;
     const memos = this.fields.get(name) ?? [];
     const memo = { copy, digest };
     memos.unshift(memo);
@@ -883,6 +895,34 @@ export class ModelContextSnapshotContentCache {
   }
 }
 
+const NOT_PLAIN = Symbol("not plain data");
+
+/** What `samePlainValue` compares a later value with, or `NOT_PLAIN` when none could equal it. */
+function privateCopy(value: unknown): unknown {
+  if (typeof value === "string")
+    return value.length < LONG_TEXT_UNITS ? value : new LongText(value);
+  if (typeof value === "function" || typeof value === "symbol") return NOT_PLAIN;
+  if (typeof value !== "object" || value === null) return value;
+  const keys = Object.keys(value);
+  if (Array.isArray(value)) {
+    // Holes or named members.
+    if (keys.length !== value.length) return NOT_PLAIN;
+    const copy = value.map(privateCopy);
+    return copy.includes(NOT_PLAIN) ? NOT_PLAIN : copy;
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype) return NOT_PLAIN;
+  const copy: Record<string, unknown> = {};
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    // Assigning `__proto__` would change the copy's prototype instead.
+    if (!descriptor || !("value" in descriptor) || key === "__proto__") return NOT_PLAIN;
+    const member = privateCopy(descriptor.value);
+    if (member === NOT_PLAIN) return NOT_PLAIN;
+    copy[key] = member;
+  }
+  return copy;
+}
+
 /**
  * Same plain data: ordinary objects with the same own enumerable keys in the
  * same order, dense arrays, and identical primitives. Anything else (a class
@@ -890,6 +930,7 @@ export class ModelContextSnapshotContentCache {
  * recomputation. Equal values serialize identically under any JSON encoding.
  */
 function samePlainValue(value: unknown, copy: unknown): boolean {
+  if (copy instanceof LongText) return copy.is(value);
   if (typeof value !== "object" || value === null) {
     return value === copy && typeof value !== "function" && typeof value !== "symbol";
   }

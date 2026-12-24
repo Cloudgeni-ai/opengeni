@@ -35,6 +35,11 @@ import { AsyncResource } from "node:async_hooks";
  * a request the provider declared unprocessed, so none of these codes means
  * "safe to send again without asking".
  *
+ * Bun can only resend a body it still holds, so callers send a large body as
+ * text, not as a stream, although the text then stays until the response ends.
+ * Streamed, every refused HTTP/2 request failed, and HTTP/1.1 requests met a
+ * just closed idle connection about 3.5 times as often (Bun 1.5.0).
+ *
  * Protocol violations (`HTTP2FrameSizeError`, `HTTP2ProtocolError` and the
  * like) are not here: they are faults to look at, not a lost connection.
  */
