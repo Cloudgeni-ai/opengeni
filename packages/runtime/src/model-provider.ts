@@ -14,8 +14,8 @@ import { MultiProviderModelProvider } from "./model-provider-routing";
 export { ResponsesStreamingTerminalError } from "./responses-terminal-error";
 export {
   CodexSubscriptionUnavailableError,
-  INCOMPLETE_CHAT_COMPLETION_CODE,
-  IncompleteChatCompletionError,
+  INCOMPLETE_MODEL_RESPONSE_CODE,
+  IncompleteModelResponseError,
   OrganizationGatewayUnavailableError,
   OrganizationOpenRouterUnavailableError,
   OrganizationOpperUnavailableError,

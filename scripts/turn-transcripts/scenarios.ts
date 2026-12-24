@@ -29,11 +29,12 @@ export type Reply = {
   withoutUsage?: true;
   /**
    * How the response ends. `length`: the output limit. `failed`: the provider
-   * reports a failure. `cut-off`: the stream ends without a final event.
+   * reports a failure. `cut-off`: the stream ends without a final event. `broken`:
+   * the connection drops at that point instead.
    * `hang`: nothing more is sent until the request is aborted. `reset`: the
    * connection breaks after the headers, before anything of the answer arrives.
    */
-  end?: "completed" | "length" | "failed" | "cut-off" | "hang" | "reset";
+  end?: "completed" | "length" | "failed" | "cut-off" | "broken" | "hang" | "reset";
   /** Runs after the content is sent and before the response ends. */
   whileStreaming?: () => Promise<void>;
 };
@@ -623,18 +624,23 @@ export const SCENARIOS: readonly Scenario[] = [
       },
     }),
   })),
-  {
-    name: "a connection that breaks before the first token",
+  ...(
+    [
+      ["a connection that breaks before the first token", "reset"],
+      ["a stream that ends before the first token", "cut-off"],
+    ] as const
+  ).map(([name, end]): Scenario => ({
+    name,
     apis: every,
     script: (chat) => ({
-      replies: [{ calls: [{ id: "c1", name: "step" }] }, { end: "reset" }, done],
+      replies: [{ calls: [{ id: "c1", name: "step" }] }, { end }, done],
       tools: { step },
       play: async () => {
         await chat.turn();
         await chat.turn();
       },
     }),
-  },
+  })),
   {
     name: "a note for the person between two calls",
     apis: ["anthropic-messages"],
@@ -718,23 +724,69 @@ export const SCENARIOS: readonly Scenario[] = [
       },
     }),
   },
-  {
-    name: "a stream that ends without a final event",
-    apis: every,
-    script: (chat) => ({
-      replies: [
-        { calls: [{ id: "c1", name: "step" }] },
-        { text: ["Half an ans"], end: "cut-off", whileStreaming: () => chat.stored(delta) },
-        done,
-      ],
-      tools: { step },
-      play: async () => {
-        await chat.turn();
-        await chat.send("Go on.");
-        await chat.turn();
-      },
-    }),
-  },
+  // A proxy often turns a dropped connection into a clean close, so both must
+  // look the same to the person and to the model.
+  ...(
+    [
+      ["a stream that ends without a final event", "cut-off"],
+      ["a connection that breaks while the answer streams", "broken"],
+    ] as const
+  ).flatMap(([name, end]): Scenario[] => [
+    {
+      name,
+      apis: every,
+      script: (chat) => ({
+        replies: [
+          { calls: [{ id: "c1", name: "step" }] },
+          { text: ["Half an ans"], end, whileStreaming: () => chat.stored(delta) },
+          done,
+          done,
+        ],
+        tools: { step },
+        play: async () => {
+          await chat.turn();
+          await chat.turn();
+          await chat.send("Go on.");
+          await chat.turn();
+        },
+      }),
+    },
+    // The pause before the next try ends with the person: no request is made for the old one.
+    ...(["stopped", "steered"] as const).map((person): Scenario => ({
+      name: `${name}, ${person} before the next try`,
+      apis: every,
+      script: (chat) => ({
+        replies: [
+          { calls: [{ id: "c1", name: "step" }] },
+          { text: ["Half an ans"], end, whileStreaming: () => chat.stored(delta) },
+          { text: ["Status: fine."] },
+        ],
+        tools: { step },
+        play: async () => {
+          await chat.turn();
+          if (person === "stopped") {
+            await chat.stop();
+            await chat.turn();
+            await chat.send("What is the status?");
+          } else await chat.send("What is the status?", "steer");
+          await chat.turn();
+        },
+      }),
+    })),
+    {
+      // The call was written in full, but its answer never finished: it must not run.
+      name: `${name}, after a tool call`,
+      apis: every,
+      script: (chat) => ({
+        replies: [{ calls: [{ id: "c1", name: "step" }], end }, done],
+        tools: { step },
+        play: async () => {
+          await chat.turn();
+          await chat.turn();
+        },
+      }),
+    },
+  ]),
   {
     name: "a response the provider fails",
     apis: ["responses"],
