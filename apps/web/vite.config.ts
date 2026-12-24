@@ -85,12 +85,13 @@ const config = defineConfig({
               priority: 22,
             },
             {
-              // The chat and chat-list routes remember the last open chat with
-              // this tiny helper. Entry-aware grouping otherwise folds it into
-              // a chunk with the settings search index, which a direct chat
-              // load then downloads for nothing.
+              // The chat and chat-list routes remember the last open chat, and
+              // the workspace shell the page Settings was opened from, with
+              // these small helpers. Entry-aware grouping otherwise folds them
+              // into a chunk with the settings search index, which a direct
+              // chat load then downloads for nothing.
               name: "last-session-memory",
-              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]last-session-memory\.tsx?$/,
+              test: /(?:apps[\\/]web[\\/]src[\\/]lib[\\/]settings-return|packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/](?:last-session-memory|reading-place))\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 22,
             },
