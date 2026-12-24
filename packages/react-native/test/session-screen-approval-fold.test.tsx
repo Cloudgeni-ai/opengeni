@@ -165,7 +165,7 @@ const approval = {
   display: { toolName: "send_message", title: "Send Message" },
 };
 
-function Screen() {
+function Screen({ approve = noop, ...screen }: { approve?: unknown } & Record<string, unknown>) {
   const controller = {
     sessionId: "session-a",
     workspaceId: "workspace-a",
@@ -203,7 +203,7 @@ function Screen() {
     },
     attachments: { pickImages: noop, addFiles: noop, attachments: [] },
     approvals: [approval],
-    control: { approve: noop, reject: noop },
+    control: { approve, reject: noop },
     humanInput: { requests: [], respondingRequestId: null, respond: noop },
     goal: { goal: null },
     lineage: { lineage: null },
@@ -218,6 +218,7 @@ function Screen() {
     controller: controller as never,
     renderComposer: (props: { above?: ReactNode }) =>
       createElement("div", { "data-testid": "composer" }, props.above),
+    ...screen,
   } as never);
 }
 
@@ -241,5 +242,82 @@ test("scrolling the conversation folds a waiting approval into a bar that stays"
   await actRun(() => bar!.click());
   await flush();
   expect(button("Decline")).not.toBeNull();
+  await view.unmount();
+});
+
+test("approving with the chat's own sign-in browser asks Google first, then approves", async () => {
+  const calls: string[] = [];
+  const attempt = (revision: number, overrides: object) => ({
+    id: "attempt-1",
+    workspaceId: "workspace-a",
+    providerId: "gmail",
+    ownership: "personal",
+    revision,
+    state: "authorizing",
+    nextAction: { type: "authorize", url: "https://accounts.google.com/consent" },
+    expiresAt: "2030-01-01T00:00:00.000Z",
+    ...overrides,
+  });
+  let allowed = false;
+  const connected: Record<string, unknown> = {
+    getClientConfig: async () => ({ chatConnections: true }),
+    getToolActionReview: async () => ({
+      version: 1,
+      id: "approval-a",
+      status: "pending",
+      title: "Send email",
+      approveLabel: "Send email",
+      availableActions: ["approve", "reject"],
+      effects: [],
+      fields: [],
+      moreFields: 0,
+      reason: "",
+      accessNeeded: {
+        connectionId: "conn-1",
+        providerDomain: "gmailmcp.googleapis.com",
+        scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+      },
+    }),
+    connectTransport: () => ({
+      accounts: async () => [{ id: "conn-1", providerId: "gmail", ownership: "personal" }],
+      pending: async () => [],
+      begin: async () =>
+        attempt(1, {
+          state: "credential_input",
+          nextAction: { type: "credentials", fields: [] },
+        }),
+      advance: async () => attempt(2, {}),
+      get: async () =>
+        allowed ? attempt(3, { state: "complete", nextAction: { type: "none" } }) : attempt(2, {}),
+    }),
+  };
+  const full = new Proxy(connected, {
+    get: (target, key) =>
+      typeof key === "string" && key in target ? target[key] : Reflect.get(client, key),
+  });
+  const view = await renderComponent(
+    createElement(Screen, {
+      client: full,
+      approve: async (id: string) => void calls.push(`approve:${id}`),
+      inChatConnect: {
+        browser: {
+          openAuthSession: async (url: string) => {
+            calls.push(`open:${url}`);
+            allowed = true;
+          },
+        },
+        returnUrl: "https://console.example/return",
+      },
+    }),
+  );
+  await flush();
+  const send = () =>
+    [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
+      each.textContent?.includes("Send email"),
+    );
+  await actRun(() => send()!.click());
+  for (let pass = 0; pass < 60 && calls.length < 2; pass += 1)
+    await actRun(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+  expect(calls).toEqual(["open:https://accounts.google.com/consent", "approve:approval-a"]);
   await view.unmount();
 });
