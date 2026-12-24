@@ -1683,6 +1683,8 @@ a `createDb` handle with `max: 1`, and `probeTimeoutMs` is the probes' timeout
 (2 seconds unless `readinessTimeoutMs` says otherwise). Pass it as
 `http: { readinessPool }` to the worker or `readinessPool` to the API
 dependencies, and close it after they stop. Without it readiness works as before.
+For an API whose requests use another pool, also pass `askShared`, one query on
+that pool: after a replacement, readiness then waits until that pool answers.
 
 ### Temporal transport
 

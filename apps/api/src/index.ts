@@ -30,6 +30,8 @@ import {
   computeSandboxOfEnrollment,
   createDb,
   createReadinessPool,
+  dbSql,
+  type ReadinessPool,
   databasePasswordFileOptions,
   dedicatedDatabasePoolFor,
   observeDatabasePool,
@@ -374,6 +376,8 @@ export async function startApi(options: StartApiOptions = {}) {
   // handle (public). Embedded → scoped to the dedicated schema + the host's RLS
   // strategy.
   const searchPath = dbSearchPath(settings);
+  const observePool = observeDatabasePool(observability, "api");
+  let readinessPool: ReadinessPool | undefined;
   const dbClient = createDb(settings.databaseUrl, {
     serviceName: "api",
     max: settings.apiDatabasePoolMax,
@@ -390,7 +394,12 @@ export async function startApi(options: StartApiOptions = {}) {
     ...databasePasswordFileOptions(settings),
     onCredentialEvent: observeDatabaseCredentialEvents("api", observability),
     // Pool wait shows before requests time out (opengeni_database_pool_*{pool="api"}).
-    poolObserver: observeDatabasePool(observability, "api"),
+    poolObserver: (observation) => {
+      observePool(observation);
+      if (observation.kind === "transaction_admission" && observation.outcome === "completed") {
+        readinessPool?.sharedAnswered();
+      }
+    },
   });
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   let workflowClient: Awaited<ReturnType<typeof createTemporalWorkflowClient>> | undefined;
@@ -513,12 +522,15 @@ export async function startApi(options: StartApiOptions = {}) {
   // this replica can reach a usable database even while every shared
   // connection is busy, and it is replaced when it stops answering
   // (AppDependencies.readinessPool). Opened on first probe.
-  const readinessPool = createReadinessPool(
+  readinessPool = createReadinessPool(
     () =>
       dedicatedDatabasePoolFor(dbClient.db, 1, {
         onCredentialEvent: observeDatabaseCredentialEvents("api-readiness", observability),
       })!,
-    { probeTimeoutMs: READINESS_PROBE_TIMEOUT_MS },
+    {
+      probeTimeoutMs: READINESS_PROBE_TIMEOUT_MS,
+      askShared: () => dbClient.db.execute(dbSql`select 1`),
+    },
   );
   // GitHub webhooks a replica can't record while GitHub waits are kept and
   // recorded in the background, on connections of their own: the processor's

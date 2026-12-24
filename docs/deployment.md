@@ -1241,10 +1241,19 @@ A readiness connection can also stop answering without closing, when a firewall
 drops its flow or a proxy freezes. The API and the workers replace it: the
 probe that times out fails, and the next one checks Postgres on a new
 connection. The first replacement is immediate. Later ones are at least 30
-seconds apart, doubling to 5 minutes while no check passes, so a slow Postgres
-is not given ever more connections and queries. A pod has one readiness
-connection, and for a few seconds around a replacement up to three (the old
-one, its cancel request and the new one).
+seconds apart, doubling to 5 minutes until the stuck check passes, so a slow
+Postgres is not given ever more connections and queries. A pod has one
+readiness connection, and for a few seconds around a replacement up to three
+(the old one, its cancel request and the new one).
+
+The API's runtime connections may have died the same way. After a replacement
+an API pod is therefore ready again only once its runtime pool has finished a
+transaction or answered `select 1`, or once the replaced connection answers
+after all. Until then a probe may ask it again after 8 seconds, then after twice
+as long each time; after one answer it asks nothing more. The pod keeps the
+replaced connection until then, so it can have up to four. A pod whose runtime connections are all silent stays out of the load
+balancer and needs a restart if they stay silent: liveness doesn't check
+Postgres, so nothing restarts it.
 
 After the machine reboots, every service starts at once, and the API and
 workers listen only once Postgres, NATS and Temporal answer. The chart gives

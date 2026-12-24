@@ -10,6 +10,8 @@ export type SilentProxy = {
   url: string;
   /** Every connection open now goes silent; later ones work, unless `all`. */
   silence(all?: boolean): void;
+  /** Silent connections go on, and what was sent meanwhile arrives. */
+  resume(): void;
   /** The database is gone (every connection drops, new ones are refused) or back. */
   setDown(down: boolean): void;
   /** Client connections open now. */
@@ -21,12 +23,18 @@ export type SilentProxy = {
 
 export async function startSilentProxy(databaseUrl: string): Promise<SilentProxy> {
   const target = new URL(databaseUrl);
-  const links = new Set<{ client: Socket; upstream: Socket; silent: boolean }>();
+  const links = new Set<{
+    client: Socket;
+    upstream: Socket;
+    silent: boolean;
+    held: (() => void)[];
+  }>();
   let accepted = 0;
   let silenceAll = false;
   let down = false;
 
-  const server = createServer((client) => {
+  // Half-open: a frozen peer never closes its side when the client closes its own.
+  const server = createServer({ allowHalfOpen: true }, (client) => {
     if (down) {
       client.destroy();
       return;
@@ -36,13 +44,15 @@ export async function startSilentProxy(databaseUrl: string): Promise<SilentProxy
       host: target.hostname,
       port: Number(target.port || 5432),
     });
-    const link = { client, upstream, silent: silenceAll };
+    const link = { client, upstream, silent: silenceAll, held: [] as (() => void)[] };
     links.add(link);
     client.on("data", (chunk: Buffer) => {
-      if (!link.silent) upstream.write(chunk);
+      if (link.silent) link.held.push(() => upstream.write(chunk));
+      else upstream.write(chunk);
     });
     upstream.on("data", (chunk: Buffer) => {
-      if (!link.silent) client.write(chunk);
+      if (link.silent) link.held.push(() => client.write(chunk));
+      else client.write(chunk);
     });
     const close = () => {
       links.delete(link);
@@ -53,6 +63,13 @@ export async function startSilentProxy(databaseUrl: string): Promise<SilentProxy
       socket.on("error", close);
       socket.on("close", close);
     }
+    client.on("end", () => {
+      if (!link.silent) return close();
+      // A socket that is really gone answers the first bytes with a reset, which
+      // the next write reports. One that only said goodbye takes them and stays.
+      client.write("\0");
+      setTimeout(() => client.destroyed || client.write("\0"), 20);
+    });
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -69,6 +86,13 @@ export async function startSilentProxy(databaseUrl: string): Promise<SilentProxy
     silence: (all = false) => {
       silenceAll = all;
       for (const link of links) link.silent = true;
+    },
+    resume: () => {
+      silenceAll = false;
+      for (const link of links) {
+        link.silent = false;
+        for (const deliver of link.held.splice(0)) deliver();
+      }
     },
     setDown: (value) => {
       down = value;
