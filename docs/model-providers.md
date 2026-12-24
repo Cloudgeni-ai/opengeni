@@ -77,18 +77,27 @@ timezone. Stale, unknown or already-reset observations never imply a full pool.
 The control worker reads the same forecast every ten minutes for each pool some
 workspace used in the last day (`sweepSubscriptionPoolNotices`), and keeps one inbox
 notice while the weekly allowance runs out within six hours and stays out for two
-hours or more. It says which accounts, about when they run out, when capacity
-returns and what to do; its first opening also sends one phone push. Workspaces
-with the same set of accounts are one pool, and each person gets one notice per
-pool and refill period. It goes to the people who connected the accounts while they
-can still manage them, otherwise to the organization's owners and admins; for a
-person's own accounts, only to them. The notice changes in place when a time moves
-by at least an hour and a quarter of the time left, says so when the pool has run
-out, and closes when capacity returns or the runout moves more than twelve hours
-away. Five-hour limits alone never open one. A few readings per account rule out
-the pools that cannot run out soon, so only the others cost the two weeks of
-history. `decideSubscriptionPoolNotice` in `packages/subscriptions` holds the
-policy, `opengeni_private.subscription_pool_notices` what was last told.
+hours or more. It says which accounts and workspaces, about when they run out, when
+capacity returns and what to do; its first opening also sends one phone push.
+
+A pool is an exact set of accounts, so workspaces that share most of their accounts are
+different pools in one shortage. Each person gets one notice per shortage: their low
+pools of one provider that share accounts, with the first time any of them runs out. A
+pool that joins later updates the notice without another push. A shortage lasts at most
+until the latest refill among the pools it opened with; what is low after that is a new
+notice, and what is low again before it reopens the old one. A pool's notice goes to the
+people who connected the accounts while they can still manage them, otherwise to the
+organization's owners and admins; for a person's own accounts, only to them. It names
+only workspaces the reader is in and counts the others.
+
+The notice changes in place when a time moves by at least an hour and a quarter of the
+time left, says so when a pool has run out, and closes when capacity returns or the
+runout moves more than twelve hours away. Five-hour limits alone never open one. A few
+readings per account rule out the pools that cannot run out soon, so only the others
+cost the two weeks of history. In `packages/subscriptions`,
+`decideSubscriptionPoolNotice` holds the policy for a pool and
+`planSubscriptionShortages` how pools become shortages;
+`opengeni_private.subscription_pool_notices` holds what each person was last told.
 
 `subscription_usage_readings` retains original endpoint/header observations in
 the private schema, including organization Codex inspection without changing
