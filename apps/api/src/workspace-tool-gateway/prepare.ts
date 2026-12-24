@@ -1059,6 +1059,10 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
     close: prepared.close,
     unreachable: prepared.unreachableMcpServers,
     connectedAccount,
+    accountName: (serverId) =>
+      serverId === PERSONAL_GITHUB_TOOLS_SERVER_ID
+        ? (personalGitHub?.login ?? null)
+        : (accountBindings.find((binding) => binding.serverId === serverId)?.accountLabel ?? null),
     review: async (identity, args) => {
       const server = prepared.mcpServers.find(
         (candidate) => (candidate as { registryId?: unknown }).registryId === identity.serverId,

@@ -329,6 +329,7 @@ export function toolReviewFields(
             "/to",
             "/cc",
             "/bcc",
+            "/replyTo",
             "/subject",
             "/body",
             "/textBody",

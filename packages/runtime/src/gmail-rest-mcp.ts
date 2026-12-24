@@ -232,18 +232,25 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         parsed.attachments.length > 100
       )
         throw new GmailRestInputError("Email exceeds the review size limit");
-      const headers = headerMap(
-        parsed.headers.map((header) => ({ name: header.originalKey, value: header.value })),
-      );
       const clean = (value: string) =>
         value.replaceAll("\u0000", "").replace(/\p{Surrogate}/gu, "�");
+      // Every line of a repeated header, so the card never leaves an address out.
+      const addresses = (name: string) =>
+        clean(
+          parsed.headers
+            .filter((header) => header.key === name && header.value.trim() !== "")
+            .map((header) => header.value)
+            .join(", "),
+        );
+      const replyTo = addresses("reply-to");
       return {
         protectedFields: ["raw"],
         email: {
-          from: clean(headers.from ?? ""),
-          to: clean(headers.to ?? ""),
-          cc: clean(headers.cc ?? ""),
-          bcc: clean(headers.bcc ?? ""),
+          from: addresses("from"),
+          to: addresses("to"),
+          cc: addresses("cc"),
+          bcc: addresses("bcc"),
+          ...(replyTo ? { replyTo } : {}),
           subject: clean(parsed.subject ?? ""),
           textBody: clean(parsed.text ?? ""),
           htmlBody: clean(parsed.html ?? ""),

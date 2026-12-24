@@ -28,6 +28,30 @@ export function githubBrowserGrantClaims(
   };
 }
 
+/**
+ * On a managed deployment, the Opengeni person who asked for this link. Only
+ * they can finish it: opened by someone else, it would connect that person's
+ * GitHub to the starter's workspace. API keys, services and external users
+ * carry no claim, and a state from before this claim is honoured for its
+ * normal ten minutes.
+ */
+export function githubStarterClaims(
+  settings: Pick<Settings, "productAccessMode">,
+  grant: Pick<AccessGrant, "subjectId">,
+): Record<string, unknown> {
+  return settings.productAccessMode === "managed" && grant.subjectId.startsWith("user:")
+    ? { starterSubjectId: grant.subjectId }
+    : {};
+}
+
+/** Whether the signed-in person may continue this link. */
+export function githubStarterAccepted(
+  payload: GitHubSignedStatePayload,
+  signedInSubjectId: string,
+): boolean {
+  return payload.starterSubjectId === undefined || payload.starterSubjectId === signedInSubjectId;
+}
+
 export function continuedGitHubBrowserGrantClaims(
   payload: GitHubSignedStatePayload,
 ): Record<string, unknown> {
@@ -41,6 +65,9 @@ export function continuedGitHubBrowserGrantClaims(
       : {};
   return {
     ...browserGrant,
+    ...(payload.starterSubjectId === undefined
+      ? {}
+      : { starterSubjectId: payload.starterSubjectId }),
     ...(typeof payload.returnPath === "string" ? { returnPath: payload.returnPath } : {}),
   };
 }

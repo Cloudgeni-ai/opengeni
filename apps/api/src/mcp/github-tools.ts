@@ -18,7 +18,11 @@ import {
   listWorkspaceGitHubInstallationBindings,
   listWorkspaceGitHubRepositories,
 } from "../github-access";
-import { githubBrowserBaseUrl, githubBrowserGrantClaims } from "../github-browser-flow";
+import {
+  githubBrowserBaseUrl,
+  githubBrowserGrantClaims,
+  githubStarterClaims,
+} from "../github-browser-flow";
 import {
   canonicalPersonalGitHubConnection,
   listPersonalGitHubConnections,
@@ -294,6 +298,7 @@ export function registerGitHubConnectTool(
               workspaceId: grant.workspaceId,
               intent: "installation_authority",
               ...githubBrowserGrantClaims(settings, grant),
+              ...githubStarterClaims(settings, grant),
             })
           : null;
       const connectUrl = state

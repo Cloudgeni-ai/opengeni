@@ -537,10 +537,10 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
         ? request.target.identity
         : (await input.workspaceTools.$resolve!(request.target, { signal, ...context })).entry
             .identity;
-    const describe = async (identity: ToolGatewayIdentity) =>
+    const describe = async (identity: ToolGatewayIdentity, withReview = true) =>
       await hostJson<ToolGatewaySiteConsentResponse>(
         "site-consent",
-        { identity, arguments: request.arguments, ...site },
+        { identity, ...(withReview ? { arguments: request.arguments } : {}), ...site },
         signal,
       );
     const consent = await describe(declared);
@@ -591,6 +591,22 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
       identityKey(chosen) === identityKey(preselected)
         ? preselectedTool
         : await resolveRoute(chosen);
+    // The person chose an account by name. When another one was connected in the
+    // meantime, `tool` may already be that one: show it and ask again.
+    const shown = consent.accounts.find(
+      (account) => identityKey(account.identity) === identityKey(chosen),
+    );
+    if (shown) {
+      const now = (await describe(chosen, false)).accounts.find(
+        (account) => identityKey(account.identity) === identityKey(chosen),
+      );
+      if (
+        now?.connectionId !== shown.connectionId ||
+        now?.account !== shown.account ||
+        now?.connectionGeneration !== shown.connectionGeneration
+      )
+        return await invokeWithConsent(request, signal, code);
+    }
     const routed: ToolGatewayInvokeRequest = {
       target: { identity: chosen },
       operationId: request.operationId,

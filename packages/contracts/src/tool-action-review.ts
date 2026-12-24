@@ -64,6 +64,8 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
           to: z.string().max(32768),
           cc: z.string().max(32768),
           bcc: z.string().max(32768),
+          /** Where replies go instead of `from`; absent when the message names nobody. */
+          replyTo: z.string().max(32768).optional(),
           subject: z.string().max(32768),
           textBody: z.string().max(262144),
           htmlBody: z.string().max(262144),

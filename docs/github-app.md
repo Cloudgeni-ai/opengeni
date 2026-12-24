@@ -235,6 +235,11 @@ starts a durable attempt and mints the authorization link at that moment, and
 host lives outside the repository menu, because the menu closes when the
 authorization popup takes focus.
 
+On a managed deployment, only the person who asked for a link can finish it. A
+colleague who opens it gets a 403 page, and nothing is connected; they need to
+start their own. Links requested with an API key, by a service or for an external
+user name no person, so the product that requested one decides who may use it.
+
 The browser-navigation routes (`/github/connect`, `/github/setup`,
 `/github/install/callback`, `/github/oauth/callback`,
 `/github/installations/select`, installation `configure`, and the manifest

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 
 import { MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION } from "@opengeni/capabilities";
 import {
@@ -46,6 +47,7 @@ import {
 
 const STATE_SECRET = "oauth-browser-binding-state-secret";
 const PUBLIC_BASE_URL = "https://app.example.test";
+const AUTH_SECRET = "oauth-browser-binding-auth-secret";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -142,6 +144,11 @@ function buildApp(
     documentIndexer: { indexDocument: noop },
     getDocumentServices: () => ({}) as never,
     managedAuth: {
+      // What a native app credential resolves through.
+      $context: Promise.resolve({
+        secret: AUTH_SECRET,
+        authCookies: { sessionToken: { name: "session" } },
+      }),
       api: {
         getSession: async ({ headers }: { headers: Headers }) => {
           // The session cookie is the first one; a browser may hold others.
@@ -899,6 +906,23 @@ const SLACK_FLOW: ConsentFlow = {
 
 const DESKTOP_HEADERS = { [OPENGENI_DESKTOP_APP_HEADER]: "macos" };
 
+/** How each installed app starts a connect: the desktop window's cookie, or the mobile app's own credential. */
+const INSTALLED_APPS = [
+  { app: "desktop", headers: (_human: ManagedHuman) => DESKTOP_HEADERS },
+  {
+    app: "mobile",
+    headers: (human: ManagedHuman) => {
+      const token = crypto.randomUUID().replaceAll("-", "");
+      const signature = createHmac("sha256", AUTH_SECRET).update(token, "utf8").digest("base64");
+      authSessionBySessionCookie.set(
+        `session=${encodeURIComponent(`${token}.${signature}`)}`,
+        authSessionBySessionCookie.get(human.cookie)!,
+      );
+      return { cookie: "", authorization: `Bearer ogapp_${token}` };
+    },
+  },
+] as const;
+
 async function postAs(
   app: Hono,
   human: ManagedHuman,
@@ -1032,26 +1056,29 @@ for (const flow of [FIKEN_FLOW, SLACK_FLOW])
         expect(await connectionCount(human)).toBe(1);
       });
 
-      test("started in the desktop app, a signed-out browser signs in and then finishes", async () => {
-        if (!shared) return;
-        const human = await provisionManagedHuman();
-        const someoneElse = await provisionManagedHuman();
-        const { app, providerCalls } = flow.fixture();
-        const started = await startConsent(flow, through, app, human, DESKTOP_HEADERS);
-        expect(started.setCookie ?? "").not.toContain(OAUTH_BROWSER_BINDING_COOKIE);
-        const signIn = await redirectOf(callBack(app, flow.callbackPath, started.state));
-        expect(signIn.pathname).toBe("/connect-continue");
-        const resume = oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL);
-        expect(resume).not.toBeNull();
-        const refused = await redirectOf(
-          app.request(resume!, { headers: { cookie: someoneElse.cookie } }),
-        );
-        expect(refused.searchParams.get("reason")).toBe("browser_mismatch");
-        expect(providerCalls).toEqual([]);
-        expect(await connectionCount(human)).toBe(0);
-        await redirectOf(app.request(resume!, { headers: { cookie: human.cookie } }));
-        expect(await connectionCount(human)).toBe(1);
-      });
+      test.each(INSTALLED_APPS)(
+        "started in the $app app, a signed-out browser signs in and then finishes",
+        async (installed) => {
+          if (!shared) return;
+          const human = await provisionManagedHuman();
+          const someoneElse = await provisionManagedHuman();
+          const { app, providerCalls } = flow.fixture();
+          const started = await startConsent(flow, through, app, human, installed.headers(human));
+          expect(started.setCookie ?? "").not.toContain(OAUTH_BROWSER_BINDING_COOKIE);
+          const signIn = await redirectOf(callBack(app, flow.callbackPath, started.state));
+          expect(signIn.pathname).toBe("/connect-continue");
+          const resume = oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL);
+          expect(resume).not.toBeNull();
+          const refused = await redirectOf(
+            app.request(resume!, { headers: { cookie: someoneElse.cookie } }),
+          );
+          expect(refused.searchParams.get("reason")).toBe("browser_mismatch");
+          expect(providerCalls).toEqual([]);
+          expect(await connectionCount(human)).toBe(0);
+          await redirectOf(app.request(resume!, { headers: { cookie: human.cookie } }));
+          expect(await connectionCount(human)).toBe(1);
+        },
+      );
 
       test("a cancelled consent in a signed-out browser says so and can start again", async () => {
         if (!shared) return;
@@ -1236,22 +1263,24 @@ describe.each(SOCIAL_FLOWS)("$name is bound to the person who started it", (flow
       expect(owner.location.searchParams.get("reason")).toBeNull();
       expect(await savedAccounts(human)).toBe(1);
 
-      const desktop = await start(DESKTOP_HEADERS);
-      const signIn = await redirectOf(callBack(app, callbackPath, desktop.state));
-      expect(signIn.pathname).toBe("/connect-continue");
-      expect(oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL)).not.toBeNull();
-      const cancelled = await redirectOf(
-        app.request(
-          `${PUBLIC_BASE_URL}${callbackPath}?${new URLSearchParams({ error: "access_denied", state: desktop.state })}`,
-        ),
-      );
-      expect(cancelled.searchParams.get("reason")).toBe("access_denied");
-      const resumed = await finishAsHandler(desktop.state, {
-        bindingDigests: [],
-        signedInSubjectId: human.subjectId,
-      });
-      expect(resumed.location.searchParams.get("reason")).toBeNull();
-      expect(resumed.calls.length).toBeGreaterThan(0);
+      for (const installed of INSTALLED_APPS) {
+        const outside = await start(installed.headers(human));
+        const signIn = await redirectOf(callBack(app, callbackPath, outside.state));
+        expect(signIn.pathname).toBe("/connect-continue");
+        expect(oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL)).not.toBeNull();
+        const cancelled = await redirectOf(
+          app.request(
+            `${PUBLIC_BASE_URL}${callbackPath}?${new URLSearchParams({ error: "access_denied", state: outside.state })}`,
+          ),
+        );
+        expect(cancelled.searchParams.get("reason")).toBe("access_denied");
+        const resumed = await finishAsHandler(outside.state, {
+          bindingDigests: [],
+          signedInSubjectId: human.subjectId,
+        });
+        expect(resumed.location.searchParams.get("reason")).toBeNull();
+        expect(resumed.calls.length).toBeGreaterThan(0);
+      }
 
       // A console on another origin than the API gets the browser back.
       const webBaseUrl = "https://console.example.test";
@@ -1399,26 +1428,29 @@ describe("the GitHub App connection is bound to the person who started it", () =
     expect(await linkedInstallations(human)).toBe(1);
   });
 
-  test("started in the desktop app, a signed-out browser signs in and then finishes", async () => {
-    if (!shared) return;
-    const human = await provisionManagedHuman();
-    const someoneElse = await provisionManagedHuman();
-    const { app, providerCalls } = githubFixture();
-    const started = await startAttempt(app, human, "github-app", DESKTOP_HEADERS);
-    const signIn = await redirectOf(callBack(app, callbackPath, started.state));
-    expect(signIn.pathname).toBe("/connect-continue");
-    const resume = oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL);
-    const cancelled = await app.request(
-      `${PUBLIC_BASE_URL}${callbackPath}?${new URLSearchParams({ error: "access_denied", state: started.state })}`,
-    );
-    expect(await cancelled.text()).toContain("GitHub connection cancelled");
-    await expectRefusalPage(
-      await app.request(resume!, { headers: { cookie: someoneElse.cookie } }),
-    );
-    expect(providerCalls).toEqual([]);
-    await redirectOf(app.request(resume!, { headers: { cookie: human.cookie } }));
-    expect(providerCalls).toEqual(["discover"]);
-  });
+  test.each(INSTALLED_APPS)(
+    "started in the $app app, a signed-out browser signs in and then finishes",
+    async (installed) => {
+      if (!shared) return;
+      const human = await provisionManagedHuman();
+      const someoneElse = await provisionManagedHuman();
+      const { app, providerCalls } = githubFixture();
+      const started = await startAttempt(app, human, "github-app", installed.headers(human));
+      const signIn = await redirectOf(callBack(app, callbackPath, started.state));
+      expect(signIn.pathname).toBe("/connect-continue");
+      const resume = oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL);
+      const cancelled = await app.request(
+        `${PUBLIC_BASE_URL}${callbackPath}?${new URLSearchParams({ error: "access_denied", state: started.state })}`,
+      );
+      expect(await cancelled.text()).toContain("GitHub connection cancelled");
+      await expectRefusalPage(
+        await app.request(resume!, { headers: { cookie: someoneElse.cookie } }),
+      );
+      expect(providerCalls).toEqual([]);
+      await redirectOf(app.request(resume!, { headers: { cookie: human.cookie } }));
+      expect(providerCalls).toEqual(["discover"]);
+    },
+  );
 
   test("a consent started before this check existed still finishes", async () => {
     if (!shared) return;
@@ -1438,5 +1470,86 @@ describe("the GitHub App connection is bound to the person who started it", () =
       where id = ${started.attemptId}`;
     await redirectOf(callBack(app, callbackPath, state));
     expect(providerCalls).toEqual(["discover"]);
+  });
+
+  describe("through a link from the GitHub page or an agent", () => {
+    const cookiesOf = (human: ManagedHuman, response: Response) =>
+      `${human.cookie}; ${response.headers.get("set-cookie")!.split(";", 1)[0]}`;
+    /** Opens the link signed in as `human`, up to the answer to GitHub's first consent. */
+    async function openLink(app: Hono, human: ManagedHuman, state: string) {
+      const base = `${PUBLIC_BASE_URL}/v1/workspaces/${human.personalWorkspaceId}/github`;
+      const opened = await app.request(`${base}/connect?state=${encodeURIComponent(state)}`, {
+        headers: { cookie: human.cookie },
+      });
+      const consent = await redirectOf(opened);
+      return await callBack(
+        app,
+        callbackPath,
+        consent.searchParams.get("state")!,
+        cookiesOf(human, opened),
+      );
+    }
+    async function linkFor(app: Hono, human: ManagedHuman) {
+      const page = await app.request(
+        `${PUBLIC_BASE_URL}/v1/workspaces/${human.personalWorkspaceId}/github/app`,
+        { headers: { cookie: human.cookie } },
+      );
+      const { installUrl } = (await page.json()) as { installUrl: string };
+      return new URL(installUrl).searchParams.get("state")!;
+    }
+
+    test("the person who asked for it finishes it", async () => {
+      if (!shared) return;
+      const human = await provisionManagedHuman();
+      const { app, installationId, providerCalls } = githubFixture();
+      const state = await linkFor(app, human);
+      expect(readSignedState(state, "test")).toMatchObject({ starterSubjectId: human.subjectId });
+      const chooser = await openLink(app, human, state);
+      expect(chooser.status).toBe(200);
+      const selection = (await chooser.text()).match(/name="state" value="([^"]+)"/)![1]!;
+      const selected = await app.request(
+        `${PUBLIC_BASE_URL}/v1/workspaces/${human.personalWorkspaceId}/github/installations/select?${new URLSearchParams({ state: selection, installation_id: String(installationId) })}`,
+        { headers: { cookie: cookiesOf(human, chooser) } },
+      );
+      const bindState = (await redirectOf(selected)).searchParams.get("state")!;
+      expect(readSignedState(bindState, "test")).toMatchObject({
+        starterSubjectId: human.subjectId,
+      });
+      await callBack(app, callbackPath, bindState, cookiesOf(human, selected));
+      expect(providerCalls).toEqual(["discover", "bind"]);
+      expect(await linkedInstallations(human)).toBe(1);
+    });
+
+    test("someone else is told who can finish it, and nothing is listed or linked", async () => {
+      if (!shared) return;
+      const human = await provisionManagedHuman();
+      const someoneElse = await provisionManagedHuman();
+      const { app, providerCalls } = githubFixture();
+      const refused = await openLink(
+        app,
+        human,
+        createSignedState("test", {
+          ...readSignedState(await linkFor(app, human), "test"),
+          starterSubjectId: someoneElse.subjectId,
+        }),
+      );
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).toContain("This connection was started by someone else");
+      expect(providerCalls).toEqual([]);
+      expect(await linkedInstallations(human)).toBe(0);
+    });
+
+    test("a link made before this check existed still works", async () => {
+      if (!shared) return;
+      const human = await provisionManagedHuman();
+      const { app, providerCalls } = githubFixture();
+      const { starterSubjectId: _starter, ...earlier } = readSignedState(
+        await linkFor(app, human),
+        "test",
+      ) as Record<string, unknown>;
+      const chooser = await openLink(app, human, createSignedState("test", earlier));
+      expect(chooser.status).toBe(200);
+      expect(providerCalls).toEqual(["discover"]);
+    });
   });
 });

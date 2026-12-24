@@ -36,6 +36,32 @@ test("each plain reading still opens its exact structure in Details", () => {
   );
 });
 
+test("an email that sends replies elsewhere shows where", () => {
+  const emailRows = (replyTo?: string) =>
+    toolReviewFields(
+      { draftId: "d-1" },
+      {
+        kind: "gmail",
+        email: {
+          from: "ola@example.com",
+          to: "kari@example.com",
+          cc: "",
+          bcc: "",
+          ...(replyTo ? { replyTo } : {}),
+          subject: "Invoice",
+          textBody: "Hi",
+          htmlBody: "",
+          contentSha256: "0".repeat(64),
+          attachments: [],
+        },
+      },
+    )
+      .fields.filter((field) => field.path === "/$email/replyTo")
+      .map((field) => field.preview);
+  expect(emailRows("other@example.com")).toEqual(["other@example.com"]);
+  expect(emailRows()).toEqual([]);
+});
+
 test("an email whose HTML part says something else shows both parts", () => {
   const email = (textBody: string, htmlBody: string) =>
     toolReviewFields(

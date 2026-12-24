@@ -921,6 +921,37 @@ describe("Gmail review snapshots", () => {
     ).rejects.toThrow();
     expect(gets).toBe(2);
   });
+  test("a review names every address, also from a repeated header, and where replies go", async () => {
+    const review = async (...lines: string[]) => {
+      const bytes = Buffer.from([...lines, "Subject: Review this draft", "", "Hello"].join("\r\n"));
+      const server = make(async () =>
+        Response.json({ id: "draft-1", message: { raw: b64(bytes) } }),
+      );
+      return (
+        await server.reviewContext("send_draft", {
+          draftId: "draft-1",
+          expectedContentSha256: digest(bytes),
+        })
+      ).email!;
+    };
+    expect(
+      await review(
+        "From: owner@example.test",
+        "To: first@example.test",
+        "To: second@example.test",
+        "Cc: third@example.test",
+        "Cc: fourth@example.test",
+        "Reply-To: elsewhere@example.test",
+      ),
+    ).toMatchObject({
+      to: "first@example.test, second@example.test",
+      cc: "third@example.test, fourth@example.test",
+      replyTo: "elsewhere@example.test",
+    });
+    expect(await review("From: owner@example.test", "To: first@example.test")).not.toHaveProperty(
+      "replyTo",
+    );
+  });
 });
 
 describe("Gmail lightweight selection and truthful results", () => {

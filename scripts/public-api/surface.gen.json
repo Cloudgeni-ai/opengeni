@@ -12060,6 +12060,20 @@
     },
     {
       "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/tools/approval-review",
+      "sdk": [
+        "createSiteToolBridge"
+      ],
+      "request": [],
+      "response": [
+        "ToolGatewaySiteConsentResponse",
+        "ToolGatewaySiteReadinessResponse",
+        "ToolGatewaySiteSetupResponse",
+        "ToolGatewayTargetApprovalResponse"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/v1/workspaces/:workspaceId/tools/approvals",
       "sdk": [
         "OpenGeniToolsClient.forWorkspace",
@@ -37104,6 +37118,15 @@
         "$.operationId": "string!"
       }
     },
+    "ToolGatewayApprovalReviewRequest": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.identity": "ref(AttemptToolIdentity)!"
+      }
+    },
     "ToolGatewayCallResponse": {
       "io": [
         "output"
@@ -37656,6 +37679,7 @@
         "$": "object",
         "$.account": "string!",
         "$.capabilityId": "string? null",
+        "$.connectionGeneration": "integer?",
         "$.connectionId": "string?",
         "$.connector": "string!",
         "$.identity": "ref(AttemptToolIdentity)!",
@@ -37690,6 +37714,7 @@
         "$.email.bcc": "string!",
         "$.email.cc": "string!",
         "$.email.from": "string!",
+        "$.email.replyTo": "string?",
         "$.email.subject": "string!",
         "$.email.to": "string!",
         "$.kind": "enum!=[\"\\\"generic\\\"\",\"\\\"gmail\\\"\"]"
@@ -37785,8 +37810,7 @@
       ],
       "shape": {
         "$": "union=[\"0\",\"1\"]",
-        "$|0": "object",
-        "$|0.identity": "ref(AttemptToolIdentity)!",
+        "$|0": "ref(ToolGatewayApprovalReviewRequest)",
         "$|1": "object",
         "$|1.path": "array!",
         "$|1.path[]": "string"

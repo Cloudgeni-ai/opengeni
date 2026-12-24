@@ -71,6 +71,8 @@ import {
   githubBrowserGrantClaims,
   githubBrowserGrantFromState,
   githubSessionReturnPath,
+  githubStarterAccepted,
+  githubStarterClaims,
 } from "../github-browser-flow";
 import {
   githubBindingStatus,
@@ -224,6 +226,7 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
             intent: "installation_authority",
             ...(returnPath ? { returnPath } : {}),
             ...githubBrowserGrantClaims(settings, grant),
+            ...githubStarterClaims(settings, grant),
           })
         : null;
     const connectUrl = connectState
@@ -1094,6 +1097,12 @@ async function requireGitHubManageGrant(
   try {
     const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "github:manage");
     requireLegacyOAuthActor(access);
+    if (!githubStarterAccepted(expectedState, access.grant.subjectId))
+      throw new GitHubBrowserFailure(
+        403,
+        "This GitHub link was started by another person",
+        "browser_mismatch",
+      );
     return integrationCommitGrant(access, ["github:manage"], {
       settings: deps.settings,
       authorizationHeader: c.req.header("authorization"),

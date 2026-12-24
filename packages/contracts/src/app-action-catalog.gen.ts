@@ -8614,6 +8614,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "connections:write"
   },
   {
+    "id": "POST /v1/workspaces/:workspaceId/tools/approval-review",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/tools/approval-review",
+    "request": [],
+    "response": [
+      "ToolGatewaySiteConsentResponse",
+      "ToolGatewaySiteReadinessResponse",
+      "ToolGatewaySiteSetupResponse",
+      "ToolGatewayTargetApprovalResponse"
+    ],
+    "permission": "workspace:read",
+    "secretFields": [
+      "response.approvalToken"
+    ]
+  },
+  {
     "id": "POST /v1/workspaces/:workspaceId/tools/approvals",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/tools/approvals",

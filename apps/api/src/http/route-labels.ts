@@ -155,7 +155,7 @@ const routeLabelPatterns: Array<{
   },
   {
     pattern:
-      /^\/v1\/workspaces\/[^/]+\/tools\/(resolve|invoke|target-approvals|manifest|readiness|site-consent|site-allowances\/reset)$/,
+      /^\/v1\/workspaces\/[^/]+\/tools\/(resolve|invoke|approval-review|target-approvals|manifest|readiness|site-setup|site-consent|site-allowances\/reset)$/,
     label: (match) => `/v1/workspaces/:workspaceId/tools/${match[1]}`,
   },
   {
