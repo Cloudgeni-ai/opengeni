@@ -525,6 +525,7 @@ export type {
   HumanInputResponse,
   HumanInputSecretAnswer,
   HumanInputSecretAnswerResult,
+  HumanInputNewSecretsVault,
   HumanInputSecretSaveTo,
   HumanInputSecretSpec,
   GeneratePasswordSpec,

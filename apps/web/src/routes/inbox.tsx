@@ -14,6 +14,7 @@ import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui
 import {
   notificationPlainText,
   parseNotificationText,
+  secretAnswerRefusalText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
 import { useNavigate } from "@tanstack/react-router";
@@ -1090,7 +1091,9 @@ function AnswerDialog({
         description: item.sessionTitle ?? undefined,
       });
     } catch (error) {
-      const message = userErrorText(error, "Couldn't send your answer. Try again.");
+      const message =
+        secretAnswerRefusalText(error) ??
+        userErrorText(error, "Couldn't send your answer. Try again.");
       setSubmitError(message);
       if (!mounted.current) {
         toast.error(message, { description: item.sessionTitle ?? undefined });
