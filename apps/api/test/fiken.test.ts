@@ -25,6 +25,7 @@ import {
 } from "@opengeni/db";
 import { createSignedState } from "@opengeni/github";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
 import {
@@ -33,6 +34,8 @@ import {
   resolveFikenConnectionForTool,
   verifyFikenApiToken,
 } from "../src/integrations/fiken";
+
+answerPublicDns("fiken.no");
 
 const DELEGATION_SECRET = randomBytes(32).toString("hex");
 const ENCRYPTION_KEY = randomBytes(32).toString("base64");

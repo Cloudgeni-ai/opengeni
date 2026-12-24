@@ -14,6 +14,7 @@ import {
   Pressable,
   ScrollView,
   Share,
+  StatusBar,
   Text,
   View,
   useWindowDimensions,
@@ -65,6 +66,9 @@ async function shareImage(image: NativeViewerImage): Promise<void> {
   await Share.share(Platform.OS === "ios" ? { url: file.uri } : { message: image.url });
 }
 
+/** Behind white marks: seen on the dark backdrop and over a light image. */
+const CHROME = "rgba(58,58,60,0.86)";
+
 function ChromeButton(props: {
   icon: NativeIconName;
   label: string;
@@ -84,7 +88,7 @@ function ChromeButton(props: {
         borderRadius: 20,
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: pressed ? "rgba(255,255,255,0.24)" : "rgba(255,255,255,0.14)",
+        backgroundColor: pressed ? "rgba(99,99,102,0.94)" : CHROME,
       })}
     >
       {props.busy ? (
@@ -220,6 +224,7 @@ export function NativeImageViewer(props: {
       statusBarTranslucent
       onRequestClose={props.onClose}
     >
+      {props.visible ? <StatusBar barStyle="light-content" /> : null}
       <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.96)" }}>
         <FlatList
           ref={list}
@@ -262,7 +267,16 @@ export function NativeImageViewer(props: {
           {count > 1 ? (
             <Text
               accessibilityRole="text"
-              style={{ color: "rgba(255,255,255,0.86)", fontSize: 15, fontWeight: "600" }}
+              style={{
+                color: "#ffffff",
+                fontSize: 15,
+                fontWeight: "600",
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+                borderRadius: 16,
+                overflow: "hidden",
+                backgroundColor: CHROME,
+              }}
             >
               {labels.position(index, count)}
             </Text>
@@ -288,7 +302,7 @@ export function NativeImageViewer(props: {
                 paddingVertical: 8,
                 borderRadius: 12,
                 overflow: "hidden",
-                backgroundColor: "rgba(255,255,255,0.16)",
+                backgroundColor: CHROME,
               }}
             >
               {problem}

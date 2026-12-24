@@ -267,13 +267,23 @@ fn materialize_executable(path: &Path, expected: &[u8], digest: &[u8; 32]) -> Pl
     let mut temporary = path.as_os_str().to_os_string();
     temporary.push(format!(".new.{}", std::process::id()));
     let temporary = PathBuf::from(temporary);
-    std::fs::write(&temporary, expected)
-        .map_err(|error| PlatformError::from_io("write embedded runtime helper", &error))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o700))
-            .map_err(|error| PlatformError::from_io("secure embedded runtime helper", &error))?;
+    // Flushed before the rename: a power loss must not leave a damaged helper
+    // under the final name, where the digest check refuses it for good.
+    let staged = std::fs::File::create(&temporary).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, expected)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        }
+        file.sync_all()
+    });
+    if let Err(error) = staged {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(PlatformError::from_io(
+            "write embedded runtime helper",
+            &error,
+        ));
     }
     if let Err(error) = std::fs::rename(&temporary, path) {
         let _ = std::fs::remove_file(&temporary);

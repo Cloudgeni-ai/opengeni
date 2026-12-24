@@ -155,7 +155,13 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // property names stay in the bundle: about 68 KB raw (18 KB gzip) here and
     // on the new-chat page, while the first load every page shares is 42 KB raw
     // (13 KB gzip) smaller.
-    measured: { raw: 5_499_780, gzip: 1_604_165, files: 153 },
+    // 24 Dec 2026: the workspace's own archive time and "Never archive
+    // automatically" in the chat's menus: about 5 KB of code. They also shift
+    // the entry-aware split, which brings a few small meeting and dictation
+    // helpers and longer import lists: in all about 25 KB raw (10 KB gzip) and
+    // three files here and on the new-chat page, on main's 5.48 MB and 5.82 MB
+    // raw then.
+    measured: { raw: 5_501_129, gzip: 1_605_542, files: 156 },
   },
   {
     name: "new chat in a workspace",
@@ -169,7 +175,8 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 23 Dec 2026: a person's own shortcuts. Their code joins chunks this page
     // already had, but shifts how entry-aware splitting groups the transcript's
     // Markdown and motion code: two files more than main's 176, bytes unchanged.
-    measured: { raw: 5_813_111, gzip: 1_707_708, files: 178 },
+    // 24 Dec 2026: as chat opened directly, "Never archive automatically".
+    measured: { raw: 5_848_811, gzip: 1_719_218, files: 178 },
   },
   {
     name: "sign-in page",
@@ -218,7 +225,10 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 19 Dec 2026: the clearer run controls; against main's 2.98 MB raw
     // (838.9 KB gzip, 107 files) then it adds about 19 KB raw (7.1 KB gzip)
     // and two files, which left its gzip headroom.
-    measured: { raw: 2_829_863, gzip: 782_009, files: 100 },
+    // 24 Dec 2026: decision cards. The card screens load on demand; their words
+    // and what the inbox count needs join shared chunks: about 20 KB raw (7 KB
+    // gzip) and four files, on main's 2.84 MB raw (785 KB gzip, 97 files) then.
+    measured: { raw: 2_861_605, gzip: 792_035, files: 101 },
   },
 ];
 

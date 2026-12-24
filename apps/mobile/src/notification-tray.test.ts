@@ -43,6 +43,7 @@ mock.module("@/push-registration", () => ({
 }));
 
 const {
+  actOnNotification,
   keptForChatOnScreen,
   noteChatOnScreen,
   notifyUnsentMessage,
@@ -211,4 +212,32 @@ test("a message not sent is named after its chat", async () => {
   ]);
   // Only ids, never the message's text.
   expect(posted[0]!.data).toEqual({ ...target, unsent: true });
+});
+
+test("Approve on a notification opens the app when that email was changed there and not sent", async () => {
+  const sent: unknown[] = [];
+  const client = {
+    listInbox: async () => ({
+      items: [{ sessionId: "chat", workspaceId: "team", kind: "approval", sourceKey: "email" }],
+    }),
+    getToolActionReview: async () => ({ id: "email" }),
+    sendApprovalDecision: async (...decision: unknown[]) => void sent.push(decision[2]),
+  } as unknown as Parameters<typeof actOnNotification>[0];
+  const press = (action: string, unsent?: Parameters<typeof actOnNotification>[4]) =>
+    actOnNotification(client, { sessionId: "chat" } as PushData, action, undefined, unsent);
+  const changed = () => ({
+    ok: true as const,
+    edits: { actionDigest: "digest", fields: { body: [{ text: "Mine" }] } },
+  });
+  const unusable = () => ({ ok: false as const, problem: { code: "no_recipient" as const } });
+  expect(await press("og.approve", changed)).toBe(false);
+  expect(await press("og.approve", unusable)).toBe(false);
+  expect(sent).toEqual([]);
+  // Declining needs no version, and an email nobody changed is approved in place.
+  expect(await press("og.deny", changed)).toBe(true);
+  expect(await press("og.approve")).toBe(true);
+  expect(sent).toEqual([
+    { approvalId: "email", decision: "reject" },
+    { approvalId: "email", decision: "approve" },
+  ]);
 });

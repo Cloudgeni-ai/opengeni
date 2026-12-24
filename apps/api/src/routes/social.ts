@@ -31,7 +31,7 @@ import {
   requireLegacyOAuthActor,
 } from "../connection-ownership";
 import type { ApiRouteDeps } from "@opengeni/core";
-import { boundedLimit } from "../http/common";
+import { boundedLimit, isStorableDate } from "../http/common";
 import { completeSocialOAuthCallback, startSocialOAuth } from "../integrations/social-oauth";
 import {
   oauthBrowserBindingForStart,
@@ -208,6 +208,12 @@ export function registerSocialRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (!connection) throw new HTTPException(404, { message: "social connection not found" });
     if (connection.ownership !== "personal")
       await requireWorkspaceSettingsGrant(c, deps, workspaceId);
+    const publishedAt = new Date(payload.publishedAt);
+    if (!isStorableDate(publishedAt)) {
+      throw new HTTPException(422, {
+        message: "publishedAt must be an ISO date-time in the years 0001 to 9999",
+      });
+    }
     try {
       return c.json(
         await createSocialPost(db, {
@@ -219,7 +225,7 @@ export function registerSocialRoutes(app: Hono, deps: ApiRouteDeps): void {
           url: payload.url ?? null,
           authorHandle: payload.authorHandle ?? null,
           text: payload.text,
-          publishedAt: new Date(payload.publishedAt),
+          publishedAt,
           metrics: payload.metrics,
           raw: payload.raw,
         }),
@@ -236,8 +242,10 @@ function parseSince(raw: string | undefined): Date | undefined {
     return undefined;
   }
   const since = new Date(raw);
-  if (Number.isNaN(since.getTime())) {
-    throw new HTTPException(422, { message: "since must be an ISO date-time" });
+  if (!isStorableDate(since)) {
+    throw new HTTPException(422, {
+      message: "since must be an ISO date-time in the years 0001 to 9999",
+    });
   }
   return since;
 }

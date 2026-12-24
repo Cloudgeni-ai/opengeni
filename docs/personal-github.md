@@ -450,8 +450,10 @@ and leaves existing folders alone, including the person as their commit
 author; other repositories work as usual, also ones attached during the turn.
 Losing access during a turn replaces the bearer the same way at the next
 renewal, and getting it back restores it. A turn that starts without access gets it in a
-later turn. This is decided per credential binding, so all repositories used
-through one connection stop together.
+later turn. The same holds for each repository on its own: when the person's
+access covers only some of the chat's repositories, only the others stop. A
+repository lost during a turn is refused by the broker right away, and gives
+the reason from the next turn.
 
 The broker permits only smart-HTTP discovery, upload-pack, and receive-pack.
 Before every upstream request it revalidates the exact accepted attempt,
@@ -481,8 +483,9 @@ and a compaction whose accounts could not be resolved logs its own warning.
 A compaction checkpoint normally carries the person's current delegation, like
 the turn it compacts after, and goes without it when that turn could not lend
 it or its accounts could not be resolved (see `docs/context-compaction.md`). A goal continuation with no earlier
-turn to copy from also goes without. A delegation that only partly matches, or
-more than one, still fails closed.
+turn to copy from also goes without. A repository the delegation doesn't cover
+only loses its tools; access that contradicts the chat's repository, or more
+than one delegation, still fails closed.
 Writes use the attempt-frozen connector Allow/Ask/Block policy. When no explicit
 policy exists, the accepted repository write capability is authoritative and
 the action proceeds without manufacturing an approval requirement. Mutations
@@ -518,7 +521,14 @@ short-lived broker bearer, which `gh` never sees either.
 The sandbox `gh` wrapper chooses the gateway when the repository it runs in is
 mounted as the person, or when it runs outside any GitHub checkout. In an
 Opengeni app repository, and in sessions without a repository mounted as the
-person, `gh` behaves as before. In gateway mode the wrapper starts a small
+person, `gh` behaves as before. When the command names a repository attached
+to the chat (`-R`/`--repo`, a URL, `gh repo view OWNER/REPO`,
+`gh api repos/OWNER/REPO` or `GH_REPO`), that repository decides instead of
+the folder, and `gh` stops with the reason if its access is missing. Naming an
+Opengeni app repository therefore acts as the app, from any folder. A name
+that isn't attached, or a request without a name (`gh api graphql`,
+`gh api /repositories/ID`), leaves the choice to the folder, and
+`OPENGENI_GIT_BINDING` wins over both. In gateway mode the wrapper starts a small
 local proxy for that one command and points `gh` at it with a private,
 temporary config (`http_unix_socket`). The proxy sends `api.github.com` and
 `uploads.github.com` requests to the API's gateway with the bearer read fresh
@@ -882,6 +892,21 @@ the child must request an exact subset of the parent's personal GitHub
 repositories and may narrow write access to read, never widen read to write.
 The ref is only the branch to check out, not authority, so a child may check
 out another ref of a repository the parent holds.
+A follow-up whose sender can't use the chat's personal repository still runs,
+without Your GitHub access to that repository in that turn; a message that adds
+one its sender can't use is refused with 422.
+
+Rollout: a worker from an earlier release fails a turn whose access covers only
+some of its repositories. Until
+`OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED` is on, such a turn is given no
+Your GitHub access at all. Turn it on once every API and worker runs a release
+that has it. Turning it on gives nobody more access. Before rolling back to an
+earlier release, turn it off and let running turns and queued messages finish.
+A goal or other continuation copies the access of the turn before it, so a chat
+that goes on by itself also needs a new message first. Otherwise its next turn
+can fail on the earlier release until a new message; pausing its goal only
+postpones that until the goal is resumed.
+
 `once` grants stop at their accepted work; `session` grants remain within the
 same session; `always` grants may cross to causally linked child/goal work. The
 frozen connection and selection generations travel with the work, and every

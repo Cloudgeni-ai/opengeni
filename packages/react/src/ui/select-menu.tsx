@@ -445,7 +445,7 @@ export function SelectMenuPanel<V extends string>({
           if (!option.disabled) onSelect?.(option.value);
         }}
         className={cn(
-          "group/option flex min-h-8 min-w-0 cursor-pointer items-start gap-2.5 rounded-[10px] px-2.5 py-1.5 transition-colors duration-[120ms] pointer-coarse:min-h-11",
+          "group/option flex min-h-8 min-w-0 cursor-pointer items-start gap-2.5 rounded-[10px] px-2.5 py-1.5 transition-colors duration-[120ms] pointer-coarse:min-h-11 pointer-coarse:py-3",
           active ? "bg-og-hover" : null,
           option.disabled ? "cursor-not-allowed" : null,
         )}

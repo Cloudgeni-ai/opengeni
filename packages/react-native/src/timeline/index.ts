@@ -58,6 +58,12 @@ export {
   ToolbarButton as ComposerToolbarButton,
 } from "./composer";
 export { ModelPickerSheet } from "./model-picker";
+export {
+  subscriptionAccountChoiceView,
+  useSubscriptionAccountChoice,
+  type SubscriptionAccountChoiceOptions,
+  type SubscriptionAccountChoiceView,
+} from "./subscription-account";
 export { ModelLevelControl } from "./model-level-control";
 export { BottomSheet, BottomSheetScrollView } from "./sheet";
 export {
@@ -74,6 +80,8 @@ export type { ModelPickerSheetProps } from "./model-picker";
 export type { ModelLevel, ModelLevelControlProps, ModelLevelFeedback } from "./model-level-control";
 export type { ComposerCall, SessionComposerProps } from "./composer";
 export { ApprovalStrip } from "./decisions";
+export { type NativeToolReviewParts, useToolReviewParts } from "./decisions/tool-review-parts";
+export { UnsentToolReviewNotices } from "./decisions/unsent-reviews";
 export { defaultApprovalStripMessages } from "./decisions/messages";
 export { HumanInputCard } from "./decisions/question-card";
 export { useApprovalStripCollapse } from "./decisions/strip-parts";
@@ -110,6 +118,7 @@ export { QueueDock } from "./queue-dock";
 export { SessionCommandsList, SessionSignals } from "./session-signals";
 export { FeedbackSheet, TurnFeedbackButtons, useTurnRatings } from "./feedback";
 export type { TurnFeedbackTarget } from "./feedback";
+export { useSessionCreators } from "./session-creators";
 export {
   ModelMark,
   SectionLabel,

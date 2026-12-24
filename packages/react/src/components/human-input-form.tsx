@@ -38,6 +38,7 @@ import {
   emptyDraft,
   initialDrafts,
   secretAnswerFromReading,
+  secretAnswerRefusalText,
   secretWebsiteHost,
   type HumanInputAnswerDraft,
   type HumanInputFormMessages,
@@ -115,7 +116,7 @@ export type HumanInputFormProps = {
     Partial<
       Pick<
         SessionHumanInputRequest,
-        "workspaceId" | "sessionId" | "status" | "origin" | "secretSaveTargets"
+        "workspaceId" | "sessionId" | "status" | "origin" | "secretSaveTargets" | "newSecretsVault"
       >
     >;
   /**
@@ -535,7 +536,7 @@ function HumanInputRequestForm({
       return true;
     } catch (cause) {
       if (generation === submissionGeneration.current) {
-        setSubmissionError(formatError(cause));
+        setSubmissionError(secretAnswerRefusalText(cause) ?? formatError(cause));
       }
       return false;
     } finally {
@@ -914,6 +915,7 @@ function HumanInputRequestForm({
                     allowSkip={request.allowSkip}
                     busy={busy}
                     allowedSaveTo={secretSaveTargets}
+                    newSecretsVault={request.newSecretsVault}
                     registerSecret={registerSecret(question.id)}
                     onSecretEdited={() => clearValidationError(question.id)}
                     onUpdate={(apply) => update(question.id, apply)}
@@ -1043,6 +1045,7 @@ function QuestionControls({
   allowSkip,
   busy,
   allowedSaveTo,
+  newSecretsVault,
   registerSecret,
   onSecretEdited,
   onUpdate,
@@ -1062,6 +1065,7 @@ function QuestionControls({
   allowSkip: boolean;
   busy: boolean;
   allowedSaveTo: readonly HumanInputSecretSaveTo[] | undefined;
+  newSecretsVault: SessionHumanInputRequest["newSecretsVault"];
   registerSecret: (handle: SecretFieldHandle | null) => void;
   onSecretEdited: () => void;
   onUpdate: (apply: (draft: HumanInputAnswerDraft) => HumanInputAnswerDraft) => void;
@@ -1169,6 +1173,7 @@ function QuestionControls({
             messages={messages}
             autoFocus={autoFocus}
             allowedSaveTo={allowedSaveTo}
+            newSecretsVault={newSecretsVault}
             error={error}
             inHeader={!showPromptChrome}
             disabled={busy}

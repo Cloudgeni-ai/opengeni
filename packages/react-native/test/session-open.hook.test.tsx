@@ -20,6 +20,8 @@ const READ_DELAY_MS = 40;
 
 function adapters(): OpenGeniReactNativeAdapters {
   const storage = new Map<string, string>();
+  // Mounting the provider replaces the global with this adapter.
+  const systemCrypto = globalThis.crypto;
   return {
     lifecycle: { currentState: () => "active", subscribe: () => () => undefined },
     persistence: {
@@ -32,7 +34,7 @@ function adapters(): OpenGeniReactNativeAdapters {
       invalidate: async () => undefined,
     },
     crypto: {
-      randomUUID: () => crypto.randomUUID(),
+      randomUUID: () => systemCrypto.randomUUID(),
       sha256Hex: async () => "00".repeat(32),
     },
     files: {
@@ -564,4 +566,52 @@ describe("returning to a conversation from the background", () => {
       await settle(10);
     }
   });
+});
+
+test("an answer that came too late is not a session error, as refreshing can't clear it", async () => {
+  const backend = server(SESSION.lastSequence);
+  let failure: Error | null = null;
+  Object.assign(backend.client, {
+    submitHumanInputResponse: async () => {
+      if (failure) throw failure;
+      return {
+        ...event(9, "user.humanInputResponse", {
+          requestId: "request-1",
+          response: { outcome: "answered", answers: [{ questionId: "color", values: ["red"] }] },
+        }),
+        clientEventId: "ann",
+      };
+    },
+  });
+  let controller!: ReturnType<typeof useOpenGeniNativeSession>;
+  function Probe() {
+    controller = useOpenGeniNativeSession({
+      client: backend.client,
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+    });
+    return null;
+  }
+  const mounted = mountWithRealScheduling(
+    <OpenGeniReactNativeProvider adapters={nativeAdapters}>
+      <Probe />
+    </OpenGeniReactNativeProvider>,
+  );
+  await settle();
+  const blue = {
+    outcome: "answered" as const,
+    answers: [{ questionId: "color", values: ["blue"] }],
+  };
+  expect(await controller.humanInput.respond("request-1", blue)).toBeNull();
+  await settle(100);
+  expect(controller.humanInput.mutationError?.name).toBe("AnswerNotUsedError");
+  expect(controller.error).toBeNull();
+
+  // Any other failed answer still is one.
+  failure = new Error("offline");
+  await controller.humanInput.respond("request-1", blue);
+  await settle(100);
+  expect(controller.error?.message).toBe("offline");
+  await mounted.unmount();
+  await settle(10);
 });

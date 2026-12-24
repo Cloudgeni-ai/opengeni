@@ -282,7 +282,7 @@ export type SessionAuthorizationCallerFacts = {
      * turn works for no person, or for one who never had a membership here
      * (their own Personal workspace, or a person only a host's token names).
      */
-    person: { subjectId: string; permissions: Permission[] } | null;
+    person: { subjectId: string; permissions: Permission[]; left: boolean } | null;
     /**
      * Whose private things this request may read: the person the turn works
      * for, or null when it works for nobody or they have left the workspace.
@@ -321,16 +321,17 @@ function turnPerson(
     person_permissions: unknown;
   },
   privateSubject: PrivateSubjectId | null,
-): { subjectId: string; permissions: Permission[] } | null {
+): NonNullable<SessionAuthorizationCallerFacts["turn"]>["person"] {
   const subjectId =
     row.turn_initiating_human_subject_id ??
     (row.turn_initiator_kind === "subject" ? row.turn_initiator_subject_id : null);
   if (!subjectId || !/^(user|external_user):/.test(subjectId)) return null;
-  if (privateSubject === null) return { subjectId, permissions: [] };
+  if (privateSubject === null) return { subjectId, permissions: [], left: true };
   return row.person_subject_id
     ? {
         subjectId,
         permissions: normalizeWorkspaceMembershipPermissions(row.person_permissions),
+        left: false,
       }
     : null;
 }

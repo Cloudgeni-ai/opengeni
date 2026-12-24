@@ -18,6 +18,7 @@ import {
 import { sql } from "drizzle-orm";
 import { createHash, createPrivateKey, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { rawRows, type Database } from "./database";
+import { positiveSeconds } from "./connection-token-resolver/oauth-refresh";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-crypto";
 import {
   autoConnectLoginStillConnects,
@@ -116,6 +117,9 @@ export class AutoConnectUnavailableError extends Error {
   readonly name = "AutoConnectUnavailableError";
 }
 
+/** This deployment can't sign right now, whoever the person is. */
+class AutoConnectSetupError extends AutoConnectUnavailableError {}
+
 export type IdJagRequest = {
   accountId: string;
   subjectId: string;
@@ -138,9 +142,9 @@ export async function mintOrganizationIdJag(
   now = new Date(),
 ): Promise<string> {
   const issuerBase = identityIssuerBaseUrl(settings);
-  if (!issuerBase) throw new AutoConnectUnavailableError("Opengeni's public URL is not configured");
+  if (!issuerBase) throw new AutoConnectSetupError("Opengeni's public URL is not configured");
   const key = await getOrganizationIdentityIssuerKey(db, request.accountId);
-  if (!key) throw new AutoConnectUnavailableError("Auto-connect is not set up yet");
+  if (!key) throw new AutoConnectSetupError("Auto-connect is not set up yet");
   const userId = request.subjectId.startsWith("user:")
     ? request.subjectId.slice("user:".length)
     : null;
@@ -342,10 +346,7 @@ export async function exchangeIdJag(
       idJagRefusalMessage(response.status, code),
     );
   }
-  const expiresIn =
-    typeof payload.expires_in === "number" && Number.isFinite(payload.expires_in)
-      ? payload.expires_in
-      : DEFAULT_TOKEN_LIFETIME_SECONDS;
+  const expiresIn = positiveSeconds(payload.expires_in) ?? DEFAULT_TOKEN_LIFETIME_SECONDS;
   return {
     accessToken,
     tokenType:
@@ -449,9 +450,10 @@ export async function refreshIdJagConnectionCredential(
       scopes,
     });
   } catch (error) {
-    // Anything else (the database didn't answer) says nothing about the login.
-    if (!(error instanceof AutoConnectUnavailableError)) throw error;
-    // The organization no longer signs for this person: permanent.
+    // A failed database read, signature or deployment setup is retried on the
+    // next use. Only the organization no longer signing for this person is permanent.
+    if (!(error instanceof AutoConnectUnavailableError) || error instanceof AutoConnectSetupError)
+      throw error;
     throw new IdJagExchangeError(401, "invalid_grant", error.message);
   }
   const token = await exchangeIdJag(

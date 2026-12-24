@@ -178,6 +178,7 @@ export function toVaultSummary(
     ...(freshness ? { freshness } : {}),
     availability: row.availability,
     isDefault: row.isDefault,
+    ...(row.takesNewSecrets ? { takesNewSecrets: true } : {}),
     itemCount: Number(row.itemCount),
     canWrite: vaultCanWrite(row, authority),
     canManage: vaultCanManage(row, authority),

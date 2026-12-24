@@ -1652,6 +1652,75 @@ describe("event sources", () => {
     expect(recovered.failed).toBe(0);
     expect(started).toHaveLength(1);
   }, 60_000);
+
+  test("an automation being edited doesn't hold up another workspace's runs, and starts soon after", async () => {
+    const armed = async (name: string) => {
+      const f = await fixture({ enabled: true });
+      const { source, signingSecret } = await f.json(
+        await f.app.request(f.sources, {
+          method: "POST",
+          headers: f.owner.headers,
+          body: JSON.stringify({ kind: "webhook", adapter: "standard", name }),
+        }),
+      );
+      const automation = await f.json(
+        await f.createAutomation(f.owner.headers, {
+          triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+        }),
+      );
+      const body = JSON.stringify({ type: "order.created", data: { id: name } });
+      expect((await f.deliver(source.webhookUrl, signingSecret, body)).status).toBe(200);
+      return { f, automation };
+    };
+    const edited = await armed("edited");
+    const other = await armed("other");
+    // The edited automation is first in line.
+    await shared.admin`update scheduled_task_event_settings
+      set dispatch_due_at = now() - interval '1 minute' where task_id = ${edited.automation.id}`;
+    await shared.admin`update scheduled_task_event_settings
+      set dispatch_due_at = now() where task_id = ${other.automation.id}`;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const editHolds = new Promise<void>((resolve) => (locked = resolve));
+    const edit = shared.admin.begin(async (tx) => {
+      await tx`select id from scheduled_tasks where id = ${edited.automation.id} for update`;
+      locked();
+      await released;
+    });
+    await editHolds;
+    // Its own client, which LISTENs for hints, so an idle pump backs off.
+    const listened = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
+    let connected = false;
+    const unsubscribe = sessionListChangesFor(listened.db)!.subscribeQueueWakes!((event) => {
+      if (event.type !== "wake") connected = event.type === "connected";
+    });
+    await waitFor(() => connected, { timeoutMs: 10_000 });
+    const started = new Set<string>();
+    const stop = startEventTriggerDispatchPump({
+      db: listened.db,
+      settings: edited.f.settings,
+      bus: edited.f.bus,
+      startRun: async (occurrence) => {
+        started.add(occurrence.taskId);
+      },
+    });
+    try {
+      await waitFor(() => started.has(other.automation.id), { timeoutMs: 5_000, intervalMs: 20 });
+      // Long enough for a pump that found nothing to back off past the wait below.
+      await Bun.sleep(5_000);
+      expect(started.has(edited.automation.id)).toBe(false);
+      release();
+      await edit;
+      await waitFor(() => started.has(edited.automation.id), { timeoutMs: 4_000, intervalMs: 20 });
+    } finally {
+      release();
+      await edit;
+      await stop();
+      unsubscribe();
+      await listened.close();
+    }
+  }, 60_000);
 });
 
 describe("agent tools", () => {
@@ -4728,6 +4797,40 @@ describe("Gmail event sources", () => {
     });
     expect(replay.status).toBe(201);
     expect((await f.json(replay)).delivery.eventIds).toHaveLength(1);
+  });
+
+  test("a person's mailbox is no longer read once they left the workspace, even with their automation on", async () => {
+    const f = await gmailFixture();
+    await f.connect(f.owner.subjectId);
+    const { source } = await f.json(await f.createSource());
+    const automation = await f.automation(source.id);
+    await f.pump();
+    f.gmail.receive("Ada <ada@customer.example>", "While they were here");
+    await f.pump();
+    expect(await f.events(source.id)).toHaveLength(1);
+
+    const removed = await f.app.request(
+      `/v1/workspaces/${f.workspace.id}/members/${encodeURIComponent(f.owner.subjectId)}`,
+      { method: "DELETE", headers: f.service },
+    );
+    expect(removed.status, await removed.clone().text()).toBeLessThan(300);
+    // Leaving paused it; an admin turns it on again.
+    await shared.admin`update workspace_memberships
+      set permissions = permissions || '["workspace:admin"]'::jsonb
+      where workspace_id = ${f.workspace.id} and subject_id = ${f.other.subjectId}`;
+    const resumed = await f.app.request(`${f.tasks}/${automation.id}/resume`, {
+      method: "POST",
+      headers: f.other.headers,
+    });
+    expect(resumed.status, await resumed.clone().text()).toBe(200);
+
+    f.gmail.receive("Ada <ada@customer.example>", "After they left");
+    const reads = f.gmail.requests.length;
+    await f.pump();
+    expect(f.gmail.requests.slice(reads)).toEqual([]);
+    const triggers = await shared.admin`
+      select status from event_triggers where task_id = ${automation.id}`;
+    expect([...triggers]).toEqual([{ status: "blocked" }]);
   });
 
   test("a revoked sign-in blocks the triggers until it clears; pausing stops reading", async () => {

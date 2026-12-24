@@ -2886,6 +2886,47 @@ describe("searches that reach one of several connected accounts", () => {
     });
   }
 
+  for (const transport of ["generic_dispatch", "openai_native", "codex_native"] as const) {
+    test(`${transport}: says once per turn which loaded tools the account may not use yet`, async () => {
+      let access: "can_allow" | "fixed" | undefined = "can_allow";
+      const readOnlyGmail: ConnectedToolAccount = {
+        ...gmail,
+        label: "Gmail (alice@example.com)",
+        missingAccess: (name) => (name === GMAIL_SEND ? access : undefined),
+      };
+      const accounts = new Map([
+        [GMAIL_SEARCH, readOnlyGmail],
+        [GMAIL_SEND, readOnlyGmail],
+      ]);
+      const WAITS = `Gmail (alice@example.com) has not been given access for ${GMAIL_SEND} yet. Calling it asks the person to allow that access first. Until they do, say that the action waits for their permission, never that it is done or under way.`;
+      const runtime = runtimeWith(transport, accounts);
+      const reading = await runtime.prepareSearch({ query: "", names: [GMAIL_SEARCH] });
+      expect(JSON.parse(reading.output).missingAccess).toBeUndefined();
+      expect(reading.notice).toBeUndefined();
+      const both = await runtime.prepareSearch({ query: "", names: [GMAIL_SEARCH, GMAIL_SEND] });
+      expect(loaded(both)).toEqual([GMAIL_SEARCH, GMAIL_SEND]);
+      expect(JSON.parse(both.output).missingAccess).toBe(WAITS);
+      expect(both.notice).toBe(transport === "generic_dispatch" ? undefined : WAITS);
+      const again = await runtime.prepareSearch({ query: "", names: [GMAIL_SEND] });
+      expect(JSON.parse(again.output).missingAccess).toBeUndefined();
+      // Access given since: the next turn's searches say nothing.
+      access = undefined;
+      const later = await runtimeWith(transport, accounts).prepareSearch({
+        query: "",
+        names: [GMAIL_SEND],
+      });
+      expect(JSON.parse(later.output).missingAccess).toBeUndefined();
+      access = "fixed";
+      const fixed = await runtimeWith(transport, accounts).prepareSearch({
+        query: "",
+        names: [GMAIL_SEND],
+      });
+      expect(JSON.parse(fixed.output).missingAccess).toBe(
+        `Gmail (alice@example.com) can't be used for ${GMAIL_SEND}: its access can't be extended.`,
+      );
+    });
+  }
+
   test("only accounts that serve the same need are named", async () => {
     const slack = { source: "slack", label: "Slack", connector: "Slack", kind: "communication" };
     const github = { source: "github", label: "GitHub", connector: "GitHub" };
@@ -3016,6 +3057,73 @@ describe("searches that reach one of several connected accounts", () => {
     });
     expect(loaded(later)).toEqual([OUTLOOK]);
     expect(later.notice ?? "").not.toContain("Also connected");
+  });
+
+  describe("several accounts of one connector", () => {
+    const people = ["dave@acme.example", "jane@home.example", "jane.berg@acme.example"];
+    const send = (i: number) => `gmail_${i}__send_message`;
+    const search = (i: number) => `gmail_${i}__search_messages`;
+    const accounts: ReadonlyMap<string, ConnectedToolAccount> = new Map(
+      people.flatMap((address, i) => {
+        const account = {
+          ...gmail,
+          source: `gmail-${i}`,
+          label: `Gmail (${address})`,
+        };
+        return [[send(i), account] as const, [search(i), account] as const];
+      }),
+    );
+    const several = (lookup?: ConnectableIntegrationLookup) => {
+      const runtime = runtimeWith("generic_dispatch", accounts, lookup);
+      runtime.refresh([
+        ...pool().slice(3),
+        ...people.flatMap((_, i) => [
+          candidate(send(i), "Send an email message from the Gmail mailbox."),
+          candidate(search(i), "Search the Gmail mailbox for new or matching email messages."),
+        ]),
+        candidate(
+          "opengeni__capability_catalog_search",
+          "Find integrations in the reviewed workspace catalog when the user asks to add one or needed access is missing.",
+        ),
+        candidate(
+          "opengeni__capability_authorization_request",
+          "Show a Connect card in this chat for a suitable capability returned by capability_catalog_search.",
+        ),
+      ]);
+      return runtime;
+    };
+    const loads = async (query: string) => loaded(await several().prepareSearch({ query }));
+
+    test("a search loads the tools of the account it names", async () => {
+      // Its whole address, or a word only that account has.
+      expect(await loads("gmail send message jane.berg@acme.example")).toEqual([send(2)]);
+      expect(await loads("gmail send message berg")).toEqual([send(2)]);
+      expect(await loads("search dave's gmail messages")).toEqual([search(0)]);
+      // Two accounts share the word: neither may be the one meant alone.
+      expect(await loads("gmail send message jane")).toEqual([send(1), send(2)]);
+    });
+
+    test("a search that names no account, or only a recipient, loads as before", async () => {
+      expect(await loads("gmail send message")).toEqual([send(0)]);
+      expect(await loads("gmail send message to jane@other.example")).toEqual([send(0)]);
+      expect(await loads("gmail send message example")).toEqual([send(0)]);
+    });
+
+    test("a connected integration is never called unconnected, another still is", async () => {
+      const lookup: ConnectableIntegrationLookup = async () => [
+        { capabilityId: "api:gmail", name: "Gmail" },
+        { capabilityId: "api:google-calendar", name: "Google Calendar" },
+      ];
+      const alone = await several(lookup).prepareSearch({ query: "gmail send message" });
+      expect(JSON.parse(alone.output).notConnected).toBeUndefined();
+      expect(loaded(alone)).toEqual([send(0)]);
+      const both = await several(lookup).prepareSearch({
+        query: "compare my google calendar with gmail messages",
+      });
+      expect(JSON.parse(both.output).notConnected).toStartWith(
+        'Not connected yet: Google Calendar (capabilityId "api:google-calendar").',
+      );
+    });
   });
 
   test("a native search with both notices carries them as one joined notice", async () => {

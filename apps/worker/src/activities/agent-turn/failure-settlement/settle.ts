@@ -33,7 +33,7 @@ import {
   isModalTaskExecStartPreDispatchUnavailableError,
   isProviderCommandObservationUnavailableError,
   isRoutingMutationOutcomeUnknownError,
-  maxTurnsExceededRunState,
+  isMaxTurnsExceeded,
   toolCallCommandNotStartedCallIds,
 } from "@opengeni/runtime";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
@@ -680,17 +680,14 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // The SDK's per-segment turn cap is a pacing valve, not a failure: end
   // the turn gracefully and idle the session so an active goal continues
   // via a synthesized continuation turn (or a user message resumes work).
-  // The run state captured at the cap keeps full conversation context for
-  // that resumption.
-  const maxTurns = maxTurnsExceededRunState(error);
-  if (maxTurns && eventing.publish && attempt.turnId && eventing.turnStartedPublished) {
+  // The durable history keeps the full conversation for that resumption.
+  if (
+    isMaxTurnsExceeded(error) &&
+    eventing.publish &&
+    attempt.turnId &&
+    eventing.turnStartedPublished
+  ) {
     await flushRuntimeBatcher();
-    // The SDK attaches the run state at the throw site; persisting it lets
-    // the continuation resume with this segment's full context. If capture
-    // ever fails, the continuation falls back to the previous snapshot --
-    // degraded context, flagged on the event, but still strictly better
-    // than a terminal failed session: the sandbox filesystem state
-    // persists independently and the agent re-derives from it.
     await historySink.reconcileConversationTruth();
     if (
       !(await eventing.settle!({
@@ -1304,11 +1301,6 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       historySink.providerArtifactCandidates,
       providerTurn.lastCodexRequestOpaqueArtifacts,
     );
-    const rejectedRunStateId =
-      historySink.providerArtifactCandidates.runStateId &&
-      providerTurn.lastCodexRequestOpaqueArtifacts.length > 0
-        ? historySink.providerArtifactCandidates.runStateId
-        : undefined;
     const recovery = await requestTurnRecovery(db, input.workspaceId, {
       sessionId: input.sessionId,
       turnId: attempt.turnId,
@@ -1321,7 +1313,6 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       },
       providerArtifactInvalidation: {
         historyItemIds: rejectedHistoryItemIds,
-        ...(rejectedRunStateId ? { runStateId: rejectedRunStateId } : {}),
         reason: encryptedArtifactRejection.kind,
       },
     });

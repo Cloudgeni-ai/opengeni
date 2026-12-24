@@ -171,7 +171,11 @@ export function decisionCardAnswerWords(
   }
 }
 
-/** Which card a message answers, for the agent that reads it. */
+/**
+ * Which card a message answers, for the agent that reads it. The chat shows
+ * the title beside the answer and reads it from these words
+ * (`answeredDecisionCardTitle` in @opengeni/react), so they change together.
+ */
 export function decisionCardAnswerContext(
   card: Pick<PlacedDecisionCardRow, "title" | "key" | "assumed">,
   how: string,

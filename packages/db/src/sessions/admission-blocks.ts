@@ -175,14 +175,16 @@ export async function blockSessionWorkBeforeAttemptClaim(
         if (failed.size > 0) {
           const txDb = tx as unknown as Database;
           await markSteersRefused(txDb, workspaceId, [...failed]);
-          const { batch, agentSteerId } = await selectQueuedSessionClaimBatch(txDb, session);
+          const { batch, agentSteerId, interruptingRunUpdateId } =
+            await selectQueuedSessionClaimBatch(txDb, session);
           const untried =
             batch.length > 0
               ? batch.some(
                   (turn) => !failed.has(turn.id) && !(CLAIM_REFUSAL_METADATA_KEY in turn.metadata),
                 )
-              : // The Agent Steer that the refused Steers yielded to is next.
-                agentSteerId !== null;
+              : // The Agent Steer that the refused Steers yielded to is next, or
+                // the automation run that interrupts the chat.
+                agentSteerId !== null || interruptingRunUpdateId !== null;
           if (untried) return { action: "stale", events: [] };
         }
         const now = new Date();

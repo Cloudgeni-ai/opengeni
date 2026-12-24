@@ -248,6 +248,10 @@ export const workspaceLegacyReadOnlyChatsRoute = createRoute({
 export const workspaceInboxRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "inbox",
+  validateSearch: (search: Record<string, unknown>): { card?: string; view?: "more" } => ({
+    ...(typeof search.card === "string" ? { card: search.card } : {}),
+    ...(search.view === "more" ? { view: "more" } : {}),
+  }),
   component: Inbox,
 });
 
@@ -897,7 +901,8 @@ function ReadOnlyChats() {
 
 function Inbox() {
   const { workspaceId } = workspaceInboxRoute.useParams();
-  return <LazyInboxRoute workspaceId={workspaceId} />;
+  const search = workspaceInboxRoute.useSearch();
+  return <LazyInboxRoute workspaceId={workspaceId} {...search} />;
 }
 
 function RigDetail() {
