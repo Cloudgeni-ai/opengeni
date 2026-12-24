@@ -886,22 +886,13 @@ export function baseAgentRunFailurePayload(
       detail: streamIdle.message,
     };
   }
-  if (error instanceof AnthropicStreamInterruptedError) {
-    if (error.idleTimeoutMs !== undefined) {
-      return {
-        error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
-        code: "provider_unavailable",
-        retryable: true,
-        timeoutClass: "idle_stream",
-        responseObserved: true,
-        detail: error.message,
-      };
-    }
-    // As for a Chat stream without terminal evidence below.
+  if (error instanceof AnthropicStreamInterruptedError && error.idleTimeoutMs !== undefined) {
     return {
-      error: "Claude's response was cut off before it finished.",
-      code: error.code,
-      retryable: false,
+      error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
+      code: "provider_unavailable",
+      retryable: true,
+      timeoutClass: "idle_stream",
+      responseObserved: true,
       detail: error.message,
     };
   }
