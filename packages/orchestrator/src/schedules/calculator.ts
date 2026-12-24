@@ -249,18 +249,6 @@ export function nextScheduleTimeAfterMs(
 }
 
 /**
- * Whether the schedulers would still start `schedule` after `afterMs`. False
- * for a manual schedule. Throws when the schedule can't be computed.
- */
-export function scheduledTaskHasRunAfter(
-  schedule: ScheduledTaskScheduleSpec,
-  afterMs: number,
-): boolean {
-  const spec = compileScheduledTaskSpec(schedule);
-  return spec !== null && nextScheduleTimeAfterMs(spec, afterMs) !== null;
-}
-
-/**
  * The id Temporal gives the workflow a schedule action starts: the action's
  * workflow id (the TypeScript SDK default `${scheduleId}-workflow`) plus the
  * nominal time in UTC, truncated to seconds, RFC 3339 (the scheduler's

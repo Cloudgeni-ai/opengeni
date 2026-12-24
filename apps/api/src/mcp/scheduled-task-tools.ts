@@ -73,7 +73,6 @@ import {
 import {
   scheduleTimeZoneReceiptFacts,
   scheduledTaskCreateToolInput,
-  scheduledTaskNoRunLeftWarnings,
   scheduledTaskReceipt,
   scheduledTaskUpdateChangesState,
   scheduledTaskUpdateToolInput,
@@ -447,17 +446,15 @@ export function registerScheduledTaskTools(
           }),
         );
       }
-      const warnings = [
-        ...(registration.schedule === "pending"
-          ? [
-              "The scheduler did not answer; the schedule is registered automatically once it does. Don't create the task again.",
-            ]
-          : []),
-        ...(await scheduledTaskNoRunLeftWarnings(task)),
-      ];
       return json(
         scheduledTaskReceipt("scheduled_tasks_create", task, "created", true, {
-          ...(warnings.length > 0 ? { warnings } : {}),
+          ...(registration.schedule === "pending"
+            ? {
+                warnings: [
+                  "The scheduler did not answer; the schedule is registered automatically once it does. Don't create the task again.",
+                ],
+              }
+            : {}),
           ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
         }),
       );
@@ -551,13 +548,7 @@ export function registerScheduledTaskTools(
       if ("failure" in sync) return sync.failure;
       return json(
         scheduledTaskReceipt("scheduled_tasks_update", task, "updated", true, {
-          warnings: [
-            ...patchWarnings(task),
-            ...sync.warnings,
-            ...(payload.schedule !== undefined || payload.status !== undefined
-              ? await scheduledTaskNoRunLeftWarnings(task)
-              : []),
-          ],
+          warnings: [...patchWarnings(task), ...sync.warnings],
           ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
         }),
       );
@@ -628,14 +619,13 @@ export function registerScheduledTaskTools(
         const task = await resumeScheduledTaskAsAdmin(deps.db, grant, existing, deps.settings);
         const sync = await syncScheduledTaskChange(previous, task);
         if ("failure" in sync) return sync.failure;
-        const warnings = [...sync.warnings, ...(await scheduledTaskNoRunLeftWarnings(task))];
         return json(
           scheduledTaskReceipt(
             "scheduled_tasks_resume",
             task,
             "updated",
             true,
-            warnings.length > 0 ? { warnings } : {},
+            sync.warnings.length > 0 ? { warnings: sync.warnings } : {},
           ),
         );
       }
@@ -653,14 +643,13 @@ export function registerScheduledTaskTools(
       const task = await updateScheduledTaskForApi(deps.db, grant, id, update);
       const sync = await syncScheduledTaskChange(previous, task);
       if ("failure" in sync) return sync.failure;
-      const warnings = [...sync.warnings, ...(await scheduledTaskNoRunLeftWarnings(task))];
       return json(
         scheduledTaskReceipt(
           "scheduled_tasks_resume",
           task,
           "updated",
           true,
-          warnings.length > 0 ? { warnings } : {},
+          sync.warnings.length > 0 ? { warnings: sync.warnings } : {},
         ),
       );
     },
