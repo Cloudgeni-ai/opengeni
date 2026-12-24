@@ -24,7 +24,7 @@ import {
 import { type Database, dbBindingFor } from "./client";
 import { rawRows } from "./raw-rows";
 import { readsAreShared, shareRead } from "./shared-reads";
-import { proveTenant } from "./tenant-proof";
+import { proveTenant, throwTenantRefusal } from "./tenant-proof";
 
 export type RlsContext = {
   accountId: string;
@@ -487,12 +487,7 @@ export async function callInRlsScope<T>(
   call: SQL,
   sessionTenancyFence: "shared" | "none" = "shared",
 ): Promise<T | null> {
-  const workspaceId = context.workspaceId || null;
-  const scope = {
-    accountId: context.accountId,
-    workspaceId,
-    locks: workspaceId && sessionTenancyFence === "shared" ? [sessionTenancyLock(workspaceId)] : [],
-  } satisfies Omit<RlsScopeInput, "readParent">;
+  const scope = rlsContextScope(context, sessionTenancyFence);
   if (isTransactionHandle(db)) {
     return await withRlsScope(db, scope, async (scoped) => {
       const [row] = await rawRows<{ call_result: T | null }>(
@@ -640,21 +635,27 @@ export async function withRlsContext<T>(
   transactionConfig?: RlsTransactionConfig,
   sessionTenancyFence: "shared" | "none" = "shared",
 ): Promise<T> {
+  return await withRlsScope(
+    db,
+    rlsContextScope(context, sessionTenancyFence),
+    (scoped) => fn(scoped),
+    transactionConfig,
+  );
+}
+
+export function rlsContextScope(
+  context: RlsContext,
+  sessionTenancyFence: "shared" | "none" = "shared",
+): Omit<RlsScopeInput, "readParent"> {
   if (typeof context.accountId !== "string" || context.accountId.trim() === "") {
     throw new Error("setRlsContext: a non-empty accountId is required to establish an RLS context");
   }
   const workspaceId = context.workspaceId || null;
-  return await withRlsScope(
-    db,
-    {
-      accountId: context.accountId,
-      workspaceId: context.workspaceId ?? null,
-      locks:
-        workspaceId && sessionTenancyFence === "shared" ? [sessionTenancyLock(workspaceId)] : [],
-    },
-    (scoped) => fn(scoped),
-    transactionConfig,
-  );
+  return {
+    accountId: context.accountId,
+    workspaceId: context.workspaceId ?? null,
+    locks: workspaceId && sessionTenancyFence === "shared" ? [sessionTenancyLock(workspaceId)] : [],
+  };
 }
 
 /** A pool that prepares nothing, as behind some poolers, has no plan to keep:
@@ -719,11 +720,14 @@ export async function withRlsScope<T>(
   });
 }
 
-async function withOwnRlsScope<T>(
+/** `sendFirst` sends its statements right behind the scope, together with BEGIN;
+ * a transaction that cannot do that never calls it. */
+export async function withOwnRlsScope<T>(
   db: Database,
   { proveTenantAtEnd, ...scope }: ProvenRlsScopeInput,
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
   transactionConfig?: RlsTransactionConfig,
+  sendFirst?: (opening: Database) => void,
 ): Promise<T> {
   const restoreParentScope = isTransactionHandle(db);
   const input: RlsScopeInput = {
@@ -737,9 +741,11 @@ async function withOwnRlsScope<T>(
   // together with BEGIN; outside a transaction it would have no lasting effect.
   let applying: Promise<AppliedRlsScope> | undefined;
   const applyFirst = (driver: postgres.Sql) => {
-    applying = applyRlsScope(openingExecutor(db, driver), input);
+    const opening = openingExecutor(db, driver);
+    applying = applyRlsScope(opening, input);
     // Reported below, or not at all when BEGIN itself failed.
     applying.catch(() => undefined);
+    sendFirst?.(opening);
   };
   // Callback entry includes connection admission AND BEGIN/SAVEPOINT round-trip.
   // This is deliberately not advertised as pure pool wait.
@@ -788,6 +794,7 @@ async function withOwnRlsScope<T>(
   } catch (error) {
     // No-op after callback entry; only admission failures are counted here.
     admission("failed");
+    await throwTenantRefusal(proving);
     throw error;
   }
 }

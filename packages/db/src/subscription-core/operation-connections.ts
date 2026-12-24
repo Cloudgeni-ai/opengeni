@@ -191,7 +191,7 @@ export const subscriptionCoreOperationConnections = memoByProvider(
           const binding = await readSubscriptionSessionBinding(tx, {
             ...scope,
             provider: providerId,
-          }).catch(() => null);
+          });
           if (binding?.choice === "explicit") {
             explicitId = binding.connectionId;
           }

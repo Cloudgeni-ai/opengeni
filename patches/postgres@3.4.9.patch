@@ -1,5 +1,5 @@
 diff --git a/cjs/src/connection.js b/cjs/src/connection.js
-index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f0664ca54 100644
+index 07f6716702ac888215c86ad6e0071aaf55ae519c..59c7a0a1e9991079c7147386d9eb1c6db9b1ef2f 100644
 --- a/cjs/src/connection.js
 +++ b/cjs/src/connection.js
 @@ -3,6 +3,7 @@ const tls = require('tls')
@@ -10,7 +10,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
  const { stringify, handleValue, arrayParser, arraySerializer } = require('./types.js')
  const { Errors } = require('./errors.js')
-@@ -15,11 +16,28 @@ module.exports = Connection
+@@ -15,11 +16,31 @@ module.exports = Connection
  
  let uid = 1
  
@@ -36,10 +36,13 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      , ExecuteUnnamed = Buffer.concat([b().E().str(b.N).i32(0).end(), Sync])
      , DescribeUnnamed = b().D().str('S').str(b.N).end()
 +    , DescribePortal = b().D().str('P').str(b.N).end()
++    , FailTransaction = b().Q().str(
++        'do $$begin raise exception $m$A value of a statement in this transaction could not be encoded$m$; end$$' + b.N
++      ).end()
      , noop = () => { /* noop */ }
  
  const retryRoutines = new Set([
-@@ -71,22 +89,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -71,22 +92,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    const sent = Queue()
        , id = uid++
@@ -69,7 +72,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      , remaining = 0
      , hostIndex = 0
      , retries = 0
-@@ -106,6 +129,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -106,6 +132,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      , nonce = null
      , query = null
      , final = null
@@ -82,7 +85,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
    const connection = {
      queue: queues.closed,
-@@ -117,8 +146,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -117,8 +149,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      terminate,
      execute,
      cancel,
@@ -94,7 +97,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      id
    }
  
-@@ -142,21 +174,81 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -142,21 +177,81 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      return x
    }
  
@@ -184,7 +187,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      if (stream)
        return queryError(q, Errors.generic('COPY_IN_PROGRESS', 'You cannot execute queries during copy'))
  
-@@ -165,18 +257,31 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -165,23 +260,50 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      try {
        q.state = backend
@@ -210,6 +213,12 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
 +      // A value that cannot be encoded: nothing of q was sent, so no answer
 +      // will come for it. Behind another query it only leaves the queue; the
 +      // answers on their way belong to the others.
++      if (inTransaction(q)) {
++        q.describeFirst = false
++        write(FailTransaction)
++        queryError(q, error)
++        return true
++      }
 +      if (query !== q) {
 +        sent.remove(q)
 +        queryError(q, error)
@@ -219,7 +228,20 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
        errored(error)
        return true
      }
-@@ -205,8 +310,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
++  // A statement of the transaction that owns this connection. When it cannot be
++  // sent it has to fail its transaction all the same, like one the server
++  // refuses. Statements behind it, and a COMMIT that does not wait for their
++  // answers, would otherwise take effect without it.
++  function inTransaction(q) {
++    return connection.reserved && !connection.reserved.release && !q.pool
++  }
++
+   function toBuffer(q) {
+     if (q.parameters.length >= 65534)
+       throw Errors.generic('MAX_PARAMETERS_EXCEEDED', 'Max number of parameters (65534) exceeded')
+@@ -205,8 +327,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function prepared(q) {
@@ -233,7 +255,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
        q.cursorFn
          ? Execute('', q.cursorRows)
          : ExecuteUnnamed
-@@ -225,20 +334,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -225,20 +351,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      const parameters = []
          , types = []
  
@@ -274,7 +296,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
-@@ -252,10 +376,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -252,10 +393,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function nextWrite(fn) {
@@ -293,7 +315,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    }
  
    function connectTimedOut() {
-@@ -287,6 +417,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -287,6 +434,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      socket.removeAllListeners()
      socket = tls.connect(options)
@@ -305,7 +327,19 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      socket.on('secureConnect', connected)
      socket.on('error', error)
      socket.on('close', closed)
-@@ -335,12 +470,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -323,7 +475,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       try {
+         handle(incoming.subarray(0, length + 1))
+       } catch (e) {
+-        query && (query.cursorFn || query.describeFirst) && write(Sync)
++        query && (query.cursorFn || query.describeFirst) && write(
++          query.describeFirst && inTransaction(query) ? FailTransaction : Sync
++        )
++        query && (query.describeFirst = false)
+         errored(e)
+       }
+       incoming = incoming.subarray(length + 1)
+@@ -335,12 +490,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    async function connect() {
      terminated = false
      backendParameters = {}
@@ -323,7 +357,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
      if (options.socket)
        return ssl ? secure() : connected()
-@@ -355,17 +494,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -355,17 +514,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      socket.host = host[hostIndex]
      socket.port = port[hostIndex]
  
@@ -349,7 +383,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -373,18 +518,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -373,18 +538,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive)
        const s = StartupMessage()
        write(s)
@@ -378,7 +412,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    }
  
    function errored(err) {
-@@ -438,19 +591,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -438,19 +611,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -419,7 +453,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -533,13 +704,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -533,13 +724,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function ReadyForQuery(x) {
@@ -446,7 +480,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
        } else {
          query.resolve(results || result)
        }
-@@ -548,10 +727,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -548,10 +747,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      }
  
      query = results = errorResponse = null
@@ -470,7 +504,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
        if (target_session_attrs) {
          if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
            return fetchState()
-@@ -561,17 +753,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -561,17 +773,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
        if (needsTypes) {
          initial.reserve && (initial = null)
@@ -509,7 +543,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
      if (query)
        return // Consider opening if able and sent.length < 50
-@@ -641,11 +849,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -641,11 +869,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        query.statement.columns = null
      }
  
@@ -528,7 +562,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
      for (let i = 0; i < length; ++i) {
        start = index
-@@ -670,6 +884,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -670,6 +904,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        return (query.resolve(query.statement), write(Sync))
    }
  
@@ -556,7 +590,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    async function Authentication(x, type = x.readUInt32BE(5)) {
      (
        type === 3 ? AuthenticationCleartextPassword :
-@@ -748,14 +983,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -748,14 +1003,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    function Pass() {
      return Promise.resolve(typeof options.pass === 'function'
@@ -573,7 +607,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      if (query.onlyDescribe)
        return (query.resolve(query.statement), write(Sync))
    }
-@@ -776,6 +1011,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -776,6 +1031,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        order by b.oid
      `], [], execute)
      types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
@@ -586,7 +620,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    }
  
    function addArrayType(oid, typarray) {
-@@ -814,14 +1055,55 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -814,14 +1075,55 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        (query.cursorFn || query.describeFirst) && write(Sync)
        errorResponse = Errors.postgres(parseError(x))
      } else {
@@ -647,7 +681,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    }
  
    function NotificationResponse(x) {
-@@ -956,7 +1238,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -956,7 +1258,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
          return b.i32(0xFFFFFFFF)
  
        type = types[i]
@@ -657,7 +691,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
          ? options.serializers[type](x)
          : '' + x
  
-@@ -1051,7 +1334,8 @@ function timer(fn, seconds) {
+@@ -1051,7 +1354,8 @@ function timer(fn, seconds) {
      },
      start() {
        timer && clearTimeout(timer)
@@ -668,7 +702,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    }
  
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d143aee1e 100644
+index f09c61c7e998f411560b95c9a8e1ed6a97972c11..5f784dd5c99e95ca8c617bea7b46087ead1de00d 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -716,7 +750,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
        c.reserved = null
        onopen(c)
      }
-@@ -225,71 +234,134 @@ function Postgres(a, b) {
+@@ -225,71 +234,139 @@ function Postgres(a, b) {
      return sql
  
      function handler(q) {
@@ -805,7 +839,8 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
 +        end()
 +        await (closing = name
            ? sql`rollback to ${ sql(name) }`
-           : sql`rollback`
+-          : sql`rollback`
++          : sql.unsafe('rollback')
          )
 -        throw e instanceof PostgresError && e.code === '25P02' && uncaughtError || e
 +        throw e instanceof PostgresError && e.code === '25P02' && firstError() || e
@@ -815,10 +850,15 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
 -        prepare
 -          ? await sql`prepare transaction '${ sql.unsafe(prepare) }'`
 -          : await sql`commit`
-+        await (closing = prepare
++        const { command } = await (closing = prepare
 +          ? sql`prepare transaction '${ sql.unsafe(prepare) }'`
-+          : sql`commit`
++          : sql.unsafe('commit')
 +        )
++        // A statement sent along with COMMIT may have failed: its answer came
++        // just before this one. PostgreSQL then rolls back and calls that a
++        // success, but nothing was saved.
++        if (command === 'ROLLBACK')
++          throw firstError() || Errors.generic('TRANSACTION_ROLLED_BACK', 'The transaction failed, so nothing in it was saved')
        }
  
        return result
@@ -863,7 +903,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
          c.queue === full
            ? queries.push(q)
            : c.execute(q) || move(c, full)
-@@ -298,13 +370,49 @@ function Postgres(a, b) {
+@@ -298,13 +375,51 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
@@ -874,16 +914,18 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
 -        : move(c, reserved)
 +      // Sent right behind BEGIN, without waiting for its answer. Everything
 +      // else in the transaction waits for that answer, so a BEGIN that failed
-+      // leaves only this one query to run outside a transaction.
++      // leaves only these queries to run outside a transaction.
 +      // Until it is answered the connection takes nothing more, also when it was
 +      // just opened: its parameters may still have to be described and bound.
-+      // Its failure belongs to the transaction, also when nobody awaits it, and
-+      // never to BEGIN: that one is sent, and its answer is on its way.
++      // What does not fit in the pipeline any more waits in line, as in a callback.
++      // Their failure belongs to the transaction, also when nobody awaits them,
++      // and never to BEGIN: that one is sent, and its answer is on its way.
 +      if (opening) {
++        let room = true
 +        try {
 +          opening(Sql(q => {
 +            opened.push(q.catch(openingFailed))
-+            c.execute(q)
++            room ? room = c.execute(q) : queries.push(q)
 +          }))
 +        } catch (e) {
 +          openingFailed(e)
@@ -916,7 +958,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
    function move(c, queue) {
      c.queue.remove(c)
      queue.push(c)
-@@ -330,8 +438,21 @@ function Postgres(a, b) {
+@@ -330,8 +445,21 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -939,7 +981,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -341,6 +462,15 @@ function Postgres(a, b) {
+@@ -341,6 +469,15 @@ function Postgres(a, b) {
        : queries.push(query)
    }
  
@@ -955,7 +997,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
    function go(c, query) {
      return c.execute(query)
        ? move(c, busy)
-@@ -349,10 +479,14 @@ function Postgres(a, b) {
+@@ -349,10 +486,14 @@ function Postgres(a, b) {
  
    function cancel(query) {
      return new Promise((resolve, reject) => {
@@ -974,7 +1016,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
          : (
            queries.remove(query),
            query.cancelled = true,
-@@ -407,8 +541,11 @@ function Postgres(a, b) {
+@@ -407,8 +548,11 @@ function Postgres(a, b) {
  
      while (ready && queries.length && max-- > 0) {
        const query = queries.shift()
@@ -987,7 +1029,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
  
        ready = c.execute(query)
      }
-@@ -492,10 +629,11 @@ function parseOptions(a, b) {
+@@ -492,10 +636,11 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -1067,7 +1109,7 @@ index 8438f5da92cf7637d98a33491d75c75b1c817c25..a7718d1eb0c437adf140933186fbc254
        const out = xs[index++]
  
 diff --git a/src/connection.js b/src/connection.js
-index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c161cece552 100644
+index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..566bbfc70f912e3a6536fa43f9b90e76b25c7288 100644
 --- a/src/connection.js
 +++ b/src/connection.js
 @@ -3,6 +3,7 @@ import tls from 'tls'
@@ -1078,7 +1120,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
  import { stringify, handleValue, arrayParser, arraySerializer } from './types.js'
  import { Errors } from './errors.js'
-@@ -15,11 +16,28 @@ export default Connection
+@@ -15,11 +16,31 @@ export default Connection
  
  let uid = 1
  
@@ -1104,10 +1146,13 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      , ExecuteUnnamed = Buffer.concat([b().E().str(b.N).i32(0).end(), Sync])
      , DescribeUnnamed = b().D().str('S').str(b.N).end()
 +    , DescribePortal = b().D().str('P').str(b.N).end()
++    , FailTransaction = b().Q().str(
++        'do $$begin raise exception $m$A value of a statement in this transaction could not be encoded$m$; end$$' + b.N
++      ).end()
      , noop = () => { /* noop */ }
  
  const retryRoutines = new Set([
-@@ -71,22 +89,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -71,22 +92,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    const sent = Queue()
        , id = uid++
@@ -1137,7 +1182,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      , remaining = 0
      , hostIndex = 0
      , retries = 0
-@@ -106,6 +129,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -106,6 +132,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      , nonce = null
      , query = null
      , final = null
@@ -1150,7 +1195,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
    const connection = {
      queue: queues.closed,
-@@ -117,8 +146,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -117,8 +149,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      terminate,
      execute,
      cancel,
@@ -1162,7 +1207,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      id
    }
  
-@@ -142,21 +174,81 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -142,21 +177,81 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      return x
    }
  
@@ -1252,7 +1297,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      if (stream)
        return queryError(q, Errors.generic('COPY_IN_PROGRESS', 'You cannot execute queries during copy'))
  
-@@ -165,18 +257,31 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -165,23 +260,50 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      try {
        q.state = backend
@@ -1278,6 +1323,12 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
 +      // A value that cannot be encoded: nothing of q was sent, so no answer
 +      // will come for it. Behind another query it only leaves the queue; the
 +      // answers on their way belong to the others.
++      if (inTransaction(q)) {
++        q.describeFirst = false
++        write(FailTransaction)
++        queryError(q, error)
++        return true
++      }
 +      if (query !== q) {
 +        sent.remove(q)
 +        queryError(q, error)
@@ -1287,7 +1338,20 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
        errored(error)
        return true
      }
-@@ -205,8 +310,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
++  // A statement of the transaction that owns this connection. When it cannot be
++  // sent it has to fail its transaction all the same, like one the server
++  // refuses. Statements behind it, and a COMMIT that does not wait for their
++  // answers, would otherwise take effect without it.
++  function inTransaction(q) {
++    return connection.reserved && !connection.reserved.release && !q.pool
++  }
++
+   function toBuffer(q) {
+     if (q.parameters.length >= 65534)
+       throw Errors.generic('MAX_PARAMETERS_EXCEEDED', 'Max number of parameters (65534) exceeded')
+@@ -205,8 +327,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function prepared(q) {
@@ -1301,7 +1365,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
        q.cursorFn
          ? Execute('', q.cursorRows)
          : ExecuteUnnamed
-@@ -225,20 +334,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -225,20 +351,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      const parameters = []
          , types = []
  
@@ -1342,7 +1406,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
-@@ -252,10 +376,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -252,10 +393,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function nextWrite(fn) {
@@ -1361,7 +1425,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    }
  
    function connectTimedOut() {
-@@ -287,6 +417,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -287,6 +434,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      socket.removeAllListeners()
      socket = tls.connect(options)
@@ -1373,7 +1437,19 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      socket.on('secureConnect', connected)
      socket.on('error', error)
      socket.on('close', closed)
-@@ -335,12 +470,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -323,7 +475,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       try {
+         handle(incoming.subarray(0, length + 1))
+       } catch (e) {
+-        query && (query.cursorFn || query.describeFirst) && write(Sync)
++        query && (query.cursorFn || query.describeFirst) && write(
++          query.describeFirst && inTransaction(query) ? FailTransaction : Sync
++        )
++        query && (query.describeFirst = false)
+         errored(e)
+       }
+       incoming = incoming.subarray(length + 1)
+@@ -335,12 +490,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    async function connect() {
      terminated = false
      backendParameters = {}
@@ -1391,7 +1467,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
      if (options.socket)
        return ssl ? secure() : connected()
-@@ -355,17 +494,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -355,17 +514,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      socket.host = host[hostIndex]
      socket.port = port[hostIndex]
  
@@ -1417,7 +1493,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -373,18 +518,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -373,18 +538,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive)
        const s = StartupMessage()
        write(s)
@@ -1446,7 +1522,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    }
  
    function errored(err) {
-@@ -438,19 +591,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -438,19 +611,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -1487,7 +1563,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -533,13 +704,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -533,13 +724,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function ReadyForQuery(x) {
@@ -1514,7 +1590,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
        } else {
          query.resolve(results || result)
        }
-@@ -548,10 +727,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -548,10 +747,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      }
  
      query = results = errorResponse = null
@@ -1538,7 +1614,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
        if (target_session_attrs) {
          if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
            return fetchState()
-@@ -561,17 +753,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -561,17 +773,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
        if (needsTypes) {
          initial.reserve && (initial = null)
@@ -1577,7 +1653,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
      if (query)
        return // Consider opening if able and sent.length < 50
-@@ -641,11 +849,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -641,11 +869,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        query.statement.columns = null
      }
  
@@ -1596,7 +1672,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
      for (let i = 0; i < length; ++i) {
        start = index
-@@ -670,6 +884,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -670,6 +904,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        return (query.resolve(query.statement), write(Sync))
    }
  
@@ -1624,7 +1700,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    async function Authentication(x, type = x.readUInt32BE(5)) {
      (
        type === 3 ? AuthenticationCleartextPassword :
-@@ -748,14 +983,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -748,14 +1003,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    function Pass() {
      return Promise.resolve(typeof options.pass === 'function'
@@ -1641,7 +1717,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      if (query.onlyDescribe)
        return (query.resolve(query.statement), write(Sync))
    }
-@@ -776,6 +1011,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -776,6 +1031,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        order by b.oid
      `], [], execute)
      types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
@@ -1654,7 +1730,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    }
  
    function addArrayType(oid, typarray) {
-@@ -814,14 +1055,55 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -814,14 +1075,55 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        (query.cursorFn || query.describeFirst) && write(Sync)
        errorResponse = Errors.postgres(parseError(x))
      } else {
@@ -1715,7 +1791,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    }
  
    function NotificationResponse(x) {
-@@ -956,7 +1238,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -956,7 +1258,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
          return b.i32(0xFFFFFFFF)
  
        type = types[i]
@@ -1725,7 +1801,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
          ? options.serializers[type](x)
          : '' + x
  
-@@ -1051,7 +1334,8 @@ function timer(fn, seconds) {
+@@ -1051,7 +1354,8 @@ function timer(fn, seconds) {
      },
      start() {
        timer && clearTimeout(timer)
@@ -1736,7 +1812,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    }
  
 diff --git a/src/index.js b/src/index.js
-index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4ee6ca3d8 100644
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..30f73228162f6b184e1fd6e8f17b76bed6bbdc4a 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -1784,7 +1860,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
        c.reserved = null
        onopen(c)
      }
-@@ -225,71 +234,134 @@ function Postgres(a, b) {
+@@ -225,71 +234,139 @@ function Postgres(a, b) {
      return sql
  
      function handler(q) {
@@ -1873,7 +1949,8 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
 +        end()
 +        await (closing = name
            ? sql`rollback to ${ sql(name) }`
-           : sql`rollback`
+-          : sql`rollback`
++          : sql.unsafe('rollback')
          )
 -        throw e instanceof PostgresError && e.code === '25P02' && uncaughtError || e
 +        throw e instanceof PostgresError && e.code === '25P02' && firstError() || e
@@ -1883,10 +1960,15 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
 -        prepare
 -          ? await sql`prepare transaction '${ sql.unsafe(prepare) }'`
 -          : await sql`commit`
-+        await (closing = prepare
++        const { command } = await (closing = prepare
 +          ? sql`prepare transaction '${ sql.unsafe(prepare) }'`
-+          : sql`commit`
++          : sql.unsafe('commit')
 +        )
++        // A statement sent along with COMMIT may have failed: its answer came
++        // just before this one. PostgreSQL then rolls back and calls that a
++        // success, but nothing was saved.
++        if (command === 'ROLLBACK')
++          throw firstError() || Errors.generic('TRANSACTION_ROLLED_BACK', 'The transaction failed, so nothing in it was saved')
        }
  
        return result
@@ -1931,7 +2013,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
          c.queue === full
            ? queries.push(q)
            : c.execute(q) || move(c, full)
-@@ -298,13 +370,49 @@ function Postgres(a, b) {
+@@ -298,13 +375,51 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
@@ -1942,16 +2024,18 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
 -        : move(c, reserved)
 +      // Sent right behind BEGIN, without waiting for its answer. Everything
 +      // else in the transaction waits for that answer, so a BEGIN that failed
-+      // leaves only this one query to run outside a transaction.
++      // leaves only these queries to run outside a transaction.
 +      // Until it is answered the connection takes nothing more, also when it was
 +      // just opened: its parameters may still have to be described and bound.
-+      // Its failure belongs to the transaction, also when nobody awaits it, and
-+      // never to BEGIN: that one is sent, and its answer is on its way.
++      // What does not fit in the pipeline any more waits in line, as in a callback.
++      // Their failure belongs to the transaction, also when nobody awaits them,
++      // and never to BEGIN: that one is sent, and its answer is on its way.
 +      if (opening) {
++        let room = true
 +        try {
 +          opening(Sql(q => {
 +            opened.push(q.catch(openingFailed))
-+            c.execute(q)
++            room ? room = c.execute(q) : queries.push(q)
 +          }))
 +        } catch (e) {
 +          openingFailed(e)
@@ -1984,7 +2068,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
    function move(c, queue) {
      c.queue.remove(c)
      queue.push(c)
-@@ -330,8 +438,21 @@ function Postgres(a, b) {
+@@ -330,8 +445,21 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -2007,7 +2091,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -341,6 +462,15 @@ function Postgres(a, b) {
+@@ -341,6 +469,15 @@ function Postgres(a, b) {
        : queries.push(query)
    }
  
@@ -2023,7 +2107,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
    function go(c, query) {
      return c.execute(query)
        ? move(c, busy)
-@@ -349,10 +479,14 @@ function Postgres(a, b) {
+@@ -349,10 +486,14 @@ function Postgres(a, b) {
  
    function cancel(query) {
      return new Promise((resolve, reject) => {
@@ -2042,7 +2126,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
          : (
            queries.remove(query),
            query.cancelled = true,
-@@ -407,8 +541,11 @@ function Postgres(a, b) {
+@@ -407,8 +548,11 @@ function Postgres(a, b) {
  
      while (ready && queries.length && max-- > 0) {
        const query = queries.shift()
@@ -2055,7 +2139,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
  
        ready = c.execute(query)
      }
-@@ -492,10 +629,11 @@ function parseOptions(a, b) {
+@@ -492,10 +636,11 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,

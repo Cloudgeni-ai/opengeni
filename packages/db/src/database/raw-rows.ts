@@ -21,11 +21,15 @@ export async function rawRows<T extends Record<string, unknown>>(
 ): Promise<T[]> {
   // Sent before this function yields, so statements sent together (see
   // sent-together.ts) leave in the order they were written.
-  const result = await sent(executor.execute<T>(query));
+  return rowsOf<T>(await sent(executor.execute<T>(query)));
+}
+
+/** The rows of a raw statement's answer, whichever driver gave it. */
+export function rowsOf<T extends Record<string, unknown>>(result: unknown): T[] {
   if (Array.isArray(result)) {
-    return result as unknown as T[];
+    return result as T[];
   }
-  const rows = (result as unknown as { rows?: unknown }).rows;
+  const rows = (result as { rows?: unknown } | undefined)?.rows;
   if (Array.isArray(rows)) {
     return rows as T[];
   }

@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import {
   evaluateWorkspaceModelPolicy,
   SubscriptionPersonalAuthorityV2,
@@ -17,6 +17,7 @@ import {
   rawRows,
   withRlsContext,
   withSessionRlsActorContext,
+  type Answer,
   type Database,
 } from "./database";
 import type { RlsTransactionConfig } from "./plan-affinity";
@@ -326,47 +327,89 @@ export async function assertSubscriptionCoreAcceptedTurn(
 ): Promise<boolean> {
   const [authorization] = await rawRows<{ authorized: boolean }>(
     tx,
-    // An ownerless session is shared-only whoever started the turn: a person's
-    // turn there (for example a scheduled run that opens a new session) gets
-    // the same shared-scope access as a service turn and no personal access.
-    !request.sessionOwnerSubjectId
-      ? sql`select opengeni_private.authorize_subscription_ownerless_session_access(
-          ${request.accountId}::uuid, ${request.workspaceId}::uuid,
-          ${request.sessionId}::uuid, ${request.turnId}::uuid
-        ) as authorized`
-      : request.initiatingHumanSubjectId
-        ? sql`select opengeni_private.authorize_subscription_session_access(
-            ${request.accountId}::uuid, ${request.workspaceId}::uuid,
-            ${request.sessionId}::uuid, ${request.turnId}::uuid,
-            ${request.sessionOwnerSubjectId}, ${request.initiatingHumanSubjectId}
-          ) as authorized`
-        : sql`select opengeni_private.authorize_subscription_service_session_access(
-            ${request.accountId}::uuid, ${request.workspaceId}::uuid,
-            ${request.sessionId}::uuid, ${request.turnId}::uuid,
-            ${request.sessionOwnerSubjectId}
-          ) as authorized`,
+    sql`select ${acceptedTurnAccess(request)} as authorized`,
   );
   if (authorization?.authorized !== true) return false;
+  const [session] = await rawRows<AcceptedTurnAuthority>(tx, readAcceptedTurnAuthority(request));
+  return acceptedTurnAuthorityMatches(request, session);
+}
 
-  const [session] = await rawRows<{
-    owner_subject_id: string | null;
-    owner_membership_id: string | null;
-    initiating_human_subject_id: string | null;
-    visibility: string;
-  }>(
-    tx,
-    sql`select session.owner_subject_id,
-        session.owner_organization_membership_id::text as owner_membership_id,
-        turn.initiating_human_subject_id, session.visibility
-      from sessions session
-      join session_turns turn on turn.account_id = session.account_id
-        and turn.workspace_id = session.workspace_id and turn.session_id = session.id
-      where session.account_id = ${request.accountId}::uuid
-        and session.workspace_id = ${request.workspaceId}::uuid
-        and session.id = ${request.sessionId}::uuid
-        and turn.id = ${request.turnId}::uuid
-      limit 1`,
-  );
+/**
+ * The same check for `askThenWrite`, whose questions all leave before the first
+ * is answered. `access` records its yes in a setting of the transaction, and
+ * every question after it, here and in the caller, carries `granted`. PostgreSQL
+ * decides that condition before it touches a table, so a turn without access
+ * reads and locks nothing. `judge` answers as `assertSubscriptionCoreAcceptedTurn`.
+ */
+export function askSubscriptionCoreAcceptedTurn(request: SubscriptionCoreAcceptedTurnIdentity): {
+  granted: SQL;
+  ask: Record<"access" | "authority", SQL>;
+  judge: (answers: Readonly<Record<"access" | "authority", Answer>>) => boolean;
+} {
+  const granted = sql`current_setting('opengeni.accepted_subscription_turn', true) = ${request.turnId}`;
+  return {
+    granted,
+    ask: {
+      access: sql`select set_config('opengeni.accepted_subscription_turn',
+        case when ${acceptedTurnAccess(request)} then ${request.turnId}::text else '' end,
+        true) <> '' as authorized`,
+      authority: readAcceptedTurnAuthority(request, granted),
+    },
+    judge: ({ access, authority }) =>
+      access<{ authorized: boolean }>()[0]?.authorized === true &&
+      acceptedTurnAuthorityMatches(request, authority<AcceptedTurnAuthority>()[0]),
+  };
+}
+
+function acceptedTurnAccess(request: SubscriptionCoreAcceptedTurnIdentity): SQL {
+  // An ownerless session is shared-only whoever started the turn: a person's
+  // turn there (for example a scheduled run that opens a new session) gets
+  // the same shared-scope access as a service turn and no personal access.
+  if (!request.sessionOwnerSubjectId) {
+    return sql`opengeni_private.authorize_subscription_ownerless_session_access(
+      ${request.accountId}::uuid, ${request.workspaceId}::uuid,
+      ${request.sessionId}::uuid, ${request.turnId}::uuid)`;
+  }
+  return request.initiatingHumanSubjectId
+    ? sql`opengeni_private.authorize_subscription_session_access(
+        ${request.accountId}::uuid, ${request.workspaceId}::uuid,
+        ${request.sessionId}::uuid, ${request.turnId}::uuid,
+        ${request.sessionOwnerSubjectId}, ${request.initiatingHumanSubjectId})`
+    : sql`opengeni_private.authorize_subscription_service_session_access(
+        ${request.accountId}::uuid, ${request.workspaceId}::uuid,
+        ${request.sessionId}::uuid, ${request.turnId}::uuid,
+        ${request.sessionOwnerSubjectId})`;
+}
+
+type AcceptedTurnAuthority = {
+  owner_subject_id: string | null;
+  owner_membership_id: string | null;
+  initiating_human_subject_id: string | null;
+  visibility: string;
+};
+
+function readAcceptedTurnAuthority(
+  request: SubscriptionCoreAcceptedTurnIdentity,
+  onlyIf?: SQL,
+): SQL {
+  return sql`select session.owner_subject_id,
+      session.owner_organization_membership_id::text as owner_membership_id,
+      turn.initiating_human_subject_id, session.visibility
+    from sessions session
+    join session_turns turn on turn.account_id = session.account_id
+      and turn.workspace_id = session.workspace_id and turn.session_id = session.id
+    where session.account_id = ${request.accountId}::uuid
+      and session.workspace_id = ${request.workspaceId}::uuid
+      and session.id = ${request.sessionId}::uuid
+      and turn.id = ${request.turnId}::uuid
+      ${onlyIf ? sql`and ${onlyIf}` : sql``}
+    limit 1`;
+}
+
+function acceptedTurnAuthorityMatches(
+  request: SubscriptionCoreAcceptedTurnIdentity,
+  session: AcceptedTurnAuthority | undefined,
+): boolean {
   if (!session) return false;
   if (
     session.owner_subject_id !== request.sessionOwnerSubjectId ||

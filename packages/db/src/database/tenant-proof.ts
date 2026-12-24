@@ -5,6 +5,8 @@ import type { Database } from "./client";
 
 const INVALID_TEXT_REPRESENTATION = "22P02";
 
+class TenantNotAppliedError extends Error {}
+
 /**
  * Sends a statement that PostgreSQL refuses unless the transaction still runs
  * under this tenant. The refusal aborts the transaction, so a COMMIT sent right
@@ -31,8 +33,20 @@ export function proveTenant(
       () => undefined,
       (error: unknown) => {
         if (nestedPostgresSqlState(error) !== INVALID_TEXT_REPRESENTATION) throw error;
-        throw new Error("RLS context not applied on the active backend", { cause: error });
+        throw new TenantNotAppliedError("RLS context not applied on the active backend", {
+          cause: error,
+        });
       },
     ),
   );
+}
+
+/**
+ * For a transaction that failed: throws this proof's refusal if there was one,
+ * which says more than the database error the transaction ended with.
+ */
+export async function throwTenantRefusal(proof: Promise<void> | undefined): Promise<void> {
+  await proof?.catch((error: unknown) => {
+    if (error instanceof TenantNotAppliedError) throw error;
+  });
 }
