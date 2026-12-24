@@ -9,7 +9,7 @@ const signatures = [
 ];
 const routines = signatures.map((signature) => `opengeni_private.${signature}`);
 
-test("2219 grants the subscription pool check and its notice to every configured role without PUBLIC", async () => {
+test("2226 grants the subscription pool check and its notice to every configured role without PUBLIC", async () => {
   const owned = await acquireOwnerMigratedTestDatabase("subscription-pool-notices-grant");
   if (!owned) {
     if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL is required");
@@ -20,13 +20,13 @@ test("2219 grants the subscription pool check and its notice to every configured
   try {
     await migrate(owned.ownerUrl);
     for (let index = 0; index < 2; index++) {
-      const role = `migration_2219_${crypto.randomUUID().replaceAll("-", "")}`;
+      const role = `migration_2226_${crypto.randomUUID().replaceAll("-", "")}`;
       await owned.admin.unsafe(`CREATE ROLE "${role}" NOSUPERUSER NOBYPASSRLS`);
       roles.push(role);
       await recordTestRoleOwner(owned.admin, role);
     }
     const source = await Bun.file(
-      new URL("../drizzle/2219_grant_subscription_pool_notices.sql", import.meta.url),
+      new URL("../drizzle/2226_grant_subscription_pool_notices.sql", import.meta.url),
     ).text();
     expect(source).toStartWith("-- deployment-mode: rolling");
     expect(source).not.toMatch(/\b(DROP|REVOKE)\b/i);

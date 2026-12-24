@@ -371,8 +371,9 @@ the same release's application change removes the caller check and the
 per-workspace count. Both the pinned previous release (a7626732) and
 production already contain 1982.
 2111 created the subscription pool check and its notice withheld, with the same
-caller check, and 2219 grants both. 2219 follows the production baseline pin
-that contains 2111 (`eadd2a0df0` or later).
+caller check, and 2226 grants both. 2226 follows the production baseline pin
+that contains 2111 (`eadd2a0df0` or later). It has a higher number than 2225, which
+replaces both bodies, so no worker of the previous release can run the old ones.
 1991 created the workspace content collector and its inventory withheld and
 2064 grants them; the same release stores tool catalog entries as references,
 which the previous release already resolves. It ships once the pinned

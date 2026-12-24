@@ -227,7 +227,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 2036 withheld the workspace archive retirement definers and 2081 granted
  * them (retirement itself stays off by default).
  * 2111 withheld the check of which subscription pools may run out and the
- * notice about one, and 2219 granted both.
+ * notice about one, and 2226 granted both.
  * 2127 withholds the due list that also names automations with a held event;
  * until it is granted, the dispatcher uses the first version.
  * 2143 withholds queueing phone alerts about decision cards; until it is

@@ -1,9 +1,11 @@
 -- deployment-mode: rolling
 -- Grants the runtime role EXECUTE on the two routines behind the early warning
 -- that a pool of subscription accounts is running out, which 2111 created
--- withheld: the previous release now knows both definers (its runtime posture
--- accepts them granted or withheld, and its worker starts checking within a
--- minute of the grant). Readiness requires them from this release on.
+-- withheld: the previous release now knows both definers, and its runtime
+-- posture accepts them granted or withheld. Readiness requires them from this
+-- release on. This comes after 2225, which replaced both bodies: a worker of the
+-- previous release may check within a minute of the grant, and 2225 ignores what
+-- it writes, so nobody gets the old notice for each pool.
 --
 -- The first check tells people only about pools that are running out or empty
 -- then; it reads nothing about earlier ones.
