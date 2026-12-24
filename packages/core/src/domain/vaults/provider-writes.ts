@@ -11,6 +11,8 @@ import {
 } from "@opengeni/contracts";
 import {
   getProviderVaultItemRef,
+  getVault,
+  setVaultSyncStatus,
   VaultError,
   type Database,
   type VaultDbContext,
@@ -392,12 +394,19 @@ function providerFailure(error: unknown): never {
  * A provider mutation that failed. Only a provider's own definitive answer is
  * a failure; anything else (a timeout, a dropped connection, an adapter
  * defect, or a provider that says so) leaves the outcome unknown, and the
- * mutation is not retried.
+ * mutation is not retried. It may have been applied, so the vault is read again
+ * before the caller hears that.
  */
-function mutationFailure(vault: VaultRow, error: unknown, what: string): never {
+async function mutationFailure(
+  deps: ProviderWriteDeps,
+  vault: VaultRow,
+  error: unknown,
+  what: string,
+): Promise<never> {
   if (isVaultProviderError(error) && error.code !== "provider_outcome_unknown") {
     return providerFailure(error);
   }
+  await refreshAfterWrite(deps, vault);
   throw new VaultError(
     "provider_outcome_unknown",
     `${vault.name} did not confirm ${what}. It may have been applied: check the vault before trying again.`,
@@ -427,7 +436,12 @@ function mutationContext(deps: ProviderWriteDeps, vault: VaultRow): VaultProvide
   };
 }
 
-/** Refresh after a confirmed write; never turns the confirmed write into a failure. */
+/**
+ * Refresh after a write that was or may have been applied; never turns a
+ * confirmed write into a failure. Every settled refresh advances the vault's
+ * cache epoch, so no process uses a value it read before the write. A vault
+ * under a rate limit isn't refreshed, so its epoch is advanced on its own.
+ */
 async function refreshAfterWrite(
   deps: ProviderWriteDeps,
   vault: VaultRow,
@@ -442,10 +456,24 @@ async function refreshAfterWrite(
       force: true,
       ...(deps.budget ? { budget: deps.budget } : {}),
     });
+    if (result.status === "skipped_rate_limited") await advanceCacheEpoch(deps, vault);
     return result.status;
   } catch {
     return "error";
   }
+}
+
+/** Records the vault's status as it stands; if another refresh settled meanwhile, that one advanced it. */
+async function advanceCacheEpoch(deps: ProviderWriteDeps, vault: VaultRow): Promise<void> {
+  const current = await getVault(deps.db, deps.context, { vaultId: vault.id });
+  await setVaultSyncStatus(deps.db, deps.context, {
+    vaultId: vault.id,
+    status: current.syncStatus,
+    errorCode: current.syncErrorCode,
+    errorMessage: current.syncErrorMessage,
+    rateLimitedUntil: current.rateLimitedUntil,
+    ...(current.providerCacheEpoch ? { expectedCacheEpoch: current.providerCacheEpoch } : {}),
+  });
 }
 
 async function refreshAndFind(
@@ -559,7 +587,12 @@ export async function writeProviderVaultItemOutcome(
       fields,
     });
   } catch (error) {
-    return mutationFailure(vault, error, existing ? `the change to ${name}` : `saving ${name}`);
+    return await mutationFailure(
+      deps,
+      vault,
+      error,
+      existing ? `the change to ${name}` : `saving ${name}`,
+    );
   }
   return await refreshAndFind(deps, vault, written.externalItemId);
 }
@@ -752,7 +785,7 @@ export async function archiveProviderVaultItem(
       ref.providerItemRef,
     );
   } catch (error) {
-    mutationFailure(vault, error, "archiving the item");
+    await mutationFailure(deps, vault, error, "archiving the item");
   }
   await refreshAfterWrite(deps, vault);
   return { archiveKind };
