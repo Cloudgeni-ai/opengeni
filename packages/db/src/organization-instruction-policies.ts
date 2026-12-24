@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   ORGANIZATION_INSTRUCTION_POLICY_CONTENT_MAX_UTF8_BYTES,
   ORGANIZATION_INSTRUCTION_POLICY_HISTORY_LIMIT,
@@ -18,11 +19,7 @@ import {
   resolveSubscriptionAdministration,
   setSubscriptionAdministrationSubject,
 } from "./subscription-core/account-administrator";
-import {
-  WorkspaceInstructionPolicySnapshotAuthorityError,
-  contentHash,
-} from "./workspace-instruction-policies";
-import { isoTimestamp } from "./column-values";
+import { WorkspaceInstructionPolicySnapshotAuthorityError } from "./workspace-instruction-policies";
 
 /**
  * Organization instructions (docs/workspace-instruction-policies.md). Every
@@ -71,6 +68,14 @@ type RevisionRow = typeof schema.organizationInstructionPolicyRevisions.$inferSe
 type HeadRow = typeof schema.organizationInstructionPolicyHeads.$inferSelect;
 type EventRow = typeof schema.organizationInstructionPolicyActivationEvents.$inferSelect;
 
+function iso(value: Date | string): string {
+  return (value instanceof Date ? value : new Date(value)).toISOString();
+}
+
+function contentHash(content: string): string {
+  return createHash("sha256").update(content, "utf8").digest("hex");
+}
+
 /** Blank text clears the instructions and is stored as exactly ''. */
 export function normalizeOrganizationInstructionPolicyContent(content: string): string {
   return content.trim() === "" ? "" : content;
@@ -84,7 +89,7 @@ function revisionSummary(row: RevisionRow): OrganizationInstructionPolicyRevisio
     contentUtf8Bytes: organizationInstructionPolicyContentUtf8Bytes(row.content),
     createdBySubjectId: row.createdBySubjectId,
     reason: row.reason,
-    createdAt: isoTimestamp(row.createdAt),
+    createdAt: iso(row.createdAt),
   };
 }
 
@@ -98,7 +103,7 @@ function eventFromRow(row: EventRow): OrganizationInstructionPolicyActivationEve
     activationVersion: Number(row.activationVersion),
     actorSubjectId: row.actorSubjectId,
     reason: row.reason,
-    createdAt: isoTimestamp(row.createdAt),
+    createdAt: iso(row.createdAt),
   };
 }
 
@@ -205,7 +210,7 @@ async function readState(
     content: active?.content ?? "",
     revisionId: head?.revisionId ?? null,
     activationVersion: Number(head?.activationVersion ?? 0),
-    activatedAt: head ? isoTimestamp(head.activatedAt) : null,
+    activatedAt: head ? iso(head.activatedAt) : null,
     activatedBySubjectId: head?.activatedBySubjectId ?? null,
     maxContentUtf8Bytes: ORGANIZATION_INSTRUCTION_POLICY_CONTENT_MAX_UTF8_BYTES,
     revisions: revisions.map(revisionSummary),
@@ -466,13 +471,13 @@ export async function getOrCreateOrganizationInstructionPolicySnapshot(
               revision: Number(row.revision),
               contentHash: row.contentHash,
               activationVersion: Number(row.activationVersion),
-              activatedAt: isoTimestamp(row.activatedAt!),
+              activatedAt: iso(row.activatedAt!),
               content: row.content,
             };
       return ResolvedOrganizationInstructionPolicySnapshot.parse({
         id: row.id,
         attemptId: row.attemptId,
-        resolvedAt: isoTimestamp(row.resolvedAt),
+        resolvedAt: iso(row.resolvedAt),
         entry,
       });
     });

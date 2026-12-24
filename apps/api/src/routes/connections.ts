@@ -15,6 +15,7 @@ import {
   UpdateConnectionRequest,
   assertOrganizationIntegrationAllowed,
   directModelConnectionSpec,
+  stableJson,
 } from "@opengeni/contracts";
 import { AtlassianConnectionMetadata } from "@opengeni/contracts/atlassian";
 import { normalizeConnectionLabel } from "@opengeni/contracts/connection-account-label";
@@ -134,7 +135,6 @@ import {
   disconnectOnePasswordVaults,
   requireOnePasswordDisconnectAuthority,
 } from "./vault-providers";
-import { stableJson } from "@opengeni/contracts/values";
 
 function registerConnectionListRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { compareCodeUnits } from "@opengeni/contracts/values";
 
+export { compareCodeUnits as compareCanonicalStrings };
+
 export function digestCanonicalJson(value: unknown): string {
   return createHash("sha256").update(canonicalJsonText(value), "utf8").digest("hex");
 }

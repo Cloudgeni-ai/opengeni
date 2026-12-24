@@ -76,16 +76,6 @@ const config = defineConfig({
               priority: 22,
             },
             {
-              // Small modules without imports that every page loads. On its own
-              // each would be a request of a few hundred bytes, or land in a
-              // shared chunk and move that chunk's neighbours. Keep only
-              // import-free modules here, so this chunk never waits for another.
-              name: "startup-leaves",
-              test: /(?:packages[\\/]contracts[\\/]src[\\/](?:values|first-party-tool-aliases|repository-paths)|packages[\\/]react[\\/]src[\\/]lib[\\/](?:two-digits|browser-storage|base-url-origin)|packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]recent-errors|apps[\\/]web[\\/]src[\\/](?:lib[\\/](?:cloud-identities-route|pending-developer-setup|permission-count)|components[\\/]capabilities[\\/]capabilities-section))\.tsx?$/,
-              includeDependenciesRecursively: false,
-              priority: 22,
-            },
-            {
               // OpenGeniProvider's session context is session-only. Startup reads
               // small helpers from the same entry-aware subgroup, so keep the
               // provider in a leaf that stays behind the session routes.
@@ -124,6 +114,16 @@ const config = defineConfig({
               // a leaf.
               name: "startup-access-helpers",
               test: /packages[\\/](?:contracts[\\/]src[\\/](?:personal-integration-setup|passkey-only-account)|react[\\/]src[\\/]organization-model)\.tsx?$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
+              // Small modules without imports that every page loads. On its own
+              // each would be a request of a few hundred bytes, or land in a
+              // shared chunk and move that chunk's neighbours. Keep only
+              // import-free modules here, so this chunk never waits for another.
+              name: "startup-leaves",
+              test: /(?:packages[\\/]contracts[\\/]src[\\/](?:values|first-party-tool-aliases|repository-paths)|packages[\\/]react[\\/]src[\\/]lib[\\/](?:two-digits|browser-storage|base-url-origin)|packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]recent-errors|apps[\\/]web[\\/]src[\\/](?:lib[\\/](?:cloud-identities-route|pending-developer-setup|permission-count)|components[\\/]capabilities[\\/]capabilities-section))\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 22,
             },

@@ -6,16 +6,15 @@ import {
   type McpTrustedIssuerStatus,
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { rawRows, setSubjectRlsContext, withRlsContext, type Database } from "./database";
 import { assertActiveManagedHumanOrganizationMembership } from "./organization-membership-lifecycle";
 import {
   withOrganizationAdministrator,
   type AuthorizeOrganizationConnectorAdministration,
 } from "./organization-connectors";
-import { organizationAccessJson, jsonOrNull } from "./mcp-oauth";
+import { organizationAccessJson } from "./mcp-oauth";
 import { nestedPostgresSqlState } from "./persistence-errors";
-import { hexDigest } from "./digests";
 
 /* ----------------------------------------------------------------------------
    MCP auto-connect, inbound (packages/db/drizzle/1263_mcp_auto_connect.sql).
@@ -434,7 +433,7 @@ export async function redeemMcpAssertion(
         sql`insert into organization_mcp_assertion_replays (
           trusted_issuer_id, account_id, jti_hash, expires_at
         ) values (
-          ${trust.id}::uuid, ${trust.accountId}::uuid, ${hexDigest(input.jti)},
+          ${trust.id}::uuid, ${trust.accountId}::uuid, ${sha256(input.jti)},
           ${input.assertionExpiresAt.toISOString()}::timestamptz
         )
         on conflict do nothing
@@ -1014,7 +1013,11 @@ function refusalReason(value: string | null): McpAutoConnectRefusalReason | null
 
 /** A refresh-token hash nobody holds a token for: the connection's anchor. */
 function unusableTokenHash(): string {
-  return hexDigest(`anchor:${randomBytes(32).toString("base64url")}`);
+  return sha256(`anchor:${randomBytes(32).toString("base64url")}`);
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
 }
 
 function boundedEmail(value: string | null): string | null {
@@ -1026,4 +1029,8 @@ function boundedEmail(value: string | null): string | null {
 function bounded(value: string | null, max: number): string | null {
   if (!value) return null;
   return value.length <= max ? value : value.slice(0, max);
+}
+
+function jsonOrNull(value: unknown): string | null {
+  return value === null || value === undefined ? null : JSON.stringify(value);
 }
