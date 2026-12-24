@@ -285,6 +285,20 @@
         "apps/api/test/usage-allowances-routes.test.ts"
       ],
       "missedE2eTests": []
+    },
+    {
+      "name": "#9484's migration alone: two new routines lacked pg_temp in their search path, and the whole-schema guards failed in Batch",
+      "pr": 9484,
+      "batchRun": "https://github.com/Cloudgeni-ai/opengeni/actions/runs/51522770184",
+      "diff": "9484.diff",
+      "changedFiles": [
+        "packages/db/drizzle/2163_signup_rules_in_the_service.sql"
+      ],
+      "missedUnitTests": [
+        "packages/db/test/owner-rls-definer-guard-postgres.test.ts",
+        "packages/db/test/owner-routine-temp-schema-postgres.test.ts"
+      ],
+      "missedE2eTests": []
     }
   ]
 }

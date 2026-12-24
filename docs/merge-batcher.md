@@ -259,6 +259,13 @@ candidate; when that gives exactly the tree CI is testing there, the batch
 carries on and lands the new head (the landed-tree check still applies).
 Version PRs always restart.
 
+When a member left, was pushed or conflicts with `main`, and no failed batch is
+being split, the rest goes first, ahead of a waiting CI change or priority PR (a
+priority PR is then built on it as a second batch, see above). The rebuilt
+batch's manifest says `restarted`: if it is cancelled that way too, a waiting CI
+change or priority PR has its turn before the rest, so a batch that keeps losing
+PRs cannot hold them back.
+
 ## Main CI records the batch result
 
 When a batch lands, its last PR's squash commit has exactly the Git tree the

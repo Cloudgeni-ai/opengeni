@@ -66,6 +66,12 @@ batch of PRs:
   first; the rest are deferred to Batch. In the sample those tests tie with
   the module's hundreds of indirect dependents (#8591). The database client,
   test settings and other mega-hubs stay with the sample and Batch.
+- Migrations: a PR that touches a file under `packages/db/drizzle/` also runs
+  every `packages/db` test that judges the whole migrated schema (routines,
+  policies, grants, runtime readiness), as extra shards of the same job, never
+  deferred. No list names them: `scripts/ci/schema-guards.ts` takes each test
+  on a real database with a catalog query that names no object, and the
+  `runtime-posture*` suites, so a new guard is included by how it is written.
 - `scripts/ci/pr-fast-plan.ts` picks from the impact plan. Authored tests (a
   changed test, or one that imports a changed shared helper or fixture, or a
   fixture under a package's `test/` directory) run in E2E and in their

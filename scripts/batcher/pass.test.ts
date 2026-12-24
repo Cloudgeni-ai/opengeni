@@ -1805,6 +1805,32 @@ describe("the in-batch label", () => {
     ]);
   });
 
+  test("a batch losing members is restarted ahead of a CI change once, not twice in a row", async () => {
+    const gh = new FakeGitHub();
+    for (const n of [1, 2, 3, 4]) gh.addPull(n);
+    await run(gh, options());
+    gh.addPull(9, { files: [".github/workflows/ci.yml"] });
+    const leave = async (number: number) => {
+      const pull = gh.pulls.get(number)!;
+      pull.labels = pull.labels.filter((l) => l !== QUEUE_LABEL);
+      await run(gh, options());
+      return gh.batch().manifest;
+    };
+    const first = await leave(1);
+    expect(first.members.map((m) => m.number)).toEqual([2, 3, 4]);
+    expect(first).toMatchObject({ pending: [], restarted: true });
+
+    const second = await leave(2);
+    expect(second.members.map((m) => m.number)).toEqual([9]);
+    expect(second).toMatchObject({ pending: [[3, 4]], aheadOfBisection: true });
+    expect(second).not.toHaveProperty("restarted");
+
+    gh.finishCi(gh.batch().sha, "success");
+    await run(gh, options());
+    expect(gh.pulls.get(9)!.merged).toBeDefined();
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([3, 4]);
+  });
+
   test("a member leaving the queue keeps the bisection that was in progress", async () => {
     const gh = new FakeGitHub();
     for (const n of [1, 2, 3, 4]) gh.addPull(n);
