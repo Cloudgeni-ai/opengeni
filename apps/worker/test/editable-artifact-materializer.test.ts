@@ -267,10 +267,70 @@ describe("editable artifact materializer", () => {
 
     const summary = await fixture.service().dispatchOnce();
 
-    expect(summary.deadLettered).toBe(1);
+    expect(summary).toMatchObject({ deadLettered: 0, retryDeferred: 1 });
     expect(fixture.computeCount).toBe(0);
-    // Claim validation checks kernel compatibility, so it settles as a manifest it can't run.
-    expect(fixture.store.failed[0]).toMatchObject({ errorCode: "invalid_job_manifest" });
+    expect(fixture.store.failed).toHaveLength(0);
+  });
+
+  test("a job pinned to another engine version waits for a worker that has it", async () => {
+    const waiting = createFixture({ job: makeJob({ kernelVersion: "kernel-2" }) });
+
+    expect(await waiting.service().dispatchOnce()).toMatchObject({
+      claimed: 1,
+      deadLettered: 0,
+      retryDeferred: 1,
+    });
+    // Nothing is settled or renewed: the lease runs out and spaces the attempts.
+    expect(waiting.store.failed).toHaveLength(0);
+    expect(waiting.store.renewed).toHaveLength(0);
+    expect(waiting.computeCount).toBe(0);
+
+    const matching = createFixture({
+      job: makeJob({ kernelVersion: "kernel-2", attemptCount: 2 }),
+      identity: { kernelVersion: "kernel-2" },
+    });
+    expect(await matching.service().dispatchOnce()).toMatchObject({ succeeded: 1 });
+  });
+
+  test("a job no worker's engine can run fails once its attempts run out", async () => {
+    const fixture = createFixture({
+      job: makeJob({ kernelVersion: "kernel-2", attemptCount: 4 }),
+      maxAttempts: 4,
+    });
+
+    expect(await fixture.service().dispatchOnce()).toMatchObject({
+      deadLettered: 1,
+      retryDeferred: 0,
+    });
+    expect(fixture.store.failed[0]).toMatchObject({ errorCode: "kernel_incompatible" });
+  });
+
+  test("a job waits unclaimed while a slow one runs, so no other worker repeats it", async () => {
+    const release = deferred<void>();
+    const started = deferred<void>();
+    const slow = makeJob({ jobId: "22222222222222222222222222222222" });
+    const next = makeJob({ jobId: "33333333333333333333333333333333" });
+    const fixture = createFixture({
+      batches: [[slow, next]],
+      batchSize: 2,
+      materialize: async (input) => {
+        if (input.job.jobId === slow.jobId) {
+          started.resolve();
+          await release.promise;
+        }
+        await consume(input.snapshot);
+        return outputFor(input.job);
+      },
+    });
+
+    const pass = fixture.service().dispatchOnce();
+    await started.promise;
+    // One lane is busy, so the second job stays in the queue for any free worker.
+    expect(fixture.store.claimedJobIds).toEqual([slow.jobId]);
+
+    release.resolve();
+    expect(await pass).toMatchObject({ claimed: 2, succeeded: 2 });
+    expect(fixture.store.claimedJobIds).toEqual([slow.jobId, next.jobId]);
   });
 
   test("a document manifest with CRDT versions is rejected before any work", async () => {
@@ -317,7 +377,10 @@ describe("editable artifact materializer", () => {
       }),
       identity,
     });
-    expect(await document.service().dispatchOnce()).toMatchObject({ deadLettered: 1 });
+    expect(await document.service().dispatchOnce()).toMatchObject({
+      deadLettered: 0,
+      retryDeferred: 1,
+    });
     expect(document.computeCount).toBe(0);
   });
 
@@ -629,11 +692,20 @@ class MemoryStore implements EditableArtifactMaterializationStorePort {
   succeedFailures = 0;
 
   constructor(batches: ClaimedEditableArtifactMaterialization[][]) {
-    this.batches = [...batches];
+    this.batches = batches.map((batch) => [...batch]);
   }
 
-  async claim(): Promise<readonly ClaimedEditableArtifactMaterialization[]> {
-    return this.batches.shift() ?? [];
+  readonly claimedJobIds: string[] = [];
+
+  async claim({
+    limit,
+  }: {
+    limit: number;
+  }): Promise<readonly ClaimedEditableArtifactMaterialization[]> {
+    const jobs = this.batches[0]?.splice(0, limit) ?? [];
+    if (this.batches[0]?.length === 0) this.batches.shift();
+    this.claimedJobIds.push(...jobs.map((job) => job.jobId));
+    return jobs;
   }
 
   async renew(input: Record<string, unknown>): Promise<string> {
