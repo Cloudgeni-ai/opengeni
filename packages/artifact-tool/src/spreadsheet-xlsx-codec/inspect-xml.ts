@@ -486,26 +486,26 @@ function chargeWorksheetRangeArea(
   return total;
 }
 
+const ACTIVE_ELEMENTS: ReadonlySet<string> = new Set([
+  "oleObject",
+  "oleObjects",
+  "controls",
+  "control",
+  "activeX",
+  "externalLink",
+  "externalData",
+  "connection",
+  "connections",
+  "queryTable",
+  "webExtension",
+]);
+
 function rejectActiveXmlElement(
   entryName: string,
   localName: string,
   attributes: ReadonlyMap<string, string>,
 ): void {
-  if (
-    new Set([
-      "oleObject",
-      "oleObjects",
-      "controls",
-      "control",
-      "activeX",
-      "externalLink",
-      "externalData",
-      "connection",
-      "connections",
-      "queryTable",
-      "webExtension",
-    ]).has(localName)
-  ) {
+  if (ACTIVE_ELEMENTS.has(localName)) {
     throw securityError(
       "Active or externally connected OOXML is unsupported",
       "active-content",

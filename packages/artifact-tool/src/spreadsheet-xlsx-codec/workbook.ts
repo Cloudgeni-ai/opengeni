@@ -56,7 +56,15 @@ type ExcelPackageModel = {
   mediaIndex: Record<string, number | undefined>;
   drawings: Record<string, object | undefined>;
   drawingRels: Record<string, ExcelRelationship[] | undefined>;
+  styles?: { getStyleModel(id: number): Partial<ExcelJS.Style> | null } | undefined;
 };
+
+const DEFAULT_FONT = new WeakMap<ExcelJS.Workbook, Partial<ExcelJS.Font>>();
+
+/** The font of cells without a style of their own, in a workbook read from a file. */
+export function defaultExcelFont(workbook: ExcelJS.Workbook): Partial<ExcelJS.Font> | undefined {
+  return DEFAULT_FONT.get(workbook);
+}
 
 /**
  * ExcelJS looks parts up by the literal relationship target Excel writes: other
@@ -136,6 +144,9 @@ function prepareExcelImport(
       // Preflight reports charts as opaque content.
       model.drawings[name] = { anchors: [] };
     }
+    // ExcelJS drops the style table once it has applied it to the cells.
+    const font = model.styles?.getStyleModel(0)?.font;
+    if (font) DEFAULT_FONT.set(workbook, font);
     reconcile(model, options);
   };
 }

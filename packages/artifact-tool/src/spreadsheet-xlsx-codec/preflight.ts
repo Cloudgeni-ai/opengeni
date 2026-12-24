@@ -33,6 +33,9 @@ import type {
   WorkbookSheetBinding,
 } from "./xml-inspection";
 
+const DRAWING_PART = /^xl\/drawings\/[^/]+\.xml$/i;
+const DRAWN_SHAPE = /<(?:[\w.-]+:)?(?:sp|grpSp|cxnSp)[\s/>]/;
+
 export async function preflightXlsx(
   bytes: Uint8Array,
   limits: SpreadsheetXlsxImportLimits,
@@ -40,6 +43,8 @@ export async function preflightXlsx(
   opaqueContent: SpreadsheetOpaqueContent;
   comments: readonly ImportedLegacyComment[];
   relationships: readonly InspectedRelationship[];
+  /** Whether a sheet draws shapes, text boxes or connectors. */
+  shapes: boolean;
 }> {
   if (bytes.byteLength > limits.compressedBytes) {
     throw securityError(
@@ -88,6 +93,7 @@ export async function preflightXlsx(
   const opaqueParts = new Set<string>();
   const opaqueFeatures = new Set<string>();
   const mediaTypes = new Map<string, string>();
+  let shapes = false;
   for (const entry of entries) {
     if (entry.directory) {
       await verifyBoundedZipEntry(bytes, entry, 0, xlsxZipFailure);
@@ -197,6 +203,7 @@ export async function preflightXlsx(
     }
     const xmlBytes = await inflateBoundedZipEntry(bytes, entry, limits.entryBytes, xlsxZipFailure);
     const xml = decodeXml(xmlBytes, entry.name);
+    shapes ||= DRAWING_PART.test(entry.name) && DRAWN_SHAPE.test(xml);
     const counts = inspectXml(xml, entry.name, limits, entryNames);
     xmlAttributes += counts.attributes;
     xmlElements += counts.elements;
@@ -359,6 +366,7 @@ export async function preflightXlsx(
     },
     comments: importedComments,
     relationships: allRelationships,
+    shapes,
   };
 }
 

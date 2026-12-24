@@ -1,5 +1,6 @@
 import { sha256Hex } from "@opengeni/contracts/values";
 import { FileBlob } from "./file-blob";
+import { recordLeftOut } from "./office-left-out";
 import { modelOfficeSource } from "./office-model-refusal";
 import type { Workbook } from "./spreadsheet";
 import {
@@ -12,6 +13,7 @@ import {
   XLSX_MEDIA_TYPE,
 } from "./spreadsheet-xlsx-api";
 import { normalizeGeneratedZip } from "./spreadsheet-xlsx-codec/generated-zip";
+import { leftOutOfWorkbook } from "./spreadsheet-xlsx-codec/left-out";
 import {
   normalizeLossPreservationEnvelope,
   sameOpaqueContent,
@@ -25,6 +27,7 @@ import {
 import { toBytes } from "./spreadsheet-xlsx-codec/package-parts";
 import { preflightXlsx } from "./spreadsheet-xlsx-codec/preflight";
 import {
+  defaultExcelFont,
   exportWorkbook,
   importWorkbook,
   loadExcelWorkbook,
@@ -67,6 +70,15 @@ export class SpreadsheetXlsxCodec {
           `The workbook contains an invalid or unsupported value${detail}`,
           "invalid-package",
         ),
+    );
+    recordLeftOut(
+      workbook,
+      leftOutOfWorkbook(excelWorkbook, {
+        comments: preflight.comments.length > 0,
+        shapes: preflight.shapes,
+        features: preflight.opaqueContent.features,
+        defaultFont: defaultExcelFont(excelWorkbook),
+      }),
     );
     LOSS_PRESERVATION.set(workbook, {
       sourceBytes,

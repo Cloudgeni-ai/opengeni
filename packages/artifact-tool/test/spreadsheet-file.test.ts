@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import ExcelJS from "exceljs";
 
+import { leftOutOnImport } from "../src/office-left-out";
 import {
   SpreadsheetFidelityError,
   SpreadsheetFile,
@@ -370,6 +371,91 @@ describe("XLSX codec", () => {
     expect(
       imported.worksheets.getItem("S").images.items.map((image) => image.config.contentType),
     ).toEqual(["image/jpeg"]);
+  });
+
+  test("names what the stored copy leaves out, and nothing for a plain workbook", async () => {
+    type Sheet = ExcelJS.Worksheet;
+    const leftOut = async (
+      build: (sheet: Sheet, workbook: ExcelJS.Workbook) => void,
+      edit: (bytes: Uint8Array) => Promise<Uint8Array> = async (bytes) => bytes,
+    ): Promise<readonly string[]> => {
+      const source = new ExcelJS.Workbook();
+      const sheet = source.addWorksheet("S");
+      sheet.getCell("A1").value = "Name";
+      sheet.getCell("B1").value = 2;
+      sheet.getCell("C1").value = { formula: "B1*2", result: 4 };
+      build(sheet, source);
+      const bytes = await edit(new Uint8Array(await source.xlsx.writeBuffer()));
+      return leftOutOnImport(await SpreadsheetFile.importXlsx(bytes));
+    };
+    const otherDefaultFont = (bytes: Uint8Array): Promise<Uint8Array> =>
+      editXlsx(bytes, {
+        "xl/styles.xml": (xml) => {
+          const edited = xml.replace('<name val="Calibri"/>', '<name val="Arial"/>');
+          expect(edited).not.toBe(xml);
+          return edited;
+        },
+      });
+    const picture = (sheet: Sheet, workbook: ExcelJS.Workbook): void => {
+      const id = workbook.addImage({ base64: ONE_PIXEL_JPEG, extension: "jpeg" });
+      sheet.addImage(id, { tl: { col: 1, row: 1 }, ext: { width: 4, height: 4 } });
+    };
+    const textBox = (bytes: Uint8Array): Promise<Uint8Array> =>
+      editXlsx(bytes, {
+        "xl/drawings/drawing1.xml": (xml) =>
+          xml.replace(
+            "</xdr:wsDr>",
+            '<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="9525" cy="9525"/><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="9" name="Box"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr/></xdr:sp><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>',
+          ),
+      });
+
+    expect(await leftOut(() => {})).toEqual([]);
+    expect(await leftOut(() => {}, otherDefaultFont)).toEqual([]);
+    expect(await leftOut(picture, textBox)).toEqual(["pictures", "shapes"]);
+    const cases: ReadonlyArray<readonly [string, (sheet: Sheet, book: ExcelJS.Workbook) => void]> =
+      [
+        [
+          "tables",
+          (sheet) =>
+            sheet.addTable({ name: "T", ref: "E1", columns: [{ name: "Head" }], rows: [[1]] }),
+        ],
+        ["comments", (sheet) => (sheet.getCell("A1").note = "Check this")],
+        ["pictures", picture],
+        ["formatting", (sheet) => (sheet.getCell("A1").font = { bold: true })],
+        ["formatting", (sheet) => (sheet.getCell("B1").numFmt = "0.00%")],
+        [
+          "formatting",
+          (sheet) =>
+            (sheet.getCell("B1").fill = {
+              type: "pattern",
+              pattern: "solid",
+              fgColor: { argb: "FFFFFF00" },
+            }),
+        ],
+        ["formatting", (sheet) => (sheet.getCell("B1").border = { top: { style: "thin" } })],
+        ["formatting", (sheet) => (sheet.getCell("A1").alignment = { horizontal: "center" })],
+        ["merged_cells", (sheet) => sheet.mergeCells("A3:B3")],
+        ["frozen_panes", (sheet) => (sheet.views = [{ state: "frozen", ySplit: 1 }])],
+        [
+          "input_rules",
+          (sheet) =>
+            (sheet.getCell("A5").dataValidation = {
+              type: "list",
+              allowBlank: true,
+              formulae: ['"Yes,No"'],
+            }),
+        ],
+        ["hidden_items", (sheet) => (sheet.getRow(1).hidden = true)],
+        ["hidden_items", (sheet) => (sheet.getColumn(2).hidden = true)],
+        [
+          "hidden_items",
+          (_sheet, workbook) => workbook.addWorksheet("Hidden", { state: "hidden" }).id,
+        ],
+        ["formulas", (sheet) => sheet.fillFormula("D1:D3", "B1*2", [4, 0, 0])],
+      ];
+    for (const [index, [kind, build]] of cases.entries()) {
+      expect([index, await leftOut(build)]).toEqual([index, [kind]]);
+    }
   });
 
   test("imports a merged value once", async () => {
