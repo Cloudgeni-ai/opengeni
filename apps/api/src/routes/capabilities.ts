@@ -337,11 +337,7 @@ export function registerCapabilityRoutes(app: Hono, deps: ApiRouteDeps): void {
   // place: the same connector, tools and tool choices. Integration admins only.
   app.post("/v1/workspaces/:workspaceId/capabilities/:capabilityId/address", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const { grant } = await requireIntegrationSetupAuthorization(c, deps, workspaceId);
-    if (!hasIntegrationAdminPermission(grant))
-      throw new MissingPermissionRefusal("capabilities:manage", {
-        message: "Only an admin can change a server's address",
-      });
+    const grant = await requireAccessGrant(c, deps, workspaceId, "capabilities:manage");
     const payload = await parseRequestJson(c, ChangeConnectorAddressRequest);
     return c.json(
       ChangeConnectorAddressResponse.parse(
