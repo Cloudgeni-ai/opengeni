@@ -363,12 +363,11 @@ test("a Steer withdrawn before the handover commits leaves the turn working", as
   expect(historyShape(history)).toEqual(["user:task", "call:local_fixture", "result", "assistant"]);
 });
 
-test("a Steer waiting when a step asks for approval still takes over after the database connection drops", async () => {
-  const ctx = await fixture();
-  const session = await startSession(ctx);
+/** One step that runs a tool, during which the person steers, and asks for an approval. */
+function approvalStepRuntime(ctx: Ctx, sessionId: string): OpenGeniRuntime {
   const scripted = new ScriptedModel([
     {
-      id: `step-1-${session.id}`,
+      id: `step-1-${sessionId}`,
       output: [
         functionCall("local_fixture", {}, "call-1"),
         functionCall("needs_approval", {}, "call-2"),
@@ -376,9 +375,9 @@ test("a Steer waiting when a step asks for approval still takes over after the d
     },
   ]);
   const base = scriptedRuntime(scripted, async () => {
-    await send(ctx, session.id, "What is the status?", "steer");
+    await send(ctx, sessionId, "What is the status?", "steer");
   });
-  const runtime: OpenGeniRuntime = {
+  return {
     ...base,
     buildAgent: (...args) => {
       const agent = base.buildAgent(...args);
@@ -395,6 +394,12 @@ test("a Steer waiting when a step asks for approval still takes over after the d
       return agent;
     },
   };
+}
+
+test("a Steer waiting when a step asks for approval still takes over after the database connection drops", async () => {
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  const runtime = approvalStepRuntime(ctx, session.id);
   const resolve = opengeniDb.resolveWaitingSteer;
   let attempts = 0;
   const dropped = spyOn(opengeniDb, "resolveWaitingSteer").mockImplementation(
@@ -418,6 +423,61 @@ test("a Steer waiting when a step asks for approval still takes over after the d
   expect(taskTurn).toMatchObject({ status: "superseded" });
   expect(steerTurn).toMatchObject({ status: "queued", source: "user" });
 });
+
+test.each(["the worker dies", "the activity fails"] as const)(
+  "a Steer waiting when a step asks for approval still takes over when %s before the handover",
+  async (ending) => {
+    const ctx = await fixture();
+    const session = await startSession(ctx);
+    const runtime = approvalStepRuntime(ctx, session.id);
+    // The approval is committed and the attempt ends right after it.
+    const ended = spyOn(opengeniDb, "resolveWaitingSteer").mockImplementation(async () => {
+      throw new Error("attempt ended");
+    });
+    try {
+      // The workflow answers this with the same recovery step as a dead worker.
+      expect((await runTurn(ctx, session.id, runtime)).status).toBe("cancelled");
+    } finally {
+      ended.mockRestore();
+    }
+    const [waitingTurn] = await turns(session.id);
+    expect(waitingTurn).toMatchObject({ status: "requires_action" });
+    const [attempt] = await shared.admin<Array<{ id: string }>>`
+      select id from session_turn_attempts where session_id = ${session.id}`;
+    const activities = createActivityTestHarness({
+      settings: testSettings({ databaseUrl: shared.appUrl, sandboxBackend: "none" }),
+      db: app.db,
+      bus: new MemoryEventBus(),
+      runtime,
+    });
+    const target = {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      attemptId: attempt!.id,
+    };
+    // Both answer "stale", as before, and running one again changes nothing.
+    for (let run = 0; run < 2; run += 1) {
+      const recovered =
+        ending === "the worker dies"
+          ? await activities.recoverDispatch({ ...target, timeoutType: "HEARTBEAT" })
+          : await activities.failSessionAttempt({
+              ...target,
+              workflowId: `session-${session.id}`,
+              trigger: { kind: "next" },
+              error: "attempt ended",
+            });
+      expect(recovered.action).toBe("stale");
+    }
+    const [taskTurn, steerTurn] = await turns(session.id);
+    expect(taskTurn).toMatchObject({ status: "superseded" });
+    expect(steerTurn).toMatchObject({ status: "queued", source: "user" });
+    const superseded = (await events(ctx, session.id)).filter(
+      (event) => event.type === "turn.superseded",
+    );
+    expect(superseded).toHaveLength(1);
+  },
+);
 
 test("a handover after parallel tool calls keeps every call and result, even with slow persistence", async () => {
   const ctx = await fixture();
