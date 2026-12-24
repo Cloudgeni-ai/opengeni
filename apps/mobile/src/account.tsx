@@ -21,6 +21,7 @@ import {
 } from "@opengeni/react-native";
 import { createExpoOpenGeniAdapters, expoStreamingFetch } from "@opengeni/react-native/expo";
 import { forgetAccountRecordings, prepareAccountRecordingsForSignOut } from "@/sign-out-recordings";
+import { revokeSignIn } from "@/sign-out-credential";
 import { forgetArtifactPreviews } from "@/site-preview-store";
 import { forgetAccountUnsentMessages } from "@/sign-out-unsent";
 import { createSessionListCache } from "@/session-list-cache";
@@ -611,17 +612,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       const current = snapshotRef.current;
       const target = current?.accounts.find((each) => each.id === id);
       if (!current || !target) return true;
-      const stored = await readAccountToken(id);
-      if (stored) {
-        // Revoke on the server first; the device forgets the account either way.
-        await newClient(target.baseUrl, stored, "check")
-          .signOutNativeApp()
-          .catch((caught: unknown) => {
-            if (__DEV__) console.warn("Native sign-out was not confirmed by the server", caught);
-          });
-      } else if (__DEV__) {
-        console.warn("Native sign-out: no stored credential for the account");
-      }
+      // Revoke on the server first; the device forgets the account either way.
+      await revokeSignIn({
+        read: () => readAccountToken(id),
+        revoke: (stored) => newClient(target.baseUrl, stored, "check").signOutNativeApp(),
+        onProblem: (caught) => {
+          if (__DEV__) console.warn("Native sign-out was not confirmed by the server", caught);
+        },
+      });
       await forgetAccountToken(id);
       // Its voice commands leave Siri and the launcher with it.
       await forgetVoiceCommands(id);
