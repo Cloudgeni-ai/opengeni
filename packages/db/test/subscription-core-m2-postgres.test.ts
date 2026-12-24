@@ -106,6 +106,10 @@ async function verifySubscriptionLifecycleRlsAsNonBypassOwner(connectionId: stri
       await tx.unsafe(
         `grant execute on function opengeni_private.subscription_people_designation_visible(uuid,uuid,uuid) to ${probeRole}`,
       );
+      // ... and the refresh lease's policy (migration 2162).
+      await tx.unsafe(
+        `grant execute on function opengeni_private.subscription_refresh_lease_readable(uuid) to ${probeRole}`,
+      );
       await tx.unsafe(`set local role ${probeRole}`);
       await tx.unsafe("set local search_path = pg_catalog, public, opengeni_private, pg_temp");
       const [attributes] = await tx<{ rolsuper: boolean; rolbypassrls: boolean }[]>`
@@ -126,6 +130,9 @@ async function verifySubscriptionLifecycleRlsAsNonBypassOwner(connectionId: stri
       await tx.unsafe("reset role");
       await tx.unsafe(`revoke usage on schema public, opengeni_private from ${probeRole}`);
       await tx.unsafe(`revoke select, delete on subscription_connections from ${probeRole}`);
+      await tx.unsafe(
+        `revoke execute on function opengeni_private.subscription_refresh_lease_readable(uuid) from ${probeRole}`,
+      );
       await tx.unsafe(
         `revoke execute on function opengeni_private.subscription_connection_visible(uuid,uuid,uuid,text,text,uuid,text,text) from ${probeRole}`,
       );

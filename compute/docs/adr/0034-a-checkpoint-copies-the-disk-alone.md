@@ -3,7 +3,9 @@
 Status: Accepted, 2026-11-11. Amends
 [18](0018-the-control-service-leases-and-fences.md) (what a checkpoint
 captures, and how) and [14](0014-requests-limits-and-admission.md) (what a
-sandbox that is only checkpointed books on disk).
+sandbox that is only checkpointed books on disk). Amended by
+[52](0052-a-checkpoint-gives-way.md): the disk a checkpoint books gives
+way to other work.
 
 ## Context
 

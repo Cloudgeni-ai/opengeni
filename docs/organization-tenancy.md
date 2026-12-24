@@ -62,6 +62,11 @@ receives no direct table DML. Privileged migration/operator connections can
 inspect the scaffold. No API, SDK, worker, MCP, UI, or resource DAO uses it in
 Slice A.
 
+Later migrations gave these tables narrow policies, one per access a routine
+opens. Since migration 2141 the database owner also reads, and may lock, the
+memberships of the organization in `opengeni.account_id`, without writing them.
+The application role gained nothing.
+
 Advisory related-work discovery does not create another visibility lane. A
 session and its typed work claims can influence matches, totals, cursors, or
 ancestor labels only after the existing workspace/session-tenancy,
@@ -1658,8 +1663,11 @@ gives nobody a permission they lack.
   The limit applies again at each call the child or the run makes, so access
   that is given back works there too. Permissions the agent names itself are
   still checked against what the person may do now.
-- A refused call does nothing and answers with one sentence naming what the
-  person may not do and that a workspace admin can change it.
+- A refused call does nothing. It answers what the person may not do and that a
+  workspace admin can change it, or, for a person who has left, that somebody
+  with access must send a message in the chat to continue the work.
+- Work that goes on after its person left, such as a goal in a colleague's chat,
+  therefore can't start a child chat in their name either.
 - `goal_complete`, `goal_pause` and `wait_for_input` always work, so a chat can
   still stop cleanly.
 - Resolving a secret in a command follows the person's `secrets:use` as before.
@@ -1801,7 +1809,9 @@ credential providers, connectors, model connection access, organization vaults,
 the Slack and Teams bots' reach, organization API keys and service accounts. It
 may always rename, narrow or revoke itself. A limited personal key or agent also
 manages only those workspaces, their members and budgets, and invites people
-only to them, as members. Console, tool servers, moving running chats,
+only to them, as members. `ensureWorkspace` returns an existing workspace only
+when it is one of them; a workspace the credential creates isn't added to them.
+Console, tool servers, moving running chats,
 organization membership, trusted sign-in issuers, rotating the organization's
 identity key, and saving organization Skills and documents cover every
 workspace, so they need a credential for every workspace. A person signed in,
@@ -1951,7 +1961,13 @@ ended with `authority_revoked`; their connections close and the durable workflow
 wake makes teardown repairable. Afterwards, an agent's message or Steer sent for
 them is refused, like a message of their own: it is new direction in their name.
 Work already accepted that still names them, such as a child's result or a goal
-in a colleague's chat, runs without their own connections.
+in a colleague's chat, runs without their own connections and
+[may do nothing in Opengeni](#what-a-turn-may-do-for-its-person), so it can't
+start a child chat in their name.
+A waiting message of theirs, or a goal in their own private chat, that an earlier
+release failed to stop is refused when a turn would start (migration 2142). So
+is the first message of a child chat that a process of an earlier release still
+started for them during a rollout: that chat needs attention.
 Session, workspace-control, combined live, and interaction SSE connections
 re-resolve the current human access projection before every emitted frame and
 also on the bounded idle timer. A buffered or replayed event therefore fails

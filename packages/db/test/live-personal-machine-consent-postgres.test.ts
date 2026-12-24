@@ -8,6 +8,7 @@ import postgres from "postgres";
 import { sql } from "drizzle-orm";
 import {
   acceptOrganizationInvitation,
+  acceptSessionHumanInputResponse,
   appendSessionEventsForTurnAttempt,
   applySessionTurnSettlement,
   armSubscriptionCoreCapacityWait,
@@ -1426,6 +1427,123 @@ describe("the owner's own machine runs their turns wherever they have it on", ()
     expect((await claim(f.workspaceId, session.id)).turnId).toBe(sent.turnId);
   }, 120_000);
 
+  test("the owner's Allow once gets past an answered question whose machine was taken away, in either order", async () => {
+    for (const order of ["refusal first", "steer first"] as const) {
+      const f = await fixture();
+      const session = await chatOnOwnersMachine(f);
+      await submitWithoutApproval(f, session.id, "Do it");
+      const asked = await claimTurn(f.workspaceId, session.id);
+      const request = {
+        id: crypto.randomUUID(),
+        questions: [
+          {
+            id: "environment",
+            kind: "text" as const,
+            prompt: "Which environment?",
+            allowOther: false,
+            label: null,
+            helpText: null,
+            skillReview: null,
+            options: [],
+            secret: null,
+            required: true,
+            confirm: null,
+            validation: null,
+          },
+        ],
+        allowSkip: false,
+        expiresAt: null,
+      };
+      await applySessionTurnSettlement(client.db, f.workspaceId, {
+        sessionId: session.id,
+        turnId: asked.turn.id,
+        triggerEventId: asked.turn.triggerEventId,
+        attemptId: asked.attemptId,
+        turnStatus: "requires_action",
+        sessionStatus: "requires_action",
+        activeTurnId: asked.turn.id,
+        runState: {
+          serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
+          pendingApprovals: [],
+          humanInputRequests: [{ ...request, toolCallId: "call-question" }],
+        },
+        events: [{ type: "session.humanInput.requested", payload: { request } }],
+      });
+      await shared.admin`update session_turn_attempts set quiesced_at = now()
+        where session_id = ${session.id} and quiesced_at is null`;
+      expect(
+        await acceptSessionHumanInputResponse(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          sessionId: session.id,
+          requestId: request.id,
+          response: {
+            outcome: "answered",
+            answers: [{ questionId: "environment", values: ["staging"] }],
+          },
+          respondedBy: f.owner,
+        }),
+      ).toMatchObject({ action: "accepted" });
+      const active = await shared.admin<Array<{ id: string }>>`
+        select id from organization_user_resource_grants
+        where workspace_id = ${f.workspaceId} and status = 'active'`;
+      for (const grant of active)
+        await revokeSelfUserResourceGrant(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          subjectId: f.owner,
+          grantId: grant.id,
+        });
+      const steer = async () =>
+        await submitAs(f, session.id, f.owner, "Stop that; just this once", "steer", "once");
+      if (order === "steer first") await steer();
+
+      const work = await peekSessionWork(client.db, f.workspaceId, session.id, true);
+      if (work.kind !== "approval-pending" || !work.admissionFence)
+        throw new Error("expected the accepted answer");
+      const attemptId = crypto.randomUUID();
+      const refused = await claimSessionWorkForAttempt(client.db, f.workspaceId, {
+        sessionId: session.id,
+        workflowId: `session-${session.id}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId,
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "approval", triggerEventId: work.triggerEventId },
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(isPersonalMachineAccessRefusal(refused)).toBe(true);
+      expect(
+        await blockSessionWorkBeforeAttemptClaim(client.db, f.workspaceId, {
+          accountId: f.accountId,
+          sessionId: session.id,
+          workflowId: `session-${session.id}`,
+          attemptId,
+          fence: work.admissionFence,
+          wakeRevision: work.admissionWakeRevision!,
+          reason: "personal_resource_grant_required",
+          sqlState: "42501",
+        }),
+      ).toMatchObject({ action: "blocked" });
+      // The worker offers a waiting Steer the refused wait right away.
+      const handedOver = await resolveWaitingSteer(client.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspaceId,
+        sessionId: session.id,
+        turnId: asked.turn.id,
+      });
+      expect(handedOver !== null).toBe(order === "steer first");
+      if (order === "refusal first") await steer();
+
+      const next = await claimTurn(f.workspaceId, session.id);
+      expect(next.turn.prompt).toBe("Stop that; just this once");
+      const [replaced] = await shared.admin`select status from session_turns
+        where id = ${asked.turn.id}`;
+      expect(replaced!.status).toBe("superseded");
+    }
+  }, 180_000);
+
   test("a message sent with Allow once runs on the machine, including its retry, and the next message needs approval again", async () => {
     const f = await fixture();
     // Off here, so only the message's own approval can admit the machine.
@@ -2417,6 +2535,130 @@ describe("turning a personal machine off in a workspace", () => {
     expect(await access(f, session.id)).toMatchObject({ turnedOffHere: true });
     await submitRenewal(f, session.id, "Six");
     expect(await rejectedClaimCause(f.workspaceId, session.id)).toMatchObject(needsPermission);
+  }, 120_000);
+
+  /** The running turn's agent starts a sub-chat on the machine, as the API does. */
+  async function subChat(
+    f: Fixture,
+    parentSessionId: string,
+    parent: Attempt,
+    visibility: "user_private" | "workspace_shared",
+  ) {
+    const child = await withSessionRlsActorContext(
+      { subjectId: "worker:first-party-mcp", initiatingHumanSubjectId: f.owner },
+      () =>
+        createSession(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          initialMessage: "",
+          resources: [],
+          metadata: {},
+          model: "test-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          sandboxBackend: "none",
+          visibility,
+          parentSessionId,
+          createdByActor: { type: "agent_attempt", sessionId: parentSessionId, ...parent },
+          subjectId: "worker:first-party-mcp",
+        }),
+    );
+    expect(
+      await setActiveSandbox(client.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspaceId,
+        sessionId: child.id,
+        subjectId: f.owner,
+        expectedEpoch: child.activeEpoch,
+        targetSandboxId: f.sandboxId,
+      }),
+    ).toMatchObject({ swapped: true });
+    return child.id;
+  }
+
+  for (const machine of ["off", "on"] as const) {
+    test(`sub-chats use what their private chat was allowed, also once it is shared (machine ${machine})`, async () => {
+      // Bound by row security, as here, this routine finds no owner and refuses
+      // every private sub-chat. Not what this test is about, so lift it.
+      await shared.admin`alter function open_private_child_session_create_capability(
+        uuid, uuid, uuid, uuid, uuid, uuid, integer) owner to current_user`;
+      const f = await fixture();
+      const session = await chatOnOwnersMachine(f);
+      await makeVisible(f, session.id, "user_private");
+      await turnOffHere(f, f.enrollmentId);
+      if (machine === "on") {
+        await turnOnHere(f, f.enrollmentId, "user_private");
+        await turnOnHere(f, f.enrollmentId, "workspace_shared");
+      }
+      const allowed = await allowChat(f, session.id);
+
+      /** The main chat's agent starts a sub-chat, and the owner writes to it. */
+      const start = async (visibility: "user_private" | "workspace_shared") => {
+        await submitRenewal(f, session.id, "Start a sub-chat");
+        const parent = await claimTurn(f.workspaceId, session.id);
+        await use(f, session.id, attemptOf(parent));
+        const child = await subChat(f, session.id, attemptOf(parent), visibility);
+        await completeTurn(f.workspaceId, session.id, parent);
+        await submitWithoutApproval(f, child, "Build it");
+        return child;
+      };
+      const runs = async (child: string) => {
+        const running = await claimTurn(f.workspaceId, child);
+        expect(await use(f, child, attemptOf(running))).toMatchObject({ id: f.enrollmentId });
+        return running;
+      };
+
+      // Private, the main chat's permission reaches a private sub-chat only.
+      const own = await start("user_private");
+      await completeTurn(f.workspaceId, own, await runs(own));
+      if (machine === "off") {
+        // Sharing only the sub-chat doesn't take the permission along.
+        await makeVisible(f, own, "workspace_shared");
+        await submitWithoutApproval(f, own, "Go on");
+        expect(await rejectedClaimCause(f.workspaceId, own)).toMatchObject(needsPermission);
+      }
+
+      // Shared after Allow: a shared sub-chat gets it too.
+      await makeVisible(f, session.id, "workspace_shared");
+      const shared1 = await start("workspace_shared");
+      const running = await runs(shared1);
+      if (machine === "off") {
+        const [used] = await shared.admin`select grant_id
+          from session_attempt_connected_machine_authorizations
+          where attempt_id = ${running.attemptId}`;
+        expect(used!.grant_id).toBe(allowed.grantId);
+        // Making the main chat private takes it from the sub-chat, also mid-turn.
+        await makeVisible(f, session.id, "user_private");
+        expect(nestedPostgresSqlState(await refusal(use(f, shared1, attemptOf(running))))).toBe(
+          "42501",
+        );
+      }
+      await completeTurn(f.workspaceId, shared1, running);
+      if (machine === "off") {
+        await submitWithoutApproval(f, shared1, "Go on");
+        expect(await rejectedClaimCause(f.workspaceId, shared1)).toMatchObject(needsPermission);
+        await makeVisible(f, session.id, "workspace_shared");
+      }
+
+      // Shared, then allowed again.
+      await allowChat(f, session.id);
+      const again = await start("workspace_shared");
+      await completeTurn(f.workspaceId, again, await runs(again));
+    }, 120_000);
+  }
+
+  test("Allow once for a private chat does not reach its shared sub-chats", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    await makeVisible(f, session.id, "user_private");
+    await turnOffHere(f, f.enrollmentId);
+    await submitAs(f, session.id, f.owner, "Build it once", "send", "once");
+    const parent = await claimTurn(f.workspaceId, session.id);
+    await use(f, session.id, attemptOf(parent));
+    await makeVisible(f, session.id, "workspace_shared");
+    const child = await subChat(f, session.id, attemptOf(parent), "workspace_shared");
+    await submitWithoutApproval(f, child, "Go on");
+    expect(await rejectedClaimCause(f.workspaceId, child)).toMatchObject(needsPermission);
   }, 120_000);
 
   test("a message waiting for a machine that is removed starts without it", async () => {

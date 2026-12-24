@@ -19,6 +19,8 @@ export const RESERVE_WORKBOOK_RESOURCE = Symbol("reserveWorkbookResource");
 
 export const RELEASE_WORKBOOK_RESOURCE = Symbol("releaseWorkbookResource");
 
+export const ADD_IMPORTED_MERGES = Symbol("addImportedMerges");
+
 export const DEFAULT_COLUMN_WIDTH = 96;
 
 export const DEFAULT_ROW_HEIGHT = 24;

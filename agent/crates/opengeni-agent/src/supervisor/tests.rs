@@ -1,4 +1,5 @@
 use opengeni_agent_engine::admission::JobClass;
+use opengeni_agent_platform::NativePlatform;
 use opengeni_agent_proto::v1::agent_event::Event;
 use opengeni_agent_proto::v1::{AgentEvent, ControlRequest, ControlResponse};
 use opengeni_agent_stream::RelayCredential;
@@ -13,7 +14,7 @@ use super::agent_update::UPDATE_IDLE_RECHECK;
 use super::agent_update::{start_verified_update, update_busy_code, update_unavailable_response};
 use super::connection::{
     message_is_authentication_denial, message_is_expected_credential_rotation, rpc_messages,
-    ConnectedNats, GenerationEnds,
+    ConnectedNats, GenerationEnds, DIAL_DEADLINE,
 };
 #[cfg(unix)]
 use super::handover::hand_over_for_update;
@@ -22,6 +23,7 @@ use super::lanes::{
     bulk_frame_sink, control_event_sink, report_retained_events, BulkLane, ControlLane,
     ServingControl,
 };
+use super::liveness::server_silent_by;
 use super::requests::{
     classify, credential_renew_response, op_label, publish_response, spawn_admitted_rpc, Route,
 };
@@ -3198,6 +3200,294 @@ async fn a_compute_link_refused_by_its_host_reconnects_when_asked() {
         .expect("clean supervisor result");
 }
 
+/// A machine link behind `gate`, as a personal machine dials its server.
+fn gated_machine_link(id: &str, gate: &it::SilentGate) -> SupervisorLink<NativePlatform> {
+    SupervisorLink::new(
+        id,
+        Arc::new(NativePlatform::with_root(std::env::temp_dir())),
+        it::test_credentials(&format!("nats://{}", gate.addr)),
+    )
+    .with_connection_instance_id(TEST_CONNECTION_INSTANCE_ID)
+}
+
+/// A server or proxy that accepts a machine's socket and never answers does
+/// not hold the machine offline: the dial is given up and made again.
+#[tokio::test(start_paused = true)]
+async fn a_machine_gives_up_a_dial_the_server_never_answers() {
+    // It lets nothing through, so it needs no server behind it.
+    let mut gate = it::SilentGate::start("127.0.0.1:9".to_owned()).await;
+    let definition = gated_machine_link("machine-stalled-dial-test", &gate);
+    let supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
+    let shutdown = supervisor.shutdown_handle();
+    let run = tokio::spawn(async move { supervisor.run().await });
+
+    gate.next().await;
+    let held = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(600), gate.next())
+        .await
+        .expect("the machine dials again");
+    assert!(
+        held.elapsed() < DIAL_DEADLINE + Duration::from_secs(10),
+        "dialed again after {:?}",
+        held.elapsed()
+    );
+
+    shutdown.request();
+    run.await
+        .expect("run task")
+        .expect("clean supervisor result");
+}
+
+/// A machine whose network silently drops its connections (a sleep, a new
+/// network, a lost NAT mapping) notices and dials again, though the sockets
+/// still look open.
+#[tokio::test]
+async fn a_machine_redials_when_its_server_stops_answering() {
+    let Some(nats_bin) = it::find_nats_server() else {
+        eprintln!("SKIP a_machine_redials_when_its_server_stops_answering: no nats-server");
+        return;
+    };
+    let port = it::free_local_port();
+    let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+    let upstream = format!("127.0.0.1:{port}");
+    let host = it::connect_with_retry(&format!("nats://{upstream}"), Duration::from_secs(5)).await;
+    let mut gate = it::SilentGate::start(upstream).await;
+    let definition = gated_machine_link("machine-dead-link-test", &gate);
+    let link = WorkspaceLink::from_definition(definition.clone());
+    let mut hellos = host
+        .subscribe(link.hello_subject())
+        .await
+        .expect("subscribe hello");
+    it::subscriptions_applied(&host).await;
+
+    gate.forward(2);
+    let supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
+    let shutdown = supervisor.shutdown_handle();
+    let run = tokio::spawn(async move { supervisor.run().await });
+    gate.accepted().await;
+    gate.accepted().await;
+    let _ = it::next_hello(&mut hellos).await;
+
+    // From here only timers move the machine on, so virtual time is exact.
+    gate.freeze();
+    gate.forward(2);
+    tokio::time::pause();
+    let frozen = tokio::time::Instant::now();
+    gate.next().await;
+    let noticed = frozen.elapsed();
+    tokio::time::resume();
+    assert!(
+        noticed < Duration::from_secs(90),
+        "dialed again after {noticed:?}"
+    );
+    let _ = it::next_hello(&mut hellos).await;
+
+    // The server still holds the dead connection's subscriptions, and must not
+    // give it any of the machine's requests.
+    let mut pings = JoinSet::new();
+    for nonce in 0..60_u64 {
+        let host = host.clone();
+        let subject = link.rpc_subject();
+        let ping = ControlRequest {
+            request_id: format!("after-redial-{nonce}"),
+            epoch: 0,
+            resource_policy: None,
+            op: Some(v1::control_request::Op::Ping(v1::PingRequest {
+                nonce,
+                ..Default::default()
+            })),
+        };
+        pings.spawn(async move {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                host.request(subject, ping.encode_to_vec().into()),
+            )
+            .await
+            .is_ok_and(|reply| reply.is_ok())
+        });
+    }
+    let answered = pings.join_all().await.into_iter().filter(|ok| *ok).count();
+    assert_eq!(answered, 60, "requests after the redial went unanswered");
+
+    shutdown.request();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .expect("supervisor stops")
+        .expect("run task")
+        .expect("clean supervisor result");
+}
+
+/// An answering server is never taken for a dead one, however quiet the link;
+/// one that stops answering is, and sooner after the machine slept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_server_that_stops_answering_is_silent() {
+    let Some(nats_bin) = it::find_nats_server() else {
+        eprintln!("SKIP only_a_server_that_stops_answering_is_silent: no nats-server");
+        return;
+    };
+    let step = Duration::from_millis(100);
+    let port = it::free_local_port();
+    let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+    let upstream = format!("127.0.0.1:{port}");
+    let _ready =
+        it::connect_with_retry(&format!("nats://{upstream}"), Duration::from_secs(5)).await;
+    let gate = it::SilentGate::start(upstream).await;
+    gate.forward(1);
+    let client = async_nats::connect(format!("nats://{}", gate.addr))
+        .await
+        .expect("connect through the gate");
+
+    // Awake, and with a clock that says it slept in every step.
+    let hours_slept = std::sync::atomic::AtomicU64::new(0);
+    let sleepy = || {
+        let hours = hours_slept.fetch_add(1, Ordering::Relaxed);
+        std::time::UNIX_EPOCH + Duration::from_secs(3600 * hours)
+    };
+    let quiet = step * 30;
+    assert!(
+        tokio::time::timeout(
+            quiet,
+            server_silent_by(&client, step, std::time::SystemTime::now)
+        )
+        .await
+        .is_err(),
+        "an idle answering server was taken for a dead one"
+    );
+    assert!(
+        tokio::time::timeout(quiet, server_silent_by(&client, step, sleepy))
+            .await
+            .is_err(),
+        "a machine that slept dropped a healthy connection"
+    );
+
+    gate.freeze();
+    // Awake: three steps, then twelve silent ones. Slept once, in the first
+    // step: that one and three silent ones.
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let slept_once = || {
+        let awake = std::time::SystemTime::now();
+        if once.swap(true, Ordering::Relaxed) {
+            awake
+        } else {
+            awake - Duration::from_secs(3600)
+        }
+    };
+    let asked = Instant::now();
+    tokio::time::timeout(step * 40, server_silent_by(&client, step, slept_once))
+        .await
+        .expect("a dead connection is noticed after a sleep");
+    let after_sleep = asked.elapsed();
+    assert!(after_sleep < step * 10, "noticed after {after_sleep:?}");
+    let asked = Instant::now();
+    tokio::time::timeout(
+        step * 60,
+        server_silent_by(&client, step, std::time::SystemTime::now),
+    )
+    .await
+    .expect("a dead connection is noticed");
+    let awake = asked.elapsed();
+    assert!(awake >= step * 15, "noticed after only {awake:?}");
+}
+
+/// A large reply still leaving over a slow network holds back the server's
+/// answer; that link is kept until the bytes stop moving.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_still_sending_a_large_reply_is_not_silent() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind slow server");
+    let addr = listener.local_addr().expect("slow server address");
+    let (stall, mut stalled) = tokio::sync::watch::channel(false);
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        socket
+            .write_all(
+                b"INFO {\"server_id\":\"slow\",\"version\":\"2.10.0\",\"proto\":1,\"max_payload\":1048576}\r\n",
+            )
+            .await
+            .expect("info");
+        let mut buffer = vec![0_u8; 256 * 1024];
+        let _ = socket.read(&mut buffer).await.expect("connect");
+        socket.write_all(b"PONG\r\n").await.expect("pong");
+        // It takes bytes steadily and answers nothing more.
+        while !*stalled.borrow_and_update() {
+            let _ = socket.read(&mut buffer).await.expect("slow read");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        std::future::pending::<()>().await;
+    });
+    // A short queue, so the sender waits for the link instead of piling up.
+    let client = async_nats::ConnectOptions::new()
+        .client_capacity(2)
+        .connect(format!("nats://{addr}"))
+        .await
+        .expect("connect to the slow server");
+    let sender = client.clone();
+    let sending = tokio::spawn(async move {
+        let reply = vec![0_u8; 1024 * 1024];
+        while sender
+            .publish("fixture.reply", reply.clone().into())
+            .await
+            .is_ok()
+        {}
+    });
+
+    let step = Duration::from_millis(250);
+    let mut silent = std::pin::pin!(server_silent_by(&client, step, std::time::SystemTime::now));
+    assert!(
+        tokio::time::timeout(step * 20, &mut silent).await.is_err(),
+        "a link still sending was taken for a dead one"
+    );
+    stall.send(true).expect("slow server running");
+    tokio::time::timeout(step * 80, &mut silent)
+        .await
+        .expect("a link that stopped sending is dead");
+    sending.abort();
+    server.abort();
+}
+
+/// The operating system can hold a whole reply that a slow link is still
+/// sending, so nothing moves here while the answer waits behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_reply_the_system_still_holds_earns_more_time() {
+    let Some(nats_bin) = it::find_nats_server() else {
+        eprintln!("SKIP a_large_reply_the_system_still_holds_earns_more_time: no nats-server");
+        return;
+    };
+    let port = it::free_local_port();
+    let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+    let upstream = format!("127.0.0.1:{port}");
+    let _ready =
+        it::connect_with_retry(&format!("nats://{upstream}"), Duration::from_secs(5)).await;
+    let gate = it::SilentGate::start(upstream).await;
+    gate.forward(1);
+    let client = async_nats::connect(format!("nats://{}", gate.addr))
+        .await
+        .expect("connect through the gate");
+    gate.freeze();
+
+    let step = Duration::from_millis(100);
+    let mut silent = std::pin::pin!(server_silent_by(&client, step, std::time::SystemTime::now));
+    assert!(
+        tokio::time::timeout(step, &mut silent).await.is_err(),
+        "the check has only begun"
+    );
+    client
+        .publish("fixture.reply", vec![0_u8; 1024 * 1024].into())
+        .await
+        .expect("queue a large reply");
+    // Without the reply it gives up after fifteen steps.
+    assert!(
+        tokio::time::timeout(step * 22, &mut silent).await.is_err(),
+        "a link with a large reply on its way was taken for a dead one"
+    );
+    tokio::time::timeout(step * 80, &mut silent)
+        .await
+        .expect("a dead connection is noticed despite the reply");
+}
+
 /// A stop that came while nothing waited for one (as while a hello is
 /// being prepared, between the control and the bulk dial) still ends a
 /// later dial the server never answers, whether the process or the
@@ -5038,6 +5328,8 @@ mod it {
         pub addr: std::net::SocketAddr,
         accepted: tokio::sync::mpsc::UnboundedReceiver<()>,
         forwards: Arc<Mutex<usize>>,
+        /// Counts freezes; a connection passed before one stops passing bytes.
+        freezes: tokio::sync::watch::Sender<u32>,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -5060,6 +5352,7 @@ mod it {
             let (tell, accepted) = tokio::sync::mpsc::unbounded_channel();
             let forwards = Arc::new(Mutex::new(0_usize));
             let allowed = forwards.clone();
+            let (freezes, frozen) = tokio::sync::watch::channel(0_u32);
             let task = tokio::spawn(async move {
                 while let Ok((mut socket, _)) = listener.accept().await {
                     let forward = {
@@ -5068,11 +5361,15 @@ mod it {
                     };
                     let _ = tell.send(());
                     let upstream = upstream.clone();
+                    let mut frozen = frozen.clone();
+                    frozen.mark_unchanged();
                     tokio::spawn(async move {
                         if forward {
                             if let Ok(mut server) = tokio::net::TcpStream::connect(upstream).await {
-                                let _ =
-                                    tokio::io::copy_bidirectional(&mut socket, &mut server).await;
+                                tokio::select! {
+                                    _ = tokio::io::copy_bidirectional(&mut socket, &mut server) => {}
+                                    Ok(()) = frozen.changed() => std::future::pending().await,
+                                }
                             }
                         } else if refuse {
                             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -5097,13 +5394,26 @@ mod it {
                 addr,
                 accepted,
                 forwards,
+                freezes,
                 task,
             }
+        }
+
+        /// Stops passing bytes on the connections open now, without closing
+        /// them, like a network that drops everything.
+        pub fn freeze(&self) {
+            self.freezes.send_modify(|count| *count += 1);
         }
 
         /// Lets the next `n` connections through to the server.
         pub fn forward(&self, n: usize) {
             *self.forwards.lock().expect("gate forwards") += n;
+        }
+
+        /// Waits for the next connection without a deadline, for a test on
+        /// virtual time.
+        pub async fn next(&mut self) {
+            self.accepted.recv().await.expect("gate open");
         }
 
         /// Waits, within five seconds, for the next connection.

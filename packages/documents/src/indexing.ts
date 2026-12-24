@@ -7,6 +7,7 @@ import {
   completeKnowledgeDocumentPreparation,
   getFilesForSubject,
   isKnowledgeDocumentPreparationSuperseded,
+  knowledgeDocumentPreparationFailure,
   withWorkspaceRls,
 } from "@opengeni/db";
 import { type ObjectStorage, retryWhileMissing } from "@opengeni/storage";
@@ -15,6 +16,8 @@ import { createHash } from "node:crypto";
 import { withDocumentRls } from "./access";
 import { knowledgeIndexChunks } from "./knowledge-index";
 import { type DocumentRow, mapDocument } from "./rows";
+import { DocumentReadStoppedError, DocumentReadWaitingError } from "./file-text";
+import type { DocumentParseOptions } from "./parsing";
 import { type DocumentServices, createDocumentServices } from "./services";
 import type { DocumentAccessFilter } from "./types";
 
@@ -42,6 +45,28 @@ export async function getDocumentForIndexing(
   });
 }
 
+/**
+ * A document's status and the run that last wrote it. One that a run put back in
+ * line is queued with that run's `inLineRunId`; one that was asked for again keeps
+ * the run that read it.
+ */
+export async function documentIndexingState(
+  db: Database,
+  workspaceId: string,
+  documentId: string,
+): Promise<{ status: string; runId: string | null } | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({ status: schema.documents.status, runId: schema.documents.indexingRunId })
+      .from(schema.documents)
+      .where(
+        and(eq(schema.documents.workspaceId, workspaceId), eq(schema.documents.id, documentId)),
+      )
+      .limit(1);
+    return row ?? null;
+  });
+}
+
 export function assertOrganizationDocumentAuthority(
   authorityKind: string,
   organizationAuthorityGranted: boolean | undefined,
@@ -59,6 +84,19 @@ export async function indexDocumentNow(
   services: DocumentServices = createDocumentServices(),
   access?: DocumentAccessFilter,
   runId: string = crypto.randomUUID(),
+  /**
+   * `signal` stops the read: the run then throws and leaves the document for a
+   * retry. With `wait`, a document whose turn doesn't come goes back to queued,
+   * with `inLineRunId` as its run, and the run throws `DocumentReadWaitingError`,
+   * unless this was its last try.
+   * With `retryStopped`, a reading process that ended unexpectedly leaves the
+   * document for a retry too, with `DocumentReadStoppedError`.
+   */
+  read: DocumentParseOptions & {
+    lastTry?: boolean | undefined;
+    inLineRunId?: string | undefined;
+    retryStopped?: boolean | undefined;
+  } = {},
 ): Promise<Document> {
   const [loadedDocument] = await withDocumentRls(
     db,
@@ -109,9 +147,11 @@ export async function indexDocumentNow(
       documentId,
       fileId: document.fileId,
     };
-    const preparation = await claimKnowledgeDocumentPreparation(db, identity);
-    let chunkCount = 0;
-    if (preparation.status === "prepare") {
+    const options = { signal: read.signal, wait: read.wait, large: read.large };
+    // Claimed once the document has its turn: the lease covers reading, never waiting.
+    const readFile = async () => {
+      const preparation = await claimKnowledgeDocumentPreparation(db, identity);
+      if (preparation.status !== "prepare") return null;
       const file = preparation.file;
       const object = await retryWhileMissing(() => objectStorage.getObjectBytes(file.objectKey));
       if (!object) throw new Error("document source object is missing");
@@ -120,13 +160,36 @@ export async function indexDocumentNow(
       const sourceVersion = createHash("sha256").update(bytes).digest("hex");
       if (file.sha256 && file.sha256 !== sourceVersion)
         throw new Error("document source hash changed");
-      const parsed = await services.parser.parse(bytes, file);
+      const parsed = await services.parser.parse(bytes, file, options);
+      return { leaseId: preparation.leaseId, sourceVersion, parsed };
+    };
+    // Only says which line the file waits in; the claim checks access to it.
+    const turnFile = async () => {
+      const [known] = await getFilesForSubject(db, {
+        accountId: document.accountId,
+        workspaceId,
+        subjectId: document.authoritySubjectId ?? document.createdBy,
+        fileIds: [document.fileId],
+      });
+      return {
+        workspaceId,
+        filename: known?.filename ?? "",
+        contentType: known?.contentType ?? "",
+      };
+    };
+    const { parser } = services;
+    const result = parser.turn
+      ? await parser.turn(await turnFile(), options, readFile)
+      : await readFile();
+    let chunkCount = 0;
+    if (result) {
+      const { leaseId, sourceVersion, parsed } = result;
       // Preparation copies source text. Findings and grouping use ordinary agents
       // and the same task policy as every other Knowledge write. Embeddings are
       // produced by the restartable canonical projection worker, not this adapter.
       await completeKnowledgeDocumentPreparation(db, {
         ...identity,
-        leaseId: preparation.leaseId,
+        leaseId,
         title: document.title,
         content: parsed.text,
         sourceVersion,
@@ -142,9 +205,19 @@ export async function indexDocumentNow(
       ...(document.curationStatus === "pending" ? { curationStatus: "none" as const } : {}),
     });
   } catch (error) {
-    const failed = isKnowledgeDocumentPreparationSuperseded(error)
+    const superseded = isKnowledgeDocumentPreparationSuperseded(error);
+    if (error instanceof DocumentReadWaitingError && read.wait && !read.lastTry) {
+      if (await settle({ status: "queued", indexingRunId: read.inLineRunId ?? null })) throw error;
+    }
+    // Stopped, for example by a deploy: that says nothing about the document.
+    else if (read.signal?.aborted && !superseded) throw error;
+    else if (error instanceof DocumentReadStoppedError && read.retryStopped) throw error;
+    const failed = superseded
       ? null
-      : await settle({ status: "failed", error: errorMessage(error) });
+      : await settle({
+          status: "failed",
+          error: knowledgeDocumentPreparationFailure(error) ?? errorMessage(error),
+        });
     if (failed) return mapDocument(failed);
     // A newer run owns the document's status and result now.
     const current = await getDocumentForIndexing(db, workspaceId, documentId);
@@ -172,6 +245,8 @@ export async function failUnfinishedDocument(
   request: {
     /** The ids of the reads this request made. */
     readRunIds: readonly string[];
+    /** The ids this request put the document in line with. */
+    inLineRunIds?: readonly string[];
     /** Recorded as the run that ended the document. */
     runId: string;
   },
@@ -180,6 +255,7 @@ export async function failUnfinishedDocument(
   await withDocumentRls(db, workspaceId, access, async (scopedDb) => {
     const runId = schema.documents.indexingRunId;
     const ownRead = inArray(runId, [...request.readRunIds]);
+    const ownInLine = inArray(runId, [...(request.inLineRunIds ?? [])]);
     await scopedDb
       .update(schema.documents)
       .set({ status: "failed", error, indexingRunId: request.runId, updatedAt: new Date() })
@@ -195,7 +271,16 @@ export async function failUnfinishedDocument(
               or(isNull(runId), ownRead, sql`substr(${runId}::text, 15, 1) = '4'`),
             ),
             // Queued again after this request read it: that is a newer request.
-            and(eq(schema.documents.status, "queued"), or(isNull(runId), not(ownRead))),
+            // Version 8 with a "b" says another request, or a later run of this
+            // one, put it in line and will read it. A random id is version 4.
+            and(
+              eq(schema.documents.status, "queued"),
+              or(
+                isNull(runId),
+                ownInLine,
+                and(not(ownRead), sql`${runId}::text !~ '^.{14}8.{4}b'`),
+              ),
+            ),
           ),
         ),
       );
