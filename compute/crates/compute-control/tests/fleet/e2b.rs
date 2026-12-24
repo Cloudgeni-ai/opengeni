@@ -1279,13 +1279,12 @@ async fn pause_work_from_before_a_resume_leaves_the_sandbox_running() {
 #[tokio::test]
 async fn paused_sandboxes_found_awake_are_paused_again() {
     let (fleet, _host, levels, _seen, door) = fleet_with_guest().await;
-    let saves = |levels: &Arc<Mutex<Levels>>| {
-        let levels = levels.lock().unwrap();
-        levels
-            .log
-            .iter()
-            .filter(|line| *line == "sleep Saved")
-            .count()
+    let rows = async |ids: &[Id]| {
+        let rows = ids.iter().map(|id| fleet.store.lifecycle(*id));
+        let rows = futures::future::join_all(rows).await;
+        let rows = rows.into_iter().map(|row| row.unwrap().unwrap());
+        rows.map(|row| (row.record.state, row.version))
+            .collect::<Vec<_>>()
     };
     let mut ids = Vec::new();
     for _ in 0..3 {
@@ -1297,8 +1296,10 @@ async fn paused_sandboxes_found_awake_are_paused_again() {
         assert_eq!(status, 204);
         ids.push(id.parse::<Id>().unwrap());
     }
-    // Late wakes land on two of them.
-    let before = saves(&levels);
+    // Late wakes land on two of them. How often the host saves each does not
+    // tell which were paused again: the sweeper may join a pause, and its
+    // save come later. Pausing one again writes its record twice.
+    let before = rows(&ids).await;
     for id in &ids[..2] {
         levels.lock().unwrap().at.insert(*id, LevelName::Running);
     }
@@ -1311,13 +1312,18 @@ async fn paused_sandboxes_found_awake_are_paused_again() {
         },
     )
     .await;
-    // Over several more checks, nothing else is saved again.
+    // Over several more checks, nothing else is paused again.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(saves(&levels), before + 2);
-    for id in &ids {
-        let row = fleet.store.lifecycle(*id).await.unwrap().unwrap();
-        assert_eq!(row.record.state, e2b::lifecycle::State::Paused);
-    }
+    let paused = e2b::lifecycle::State::Paused;
+    let after: Vec<_> = (before.iter().zip([2, 2, 0]))
+        .map(|((_, version), written)| (paused, version + written))
+        .collect();
+    until(Duration::from_secs(10), "all to be paused", async || {
+        let rows = rows(&ids).await;
+        rows.iter().all(|(state, _)| *state == paused)
+    })
+    .await;
+    assert_eq!(rows(&ids).await, after);
 }
 
 /// A paused sandbox found awake whose host never saves it again holds up
