@@ -3,6 +3,7 @@
 // Deep link: opengeni://lab-cards?scenario=stack&scheme=dark&top=20
 // scenario: see DECISION_CARDS_FIXTURE_SCENARIOS. voice=on speaks a fixed
 // answer without a microphone; top=<seconds> posts a new card on top then;
+// change=<seconds> has the agent change the card on screen then;
 // back=<seconds> brings an offline phone back online.
 import {
   NativeDecisionDeck,
@@ -13,6 +14,7 @@ import { useNativeTimelineTheme } from "@opengeni/react-native/timeline";
 import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markdown";
 import {
   createDecisionCardsFixture,
+  DECISION_CARDS_FIXTURE_CHANGE,
   DECISION_CARDS_FIXTURE_SUBJECT,
   type DecisionCardsFixtureScenario,
 } from "@opengeni/react/testing/decision-cards";
@@ -34,6 +36,7 @@ type Params = {
   scheme?: "light" | "dark";
   voice?: "on";
   top?: string;
+  change?: string;
   back?: string;
 };
 
@@ -69,15 +72,21 @@ function CardsLabBody({ params }: { params: Params }) {
       fixture.postOnTop();
       void store?.refresh();
     });
+    const change = later(params.change, () => {
+      const shown = store?.getSnapshot().current;
+      if (shown) fixture.change(shown.id, DECISION_CARDS_FIXTURE_CHANGE);
+      void store?.refresh();
+    });
     const back = later(params.back, () => {
       fixture.setOnline(true);
       store?.retry();
     });
     return () => {
       clearTimeout(top);
+      clearTimeout(change);
       clearTimeout(back);
     };
-  }, [fixture, params.back, params.top, store]);
+  }, [fixture, params.back, params.change, params.top, store]);
   if (!store) return null;
   return (
     <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: theme.colors.bg }}>
