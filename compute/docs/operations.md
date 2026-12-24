@@ -1872,7 +1872,16 @@ just filesystem space, for a disk refusal.
   Its schema has versions (table `compute_schema`): each replica, as it
   starts, applies the versions it knows and the database lacks, in order,
   in one transaction under an advisory lock, so two starting replicas
-  never both migrate. A released version is never changed; a schema change
+  never both migrate. A replica with nothing to apply waits for neither
+  that lock nor a table. A version waits three seconds for each lock on a
+  table it changes, since every read and write of the table, the hosts'
+  renewals too, queues behind it meanwhile. If something holds the table
+  longer, such as a `pg_dump`, nothing is applied and the starting replica
+  exits with `the schema stays at version …`; the running ones carry on.
+  Kubernetes starts it again, less often each time, until the table is
+  free. `select pid, relation::regclass, mode from pg_locks where granted
+  and relation::regclass::text like 'compute_%'` shows what holds it.
+  A released version is never changed; a schema change
   is a new version that keeps what the previous release reads, so old
   replicas keep working beside new ones during a rollout, and a rollback
   to the previous image starts (it logs that the schema is newer than it
