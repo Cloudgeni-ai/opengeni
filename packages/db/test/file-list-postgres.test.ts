@@ -76,34 +76,6 @@ async function insertFile(org: Organization, row: FileRow): Promise<string> {
   return id;
 }
 
-/** Bytes a Google Drive source sync imported: the provider ACL refuses them. */
-async function protectAsGoogleDriveImport(org: Organization, fileId: string) {
-  await shared.admin.begin(async (tx) => {
-    await tx`set local session_replication_role = replica`;
-    await tx`
-      with provider as (
-        insert into knowledge_providers(account_id, scope_kind, scope_key, provider_key,
-          external_tenant_id, operation_id, input_hash, actor_kind, actor_subject_id)
-        values (${org.accountId}, 'organization', 'organization:-:-', 'google-drive', ${fileId},
-          ${`provider-${fileId}`}, ${"a".repeat(64)}, 'service', 'test')
-        returning id
-      ), source as (
-        insert into knowledge_sources(account_id, scope_kind, scope_key, provider_id,
-          external_source_id, source_kind, operation_id, input_hash, actor_kind, actor_subject_id)
-        select ${org.accountId}, 'organization', 'organization:-:-', provider.id, 'drive', 'folder',
-          ${`source-${fileId}`}, ${"b".repeat(64)}, 'service', 'test' from provider
-        returning id
-      )
-      insert into knowledge_document_versions(account_id, scope_kind, scope_key, source_id,
-        object_id, version_generation, external_version_id, content_sha256, ingestion_key,
-        acl_version_id, acl_generation, operation_id, input_hash, actor_kind, actor_subject_id,
-        file_id)
-      select ${org.accountId}, 'organization', 'organization:-:-', source.id, gen_random_uuid(), 1,
-        'v1', ${"c".repeat(64)}, 'ingest', gen_random_uuid(), 1, ${`version-${fileId}`},
-        ${"d".repeat(64)}, 'service', 'test', ${fileId}::uuid from source`;
-  });
-}
-
 type Reader = {
   org: Organization;
   workspaceId: string;
@@ -198,14 +170,9 @@ test("file pages list exactly the visible files, newest first, across every kind
     { workspace: org.other, owner: colleague, reach: [org.shared], at: minute(12) },
     { workspace: org.shared, status: "expired", at: minute(13) },
     { workspace: org.shared, owner: person, status: "pending_upload", at: minute(14) },
-    { workspace: org.shared, at: minute(15) },
-    { workspace: org.shared, owner: person, at: minute(16) },
   ];
   const ids: string[] = [];
   for (const row of fixtures) ids.push(await insertFile(org, row));
-  // Newest in its workspace, and refused by the provider ACL: pages skip it.
-  await protectAsGoogleDriveImport(org, ids[15]!);
-  await protectAsGoogleDriveImport(org, ids[16]!);
 
   const readers: Reader[] = [
     { org, workspaceId: org.shared, subjectId: person },

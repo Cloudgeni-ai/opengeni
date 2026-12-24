@@ -9,7 +9,7 @@ import * as opengeniDb from "@opengeni/db";
 import { testSettings } from "@opengeni/testing";
 
 import { checkLimit } from "../src/billing/limits";
-import { verifyOrganizationAzureOpenAIDeployment } from "../src/domain/direct-model-provider";
+import { verifyOrganizationDirectModel } from "../src/domain/direct-model-provider";
 import {
   resolveWorkspaceModelSelection,
   workspaceCustomModelReference,
@@ -205,8 +205,8 @@ describe("organization Azure OpenAI deployment check", () => {
   test("calls the organization endpoint's Responses route with the api-key header", async () => {
     let url = "";
     let init: RequestInit = {};
-    await verifyOrganizationAzureOpenAIDeployment(
-      { endpoint: ENDPOINT, deployment: DEPLOYMENT },
+    await verifyOrganizationDirectModel(
+      { provider: "azure_openai", model: DEPLOYMENT, endpoint: ENDPOINT },
       "azure-org-key",
       (async (requested: string, request: RequestInit) => {
         url = requested;
@@ -222,8 +222,8 @@ describe("organization Azure OpenAI deployment check", () => {
 
   test("a missing deployment is a safe 422 without upstream text", async () => {
     await expect(
-      verifyOrganizationAzureOpenAIDeployment(
-        { endpoint: ENDPOINT, deployment: DEPLOYMENT },
+      verifyOrganizationDirectModel(
+        { provider: "azure_openai", model: DEPLOYMENT, endpoint: ENDPOINT },
         "azure-org-key",
         (async () =>
           Response.json(
@@ -240,8 +240,8 @@ describe("organization Azure OpenAI deployment check", () => {
   test("an invalid deployment name never dispatches", async () => {
     let calls = 0;
     await expect(
-      verifyOrganizationAzureOpenAIDeployment(
-        { endpoint: ENDPOINT, deployment: "../escape" },
+      verifyOrganizationDirectModel(
+        { provider: "azure_openai", model: "../escape", endpoint: ENDPOINT },
         "azure-org-key",
         (async () => {
           calls++;

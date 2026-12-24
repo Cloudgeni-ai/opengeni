@@ -1066,7 +1066,13 @@ export type SiteDbExportResponse = SiteDbMeter & {
   /** The whole database schema, on every page. */
   schema: SiteDbSchemaEntry[];
   /** Row values in column order; blobs as `{ "$base64": "..." }`. */
-  tables: Array<{ name: string; columns: string[]; rows: unknown[][] }>;
+  tables: Array<{
+    name: string;
+    columns: string[];
+    rows: unknown[][];
+    /** Columns SQLite computes, which an INSERT may not name; left out when there are none. */
+    generatedColumns?: string[];
+  }>;
   nextCursor: string | null;
 };
 

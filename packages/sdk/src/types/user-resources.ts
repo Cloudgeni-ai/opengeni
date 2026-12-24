@@ -113,6 +113,13 @@ export type OwnResourceReachWorkspace = {
    * may. Absent otherwise.
    */
   connectorOff?: boolean;
+  /**
+   * For a machine that is on here, when this list is read for that one
+   * machine: your chats here that stop using it if you turn it off, and how
+   * many of them have work running on it now. Absent when it couldn't be
+   * counted, and from older servers.
+   */
+  chatsUsingIt?: { count: number; working: number };
 };
 
 export type OwnResourceReachResponse = {

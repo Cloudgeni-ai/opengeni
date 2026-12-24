@@ -130,6 +130,21 @@ page on change, as for any activity-ordered list. On a folded page, a row's
 `scheduledTaskId` is set only for the scheduler's runs; unfolded pages keep
 the `metadata.scheduledTaskId` value, which any chat can carry.
 
+`GET /v1/workspaces/:workspaceId/sessions?view=project_chats&channelIds=<ids>&limit=<n>`
+(SDK: `listProjectChats`) returns the newest chats of several projects in one
+request, for sidebars that preview every project. `channelIds` takes 1 to 40
+comma-separated project ids and `limit` 1 to 5 chats per project (5 when
+omitted); anything outside those limits is a 400, and other list filters are
+ignored. The response is `{ available, projects: [{ channelId, sessions,
+nextCursor }] }` in the order asked for. Each project's `sessions` are the first
+rows of its own list with `view=page&projection=summary&parentSessionId=null&scheduledRuns=group&includePinned=false`,
+under the same access rules, and `nextCursor` continues that list. A project
+that is empty, unknown or hidden from the caller has no chats. Check support
+before using the answer: an older server ignores the view and returns its plain
+array of sessions, and a server still building the index for this read, or a
+caller it is not offered to, gets `available: false`. In both cases read each
+project's own list instead; the SDK method reports both as `available: false`.
+
 ### Changing a session's model settings
 
 `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/model-settings` requires
