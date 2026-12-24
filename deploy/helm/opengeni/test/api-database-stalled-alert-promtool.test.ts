@@ -67,6 +67,10 @@ test("API database reads stalled pages only when every API pod is stuck", async 
     values,
   });
   const fresh = "0+60x40";
+  const admitted = (pod: string, values: string) => ({
+    series: `opengeni_database_pool_transaction_admission_seconds_count{${labels(pod)},pool="api",outcome="completed"}`,
+    values,
+  });
   const stuckAt10 = "0+60x10 600+0x29";
   const waitingFrom10 = "0+0x10 20+5x29";
   const quiet = (minutes: number) => ({ eval_time: `${minutes}m`, alertname, exp_alerts: [] });
@@ -83,8 +87,25 @@ test("API database reads stalled pages only when every API pod is stuck", async 
         waiting("api-a", "0+0x10 20+5x9 0+0x20"),
         refreshed("api-b", stuckAt10),
         waiting("api-b", waitingFrom10),
+        // Requests were admitted until the pods got stuck.
+        admitted("api-a", "0+50x10 500+0x9 500+50x20"),
+        admitted("api-b", "0+50x10 500+0x29"),
       ],
       alert_rule_test: [quiet(15), { eval_time: "18m", alertname, exp_alerts: [fired] }, quiet(22)],
+    },
+    {
+      // After a failover, each pod's count read can hang on an old connection.
+      name: "a count read stuck on every pod while requests are served does not page",
+      interval: "1m",
+      input_series: [
+        refreshed("api-a", stuckAt10),
+        waiting("api-a", "0+0x10 1+0x29"),
+        refreshed("api-b", stuckAt10),
+        waiting("api-b", "0+0x10 1+0x29"),
+        admitted("api-a", "0+50x10 500+0x2 550+50x27"),
+        admitted("api-b", "0+50x10 500+0x29"),
+      ],
+      alert_rule_test: [quiet(18), quiet(35)],
     },
     {
       name: "one stuck pod beside a working one does not page",

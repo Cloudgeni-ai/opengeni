@@ -1838,9 +1838,10 @@ spec:
             next_step: 'Check the {{ "{{ $labels.job }}" }} pods (crash, OOM, failed deploy) and their health endpoint; roll back if it followed a deploy.'
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # The API answers /metrics even when its request pool admits nothing,
-        # so OpenGeniServiceDown does not see that outage. Both conditions are
-        # needed on every pod: old counts alone can be one failing count query,
-        # and waiting requests alone can be a busy pool.
+        # so OpenGeniServiceDown does not see that outage. Old counts and
+        # waiting requests are needed on every pod, and no request may have got
+        # a connection on any: one count read on a connection that stopped
+        # answering makes both of the first two true while the API works.
         - alert: OpenGeniApiDatabaseReadsStalled
           expr: |
             min by (namespace, release) (
@@ -1850,11 +1851,15 @@ spec:
             min by (namespace, release) (
               min_over_time(opengeni_database_pool_transactions_waiting{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api"}[5m])
             ) > 0
+            unless
+            sum by (namespace, release) (
+              increase(opengeni_database_pool_transaction_admission_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api",outcome="completed"}[5m])
+            ) > 0
           for: 1m
           labels:
             severity: critical
           annotations:
-            summary: 'No API pod has read from the database for more than 5 minutes, and requests are waiting for a connection on all of them.'
+            summary: 'No API request has got a database connection for more than 5 minutes, and requests are waiting on every API pod.'
             headline: 'API: database requests stuck'
             user_impact: 'Pages and chats hang, because API requests wait for a database connection they do not get.'
             next_step: 'Check that the database is up and what its connections wait on; if it is healthy, restart the API pods one at a time, because a pod does not always replace connections that stopped answering.'
