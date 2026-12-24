@@ -61,8 +61,6 @@ export const OPT_IN_TESTS: Readonly<Record<string, string>> = {
   "test/e2e/editable-artifacts.browser.e2e.ts":
     "requires native artifact setup and visual evidence and is owned by the curated browser-acceptance gate",
   "test/e2e/browser.e2e.ts": "is retained for the explicit full E2E command outside default CI",
-  "test/e2e/capabilities.browser.e2e.ts":
-    "is retained for dedicated capability acceptance outside default CI",
   "test/e2e/channel-a.e2e.ts":
     "requires dedicated channel and sandbox acceptance outside default CI",
   "test/e2e/codex-overview.e2e.ts":

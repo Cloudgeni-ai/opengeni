@@ -91,7 +91,8 @@ import type {
    things sit and what they are called.
    -------------------------------------------------------------------------- */
 
-const buttonClass = "rounded-[10px] pointer-coarse:h-11";
+// A long capability name shortens inside the button; the page title shows it in full.
+const buttonClass = "min-w-0 shrink rounded-[10px] pointer-coarse:h-11";
 
 export function CatalogItemPage({
   workspaceId,
@@ -316,11 +317,13 @@ export function CatalogItemPage({
         onClick={() => onAction({ type: "social_oauth", item, provider: plan.provider, ownership })}
       >
         {busy ? spinner : null}
-        {socialAccounts.some((connection) => connection.status === "needs_reauth")
-          ? `Reconnect ${title}`
-          : socialAccounts.some((connection) => connection.status === "connected")
-            ? "Add another account"
-            : `Connect ${title}`}
+        <span className="truncate">
+          {socialAccounts.some((connection) => connection.status === "needs_reauth")
+            ? `Reconnect ${title}`
+            : socialAccounts.some((connection) => connection.status === "connected")
+              ? "Add another account"
+              : `Connect ${title}`}
+        </span>
       </Button>
     ) : null;
   } else if (item.enabled) {
@@ -335,7 +338,7 @@ export function CatalogItemPage({
           onClick={() => onAction({ type: "turn_on_here", item, connection: account })}
         >
           {busy ? spinner : <PowerIcon aria-hidden="true" />}
-          {connectionRepairLabel(repair, title)}
+          <span className="truncate">{connectionRepairLabel(repair, title)}</span>
         </Button>
       );
     } else if (reconnect?.kind === "oauth") {
@@ -364,7 +367,9 @@ export function CatalogItemPage({
           ) : (
             <RefreshCwIcon aria-hidden="true" />
           )}
-          {missingPersonalAccount ? `Connect ${title}` : "Reconnect"}
+          <span className="truncate">
+            {missingPersonalAccount ? `Connect ${title}` : "Reconnect"}
+          </span>
         </Button>
       );
     } else if (reconnect?.kind === "api_key" && !reconnecting) {
@@ -424,7 +429,7 @@ export function CatalogItemPage({
   } else if (signInFlow) {
     primary = (
       <Button type="button" size="sm" className={buttonClass} onClick={onConnectAccount}>
-        {`Connect ${title}`}
+        <span className="truncate">{`Connect ${title}`}</span>
       </Button>
     );
   } else if (plan.mode === "oauth") {
@@ -437,7 +442,7 @@ export function CatalogItemPage({
         onClick={() => onAction({ type: "oauth", item, ownership })}
       >
         {busy ? spinner : null}
-        {`Connect ${title}`}
+        <span className="truncate">{`Connect ${title}`}</span>
       </Button>
     );
   } else if (plan.mode === "enable" && item.kind === "mcp") {
@@ -451,7 +456,7 @@ export function CatalogItemPage({
         onClick={() => onAction({ type: "enable", item })}
       >
         {busy ? spinner : null}
-        {`Connect ${title}`}
+        <span className="truncate">{`Connect ${title}`}</span>
       </Button>
     );
   }
@@ -665,7 +670,7 @@ export function CatalogItemPage({
           title={`Connect ${title}`}
           description="Use a key for your own account or a service account. It is stored encrypted."
         >
-          <div className="grid max-w-md gap-5">
+          <div className="grid max-w-md grid-cols-[minmax(0,1fr)] gap-5">
             {ownershipChoice}
             <CredentialForm
               fields={plan.fields}
