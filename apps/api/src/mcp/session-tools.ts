@@ -1112,9 +1112,8 @@ function registerSessionReadTools(
               sessionId: callerSessionId,
             };
             // Durable checks after the first reauthorize at most once a
-            // second, so a revoked caller stops waiting at its next recheck
-            // however many commands it waits on. The read that answers it
-            // reauthorizes too, so a wait never returns output on old access.
+            // second, however many commands it waits on: a revoked caller
+            // stops waiting at its next recheck and never gets another read.
             let authorizedAt = Date.now();
             const reauthorize = async () => {
               if (Date.now() - authorizedAt < 900) return;
@@ -1152,8 +1151,11 @@ function registerSessionReadTools(
                 (multi ? COMMAND_WAIT_DEFAULT_SECONDS : COMMAND_READ_DEFAULT_SECONDS),
               ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
               ...(extra?.signal === undefined ? {} : { signal: extra.signal }),
-              subscribe: (onEvents: Parameters<typeof deps.bus.subscribe>[2]) =>
-                deps.bus.subscribe(grant.workspaceId, callerSessionId, onEvents),
+              subscribe: (
+                onEvents: Parameters<typeof deps.bus.subscribe>[2],
+                onTerminated: () => void,
+              ) =>
+                deps.bus.subscribe(grant.workspaceId, callerSessionId, onEvents, { onTerminated }),
               subscribeRecovery: deps.bus.sessionEventDurableFanout
                 ? (onRecovery: () => void) =>
                     deps.bus.sessionEventDurableFanout!.subscribeRecovery(() => onRecovery())

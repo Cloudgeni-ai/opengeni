@@ -11,6 +11,7 @@ import {
   formatSessionEventSse,
   formatSse,
   formatWorkspaceControlEventSse,
+  publishDurableEventsBySession,
   sessionEventBatchesByBytes,
   workspaceControlEventNatsPayload,
 } from "../src/index";
@@ -672,5 +673,31 @@ describe("workspace-control transport envelopes", () => {
     expect(page.bytes).toBe(sessionEventJsonBytes(page.events));
     expect(page.bytes).toBeLessThanOrEqual(40_000);
     expect(page.bytes).toBeLessThanOrEqual(WORKSPACE_CONTROL_HTTP_PAGE_MAX_BYTES);
+  });
+});
+
+describe("durable event fanout by session", () => {
+  test("publishes each session's events in order; one failure leaves the rest", async () => {
+    const other = "44444444-4444-4444-8444-444444444444";
+    const events = [event(1, {}), { ...event(1, {}), sessionId: other }, event(2, {})];
+    const published: Array<[string, number[]]> = [];
+    const errors: unknown[] = [];
+    await publishDurableEventsBySession(
+      {
+        publish: async (_workspaceId, sessionId, batch) => {
+          published.push([sessionId, batch.map((item) => item.sequence)]);
+          if (sessionId === SESSION_ID) throw new Error("offline");
+        },
+      },
+      WORKSPACE_ID,
+      events,
+      (error) => errors.push(error),
+    );
+    expect(published).toEqual([
+      [SESSION_ID, [1, 2]],
+      [other, [1]],
+    ]);
+    expect(errors).toHaveLength(1);
+    await publishDurableEventsBySession(undefined, WORKSPACE_ID, events);
   });
 });
