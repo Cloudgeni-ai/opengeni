@@ -163,12 +163,12 @@ type PublishMoveState = {
 };
 
 const finishMove = (finish: Record<string, unknown>) =>
-  next("finish", "orgAgentPublishMove", { state: { finish } });
+  next("finish", "finishOrgAgentPublishMove", { state: { finish } });
 
 /** A move that fails for good ends its operation as failed, then its run. */
 const failMove: NonNullable<JobStepDefinition["onFailure"]> = (context, failure) => {
   warnStepFailed(context, failure);
-  return next("finish", "orgAgentPublishMove", {
+  return next("finish", "finishOrgAgentPublishMove", {
     state: { finish: { status: "failed", remainingDeferred: 0 }, error: failure.message },
   });
 };

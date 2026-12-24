@@ -24,6 +24,9 @@ export const MACHINE_INPUT_META = (
   capability_setup_completed: t("machineInputDisplay.setupFinished"),
 });
 
+/** The model-facing opening of a `child_requires_action` with nothing to answer. */
+export const CANNOT_START = /^Worker \S+ can't start:\s*/;
+
 /**
  * Collapsed landmark label for a coalesced machine-input batch.
  * Same-kind batches get a natural plural; mixed kinds stay short.
@@ -84,7 +87,11 @@ export function machineInputBatchLabel(
           : t("machineInputDisplay.secretUsesAnsweredCount", { count: n });
       case "child_requires_action":
         return n === 1
-          ? t("machineInputDisplay.agentNeedsInput")
+          ? t(
+              CANNOT_START.test(members[0]!.summary)
+                ? "machineInputDisplay.agentCannotStart"
+                : "machineInputDisplay.agentNeedsInput",
+            )
           : t("machineInputDisplay.agentsNeedInputCount", { count: n });
       case "child_requires_action_resolved":
         return n === 1
@@ -276,7 +283,7 @@ export function agentMemberSessionId(
  */
 export function agentMemberTitle(
   t: OpenGeniText,
-  member: Pick<MachineInputMember, "kind" | "classification">,
+  member: Pick<MachineInputMember, "kind" | "classification" | "summary">,
   name: string | null,
 ): AgentTitleParts {
   const fallback = MACHINE_INPUT_META(t)[member.kind];
@@ -306,6 +313,12 @@ export function agentMemberTitle(
             fallback,
           );
     case "child_requires_action":
+      if (CANNOT_START.test(member.summary))
+        return namedAgentTitle(
+          name,
+          (agent) => t("machineInputDisplay.nameCannotStart", { name: agent }),
+          t("machineInputDisplay.agentCannotStart"),
+        );
       return namedAgentTitle(
         name,
         (agent) => t("machineInputDisplay.nameNeedsInput", { name: agent }),
@@ -380,6 +393,8 @@ export function agentMemberText(
     case "child_progress":
       return same(cleanLines(raw.replace(/^Worker \S+ progress:\s*/, "")));
     case "child_requires_action":
+      if (CANNOT_START.test(raw))
+        return same(capitalize(cleanLines(raw.replace(CANNOT_START, ""))));
       return same(
         cleanLines(
           raw

@@ -589,12 +589,16 @@ async function deleteStoppingIfRunning(
   }
 }
 
-/** Only "still running" (or a box still shutting down) is worth stopping the chat and retrying for. */
+/** Only "still running" (its own turn or an automation's open run, or a box still shutting down) is worth stopping the chat and retrying for. */
 export function isStillRunningDeleteRefusal(error: unknown): boolean {
   if (!(error instanceof OpenGeniApiError) || error.status !== 409) return false;
   const code = error.details?.code;
   if (typeof code === "string") {
-    return code === "session_delete_active_sessions" || code === "session_delete_live_sandboxes";
+    return (
+      code === "session_delete_active_sessions" ||
+      code === "session_delete_unfinished_automation_run" ||
+      code === "session_delete_live_sandboxes"
+    );
   }
   // Servers before structured refusal codes: keep the old behaviour only for the running case.
   return /still running|still shutting down/i.test(error.message);

@@ -37,5 +37,3 @@ export type TurnFailureDeps = {
   acknowledgeLostAttemptOwnership: () => void;
   acknowledgeRecoveryQuiescence: () => void;
 };
-
-export type CodexDefinitiveFailureDisposition = "failover" | "wait" | "terminal";

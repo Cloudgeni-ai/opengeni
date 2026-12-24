@@ -37,7 +37,7 @@ import { registerOrganizationMembershipRoutes } from "../src/routes/organization
 import { registerArtifactCatalogRoutes } from "../src/routes/artifact-catalog";
 import { createApp } from "../src/app";
 
-// Keep equal to CONVERSATION_PERMISSIONS in packages/sdk/src/tenant-workspaces.ts.
+// EXTERNAL_CONVERSATION_PERMISSIONS in packages/contracts, written out on purpose.
 const CONVERSATION_PERMISSIONS = [
   "workspace:read",
   "sessions:create",

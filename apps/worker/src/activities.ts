@@ -17,7 +17,6 @@ import { runtimeMetricsHooksForObservability } from "./observability-metrics/run
 export type {
   ActivityDependencies,
   ActivityServices,
-  ControlActivityDependencies,
   ControlActivityServices,
   DispatchScheduledTaskRunInput,
   DispatchScheduledTaskRunResult,
@@ -27,7 +26,6 @@ export type {
   MaybeContinueGoalInput,
   MaybeContinueGoalResult,
   CodexCapacityWaitRef,
-  XaiCapacityWaitRef,
   GetCodexCapacityWaitInput,
   ReconcileCodexCapacityWaitInput,
   ReconcileCodexCapacityWaitResult,
@@ -46,7 +44,6 @@ export type {
   VideoGenerationTerminalStatus,
   SessionAttemptQuiescenceProof,
   SharedActivityServices,
-  TurnActivityDependencies,
   TurnActivityServices,
 } from "./activities/types";
 export { createControlActivities, createTurnActivities };

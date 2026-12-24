@@ -96,11 +96,6 @@ export function standardSiteLimits(settings: SiteLimitSettings): SiteLimitsValue
   };
 }
 
-/** @deprecated The former free profile: the standard limits. */
-export function freeSiteLimits(settings: SiteLimitSettings): SiteLimitsValue {
-  return standardSiteLimits(settings);
-}
-
 const times = (value: number | null, factor: number) => (value === null ? null : value * factor);
 
 /** A cap that never exceeds `brake` (null, no cap, becomes the brake). */

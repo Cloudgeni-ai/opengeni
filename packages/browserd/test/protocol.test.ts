@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   decodeBrowserFrameMessage,
-  decodeBrowserFrameMetadataHeader,
   encodeBrowserFrameMessage,
   encodeBrowserFrameMetadataHeader,
   type BrowserImageFrame,
 } from "../src";
+import { decodeBrowserFrameMetadataHeader } from "./frame-metadata-header";
 
 describe("browser control media protocol", () => {
   test("round trips one bounded self-describing binary frame", () => {

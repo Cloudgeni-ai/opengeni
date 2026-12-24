@@ -133,7 +133,9 @@ export {
 } from "./sandbox-operation-metrics";
 export {
   type StartupDependencyRetryEvent,
+  type StartupDependencyWaitingEvent,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
 } from "./startup-dependencies";
 export * from "./telemetry-keys";
 export {

@@ -15,12 +15,14 @@ export type TimelineReading = TimelineReadingPlace | "latest";
 
 /**
  * Reads where the timeline's reader is, and opens a timeline where a reader
- * was. `restoring` holds the first paint back until the place is loaded.
+ * was. `restoring` holds the first paint back until the place is loaded;
+ * `givenUp` says it can't be, so the timeline goes to its newest message.
  */
 export type TimelineReadingPlaceControl = {
   reader: RefObject<(() => TimelineReading | null) | null>;
   restore: TimelineReadingPlace | null;
   restoring: boolean;
+  givenUp?: boolean;
 };
 
 export const TimelineReadingPlaceContext = createContext<TimelineReadingPlaceControl | null>(null);

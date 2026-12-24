@@ -1767,8 +1767,8 @@ describe("M7 worker routing — wrapTurnBoxWithRouting + a real DB pointer + set
 
     // Once the Only-me machine is no longer the chat's active sandbox, the
     // database refuses the pinned session's next operation. The tool error
-    // keeps the query error (with the refusal as its cause), and the log
-    // names the refusal itself.
+    // says it plainly (with the refusal as its cause), and the log names the
+    // refusal itself.
     expect(
       await changeMachineAudience(db, {
         accountId,
@@ -1789,7 +1789,8 @@ describe("M7 worker routing — wrapTurnBoxWithRouting + a real DB pointer + set
     } catch (error) {
       refused = error;
     }
-    expect(String(refused)).toContain("Failed query");
+    expect(String(refused)).toContain("Machine access needed");
+    expect(String(refused)).not.toContain("Failed query");
     expect(nestedPostgresSqlState(refused)).toBe("42501");
     expect(providerRequests).toBe(8);
     expect(warnings).toHaveLength(1);

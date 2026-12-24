@@ -200,27 +200,6 @@ export function webSearchProviderBaseUrlEnv(id: WebSearchProviderId): string {
   return `OPENGENI_WEB_${envProviderName(id)}_BASE_URL`;
 }
 
-/** Every environment variable that configures provider web search. */
-export function webSearchEnvironmentVariables(): string[] {
-  return [
-    "OPENGENI_WEB_SEARCH_PROVIDER",
-    "OPENGENI_WEB_FETCH_PROVIDER",
-    "OPENGENI_WEB_SEARCH_PREFER",
-    "OPENGENI_WEB_SEARCH_PRICING_JSON",
-    "OPENGENI_WEB_SEARCH_REQUEST_TIMEOUT_MS",
-    ...WEB_SEARCH_PROVIDER_IDS.flatMap((id) => [
-      webSearchProviderApiKeyEnv(id),
-      webSearchProviderBaseUrlEnv(id),
-    ]),
-    // Earlier single-provider names, still honoured.
-    "OPENGENI_WEB_SEARCH_API_KEY",
-    "OPENGENI_WEB_SEARCH_BASE_URL",
-    "OPENGENI_WEB_FETCH_API_KEY",
-    "OPENGENI_WEB_FETCH_BASE_URL",
-    "OPENGENI_WEB_SEARCH_PROVIDER_MODE",
-  ];
-}
-
 export type WebSearchProviderCredentials = Partial<
   Record<string, { apiKey?: string | undefined; baseUrl?: string | undefined }>
 >;

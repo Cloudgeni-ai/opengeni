@@ -7,7 +7,7 @@ import type {
   RigVersion,
   UpdateRigRequest,
 } from "@opengeni/sdk";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useOpenGeni, type ClientOverride } from "../provider";
 import { useMutationRunner, usePolledValue } from "./internal";
 
@@ -177,7 +177,29 @@ export function useRig(rigId: string, options: UseRigOptions = {}): UseRigResult
     pollIntervalMs: options.pollIntervalMs,
     enabled: options.enabled,
   });
-  const { run, mutating, mutationError, clearMutationError } = useMutationRunner();
+  // A write belongs to the rig it was sent for: its saving state and error must
+  // not land on another one opened meanwhile. It is still sent, and its result
+  // returned, unless the hook unmounted.
+  const {
+    run: send,
+    mutating,
+    mutationError,
+    clearMutationError,
+  } = useMutationRunner(`${workspaceId}\u0000${rigId}`);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const run = useCallback(
+    async <T>(operation: () => Promise<T>): Promise<T | null> => {
+      const result = await send(operation, () => undefined);
+      return mounted.current ? result : null;
+    },
+    [send],
+  );
 
   const update = useCallback(
     async (request: UpdateRigRequest): Promise<Rig | null> => {

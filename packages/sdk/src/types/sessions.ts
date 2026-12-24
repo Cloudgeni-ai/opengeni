@@ -411,6 +411,24 @@ export type SessionListEntryResponse = Omit<SessionListResponse, "pinned" | "ses
   sessions: SessionListEntry[];
 };
 
+/** The newest chats of one project, as its own list starts. */
+export type SessionProjectChats = {
+  channelId: string;
+  sessions: SessionListEntry[];
+  /**
+   * Continues the project's own list after these chats: `listSessionSummaryPage`
+   * with this `channelId`, `parentSessionId: null`, `scheduledRuns: "group"`
+   * and `includePinned: false`. Null when it has no more.
+   */
+  nextCursor: string | null;
+};
+
+export type SessionProjectChatsResponse = {
+  /** False: this server or caller has no such read; list each project instead. */
+  available: boolean;
+  projects: SessionProjectChats[];
+};
+
 /** Complete metadata for authorized roots and ordinary project trees. */
 export type SessionListTotals = {
   needsYouCount: number;

@@ -524,9 +524,12 @@ control (`sessions:control`) plus one of these:
 - `connections:personal`: connect their own account (personal ownership only)
   and, if the integration is not on yet, turn it on for personal accounts. This
   works only for a reviewed catalog integration that signs each person in with
-  OAuth and that the organization's integration policy allows. It never covers
-  custom MCP servers, shared or workspace connections, other people's
-  connections, or removing or reconfiguring an integration, and an
+  OAuth and that the organization's integration policy allows. The person may
+  also rename, renew and remove their own connections, and a host that signs
+  its users in itself may save and renew their OAuth connection for them
+  (`POST` and `PATCH /connections` as that user, with `kind: "oauth2"`). It
+  never covers custom MCP servers, keys, shared or workspace connections,
+  other people's connections, or removing or reconfiguring an integration, and an
   organization can reserve turning integrations on for admins.
 - `connections:write` with `connections:read`: any account, shared or
   personal, turning the integration on if it is not on yet.
@@ -554,7 +557,12 @@ Opengeni user:
 
 `memberPermissions` overrides these defaults either way. The SDK never changes
 an existing member's permissions; use `updateExternalWorkspaceMember` for
-people added earlier. If the organization key's custom policy covers neither
+people added earlier. A chat may do no more than its person's permissions
+allow at that moment, except when they hold exactly these defaults, which say
+nothing about their agent: then the chat may do whatever its own permissions
+allow, for example change shared secrets if it holds `secrets:write`. To limit
+your users too, give them a permission list of your own
+([details](organization-tenancy.md#what-a-turn-may-do-for-its-person)). If the organization key's custom policy covers neither
 `connections:personal` nor `connections:write`, defaulted onboarding falls back
 to the conversation defaults instead of failing. A proxy with a
 `createSession` hook owns each chat's tools, so it reports
