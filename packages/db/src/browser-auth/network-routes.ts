@@ -40,8 +40,8 @@ import {
   loadOperation,
   lockOperation,
   operationDigest,
-  postgresConstraint,
 } from "./operations";
+import { postgresConstraint } from "../browser-sessions/rows";
 
 type NetworkRouteRow = typeof schema.networkRoutes.$inferSelect;
 

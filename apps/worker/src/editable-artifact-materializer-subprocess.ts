@@ -17,7 +17,10 @@ import {
   type NativeEditableArtifactMaterializationResult,
   type NativeEditableArtifactMaterializerIdentity,
   type NativeEditableArtifactMaterializerPort,
+  abortError,
+  throwIfAborted,
 } from "./editable-artifact-materializer";
+import { equalBytes, isPrefixedDigest } from "@opengeni/contracts/values";
 
 const INPUT_MAGIC = new TextEncoder().encode("OGAMI001");
 const VERIFY_INPUT_MAGIC = new TextEncoder().encode("OGAVI001");
@@ -223,7 +226,7 @@ async function executeVerification(
 ): Promise<void> {
   throwIfAborted(input.signal);
   if (
-    !isHash(input.expectedSemanticHash) ||
+    !isPrefixedDigest(input.expectedSemanticHash) ||
     !Number.isSafeInteger(input.byteSize) ||
     input.byteSize <= 0 ||
     input.byteSize > options.maxOutputBytes ||
@@ -684,7 +687,7 @@ function decodeOutputMetadata(
   if (
     !Number.isSafeInteger(record.headSequence) ||
     record.headSequence !== job.targetHeadSequence ||
-    !isHash(record.stateHash) ||
+    !isPrefixedDigest(record.stateHash) ||
     record.stateHash !== job.stateHash ||
     record.format !== job.format ||
     record.mimeType !== expectedMimeType ||
@@ -694,12 +697,12 @@ function decodeOutputMetadata(
     record.codecVersion !== job.codecVersion ||
     !isBoundedKernelVersion(record.kernelVersion) ||
     record.kernelVersion !== job.kernelVersion ||
-    !isHash(record.fontRegistryHash) ||
+    !isPrefixedDigest(record.fontRegistryHash) ||
     record.fontRegistryHash !== job.fontRegistryHash ||
-    !isHash(record.policyHash) ||
+    !isPrefixedDigest(record.policyHash) ||
     record.policyHash !== job.policyHash ||
-    !isHash(record.contentHash) ||
-    !isHash(record.semanticHash)
+    !isPrefixedDigest(record.contentHash) ||
+    !isPrefixedDigest(record.semanticHash)
   ) {
     throw new Error("native materializer output metadata is incompatible");
   }
@@ -825,8 +828,8 @@ function validateIdentity(identity: IdentityEnvelope): void {
   if (
     !isBoundedKernelVersion(identity.kernelVersion) ||
     !isBoundedVersion(identity.runtimeTarget) ||
-    !isHash(identity.fontRegistryHash) ||
-    !isHash(identity.policyHash) ||
+    !isPrefixedDigest(identity.fontRegistryHash) ||
+    !isPrefixedDigest(identity.policyHash) ||
     !isCodecRegistry(identity.codecVersions) ||
     !isCurrentSpreadsheetVersionList(
       identity.supportedModelSchemaVersions,
@@ -918,10 +921,6 @@ function isBoundedKernelVersion(value: unknown): value is string {
   );
 }
 
-function isHash(value: unknown): value is string {
-  return typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value);
-}
-
 async function collectBounded(
   stream: NodeJS.ReadableStream & AsyncIterable<Buffer | string>,
   maximum: number,
@@ -975,7 +974,7 @@ export function describeChildFailure(
   return `${ended}, stderr: ${excerpt}`;
 }
 
-function waitForExit(
+export function waitForExit(
   child: ChildProcessWithoutNullStreams,
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   if (child.exitCode !== null || child.signalCode !== null) {
@@ -995,7 +994,7 @@ function waitForExit(
   });
 }
 
-function terminateChild(child: ChildProcessWithoutNullStreams): void {
+export function terminateChild(child: ChildProcessWithoutNullStreams): void {
   if (child.exitCode !== null || child.signalCode !== null) return;
   child.stdin.destroy();
   child.kill("SIGKILL");
@@ -1026,14 +1025,6 @@ function createAbortWait(signal: AbortSignal): {
   };
 }
 
-function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) throw signal.reason ?? abortError();
-}
-
-function abortError(): DOMException {
-  return new DOMException("Operation aborted", "AbortError");
-}
-
 function mapSubprocessFailure(error: unknown, signal: AbortSignal): unknown {
   if (signal.aborted) return signal.reason ?? abortError();
   return error;
@@ -1043,8 +1034,4 @@ function safeU64(view: DataView, offset: number, label: string): number {
   const value = view.getBigUint64(offset, true);
   if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`${label} exceeds safe integer`);
   return Number(value);
-}
-
-function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);
 }

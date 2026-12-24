@@ -1,4 +1,5 @@
 import {
+  assertDatabaseUrl,
   dbSearchPath,
   getArtifactMaterializerSettings,
   type ArtifactMaterializerSettings,
@@ -48,6 +49,7 @@ import {
   createLinuxEditableArtifactProcessLauncher,
   readLinuxEditableArtifactChildLimits,
 } from "./editable-artifact-materializer-launcher";
+import { describeRole, integer } from "./editable-artifact-environment";
 
 export type EditableArtifactRuntimeAuthority =
   | Readonly<{
@@ -161,6 +163,7 @@ export async function createProductionEditableArtifactMaterializerService(
         fileSizeLimitBytes: options.fileSizeLimitBytes,
       });
   const searchPath = dbSearchPath(options.settings);
+  assertDatabaseUrl(options.databaseUrl, "OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL");
   const dbClient = createDb(options.databaseUrl, {
     serviceName: "artifact-materializer",
     ...(searchPath ? { searchPath } : {}),
@@ -742,10 +745,6 @@ export async function createMaterializerSidecarFromEnvironment(
   });
 }
 
-function describeRole(value: unknown): string {
-  return typeof value === "string" && value.length > 0 ? value : "unknown";
-}
-
 function required(environment: NodeJS.ProcessEnv, name: string): string {
   const value = environment[name]?.trim();
   if (!value) throw new Error(`${name} is required when artifact materialization is enabled`);
@@ -795,19 +794,4 @@ function assertLoopbackObjectStorageUrl(endpoint: string): void {
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase();
   return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "[::1]";
-}
-
-function integer(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-  minimum: number,
-  maximum: number,
-): number {
-  const raw = environment[name];
-  const value = raw === undefined ? fallback : Number(raw);
-  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
-    throw new Error(`${name} is outside its allowed range`);
-  }
-  return value;
 }

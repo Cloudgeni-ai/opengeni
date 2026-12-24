@@ -29,6 +29,7 @@ import {
   writeSiteDataPath,
 } from "@opengeni/db";
 import { siteLiveChangeListener, type SiteLiveSettings } from "../site-live/service";
+import { isRecord } from "@opengeni/contracts/values";
 
 /**
  * Site Data service: resolves who is calling (manager or viewer, and their
@@ -170,13 +171,9 @@ function isScalar(value: unknown): boolean {
   return value === null || ["string", "number", "boolean"].includes(typeof value);
 }
 
-function isRecordObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** Whether an `items` schema pins every element to scalar types (uniqueItems stays linear). */
 function scalarItems(items: unknown): boolean {
-  if (!isRecordObject(items)) return false;
+  if (!isRecord(items)) return false;
   const type = items.type;
   const types = typeof type === "string" ? [type] : Array.isArray(type) ? type : [];
   return types.length > 0 && types.every((entry) => SCALAR_TYPES.has(entry as string));
@@ -199,14 +196,14 @@ function scalarItems(items: unknown): boolean {
 export function siteDataSchemaRepeatedCost(schema: unknown): number {
   const visit = (node: unknown, branch = false): { all: number; repeated: number } => {
     const own = branch ? SCHEMA_BRANCH_COST : 1;
-    if (!isRecordObject(node)) return { all: own, repeated: 0 };
+    if (!isRecord(node)) return { all: own, repeated: 0 };
     let all = own;
     let repeated = 0;
     if (Array.isArray(node.enum)) all += node.enum.length;
     if (Array.isArray(node.required)) all += node.required.length;
     let childAll = 0;
     let childRepeated = 0;
-    if (isRecordObject(node.properties))
+    if (isRecord(node.properties))
       for (const child of Object.values(node.properties)) {
         all += 1;
         const cost = visit(child);
@@ -247,7 +244,7 @@ export function siteDataSchemaProblem(schema: unknown): string | null {
     if (depth > SITE_DATA_MAX_SCHEMA_DEPTH)
       return `is nested more than ${SITE_DATA_MAX_SCHEMA_DEPTH} levels deep`;
     if (typeof node === "boolean") return null;
-    if (!isRecordObject(node)) return `has a schema at ${at} that is not an object or boolean`;
+    if (!isRecord(node)) return `has a schema at ${at} that is not an object or boolean`;
     for (const [keyword, value] of Object.entries(node)) {
       const where = `${path}/${keyword}`;
       if (!ALLOWED_KEYWORDS.has(keyword))
@@ -261,7 +258,7 @@ export function siteDataSchemaProblem(schema: unknown): string | null {
         )
           return `has an invalid type at ${at}`;
       } else if (keyword === "properties") {
-        if (!isRecordObject(value)) return `has properties at ${at} that are not an object`;
+        if (!isRecord(value)) return `has properties at ${at} that are not an object`;
         if (Object.keys(value).length > SITE_DATA_MAX_SCHEMA_PROPERTIES)
           return `has more than ${SITE_DATA_MAX_SCHEMA_PROPERTIES} properties at ${at}`;
         for (const [name, child] of Object.entries(value)) {
@@ -489,8 +486,7 @@ function mergedRecord(
   op: Record<string, unknown>,
   stored: Record<string, unknown> | null,
 ): Record<string, unknown> | null {
-  if (op.op === "patch")
-    return stored && isRecordObject(op.data) ? { ...stored, ...op.data } : null;
+  if (op.op === "patch") return stored && isRecord(op.data) ? { ...stored, ...op.data } : null;
   if (op.op !== "increment" || typeof op.field !== "string") return null;
   const segments = parseSiteDataPath(op.field);
   const by = op.by ?? 1;
@@ -577,7 +573,7 @@ export async function prevalidateSiteDataWrite(
   };
   let requestBytes = 0;
   for (const op of operations)
-    if (isRecordObject(op) && op.data !== undefined) requestBytes += jsonBytes(op.data);
+    if (isRecord(op) && op.data !== undefined) requestBytes += jsonBytes(op.data);
   if (requestBytes > SITE_DATA_MAX_REQUEST_RECORD_BYTES)
     throw new SiteDataError(
       "quota_exceeded",
@@ -657,7 +653,7 @@ export async function prevalidateSiteDataWrite(
       return; // The write reports the invalid schema.
     }
     if (op.op === "insert" || op.op === "put") {
-      if (!isRecordObject(op.data)) return;
+      if (!isRecord(op.data)) return;
       // Oversized records are refused by the store's size check instead.
       if (jsonBytes(op.data) > access.limits.maxRecordBytes) return;
       const problem = check(validator, op.data);
@@ -681,7 +677,7 @@ export async function prevalidateSiteDataWrite(
     }
   };
   for (const [index, op] of operations.entries()) {
-    if (!isRecordObject(op) || typeof op.collection !== "string") continue;
+    if (!isRecord(op) || typeof op.collection !== "string") continue;
     if (op.op !== "insert" && op.op !== "put" && op.op !== "patch" && op.op !== "increment")
       continue;
     const before = measured;
@@ -1095,8 +1091,4 @@ export function siteDataFileName(name: string | null | undefined): string {
 
 export function siteDataObjectKey(workspaceId: string, siteId: string, fileId: string): string {
   return `workspaces/${workspaceId}/site-data/${siteId}/files/${fileId}`;
-}
-
-export function sha256Hex(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
 }

@@ -4,6 +4,9 @@ import {
   turnCompletedWithEmptyFinalReply,
 } from "@opengeni/contracts/session-final-reply";
 import { OpenGeniChatError, type ChatChunk, type ChatPending, type ChatReply } from "./types";
+import { recordOrEmpty } from "@opengeni/contracts/values";
+
+export { recordOrEmpty as asRecord };
 
 /**
  * Event folding shared by `send`, `stream`, and every protocol adapter.
@@ -38,7 +41,7 @@ export class ChatPendingFold {
   private readonly requests = new Map<string, { pending: ChatPending; turnId: string | null }>();
 
   push(event: SessionEvent): void {
-    const payload = asRecord(event.payload);
+    const payload = recordOrEmpty(event.payload);
     if (event.type === "session.requiresAction") {
       for (const [key, request] of this.requests) {
         if (request.pending.kind === "approval") this.requests.delete(key);
@@ -71,7 +74,7 @@ export class ChatPendingFold {
       .map((request) => request.pending)
       .filter((pending) => {
         if (pending.kind !== "human_input") return true;
-        const expiresAt = asRecord(pending.payload).expiresAt;
+        const expiresAt = recordOrEmpty(pending.payload).expiresAt;
         return expiresAt == null || (typeof expiresAt === "string" && Date.parse(expiresAt) > now);
       });
   }
@@ -127,7 +130,7 @@ export class ChatTurnFold {
       this.turnId = eventTurnId;
     }
     this.events.push(event);
-    const payload = asRecord(event.payload);
+    const payload = recordOrEmpty(event.payload);
     switch (event.type) {
       case "agent.message.delta": {
         const text = stringValue(payload.text);
@@ -276,7 +279,7 @@ export class ChatTurnFold {
 
   /** The error to throw for a `turn.failed` settlement. */
   failureError(): OpenGeniChatError {
-    const payload = asRecord(this.failure?.payload);
+    const payload = recordOrEmpty(this.failure?.payload);
     const code = stringValue(payload.code) ?? "turn_failed";
     const message =
       stringValue(payload.error) ?? stringValue(payload.message) ?? "The turn failed.";
@@ -397,8 +400,8 @@ export function approvalPending(payload: Record<string, unknown>): ChatPending |
   const approvals = Array.isArray(payload.approvals) ? payload.approvals : [];
   const first = approvals[0];
   if (!first) return null;
-  const raw = asRecord(first);
-  const rawItem = asRecord(raw.rawItem);
+  const raw = recordOrEmpty(first);
+  const rawItem = recordOrEmpty(raw.rawItem);
   const requestId =
     stringValue(rawItem.callId) ??
     stringValue(rawItem.id) ??
@@ -414,7 +417,7 @@ export function approvalPending(payload: Record<string, unknown>): ChatPending |
 }
 
 export function humanInputPending(payload: Record<string, unknown>): ChatPending | null {
-  const request = asRecord(payload.request);
+  const request = recordOrEmpty(payload.request);
   const requestId = stringValue(request.id);
   if (!requestId || !Array.isArray(request.questions)) return null;
   return { kind: "human_input", requestId, name: null, payload: payload.request };
@@ -423,14 +426,9 @@ export function humanInputPending(payload: Record<string, unknown>): ChatPending
 /** Opengeni's own approval card for a blocked secret use (not an agent question). */
 function isHostApprovalCard(pending: ChatPending): boolean {
   return (
-    pending.kind === "human_input" && asRecord(pending.payload).origin === "secret_use_approval"
+    pending.kind === "human_input" &&
+    recordOrEmpty(pending.payload).origin === "secret_use_approval"
   );
-}
-
-export function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 export function stringValue(value: unknown): string | undefined {

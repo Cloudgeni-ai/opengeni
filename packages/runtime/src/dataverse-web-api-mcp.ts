@@ -1,8 +1,4 @@
-import {
-  MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY,
-  type McpServerConnectionRef,
-  type ToolAuthNeededPayload,
-} from "@opengeni/contracts";
+import { type McpServerConnectionRef, type ToolAuthNeededPayload } from "@opengeni/contracts";
 import {
   DATAVERSE_WEB_API_PATH,
   dataverseWebApiBase,
@@ -17,7 +13,9 @@ import {
 } from "@opengeni/capabilities";
 import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
+import { businessRecordTool, type BusinessRecordTool } from "./business-record-tool";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
+import { recordList, stringOrEmpty, decodedUriComponent } from "@opengeni/contracts/values";
 
 /**
  * Dataverse (Dynamics 365 Sales, Customer Service and other model-driven apps)
@@ -46,11 +44,6 @@ const ANNOTATION_ALIASES: readonly [string, string][] = [
   ["@Microsoft.Dynamics.CRM.associatednavigationproperty", "@navigation"],
 ];
 
-type DataverseTool = Awaited<ReturnType<MCPServer["listTools"]>>[number] & {
-  annotations: Record<string, boolean>;
-  _meta?: Record<string, unknown>;
-};
-
 const recordShape = {
   type: "object",
   description:
@@ -70,30 +63,8 @@ const pageSize = {
   description: `Rows per page (default ${DEFAULT_PAGE_SIZE}, at most ${MAX_PAGE_SIZE}).`,
 };
 
-function tool(
-  name: string,
-  description: string,
-  properties: Record<string, unknown>,
-  required: string[],
-  effect: "read" | "write" | "delete",
-): DataverseTool {
-  return {
-    name,
-    description,
-    inputSchema: { type: "object", properties, required, additionalProperties: false },
-    annotations: {
-      readOnlyHint: effect === "read",
-      destructiveHint: effect === "delete",
-      idempotentHint: effect !== "write",
-      openWorldHint: true,
-    },
-    // Changes to business records ask first unless the workspace chooses otherwise.
-    ...(effect === "read" ? {} : { _meta: { [MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY]: "ask" } }),
-  } as DataverseTool;
-}
-
-export const DATAVERSE_WEB_API_TOOLS: readonly DataverseTool[] = Object.freeze([
-  tool(
+export const DATAVERSE_WEB_API_TOOLS: readonly BusinessRecordTool[] = Object.freeze([
+  businessRecordTool(
     "dataverse_list_tables",
     `Lists tables in the connected Dynamics 365 / Dataverse environment: logical name, entity set name (used in queries) and display name. Filter with search; at most ${TABLE_LIST_LIMIT} tables are returned.`,
     {
@@ -106,7 +77,7 @@ export const DATAVERSE_WEB_API_TOOLS: readonly DataverseTool[] = Object.freeze([
     [],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_describe_table",
     "Describes one table: its entity set, primary id and name columns, and each column's type, label and requirement, with choice values and labels, and each lookup's target tables and navigation property for @odata.bind.",
     {
@@ -119,7 +90,7 @@ export const DATAVERSE_WEB_API_TOOLS: readonly DataverseTool[] = Object.freeze([
     ["table"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_query",
     "Reads Dataverse data with an OData query relative to the Web API root, for example accounts?$select=name,revenue&$filter=statecode eq 0&$orderby=revenue desc&$top=10, opportunities?$apply=groupby((stepname),aggregate(estimatedvalue_base with sum as total)), accounts(<id>)?$expand=contact_customer_accounts($select=fullname), or a function such as WhoAmI(). Choice and lookup values come with readable labels (<column>@label). Pass a returned nextLink as path to read the next page.",
     {
@@ -134,7 +105,7 @@ export const DATAVERSE_WEB_API_TOOLS: readonly DataverseTool[] = Object.freeze([
     ["path"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_fetchxml",
     "Runs a FetchXML query, including aggregates and grouping by date (dategrouping year, quarter, month, week or day) and linked tables. When a result has moreRecords, read the next page by setting the page attribute of <fetch> to nextPage and its paging-cookie attribute to pagingCookie (already escaped for the attribute); count sets the page size.",
     {
@@ -144,21 +115,21 @@ export const DATAVERSE_WEB_API_TOOLS: readonly DataverseTool[] = Object.freeze([
     ["table", "fetchXml"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_create_record",
     "Creates a record and returns it.",
     { table: entitySet, record: recordShape },
     ["table", "record"],
     "write",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_update_record",
     "Updates columns of an existing record and returns it. Only the given columns change.",
     { table: entitySet, id: recordId, record: recordShape },
     ["table", "id", "record"],
     "write",
   ),
-  tool(
+  businessRecordTool(
     "dataverse_delete_record",
     "Deletes a record permanently.",
     { table: entitySet, id: recordId },
@@ -411,10 +382,10 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
       signal,
     );
     const needle = search?.toLowerCase();
-    const tables = arrayOf(payload.value)
+    const tables = recordList(payload.value)
       .map((entry) => ({
-        table: stringOf(entry.LogicalName),
-        entitySet: stringOf(entry.EntitySetName),
+        table: stringOrEmpty(entry.LogicalName),
+        entitySet: stringOrEmpty(entry.EntitySetName),
         name: labelOf(entry.DisplayName),
         ...(entry.IsCustomEntity === true ? { custom: true } : {}),
       }))
@@ -461,21 +432,21 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
       ]);
     const choices = new Map<string, { value: number; label: string | null }[]>();
     for (const payload of [picklists, states, statuses, multi])
-      for (const attribute of arrayOf(payload.value)) {
+      for (const attribute of recordList(payload.value)) {
         const optionSet = attribute.OptionSet as Record<string, unknown> | undefined;
         choices.set(
-          stringOf(attribute.LogicalName),
-          arrayOf(optionSet?.Options).map((option) => ({
+          stringOrEmpty(attribute.LogicalName),
+          recordList(optionSet?.Options).map((option) => ({
             value: Number(option.Value),
             label: labelOf(option.Label),
           })),
         );
       }
-    for (const attribute of arrayOf(booleans.value)) {
+    for (const attribute of recordList(booleans.value)) {
       const optionSet = attribute.OptionSet as Record<string, unknown> | undefined;
       const option = (value: unknown) => value as { Value?: unknown; Label?: unknown } | undefined;
       choices.set(
-        stringOf(attribute.LogicalName),
+        stringOrEmpty(attribute.LogicalName),
         [option(optionSet?.FalseOption), option(optionSet?.TrueOption)]
           .filter((entry) => entry !== undefined)
           .map((entry) => ({
@@ -485,19 +456,19 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
       );
     }
     const lookups = new Map<string, { table: string; bind: string }[]>();
-    for (const relationship of arrayOf(relationships.value)) {
-      const column = stringOf(relationship.ReferencingAttribute);
-      const navigation = stringOf(relationship.ReferencingEntityNavigationPropertyName);
+    for (const relationship of recordList(relationships.value)) {
+      const column = stringOrEmpty(relationship.ReferencingAttribute);
+      const navigation = stringOrEmpty(relationship.ReferencingEntityNavigationPropertyName);
       if (!column || !navigation) continue;
       lookups.set(column, [
         ...(lookups.get(column) ?? []),
-        { table: stringOf(relationship.ReferencedEntity), bind: `${navigation}@odata.bind` },
+        { table: stringOrEmpty(relationship.ReferencedEntity), bind: `${navigation}@odata.bind` },
       ]);
     }
-    const columns = arrayOf(definition.Attributes)
+    const columns = recordList(definition.Attributes)
       .filter((attribute) => !attribute.AttributeOf)
       .map((attribute) => {
-        const column = stringOf(attribute.LogicalName);
+        const column = stringOrEmpty(attribute.LogicalName);
         const required = (attribute.RequiredLevel as { Value?: unknown } | undefined)?.Value;
         const typeName = (attribute.AttributeTypeName as { Value?: unknown } | undefined)?.Value;
         return {
@@ -505,7 +476,7 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
           type:
             typeof typeName === "string"
               ? typeName.replace(/Type$/u, "")
-              : stringOf(attribute.AttributeType),
+              : stringOrEmpty(attribute.AttributeType),
           label: labelOf(attribute.DisplayName),
           ...(required === "ApplicationRequired" || required === "SystemRequired"
             ? { required: true }
@@ -519,11 +490,11 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
       })
       .sort((a, b) => a.column.localeCompare(b.column));
     return {
-      table: stringOf(definition.LogicalName),
-      entitySet: stringOf(definition.EntitySetName),
+      table: stringOrEmpty(definition.LogicalName),
+      entitySet: stringOrEmpty(definition.EntitySetName),
       name: labelOf(definition.DisplayName),
-      primaryId: stringOf(definition.PrimaryIdAttribute),
-      primaryName: stringOf(definition.PrimaryNameAttribute),
+      primaryId: stringOrEmpty(definition.PrimaryIdAttribute),
+      primaryName: stringOrEmpty(definition.PrimaryNameAttribute),
       columns,
     };
   }
@@ -537,7 +508,7 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
       path = path.slice(this.base.length);
     }
     path = path.replace(/^\/+/u, "").replace(/^api\/data\/v[\d.]+\//iu, "");
-    const resource = decodeUriComponentSafe(path.split("?")[0]!);
+    const resource = decodedUriComponent(path.split("?")[0]!);
     if (
       !/^[A-Za-z_]/u.test(path) ||
       /(^|[/\\])\.\.?([/\\]|$)/u.test(resource) ||
@@ -552,9 +523,9 @@ export class DataverseWebApiMcpServer implements LocalMcpBridgeServer {
 
   private page(payload: Record<string, unknown>): Record<string, unknown> {
     if (!Array.isArray(payload.value)) return { record: tidy(payload) };
-    const nextLink = stringOf(payload["@odata.nextLink"]);
+    const nextLink = stringOrEmpty(payload["@odata.nextLink"]);
     const count = payload["@odata.count"] ?? payload["@Microsoft.Dynamics.CRM.totalrecordcount"];
-    const cookie = stringOf(payload["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"]);
+    const cookie = stringOrEmpty(payload["@Microsoft.Dynamics.CRM.fetchxmlpagingcookie"]);
     return {
       rows: payload.value.map((row) =>
         row && typeof row === "object" && !Array.isArray(row)
@@ -834,14 +805,6 @@ function fetchXmlNextPage(annotation: string): { nextPage?: number; pagingCookie
   };
 }
 
-function decodeUriComponentSafe(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
 /**
  * Percent-encodes what a URL cannot carry (spaces, quotes, non-ASCII) and a
  * literal `+`, which servers read as a space in a query, while keeping the
@@ -851,19 +814,6 @@ export function encodeQueryPath(path: string): string {
   return path
     .replace(/%(?![0-9A-Fa-f]{2})/gu, "%25")
     .replace(/[^A-Za-z0-9\-._~!$&'()*,;=:@/?%]/gu, (character) => encodeURIComponent(character));
-}
-
-function arrayOf(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter(
-        (item): item is Record<string, unknown> =>
-          Boolean(item) && typeof item === "object" && !Array.isArray(item),
-      )
-    : [];
-}
-
-function stringOf(value: unknown): string {
-  return typeof value === "string" ? value : "";
 }
 
 function labelOf(value: unknown): string | null {

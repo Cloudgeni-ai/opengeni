@@ -42,6 +42,7 @@ import { Workbook, type SerializedWorkbook } from "./spreadsheet";
 import { serializeCellValue } from "./spreadsheet/cell-values";
 import { loadConfiguredArtifactKernelRuntime } from "./runtime-development";
 import type { ArtifactKernelRuntime } from "./runtime";
+import { isPrefixedDigest, isNonNegativeInteger } from "@opengeni/contracts/values";
 
 const IDENTITY_ARGUMENT = "--opengeni-materializer-identity-v1";
 const MATERIALIZE_ARGUMENT = "--opengeni-materialize-v1";
@@ -783,12 +784,12 @@ function decodeManifest(value: Uint8Array): MaterializationManifest {
     record.protocol !== "OGAMJ001" ||
     !positiveInteger(record.sourceByteSize) ||
     // A never-edited artifact is pinned at head sequence 0, so zero is valid.
-    !nonNegativeInteger(record.targetHeadSequence) ||
-    !isHash(record.sourceContentHash) ||
-    !isHash(record.stateHash) ||
-    !isHash(record.optionsHash) ||
-    !isHash(record.fontRegistryHash) ||
-    !isHash(record.policyHash) ||
+    !isNonNegativeInteger(record.targetHeadSequence) ||
+    !isPrefixedDigest(record.sourceContentHash) ||
+    !isPrefixedDigest(record.stateHash) ||
+    !isPrefixedDigest(record.optionsHash) ||
+    !isPrefixedDigest(record.fontRegistryHash) ||
+    !isPrefixedDigest(record.policyHash) ||
     !plainRecord(record.normalizedOptions)
   ) {
     throw invalidSource();
@@ -810,7 +811,7 @@ function decodeVerificationManifest(value: Uint8Array): Readonly<{
     "format",
     "protocol",
   ]);
-  if (record.protocol !== "OGAVJ001" || !isHash(record.expectedSemanticHash)) {
+  if (record.protocol !== "OGAVJ001" || !isPrefixedDigest(record.expectedSemanticHash)) {
     throw invalidSource();
   }
   return record as never;
@@ -951,14 +952,6 @@ function plainRecord(value: unknown): value is Record<string, unknown> {
 
 function positiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-}
-
-function nonNegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function isHash(value: unknown): value is string {
-  return typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value);
 }
 
 class MaterializerCliError extends Error {

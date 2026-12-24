@@ -17,6 +17,8 @@ import * as schema from "./schema";
 import { callConnectionAccounts } from "./sessions/own-messages";
 import { submitHumanPromptInTransaction } from "./session-queue-commands/submit-prompt";
 import { deterministicUuid } from "./deterministic-uuid";
+import { takeUtf8Head } from "./utf8-head";
+import { escapeXmlText } from "@opengeni/contracts/values";
 
 export const SESSION_REALTIME_CONTEXT_MAX_BYTES = 65_536;
 export const SESSION_REALTIME_TAIL_SOURCE = "transcript_tail_flush";
@@ -61,10 +63,6 @@ export type SessionRealtimeContinuityEntry = {
   createdAt: string;
 };
 
-function escapeXmlText(input: string): string {
-  return input.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 type SessionRealtimeLineSource = Pick<SessionRealtimeContextSourceEntry, "role" | "text"> & {
   payload?: Record<string, unknown> | undefined;
 };
@@ -108,14 +106,6 @@ export function callClockMetadata(stamps: ReadonlyArray<number | null>): {
 
 function utf8Bytes(value: string): number {
   return Buffer.byteLength(value, "utf8");
-}
-
-function takeUtf8Head(value: string, maximumBytes: number): string {
-  const bytes = Buffer.from(value, "utf8");
-  if (bytes.length <= maximumBytes) return value;
-  let end = maximumBytes;
-  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end -= 1;
-  return bytes.subarray(0, end).toString("utf8");
 }
 
 function boundedEscapedLine(entry: SessionRealtimeLineSource, maximumBytes: number): string {

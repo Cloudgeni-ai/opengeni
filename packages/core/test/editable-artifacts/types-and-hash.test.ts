@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   causalFrontierDominates,
   causalFrontiersEqual,
-  compareCodeUnits,
   assertBoundedKernelVersion,
   editableArtifactCausalFrontier,
   editableArtifactClientTransactionId,
@@ -21,6 +20,7 @@ import {
   transactionRequest,
 } from "./fixtures";
 import { hashEditableArtifactCreateRequest } from "../../src/domain/editable-artifacts/hash";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 describe("editable artifact stable identity and causality", () => {
   test("accepts fixed-width stable ids and rejects ambiguous encodings", () => {

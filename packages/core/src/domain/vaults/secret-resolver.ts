@@ -30,7 +30,6 @@ import {
   isValidTotpInput,
   parseTotpInput,
   referenceKey,
-  secretNameKey,
   vaultFieldNameAlternatives,
   SecretReferenceError,
   VAULT_LIMITS,
@@ -79,6 +78,7 @@ import {
   refreshLinkedVaults,
 } from "./provider-sync";
 import type { VaultServiceDeps } from "./types";
+import { nameKey as secretNameKey } from "@opengeni/contracts/values";
 
 export type SecretResolverOptions = {
   /** `agent.capabilities.secrets`; when false the resolver refuses every reference. */

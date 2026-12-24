@@ -32,7 +32,7 @@ async function loadNodeFileSystem(): Promise<typeof import("node:fs/promises")> 
   return importRuntimeModule<typeof import("node:fs/promises")>("node:fs/promises");
 }
 
-function importRuntimeModule<T>(specifier: string): Promise<T> {
+export function importRuntimeModule<T>(specifier: string): Promise<T> {
   return import(/* @vite-ignore */ specifier) as Promise<T>;
 }
 

@@ -69,6 +69,7 @@ import {
   workspaceIntegrationsPath,
 } from "./oauth-client/state";
 import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
+import { finiteNumberOrNull, trimmedStringOrNull } from "@opengeni/contracts/values";
 
 const PERSONAL_GITHUB_OAUTH_STATE_KIND = "personal_github_oauth";
 const GITHUB_RESPONSE_MAX_BYTES = 256 * 1024;
@@ -675,9 +676,9 @@ function readPersonalGitHubOAuthState(
   if (!payload || payload.kind !== PERSONAL_GITHUB_OAUTH_STATE_KIND) {
     throw new PersonalGitHubCallbackError("invalid_state");
   }
-  const iat = numberValue(payload.iat);
-  const connectionId = optionalString(payload.connectionId);
-  const connectionVersion = numberValue(payload.connectionVersion);
+  const iat = finiteNumberOrNull(payload.iat);
+  const connectionId = trimmedStringOrNull(payload.connectionId);
+  const connectionVersion = finiteNumberOrNull(payload.connectionVersion);
   const issuedAtMs = iat === null ? null : iat * 1000;
   const nowMs = Date.now();
   if (
@@ -779,13 +780,13 @@ async function exchangePersonalGitHubAuthorizationCode(
   ).catch(() => {
     throw new PersonalGitHubCallbackError("token_exchange_failed");
   });
-  const accessToken = optionalString(payload.access_token);
-  const tokenType = optionalString(payload.token_type)?.toLowerCase();
+  const accessToken = trimmedStringOrNull(payload.access_token);
+  const tokenType = trimmedStringOrNull(payload.token_type)?.toLowerCase();
   if (!accessToken || tokenType !== "bearer") {
     throw new PersonalGitHubCallbackError("token_exchange_failed");
   }
   const expiresIn = positiveInteger(payload.expires_in);
-  const refreshToken = optionalString(payload.refresh_token);
+  const refreshToken = trimmedStringOrNull(payload.refresh_token);
   if (expiresIn !== null && !refreshToken) {
     throw new PersonalGitHubCallbackError("token_exchange_failed");
   }
@@ -797,7 +798,7 @@ async function exchangePersonalGitHubAuthorizationCode(
     expiresAt: expiresIn === null ? null : new Date(Date.now() + expiresIn * 1000),
     refreshTokenExpiresAt:
       refreshExpiresIn === null ? null : new Date(Date.now() + refreshExpiresIn * 1000),
-    scopes: parseGitHubScopes(optionalString(payload.scope)),
+    scopes: parseGitHubScopes(trimmedStringOrNull(payload.scope)),
   };
 }
 
@@ -835,7 +836,7 @@ async function fetchPersonalGitHubIdentity(
     throw new PersonalGitHubCallbackError("identity_failed");
   });
   const id = positiveInteger(payload.id);
-  const login = optionalString(payload.login);
+  const login = trimmedStringOrNull(payload.login);
   if (id === null || !Number.isSafeInteger(id) || !login || login.length > 100) {
     throw new PersonalGitHubCallbackError("identity_failed");
   }
@@ -938,17 +939,9 @@ async function consumeBoundedJson(response: Response, label: string): Promise<vo
 }
 
 function requiredString(value: unknown): string {
-  const parsed = optionalString(value);
+  const parsed = trimmedStringOrNull(value);
   if (!parsed) throw new PersonalGitHubCallbackError("invalid_state");
   return parsed;
-}
-
-function optionalString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-function numberValue(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function positiveInteger(value: unknown): number | null {

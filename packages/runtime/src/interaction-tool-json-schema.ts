@@ -1,5 +1,7 @@
 import type { AttemptToolJsonSchema } from "@opengeni/contracts";
+import { sharedJson } from "@opengeni/tool-gateway";
 import { z } from "zod";
+import { sameJson } from "@opengeni/contracts/values";
 
 type JsonSchemaNode = Record<string, unknown>;
 
@@ -15,7 +17,7 @@ const MEANINGFUL_PATTERN_LENGTH = 32;
 /**
  * Cache a Zod to JSON Schema conversion per schema object. The result depends
  * only on the (immutable) schema, so each schema converts once per process
- * instead of on every turn; every caller gets its own copy, which it may change.
+ * instead of on every turn, and every caller gets the same frozen result.
  * Inline schemas built per call never hit the cache but stay correct.
  */
 export function cachedJsonSchemaConversion(
@@ -25,10 +27,10 @@ export function cachedJsonSchemaConversion(
   return (schema) => {
     let converted = cache.get(schema);
     if (!converted) {
-      converted = convert(schema);
+      converted = sharedJson(convert(schema));
       cache.set(schema, converted);
     }
-    return structuredClone(converted);
+    return converted;
   };
 }
 
@@ -269,7 +271,7 @@ function flattenTaggedUnion(members: unknown[]): JsonSchemaNode | null {
     for (const [field, schema] of Object.entries(member.properties)) {
       if (field === tag) continue;
       const seen = properties.get(field) ?? [];
-      if (!seen.some((existing) => sameSchema(existing, schema))) seen.push(schema);
+      if (!seen.some((existing) => sameJson(existing, schema))) seen.push(schema);
       properties.set(field, seen);
     }
   }
@@ -343,10 +345,6 @@ function tagValues(schema: unknown): string[] | null {
 
 function isObjectSchema(schema: unknown): boolean {
   return isNode(schema) && schema.type === "object" && isNode(schema.properties);
-}
-
-function sameSchema(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 function isNode(value: unknown): value is JsonSchemaNode {

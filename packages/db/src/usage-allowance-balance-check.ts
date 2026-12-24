@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { withDatabaseStatementTimeout, type Database } from "./database";
+import { rows } from "./insights-usage-charge-rollups";
 
 const CHECK = "opengeni_private.check_usage_allowance_balances_v1(integer, integer)";
 
@@ -31,10 +32,6 @@ export type UsageAllowanceBalanceState = {
   /** Workspaces this call saw go wrong, at most 20 for each batch. */
   found: UsageAllowanceDrift[];
 };
-
-function rows<T>(result: T[] | { rows: T[] }): T[] {
-  return Array.isArray(result) ? result : result.rows;
-}
 
 /**
  * Whether this role may run the check. False while its runtime EXECUTE is

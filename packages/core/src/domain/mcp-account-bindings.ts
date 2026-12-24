@@ -12,6 +12,7 @@ import {
   type McpPersonalConnectionDelegation,
 } from "@opengeni/contracts";
 import { ConnectionAccountSelectionError } from "./connection-account-selection-error";
+import { canonicalResourceUrl } from "@opengeni/contracts/values";
 
 /** Account routes are stable across retries, but are never parsed to discover
  * authority. The canonical server is retained separately in the binding. */
@@ -57,17 +58,6 @@ function accountLabels(connections: readonly ConnectionMetadata[]): Map<string, 
       `${distinct.get(connection.id)!} · ${accountScope(connection)}`,
     ]),
   );
-}
-
-function canonicalResource(value: string): string {
-  try {
-    const url = new URL(value);
-    url.hash = "";
-    url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
-    return url.toString();
-  } catch {
-    return value.trim();
-  }
 }
 
 /** A picked account left out of a turn because it stopped working. */
@@ -281,7 +271,7 @@ function belongsToServer(
     (ref.kind && connection.kind !== ref.kind) ||
     (ref.resource &&
       (typeof connection.metadata.resource !== "string" ||
-        canonicalResource(connection.metadata.resource) !== canonicalResource(ref.resource)))
+        canonicalResourceUrl(connection.metadata.resource) !== canonicalResourceUrl(ref.resource)))
   )
     return false;
   return connection.subjectId !== null

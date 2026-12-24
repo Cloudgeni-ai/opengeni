@@ -13,11 +13,7 @@
 // migration is not present on this target and nothing was recorded.
 import { dbSearchPath, getSettings } from "@opengeni/config";
 import { createDb, verifyOrganizationResourceClassification, type DbClient } from "@opengeni/db";
-
-function argument(name: string): string | null {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? (process.argv[index + 1] ?? null) : null;
-}
+import { argument } from "./lib/arguments";
 
 async function main(): Promise<void> {
   const organizationId = argument("--organization-id");

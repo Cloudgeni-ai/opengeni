@@ -11,7 +11,6 @@
  * `~/.cache/opengeni/shell-tools`). `--offline` uses the cache only, for image
  * builds that place the assets there with `ADD --checksum`.
  */
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -26,16 +25,13 @@ import {
   type ShellToolsTarget,
   type ShellToolVendored,
 } from "../packages/runtime/src/sandbox/shell-tools-manifest";
+import { hexDigest } from "./lib/digests";
 
 const REPOSITORY = resolve(import.meta.dir, "..");
 const NOTICES = join(
   REPOSITORY,
   "packages/runtime/src/sandbox/shell-tools-THIRD-PARTY-NOTICES.txt",
 );
-
-function sha256(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
 
 /** The member `name` of an uncompressed ustar/GNU tar archive. */
 export function tarMember(tar: Uint8Array, name: string): Uint8Array | null {
@@ -92,7 +88,7 @@ export function zipMember(zip: Uint8Array, name: string): Uint8Array | null {
 
 /** The executable inside a downloaded asset, checked against its pin. */
 export function extractShellTool(asset: ShellToolDownload, bytes: Uint8Array): Uint8Array {
-  if (sha256(bytes) !== asset.sha256) {
+  if (hexDigest(bytes) !== asset.sha256) {
     throw new Error(`${asset.url} does not match its pinned SHA-256`);
   }
   let executable: Uint8Array | null = bytes;
@@ -102,7 +98,7 @@ export function extractShellTool(asset: ShellToolDownload, bytes: Uint8Array): U
       : tarMember(new Uint8Array(gunzipSync(bytes)), asset.member);
   }
   if (!executable) throw new Error(`${asset.url} has no ${asset.member}`);
-  if (sha256(executable) !== asset.binarySha256) {
+  if (hexDigest(executable) !== asset.binarySha256) {
     throw new Error(`${asset.member ?? asset.url} does not match its pinned SHA-256`);
   }
   return executable;
@@ -118,7 +114,7 @@ export async function vendoredShellTool(
   repository = REPOSITORY,
 ): Promise<Uint8Array> {
   const executable = new Uint8Array(await readFile(join(repository, asset.path)));
-  if (sha256(executable) !== asset.binarySha256) {
+  if (hexDigest(executable) !== asset.binarySha256) {
     throw new Error(`${asset.path} does not match its pinned SHA-256`);
   }
   return executable;
@@ -128,7 +124,7 @@ async function assetBytes(asset: ShellToolDownload, offline: boolean): Promise<U
   const cached = join(cacheDirectory(), asset.sha256);
   if (existsSync(cached)) {
     const bytes = new Uint8Array(await readFile(cached));
-    if (sha256(bytes) === asset.sha256) return bytes;
+    if (hexDigest(bytes) === asset.sha256) return bytes;
   }
   if (offline) throw new Error(`${asset.url} is not in the cache (${cached}) and --offline is set`);
   let lastError: unknown;
@@ -141,7 +137,7 @@ async function assetBytes(asset: ShellToolDownload, offline: boolean): Promise<U
       });
       if (!response.ok) throw new Error(`HTTP ${response.status} for ${asset.url}`);
       const bytes = new Uint8Array(await response.arrayBuffer());
-      if (sha256(bytes) !== asset.sha256) {
+      if (hexDigest(bytes) !== asset.sha256) {
         throw new Error(`${asset.url} does not match its pinned SHA-256`);
       }
       await mkdir(dirname(cached), { recursive: true });

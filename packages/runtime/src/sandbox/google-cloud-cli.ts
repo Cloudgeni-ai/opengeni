@@ -20,10 +20,7 @@
  */
 
 import { AZURE_CLI_WRAPPER_PROBE } from "./azure-cli-sign-in";
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
+import { shellQuote } from "@opengeni/contracts/values";
 
 export const GOOGLE_CLOUD_CLI_CREDENTIAL_VARIABLE = "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE";
 

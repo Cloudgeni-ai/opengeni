@@ -61,6 +61,7 @@ import { managedPasskeySignInOffered } from "../auth/managed-passkeys";
 import { scrubManagedAuthProviderResponse } from "./managed-auth-session-sets";
 import { parseRequestBody } from "../http/request-body";
 import { managedSocialClientId } from "../auth/apple-sign-in";
+import { rows } from "../auth/admin-step-up";
 
 const ConnectState = z.object({
   opengeniSignInMethod: z.object({
@@ -83,14 +84,6 @@ const ConnectIntent = z.object({
     })
     .optional(),
 });
-
-async function rows<T>(
-  deps: Pick<ApiRouteDeps, "db">,
-  query: ReturnType<typeof sql>,
-): Promise<T[]> {
-  const result = await deps.db.execute(query);
-  return (Array.isArray(result) ? result : (result as { rows: T[] }).rows) as T[];
-}
 
 async function identity(context: Context, deps: ApiRouteDeps) {
   return requireCanonicalHumanRequestIdentity(context, {

@@ -22,7 +22,12 @@ import { withSubscriptionCoreModelIdForms } from "@opengeni/subscriptions";
 import { auditEvents } from "../schema";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { rawRows, setSubjectRlsContext, withRlsContext, type Database } from "../database";
-import { setSubscriptionAdministrationSubject } from "./account-administrator";
+import {
+  resolveSubscriptionAdministration,
+  setSubscriptionAdministrationSubject,
+  subscriptionAdministrationFor,
+  type SubscriptionAdministration,
+} from "./account-administrator";
 import {
   readSubscriptionEffectiveSettings,
   resolveSubscriptionConnectionId,
@@ -48,6 +53,7 @@ import {
   personalWorkspaceOwnerMayChangeSettings,
   type PersonalWorkspaceOwnerSettingsInput,
 } from "../personal-workspace-owner-settings";
+import { nullableTimestampDate } from "../column-values";
 
 /** A wake the caller delivers after its mutation committed. */
 export type SubscriptionCoreWake = {
@@ -121,10 +127,6 @@ const CONNECTION_COLUMNS = sql`connection.id::text as id, connection.label,
   quota.quota, quota.revision as quota_revision,
   quota.observed_refresh_generation as quota_observed_refresh_generation,
   quota.updated_at as quota_updated_at`;
-
-function date(value: Date | string | null | undefined): Date | null {
-  return value === null || value === undefined ? null : new Date(value);
-}
 
 /** The provider's effective settings at one workspace. */
 export type SubscriptionCoreProviderSettings = {
@@ -424,6 +426,8 @@ export async function readSubscriptionCoreOrganizationPool(
      * workspace manages), for a route that just changed it.
      */
     connectionId?: string;
+    /** Resolved by a caller that reads inside its own transaction. */
+    administration?: SubscriptionAdministration | undefined;
   },
 ): Promise<{
   rows: SubscriptionCoreConnectionRow[];
@@ -439,14 +443,15 @@ export async function readSubscriptionCoreOrganizationPool(
   rotationMode: "spread" | "primary_first";
 } | null> {
   const providerId = subscriptionCoreProviderId(provider);
+  const administration = await subscriptionAdministrationFor(input.administration, {
+    accountId: input.organizationId,
+    subjectId: input.subjectId,
+  });
   return await withRlsContext(
     db,
     { accountId: input.organizationId, workspaceId: null },
     async (tx) => {
-      await setSubscriptionAdministrationSubject(tx, {
-        accountId: input.organizationId,
-        subjectId: input.subjectId,
-      });
+      await setSubscriptionAdministrationSubject(tx, administration);
       const [admin] = await rawRows<{ admin: boolean }>(
         tx,
         sql`select opengeni_private.subscription_organization_admin(${input.organizationId}::uuid) as admin`,
@@ -702,11 +707,12 @@ async function withAdministration<T>(
   options: { writesSettings?: boolean } = {},
 ): Promise<T> {
   try {
+    const administration = await resolveSubscriptionAdministration(input);
     return await withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (tx) => {
-        await setSubscriptionAdministrationSubject(tx, input);
+        await setSubscriptionAdministrationSubject(tx, administration);
         // A Personal workspace's own settings row admits its verified owner (1233).
         if (input.workspaceId !== null) await declarePersonalWorkspaceOwnerSettings(tx, input);
         // A workspace route that writes the workspace's settings row takes the
@@ -874,7 +880,10 @@ export async function setSubscriptionCoreAllocator(
       await changed(personal.id, "personal", Number(personal.allocatorVersion));
     if (personal)
       return {
-        result: { ...personal, allocatorUpdatedAt: date(personal.allocatorUpdatedAt) },
+        result: {
+          ...personal,
+          allocatorUpdatedAt: nullableTimestampDate(personal.allocatorUpdatedAt),
+        },
         wake: personal.kind === "updated" ? wakeFor(provider, input, "allocator_changed") : null,
       };
     const current = await visibleSharedConnection(tx, provider, input, input.connectionId);
@@ -888,7 +897,7 @@ export async function setSubscriptionCoreAllocator(
       kind,
       allocatorEnabled: enabled,
       allocatorVersion: version,
-      allocatorUpdatedAt: date(updatedAt),
+      allocatorUpdatedAt: nullableTimestampDate(updatedAt),
     });
     const [stamp] = await rawRows<{ updated_at: Date | string }>(
       tx,
@@ -1007,7 +1016,7 @@ export async function setSubscriptionCoreExtraCredits(
       if (personal?.result) {
         const result = {
           ...personal.result,
-          extraCreditsUpdatedAt: date(personal.result.extraCreditsUpdatedAt),
+          extraCreditsUpdatedAt: nullableTimestampDate(personal.result.extraCreditsUpdatedAt),
         };
         if (result.kind === "updated") {
           await auditExtraCredits(
@@ -1056,7 +1065,7 @@ export async function setSubscriptionCoreExtraCredits(
       kind,
       extraCreditsEnabled: enabled,
       extraCreditsVersion: version,
-      extraCreditsUpdatedAt: date(updatedAt),
+      extraCreditsUpdatedAt: nullableTimestampDate(updatedAt),
     });
     const [stamp] = await rawRows<{ updated_at: Date | string }>(
       tx,

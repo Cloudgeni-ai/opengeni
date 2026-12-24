@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { rawRows, type Database } from "./database";
+import { pgCode } from "./github-webhook-intake";
 
 // Migration 1915. The GitHub webhook reconciler's position per GitHub App:
 // one replica at a time runs a pass (a lease with a claim generation), passes
@@ -28,16 +29,6 @@ import { rawRows, type Database } from "./database";
 // be given up can be checked against the workspace sources it was meant for,
 // and its event logged. Before the migration (a database not updated yet)
 // they are neither written nor read: see `withDetailsColumns`.
-
-function pgCode(error: unknown): string | undefined {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
-    const code = (current as { code?: unknown }).code;
-    if (typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code)) return code;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return undefined;
-}
 
 /** How long a database found without migration 2123's columns is taken to still lack them. */
 const DETAILS_RECHECK_MS = 5 * 60_000;

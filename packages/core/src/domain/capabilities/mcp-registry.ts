@@ -1,8 +1,8 @@
 import { CapabilityCatalogItem } from "@opengeni/contracts";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, shortTextHash } from "@opengeni/contracts/values";
 import { mcpServerIdForCapability } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { shortHash, slugify } from "./catalog-values";
+import { slugify } from "./catalog-values";
 
 export const officialMcpRegistryUrl = "https://registry.modelcontextprotocol.io";
 
@@ -114,7 +114,7 @@ async function fetchMcpRegistryPage(
 }
 
 function publicRegistryCapabilityId(name: string, version: string, endpointUrl: string): string {
-  return `mcp-registry:${slugify(name)}-${shortHash(`${name}:${version}:${endpointUrl}`)}`;
+  return `mcp-registry:${slugify(name)}-${shortTextHash(`${name}:${version}:${endpointUrl}`)}`;
 }
 
 type McpRegistryPage = {

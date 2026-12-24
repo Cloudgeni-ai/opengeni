@@ -1,7 +1,4 @@
-import { createHash } from "node:crypto";
-
 import {
-  stableJson,
   type CapabilityCatalogAuthKind,
   type SkillActor,
   type PluginUninstallComponentImpact,
@@ -41,6 +38,8 @@ import {
 import type { SkillPublicationReceipt } from "@opengeni/contracts";
 import { withOrganizationIntegrationAcquisition } from "./organization-integration-policy";
 import { nestedPostgresSqlState } from "./persistence-errors";
+import { recordOrEmpty, nonEmptyText, stringList, stableJson } from "@opengeni/contracts/values";
+import { hexDigest } from "./digests";
 
 export type PluginBomComponent = {
   key: string;
@@ -191,9 +190,9 @@ export async function listInstalledPluginPackages(
       .orderBy(asc(schema.capabilityPlugins.name), asc(schema.capabilityPlugins.pluginKey));
 
     return rows.map((row) => {
-      const manifest = objectValue(row.manifest);
-      const sourceUrl = stringValue(manifest.sourceUrl);
-      const logoUrl = stringValue(objectValue(manifest.discovery).logoUrl);
+      const manifest = recordOrEmpty(row.manifest);
+      const sourceUrl = nonEmptyText(manifest.sourceUrl);
+      const logoUrl = nonEmptyText(recordOrEmpty(manifest.discovery).logoUrl);
       const bom = pluginBom(manifest);
       if (row.status !== "active" && row.status !== "needs_attention") {
         throw new Error(`Unknown installed Plugin status: ${row.status}`);
@@ -205,9 +204,7 @@ export async function listInstalledPluginPackages(
         description: row.description ?? "",
         category: row.category,
         tags:
-          stringArray(manifest.tags).length > 0
-            ? stringArray(manifest.tags)
-            : stringArray(row.tags),
+          stringList(manifest.tags).length > 0 ? stringList(manifest.tags) : stringList(row.tags),
         sourceUrl: sourceUrl && safeHttpUrl(sourceUrl) ? sourceUrl : null,
         logoUrl: logoUrl && safeHttpUrl(logoUrl) ? logoUrl : null,
         manifestDigest: row.manifestDigest,
@@ -1020,7 +1017,7 @@ export async function uninstallPluginPackage(
   retainedComponents: string[];
   skillReleases?: SkillSourceReleaseReceipt[];
 }> {
-  const requestDigest = sha256(
+  const requestDigest = hexDigest(
     stableJson({
       pluginKey: input.pluginKey,
       expectedInstallationVersion: input.expectedInstallationVersion,
@@ -1062,7 +1059,7 @@ export async function uninstallPluginPackage(
                 existingOperation.result.status === "not_installed"
                   ? "not_installed"
                   : "uninstalled",
-              retainedComponents: stringArray(existingOperation.result.retainedComponents),
+              retainedComponents: stringList(existingOperation.result.retainedComponents),
               ...(Array.isArray(existingOperation.result.skillReleases)
                 ? {
                     skillReleases: existingOperation.result
@@ -1314,8 +1311,8 @@ async function pluginOwnedComponents(
     }
   >();
   for (const row of rows) {
-    const manifest = objectValue(row.manifest);
-    const capabilityId = row.skillCapabilityId ?? stringValue(manifest.capabilityId);
+    const manifest = recordOrEmpty(row.manifest);
+    const capabilityId = row.skillCapabilityId ?? nonEmptyText(manifest.capabilityId);
     const kind =
       row.facetKind === "skill"
         ? "skill"
@@ -1386,7 +1383,7 @@ async function pluginOwnedComponents(
               sql`${schema.capabilityPluginInstallations.id}::text = ${owner.id}`,
             ),
           );
-        name = stringValue(objectValue(named?.manifest).name) ?? name;
+        name = nonEmptyText(recordOrEmpty(named?.manifest).name) ?? name;
       }
       if (!remainingOwners.some((item) => item.kind === owner.kind && item.name === name))
         remainingOwners.push({
@@ -1419,11 +1416,11 @@ async function pluginOwnedComponents(
       ...(head ? { skillId: head.id } : {}),
     });
   }
-  return { components: result, stateToken: sha256(stableJson({ state, components: result })) };
+  return { components: result, stateToken: hexDigest(stableJson({ state, components: result })) };
 }
 
 function pluginUninstallPreviewToken(plugin: InstalledPluginPackage, stateToken: string): string {
-  return sha256(
+  return hexDigest(
     stableJson({
       installationId: plugin.pluginInstallationId,
       version: plugin.installationVersion,
@@ -1460,29 +1457,13 @@ async function completeInlineOperation(
   });
 }
 
-function objectValue(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function stringArray(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((entry): entry is string => typeof entry === "string")
-    : [];
-}
-
 function pluginBom(value: Record<string, unknown>): PluginBomComponent[] {
   if (!Array.isArray(value.bom)) return [];
   return value.bom.flatMap((entry) => {
-    const record = objectValue(entry);
-    const key = stringValue(record.key);
-    const capabilityId = stringValue(record.capabilityId);
-    const digest = stringValue(record.digest);
+    const record = recordOrEmpty(entry);
+    const key = nonEmptyText(record.key);
+    const capabilityId = nonEmptyText(record.capabilityId);
+    const digest = nonEmptyText(record.digest);
     const kind = record.kind;
     if (
       !key ||
@@ -1509,8 +1490,4 @@ function safeHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-function sha256(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
 }

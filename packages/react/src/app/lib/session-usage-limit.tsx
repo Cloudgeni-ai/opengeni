@@ -21,6 +21,7 @@ import { apiErrorFacts, userErrorText } from "../../ui/api-error";
 // chunk, which would then load with every chat.
 import { parseDollars } from "./dollars";
 import type { ClientConfig, SessionEvent } from "../types";
+import { isOutcomeUnknownError } from "@opengeni/contracts/values";
 
 /**
  * - `absent`: an older server. Hide the feature and never send a limit.
@@ -100,21 +101,9 @@ function detailsOf(error: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/**
- * The save may or may not have been applied (the response was lost). Re-send
- * the same operation to find out; the server applies an operation once.
- */
-export function isOutcomeUnknown(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as { outcomeUnknown?: unknown }).outcomeUnknown === true
-  );
-}
-
 /** What a failed save means, in words, from the response's `details.code`. */
 export function classifySessionUsageLimitSaveError(error: unknown): SessionUsageLimitSaveFailure {
-  if (isOutcomeUnknown(error)) {
+  if (isOutcomeUnknownError(error)) {
     return {
       kind: "unknown",
       message: "Couldn't confirm the save. Save again to check; it won't be applied twice.",

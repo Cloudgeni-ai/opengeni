@@ -23,6 +23,8 @@ import {
 } from "@/lib/organization-invitation-continuation";
 import { cn } from "@opengeni/react/app/lib/utils";
 import type { OrganizationInvitation } from "@opengeni/react/app/types";
+import { capitalized } from "@opengeni/contracts/values";
+import { normalizeEmail } from "../lib/organization-invitation-continuation";
 
 export type OrganizationInvitationsController = {
   open: boolean;
@@ -111,14 +113,14 @@ export function useOrganizationInvitations(input: {
         const matchingInvitation = pendingInvitations.find(
           (invitation) =>
             invitation.organizationId === requestedContinuation.organizationId &&
-            normalizeInvitationEmail(invitation.targetEmail) ===
-              normalizeInvitationEmail(requestedContinuation.targetEmail),
+            normalizeEmail(invitation.targetEmail) ===
+              normalizeEmail(requestedContinuation.targetEmail),
         );
-        const normalizedActiveEmail = activeEmail ? normalizeInvitationEmail(activeEmail) : null;
+        const normalizedActiveEmail = activeEmail ? normalizeEmail(activeEmail) : null;
         const resolution = matchingInvitation
           ? "matched"
           : normalizedActiveEmail &&
-              normalizedActiveEmail !== normalizeInvitationEmail(requestedContinuation.targetEmail)
+              normalizedActiveEmail !== normalizeEmail(requestedContinuation.targetEmail)
             ? "wrong_account"
             : "unavailable";
         setContinuation({
@@ -416,7 +418,7 @@ export function OrganizationInvitationsDialog(props: {
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-fg">{organizationName}</p>
                       <p className="mt-1 text-xs text-fg-muted">
-                        {invitation.targetEmail} · {titleCase(invitation.role)}
+                        {invitation.targetEmail} · {capitalized(invitation.role)}
                       </p>
                       <p className="mt-1 text-xs text-fg-subtle">
                         {sharedWorkspaceCount === 0
@@ -451,14 +453,6 @@ export function OrganizationInvitationsDialog(props: {
       </DialogContent>
     </Dialog>
   );
-}
-
-function titleCase(value: string): string {
-  return `${value.slice(0, 1).toUpperCase()}${value.slice(1)}`;
-}
-
-function normalizeInvitationEmail(value: string): string {
-  return value.trim().toLowerCase();
 }
 
 function storeContinuation(

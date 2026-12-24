@@ -1,5 +1,4 @@
 import type { ConnectionMetadata } from "@opengeni/sdk";
-import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import { UnplugIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -18,6 +17,7 @@ import {
   MODEL_SETTINGS_STALE_TIME_MS,
   useSharedQuery,
 } from "@opengeni/react/app/lib/shared-query";
+import { liveVoiceErrorMessage } from "./live-voice-error";
 
 /* ----------------------------------------------------------------------------
    The ElevenLabs key Eleven Realtime voice models use. The organization can
@@ -40,18 +40,6 @@ function isElevenLabsConnection(connection: ConnectionMetadata): boolean {
     connection.metadata.credentialRole === ELEVENLABS_ROLE &&
     connection.status !== "revoked"
   );
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof OpenGeniApiError) {
-    try {
-      const body = JSON.parse(error.body);
-      if (typeof body.error?.message === "string") return body.error.message;
-    } catch {
-      /* Keep the SDK message when the body has no structured error. */
-    }
-  }
-  return error instanceof Error ? error.message : fallback;
 }
 
 /** One workspace's ElevenLabs key, over its organization's. */
@@ -118,7 +106,9 @@ export function ElevenLabsVoiceConnection({
         });
       }
     } catch (error) {
-      throw new Error(errorMessage(error, "Could not save the ElevenLabs key"), { cause: error });
+      throw new Error(liveVoiceErrorMessage(error, "Could not save the ElevenLabs key"), {
+        cause: error,
+      });
     }
     refresh();
     toast.success("ElevenLabs connected");
@@ -129,7 +119,9 @@ export function ElevenLabsVoiceConnection({
     try {
       await client.deleteConnection(workspaceId, connection.id);
     } catch (error) {
-      throw new Error(errorMessage(error, "Could not disconnect ElevenLabs"), { cause: error });
+      throw new Error(liveVoiceErrorMessage(error, "Could not disconnect ElevenLabs"), {
+        cause: error,
+      });
     }
     refresh();
   }
@@ -201,7 +193,9 @@ export function OrganizationElevenLabsVoiceConnection({
         apiKey,
       });
     } catch (error) {
-      throw new Error(errorMessage(error, "Could not save the ElevenLabs key"), { cause: error });
+      throw new Error(liveVoiceErrorMessage(error, "Could not save the ElevenLabs key"), {
+        cause: error,
+      });
     }
     await invalidateModelSettingsQueries(client);
     toast.success(`ElevenLabs connected for ${organizationName}`);
@@ -215,7 +209,9 @@ export function OrganizationElevenLabsVoiceConnection({
         expectedVersion: connection.version,
       });
     } catch (error) {
-      throw new Error(errorMessage(error, "Could not disconnect ElevenLabs"), { cause: error });
+      throw new Error(liveVoiceErrorMessage(error, "Could not disconnect ElevenLabs"), {
+        cause: error,
+      });
     }
     await invalidateModelSettingsQueries(client);
   }

@@ -35,7 +35,7 @@ import {
   enqueueFailedChildOutboxForTurnTx,
   lockChildLifecycleOutboxWriteRowsTx,
 } from "./child-outbox";
-import { mapEvent } from "./event-rows";
+import { mapEvent, sessionEventPayloadRecord } from "./event-rows";
 import {
   RECOVERY_RETRY_METADATA_KEY,
   SANDBOX_LIFECYCLE_WAIT_METADATA_KEY,
@@ -56,7 +56,6 @@ import {
   recoveryTurnMetadata,
   sandboxLifecycleWaitFromTurnMetadata,
   sandboxSetupOutcomeUnknownFromTurnMetadata,
-  sessionEventPayloadRecord,
 } from "./turn-metadata";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
 
@@ -114,7 +113,6 @@ export type RequestSessionTurnRecoveryInput = {
   fromStatuses?: SessionTurnStatus[];
   providerArtifactInvalidation?: {
     historyItemIds: string[];
-    runStateId?: string;
     reason: "encrypted_content_rejected";
   };
 };
@@ -313,35 +311,7 @@ export async function requestSessionTurnRecovery(
                 )
                 .returning({ id: schema.sessionHistoryItems.id })
             : [];
-        const invalidatedRunState = input.providerArtifactInvalidation.runStateId
-          ? await tx
-              .update(schema.agentRunStates)
-              .set({
-                providerArtifactInvalidatedAt: now,
-                providerArtifactInvalidationReason: input.providerArtifactInvalidation.reason,
-                providerArtifactInvalidatedByAttemptId: input.attemptId,
-              })
-              .where(
-                and(
-                  eq(schema.agentRunStates.accountId, session.accountId),
-                  eq(schema.agentRunStates.workspaceId, workspaceId),
-                  eq(schema.agentRunStates.sessionId, input.sessionId),
-                  eq(schema.agentRunStates.turnId, input.turnId),
-                  eq(schema.agentRunStates.id, input.providerArtifactInvalidation.runStateId),
-                  isNull(schema.agentRunStates.providerArtifactInvalidatedAt),
-                  sql`${schema.agentRunStates.stateVersion} = (
-                    select max(latest.state_version)
-                    from agent_run_states latest
-                    where latest.account_id = ${session.accountId}
-                      and latest.workspace_id = ${workspaceId}
-                      and latest.session_id = ${input.sessionId}
-                      and latest.turn_id = ${input.turnId}
-                  )`,
-                ),
-              )
-              .returning({ id: schema.agentRunStates.id })
-          : [];
-        providerArtifactsInvalidated = invalidatedHistory.length + invalidatedRunState.length;
+        providerArtifactsInvalidated = invalidatedHistory.length;
         // A precise provider-artifact rejection is recoverable only when this
         // attempt durably removed at least one opaque artifact from the next
         // model input. Otherwise retrying would send an equivalent request and

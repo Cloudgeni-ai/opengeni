@@ -7,6 +7,7 @@ import {
   useEmbeddedBrowserInteraction,
 } from "../session-context";
 import { useInteractionInvalidation } from "./use-interaction-invalidation";
+import { timestamp } from "../lib/interaction-sessions";
 
 /** How often an open list rereads its profiles' connection state: a profile
  *  reads disconnected once its machine's connection lease (20 s) runs out,
@@ -154,11 +155,6 @@ function sortDevices(devices: readonly AttachedBrowserDevice[]): AttachedBrowser
       timestamp(right.lastSeenAt) - timestamp(left.lastSeenAt) ||
       left.name.localeCompare(right.name),
   );
-}
-
-function timestamp(value: string): number {
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 /** Exported for narrow proxy implementations and tests. */

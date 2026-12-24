@@ -1,8 +1,8 @@
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, isUuid, utf8ByteLength } from "@opengeni/contracts/values";
 import type { BrowserSessionAttachment } from "./browser-types";
 import type { ComputerSessionAttachment } from "./computer-types";
 import { BROWSER_CONTROL_MAX_FRAME_HEADER_BYTES, BROWSER_FRAME_MAX_BYTES } from "./constants";
-import { assertImageDimensions, imageDimensions, utf8Bytes } from "./image-dimensions";
+import { assertImageDimensions, imageDimensions } from "./image-dimensions";
 import type { ComputerFrameStreamOptions, InteractionFrameStreamOptions } from "./transport";
 
 export type BrowserFrameMetadata = {
@@ -254,7 +254,7 @@ export function parseBrowserFrameMetadata(value: unknown): BrowserFrameMetadata 
   for (const key of strings) {
     const item = value[key];
     const max = key === "targetId" ? 512 : key === "capturedAt" ? 128 : 256;
-    if (typeof item !== "string" || item.length < 1 || utf8Bytes(item) > max) {
+    if (typeof item !== "string" || item.length < 1 || utf8ByteLength(item) > max) {
       throw new Error("browser frame metadata is invalid");
     }
   }
@@ -335,7 +335,7 @@ export function parseComputerFrameMetadata(value: unknown): ComputerFrameMetadat
   for (const key of strings) {
     const item = value[key];
     const max = key === "targetId" ? 512 : key === "capturedAt" ? 128 : 256;
-    if (typeof item !== "string" || item.length < 1 || utf8Bytes(item) > max) {
+    if (typeof item !== "string" || item.length < 1 || utf8ByteLength(item) > max) {
       throw new Error("computer frame metadata is invalid");
     }
   }
@@ -442,8 +442,4 @@ async function sha256Hex(value: Uint8Array): Promise<string> {
   copy.set(value);
   const digest = new Uint8Array(await subtle.digest("SHA-256", copy));
   return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
 }

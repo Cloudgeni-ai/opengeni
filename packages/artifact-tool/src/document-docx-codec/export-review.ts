@@ -6,6 +6,7 @@ import type {
   TrackedChange,
 } from "../document";
 import { UnsupportedArtifactFeatureError } from "../errors";
+import { sameTextStyle } from "../document/validation";
 
 export function validateNonOverlappingChanges(changes: readonly TrackedChange[]): void {
   const sorted = [...changes].sort((a, b) => a.start - b.start || a.end - b.end);
@@ -103,16 +104,4 @@ function paragraphRunSlices(
     result.push({ start, end: offset, run });
   }
   return result;
-}
-
-function sameTextStyle(left: DocumentTextStyle, right: DocumentTextStyle): boolean {
-  return (
-    left.fontFamily === right.fontFamily &&
-    left.fontSizePt === right.fontSizePt &&
-    left.color === right.color &&
-    left.bold === right.bold &&
-    left.italic === right.italic &&
-    left.underline === right.underline &&
-    left.strike === right.strike
-  );
 }

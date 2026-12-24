@@ -19,6 +19,7 @@
  * Pure and isomorphic: no I/O, no runtime imports from `./index`.
  */
 import { isValidSecretName, VAULT_LIMITS } from "./vaults";
+import { nameKey } from "./values";
 
 export type SecretReferenceKind = "secret" | "secretfile";
 export type SecretReferenceTarget =
@@ -320,17 +321,12 @@ export function formatSecretReference(input: FormatSecretReferenceInput): string
   return raw;
 }
 
-/** NFC + trim + lowercase. For UI and dedupe only; SQL `vault_name_key` is authoritative. */
-export function secretNameKey(name: string): string {
-  return name.normalize("NFC").trim().toLowerCase();
-}
-
 /** Canonical dedupe key within one call (same target and modifiers → same key). */
 export function referenceKey(ref: SecretReference): string {
   const target =
     ref.target.form === "id"
-      ? `id:${ref.target.itemId.toLowerCase()}/${ref.target.field === null ? "" : secretNameKey(ref.target.field)}`
-      : `path:${ref.target.segments.map(secretNameKey).join("/")}`;
+      ? `id:${ref.target.itemId.toLowerCase()}/${ref.target.field === null ? "" : nameKey(ref.target.field)}`
+      : `path:${ref.target.segments.map(nameKey).join("/")}`;
   return `${ref.kind}|${target}|${ref.otp ? "otp" : ""}|${ref.previous ? "previous" : ""}`;
 }
 

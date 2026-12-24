@@ -13,7 +13,6 @@ import {
 } from "@opengeni/runtime";
 import type { Settings } from "@opengeni/config";
 
-import type { currentActivityContext } from "../streaming";
 import { turnFailureOriginMetricFields } from "./failure-attribution";
 import { startTurnFinalizationMonitor } from "./finalization-monitor";
 import type { CodemodeTokenRenewalController } from "../codemode-token-renewal";
@@ -78,6 +77,7 @@ import type {
   TurnControlState,
   WorkspaceRefState,
 } from "./turn-context";
+import { currentActivityContext } from "../activity-context";
 
 export type TurnFinalizationDeps = {
   input: RunAgentTurnInput;

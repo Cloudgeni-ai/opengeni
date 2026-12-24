@@ -1,3 +1,5 @@
+import { type CodexUsagePayload } from "@opengeni/codex";
+
 // Shared, id-addressed, REFRESHING Codex token resolver (P2).
 //
 // Hoisted here from apps/worker/src/activities/codex-auth.ts so BOTH the worker
@@ -429,3 +431,16 @@ export type CodexRateLimitResetCreditsAccountResult =
       status: number;
       reason: ResetCreditFetchFailureReason | "needs_relogin";
     };
+
+export function errorUsagePayload(reason?: "needs_relogin"): CodexUsagePayload {
+  return {
+    status: "error",
+    planType: null,
+    fiveHour: null,
+    weekly: null,
+    limitReached: false,
+    fetchedAt: new Date().toISOString(),
+    rateLimitResetCredits: null,
+    ...(reason ? { reason } : {}),
+  };
+}

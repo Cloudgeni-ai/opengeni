@@ -10,6 +10,7 @@ import {
   pptxXmlAttribute,
   pptxXmlChildren,
   pptxXmlDescendants,
+  pptxXmlSecurity,
 } from "../presentation-pptx-xml";
 import {
   type ImportContext,
@@ -17,7 +18,6 @@ import {
   PACKAGE_RELATIONSHIP_BASE,
   type Relationship,
   fidelityIssue,
-  pptxSecurity,
   pptxZipFailure,
 } from "./context";
 import {
@@ -30,7 +30,7 @@ import {
 
 export async function preflightPackage(context: ImportContext): Promise<void> {
   if (!context.entries.has("[Content_Types].xml") || !context.entries.has("_rels/.rels")) {
-    throw pptxSecurity("PPTX is missing required OPC package parts", "invalid-package");
+    throw pptxXmlSecurity("PPTX is missing required OPC package parts", "invalid-package");
   }
   for (const entry of context.entries.values()) rejectActiveEntry(entry.name, entry.directory);
   for (const entry of context.entries.values()) {
@@ -94,10 +94,10 @@ export function readPartBytes(context: ImportContext, partName: string): Uint8Ar
   if (cached) return cached;
   const entry = context.entries.get(partName);
   if (!entry || entry.directory) {
-    throw pptxSecurity("Required PPTX part is missing", "invalid-package", partName);
+    throw pptxXmlSecurity("Required PPTX part is missing", "invalid-package", partName);
   }
   // XML is inflated synchronously by preflight before projection; cached access is sync.
-  throw pptxSecurity(
+  throw pptxXmlSecurity(
     "PPTX part was not inflated during bounded preflight",
     "invalid-package",
     partName,
@@ -114,7 +114,7 @@ function validateContentTypes(context: ImportContext): void {
       const extension = requiredAttribute(child, "Extension", "[Content_Types].xml").toLowerCase();
       const contentType = requiredAttribute(child, "ContentType", "[Content_Types].xml");
       if (defaults.has(extension)) {
-        throw pptxSecurity(
+        throw pptxXmlSecurity(
           "Duplicate OPC content-type extension",
           "invalid-package",
           "[Content_Types].xml",
@@ -127,7 +127,7 @@ function validateContentTypes(context: ImportContext): void {
     } else if (child.localName === "Override") {
       const name = requiredAttribute(child, "PartName", "[Content_Types].xml");
       if (!name.startsWith("/") || name.includes("\\") || name.includes("..")) {
-        throw pptxSecurity(
+        throw pptxXmlSecurity(
           "Unsafe OPC content-type part name",
           "invalid-package",
           "[Content_Types].xml",
@@ -136,14 +136,14 @@ function validateContentTypes(context: ImportContext): void {
       const normalized = name.slice(1);
       const contentType = requiredAttribute(child, "ContentType", "[Content_Types].xml");
       if (overrides.has(normalized.toLowerCase())) {
-        throw pptxSecurity("Duplicate OPC content-type override", "invalid-package", normalized);
+        throw pptxXmlSecurity("Duplicate OPC content-type override", "invalid-package", normalized);
       }
       overrides.set(normalized.toLowerCase(), contentType);
       if (!isKnownPptxPart(normalized)) {
         markSourceOnly(context, ["[Content_Types].xml", normalized]);
       }
     } else {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "Unknown OPC content-type declaration",
         "invalid-package",
         "[Content_Types].xml",
@@ -152,7 +152,7 @@ function validateContentTypes(context: ImportContext): void {
   }
   const presentationType = overrides.get("ppt/presentation.xml");
   if (presentationType !== PRESENTATION_MAIN_TYPE) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       presentationType?.includes("macroEnabled")
         ? "Macro-enabled presentations are forbidden"
         : "ppt/presentation.xml has the wrong content type",
@@ -167,10 +167,10 @@ function validateContentTypes(context: ImportContext): void {
       : "";
     const contentType = overrides.get(entry.name.toLowerCase()) ?? defaults.get(extension);
     if (!contentType) {
-      throw pptxSecurity("OPC package part lacks a content type", "invalid-package", entry.name);
+      throw pptxXmlSecurity("OPC package part lacks a content type", "invalid-package", entry.name);
     }
     if (isActiveContentType(contentType)) {
-      throw pptxSecurity("Active OPC content type is forbidden", "active-content", entry.name);
+      throw pptxXmlSecurity("Active OPC content type is forbidden", "active-content", entry.name);
     }
   }
 }
@@ -190,7 +190,7 @@ function relationshipsForPart(
   if (cached) return cached;
   if (!context.entries.has(relationshipsPart)) {
     if (relationshipsPart === "_rels/.rels") {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "OPC root relationships are missing",
         "invalid-package",
         relationshipsPart,
@@ -206,10 +206,14 @@ function relationshipsForPart(
   const ids = new Set<string>();
   for (const child of pptxXmlChildren(root)) {
     if (child.localName !== "Relationship" || pptxXmlChildren(child).length > 0) {
-      throw pptxSecurity("Invalid OPC relationship element", "invalid-package", relationshipsPart);
+      throw pptxXmlSecurity(
+        "Invalid OPC relationship element",
+        "invalid-package",
+        relationshipsPart,
+      );
     }
     if (relationships.length >= context.limits.relationshipsPerPart) {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "Relationship part exceeds its relationship limit",
         "limit-exceeded",
         relationshipsPart,
@@ -219,7 +223,7 @@ function relationshipsForPart(
     const type = requiredAttribute(child, "Type", relationshipsPart);
     const target = requiredAttribute(child, "Target", relationshipsPart);
     if (id.length > 512 || type.length > 2_048 || target.length > 4_096 || ids.has(id)) {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "Duplicate or oversized OPC relationship",
         "invalid-package",
         relationshipsPart,
@@ -228,14 +232,14 @@ function relationshipsForPart(
     ids.add(id);
     const targetMode = pptxXmlAttribute(child, "TargetMode") ?? "Internal";
     if (targetMode !== "Internal") {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "External OPC relationships are forbidden",
         "external-relationship",
         relationshipsPart,
       );
     }
     if (/^(?:https?|ftp|file|data|javascript):/i.test(target)) {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "External OPC relationship target is forbidden",
         "external-relationship",
         relationshipsPart,
@@ -248,7 +252,7 @@ function relationshipsForPart(
   }
   context.relationships += relationships.length;
   if (context.relationships > context.limits.relationships) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       "PPTX exceeds its total relationship limit",
       "limit-exceeded",
       relationshipsPart,
@@ -271,14 +275,14 @@ function validateRelationshipKind(
     !standardPackageRelationship &&
     !ALLOWED_EXACT_RELATIONSHIPS.has(relationship.type)
   ) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       `Unsupported or non-standard presentation relationship type: ${relationship.type}`,
       "invalid-package",
       relationshipsPart,
     );
   }
   if (ACTIVE_RELATIONSHIP_SUFFIX.test(suffix)) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       "Active or remote presentation relationship is forbidden",
       "active-content",
       relationshipsPart,
@@ -292,7 +296,7 @@ function validateRelationshipKind(
       /^ppt\/charts\/chart\d+\.xml$/i.test(relationship.sourcePart) &&
       /^ppt\/embeddings\/[^/]+\.xlsx$/i.test(relationship.partName);
     if (!safeChartWorkbook) {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "Embedded packages are forbidden outside chart data workbooks",
         "active-content",
         relationshipsPart,
@@ -338,7 +342,7 @@ function validateRelationshipTargets(context: ImportContext): void {
       const suffix = relationship.type.slice(relationship.type.lastIndexOf("/") + 1);
       if (suffix === "hyperlink") continue;
       if (!context.entries.has(relationship.partName)) {
-        throw pptxSecurity(
+        throw pptxXmlSecurity(
           "OPC relationship targets a missing package part",
           "invalid-package",
           relationship.partName,
@@ -354,7 +358,7 @@ async function preflightEmbeddedXlsx(
   bytes: Uint8Array,
 ): Promise<void> {
   if (entry.expandedSize > context.limits.nestedPackageBytes) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       "Embedded chart workbook exceeds its byte limit",
       "limit-exceeded",
       entry.name,
@@ -378,7 +382,7 @@ async function preflightEmbeddedXlsx(
     context.nestedEntries > context.limits.nestedEntries ||
     context.nestedExpandedBytes > context.limits.nestedExpandedBytes
   ) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       "Embedded chart workbooks exceed the global nested archive budget",
       "limit-exceeded",
       entry.name,
@@ -402,7 +406,7 @@ async function preflightEmbeddedXlsx(
       if (nestedEntry.name.endsWith(".rels")) {
         for (const relationship of pptxXmlChildren(root)) {
           if (relationship.localName !== "Relationship") {
-            throw pptxSecurity(
+            throw pptxXmlSecurity(
               "Embedded workbook relationship XML is invalid",
               "invalid-package",
               entry.name,
@@ -420,7 +424,7 @@ async function preflightEmbeddedXlsx(
             target.includes("\\") ||
             /%(?:2e|2f|5c)/i.test(target)
           ) {
-            throw pptxSecurity(
+            throw pptxXmlSecurity(
               "Embedded chart workbook contains an external relationship",
               "external-relationship",
               entry.name,
@@ -429,7 +433,7 @@ async function preflightEmbeddedXlsx(
         }
       }
       if (pptxXmlDescendants(root, "f").length > 0) {
-        throw pptxSecurity(
+        throw pptxXmlSecurity(
           "Formula-bearing embedded chart workbooks are not retained",
           "active-content",
           entry.name,
@@ -454,7 +458,7 @@ function rejectNestedWorkbookEntry(name: string, container: string): void {
     ) ||
     /\.(?:exe|dll|com|msi|js|vbs|bat|cmd|ps1|sh|scr|jar)$/i.test(name)
   ) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       `Embedded chart workbook contains active content: ${name}`,
       "active-content",
       container,
@@ -474,7 +478,7 @@ function rejectActiveEntry(name: string, directory = false): void {
       name,
     )
   ) {
-    throw pptxSecurity("Active presentation content is forbidden", "active-content", name);
+    throw pptxXmlSecurity("Active presentation content is forbidden", "active-content", name);
   }
 }
 
@@ -485,7 +489,7 @@ export function isRasterMediaPart(name: string): boolean {
 function reserveRetained(context: ImportContext, bytes: number, partName: string): void {
   context.retainedBytes += bytes;
   if (context.retainedBytes > context.limits.retainedBytes) {
-    throw pptxSecurity("PPTX exceeds its retained-memory budget", "limit-exceeded", partName);
+    throw pptxXmlSecurity("PPTX exceeds its retained-memory budget", "limit-exceeded", partName);
   }
 }
 
@@ -501,7 +505,7 @@ function relationshipSourcePart(relationshipPart: string): string {
   if (relationshipPart === "_rels/.rels") return "";
   const match = /^(.*\/)?_rels\/([^/]+)\.rels$/.exec(relationshipPart);
   if (!match) {
-    throw pptxSecurity("Invalid relationships part path", "invalid-package", relationshipPart);
+    throw pptxXmlSecurity("Invalid relationships part path", "invalid-package", relationshipPart);
   }
   return `${match[1] ?? ""}${match[2] ?? ""}`;
 }
@@ -513,7 +517,7 @@ function resolvePartTarget(sourcePart: string, target: string, relationshipPart:
     target.startsWith("//") ||
     /%(?:2e|2f|5c)/i.test(target)
   ) {
-    throw pptxSecurity("Unsafe OPC relationship target", "invalid-package", relationshipPart);
+    throw pptxXmlSecurity("Unsafe OPC relationship target", "invalid-package", relationshipPart);
   }
   const packageAbsolute = target.startsWith("/");
   const relative = packageAbsolute ? target.slice(1) : target;
@@ -523,14 +527,14 @@ function resolvePartTarget(sourcePart: string, target: string, relationshipPart:
       : "";
   const combined = `${base}${relative}`;
   if (combined.length === 0 || combined.length > 4_096 || combined.includes("//")) {
-    throw pptxSecurity("Invalid OPC relationship target", "invalid-package", relationshipPart);
+    throw pptxXmlSecurity("Invalid OPC relationship target", "invalid-package", relationshipPart);
   }
   const output: string[] = [];
   for (const segment of combined.split("/")) {
     if (segment === "" || segment === ".") continue;
     if (segment === "..") {
       if (output.length === 0) {
-        throw pptxSecurity(
+        throw pptxXmlSecurity(
           "OPC relationship escapes the package root",
           "invalid-package",
           relationshipPart,
@@ -539,7 +543,11 @@ function resolvePartTarget(sourcePart: string, target: string, relationshipPart:
       output.pop();
     } else output.push(segment);
     if (output.length > 256) {
-      throw pptxSecurity("OPC relationship path is too deep", "limit-exceeded", relationshipPart);
+      throw pptxXmlSecurity(
+        "OPC relationship path is too deep",
+        "limit-exceeded",
+        relationshipPart,
+      );
     }
   }
   return output.join("/");

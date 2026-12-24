@@ -15,6 +15,7 @@ import {
   type OrganizationAccessPolicy,
   type OrganizationWorkspaceScope,
 } from "@/lib/organization-access";
+import { capitalized } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    What an organization key or a connected agent can do, and where. One block
@@ -328,7 +329,7 @@ export function PermissionChecklist({
                     disabledReason={
                       allowed
                         ? undefined
-                        : sentenceCase(
+                        : capitalized(
                             typeof withheldHint === "function"
                               ? withheldHint(permission)
                               : withheldHint,
@@ -352,8 +353,4 @@ export function PermissionChecklist({
       </div>
     </div>
   );
-}
-
-function sentenceCase(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }

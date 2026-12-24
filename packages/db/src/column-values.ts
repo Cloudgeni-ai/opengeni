@@ -35,3 +35,28 @@ export function confidenceToStorage(value: number): number {
 export function confidenceFromStorage(value: number): number {
   return Number((Math.min(Math.max(value, 0), 100) / 100).toFixed(2));
 }
+
+/** A timestamp column's value as ISO text; the driver returns a `Date` or text. */
+export function isoTimestamp(value: Date | string): string {
+  return new Date(value).toISOString();
+}
+
+/** A timestamp column's value as a `Date`; the driver returns a `Date` or text. */
+export function timestampDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value);
+}
+
+/** A nullable timestamp column's value as a `Date`. */
+export function nullableTimestampDate(value: Date | string | null | undefined): Date | null {
+  return value === null || value === undefined ? null : new Date(value);
+}
+
+export function isoFromColumn(value: unknown): string {
+  return (value instanceof Date ? value : new Date(String(value))).toISOString();
+}
+
+export function finiteNumberOrZero(value: unknown): number {
+  if (value === null || value === undefined) return 0;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}

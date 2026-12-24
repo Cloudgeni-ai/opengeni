@@ -21,7 +21,8 @@ import {
   type LearningGroup,
   type LearningState,
 } from "./knowledge-data";
-import { wait, type PagePicks } from "./picks";
+import { type PagePicks } from "./picks";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    The Learning page (Q29, Q30): one control, "Automatic | Review first |
@@ -88,7 +89,7 @@ export function LearningPage({ onClose, picks, learning, onChange, layout }: Lea
     destination: LearningDestination,
     mode: LearningMode,
   ) => {
-    await wait(450);
+    await delay(450);
     onChange(group, destination, mode);
     toast(
       `${LEARNING_DESTINATION_LABEL[destination]}: ${LEARNING_LABEL[mode]}. Applies to new messages.`,

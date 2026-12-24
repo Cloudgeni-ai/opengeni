@@ -16,7 +16,6 @@ import {
   type SubmittedTimelineAnnotation,
   messageSentByPerson,
   normalizeMessageTimeZone,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   type Database,
@@ -64,6 +63,7 @@ import { lapsedPersonalCarriedConnectors } from "../personal-workspace-connector
 import {
   isOptionalGitHubAppRepositoryResource,
   normalizeResources,
+  personalGitHubRepositoryResources,
   validateFileResources,
   validateGitHubRepositorySelection,
 } from "../resources";
@@ -83,6 +83,7 @@ import {
 } from "./mcp-servers";
 import { type MessageDelivery, requireAtomicPersonalResourceAttachment } from "./request-values";
 import { finalizePostUserMessageTurn, postUserMessageTurn } from "./user-message";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** `add_or_send` is a Send with a mark: it shares Send's permission, receipt and limits. */
 const deliveryIsSend = (delivery: MessageDelivery): boolean =>
@@ -528,6 +529,12 @@ async function acceptSessionUserMessageInFileScope(
       // connector gets no other account, and the turn says it needs
       // reconnecting.
       unusableSelections: "omit",
+      // A personal repository the chat already has belongs to whoever
+      // attached it. Another sender's message still runs; only Git for that
+      // repository stops. One this message adds must be the sender's own.
+      unusablePersonalRepositories: personalGitHubRepositoryResources(admittedResources).length
+        ? "reject"
+        : "omit",
     });
     const { personalConnectionDelegations, mcpAccountBindings } = frozen;
     const connectionAccountIntent = withLapsedConnectorPicks(

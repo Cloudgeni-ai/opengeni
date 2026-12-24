@@ -4,6 +4,7 @@ import {
   secretRedactionMarker,
   type SecretRedactionMatcher,
 } from "@opengeni/db";
+import { escapeRegExp } from "@opengeni/contracts/values";
 
 /**
  * Matchers for the operator's secret history scrub (docs/secrets.md,
@@ -95,10 +96,6 @@ export function secretRedactionValueForms(value: string): string[] {
   }
   for (const form of base64Forms(value)) add(form);
   return [...forms].sort((left, right) => right.length - left.length);
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 /**

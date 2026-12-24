@@ -2022,7 +2022,7 @@ describe("BrowserSession route discipline", () => {
       create.indexOf("client.createSession"),
     );
     const binding = sourceUnit(source, "async function ensureLinkedComputerController");
-    expect(binding).toContain("sameInteractionPlacement");
+    expect(binding).toContain("interactionPlacementsEqual");
     expect(binding).toContain("record.session.controller.placementInstanceId");
     expect(binding).toContain(
       "controllerGeneration: record.session.controller.controllerGeneration",
@@ -2030,7 +2030,7 @@ describe("BrowserSession route discipline", () => {
     expect(binding.indexOf("await sessionClient.heartbeat()")).toBeLessThan(
       binding.indexOf("await client.createComputerSession"),
     );
-    expect(binding).toContain("isMissingLinkedComputerControllerSession(error)");
+    expect(binding).toContain("isMissingComputerControllerSession(error)");
   });
 
   test("records the display every controller launch reports, never the requested mode", async () => {

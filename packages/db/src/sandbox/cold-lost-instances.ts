@@ -1,6 +1,5 @@
 import { parseWorkspaceArchiveObjectRef } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
-import { createHash } from "node:crypto";
 import { decodeCanonicalBase64 } from "../column-values";
 import { type Database, withRlsContext, withSessionActivityRlsContext } from "../database";
 import { hasCompleteWorkspaceArchive, mapLeaseRow, recoveryStateFromLeaseRow } from "./lease-rows";
@@ -21,6 +20,7 @@ import {
   withLostProviderCommandSessionRetry,
 } from "./lost-provider-blockers";
 import type { LostProviderWorkspaceSettlement } from "./warming";
+import { hexDigest } from "../digests";
 
 export type ColdLostProviderObjectObservation = {
   providerBackend: string | null;
@@ -428,10 +428,6 @@ const COLD_LOST_PROVIDER_OBSERVATION_MAX_AGE_MS = 5 * 60 * 1_000;
 
 const COLD_LOST_PROVIDER_OBSERVATION_MAX_FUTURE_MS = 60 * 1_000;
 
-export function sha256String(value: string | Uint8Array): string {
-  return createHash("sha256").update(value).digest("hex");
-}
-
 function modalProviderObject(bytes: Uint8Array | null): {
   kind: "modal_filesystem_snapshot" | "modal_directory_snapshot";
   id: string;
@@ -462,7 +458,7 @@ function modalProviderObject(bytes: Uint8Array | null): {
 }
 
 function stableSetHash(value: unknown): string {
-  return sha256String(JSON.stringify(value));
+  return hexDigest(JSON.stringify(value));
 }
 
 function isFreshCanonicalProviderObservationTime(
@@ -915,11 +911,11 @@ function evaluateColdLostSnapshot(
   const inlineObjectMismatch = Boolean(
     inlineBytes &&
     objectRef &&
-    (sha256String(inlineBytes) !== objectRef.sha256 || inlineBytes.length !== objectRef.bytes),
+    (hexDigest(inlineBytes) !== objectRef.sha256 || inlineBytes.length !== objectRef.bytes),
   );
   const bytes = inlineBytes;
   const referenceBytes = inlineBytes?.length ?? objectRef?.bytes ?? null;
-  const referenceSha256 = inlineBytes ? sha256String(inlineBytes) : (objectRef?.sha256 ?? null);
+  const referenceSha256 = inlineBytes ? hexDigest(inlineBytes) : (objectRef?.sha256 ?? null);
   const referenceVerified =
     descriptor !== null &&
     !inlineObjectMismatch &&

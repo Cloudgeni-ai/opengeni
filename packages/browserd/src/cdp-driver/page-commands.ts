@@ -1,4 +1,4 @@
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, delay } from "@opengeni/contracts/values";
 import {
   InteractionControllerError,
   InteractionDefiniteDriverError,
@@ -24,7 +24,6 @@ import {
   DocumentMovedBeforeInputError,
   MAX_FRAME_TREES,
   TARGET_CLOSE_SETTLE_TIMEOUT_MS,
-  delay,
 } from "./limits";
 import { DialogOpenedSignal, tabNotRespondingError } from "./page-errors";
 import { documentGeneration, frameGeneration } from "./tabs";

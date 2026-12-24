@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { ScreenshotValidationError } from "./retained-screenshots/image-formats";
 import { validateRetainableSessionImage } from "./retained-screenshots/validation";
 import { errorMessage, isRecord } from "@opengeni/contracts/values";
+import { base64Sextet } from "../base64";
 
 const GENERATED_IMAGE_MARKER = "generated_image";
 const UPLOAD_INTENT_TTL_MS = 60 * 60_000;
@@ -487,58 +488,6 @@ export function projectGeneratedImageHistoryForModel(
   return changed ? projected : history;
 }
 
-export function compactGeneratedImageRunState(
-  serialized: string,
-  receiptsByProviderItemId: ReadonlyMap<string, GeneratedImageReceipt>,
-): string {
-  if (receiptsByProviderItemId.size === 0) return serialized;
-  let parsed: Record<string, unknown>;
-  try {
-    const value: unknown = JSON.parse(serialized);
-    if (!value || typeof value !== "object" || Array.isArray(value)) return serialized;
-    parsed = value as Record<string, unknown>;
-  } catch {
-    return serialized;
-  }
-  let changed = false;
-  visitRunStateProtocolItems(parsed, (items) => {
-    const compacted = compactGeneratedImageRunStateItems(items, receiptsByProviderItemId);
-    if (compacted.some((item, index) => item !== items[index])) {
-      items.splice(0, items.length, ...compacted);
-      changed = true;
-    }
-  });
-  visitRunStateItemWrappers(parsed, (wrappers) => {
-    for (const wrapper of wrappers) {
-      if (!isRecord(wrapper) || !isRecord(wrapper.rawItem)) continue;
-      const compacted = compactGeneratedImageRunStateItems(
-        [wrapper.rawItem],
-        receiptsByProviderItemId,
-      )[0];
-      if (compacted && compacted !== wrapper.rawItem) {
-        wrapper.rawItem = compacted;
-        changed = true;
-      }
-    }
-  });
-  return changed ? JSON.stringify(parsed) : serialized;
-}
-
-function compactGeneratedImageRunStateItems(
-  items: Array<Record<string, unknown>>,
-  receiptsByProviderItemId: ReadonlyMap<string, GeneratedImageReceipt>,
-): Array<Record<string, unknown>> {
-  const compacted = compactGeneratedImageHistory(items, receiptsByProviderItemId);
-  let serializedReceipt = false;
-  const serialized = compacted.map((item) => {
-    const receipt = generatedImageReceiptFromUnknown(item.output);
-    if (!receipt || typeof item.output === "string") return item;
-    serializedReceipt = true;
-    return { ...item, output: JSON.stringify(receipt) };
-  });
-  return serializedReceipt ? serialized : compacted;
-}
-
 export function generatedImageReceiptFromUnknown(value: unknown): GeneratedImageReceipt | null {
   if (typeof value === "string" && value.length <= 4_096) {
     try {
@@ -561,39 +510,6 @@ export function generatedImageReceiptFromUnknown(value: unknown): GeneratedImage
   }
   const parsed = GeneratedImageReceiptSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
-}
-
-function visitRunStateProtocolItems(
-  root: Record<string, unknown>,
-  visitor: (items: Array<Record<string, unknown>>) => void,
-): void {
-  if (Array.isArray(root.originalInput)) {
-    visitor(root.originalInput as Array<Record<string, unknown>>);
-  }
-  if (Array.isArray(root.modelResponses)) {
-    for (const response of root.modelResponses) {
-      if (!response || typeof response !== "object" || Array.isArray(response)) continue;
-      const output = (response as Record<string, unknown>).output;
-      if (Array.isArray(output)) visitor(output as Array<Record<string, unknown>>);
-    }
-  }
-  if (root.lastModelResponse && typeof root.lastModelResponse === "object") {
-    const output = (root.lastModelResponse as Record<string, unknown>).output;
-    if (Array.isArray(output)) visitor(output as Array<Record<string, unknown>>);
-  }
-}
-
-function visitRunStateItemWrappers(
-  root: Record<string, unknown>,
-  visitor: (items: Array<Record<string, unknown>>) => void,
-): void {
-  if (Array.isArray(root.generatedItems)) {
-    visitor(root.generatedItems as Array<Record<string, unknown>>);
-  }
-  const processed = root.lastProcessedResponse;
-  if (isRecord(processed) && Array.isArray(processed.newItems)) {
-    visitor(processed.newItems as Array<Record<string, unknown>>);
-  }
 }
 
 function generatedImageModelFact(receipt: GeneratedImageReceipt): string {
@@ -737,13 +653,6 @@ function uuidFromDigest(digest: string, startByte: number): string {
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
   const hex = Buffer.from(bytes).toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-function base64Sextet(code: number): number {
-  if (code >= 0x41 && code <= 0x5a) return code - 0x41;
-  if (code >= 0x61 && code <= 0x7a) return code - 0x61 + 26;
-  if (code >= 0x30 && code <= 0x39) return code - 0x30 + 52;
-  return code === 0x2b ? 62 : 63;
 }
 
 function withoutNativeImageResult(value: unknown): unknown {

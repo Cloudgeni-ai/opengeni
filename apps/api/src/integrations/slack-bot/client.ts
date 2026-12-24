@@ -25,8 +25,6 @@ import {
   safeFailureCode,
   slackArray,
   slackMutationOutcomeMayBeAmbiguous,
-  slackRecord,
-  slackString,
 } from "./api";
 import { SlackBotHistory } from "./client/history";
 import {
@@ -41,6 +39,7 @@ import {
   slackMessageWireBlocks,
   validateSlackMessageBlocks,
 } from "./messages";
+import { recordOrNull, stringOrEmpty } from "@opengeni/contracts/values";
 
 export type { PreparedSlackReactionImage, DownloadedSlackReactionImage } from "./client/files";
 export type { SlackBotReceipt } from "./client/transport";
@@ -595,14 +594,14 @@ export class OpenGeniSlackBotClient extends SlackBotHistory {
         ...(cursor ? { cursor } : {}),
       });
       for (const value of slackArray(payload.messages)) {
-        const message = slackRecord(value);
-        if (!message || slackString(message.client_msg_id) !== input.operationId) continue;
+        const message = recordOrNull(value);
+        if (!message || stringOrEmpty(message.client_msg_id) !== input.operationId) continue;
         const timestamp = requiredSlackString(message.ts, "message.ts");
-        const threadTimestamp = slackString(message.thread_ts);
+        const threadTimestamp = stringOrEmpty(message.thread_ts);
         const threadMatches = input.threadTimestamp
           ? threadTimestamp === input.threadTimestamp
           : !threadTimestamp || threadTimestamp === timestamp;
-        if (slackString(message.text) !== input.text || !threadMatches) {
+        if (stringOrEmpty(message.text) !== input.text || !threadMatches) {
           throw new SlackBotProviderError("post_reconciliation_mismatch");
         }
         if (matchedTimestamp && matchedTimestamp !== timestamp) {

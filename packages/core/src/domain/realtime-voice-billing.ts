@@ -322,7 +322,7 @@ export function realtimeVoiceMinuteSharedVideo(
   );
 }
 
-function initiatingHuman(attribution: CreditDebitAttribution): string | null {
+export function initiatingHuman(attribution: CreditDebitAttribution): string | null {
   return attribution.kind === "human" || attribution.kind === "turn"
     ? attribution.initiatingHumanSubjectId
     : null;

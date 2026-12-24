@@ -37,6 +37,7 @@ import { useSettingsPicks } from "./picks";
 import { SettingsFrame } from "./settings-frame";
 import { FORM_PAGE_IN_SETTINGS, OpenedPage, useFrameBase } from "./shared";
 import { useSettingsPreview } from "./state";
+import { joinNames } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Words.
@@ -46,11 +47,6 @@ import { useSettingsPreview } from "./state";
 function asRole(role: WorkspaceRole): string {
   const label = roleLabel(WORKSPACE_ROLE_OPTIONS, role).toLowerCase();
   return `${/^[aeiou]/.test(label) ? "an" : "a"} ${label}`;
-}
-
-function listNames(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
 /* ----------------------------------------------------------------------------
@@ -193,7 +189,7 @@ function useAddPeopleForm(onDone: () => void) {
       setMembers((current) => [...current, ...added]);
       setRequests((current) => current.filter((request) => !selected.includes(request.personId)));
       showUndoToast({
-        title: `Added ${listNames(added.map((member) => member.name))}`,
+        title: `Added ${joinNames(added.map((member) => member.name))}`,
         description: `As ${asRole(role)} in ${workspaceName}.`,
         onUndo: () => {
           setMembers((current) => current.filter((member) => !selected.includes(member.id)));

@@ -16,7 +16,6 @@ import {
   boundedString,
   boundedTimeout,
   boundedUrl,
-  eventKey,
   listenerCount,
   mayChangePageContent,
   nestedSessionId,
@@ -56,6 +55,7 @@ import {
   CdpProtocolError,
   CdpSessionDetachedError,
   CdpTransportError,
+  eventKey,
 } from "./cdp";
 import type { BrowserCdpConnection, BrowserCommandRunner } from "./cdp-driver/types";
 

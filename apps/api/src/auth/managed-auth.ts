@@ -29,6 +29,7 @@ import {
   managedUserEmailAllowed,
   managedUserEmailDomainAllowed,
   type Settings,
+  invalidConnectionSetting,
 } from "@opengeni/config";
 import {
   MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE,
@@ -128,6 +129,7 @@ import {
   shouldDiscardCurrentManagedAuthProviderSession,
   currentManagedSignInConnectIntent,
 } from "./managed-auth-attempt-context";
+import { escapeHtml } from "../integrations/connect-finished-page";
 
 // Only used when no Better Auth secret is configured (local development);
 // the email throttle key is a content-free digest either way.
@@ -543,10 +545,19 @@ export function managedAuthConnectionConfig(databaseUrl: string): PoolConfig {
     !query.has("uselibpqcompat") &&
     !query.has("sslrootcert") &&
     UNVERIFIED_LIBPQ_SSL_MODES.has(query.get("sslmode") ?? "");
-  return parseConnectionString(
-    databaseUrl,
-    libpq ? { useLibpqCompat: true } : undefined,
-  ) as unknown as PoolConfig;
+  try {
+    return parseConnectionString(
+      databaseUrl,
+      libpq ? { useLibpqCompat: true } : undefined,
+    ) as unknown as PoolConfig;
+  } catch (error) {
+    // The parser's own error repeats the URL, password included.
+    if (!(error instanceof TypeError || error instanceof URIError)) throw error;
+    throw invalidConnectionSetting(
+      "OPENGENI_DATABASE_URL",
+      "must be a postgres:// URL with a single host for sign-in",
+    );
+  }
 }
 
 /**
@@ -1956,12 +1967,4 @@ function splitCsv(raw: string): string[] {
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean);
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }

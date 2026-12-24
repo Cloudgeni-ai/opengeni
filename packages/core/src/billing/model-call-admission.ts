@@ -21,6 +21,7 @@ import {
   connectedSubscriptionsRefusedForOrigin,
   ownSubscriptionPlanAllows,
 } from "./byok-platform-fee";
+import { startOfUtcMonth } from "@opengeni/contracts/values";
 
 export type ModelCallAdmissionDenial =
   | "account_denied"
@@ -195,9 +196,4 @@ export async function admitModelCall(
     }
   }
   return { allowed: true, creditPolicyRevision };
-}
-
-function startOfUtcMonth(): Date {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }

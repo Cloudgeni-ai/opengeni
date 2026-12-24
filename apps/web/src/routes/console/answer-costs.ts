@@ -1,4 +1,5 @@
 import type { SessionEvent } from "@opengeni/sdk";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 const TURN_END_TYPES: ReadonlySet<string> = new Set([
   "turn.completed",
@@ -6,12 +7,6 @@ const TURN_END_TYPES: ReadonlySet<string> = new Set([
   "turn.cancelled",
   "turn.superseded",
 ]);
-
-function record(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 /**
  * The Opengeni credits each answer cost: a turn's `usage.creditsMicros`
@@ -32,7 +27,7 @@ export function answerCosts(events: readonly SessionEvent[]): {
       answerIds.add(event.id);
       lastAnswer.set(event.turnId, { id: event.id, occurredAt: event.occurredAt });
     } else if (TURN_END_TYPES.has(event.type)) {
-      const credits = record(record(event.payload)?.usage)?.creditsMicros;
+      const credits = recordOrNull(recordOrNull(event.payload)?.usage)?.creditsMicros;
       if (typeof credits === "number" && Number.isFinite(credits) && credits >= 0) {
         turnCost.set(event.turnId, credits);
       } else {

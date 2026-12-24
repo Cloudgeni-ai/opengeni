@@ -11,13 +11,14 @@ import { createHash } from "node:crypto";
 import { sanitizeHistoryItemsForModel } from "../packages/runtime/src/history-sanitizer";
 import { AppendOnlyOpenAIResponsesModel } from "../packages/runtime/src/append-only-responses-model";
 import { ReplayableJsonOpenAI } from "../packages/runtime/src/replayable-json-body";
+import { positiveIntegerOr } from "./lib/arguments";
 
-const MODEL_CALLS = positiveInteger(process.env.OPENGENI_BENCH_MODEL_CALLS, 300);
-const INITIAL_ITEMS = positiveInteger(process.env.OPENGENI_BENCH_INITIAL_ITEMS, 156);
-const INITIAL_ITEM_BYTES = positiveInteger(process.env.OPENGENI_BENCH_INITIAL_ITEM_BYTES, 2_400);
-const TOOL_OUTPUT_BYTES = positiveInteger(process.env.OPENGENI_BENCH_TOOL_OUTPUT_BYTES, 3_000);
-const TOOLS_PER_CALL = positiveInteger(process.env.OPENGENI_BENCH_TOOLS_PER_CALL, 1);
-const REASONING_ITEMS_PER_CALL = positiveInteger(
+const MODEL_CALLS = positiveIntegerOr(process.env.OPENGENI_BENCH_MODEL_CALLS, 300);
+const INITIAL_ITEMS = positiveIntegerOr(process.env.OPENGENI_BENCH_INITIAL_ITEMS, 156);
+const INITIAL_ITEM_BYTES = positiveIntegerOr(process.env.OPENGENI_BENCH_INITIAL_ITEM_BYTES, 2_400);
+const TOOL_OUTPUT_BYTES = positiveIntegerOr(process.env.OPENGENI_BENCH_TOOL_OUTPUT_BYTES, 3_000);
+const TOOLS_PER_CALL = positiveIntegerOr(process.env.OPENGENI_BENCH_TOOLS_PER_CALL, 1);
+const REASONING_ITEMS_PER_CALL = positiveIntegerOr(
   process.env.OPENGENI_BENCH_REASONING_ITEMS_PER_CALL,
   1,
 );
@@ -34,11 +35,6 @@ const GC_EACH_REQUEST = process.env.OPENGENI_BENCH_GC_EACH_REQUEST === "1";
 if (process.argv.includes("--check") && !process.argv.includes("--child")) {
   await runComparison();
   process.exit(0);
-}
-
-function positiveInteger(raw: string | undefined, fallback: number): number {
-  const parsed = Number.parseInt(raw ?? "", 10);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function nonNegativeInteger(raw: string | undefined, fallback: number): number {
@@ -312,7 +308,7 @@ type BenchmarkOutput = {
 };
 
 async function runComparison(): Promise<void> {
-  const runs = positiveInteger(process.env.OPENGENI_BENCH_RUNS, 3);
+  const runs = positiveIntegerOr(process.env.OPENGENI_BENCH_RUNS, 3);
   const productionShape = {
     OPENGENI_BENCH_MODEL_CALLS: process.env.OPENGENI_BENCH_MODEL_CALLS ?? "233",
     OPENGENI_BENCH_TOOLS_PER_CALL: process.env.OPENGENI_BENCH_TOOLS_PER_CALL ?? "14",

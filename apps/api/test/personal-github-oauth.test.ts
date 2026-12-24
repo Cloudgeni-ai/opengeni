@@ -29,10 +29,13 @@ import { migrate } from "@opengeni/db/migrate";
 import { createSignedState, readSignedState } from "@opengeni/github";
 import { resolveOAuthStateReference } from "../src/integrations/oauth-state-reference";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
 
 import { createApp } from "../src/app";
+
+answerPublicDns("github.com");
 
 const DELEGATION_SECRET = "personal-github-oauth-delegation";
 const STATE_SECRET = "personal-github-oauth-state";

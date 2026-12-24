@@ -9,6 +9,8 @@
  * detection reports the person starting to speak before any transcript.
  */
 
+import { recordOrEmpty, utf8ByteLength } from "./values";
+
 export const CODEX_REALTIME_INITIAL_ITEMS_MAX_COUNT = 128;
 export const CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS = 8_192;
 export const CODEX_REALTIME_CONTEXT_APPEND_MAX_BYTES = 500;
@@ -103,7 +105,7 @@ export function parseCodexRealtimeV3Event(payload: string): CodexRealtimeV3Parse
   } catch {
     return failure("invalid_json", null);
   }
-  const event = record(value);
+  const event = recordOrEmpty(value);
   const typeField = boundedStringField(event, "type", CODEX_REALTIME_V3_MAX_IDENTIFIER_BYTES);
   if (typeField.oversized) return failure("oversized_field", null);
   const type = typeField.value;
@@ -117,7 +119,7 @@ export function parseCodexRealtimeV3Event(payload: string): CodexRealtimeV3Parse
   const providerEventId = providerEventIdField.value ?? null;
 
   if (type === "session.started" || type === "session.updated") {
-    const session = record(event.session);
+    const session = recordOrEmpty(event.session);
     const sessionIdField = boundedStringField(
       session,
       "id",
@@ -145,7 +147,7 @@ export function parseCodexRealtimeV3Event(payload: string): CodexRealtimeV3Parse
   }
 
   if (type === "input_transcript.added" || type === "output_transcript.added") {
-    const item = record(event.item);
+    const item = recordOrEmpty(event.item);
     const itemIdField = boundedStringField(item, "id", CODEX_REALTIME_V3_MAX_IDENTIFIER_BYTES);
     const textField = boundedStringField(item, "text", CODEX_REALTIME_V3_MAX_TEXT_BYTES);
     if (itemIdField.oversized || textField.oversized) {
@@ -184,7 +186,7 @@ export function parseCodexRealtimeV3Event(payload: string): CodexRealtimeV3Parse
   }
 
   if (type === "turn.done" || type === "transcript.segment") {
-    const turn = record(event.turn);
+    const turn = recordOrEmpty(event.turn);
     const turnIdField = boundedStringField(turn, "id", CODEX_REALTIME_V3_MAX_IDENTIFIER_BYTES);
     const transcriptField = boundedStringField(
       turn,
@@ -207,7 +209,7 @@ export function parseCodexRealtimeV3Event(payload: string): CodexRealtimeV3Parse
   }
 
   if (type === "delegation.created") {
-    const item = record(event.item);
+    const item = recordOrEmpty(event.item);
     const delegationItemIdField = boundedStringField(
       item,
       "id",
@@ -226,7 +228,7 @@ export function parseCodexRealtimeV3Event(payload: string): CodexRealtimeV3Parse
     const inputParts: string[] = [];
     let inputBytes = 0;
     for (const rawContent of item.content) {
-      const content = record(rawContent);
+      const content = recordOrEmpty(rawContent);
       if (stringField(content, "type") !== "input_text") continue;
       const textField = boundedStringField(content, "text", CODEX_REALTIME_V3_MAX_TEXT_BYTES);
       if (textField.oversized) return failure("oversized_field", type);
@@ -251,7 +253,7 @@ export function parseCodexRealtimeV3Event(payload: string): CodexRealtimeV3Parse
   }
 
   if (type === "error") {
-    const nested = record(event.error);
+    const nested = recordOrEmpty(event.error);
     const message =
       stringField(event, "message") ??
       stringField(nested, "message") ??
@@ -309,21 +311,11 @@ export function contextAppendChunks(text: string): string[] {
   return chunks;
 }
 
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
-
 function failure(
   reason: CodexRealtimeV3ParseFailure["reason"],
   eventType: string | null,
 ): CodexRealtimeV3ParseFailure {
   return { ok: false, reason, eventType };
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 function stringField(value: Record<string, unknown>, key: string): string | undefined {

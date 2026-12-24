@@ -7,6 +7,7 @@ import type {
 } from "@/components/settings/shared-overview-model";
 
 import { KitSection, StateCell, StatesGrid } from "../kit";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Organization settings › Shared: the real page against an in-memory client.
@@ -25,10 +26,6 @@ const MINE = "99999999-9999-4999-8999-999999999999";
 const SOMEONES_PERSONAL = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 type Fixture = "owner" | "admin" | "loading" | "error" | "partial" | "empty";
-
-function wait(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 const reach = (
   homeWorkspaceId: string,
@@ -94,7 +91,7 @@ function useFixtureClient(fixture: Fixture): SharedOverviewClient {
     const empty = fixture === "empty";
     async function settle() {
       if (fixture === "loading") await new Promise<never>(() => {});
-      await wait(250);
+      await delay(250);
       if (fixture === "error") throw new Error("The service didn't answer. Try again.");
     }
     const client = {

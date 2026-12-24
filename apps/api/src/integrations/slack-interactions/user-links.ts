@@ -7,7 +7,8 @@ import {
 } from "@opengeni/db";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
-import { SLACK_INTERACTION_BOT_SUBJECT_ID, boundedString, record } from "./text";
+import { SLACK_INTERACTION_BOT_SUBJECT_ID, boundedString } from "./text";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 const SLACK_USER_LINK_TTL_MS = 15 * 60_000;
 
@@ -143,7 +144,7 @@ export function verifySlackUserLinkToken(
     return null;
   }
   try {
-    const value = record(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
+    const value = recordOrNull(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
     const workspaceId = boundedString(value?.workspaceId, 64);
     const connectionId = boundedString(value?.connectionId, 64);
     const slackTeamId = boundedString(value?.slackTeamId, 64);

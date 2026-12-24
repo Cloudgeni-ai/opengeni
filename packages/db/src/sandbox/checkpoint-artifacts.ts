@@ -1,7 +1,6 @@
 import {
   canonicalModalCheckpointProviderBinding,
   decodeNativeSnapshotRef,
-  stableJson,
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
@@ -9,6 +8,7 @@ import { decodeCanonicalBase64 } from "../column-values";
 import { type Database, rawRows, withRlsContext } from "../database";
 import { parseArchiveRevision } from "./lease-rows";
 import type { SandboxArchiveRevision, SandboxNativeSnapshotRevision } from "./lease-types";
+import { stableJson } from "@opengeni/contracts/values";
 
 export type SandboxCheckpointArtifactState =
   | "candidate"

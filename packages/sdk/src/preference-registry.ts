@@ -24,10 +24,6 @@ export type PreferenceRegistryTrust =
   | "organization_managed";
 export type PreferenceRegistryConflictStrategy = "override" | "merge" | "reject" | "inform";
 
-export function normalizePreferenceRegistryStableKey(value: string): string {
-  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, "-").replace(/-+/g, "-");
-}
-
 export type PreferenceRegistryScopeTarget = {
   scope: PreferenceRegistryScope;
   workspaceId: string | null;

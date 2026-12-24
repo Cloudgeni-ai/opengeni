@@ -1,5 +1,5 @@
 import type { InteractionDestinationFailureReason } from "@opengeni/contracts";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, delay } from "@opengeni/contracts/values";
 import { InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { CdpCommandTimeoutError } from "../cdp";
 import { requestLoad } from "../network-idle";
@@ -7,7 +7,6 @@ import { actionBudgetSpent } from "./action-budget";
 import {
   NavigationNotAnsweredError,
   TARGET_CLOSE_SETTLE_TIMEOUT_MS,
-  delay,
   missingExecutionContext,
 } from "./limits";
 import { DialogOpenedSignal } from "./page-errors";

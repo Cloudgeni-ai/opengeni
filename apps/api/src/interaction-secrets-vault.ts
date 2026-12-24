@@ -16,23 +16,25 @@ import {
   PASSKEY_FIELD_NAMES,
   type SecretPrincipal,
   type SecretResolver,
-  secretNameKey,
 } from "@opengeni/contracts";
 import { createSecretResolver, createVaultService, type VaultService } from "@opengeni/core";
 import {
   type Database,
   decryptEnvironmentValue,
   getProviderVaultItemRef,
+  getProviderVaultItemRefs,
   getProviderVaultSyncTarget,
   getSession,
   getVaultItem,
+  getVaultItems,
   isVaultError,
   leaseVaultPasskeys,
   listSecretApprovalRules,
-  readVaultFieldCiphertext,
+  readVaultFieldCiphertexts,
   releaseVaultPasskeyLeases,
   resolveSecretReferenceCandidates,
   updatePasskeySignCount,
+  type ProviderVaultItemRefRow,
   type VaultItemRow,
 } from "@opengeni/db";
 import type {
@@ -40,7 +42,7 @@ import type {
   InteractionPasskeyStore,
   InteractionSecretsPort,
 } from "./interaction-secrets";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, nameKey } from "@opengeni/contracts/values";
 
 const CAPABILITY_CACHE_MS = 30_000;
 const CAPABILITY_CACHE_LIMIT = 512;
@@ -50,7 +52,7 @@ const PROVIDER_PASSKEY_READS_PER_LEASE = 32;
 
 type PasskeyFieldName = (typeof PASSKEY_FIELD_NAMES)[number];
 
-const PASSKEY_FIELD_KEYS: ReadonlySet<string> = new Set(PASSKEY_FIELD_NAMES.map(secretNameKey));
+const PASSKEY_FIELD_KEYS: ReadonlySet<string> = new Set(PASSKEY_FIELD_NAMES.map(nameKey));
 
 /** Why a leased item's passkey was not loaded into the browser. */
 export type PasskeyLeaseSkipReason =
@@ -83,6 +85,14 @@ function passkeyNeedsApproval(ruleFieldKeys: readonly string[], connected: boole
 
 function fieldKey(name: string): string {
   return name.toLowerCase();
+}
+
+/** The fields of a hosted passkey item that make up its passkey. */
+function passkeyFields(row: VaultItemRow) {
+  return PASSKEY_FIELD_NAMES.flatMap((name) => {
+    const field = row.fields.find((candidate) => fieldKey(candidate.name) === fieldKey(name));
+    return field ? [{ name, field }] : [];
+  });
 }
 
 /** `/`, `{`, `}`, `#` and `\` are not allowed in vault names. */
@@ -152,24 +162,32 @@ export function createVaultInteractionSecretsPort(deps: {
     return encryptionKey;
   }
 
-  async function credentialFromItem(
+  /** The stored values that hosted passkeys' items do not carry themselves, by
+   * field, read together. */
+  async function storedPasskeyFields(
     principal: AttemptSecretPrincipal,
+    rows: readonly VaultItemRow[],
+  ): Promise<Map<string, string | null>> {
+    const fieldIds = rows.flatMap((row) =>
+      passkeyFields(row)
+        .filter(({ field }) => (field.valueEncrypted ?? null) === null)
+        .map(({ field }) => field.id),
+    );
+    const read = await readVaultFieldCiphertexts(deps.db, context(principal), {
+      fieldIds,
+      purpose: "internal",
+      metadata: { surface: "browser", use: "passkey_load" },
+    });
+    return new Map(fieldIds.map((fieldId, index) => [fieldId, read[index]!.valueEncrypted]));
+  }
+
+  function credentialFromItem(
     row: VaultItemRow,
-  ): Promise<BrowserPasskeyCredential | null> {
+    storedFields: ReadonlyMap<string, string | null>,
+  ): BrowserPasskeyCredential | null {
     const values = new Map<PasskeyFieldName, string>();
-    for (const name of PASSKEY_FIELD_NAMES) {
-      const field = row.fields.find((candidate) => fieldKey(candidate.name) === fieldKey(name));
-      if (!field) continue;
-      let stored = field.valueEncrypted ?? null;
-      if (stored === null) {
-        stored = (
-          await readVaultFieldCiphertext(deps.db, context(principal), {
-            fieldId: field.id,
-            purpose: "internal",
-            metadata: { surface: "browser", use: "passkey_load" },
-          })
-        ).valueEncrypted;
-      }
+    for (const { name, field } of passkeyFields(row)) {
+      const stored = field.valueEncrypted ?? storedFields.get(field.id) ?? null;
       if (stored !== null) values.set(name, decryptEnvironmentValue(requireKey(), stored));
     }
     const rpId = values.get("rpId");
@@ -228,18 +246,36 @@ export function createVaultInteractionSecretsPort(deps: {
   }
 
   /**
+   * Where the password manager keeps each connected item, read together. One
+   * refused item fails that read, so then each item reads its own and only the
+   * refused one goes without its passkey.
+   */
+  function providerItemRefs(principal: AttemptSecretPrincipal, rows: readonly VaultItemRow[]) {
+    let together: Promise<Map<string, ProviderVaultItemRefRow> | null> | undefined;
+    return async (row: VaultItemRow): Promise<ProviderVaultItemRefRow> => {
+      together ??= getProviderVaultItemRefs(deps.db, context(principal), {
+        items: rows.map(({ vaultId, id }) => ({ vaultId, itemId: id })),
+      }).then(
+        (refs) => new Map(refs.map((ref) => [ref.itemId, ref])),
+        () => null,
+      );
+      return (await together)?.get(row.id) ?? (await providerItemRef(principal, row));
+    };
+  }
+
+  /**
    * A connected login's passkeys, read live from its password manager. The
    * sign count is the higher of the provider's and the one recorded here, so
    * it keeps rising when the provider cannot store it.
    */
   async function providerCredentials(
-    principal: AttemptSecretPrincipal,
+    itemRef: (row: VaultItemRow) => Promise<ProviderVaultItemRefRow>,
     row: VaultItemRow,
     { target, provider }: Awaited<ReturnType<typeof providerVault>>,
     budget: ReturnType<typeof createProviderCallBudget>,
   ): Promise<BrowserPasskeyCredential[] | "provider_cannot_read_passkeys"> {
     if (!provider.readPasskeys) return "provider_cannot_read_passkeys";
-    const ref = await providerItemRef(principal, row);
+    const ref = await itemRef(row);
     const passkeys: ProviderPasskey[] = await provider.readPasskeys(
       {
         connectionId: target.providerConnectionId,
@@ -322,12 +358,22 @@ export function createVaultInteractionSecretsPort(deps: {
       // its account opened once, however many of its items hold a passkey.
       const providerVaults = new Map<string, ReturnType<typeof providerVault>>();
       const budget = createProviderCallBudget(PROVIDER_PASSKEY_READS_PER_LEASE);
-      for (const itemId of itemIds) {
-        const row = await getVaultItem(deps.db, context(principal), { itemId });
+      const rows = await getVaultItems(deps.db, context(principal), { itemIds });
+      // A passkey that needs a person's approval for each use is never read, nor
+      // loaded into a browser, without one.
+      const usable = rows.filter(
+        (row) =>
+          !passkeyNeedsApproval(ruleFieldKeys.get(row.id) ?? [], isConnectedPasskeyItem(row)),
+      );
+      const storedFields = await storedPasskeyFields(
+        principal,
+        usable.filter((row) => !isConnectedPasskeyItem(row)),
+      );
+      const itemRef = providerItemRefs(principal, usable.filter(isConnectedPasskeyItem));
+      for (const row of rows) {
+        const itemId = row.id;
         const connected = isConnectedPasskeyItem(row);
-        // A passkey that needs a person's approval for each use is never
-        // loaded into a browser without one.
-        if (passkeyNeedsApproval(ruleFieldKeys.get(itemId) ?? [], connected)) {
+        if (!usable.includes(row)) {
           skip(itemId, "approval_required");
           continue;
         }
@@ -349,7 +395,7 @@ export function createVaultInteractionSecretsPort(deps: {
               // A failure is this item's alone: the next one opens it again.
               vault.catch(() => providerVaults.delete(row.vaultId));
             }
-            const read = await providerCredentials(principal, row, await vault, budget);
+            const read = await providerCredentials(itemRef, row, await vault, budget);
             if (typeof read === "string") skip(itemId, read);
             else if (read.length === 0) skip(itemId, "provider_returned_no_passkeys");
             else credentials.push(...read);
@@ -363,7 +409,7 @@ export function createVaultInteractionSecretsPort(deps: {
           }
           continue;
         }
-        const credential = await credentialFromItem(principal, row);
+        const credential = credentialFromItem(row, storedFields);
         if (credential) credentials.push(credential);
         else skip(itemId, "incomplete_passkey");
       }

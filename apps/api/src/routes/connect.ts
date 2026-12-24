@@ -1,5 +1,4 @@
 import { parseConnectResultPageTextJson } from "@opengeni/config";
-import { stableJson } from "@opengeni/contracts";
 import { ConnectOperationRequest } from "@opengeni/contracts/connect";
 import {
   type AccessGrantAuthorization,
@@ -29,6 +28,7 @@ import { registerAdvanceConnectAttemptRoute } from "./connect/advance-attempt";
 import { type ConnectPermission, PERSONAL_OWNER_SETTINGS } from "./connect/authorization";
 import { registerConnectAccountsRoute, registerConnectCatalogRoute } from "./connect/catalog";
 import { registerCreateConnectAttemptRoute } from "./connect/create-attempt";
+import { stableJson } from "@opengeni/contracts/values";
 
 /**
  * Whether a Connect step's permission is held. A workspace-owned social

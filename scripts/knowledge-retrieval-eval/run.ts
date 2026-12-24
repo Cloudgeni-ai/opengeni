@@ -45,6 +45,7 @@ import {
   summarize,
   type RankedResult,
 } from "./scoring";
+import { cardEntryId } from "./cards";
 
 const MODES = ["hybrid", "keyword", "vector"] as const;
 type Mode = (typeof MODES)[number];
@@ -131,12 +132,6 @@ function modelCards(response: KnowledgeEntryListResponse): { cards: unknown[]; b
   const text = content?.type === "text" ? content.text : "{}";
   const value = JSON.parse(text) as { entries?: unknown };
   return { cards: Array.isArray(value.entries) ? value.entries : [], bytes: text.length };
-}
-
-function cardEntryId(card: unknown): string {
-  const record = (card ?? {}) as Record<string, unknown>;
-  const id = record.id ?? record.entryId;
-  return typeof id === "string" ? id : "";
 }
 
 const options = parseOptions(process.argv.slice(2));

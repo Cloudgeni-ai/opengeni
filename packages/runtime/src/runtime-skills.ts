@@ -16,6 +16,7 @@ import {
   type SkillFilesRead,
 } from "./skill-files";
 import type { SkillCatalogDescriptor } from "./skill-catalog";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 export type RuntimeSkillArtifactFile = Readonly<{
   path: string;
@@ -331,7 +332,7 @@ function resolveEffectiveActivations(
     }
   }
   return [...effective.values()].sort(({ activation: left }, { activation: right }) =>
-    compareRuntimeSkillName(left.artifact.name, right.artifact.name),
+    compareCodeUnits(left.artifact.name, right.artifact.name),
   );
 }
 
@@ -514,10 +515,6 @@ function runtimeSkillPathSegments(skillName: string, path: string): string[] {
     throw new Error(`Invalid Skill file path for ${skillName}: ${path}`);
   }
   return segments;
-}
-
-function compareRuntimeSkillName(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function runtimeSkillDescription(skill: RuntimeSkillArtifact): string {

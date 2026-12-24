@@ -15,7 +15,8 @@ import type {
 import {
   ArtifactWorkerBinaryReader,
   ArtifactWorkerBinaryWriter,
-  ArtifactWorkerProtocolError,
+  protocolError,
+  nonNegativeSafeInteger,
 } from "./rpc-protocol";
 
 const MAX_ID_BYTES = 256;
@@ -222,7 +223,7 @@ export function decodeCommittedMetadata(
         };
   reader.done();
   if (value.endSequence < value.startSequence) {
-    throw wireError("invalid_sequence", "transaction endSequence precedes startSequence");
+    throw protocolError("invalid_sequence", "transaction endSequence precedes startSequence");
   }
   return Object.freeze(value);
 }
@@ -232,7 +233,7 @@ export function encodePendingListMetadata(
 ): Uint8Array {
   const writer = new ArtifactWorkerBinaryWriter();
   if (!Array.isArray(transactions))
-    throw wireError("invalid_pending", "pending transactions must be an array");
+    throw protocolError("invalid_pending", "pending transactions must be an array");
   writer.u32(transactions.length);
   for (const transaction of transactions) encodePendingFields(writer, transaction);
   return writer.finish();
@@ -246,7 +247,7 @@ export function decodePendingListMetadata(
   const reader = new ArtifactWorkerBinaryReader(bytes);
   const count = reader.u32();
   if (count > maximumTransactions || count * 2 !== segments.length) {
-    throw wireError("invalid_pending", "pending metadata and command segments do not match");
+    throw protocolError("invalid_pending", "pending metadata and command segments do not match");
   }
   const transactions: EditableArtifactPendingTransaction[] = [];
   for (let index = 0; index < count; index += 1) {
@@ -275,15 +276,16 @@ export function decodeReconcileMetadata(
   committed: EditableArtifactCommittedTransaction;
   pending: readonly EditableArtifactPendingTransaction[];
 } {
-  if (segments.length < 1) throw wireError("invalid_segment", "reconcile requires operation bytes");
+  if (segments.length < 1)
+    throw protocolError("invalid_segment", "reconcile requires operation bytes");
   const reader = new ArtifactWorkerBinaryReader(bytes);
   const committed = decodeCommittedFields(reader, segments[0]!);
   if (committed.endSequence < committed.startSequence) {
-    throw wireError("invalid_sequence", "transaction endSequence precedes startSequence");
+    throw protocolError("invalid_sequence", "transaction endSequence precedes startSequence");
   }
   const count = reader.u32();
   if (count > maximumPendingTransactions || segments.length !== count * 2 + 1) {
-    throw wireError("invalid_pending", "reconcile pending metadata and segments do not match");
+    throw protocolError("invalid_pending", "reconcile pending metadata and segments do not match");
   }
   const pending: EditableArtifactPendingTransaction[] = [];
   for (let index = 0; index < count; index += 1) {
@@ -330,7 +332,7 @@ export function encodeProjectionResponse(
   stateHash?: string,
 ): Uint8Array {
   if (!Array.isArray(blockedPending) || blockedPending.length > HARD_MAX_PENDING_TRANSACTIONS) {
-    throw wireError("invalid_pending", "blocked pending result exceeds its item limit");
+    throw protocolError("invalid_pending", "blocked pending result exceeds its item limit");
   }
   const writer = new ArtifactWorkerBinaryWriter();
   writer.optionalString(stateHash === undefined ? null : requireSha256(stateHash, "stateHash"), 71);
@@ -342,7 +344,7 @@ export function encodeProjectionResponse(
       "blocked.clientTransactionId",
     );
     if (seen.has(clientTransactionId))
-      throw wireError("noncanonical", "blocked transaction is duplicated");
+      throw protocolError("noncanonical", "blocked transaction is duplicated");
     seen.add(clientTransactionId);
     writer.string(clientTransactionId, MAX_ID_BYTES).string(requireErrorCode(blocked.code), 128);
   }
@@ -357,7 +359,7 @@ export function decodeProjectionResponse(bytes: Uint8Array): {
   const stateHash = reader.optionalString(71);
   const count = reader.u32();
   if (count > HARD_MAX_PENDING_TRANSACTIONS) {
-    throw wireError("invalid_pending", "blocked pending result exceeds its item limit");
+    throw protocolError("invalid_pending", "blocked pending result exceeds its item limit");
   }
   const blockedPending: EditableArtifactBlockedPending[] = [];
   const seen = new Set<string>();
@@ -367,7 +369,7 @@ export function decodeProjectionResponse(bytes: Uint8Array): {
       "blocked.clientTransactionId",
     );
     if (seen.has(clientTransactionId))
-      throw wireError("noncanonical", "blocked transaction is duplicated");
+      throw protocolError("noncanonical", "blocked transaction is duplicated");
     seen.add(clientTransactionId);
     blockedPending.push(
       Object.freeze({ clientTransactionId, code: requireErrorCode(reader.string(128)) }),
@@ -402,7 +404,7 @@ export function decodeErrorPayload(bytes: Uint8Array): ArtifactWorkerErrorPayloa
 
 export function sha256Hex(bytes: Uint8Array): Promise<string> {
   if (!(bytes instanceof Uint8Array))
-    throw wireError("invalid_bytes", "SHA-256 input must be bytes");
+    throw protocolError("invalid_bytes", "SHA-256 input must be bytes");
   const owned = new Uint8Array(bytes);
   return globalThis.crypto.subtle
     .digest("SHA-256", owned)
@@ -418,7 +420,7 @@ export function requireMatchingHash(actual: string, expected: string, label: str
   requireSha256(actual, `${label}.actual`);
   requireSha256(expected, `${label}.expected`);
   if (actual !== expected)
-    throw wireError("kernel_diverged", `${label} hash does not match authority`);
+    throw protocolError("kernel_diverged", `${label} hash does not match authority`);
 }
 
 function encodeCommittedFields(
@@ -512,7 +514,7 @@ function decodeModality(tag: number): EditableArtifactModality {
   if (tag === 1) return "document";
   if (tag === 2) return "spreadsheet";
   if (tag === 3) return "presentation";
-  throw wireError("invalid_modality", "artifact modality tag is invalid");
+  throw protocolError("invalid_modality", "artifact modality tag is invalid");
 }
 
 function encodePendingFields(
@@ -697,7 +699,7 @@ function decodeAuthorPendingFields(
   };
   const declaredCommandBytes = reader.safeUint();
   if (declaredCommandBytes !== commandBytes.byteLength) {
-    throw wireError("invalid_segment", "author command length does not match its segment");
+    throw protocolError("invalid_segment", "author command length does not match its segment");
   }
   value.createdAt = nonNegativeSafeInteger(reader.safeUint(), "author.createdAt");
   return Object.freeze(value);
@@ -709,18 +711,18 @@ function requireUrl(value: string, label: string): string {
   try {
     url = new URL(bounded);
   } catch (error) {
-    throw wireError("invalid_url", `${label} must be an absolute URL`, error);
+    throw protocolError("invalid_url", `${label} must be an absolute URL`, error);
   }
   if (!new Set(["https:", "http:", "file:"]).has(url.protocol)) {
-    throw wireError("invalid_url", `${label} uses an unsupported URL scheme`);
+    throw protocolError("invalid_url", `${label} uses an unsupported URL scheme`);
   }
   if (url.username || url.password || url.hash) {
-    throw wireError("invalid_url", `${label} must not contain credentials or a fragment`);
+    throw protocolError("invalid_url", `${label} must not contain credentials or a fragment`);
   }
   url.username = "";
   url.password = "";
   if (url.href !== bounded) {
-    throw wireError("noncanonical", `${label} must be a canonical URL without credentials`);
+    throw protocolError("noncanonical", `${label} must be a canonical URL without credentials`);
   }
   return bounded;
 }
@@ -728,14 +730,14 @@ function requireUrl(value: string, label: string): string {
 function requireIdentifier(value: string, label: string): string {
   const bounded = requireBoundedString(value, label, MAX_ID_BYTES);
   if (/\p{Cc}/u.test(bounded))
-    throw wireError("invalid_identifier", `${label} contains control characters`);
+    throw protocolError("invalid_identifier", `${label} contains control characters`);
   return bounded;
 }
 
 function requireVersion(value: string, label: string): string {
   const bounded = requireBoundedString(value, label, MAX_VERSION_BYTES);
   if (/\p{Cc}/u.test(bounded))
-    throw wireError("invalid_identifier", `${label} contains control characters`);
+    throw protocolError("invalid_identifier", `${label} contains control characters`);
   return bounded;
 }
 
@@ -745,7 +747,7 @@ function optionalIdentifier(value: string | null, label: string): string | null 
 
 function requireReplicaId(value: string, label: string): string {
   if (!/^(?!0{16}$)[0-9a-f]{16}$/.test(value)) {
-    throw wireError(
+    throw protocolError(
       "invalid_identifier",
       `${label} must be 16 lowercase nonzero hexadecimal digits`,
     );
@@ -755,42 +757,35 @@ function requireReplicaId(value: string, label: string): string {
 
 function requireSha256(value: string, label: string): string {
   if (!SHA256_PATTERN.test(value))
-    throw wireError("invalid_hash", `${label} must be 64 lowercase hex characters`);
+    throw protocolError("invalid_hash", `${label} must be 64 lowercase hex characters`);
   return value;
 }
 
 function requireErrorCode(value: string): string {
   if (!/^[a-z][a-z0-9_]{0,127}$/.test(value))
-    throw wireError("invalid_error", "invalid worker error code");
+    throw protocolError("invalid_error", "invalid worker error code");
   return value;
 }
 
 function requireBoundedString(value: string, label: string, maximumBytes: number): string {
   if (typeof value !== "string" || value.length === 0)
-    throw wireError("invalid_string", `${label} is empty`);
+    throw protocolError("invalid_string", `${label} is empty`);
   if (new TextEncoder().encode(value).byteLength > maximumBytes) {
-    throw wireError("string_too_large", `${label} exceeds its byte limit`);
+    throw protocolError("string_too_large", `${label} exceeds its byte limit`);
   }
   return value;
 }
 
 function positiveSafeInteger(value: number, label: string): number {
   if (!Number.isSafeInteger(value) || value <= 0)
-    throw wireError("invalid_number", `${label} must be positive`);
-  return value;
-}
-
-function nonNegativeSafeInteger(value: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw wireError("invalid_number", `${label} must be a non-negative safe integer`);
-  }
+    throw protocolError("invalid_number", `${label} must be positive`);
   return value;
 }
 
 function decodeBoolean(value: number, label: string): boolean {
   if (value === 0) return false;
   if (value === 1) return true;
-  throw wireError("noncanonical", `${label} has an invalid boolean tag`);
+  throw protocolError("noncanonical", `${label} has an invalid boolean tag`);
 }
 
 function encodeSortedIdentifiers(
@@ -799,13 +794,13 @@ function encodeSortedIdentifiers(
   label: string,
 ): void {
   if (!Array.isArray(values) || values.length > 10_000) {
-    throw wireError("invalid_identifiers", `${label} exceeds its item limit`);
+    throw protocolError("invalid_identifiers", `${label} exceeds its item limit`);
   }
   let previous = "";
   for (let index = 0; index < values.length; index += 1) {
     const value = requireIdentifier(values[index]!, `${label}[${index}]`);
     if (index > 0 && previous >= value) {
-      throw wireError("noncanonical", `${label} must be unique and code-unit sorted`);
+      throw protocolError("noncanonical", `${label} must be unique and code-unit sorted`);
     }
     writer.string(value, MAX_ID_BYTES);
     previous = value;
@@ -817,26 +812,18 @@ function decodeSortedIdentifiers(
   count: number,
   label: string,
 ): readonly string[] {
-  if (count > 10_000) throw wireError("invalid_identifiers", `${label} exceeds its item limit`);
+  if (count > 10_000) throw protocolError("invalid_identifiers", `${label} exceeds its item limit`);
   const values: string[] = [];
   let previous = "";
   for (let index = 0; index < count; index += 1) {
     const value = requireIdentifier(reader.string(MAX_ID_BYTES), `${label}[${index}]`);
     if (index > 0 && previous >= value) {
-      throw wireError("noncanonical", `${label} must be unique and code-unit sorted`);
+      throw protocolError("noncanonical", `${label} must be unique and code-unit sorted`);
     }
     values.push(value);
     previous = value;
   }
   return Object.freeze(values);
-}
-
-function wireError(code: string, message: string, cause?: unknown): ArtifactWorkerProtocolError {
-  return new ArtifactWorkerProtocolError(
-    code,
-    message,
-    cause === undefined ? undefined : { cause },
-  );
 }
 
 function validateInitializeLimits(input: ArtifactWorkerInitializeInput): void {
@@ -847,7 +834,7 @@ function validateInitializeLimits(input: ArtifactWorkerInitializeInput): void {
     [input.commandVersion, "commandVersion"],
   ] as const) {
     positiveSafeInteger(value, label);
-    if (value > 65_535) throw wireError("invalid_version", `${label} exceeds uint16`);
+    if (value > 65_535) throw protocolError("invalid_version", `${label} exceeds uint16`);
   }
   const limits = [
     [input.maximumSnapshotBytes, HARD_MAX_SNAPSHOT_BYTES, "maximumSnapshotBytes"],
@@ -865,6 +852,6 @@ function validateInitializeLimits(input: ArtifactWorkerInitializeInput): void {
   for (const [value, maximum, label] of limits) {
     positiveSafeInteger(value, label);
     if (value > maximum)
-      throw wireError("invalid_limit", `${label} exceeds the hard safety ceiling`);
+      throw protocolError("invalid_limit", `${label} exceeds the hard safety ceiling`);
   }
 }

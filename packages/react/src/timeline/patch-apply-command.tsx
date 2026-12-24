@@ -4,13 +4,9 @@ import { useState } from "react";
 import { copyPendingTextToClipboard } from "../lib/clipboard";
 import type { RetainedArtifactLoader } from "./registry";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { shellQuote } from "@opengeni/contracts/values";
 
 export { isPatchFilename } from "./presented-image";
-
-/** POSIX single-quote one argument so the URL reaches curl unchanged. */
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
-}
 
 /** One command that downloads this patch and applies it in the current folder. */
 export function patchApplyCommand(t: OpenGeniText, url: string): string {

@@ -7,7 +7,6 @@ import {
   failure,
   firstParty,
   inWorkspace,
-  json,
   listWorkspaces,
   passthrough,
   resolveNamed,
@@ -28,6 +27,7 @@ import {
   WorkspaceOnlyInput,
   WorkspaceUseInput,
 } from "./inputs";
+import { json } from "../organization-mcp/results";
 
 function chatUrl(context: OrganizationActionContext, workspaceId: string, sessionId: string) {
   return new URL(`/workspaces/${workspaceId}/sessions/${sessionId}`, webOrigin(context)).href;

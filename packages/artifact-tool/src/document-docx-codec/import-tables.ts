@@ -12,7 +12,7 @@ import {
   mapImportedRunStyle,
   resolveImportedStyle,
 } from "./import-styles";
-import { normalizeHex } from "./values";
+import { normalizeHex } from "../document/validation";
 
 export function importedTable(
   source: ImportedTable,

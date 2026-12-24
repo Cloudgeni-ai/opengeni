@@ -5,8 +5,8 @@ import { ChannelAUnavailableError, ChannelAValidationError } from "./errors";
 import { NUL } from "./framing";
 import { ChannelAGit } from "./git";
 import { MAC_HOME_GUARD_DETECT } from "./mac-home";
-import { shellQuote } from "./shell-functions";
 import { assertSafeRelPathOrRoot } from "./workspace-paths";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /** Raw ripgrep stdout kept on the box before encoding. */
 export const CODE_SEARCH_RG_MAX_BYTES = 64 * 1024 * 1024;

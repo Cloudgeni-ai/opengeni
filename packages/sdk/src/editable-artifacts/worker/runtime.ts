@@ -53,6 +53,8 @@ import {
   type ArtifactWorkerAuthorPendingInput,
   type ArtifactWorkerInitializeInput,
 } from "./wire-codec";
+import { equalBytes, sameStringList } from "@opengeni/contracts/values";
+import { causalFrontiersEqual } from "../causal-frontier";
 
 export type ArtifactWorkerMessageEvent = { data: unknown };
 
@@ -296,7 +298,7 @@ export class ArtifactWorkerRuntime {
       initialization.maximumSnapshotBytes,
       "canonical snapshot",
     );
-    if (!bytesEqual(canonical, ownedBytes)) {
+    if (!equalBytes(canonical, ownedBytes)) {
       throw runtimeError(
         "noncanonical_snapshot",
         "server snapshot bytes are not canonical; refusing to persist a different model",
@@ -417,7 +419,7 @@ export class ArtifactWorkerRuntime {
     );
     await this.validatePending(pending);
     const keys = pending.map(pendingKey);
-    if (arraysEqual(keys, this.pendingKeys)) {
+    if (sameStringList(keys, this.pendingKeys)) {
       this.respond(frame.requestId, encodeProjectionResponse(this.blockedPending));
       return;
     }
@@ -632,7 +634,7 @@ export class ArtifactWorkerRuntime {
         );
         const intent = decodeEditableArtifactMutationIntent(summary.intentBytes);
         const nativeReceipt = nextConfirmed.applyCommands(intent.commandBytes);
-        if (!bytesEqual(nativeReceipt, summary.nativeReceiptBytes)) {
+        if (!equalBytes(nativeReceipt, summary.nativeReceiptBytes)) {
           throw runtimeError(
             "kernel_diverged",
             "WASM native receipt differs from the exact durable OGAST receipt",
@@ -999,7 +1001,7 @@ function verifyCanonicalPendingIntent(transaction: EditableArtifactPendingTransa
   }
   if (
     expected.requestHash !== transaction.requestHash ||
-    !bytesEqual(expected.bytes, transaction.intentBytes)
+    !equalBytes(expected.bytes, transaction.intentBytes)
   ) {
     throw runtimeError(
       "intent_mismatch",
@@ -1102,26 +1104,13 @@ function assertCommittedEnvelopeMatchesOuter(
     summary.transactionId !== transaction.transactionId ||
     summary.priorStateHash !== transaction.priorStateHash ||
     summary.stateHash !== transaction.stateHash ||
-    !frontiersEqual(summary.resultingCausalFrontier, transaction.causalFrontier)
+    !causalFrontiersEqual(summary.resultingCausalFrontier, transaction.causalFrontier)
   ) {
     throw runtimeError(
       "committed_metadata_mismatch",
       "outer committed metadata disagrees with its exact OGACO002 envelope",
     );
   }
-}
-
-function frontiersEqual(
-  left: readonly Readonly<{ replicaId: string; counter: number }>[],
-  right: EditableArtifactCausalFrontier,
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every(
-      (entry, index) =>
-        entry.replicaId === right[index]?.replicaId && entry.counter === right[index]?.counter,
-    )
-  );
 }
 
 function canonicalMutationIntent(
@@ -1166,18 +1155,6 @@ function requireBytesWithin(bytes: Uint8Array, maximum: number, label: string): 
 
 function pendingKey(transaction: EditableArtifactPendingTransaction): string {
   return `${transaction.clientTransactionId}\0${transaction.requestHash}`;
-}
-
-function arraysEqual(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
-}
-
-function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.byteLength !== right.byteLength) return false;
-  for (let index = 0; index < left.byteLength; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
 }
 
 function requireFrontierAdvance(

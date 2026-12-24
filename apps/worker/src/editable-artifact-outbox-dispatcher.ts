@@ -9,6 +9,7 @@ import {
   type EditableArtifactOutboxDispatcherStorePort,
   type EditableArtifactLiveOutboxRecord,
 } from "@opengeni/core";
+import { assertDatabaseUrl } from "@opengeni/config";
 import {
   PostgresEditableArtifactStore,
   createDb,
@@ -28,6 +29,7 @@ import {
   settleReadinessCheck,
   type ReadinessCheckResult,
 } from "./readiness-checks";
+import { describeRole } from "./editable-artifact-environment";
 
 export const EDITABLE_ARTIFACT_OUTBOX_DISPATCHER_DATABASE_ROLE =
   "opengeni_artifact_outbox_dispatcher";
@@ -270,10 +272,6 @@ export async function assertDedicatedOutboxDispatcherDatabaseRole(db: Database):
 
 const MAX_REPORTED_RELATIONS = 5;
 
-function describeRole(value: unknown): string {
-  return typeof value === "string" && value.length > 0 ? value : "unknown";
-}
-
 function textArray(value: unknown): string[] | null {
   // Anything other than a decoded text[] fails closed as "could not be verified".
   return Array.isArray(value) && value.every((item) => typeof item === "string")
@@ -300,11 +298,13 @@ export function dedicatedDispatcherDatabaseUrl(raw: string): string {
   if (typeof raw !== "string" || raw.length > 8_192 || raw.trim() !== raw) {
     throw new TypeError(`${EDITABLE_ARTIFACT_OUTBOX_DATABASE_URL_ENV} is malformed`);
   }
+  assertDatabaseUrl(raw, EDITABLE_ARTIFACT_OUTBOX_DATABASE_URL_ENV);
   let url: URL;
   try {
     url = new URL(raw);
-  } catch (cause) {
-    throw new TypeError(`${EDITABLE_ARTIFACT_OUTBOX_DATABASE_URL_ENV} is malformed`, { cause });
+  } catch {
+    // The parser's own error repeats the URL, password included.
+    throw new TypeError(`${EDITABLE_ARTIFACT_OUTBOX_DATABASE_URL_ENV} is malformed`);
   }
   if (
     (url.protocol !== "postgres:" && url.protocol !== "postgresql:") ||

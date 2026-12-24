@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { parseIntegrationsOauthClientsJson, type Settings } from "@opengeni/config";
+import { nonEmptyText } from "@opengeni/contracts/values";
 
 /**
  * The OAuth client a connection refreshes with (docs/remote-mcp-credentials.md,
@@ -271,10 +272,6 @@ export function operatorOAuthClient(settings: Settings, key: string): OperatorOA
   );
 }
 
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
 function sameSecret(left: string, right: string): boolean {
   const a = Buffer.from(left);
   const b = Buffer.from(right);
@@ -286,30 +283,30 @@ export function parseConnectionOAuthClient(value: unknown): ConnectionOAuthClien
   const record = value as Record<string, unknown>;
   if (record.source === "connection") {
     return ownConnectionOAuthClient({
-      clientId: stringValue(record.clientId),
-      tokenEndpoint: stringValue(record.tokenEndpoint),
+      clientId: nonEmptyText(record.clientId),
+      tokenEndpoint: nonEmptyText(record.tokenEndpoint),
     });
   }
   if (record.source === "custom_api_app") {
-    const providerDomain = stringValue(record.providerDomain);
-    const clientId = stringValue(record.clientId);
-    const tokenEndpoint = stringValue(record.tokenEndpoint);
+    const providerDomain = nonEmptyText(record.providerDomain);
+    const clientId = nonEmptyText(record.clientId);
+    const tokenEndpoint = nonEmptyText(record.tokenEndpoint);
     // A binding without a generation still names the app, and matches no
     // live one, so its refresh fails closed instead of falling back to the
     // connection's own client.
     return providerDomain && clientId && tokenEndpoint
       ? customApiAppConnectionOAuthClient({
           providerDomain,
-          appGeneration: stringValue(record.appGeneration) ?? "",
+          appGeneration: nonEmptyText(record.appGeneration) ?? "",
           clientId,
           tokenEndpoint,
         })
       : null;
   }
   if (record.source !== "operator") return null;
-  const key = stringValue(record.key);
-  const clientId = stringValue(record.clientId);
-  const tokenEndpoint = stringValue(record.tokenEndpoint);
+  const key = nonEmptyText(record.key);
+  const clientId = nonEmptyText(record.clientId);
+  const tokenEndpoint = nonEmptyText(record.tokenEndpoint);
   return key && clientId && tokenEndpoint
     ? { source: "operator", key, clientId, tokenEndpoint }
     : null;
@@ -339,15 +336,15 @@ export function storedOAuthClientValues(
   metadata: Record<string, unknown> = {},
 ): StoredOAuthClientValues {
   const clientId =
-    stringValue(credential.client_id) ??
-    stringValue(metadata.clientId) ??
-    stringValue(metadata.client_id);
-  const clientSecret = stringValue(credential.client_secret);
-  const tokenEndpointAuthMethod = stringValue(credential.token_endpoint_auth_method);
+    nonEmptyText(credential.client_id) ??
+    nonEmptyText(metadata.clientId) ??
+    nonEmptyText(metadata.client_id);
+  const clientSecret = nonEmptyText(credential.client_secret);
+  const tokenEndpointAuthMethod = nonEmptyText(credential.token_endpoint_auth_method);
   const tokenEndpoint =
-    stringValue(credential.token_endpoint) ??
-    stringValue(metadata.tokenEndpoint) ??
-    stringValue(metadata.token_endpoint);
+    nonEmptyText(credential.token_endpoint) ??
+    nonEmptyText(metadata.tokenEndpoint) ??
+    nonEmptyText(metadata.token_endpoint);
   return {
     ...(clientId ? { clientId } : {}),
     ...(clientSecret ? { clientSecret } : {}),

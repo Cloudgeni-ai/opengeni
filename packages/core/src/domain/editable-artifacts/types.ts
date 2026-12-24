@@ -3,6 +3,7 @@ import type {
   EDITABLE_ARTIFACT_INTENT_VERSION,
 } from "@opengeni/contracts/editable-artifacts";
 import { EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES } from "@opengeni/contracts/editable-artifacts";
+import { compareCodeUnits, isStorableText } from "@opengeni/contracts/values";
 
 /**
  * Domain vocabulary for collaborative, editable Office-like artifacts.
@@ -154,12 +155,7 @@ export function editableArtifactScope(input: EditableArtifactScope): EditableArt
 }
 
 function boundedIdentity(value: string, label: string): string {
-  if (
-    value.length < 1 ||
-    value.length > 256 ||
-    value.trim() !== value ||
-    !isWellFormedPersistedText(value)
-  ) {
+  if (value.length < 1 || value.length > 256 || value.trim() !== value || !isStorableText(value)) {
     throw new TypeError(`${label} must contain 1-256 non-padding characters`);
   }
   return value;
@@ -172,28 +168,13 @@ function boundedActorIdentity(value: string, label: string): string {
     value.length > 256 ||
     byteLength > 1_024 ||
     value.trim() !== value ||
-    !isWellFormedPersistedText(value)
+    !isStorableText(value)
   ) {
     throw new TypeError(
       `${label} must contain 1-256 well-formed non-padding characters and at most 1024 UTF-8 bytes`,
     );
   }
   return value;
-}
-
-function isWellFormedPersistedText(value: string): boolean {
-  if (value.includes("\0")) return false;
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (!Number.isFinite(next) || next < 0xdc00 || next > 0xdfff) return false;
-      index += 1;
-    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-      return false;
-    }
-  }
-  return true;
 }
 
 export type EditableArtifactModality = "spreadsheet" | "presentation" | "document";
@@ -815,14 +796,14 @@ export function assertIsoTimestamp(value: string, label: string): void {
 
 export function assertBoundedArtifactTitle(value: string): void {
   const bytes = new TextEncoder().encode(value).byteLength;
-  if (bytes < 1 || bytes > 512 || value.trim() !== value || !isWellFormedPersistedText(value)) {
+  if (bytes < 1 || bytes > 512 || value.trim() !== value || !isStorableText(value)) {
     throw new TypeError("artifact title must contain 1-512 UTF-8 bytes without padding");
   }
 }
 
 export function assertBoundedOpaqueReference(value: string, label: string): void {
   const bytes = new TextEncoder().encode(value).byteLength;
-  if (bytes < 1 || bytes > 1024 || value.trim() !== value || !isWellFormedPersistedText(value)) {
+  if (bytes < 1 || bytes > 1024 || value.trim() !== value || !isStorableText(value)) {
     throw new TypeError(`${label} must contain 1-1024 UTF-8 bytes without padding`);
   }
 }
@@ -836,15 +817,10 @@ export function assertBoundedKernelVersion(value: unknown): asserts value is str
     bytes < 1 ||
     bytes > EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES ||
     value.trim() !== value ||
-    !isWellFormedPersistedText(value)
+    !isStorableText(value)
   ) {
     throw new TypeError(
       `kernel version must contain 1-${EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES} well-formed UTF-8 bytes without padding`,
     );
   }
-}
-
-/** Locale-independent ordering used by every canonical wire/hash projection. */
-export function compareCodeUnits(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
 }

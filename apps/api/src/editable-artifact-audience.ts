@@ -4,6 +4,7 @@ import {
   resolveNewArtifactAudience,
   siteViewerForGrant,
   type AccessDeps,
+  projectSourceSessionId,
 } from "@opengeni/core";
 import type {
   EditableArtifactAudienceResolver,
@@ -52,14 +53,6 @@ export type EditableArtifactAudiencePort = Readonly<{
   ): Promise<PersistedEditableArtifactAudience>;
 }>;
 
-/** The chat an exact agent attempt works in; null for people, keys and services. */
-export function editableArtifactSourceSessionId(grant: AccessGrant): string | null {
-  const sessionId = grant.metadata?.["sessionId"];
-  return grant.principalKind === "agent_attempt" && typeof sessionId === "string"
-    ? sessionId
-    : null;
-}
-
 /**
  * The person who may change an artifact's audience from this request: a
  * signed-in person, never an agent, key or service.
@@ -86,7 +79,7 @@ export function postgresEditableArtifactAudiences(
             requested: options.requested,
             sourceSessionId:
               options.sourceSessionId === undefined
-                ? editableArtifactSourceSessionId(grant)
+                ? projectSourceSessionId(grant)
                 : options.sourceSessionId,
             sourcePrivate,
             noun: modality,

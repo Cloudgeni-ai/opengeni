@@ -5,13 +5,13 @@ import {
   type WebhookEventAdapter,
   WebhookFormat,
   currentWebhookAdapter,
-  stableJson,
 } from "@opengeni/contracts";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { createHash, createHmac } from "node:crypto";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
 import { type EventStatusReason, statusReasonFields, storedStatusReason } from "./status";
+import { stableJson } from "@opengeni/contracts/values";
 
 // Migration 0929. Event sources deliver into a workspace; each raw delivery is
 // stored, verified and deduplicated, then normalized into events. Matching an

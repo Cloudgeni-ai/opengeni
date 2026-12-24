@@ -9,6 +9,7 @@ import {
 } from "@opengeni/contracts";
 import { messageFingerprint, turnExecutionTelemetryKey } from "@opengeni/observability";
 import { SITE_GATEWAY_REFUSAL_REASONS } from "../site-publishing/gateway-signature";
+import { decodedUriComponent } from "@opengeni/contracts/values";
 
 /**
  * Bounded, content-free classification of a rejected (4xx/5xx) API response,
@@ -159,17 +160,9 @@ export function rejectedTargetTelemetryKey(pathname: string): string {
 export function rejectedWorkspaceTelemetryKey(workspaceId: string): string {
   return `wsk_${createHash("sha256")
     .update("opengeni:rejected-workspace-telemetry:v1\0")
-    .update(decodePathSegment(workspaceId).toLowerCase())
+    .update(decodedUriComponent(workspaceId).toLowerCase())
     .digest("hex")
     .slice(0, 32)}`;
-}
-
-function decodePathSegment(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 }
 
 /**

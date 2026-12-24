@@ -34,6 +34,8 @@ import type {
 import { ComputerNativeClient } from "./computer-native-client";
 import { UnsettledCleanupError } from "./cleanup-error";
 import { ComputerCursorIdentity } from "@opengeni/contracts";
+import { isUuid } from "@opengeni/contracts/values";
+import { boundedPositiveInteger } from "./supervisor/values";
 
 const DEFAULT_MAX_SESSIONS = 64;
 
@@ -760,15 +762,6 @@ function validateEnvironment(input: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 function boundedOpaque(value: string, label: string): string {
   if (!/^[^\u0000-\u001f\u007f]{1,512}$/u.test(value)) throw new Error(`${label} is invalid`);
   return value;
-}
-
-function boundedPositiveInteger(value: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${label} must be positive`);
-  return value;
-}
-
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
 }
 
 /**

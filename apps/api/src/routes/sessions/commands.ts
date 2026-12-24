@@ -9,7 +9,6 @@ import {
   VAULT_ERROR_HTTP_STATUS,
   type VaultApiError,
   WORKSPACE_CONTROL_ACTOR_MAX_BYTES,
-  workspaceControlUtf8Bytes,
 } from "@opengeni/contracts";
 import {
   SessionAuthorizationDeniedError,
@@ -63,6 +62,7 @@ import { withOptionalSiteCommandOrigin } from "../../site-session-origin";
 import { requireAiProcessingConsent } from "../ai-processing-consent";
 import { commandConflictResponse, sessionAuthorizationHttpError } from "./http-responses";
 import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
+import { utf8ByteLength } from "@opengeni/contracts/values";
 
 /**
  * Bounded responder kind recorded on a child's requires-action resolution
@@ -116,7 +116,7 @@ export function registerSessionCommandRoutes(
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/control", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
-    if (workspaceControlUtf8Bytes(grant.subjectId) > WORKSPACE_CONTROL_ACTOR_MAX_BYTES) {
+    if (utf8ByteLength(grant.subjectId) > WORKSPACE_CONTROL_ACTOR_MAX_BYTES) {
       throw new HTTPException(400, {
         message: "workspace-control actor is too large",
       });

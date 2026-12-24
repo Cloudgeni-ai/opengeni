@@ -29,6 +29,7 @@
 import { MODEL_TOOL_OUTPUT_OVERSIZED_IMAGE_CARD_DATA_URL } from "./oversized-image-card";
 import { RetainedArtifactMetadataSchema } from "@opengeni/contracts";
 import { preservesReplayStatus, type ReplayStatusItemType } from "./replay-status";
+import { isUtf8ContinuationByte } from "@opengeni/contracts/values";
 
 export { MODEL_TOOL_OUTPUT_OVERSIZED_IMAGE_CARD_DATA_URL } from "./oversized-image-card";
 
@@ -246,10 +247,6 @@ export function truncateMiddleWithTokenBudget(value: string, maxTokens: number):
   const removedBytes = Math.max(0, valueBytes - maxBytes);
   const removedTokens = Math.ceil(removedBytes / APPROX_BYTES_PER_TOKEN);
   return `${left}…${removedTokens} tokens truncated…${right}`;
-}
-
-function isUtf8ContinuationByte(value: number): boolean {
-  return (value & 0xc0) === 0x80;
 }
 
 /**

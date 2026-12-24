@@ -1,4 +1,5 @@
 import type { EditableArtifactPendingTransaction } from "../types";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 export function orderPendingTransactions(
   transactions: EditableArtifactPendingTransaction[],
@@ -67,10 +68,6 @@ function comparePendingStable(
   }
   if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1;
   return compareCodeUnits(left.clientTransactionId, right.clientTransactionId);
-}
-
-export function compareCodeUnits(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function insertSorted<T>(values: T[], value: T, compare: (left: T, right: T) => number): void {

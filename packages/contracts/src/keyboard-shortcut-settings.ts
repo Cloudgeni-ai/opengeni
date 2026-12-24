@@ -8,6 +8,8 @@
  * it; the request and response schemas are in `./keyboard-shortcuts`.
  */
 
+import { recordOrNull } from "./values";
+
 export const KEYBOARD_SHORTCUT_PLATFORMS = ["mac", "other"] as const;
 export type KeyboardShortcutPlatform = (typeof KEYBOARD_SHORTCUT_PLATFORMS)[number];
 
@@ -41,14 +43,8 @@ export const MAX_KEYBOARD_SHORTCUT_KEYS = 2;
 
 const MODIFIERS = ["mod", "shift", "alt", "control"] as const;
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function parseKey(value: unknown): KeyboardShortcutKey | null {
-  const input = record(value);
+  const input = recordOrNull(value);
   if (!input || typeof input.code !== "string") return null;
   if (!KEYBOARD_SHORTCUT_CODE_PATTERN.test(input.code)) return null;
   const key: KeyboardShortcutKey = { code: input.code };
@@ -62,7 +58,7 @@ function parseKey(value: unknown): KeyboardShortcutKey | null {
 function parsePlatform(value: unknown): PlatformKeyboardShortcuts {
   const shortcuts: Record<string, KeyboardShortcutKey[]> = {};
   let count = 0;
-  for (const [id, keys] of Object.entries(record(value) ?? {})) {
+  for (const [id, keys] of Object.entries(recordOrNull(value) ?? {})) {
     if (!KEYBOARD_SHORTCUT_ACTION_PATTERN.test(id) || !Array.isArray(keys)) continue;
     const parsed = keys.flatMap((key) => parseKey(key) ?? []).slice(0, MAX_KEYBOARD_SHORTCUT_KEYS);
     // Keys this release can't read are left out; the action then keeps its standard ones.
@@ -75,6 +71,6 @@ function parsePlatform(value: unknown): PlatformKeyboardShortcuts {
 
 /** Reads stored shortcuts leniently: what another release saved and this one can't read is left out. */
 export function parseKeyboardShortcutSettings(value: unknown): KeyboardShortcutSettings {
-  const input = record(value);
+  const input = recordOrNull(value);
   return { mac: parsePlatform(input?.mac), other: parsePlatform(input?.other) };
 }

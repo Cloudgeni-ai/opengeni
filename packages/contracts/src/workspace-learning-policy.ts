@@ -1,6 +1,7 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
+import { normalizeStableKey } from "./values";
 
 export const WORKSPACE_LEARNING_POLICY_MAX_SOURCE_OVERRIDES = 256;
 export const WORKSPACE_LEARNING_POLICY_SOURCE_KIND_MAX_CHARS = 96;
@@ -16,13 +17,9 @@ export const WorkspaceLearningOverrideMode = /* @__PURE__ */ defineSchema(() =>
 );
 export type WorkspaceLearningOverrideMode = z.infer<typeof WorkspaceLearningOverrideMode>;
 
-export function normalizeWorkspaceLearningSourceKind(value: string): string {
-  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, "-").replace(/-+/g, "-");
-}
-
 export const WorkspaceLearningSourceKind = /* @__PURE__ */ defineSchema(() =>
   primitives.string
-    .transform(normalizeWorkspaceLearningSourceKind)
+    .transform(normalizeStableKey)
     .pipe(
       primitives.nonEmptyString
         .max(WORKSPACE_LEARNING_POLICY_SOURCE_KIND_MAX_CHARS)

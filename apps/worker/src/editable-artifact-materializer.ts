@@ -1355,11 +1355,11 @@ function isAbortError(error: unknown): boolean {
     : error instanceof Error && error.name === "AbortError";
 }
 
-function throwIfAborted(signal: AbortSignal): void {
+export function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) throw signal.reason ?? abortError();
 }
 
-function abortError(): DOMException {
+export function abortError(): DOMException {
   return new DOMException("Operation aborted", "AbortError");
 }
 

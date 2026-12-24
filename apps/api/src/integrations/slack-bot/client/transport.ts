@@ -27,9 +27,9 @@ import {
   safeFailureCode,
   slackApiFetchWithHeaders,
   slackHistoryRateLimited,
-  slackRecord,
 } from "../api";
 import { assertSlackPrivateTaskRecipient, projectChannel } from "../projections";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 export const MAX_HISTORY_PAGE = 100;
 
@@ -143,6 +143,7 @@ export class SlackBotTransport {
     authority: SlackCallAuthority,
     method: string,
     params: Record<string, string>,
+    beforeSend?: () => Promise<void>,
   ): Promise<SlackPayload> {
     let providerRequestStarted = false;
     try {
@@ -153,8 +154,9 @@ export class SlackBotTransport {
       if (retryAfterSeconds > 0) {
         throw new SlackBotProviderError("rate_limited", retryAfterSeconds * 1_000);
       }
-      // Quota reservation is an await: recheck live authority after it, as the
-      // final await before each physical provider request.
+      await beforeSend?.();
+      // Quota reservation and beforeSend are awaits: recheck live authority
+      // after them, as the final await before each physical provider request.
       const headers = await this.headersForDestination(authority.operation, destination);
       providerRequestStarted = true;
       return (await slackApiFetchWithHeaders(this.fetchImpl, method, headers, params)).payload;
@@ -310,5 +312,5 @@ export class SlackBotTransport {
 }
 
 export function responseCursor(payload: SlackPayload): string | null {
-  return boundedSlackString(slackRecord(payload.response_metadata)?.next_cursor, 1_024) || null;
+  return boundedSlackString(recordOrNull(payload.response_metadata)?.next_cursor, 1_024) || null;
 }

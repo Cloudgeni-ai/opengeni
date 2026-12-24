@@ -41,6 +41,7 @@ import {
   backgroundCommandWakeSender,
   managedSessionGroupBackend,
   managedSessionGroupOs,
+  routingEnabled,
 } from "@opengeni/core";
 import { mergeResourceRefs } from "../common";
 import {
@@ -51,11 +52,10 @@ import {
 } from "../environment";
 import { rigProviderImageSourceImage } from "@opengeni/core";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
-import type { currentActivityContext } from "../streaming";
 import { createFreshSandboxReadinessReplacementBudget } from "../../sandbox-resume/readiness";
 import { resumeBoxForTurn } from "../../sandbox-resume/resume";
 import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
-import { wrapTurnBoxWithRouting, routingEnabled } from "../../sandbox-routing/wrap-turn-box";
+import { wrapTurnBoxWithRouting } from "../../sandbox-routing/wrap-turn-box";
 import { wrapLazyTurnBoxWithRouting } from "../../sandbox-routing/wrap-lazy-turn-box";
 import { agentBackgroundCommandDeps } from "../../sandbox-routing";
 import { establishSelfhostedTurnSession } from "../../sandbox-routing/selfhosted-session";
@@ -109,6 +109,7 @@ import {
 } from "./sandbox-setup-agent-failure";
 import { sandboxStartupPhaseObserver } from "./sandbox-startup-phase";
 import { errorMessage } from "@opengeni/contracts/values";
+import { currentActivityContext } from "../activity-context";
 
 export type SandboxRouteDeps = {
   input: RunAgentTurnInput;

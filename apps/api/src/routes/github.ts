@@ -85,7 +85,10 @@ import {
   requireLegacyOAuthActor,
 } from "../connection-ownership";
 import { workspaceIntegrationsPathForUntrusted } from "../integrations/oauth-client/state";
-import { listPersonalGitHubConnections } from "../integrations/personal-github";
+import {
+  listPersonalGitHubConnections,
+  canonicalPersonalGitHubConnection,
+} from "../integrations/personal-github";
 import {
   integrationCommitGrant,
   type IntegrationCommitGrant,
@@ -262,7 +265,7 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
         subjectId: grant.subjectId,
       }),
     ]);
-    const personalConnection = canonicalPersonalGitHubPolicyConnection(personalConnections);
+    const personalConnection = canonicalPersonalGitHubConnection(personalConnections);
     const actors = [
       ...installations.map(githubAppActionPolicyActor),
       ...(personalConnection
@@ -1013,25 +1016,6 @@ function githubInstallationSettingsUrl(installation: {
     );
   }
   return new URL(`https://github.com/settings/installations/${installation.installationId}`);
-}
-
-function canonicalPersonalGitHubPolicyConnection<
-  T extends { id: string; status: string; updatedAt: string },
->(connections: T[]): T | null {
-  const statusRank: Record<string, number> = {
-    active: 0,
-    needs_reauth: 1,
-    error: 2,
-    revoked: 3,
-  };
-  return (
-    [...connections].sort((left, right) => {
-      const rank = (statusRank[left.status] ?? 4) - (statusRank[right.status] ?? 4);
-      if (rank !== 0) return rank;
-      const updated = right.updatedAt.localeCompare(left.updatedAt);
-      return updated !== 0 ? updated : right.id.localeCompare(left.id);
-    })[0] ?? null
-  );
 }
 
 function redirectToExactGitHubAuthorization(

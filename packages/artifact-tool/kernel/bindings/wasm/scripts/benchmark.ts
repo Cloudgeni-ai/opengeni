@@ -3,6 +3,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { encodeArtifactReplicaNamespace } from "../../../../src/runtime";
+import { checksum } from "../../../../src/checksum";
 
 const outputDirectory = resolve(Bun.argv[2] ?? "");
 if (!Bun.argv[2]) {
@@ -191,13 +192,4 @@ function encodeEnvelope(commandCount: number, payloads: readonly Uint8Array[]): 
 function writeStableId(view: DataView, offset: number, namespace: bigint, counter: bigint): void {
   view.setBigUint64(offset, counter, true);
   view.setBigUint64(offset + 8, namespace, true);
-}
-
-function checksum(bytes: Uint8Array): bigint {
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of bytes) {
-    hash ^= BigInt(byte);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-  }
-  return hash;
 }

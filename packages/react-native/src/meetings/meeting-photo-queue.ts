@@ -9,6 +9,7 @@
  * part free of native modules.
  */
 import type { RecordingImageMimeType } from "@opengeni/contracts";
+import { errorStatus } from "@opengeni/contracts/values";
 
 export type PendingMeetingPhoto = {
   imageId: string;
@@ -68,19 +69,14 @@ export class MeetingNotCreatedError extends Error {
 export function meetingPhotoGivenUp(error: unknown): boolean {
   // The SDK's error for an answer from file storage, not from the server.
   if ((error as { name?: unknown } | null)?.name === "StorageUploadError") return false;
-  return [400, 403, 404, 410, 422].includes(statusOf(error) ?? 0);
+  return [400, 403, 404, 410, 422].includes(errorStatus(error) ?? 0);
 }
 
 /** Whether a failure is about this photo only, so the others can still be sent. */
 function onlyThisPhoto(error: unknown): boolean {
   if (error instanceof MeetingNotCreatedError) return true;
-  const status = statusOf(error) ?? 0;
+  const status = errorStatus(error) ?? 0;
   return status >= 400 && status < 500 && ![401, 408, 425, 429].includes(status);
-}
-
-function statusOf(error: unknown): number | null {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === "number" ? status : null;
 }
 
 export function createMeetingPhotoQueue(storage: MeetingPhotoStorage): MeetingPhotoQueue {

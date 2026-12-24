@@ -15,7 +15,6 @@ import { createSiteContentScanner, siteHtmlUrls } from "../src/site-publishing/c
 import { createSiteEdgeSync } from "../src/site-publishing/edge-sync";
 import {
   sameSha256Hex,
-  sha256Hex,
   signSiteGatewayRequest,
   verifySiteGatewayRequest,
 } from "../src/site-publishing/gateway-signature";
@@ -60,6 +59,7 @@ import {
   signedInSiteViewerKind,
   siteGuestsAllowed,
 } from "../src/site-publishing/viewer";
+import { hexDigest } from "../src/digests";
 
 const CURRENT = "c".repeat(40);
 const PREVIOUS = "p".repeat(40);
@@ -106,7 +106,7 @@ describe("gateway signature", () => {
         clientIp: "203.0.113.9",
         human: false,
       },
-      bodySha256: sha256Hex(new TextEncoder().encode('{"a":1}')),
+      bodySha256: hexDigest(new TextEncoder().encode('{"a":1}')),
     });
     expect(verify(signed(PREVIOUS)).ok).toBe(true);
     expect(verify(signed(CURRENT, { human: true }))).toMatchObject({
@@ -131,7 +131,7 @@ describe("gateway signature", () => {
     expect(
       verify({
         ...signed(),
-        [SITE_GATEWAY_BODY_SHA256_HEADER]: sha256Hex(new TextEncoder().encode('{"a":2}')),
+        [SITE_GATEWAY_BODY_SHA256_HEADER]: hexDigest(new TextEncoder().encode('{"a":2}')),
       }),
     ).toMatchObject({ reason: "bad_signature" });
     expect(verify(signed(), { pathWithQuery: `${PATH}?x=1` })).toMatchObject({
@@ -162,7 +162,7 @@ describe("gateway signature", () => {
   test("requires the signed body hash header, as lowercase hex", () => {
     const headers = signed();
     const hash = headers[SITE_GATEWAY_BODY_SHA256_HEADER]!;
-    expect(hash).toBe(sha256Hex(new TextEncoder().encode('{"a":1}')));
+    expect(hash).toBe(hexDigest(new TextEncoder().encode('{"a":1}')));
     const withoutHash = { ...headers };
     delete withoutHash[SITE_GATEWAY_BODY_SHA256_HEADER];
     expect(verify(withoutHash)).toEqual({ ok: false, reason: "missing_headers" });
@@ -173,11 +173,11 @@ describe("gateway signature", () => {
       });
     // GET and HEAD sign the hash of the empty body.
     expect(signed(CURRENT, { body: "" })[SITE_GATEWAY_BODY_SHA256_HEADER]).toBe(
-      sha256Hex(new Uint8Array()),
+      hexDigest(new Uint8Array()),
     );
     // The body read afterwards is compared with the signed hash in constant time.
-    expect(sameSha256Hex(sha256Hex(new TextEncoder().encode('{"a":1}')), hash)).toBe(true);
-    expect(sameSha256Hex(sha256Hex(new TextEncoder().encode('{"a":2}')), hash)).toBe(false);
+    expect(sameSha256Hex(hexDigest(new TextEncoder().encode('{"a":1}')), hash)).toBe(true);
+    expect(sameSha256Hex(hexDigest(new TextEncoder().encode('{"a":2}')), hash)).toBe(false);
     expect(sameSha256Hex("", hash)).toBe(false);
   });
 

@@ -19,10 +19,8 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
-  availableSlackBotConnectionMetadata,
   findSlackBotUserLinkForSubject,
   getSlackAgentUpdateSettings,
-  listSlackInstallationBindings,
   saveSlackAgentUpdateSettings,
   type SlackAgentUpdateSettingsRecord,
 } from "@opengeni/db";
@@ -36,24 +34,7 @@ import {
   SlackAgentUpdatePreviewUnavailableError,
 } from "../integrations/slack-agent-updates";
 import { SlackBotProviderError } from "../integrations/slack-bot/api";
-
-/** The Slack installation a connection is, as seen from a workspace it is available in. */
-async function installationFor(
-  deps: ApiRouteDeps,
-  scope: { accountId: string; workspaceId: string },
-  connectionId: string,
-) {
-  const available = await availableSlackBotConnectionMetadata(deps.db, scope);
-  const connection = available.find(
-    (candidate) => candidate.id === connectionId && candidate.status === "active",
-  );
-  if (!connection) return null;
-  const home = { accountId: scope.accountId, workspaceId: connection.workspaceId };
-  const binding = (await listSlackInstallationBindings(deps.db, home)).find(
-    (candidate) => candidate.connectionId === connectionId && candidate.state === "active",
-  );
-  return binding ? { home, binding } : null;
-}
+import { slackAgentInstallationFor } from "../integrations/slack-agent-create";
 
 function unavailable(): ApiHttpError {
   return new ApiHttpError(409, {
@@ -110,7 +91,7 @@ export function registerSlackAgentUpdateRoutes(app: Hono, deps: ApiRouteDeps): v
     if (!/^[0-9a-f-]{36}$/iu.test(connectionId)) {
       throw new HTTPException(400, { message: "connectionId is required" });
     }
-    const installation = await installationFor(
+    const installation = await slackAgentInstallationFor(
       deps,
       { accountId: authorization.grant.accountId, workspaceId },
       connectionId,
@@ -129,7 +110,7 @@ export function registerSlackAgentUpdateRoutes(app: Hono, deps: ApiRouteDeps): v
     const payload = UpdateSlackAgentUpdateSettingsRequest.parse(
       await parseRequestJson(c, UpdateSlackAgentUpdateSettingsRequest),
     );
-    const installation = await installationFor(
+    const installation = await slackAgentInstallationFor(
       deps,
       { accountId: authorization.grant.accountId, workspaceId },
       payload.connectionId,
@@ -158,7 +139,7 @@ export function registerSlackAgentUpdateRoutes(app: Hono, deps: ApiRouteDeps): v
     const payload = SlackAgentUpdatePreviewRequest.parse(
       await parseRequestJson(c, SlackAgentUpdatePreviewRequest),
     );
-    const installation = await installationFor(
+    const installation = await slackAgentInstallationFor(
       deps,
       { accountId: authorization.grant.accountId, workspaceId },
       payload.connectionId,

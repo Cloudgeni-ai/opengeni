@@ -1,11 +1,10 @@
-import { createHash } from "node:crypto";
-
-import { stableJson } from "@opengeni/contracts";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 
 import type { Database } from "./database";
 import { effectiveCapabilityOwnerSql } from "./capability-components";
 import * as schema from "./schema";
+import { hexDigest } from "./digests";
+import { stableJson } from "@opengeni/contracts/values";
 
 export type IntegrationFacetBindingOwner = {
   kind: "direct" | "plugin" | "migration";
@@ -73,12 +72,12 @@ export function integrationBindingKey(
     return explicit;
   }
   if (!connectionId) return "default";
-  return `account-${sha256(`connection\0${connectionId}`).slice(0, 24)}`;
+  return `account-${hexDigest(`connection\0${connectionId}`).slice(0, 24)}`;
 }
 
 export function integrationRuntimeKey(baseServerId: string, bindingKey: string): string {
   assertBindingKey(bindingKey);
-  const suffix = sha256(`integration-instance\0${baseServerId}\0${bindingKey}`).slice(0, 16);
+  const suffix = hexDigest(`integration-instance\0${baseServerId}\0${bindingKey}`).slice(0, 16);
   const head = baseServerId.slice(0, 110).replace(/[^A-Za-z0-9._-]/g, "_");
   const runtimeKey = `${head}_${suffix}`;
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(runtimeKey)) {
@@ -536,8 +535,4 @@ function assertBindingKey(value: string): void {
   if (!/^[a-z0-9](?:[a-z0-9._/-]*[a-z0-9])?$/.test(value) || value.length > 128) {
     throw new Error("Integration instance key is invalid");
   }
-}
-
-function sha256(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
 }

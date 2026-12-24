@@ -34,10 +34,17 @@ handed a sandbox off could be given it back from the archive.
   and every place kept there already: two replicas cannot both give the
   last one. Placement on every replica counts it as taken. If no host has
   room by its last report, the sandbox is not asked to leave and wakes
-  where it is. The place is given up when the hand-off is refused or
-  cancelled, and shortly after the sandbox runs on its new host. If the
-  wake ends before the hand-off does, the place is kept for the next one,
-  for eleven minutes at most.
+  where it is.
+- **The place is the sandbox's, not one wake's.** It is kept for as long as
+  a wake may take and two minutes more, three minutes by default, and each
+  later wake of the sandbox prolongs it. A wake that fails, runs out of
+  time or loses its caller leaves it be: another wake may rely on it, or
+  the sandbox may have left already and have nowhere else to go. If nobody
+  comes back, the place lapses and another sandbox has it. It is given up
+  at once only when the owner refuses the hand-off or a wake cancels it, so
+  that the sandbox stays, and then only if no other wake prolonged it
+  since. It ends three seconds after the sandbox runs: its host's reports
+  count it by then.
 - **The owner makes it ready meanwhile.** From the first such refusal, or a
   drain that finds the sandbox in use, its host checkpoints it at once if
   its rules checkpoint it, and stores it with its programs as soon as it
@@ -48,13 +55,11 @@ handed a sandbox off could be given it back from the archive.
   store, and that wake waits. As in any hand-off, a wake cancels it after
   two minutes, and it runs where it is; the next such try is half an hour
   later.
-- **A sandbox nobody asks for any more is forgotten.** A host is not told
-  that it was undrained: the answer to its renewals could say so, but a
-  host refuses an answer with a field it does not know, and would then be
-  fenced after a rollback. A wake of a sandbox on a draining host asks for
-  it each time another host has room, so one not asked for in half an hour
-  is dropped at its next sleep, unless no sleep since then was used to
-  store it.
+- **A host taken back is told so.** The undrain, an operator's or the
+  leader's, asks the host to `stay`, and it forgets which sandboxes were to
+  leave. A mark that lapses by itself would be a second rule for the same
+  thing. A host that does not answer is taken back all the same; the
+  service logs it, and undraining it again tells it again.
 - **A restart does not end the programs of a sandbox between hosts.** One
   nobody owns and whose stored copy is whole is not stuck, only waiting for
   a host. Restarting it is refused as busy; its next wake brings its
@@ -98,8 +103,11 @@ handed a sandbox off could be given it back from the archive.
   resuming it, until it leaves.
 - The host keeps in memory alone which sandboxes are to leave. An agent
   that restarts is told again at the next wake, and the half hour starts
-  over. After an undrain, one still marked is stored at each sleep until it
-  is all stored once, for half an hour at most.
+  over.
+- Two cases leave a sandbox marked after an undrain: its host was not told,
+  or a wake through a replica that had not read the undrain yet (up to a
+  quarter of a second) asked for the sandbox just after. The host then
+  stores it at each sleep until all of it is stored once.
 - A host does not know of the places kept on it. It may use that room for a
   wake of a sandbox it holds, and then refuses the one on its way as full;
   that one goes to another host, or waits for room.

@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 import { scheduledTaskBlockerShownSql } from "./scheduled-task-blockers";
+import { isoTimestamp } from "./column-values";
 
 // Read-only views over scheduled_task_runs for list pages: each reads every
 // task it is asked about in one statement, with bounded LATERAL reads per task
@@ -40,18 +41,14 @@ type RunColumns = {
   error: string | null;
 };
 
-function iso(value: Date | string): string {
-  return new Date(value).toISOString();
-}
-
 function run(columns: RunColumns): ScheduledTaskRunSummaryRunRow | null {
   if (!columns.id || !columns.status || !columns.trigger_type || !columns.fired_at) return null;
   return {
     id: columns.id,
     status: columns.status,
     triggerType: columns.trigger_type,
-    firedAt: iso(columns.fired_at),
-    completedAt: columns.completed_at ? iso(columns.completed_at) : null,
+    firedAt: isoTimestamp(columns.fired_at),
+    completedAt: columns.completed_at ? isoTimestamp(columns.completed_at) : null,
     error: columns.error === null ? null : columns.error.slice(0, RUN_ERROR_MAX),
   };
 }

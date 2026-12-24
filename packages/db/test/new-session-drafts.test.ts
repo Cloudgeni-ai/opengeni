@@ -5,7 +5,6 @@ import type {
   ResourceRef,
   ToolRef,
 } from "@opengeni/contracts";
-import { stableJson } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { and, eq, sql } from "drizzle-orm";
 import { bigint, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
@@ -31,6 +30,7 @@ import {
 } from "../src/index";
 
 import * as schema from "../src/schema";
+import { stableJson } from "@opengeni/contracts/values";
 
 // Exact pre-0404 table shape. Using a separate Drizzle table object proves an
 // old binary neither selects nor writes the additive provenance columns.

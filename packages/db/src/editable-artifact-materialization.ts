@@ -3,6 +3,8 @@ import { EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES } from "@opengeni/contracts/
 import { sql, type SQL } from "drizzle-orm";
 
 import { rawRows, type Database } from "./database";
+import { utf8ByteLength } from "@opengeni/contracts/values";
+import { validateHash, validateStableId } from "./editable-artifacts/field-validation";
 
 /**
  * Database boundary for the global artifact materializer.
@@ -943,20 +945,6 @@ function validateUuid(value: unknown, label: string): string {
   return value;
 }
 
-function validateStableId(value: unknown, label: string): string {
-  if (typeof value !== "string" || !/^[0-9a-f]{32}$/.test(value) || /^0+$/.test(value)) {
-    throw new TypeError(`${label} must be fixed-width lowercase nonzero hexadecimal text`);
-  }
-  return value;
-}
-
-function validateHash(value: unknown, label: string): string {
-  if (typeof value !== "string" || !/^sha256:[0-9a-f]{64}$/.test(value)) {
-    throw new TypeError(`${label} must be a canonical SHA-256 digest`);
-  }
-  return value;
-}
-
 function validateOwner(value: unknown): string {
   return validateBoundedText(value, "materialization lease owner", 256);
 }
@@ -972,7 +960,7 @@ function validateDataSchema(value: unknown): string {
   if (
     typeof value !== "string" ||
     !/^[a-z_][a-z0-9_$]{0,62}$/.test(value) ||
-    utf8Length(value) > 63
+    utf8ByteLength(value) > 63
   ) {
     throw new TypeError("Materialization data schema must be an unquoted PostgreSQL identifier");
   }
@@ -985,7 +973,7 @@ function validateBoundedText(value: unknown, label: string, maxBytes: number): s
     value.length === 0 ||
     value !== value.trim() ||
     value.includes("\0") ||
-    utf8Length(value) > maxBytes
+    utf8ByteLength(value) > maxBytes
   ) {
     throw new TypeError(`${label} must be non-empty, trimmed, and at most ${maxBytes} UTF-8 bytes`);
   }
@@ -1171,10 +1159,6 @@ function validateDatabaseText(value: unknown, label: string, maxBytes: number): 
   } catch (error) {
     throw contractViolation(`Materialization row contains an invalid ${label}`, error);
   }
-}
-
-function utf8Length(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
 }
 
 function leaseFenced(): EditableArtifactMaterializationPersistenceError {

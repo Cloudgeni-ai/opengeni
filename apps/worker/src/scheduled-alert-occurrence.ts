@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 const MAX_SCHEDULED_TASK_ID_BYTES = 256;
 const MAX_STARTS_AT_BYTES = 256;
@@ -53,7 +54,7 @@ export function scheduledAlertOccurrenceIdentity(input: {
   const scheduledTaskId = boundedString(input.scheduledTaskId, MAX_SCHEDULED_TASK_ID_BYTES);
   if (!scheduledTaskId) return null;
 
-  const alert = record(input.metadata.alert);
+  const alert = recordOrNull(input.metadata.alert);
   if (!alert) return null;
 
   const status = alert.status;
@@ -87,12 +88,6 @@ export function scheduledAlertOccurrenceIdentity(input: {
     sessionCreateIdempotencyKey: `scheduled-alert-occurrence:v1:${digest}`,
     labels: Object.fromEntries(labels),
   };
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function boundedString(value: unknown, maxBytes: number): string | null {
@@ -148,7 +143,7 @@ function canonicalTimestamp(value: unknown): string | null {
 }
 
 function canonicalLabels(value: unknown): Array<readonly [string, string]> | null {
-  const labels = record(value);
+  const labels = recordOrNull(value);
   if (!labels) return null;
   const entries = Object.entries(labels);
   if (entries.length === 0 || entries.length > MAX_LABELS) return null;

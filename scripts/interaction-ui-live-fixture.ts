@@ -1,4 +1,5 @@
 import { OpenGeniClient } from "@opengeni/sdk";
+import { defaultWorkspace } from "./lib/workspace";
 
 export type InteractionUiFixture = {
   client: OpenGeniClient;
@@ -75,16 +76,6 @@ if (import.meta.main) {
   process.on("SIGINT", () => void stop());
   process.on("SIGTERM", () => void stop());
   await new Promise(() => undefined);
-}
-
-async function defaultWorkspace(apiUrl: string): Promise<string> {
-  const response = await fetch(new URL("/v1/access/me", apiUrl));
-  if (!response.ok) throw new Error(`access discovery returned ${response.status}`);
-  const value = (await response.json()) as { defaultWorkspaceId?: unknown };
-  if (typeof value.defaultWorkspaceId !== "string" || !value.defaultWorkspaceId) {
-    throw new Error("access discovery did not return a default workspace");
-  }
-  return value.defaultWorkspaceId;
 }
 
 function fixtureUrl(): string {

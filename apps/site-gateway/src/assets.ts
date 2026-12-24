@@ -9,6 +9,7 @@ import { applySecurityHeaders } from "./headers";
 import { UpstreamError } from "./host-map";
 import { signedApiRequest } from "./signing";
 import { siteCaller, type SiteContext } from "./site-context";
+import { etagMatches } from "./version";
 
 /** Files are never documents: opened directly, nothing in them runs or loads. */
 export const SITE_ASSET_CSP = "default-src 'none'; sandbox";
@@ -22,14 +23,6 @@ function notFound(site: SiteContext): Response {
   headers.set("Content-Type", "text/plain; charset=utf-8");
   headers.set("Cache-Control", "no-store");
   return new Response("Not found.\n", { status: 404, headers });
-}
-
-function etagMatches(header: string | null, etag: string): boolean {
-  if (!header) return false;
-  return header
-    .split(",")
-    .map((value) => value.trim().replace(/^W\//u, ""))
-    .some((value) => value === etag || value === "*");
 }
 
 /**

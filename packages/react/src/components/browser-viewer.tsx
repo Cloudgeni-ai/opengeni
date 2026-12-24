@@ -21,6 +21,7 @@ import { cn } from "../lib/cn";
 import {
   isInteractionControlUnavailable,
   isSourcePlacementChangedError,
+  isAttachedChromeGenerationLossError,
 } from "../lib/interaction-errors";
 import { useOpenGeniText } from "../messages/runtime";
 import { useEmbeddedBrowserInteraction } from "../session-context";
@@ -31,10 +32,7 @@ import { frameMatchesSelectedTarget } from "./browser-viewer/frames";
 import {
   BrowserNotice,
   attachedChromeGenerationLoss,
-  countInterventions,
   interventionTitle,
-  isAttachedChromeGenerationLossError,
-  isLiveBrowser,
 } from "./browser-viewer/labels";
 import { BrowserLaunchMenu } from "./browser-viewer/launch-menu";
 import {
@@ -57,6 +55,7 @@ import { BrowserViewport } from "./browser-viewer/viewport";
 import { InteractionInterventionBanner } from "./interaction-intervention-banner";
 import { TooltipProvider } from "./tooltip";
 import { browserViewerFrameLimit, useFitBrowserViewport } from "./use-fit-browser-viewport";
+import { countInterventions, isLiveBrowser } from "../lib/interaction-sessions";
 
 /**
  * Complete browser-native session surface: workspace discovery, agent relevance,

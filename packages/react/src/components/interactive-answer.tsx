@@ -32,6 +32,7 @@ import {
 import { cn } from "../lib/cn";
 import { useOpenGeniText } from "../messages/runtime";
 import { DecisionButton } from "./decision-card";
+import { urlHostLabel } from "@opengeni/contracts/values";
 
 /*
  * An agent's `opengeni-ui` answer: the options it found as cards or a table,
@@ -521,21 +522,13 @@ function OptionCard({
             onClick={(event) => event.stopPropagation()}
             className="relative z-10 mt-1 inline-flex w-fit items-center gap-1 rounded-og-sm text-og-xs font-medium text-og-fg-muted underline decoration-og-border-strong underline-offset-2 hover:text-og-fg hover:decoration-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/45"
           >
-            {hostLabel(item.url)}
+            {urlHostLabel(item.url)}
             <ArrowUpRightIcon aria-hidden="true" className="size-3" />
           </a>
         ) : null}
       </div>
     </Root>
   );
-}
-
-function hostLabel(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
 }
 
 /** Units drawn with every number; others go in the column header once. */

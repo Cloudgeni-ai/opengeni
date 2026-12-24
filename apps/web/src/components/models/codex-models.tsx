@@ -67,6 +67,7 @@ import { CODEX_EXTRA_CREDITS_DESCRIPTION, CodexCreditBalance } from "./codex-acc
 import { codexNoReadingLabel } from "./codex-overview-usage";
 import { OwnWhereItWorksSection } from "@opengeni/react/app/components/own-where-it-works";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
+import { ManagedNote } from "./managed-note";
 
 /* ----------------------------------------------------------------------------
    Codex on Settings > Models: the provider group (header with the pool-wide
@@ -953,11 +954,6 @@ export function CodexUsage({
       <CodexCreditBalance credits={credits} loading={codex.refreshingUsage && !live} />
     </>
   );
-}
-
-/** The one muted sentence on a read-only account: who can change it. */
-function ManagedNote({ children }: { children: ReactNode }) {
-  return <p className="m-0 pt-2 pb-6 text-sm leading-5 text-fg-muted">{children}</p>;
 }
 
 /** "Models <name> can serve", from the account page. */

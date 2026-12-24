@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { stableJson } from "@opengeni/contracts";
 
 import {
   comparableNewSessionDraftOptions,
   NEW_SESSION_DRAFT_OPTION_KEYS,
 } from "../src/new-session-drafts";
+import { stableJson } from "@opengeni/contracts/values";
 
 const same = (a: Record<string, unknown>, b: Record<string, unknown>) =>
   stableJson(comparableNewSessionDraftOptions(a)) ===

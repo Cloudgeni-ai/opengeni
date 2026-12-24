@@ -26,7 +26,10 @@ import {
 } from "@opengeni/codex";
 import { withCodexTokenDeadline } from "./codex-token-resolver";
 import { rawRows, withRlsContext, type Database } from "./database";
-import { setSubscriptionAdministrationSubject } from "./subscription-core/account-administrator";
+import {
+  resolveSubscriptionAdministration,
+  setSubscriptionAdministrationSubject,
+} from "./subscription-core/account-administrator";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-crypto";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
@@ -38,6 +41,7 @@ import {
   reserveSubscriptionCoreCodexAppsRequest,
   settleSubscriptionCoreCodexAppsRequest,
 } from "./subscription-core-codex-requests";
+import { isRlsRefusal } from "./subscription-core/operations";
 
 /** The designated core connection is no longer usable for Apps. */
 export class SubscriptionCoreCodexAppsUnavailableError extends CodexAppsCredentialUnavailable {
@@ -131,22 +135,17 @@ export type DesignateSubscriptionCoreCodexAppsResult =
   | { kind: "forbidden" }
   | { kind: "unavailable" };
 
-function isRlsRefusal(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  const causeCode = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
-  return code === "42501" || causeCode === "42501";
-}
-
 async function withAppsAdministration<T>(
   db: Database,
   input: { accountId: string; workspaceId: string; subjectId: string },
   fn: (tx: Database) => Promise<T>,
 ): Promise<T> {
+  const administration = await resolveSubscriptionAdministration(input);
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (tx) => {
-      await setSubscriptionAdministrationSubject(tx, input);
+      await setSubscriptionAdministrationSubject(tx, administration);
       // The same key the Apps request recheck holds, so a clear cannot commit
       // between that recheck and the request it authorizes.
       await tx.execute(

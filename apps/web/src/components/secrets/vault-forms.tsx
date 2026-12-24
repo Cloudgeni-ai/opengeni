@@ -19,6 +19,7 @@ import {
   type AvailabilityWorkspace,
 } from "./availability-editor";
 import { vaultErrorText } from "@opengeni/react/app/components/secrets/vault-model";
+import { causeOf } from "../../lib/error-cause";
 
 /* ----------------------------------------------------------------------------
    New vault (S5) and the vault's own small forms: Rename (one-field dialog)
@@ -33,10 +34,6 @@ function nameIssue(name: string): string | undefined {
   if (!isValidSecretName(trimmed))
     return "Names can't contain /, {, }, # or \\, or start with id:.";
   return undefined;
-}
-
-function causeOf(error: unknown): unknown {
-  return (error as { cause?: unknown } | null)?.cause ?? error;
 }
 
 export function NewVaultPage({

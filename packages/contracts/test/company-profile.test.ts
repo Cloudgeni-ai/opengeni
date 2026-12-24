@@ -3,12 +3,12 @@ import {
   CompanyProfileContent,
   CompanyProfileAgentPolicy,
   UpdateCompanyProfileAgentPolicyRequest,
-  normalizeCompanyProfileStableKey,
 } from "../src";
+import { normalizeStableKey } from "../src/values";
 
 describe("company-profile contracts", () => {
   test("normalizes stable keys and rejects duplicate or empty profiles", () => {
-    expect(normalizeCompanyProfileStableKey("  North Star  Platform ")).toBe("north-star-platform");
+    expect(normalizeStableKey("  North Star  Platform ")).toBe("north-star-platform");
     const profile = CompanyProfileContent.parse({
       identity: "CloudGeni builds Opengeni.",
       mission: "Make durable autonomous work dependable.",

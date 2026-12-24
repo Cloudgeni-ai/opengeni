@@ -8,6 +8,7 @@ import { HTTPException } from "hono/http-exception";
 import type { finishCapabilityAfterConnect } from "../connect-capability-finish";
 import type { OAuthStateBrowserBinding } from "../oauth-browser-binding";
 import type { OAuthProviderProfile } from "../oauth-profiles";
+import { nonEmptyText } from "@opengeni/contracts/values";
 
 export type OAuthClientDeps = {
   db: Database;
@@ -138,22 +139,8 @@ export function assertProfileOwnership(
     throw new HTTPException(422, { message: profile.requiredOwnership.message });
 }
 
-export function uniqueStrings(values: string[]): string[] {
-  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
-}
-
-export function stringArray(value: unknown): string[] {
-  return Array.isArray(value)
-    ? uniqueStrings(value.filter((entry): entry is string => typeof entry === "string"))
-    : [];
-}
-
-export function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
 export function requiredString(value: unknown, field: string): string {
-  const result = stringValue(value);
+  const result = nonEmptyText(value);
   if (!result) {
     throw new HTTPException(400, {
       message: `invalid OAuth state: missing ${field}`,

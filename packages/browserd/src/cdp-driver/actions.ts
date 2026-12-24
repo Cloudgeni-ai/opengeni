@@ -7,7 +7,7 @@ import {
   type BrowserObservation as BrowserObservationValue,
   browserActionDeadlineMs,
 } from "@opengeni/contracts";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, delay } from "@opengeni/contracts/values";
 import {
   InteractionControllerError,
   InteractionDefiniteDriverError,
@@ -42,7 +42,7 @@ import {
   keyEventPacer,
   materializeCommandSecrets,
 } from "./keys";
-import { DocumentMovedBeforeInputError, LOCATOR_WAIT_MS, delay } from "./limits";
+import { DocumentMovedBeforeInputError, LOCATOR_WAIT_MS } from "./limits";
 import { DialogOpenedSignal, browserTransportFailure, classifyActionFailure } from "./page-errors";
 import { PAGE_INPUT_ACTIONS, sameScale } from "./presented-frames";
 import { PAGE_SCROLL_FUNCTION, SCROLL_FUNCTION } from "./scrolling";

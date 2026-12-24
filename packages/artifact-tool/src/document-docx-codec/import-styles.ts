@@ -7,7 +7,8 @@ import type {
   ImportedStyle,
 } from "../document-docx-import";
 import { UnsupportedArtifactFeatureError } from "../errors";
-import { type ParagraphProjection, normalizeHex } from "./values";
+import { type ParagraphProjection } from "./values";
+import { normalizeHex } from "../document/validation";
 
 export type ParagraphProjectionMap = Map<string, ParagraphProjection[]>;
 

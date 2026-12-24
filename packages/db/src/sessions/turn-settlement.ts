@@ -12,7 +12,6 @@ import {
   approvalIdentifier,
   canonicalSkillReviewQuestion,
   goalContinuationFailedRationale,
-  stableJson,
   turnFailureRecoveryHint,
 } from "@opengeni/contracts";
 import { and, asc, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
@@ -62,16 +61,17 @@ import {
 } from "./child-outbox";
 import { supersedeChildResultsConsumedByCompletedAttemptTx } from "./child-results";
 import type { AppendEventInput } from "./event-append";
-import { mapEvent } from "./event-rows";
+import { mapEvent, sessionEventPayloadRecord } from "./event-rows";
 import { GOAL_CONTINUATION_FAILURE_LOOKBACK } from "./goals";
 import { approvalRunStateSaveViolation } from "./run-state";
 import { pendingSteerExists } from "./pending-steer";
-import { metadataWithoutTurnDispatchAttempt, sessionEventPayloadRecord } from "./turn-metadata";
+import { metadataWithoutTurnDispatchAttempt } from "./turn-metadata";
 import {
   type CanonicalTurnStartupMilestoneReceipt,
   canonicalTurnStartupMilestonesForInsertedEvents,
 } from "./turn-startup-milestones";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
+import { stableJson } from "@opengeni/contracts/values";
 
 type SessionTurnRecordingSettlementBase = {
   recordingId: string;

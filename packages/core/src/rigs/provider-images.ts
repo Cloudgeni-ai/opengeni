@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import {
   RigProviderImage as RigProviderImageContract,
-  stableJson,
   type RigChangeVerification,
   type RigProviderImage,
   type RigProviderImages,
   type RigVersion,
   type SandboxBackend,
 } from "@opengeni/contracts";
+import { stableJson } from "@opengeni/contracts/values";
 
 export type RigProviderImageDefinition = Pick<
   RigVersion,

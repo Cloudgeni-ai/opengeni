@@ -32,8 +32,8 @@ import {
   requireSelectedAccount,
   stripeClient,
   stripeCustomerProvider,
-  stripeId,
 } from "./billing-stripe";
+import { stripeId } from "../billing-receipts";
 
 /**
  * Card verification (docs/signup-abuse-protection.md, "Card verification"):

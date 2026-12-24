@@ -1,7 +1,8 @@
 import type { SessionEvent } from "@opengeni/sdk";
 import type { ContextCompactionItem, TimelineItem } from "../types";
 import { type TimelineBuild, closeStreamingTail } from "./build-state";
-import { asRecord, numberOrNull } from "./values";
+import { asRecord } from "./values";
+import { finiteNumberOrNull } from "@opengeni/contracts/values";
 
 /** Summarising earlier messages has started. */
 export function onCompactionStarted(
@@ -16,7 +17,7 @@ export function onCompactionStarted(
     turnId,
     phase: "started",
     trigger: compactionTrigger(payload),
-    estimatedTokensBefore: numberOrNull(payload.estimatedTokensBefore),
+    estimatedTokensBefore: finiteNumberOrNull(payload.estimatedTokensBefore),
     estimatedTokensAfter: null,
     skipReason: null,
     providerRejection: null,
@@ -41,8 +42,8 @@ export function onContextCompacted(
     turnId,
     phase: "compacted",
     trigger: compactionTrigger(payload),
-    estimatedTokensBefore: numberOrNull(payload.estimatedTokensBefore),
-    estimatedTokensAfter: numberOrNull(payload.estimatedTokensAfter),
+    estimatedTokensBefore: finiteNumberOrNull(payload.estimatedTokensBefore),
+    estimatedTokensAfter: finiteNumberOrNull(payload.estimatedTokensAfter),
     skipReason: null,
     providerRejection: compactionProviderRejection(fallback),
     ...(providerMessage ? { providerMessage } : {}),
@@ -65,7 +66,7 @@ export function onCompactionSkipped(
     turnId,
     phase: "skipped",
     trigger: compactionTrigger(payload),
-    estimatedTokensBefore: numberOrNull(payload.estimatedTokensBefore),
+    estimatedTokensBefore: finiteNumberOrNull(payload.estimatedTokensBefore),
     estimatedTokensAfter: null,
     skipReason: typeof payload.reason === "string" ? payload.reason : null,
     providerRejection: compactionProviderRejection(payload),

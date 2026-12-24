@@ -17,9 +17,9 @@ import {
   boundedString,
   boundedText,
   isDirectMessageShortcut,
-  record,
   slackRouteKey,
 } from "./text";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 export const SLACK_SIGNATURE_REPLAY_WINDOW_SECONDS = 300;
 
@@ -110,9 +110,9 @@ export function slackEventInboxEntry(
   payload: unknown,
   bot: Pick<SlackInstallationRoute, "botId" | "botUserId">,
 ): NormalizedSlackInteraction | null {
-  const envelope = record(payload);
+  const envelope = recordOrNull(payload);
   if (!envelope || envelope.type !== "event_callback") return null;
-  const event = record(envelope.event);
+  const event = recordOrNull(envelope.event);
   const teamId = boundedString(envelope.team_id, 64);
   const eventId = boundedString(envelope.event_id, 256);
   if (!event || !teamId || !eventId) return null;
@@ -126,7 +126,8 @@ export function slackEventInboxEntry(
   const timestamp = boundedString(event.ts, 64);
   const threadTimestamp = boundedString(event.thread_ts, 64);
   const hasFiles =
-    Array.isArray(event.files) && event.files.some((file) => boundedString(record(file)?.id, 64));
+    Array.isArray(event.files) &&
+    event.files.some((file) => boundedString(recordOrNull(file)?.id, 64));
   const text = boundedText(event.text) ?? (hasFiles ? "(file-only Slack invocation)" : null);
   if (!userId || !channelId || !timestamp || !text) return null;
   let triggerKind: SlackInteractionTriggerKind;
@@ -190,7 +191,8 @@ function slackAppThreadContextEntry(
   )
     return null;
   const hasFiles =
-    Array.isArray(event.files) && event.files.some((file) => boundedString(record(file)?.id, 64));
+    Array.isArray(event.files) &&
+    event.files.some((file) => boundedString(recordOrNull(file)?.id, 64));
   const content = boundedText(slackMessageText(event)) ?? (hasFiles ? "(files only)" : null);
   if (!content) return null;
   const appName = slackMessageBotName(event);
@@ -216,10 +218,10 @@ export function slackReactionInboxEntry(
   bot: Pick<SlackInstallationRoute, "botUserId">,
   settings: WorkspaceSlackReactionSummonSettings,
 ): NormalizedSlackInteraction | null {
-  const envelope = record(payload);
+  const envelope = recordOrNull(payload);
   if (!envelope || envelope.type !== "event_callback") return null;
-  const event = record(envelope.event);
-  const item = record(event?.item);
+  const event = recordOrNull(envelope.event);
+  const item = recordOrNull(event?.item);
   const teamId = boundedString(envelope.team_id, 64);
   const eventId = boundedString(envelope.event_id, 256);
   const userId = boundedString(event?.user, 64);
@@ -281,12 +283,12 @@ const SLACK_BLOCK_ACTION_IDS = new Set([
 export function normalizedBlockActionInteraction(
   payload: Record<string, unknown>,
 ): NormalizedSlackInteraction {
-  const team = record(payload.team);
-  const user = record(payload.user);
-  const channel = record(payload.channel);
-  const container = record(payload.container);
-  const message = record(payload.message);
-  const action = Array.isArray(payload.actions) ? record(payload.actions[0]) : null;
+  const team = recordOrNull(payload.team);
+  const user = recordOrNull(payload.user);
+  const channel = recordOrNull(payload.channel);
+  const container = recordOrNull(payload.container);
+  const message = recordOrNull(payload.message);
+  const action = Array.isArray(payload.actions) ? recordOrNull(payload.actions[0]) : null;
   const teamId = boundedString(team?.id, 64);
   const userId = boundedString(user?.id, 64);
   const channelId = boundedString(channel?.id, 64) ?? boundedString(container?.channel_id, 64);
@@ -298,7 +300,7 @@ export function normalizedBlockActionInteraction(
   const handleId =
     boundedString(action?.value, 64) ??
     (action?.type === "static_select"
-      ? boundedString(record(action.selected_option)?.value, 64)
+      ? boundedString(recordOrNull(action.selected_option)?.value, 64)
       : null);
   if (
     !teamId ||

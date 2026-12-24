@@ -38,6 +38,7 @@ import {
   type VaultConnection,
   type VaultProviderId,
 } from "./vault-providers";
+import { capitalized } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Connections: the password manager accounts connected in this workspace
@@ -55,10 +56,6 @@ const CONNECTION_COLUMNS: RowListColumn[] = [
 
 function linkedLabel(count: number): string {
   return count === 0 ? "No vaults" : count === 1 ? "1 vault" : `${count} vaults`;
-}
-
-function capitalized(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** Where a connection reads from, for "can't reach …" sentences. */

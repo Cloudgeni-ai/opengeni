@@ -15,7 +15,6 @@ import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 
 import {
-  causeOf,
   ConnectedPage,
   initialOwner,
   OwnerChoice,
@@ -24,6 +23,7 @@ import {
 } from "./vault-chooser";
 import { PLAN_LABEL, vaultErrorText } from "@opengeni/react/app/components/secrets/vault-model";
 import { connectionName, type VaultConnection } from "./vault-providers";
+import { causeOf } from "../../lib/error-cause";
 
 export type { LinkVaultActions } from "./vault-chooser";
 export { ChooseVaultsPage } from "./vault-chooser";

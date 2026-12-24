@@ -14,6 +14,7 @@ import {
 import { modelEndpointDeployment, type InferenceFeatureId } from "@opengeni/contracts";
 
 import { replayableJsonBodySource } from "./replayable-json-body";
+import { isRecord } from "@opengeni/contracts/values";
 
 /**
  * EU-only inference, enforced in the shared model transport. Every provider
@@ -274,10 +275,6 @@ function hostedToolRoute(type: string): CodeOwnedSideFeatureRouteId | null {
   }
   if (type === "image_generation") return "image_generation.openai_hosted";
   return null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /**

@@ -18,7 +18,6 @@ import {
   getToolActionReview,
   reserveSlackInteractionActionHandles,
 } from "@opengeni/db";
-import { escapeSlackMrkdwn } from "../slack-app-home";
 import type { OpenGeniSlackBotClient } from "../slack-bot/client";
 import type { SlackMessageBlock } from "../slack-bot/messages";
 import {
@@ -35,10 +34,10 @@ import {
   boundedOutput,
   boundedString,
   hasSecretQuestion,
-  record,
   safePayloadText,
   slackRequesterMention,
 } from "./text";
+import { recordOrNull, escapeXmlText } from "@opengeni/contracts/values";
 
 const MAX_SLACK_APPROVALS_PER_CARD = 8;
 
@@ -83,12 +82,12 @@ type SlackApprovalSummary = {
 };
 
 function slackApprovalSummaries(payload: unknown): SlackApprovalSummary[] {
-  const approvals = record(payload)?.approvals;
+  const approvals = recordOrNull(payload)?.approvals;
   if (!Array.isArray(approvals)) return [];
   return approvals
     .map((approval) => {
-      const value = record(approval);
-      const rawItem = record(value?.rawItem);
+      const value = recordOrNull(approval);
+      const rawItem = recordOrNull(value?.rawItem);
       const id = approvalIdentifier(approval);
       const name = boundedString(value?.name ?? value?.toolName ?? rawItem?.name, 256);
       const question = McpElicitationApprovalRequest.safeParse(value?.elicitation);
@@ -404,7 +403,7 @@ export async function slackApprovalCard(
 
 /** Says who alone can approve an action that runs on their own login. */
 function slackAccountOwnerNote(label: string | null): SlackMessageBlock {
-  const who = label ? escapeSlackMrkdwn(label) : "the person whose own account this runs on";
+  const who = label ? escapeXmlText(label) : "the person whose own account this runs on";
   return {
     type: "section",
     text: {
@@ -478,7 +477,7 @@ export async function slackHumanInputCard(
   inDirectMessage: boolean,
 ) {
   if (!interaction.sessionId) return null;
-  const requestId = boundedString(record(record(event.payload)?.request)?.id, 64);
+  const requestId = boundedString(recordOrNull(recordOrNull(event.payload)?.request)?.id, 64);
   if (!requestId) return null;
   const request = await getSessionHumanInputRequest(
     deps.db,
@@ -648,7 +647,7 @@ export async function slackChildRequiresActionCard(
 ): Promise<{ text: string } | null> {
   const sessionId = interaction.sessionId;
   if (!sessionId) return null;
-  const preview = record(event.payload);
+  const preview = recordOrNull(event.payload);
   if (boundedString(preview?.kind, 64) !== "child_requires_action") return null;
   const updateId = boundedString(preview?.updateId, 64);
   if (!updateId || !SLACK_UUID_PATTERN.test(updateId)) return null;

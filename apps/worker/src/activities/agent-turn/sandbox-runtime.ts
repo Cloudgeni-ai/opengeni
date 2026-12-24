@@ -32,7 +32,7 @@ import {
   sandboxWarmRateMicrosPerSecond,
   type Settings,
 } from "@opengeni/config";
-import { createRuntimeBatcher, currentActivityContext } from "../streaming";
+import { createRuntimeBatcher } from "../streaming";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
 import { maybePersistWarmWorkspaceSnapshot } from "../../sandbox-resume/workspace-snapshot";
 import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
@@ -48,6 +48,7 @@ import {
 } from "./quiescence";
 import { SandboxDeadlineRotationError } from "./sandbox-provision";
 import type { AttemptIdentityState, EventingState, SandboxRuntimeState } from "./turn-context";
+import { currentActivityContext } from "../activity-context";
 
 export type SandboxTurnRuntimeDeps = {
   input: RunAgentTurnInput;

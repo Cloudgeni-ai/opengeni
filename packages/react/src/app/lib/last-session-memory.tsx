@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 
 import { isApiErrorStatus } from "./app-api";
+import { browserSessionStorage } from "../../lib/browser-storage";
 
 /**
  * The session a person last had open in a workspace, so "Back to sessions"
@@ -116,13 +117,4 @@ function boundedSessionId(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_SESSION_ID_LENGTH
     ? value
     : null;
-}
-
-function browserSessionStorage(): Storage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.sessionStorage;
-  } catch {
-    return null;
-  }
 }

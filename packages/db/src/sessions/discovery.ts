@@ -46,6 +46,7 @@ import {
   sessionMineSql,
 } from "./list-filters";
 import { EMPTY_SESSION_TREE_STATS, sessionTreeStatsForSessions } from "./tree-stats";
+import { isoTimestamp } from "../column-values";
 
 export type SessionDiscoveryOrderBy = "createdAt" | "updatedAt" | "relevance";
 
@@ -310,10 +311,6 @@ function sessionDiscoverySubjectDigest(subject: WorkClaimSubjectFilter): string 
   return createHash("sha256")
     .update(`${subject.namespace}\u001f${subject.type}\u001f${subject.canonicalKey}`, "utf8")
     .digest("hex");
-}
-
-function sessionDiscoveryIso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
 }
 
 async function selectSessionDiscoveryPageRows(
@@ -904,9 +901,9 @@ async function sessionDiscoveryClaimsForSessions(
           row.versionKind === null || row.versionValue === null
             ? null
             : { kind: row.versionKind, value: row.versionValue },
-        observedAt: sessionDiscoveryIso(row.observedAt),
-        updatedAt: sessionDiscoveryIso(row.updatedAt),
-        settledAt: row.settledAt === null ? null : sessionDiscoveryIso(row.settledAt),
+        observedAt: isoTimestamp(row.observedAt),
+        updatedAt: isoTimestamp(row.updatedAt),
+        settledAt: row.settledAt === null ? null : isoTimestamp(row.settledAt),
       }),
     );
     entry.truncated = Number(row.availableCount) > options.limit;
@@ -1251,8 +1248,8 @@ export async function listSessionDiscoverySummaries(
           advisoryOnly: true,
           noAdditionalAccess: true,
         },
-        createdAt: sessionDiscoveryIso(row.createdAt!),
-        updatedAt: sessionDiscoveryIso(row.updatedAt!),
+        createdAt: isoTimestamp(row.createdAt!),
+        updatedAt: isoTimestamp(row.updatedAt!),
         sortRevision: row.sortRevision!,
         sortAt: row.sortAt!,
         sortRank: row.sortRank === null ? null : Number(row.sortRank),

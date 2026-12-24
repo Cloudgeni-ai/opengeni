@@ -13,6 +13,7 @@ import {
   pptxXmlChild,
   pptxXmlChildren,
   pptxXmlDescendants,
+  pptxXmlSecurity,
 } from "../presentation-pptx-xml";
 import { parseChart } from "./chart";
 import {
@@ -23,7 +24,6 @@ import {
   type Transform,
   addUnsupported,
   consumeElement,
-  pptxSecurity,
 } from "./context";
 import {
   IDENTITY_TRANSFORM,
@@ -69,7 +69,7 @@ export function importMastersAndLayouts(
     const relationshipId = requiredRelationshipId(masterId, "ppt/presentation.xml");
     const relationship = presentationRelationships.get(relationshipId);
     if (!relationship || relationship.type !== `${OFFICE_RELATIONSHIP_BASE}slideMaster`) {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "Slide master id references the wrong relationship",
         "invalid-package",
         "ppt/presentation.xml",
@@ -99,7 +99,7 @@ export function importMastersAndLayouts(
         !layoutRelationship ||
         layoutRelationship.type !== `${OFFICE_RELATIONSHIP_BASE}slideLayout`
       ) {
-        throw pptxSecurity(
+        throw pptxXmlSecurity(
           "Slide layout id references the wrong relationship",
           "invalid-package",
           relationship.partName,
@@ -116,7 +116,7 @@ export function importMastersAndLayouts(
         (candidate) => candidate.type === `${OFFICE_RELATIONSHIP_BASE}slideMaster`,
       );
       if (!parent || parent.partName !== relationship.partName) {
-        throw pptxSecurity(
+        throw pptxXmlSecurity(
           "Slide layout does not link back to its master",
           "invalid-package",
           layoutRelationship.partName,
@@ -149,7 +149,7 @@ export function importSlides(
 ): void {
   const slideIds = pptxXmlChildren(pptxXmlChild(presentationRoot, "sldIdLst"));
   if (slideIds.length > context.limits.slides) {
-    throw pptxSecurity("PPTX exceeds its slide limit", "limit-exceeded", "ppt/presentation.xml");
+    throw pptxXmlSecurity("PPTX exceeds its slide limit", "limit-exceeded", "ppt/presentation.xml");
   }
   const seenParts = new Set<string>();
   for (const slideId of slideIds) {
@@ -160,7 +160,7 @@ export function importSlides(
       relationship.type !== `${OFFICE_RELATIONSHIP_BASE}slide` ||
       seenParts.has(relationship.partName)
     ) {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "Slide id references an invalid or duplicate slide",
         "invalid-package",
         "ppt/presentation.xml",
@@ -179,7 +179,7 @@ export function importSlides(
       (candidate) => candidate.type === `${OFFICE_RELATIONSHIP_BASE}slideLayout`,
     );
     if (!layoutRelationship) {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "Slide lacks a slide-layout relationship",
         "invalid-package",
         relationship.partName,
@@ -187,7 +187,7 @@ export function importSlides(
     }
     const layout = layoutByPart.get(layoutRelationship.partName);
     if (!layout) {
-      throw pptxSecurity(
+      throw pptxXmlSecurity(
         "Slide references an unknown slide layout",
         "invalid-package",
         relationship.partName,
@@ -264,7 +264,11 @@ function parseSceneTree(
   depth = 0,
 ): ParsedElement[] {
   if (depth > 32)
-    throw pptxSecurity("Presentation group nesting exceeds its limit", "limit-exceeded", partName);
+    throw pptxXmlSecurity(
+      "Presentation group nesting exceeds its limit",
+      "limit-exceeded",
+      partName,
+    );
   const output: ParsedElement[] = [];
   for (const element of pptxXmlChildren(tree)) {
     if (element.localName === "nvGrpSpPr" || element.localName === "grpSpPr") continue;
@@ -293,7 +297,7 @@ function parseSceneTree(
           const relationshipId = requiredRelationshipId(chartRef, partName);
           const relationship = relationships.get(relationshipId);
           if (!relationship || relationship.type !== `${OFFICE_RELATIONSHIP_BASE}chart`) {
-            throw pptxSecurity(
+            throw pptxXmlSecurity(
               "Chart frame references the wrong relationship",
               "invalid-package",
               partName,
@@ -416,7 +420,7 @@ function parseImage(
   const relationshipId = requiredRelationshipId(blip, partName, "embed");
   const relationship = relationships.get(relationshipId);
   if (!relationship || relationship.type !== `${OFFICE_RELATIONSHIP_BASE}image`) {
-    throw pptxSecurity("Picture references the wrong relationship", "invalid-package", partName);
+    throw pptxXmlSecurity("Picture references the wrong relationship", "invalid-package", partName);
   }
   if (!isRasterMediaPart(relationship.partName)) {
     addUnsupported(context, "media", relationship.partName);
@@ -425,7 +429,7 @@ function parseImage(
   const bytes = readPartBytes(context, relationship.partName);
   context.imageBytes += bytes.byteLength;
   if (context.imageBytes > context.limits.imageBytes) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       "PPTX exceeds its decoded image byte limit",
       "limit-exceeded",
       relationship.partName,
@@ -478,7 +482,7 @@ function cropPercent(value: string | undefined, partName: string): number {
   if (value === undefined) return 0;
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) {
-    throw pptxSecurity("Picture crop percentage is invalid", "invalid-package", partName);
+    throw pptxXmlSecurity("Picture crop percentage is invalid", "invalid-package", partName);
   }
   return parsed / 1_000;
 }

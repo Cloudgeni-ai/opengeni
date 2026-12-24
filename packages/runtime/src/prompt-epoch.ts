@@ -1,6 +1,7 @@
 import type { ModelRequest } from "@openai/agents";
 import { executableToolSchema } from "@opengeni/contracts";
 import { ANTHROPIC_SYSTEM_SPLIT, type SystemSplit } from "./system-prompt-cache-prefix";
+import { isRecord, isPlainRecord } from "@opengeni/contracts/values";
 
 /**
  * Prompt epochs (see `docs/prompt-epochs.md`).
@@ -83,10 +84,6 @@ function toolSettings(record: Record<string, unknown>): PromptEpochToolSettings 
     if (record[key] !== undefined) settings[key] = record[key];
   }
   return settings;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /** The prefix a request would freeze if it started an epoch. */
@@ -174,12 +171,6 @@ function equalPlainJson(left: unknown, right: unknown): boolean {
     if (!Object.hasOwn(right, key) || !equalPlainJson(left[key], right[key])) return false;
   }
   return true;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!isRecord(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 /** `widens` on two lists of schemas, position by position. */

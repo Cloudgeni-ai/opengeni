@@ -54,21 +54,6 @@ export function repoCountLabel(count: number): string {
   return `${count} ${count === 1 ? "repo" : "repos"}`;
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  const units = ["KB", "MB", "GB"] as const;
-  let value = bytes / 1024;
-  for (const unit of units) {
-    if (value < 1024 || unit === "GB") {
-      return `${value.toFixed(value < 10 ? 1 : 0)} ${unit}`;
-    }
-    value /= 1024;
-  }
-  return `${bytes} B`;
-}
-
 /** Shared with the phone app's sub-agent sheet. */
 export { formatWaitingSince } from "../../session-agents-model";
 

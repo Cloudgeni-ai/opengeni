@@ -1,4 +1,5 @@
 import { classifyProviderQuotaRefusal, markProviderFailureBeforeOutput } from "./provider-quota";
+import { recordOrUndefined } from "@opengeni/contracts/values";
 
 const DIAGNOSTIC_MAX_BYTES = 4 * 1024;
 const FIELD_MAX_BYTES = 256;
@@ -11,12 +12,6 @@ function boundedField(value: unknown, maxBytes: number): string | undefined {
   let end = maxBytes - new TextEncoder().encode(TRUNCATION_MARKER).byteLength;
   while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end -= 1;
   return `${new TextDecoder().decode(bytes.subarray(0, end))}${TRUNCATION_MARKER}`;
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 const SAFETY_CODES = new Set([
@@ -115,7 +110,7 @@ export class ResponsesStreamingTerminalError extends Error {
   ) {
     super(`Responses request terminated unsuccessfully (${eventType}).`);
     this.name = "ResponsesStreamingTerminalError";
-    const error = record(source);
+    const error = recordOrUndefined(source);
     this.code = boundedField(error?.code, FIELD_MAX_BYTES);
     this.type = boundedField(error?.type, FIELD_MAX_BYTES);
     this.detail = boundedField(error?.message ?? source, DIAGNOSTIC_MAX_BYTES) ?? this.message;
@@ -170,7 +165,7 @@ export function responsesStreamingTerminalError(
   event: unknown,
   headers?: Headers,
 ): ResponsesStreamingTerminalError | undefined {
-  const value = record(event);
+  const value = recordOrUndefined(event);
   if (
     value?.type !== "response.failed" &&
     value?.type !== "response.error" &&
@@ -178,7 +173,7 @@ export function responsesStreamingTerminalError(
   ) {
     return undefined;
   }
-  const nested = value.error ?? record(value.response)?.error;
+  const nested = value.error ?? recordOrUndefined(value.response)?.error;
   // A flat `error` event carries its fields beside the event's own `type`,
   // which names the event, not a provider error type.
   return new ResponsesStreamingTerminalError(
@@ -200,7 +195,7 @@ export function failedResponsesRefusal(
   response: unknown,
   nowMs = Date.now(),
 ): ResponsesStreamingTerminalError | null {
-  const value = record(response);
+  const value = recordOrUndefined(response);
   if (value?.status !== "failed") return null;
   if (Array.isArray(value.output) && value.output.length > 0) return null;
   const refusal = markProviderFailureBeforeOutput(

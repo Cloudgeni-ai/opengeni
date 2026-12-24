@@ -7,7 +7,7 @@ import {
   recordStartupFailureDetail,
   settleStartupPhase,
 } from "./build-state";
-import { numberOrNull, stringValue } from "./values";
+import { finiteNumberOrNull, stringOrEmpty } from "@opengeni/contracts/values";
 
 /** Folders a reduced-save notice lists by path; a longer list names kinds. */
 const SAVED_WITHOUT_FOLDERS_SHOWN = 20;
@@ -38,7 +38,7 @@ export function onSandboxOperation(
       timeline,
       startupPhase,
       status,
-      numberOrNull(payload.durationMs),
+      finiteNumberOrNull(payload.durationMs),
       origin,
       0,
       undefined,
@@ -120,7 +120,7 @@ export function onModelRequest(timeline: TimelineBuild, payload: Record<string, 
       timeline,
       "provider_first_byte",
       status,
-      status === "running" ? null : numberOrNull(payload.durationMs),
+      status === "running" ? null : finiteNumberOrNull(payload.durationMs),
       null,
       status === "running" ? 2 : 1,
     );
@@ -264,7 +264,7 @@ export function noteStartupAttempt(
   timeline.startupTurnId = turnId;
   timeline.startupAttemptId =
     (typeof event.turnAttemptId === "string" ? event.turnAttemptId : null) ??
-    stringValue(payload.attemptId);
+    stringOrEmpty(payload.attemptId);
   timeline.startupRecoveryRevision = turnId
     ? (timeline.startupRecoveryRevisionByTurn.get(turnId) ?? 0)
     : 0;

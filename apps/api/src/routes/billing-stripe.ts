@@ -131,11 +131,6 @@ export function requireSelectedAccount(
   return accountId;
 }
 
-export function stripeId(value: string | { id: string } | null | undefined): string | null {
-  if (!value) return null;
-  return typeof value === "string" ? value : value.id;
-}
-
 export function stripeClient(deps: ApiRouteDeps): Stripe {
   if (!deps.settings.stripeSecretKey) {
     throw new HTTPException(500, { message: "Stripe secret key is not configured" });

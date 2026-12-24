@@ -2,6 +2,7 @@ import {
   PresentationSecurityError,
   type PresentationPptxImportLimits,
 } from "./presentation-pptx-api";
+import { isValidXmlCodePoint, isXmlSpace } from "./document-docx-import/xml";
 
 export type PptxXmlNode = PptxXmlElement | { type: "text"; value: string };
 
@@ -351,17 +352,6 @@ function validateXmlCharacters(value: string, partName: string): void {
   }
 }
 
-function isValidXmlCodePoint(codePoint: number): boolean {
-  return (
-    codePoint === 0x09 ||
-    codePoint === 0x0a ||
-    codePoint === 0x0d ||
-    (codePoint >= 0x20 && codePoint <= 0xd7ff) ||
-    (codePoint >= 0xe000 && codePoint <= 0xfffd) ||
-    (codePoint >= 0x10000 && codePoint <= 0x10ffff)
-  );
-}
-
 export function pptxXmlChildren(element: PptxXmlElement | undefined): PptxXmlElement[] {
   return (
     element?.children.filter((child): child is PptxXmlElement => child.type === "element") ?? []
@@ -452,10 +442,6 @@ function xmlLocalName(value: string): string {
 function xmlPrefix(value: string): string | undefined {
   const index = value.indexOf(":");
   return index < 0 ? undefined : value.slice(0, index);
-}
-
-function isXmlSpace(value: string | undefined): boolean {
-  return value === " " || value === "\t" || value === "\r" || value === "\n";
 }
 
 function isXmlWhitespace(value: string): boolean {

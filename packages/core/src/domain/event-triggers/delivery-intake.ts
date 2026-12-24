@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { Settings } from "@opengeni/config";
 import type { EventDeliveryStatus } from "@opengeni/contracts";
 import {
@@ -22,10 +21,6 @@ import {
  */
 
 export type DeliveryReadingSettings = Pick<Settings, "githubAppSlug">;
-
-export function sha256Hex(body: Uint8Array | string): string {
-  return createHash("sha256").update(body).digest("hex");
-}
 
 /**
  * How a delivery the sender gave no identity is told apart from its retries:

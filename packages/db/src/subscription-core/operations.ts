@@ -115,7 +115,7 @@ function scopeTenant(scope: SubscriptionCoreOperationScope): {
     : { accountId: scope.accountId, workspaceId: scope.workspaceId };
 }
 
-function isRlsRefusal(error: unknown): boolean {
+export function isRlsRefusal(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
   const causeCode = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
   return code === "42501" || causeCode === "42501";

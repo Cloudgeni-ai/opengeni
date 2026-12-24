@@ -1,5 +1,5 @@
 import { MAC_FOLDERS_ALLOWED_ENV } from "@opengeni/sdk/this-computer";
-import { shellQuote } from "./shell-functions";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /**
  * Folders of a macOS home folder that macOS guards with a privacy prompt:

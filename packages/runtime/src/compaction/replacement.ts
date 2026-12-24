@@ -42,7 +42,6 @@ import {
   isTurnOperationalNotice,
   isUserMessage,
   itemRole,
-  itemType,
   messageText,
 } from "./items";
 import { estimateTextTokens } from "./json-size";
@@ -52,6 +51,7 @@ import {
   truncateMiddleByEstimatedTokens,
 } from "./summary";
 import { estimateTokens } from "./token-estimates";
+import { historyItemType } from "../history-item-type";
 
 /**
  * Preparation for the retention rebuild shared by both compaction modes.
@@ -171,7 +171,7 @@ function isPersonMessage(item: CompactionItem): boolean {
 
 function isAssistantReply(item: CompactionItem): boolean {
   return (
-    itemType(item) === "message" &&
+    historyItemType(item) === "message" &&
     itemRole(item) === "assistant" &&
     messageText(item).trim().length > 0
   );

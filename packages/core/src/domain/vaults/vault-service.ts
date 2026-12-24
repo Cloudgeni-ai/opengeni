@@ -17,7 +17,6 @@ import {
   secretDeleteErased,
   secretDeleteNotErased,
   secretDeleteUnconfirmed,
-  secretNameKey,
   SecretReferenceError,
   totpCodeSync,
   totpRemainingMs,
@@ -135,6 +134,7 @@ import {
 import { prepareTypedFields, standardFieldKind } from "./typed-fields";
 import { valueHiddenError, vaultItemRevealable, type RevealViewer } from "./reveal-policy";
 import type { VaultRequestActor, VaultServiceDeps } from "./types";
+import { nameKey } from "@opengeni/contracts/values";
 
 export interface VaultService {
   list(actor: VaultRequestActor, workspaceId: string): Promise<VaultSummary[]>;
@@ -359,7 +359,7 @@ function requireKey(deps: VaultServiceDeps): Uint8Array {
 function defaultFieldKind(type: VaultItemType, name: string): VaultFieldKind {
   return (
     standardFieldKind(type, name) ??
-    (["username", "user", "email", "login", "account", "rpid"].includes(secretNameKey(name))
+    (["username", "user", "email", "login", "account", "rpid"].includes(nameKey(name))
       ? "text"
       : "concealed")
   );
@@ -403,7 +403,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     const current = existing?.fields.find(
       (field) =>
         (input.fieldId !== undefined && field.id === input.fieldId) ||
-        secretNameKey(field.name) === secretNameKey(input.name),
+        nameKey(field.name) === nameKey(input.name),
     );
     const name = current?.name ?? input.name;
     const write: VaultFieldWrite = { name };
@@ -1029,7 +1029,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
   function agentVaultFrom(vaults: readonly VaultRow[], nameOrId: string): VaultRow {
     const byId = vaults.find((vault) => vault.id === nameOrId.toLowerCase());
     if (byId) return byId;
-    const matches = vaults.filter((vault) => secretNameKey(vault.name) === secretNameKey(nameOrId));
+    const matches = vaults.filter((vault) => nameKey(vault.name) === nameKey(nameOrId));
     if (matches.length === 0) {
       throw new VaultError("vault_not_found", `no reachable vault is named ${nameOrId}`);
     }
@@ -1668,8 +1668,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         limit: VAULT_LIMITS.searchResultsMax,
       });
       const existing =
-        existingPage.items.find((item) => secretNameKey(item.name) === secretNameKey(input.item)) ??
-        null;
+        existingPage.items.find((item) => nameKey(item.name) === nameKey(input.item)) ?? null;
       if (input.mode === "create" && existing) {
         throw new VaultError(
           "vault_item_name_conflict",
@@ -1897,7 +1896,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       // A value that needs the person's approval for each use never reaches
       // an agent's context, approved or not.
       if (principal.kind !== "human") {
-        const fieldKey = secretNameKey(target.fieldName ?? "");
+        const fieldKey = nameKey(target.fieldName ?? "");
         const rules = await listSecretApprovalRules(
           deps.db,
           { accountId: principal.accountId, workspaceId: principal.workspaceId },

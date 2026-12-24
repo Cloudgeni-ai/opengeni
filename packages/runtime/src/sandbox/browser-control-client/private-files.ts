@@ -5,7 +5,6 @@ import { boundedStdinReadToFile, stdinStagingDirectory } from "../bounded-stdin-
 import { parseExecResponseBanner } from "../exec-banner";
 import { COMMAND_OK, PRIVATE_READ_CHUNK_BYTES, placementControllerWorkdir } from "./constants";
 import { BrowserControlTransportError, BrowserControlUnsupportedError } from "./errors";
-import { shellQuote } from "./shell";
 import {
   type BrowserControlPlacementSession,
   type ExecResultLike,
@@ -17,6 +16,7 @@ import {
   parseUnsignedInteger,
   positiveSafeInteger,
 } from "./value-checks";
+import { shellQuote } from "@opengeni/contracts/values";
 
 export function requirePlacementProvisioningSurface(session: BrowserControlPlacementSession): void {
   const hasPrivateWrite =

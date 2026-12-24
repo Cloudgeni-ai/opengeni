@@ -22,9 +22,9 @@ import {
   isOfficialGoogleCalendarRestDestination,
   isOfficialSlackRestDestination,
 } from "./destinations";
-import { stringValue } from "./oauth-refresh";
 import { OFFICIAL_GMAIL_MCP_RESOURCE } from "./types";
 import { type ConnectionCredentialForBroker } from "./oauth-refresh";
+import { nonEmptyText } from "@opengeni/contracts/values";
 
 export function connectionBindingMatches(
   cred: Pick<ConnectionCredentialForBroker, "providerDomain" | "kind" | "credential" | "metadata">,
@@ -38,7 +38,7 @@ export function connectionBindingMatches(
 
   const credential = cred.credential as Record<string, unknown>;
   const metadata = cred.metadata as Record<string, unknown>;
-  const boundMcpUrl = stringValue(credential.mcp_url) ?? stringValue(metadata.mcpUrl);
+  const boundMcpUrl = nonEmptyText(credential.mcp_url) ?? nonEmptyText(metadata.mcpUrl);
   const destination = canonicalHttpUrl(destinationUrl);
   if (!destination) return false;
   if (boundMcpUrl) {
@@ -75,7 +75,7 @@ export function connectionBindingMatches(
     return false;
   }
   if (cred.kind !== "oauth2") return true;
-  const boundResource = stringValue(credential.resource) ?? stringValue(metadata.resource);
+  const boundResource = nonEmptyText(credential.resource) ?? nonEmptyText(metadata.resource);
   if (ref.resource) {
     if (!boundResource) return false;
     if (canonicalResource(ref.resource) !== canonicalResource(boundResource)) return false;

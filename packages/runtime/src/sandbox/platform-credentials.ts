@@ -5,6 +5,7 @@ import {
   SANDBOX_PLATFORM_CREDENTIALS_DIR,
   type Settings,
 } from "@opengeni/config";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /**
  * Where a managed sandbox keeps the credential files the platform writes.
@@ -101,10 +102,6 @@ const RELOCATED_GIT_VARIABLES: ReadonlyArray<{ name: string; entry: string }> = 
  *  `codemode-tokens/` beside it (sandbox/codemode-token.ts). */
 const CODEMODE_TOKEN_ENTRY = "codemode-token";
 const CODEMODE_SESSION_TOKENS_ENTRY = "codemode-tokens";
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
 
 function credentialsDirectory(value: string): string {
   if (!value || value.includes("\0") || value.includes("\n") || !posixPath.isAbsolute(value)) {

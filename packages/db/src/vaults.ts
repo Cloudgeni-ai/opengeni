@@ -575,6 +575,25 @@ export async function getVaultItem(
   );
 }
 
+/** `getVaultItem` for several items, in the order given and in one transaction.
+ * An item that cannot be read fails the whole read, as it would alone. */
+export async function getVaultItems(
+  db: Database,
+  context: VaultDbContext,
+  input: { itemIds: readonly string[] },
+): Promise<VaultItemRow[]> {
+  if (input.itemIds.length === 0) return [];
+  return await inVaultContext(db, context, (scoped, principal) =>
+    many<VaultItemRow>(
+      scoped,
+      sql`select get_vault_item(item.id::uuid, ${principal}::jsonb) as value
+        from jsonb_array_elements_text(${JSON.stringify(input.itemIds)}::jsonb)
+          with ordinality as item(id, position)
+        order by item.position`,
+    ),
+  );
+}
+
 /**
  * Create (`vaultId`), upsert by name (`vaultId` + `mode: "upsert"`) or update
  * (`itemId`) one hosted item in one transaction.
@@ -743,6 +762,30 @@ export async function readVaultFieldCiphertext(
       scoped,
       sql`select read_vault_field_ciphertext(${input.fieldId}::uuid, ${input.version ?? null}::integer,
         ${input.purpose}, ${principal}::jsonb, ${json(input.metadata)}::jsonb) as value`,
+    ),
+  );
+}
+
+/** `readVaultFieldCiphertext` of the current version of several fields, in the
+ * order given and in one transaction. A field that cannot be read fails them all. */
+export async function readVaultFieldCiphertexts(
+  db: Database,
+  context: VaultDbContext,
+  input: {
+    fieldIds: readonly string[];
+    purpose: "reveal" | "agent_read" | "internal";
+    metadata?: Record<string, unknown>;
+  },
+): Promise<VaultFieldCiphertext[]> {
+  if (input.fieldIds.length === 0) return [];
+  return await inVaultContext(db, context, (scoped, principal) =>
+    many<VaultFieldCiphertext>(
+      scoped,
+      sql`select read_vault_field_ciphertext(field.id::uuid, null, ${input.purpose},
+          ${principal}::jsonb, ${json(input.metadata)}::jsonb) as value
+        from jsonb_array_elements_text(${JSON.stringify(input.fieldIds)}::jsonb)
+          with ordinality as field(id, position)
+        order by field.position`,
     ),
   );
 }
@@ -1177,6 +1220,27 @@ export async function getProviderVaultItemRef(
       scoped,
       sql`select provider_vault_item_ref(${input.vaultId}::uuid, ${input.itemId ?? null}::uuid,
         ${input.providerItemRef ?? null}, ${principal}::jsonb) as value`,
+    ),
+  );
+}
+
+/** `getProviderVaultItemRef` for several mirrored items, in the order given and in
+ * one transaction. An item whose vault refuses it fails the whole read. */
+export async function getProviderVaultItemRefs(
+  db: Database,
+  context: VaultDbContext,
+  input: { items: ReadonlyArray<{ vaultId: string; itemId: string }> },
+): Promise<ProviderVaultItemRefRow[]> {
+  if (input.items.length === 0) return [];
+  const items = input.items.map(({ vaultId, itemId }) => ({ vaultId, itemId }));
+  return await inVaultContext(db, context, (scoped, principal) =>
+    many<ProviderVaultItemRefRow>(
+      scoped,
+      sql`select provider_vault_item_ref((item.value ->> 'vaultId')::uuid,
+          (item.value ->> 'itemId')::uuid, null, ${principal}::jsonb) as value
+        from jsonb_array_elements(${JSON.stringify(items)}::jsonb)
+          with ordinality as item(value, position)
+        order by item.position`,
     ),
   );
 }

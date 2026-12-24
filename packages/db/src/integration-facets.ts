@@ -1,6 +1,3 @@
-import { createHash } from "node:crypto";
-
-import { stableJson } from "@opengeni/contracts";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import {
@@ -20,6 +17,8 @@ import {
   type IntegrationFacetBindingOwner,
 } from "./integration-bindings";
 import * as schema from "./schema";
+import { recordOrNull, recordOrEmpty, stableJson } from "@opengeni/contracts/values";
+import { hexDigest } from "./digests";
 
 export type IntegrationFacetKind = "inbound_trigger" | "delivery_destination" | "identity_link";
 
@@ -127,7 +126,7 @@ export function integrationFacetConfigureRequestDigest(input: {
   config: Record<string, unknown>;
   expectedVersion?: number;
 }): string {
-  return sha256(
+  return hexDigest(
     stableJson({
       action: "configure",
       capabilityId: input.capabilityId,
@@ -395,7 +394,7 @@ export async function setIntegrationFacetLifecycle(
     beforeAcquire?: IntegrationFacetAcquisitionAuthorizer;
   },
 ): Promise<IntegrationFacetMutationResult> {
-  const requestDigest = sha256(
+  const requestDigest = hexDigest(
     stableJson({
       ...input,
       accountId: undefined,
@@ -476,7 +475,7 @@ export async function removeIntegrationFacet(
     memberRemoval?: boolean;
   },
 ): Promise<IntegrationFacetRemovalResult> {
-  const requestDigest = sha256(
+  const requestDigest = hexDigest(
     stableJson({
       action: "remove",
       capabilityId: input.capabilityId,
@@ -674,7 +673,7 @@ function replayFacetOperation<T extends Record<string, unknown>>(
 function facetOperationTargetId(
   input: Pick<IntegrationFacetOperationIdentity, "capabilityId" | "instanceKey" | "facetKey">,
 ): string {
-  return `facet:${sha256(`${input.capabilityId}\0${input.instanceKey}\0${input.facetKey}`)}`;
+  return `facet:${hexDigest(`${input.capabilityId}\0${input.instanceKey}\0${input.facetKey}`)}`;
 }
 
 async function hydrateFacetOperationResult<T extends Record<string, unknown>>(
@@ -682,7 +681,7 @@ async function hydrateFacetOperationResult<T extends Record<string, unknown>>(
   input: { capabilityId: string; instanceKey: string; facetKey: string },
   result: T,
 ): Promise<T> {
-  const binding = recordValue(result.binding);
+  const binding = recordOrNull(result.binding);
   if (!binding) return result;
   if (typeof binding.directlyOwned === "boolean" && Array.isArray(binding.owners)) return result;
 
@@ -713,7 +712,7 @@ async function hydrateFacetOperationResult<T extends Record<string, unknown>>(
 function capabilityComponentOwners(value: unknown): IntegrationFacetBindingOwner[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => {
-    const owner = recordValue(entry);
+    const owner = recordOrNull(entry);
     if (
       !owner ||
       (owner.kind !== "direct" && owner.kind !== "plugin" && owner.kind !== "migration") ||
@@ -724,12 +723,6 @@ function capabilityComponentOwners(value: unknown): IntegrationFacetBindingOwner
     }
     return [{ kind: owner.kind, id: owner.id, removable: owner.removable }];
   });
-}
-
-function recordValue(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 async function requireMutationContext(
@@ -967,7 +960,7 @@ async function assertDirectFacetOwnership(
 function facetOwner(capabilityId: string, instanceKey: string, facetKey: string) {
   return {
     kind: "direct" as const,
-    id: `facet:${sha256(`${capabilityId}\0${instanceKey}\0${facetKey}`)}`,
+    id: `facet:${hexDigest(`${capabilityId}\0${instanceKey}\0${facetKey}`)}`,
     removable: true,
   };
 }
@@ -1072,7 +1065,7 @@ function validateSchemaValue(
       throw new IntegrationFacetConfigError(`${path} must be an object`);
     }
     const object = value as Record<string, unknown>;
-    const properties = objectValue(schemaValue.properties);
+    const properties = recordOrEmpty(schemaValue.properties);
     const required = Array.isArray(schemaValue.required)
       ? schemaValue.required.filter((entry): entry is string => typeof entry === "string")
       : [];
@@ -1084,7 +1077,7 @@ function validateSchemaValue(
       if (unknown) throw new IntegrationFacetConfigError(`${path}.${unknown} is not supported`);
     }
     for (const [key, child] of Object.entries(object)) {
-      const childSchema = objectValue(properties[key]);
+      const childSchema = recordOrEmpty(properties[key]);
       if (Object.keys(childSchema).length > 0) {
         validateSchemaValue(child, childSchema, `${path}.${key}`, depth + 1);
       }
@@ -1101,7 +1094,7 @@ function validateSchemaValue(
     if (typeof schemaValue.maxItems === "number" && value.length > schemaValue.maxItems) {
       throw new IntegrationFacetConfigError(`${path} has too many items`);
     }
-    const itemSchema = objectValue(schemaValue.items);
+    const itemSchema = recordOrEmpty(schemaValue.items);
     if (Object.keys(itemSchema).length > 0) {
       value.forEach((item, index) =>
         validateSchemaValue(item, itemSchema, `${path}[${index}]`, depth + 1),
@@ -1143,14 +1136,4 @@ function validateSchemaValue(
     }
     return;
   }
-}
-
-function objectValue(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function sha256(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
 }

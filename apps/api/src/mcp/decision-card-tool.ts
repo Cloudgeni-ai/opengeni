@@ -10,7 +10,6 @@ import {
   DecisionCardDraft,
   SessionCardPostedPayload,
   SessionCardWithdrawnPayload,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
@@ -50,6 +49,7 @@ import * as z from "zod/v4";
 import { requireMember } from "./notification-tools";
 import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
 import type { exactAgentCommandContext, JsonResult } from "./tool-support";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** What the apps on every platform can show. */
 const PICTURE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);

@@ -32,6 +32,7 @@ import {
   ConnectionAccountSelectionError,
   isAgentSetupIncompleteCause,
   MissingPermissionRefusal,
+  ScheduledTaskScheduleRejectedError,
   ScheduledTaskSyncError,
   SessionUsageLimitHttpError,
   sessionUsageLimitRefusalFromError,
@@ -40,6 +41,7 @@ import {
 import { InferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { HTTPException } from "hono/http-exception";
+import { decodedUriComponent } from "@opengeni/contracts/values";
 
 type ApiHttpErrorOptions = {
   code: ErrorCode;
@@ -99,7 +101,7 @@ export function sessionMissingHttpError(
   const url = new URL(requestUrl);
   const sessionId = error.sessionId.toLowerCase();
   const named = [
-    ...url.pathname.split("/").map(decodeURIComponentSafe),
+    ...url.pathname.split("/").map(decodedUriComponent),
     ...url.searchParams.values(),
   ].some((value) => value.toLowerCase() === sessionId);
   if (named) {
@@ -118,14 +120,6 @@ export function sessionMissingHttpError(
     retryable: read,
     outcomeUnknown: !read,
   });
-}
-
-function decodeURIComponentSafe(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 }
 
 /** A missing permission keeps its plain sentence and names the permission in `details`. */
@@ -197,9 +191,10 @@ export function scheduledTaskTargetAccessHttpError(error: unknown): ApiHttpError
  * A scheduled-task create or edit whose schedule the scheduler did not take.
  * Says plainly whether the change was saved: undone (nothing to reconcile;
  * retry), or not undone (outcome unknown; the saved task is reconciled).
- * A refusal for a limit or an unreachable scheduler is a retryable 503; any
- * other scheduler error keeps the 500 it always had and is not retryable,
- * since repeating the same write fails the same way. `details.code` is
+ * A refusal for a limit or an unreachable scheduler is a retryable 503. An
+ * undone schedule that can't be built as written is the caller's to change:
+ * a 422. Any other scheduler error, including its refusal of a write for
+ * another reason, is a 500. Neither is retryable, since repeating the same write fails the same way. `details.code` is
  * `scheduled_task_<reason>`. Lock or commit failures keep their own mapping.
  *
  * `existingTask` words an undone edit, pause or resume of a task that already
@@ -211,17 +206,28 @@ export function scheduledTaskSyncHttpError(
 ): ApiHttpError | null {
   if (!(error instanceof ScheduledTaskSyncError) || error.reason === "storage_error") return null;
   const busy = error.reason === "scheduler_refused" || error.reason === "scheduler_unavailable";
+  const unbuildable =
+    error.persistenceRestored &&
+    error.cause instanceof ScheduledTaskScheduleRejectedError &&
+    error.cause.scheduleUnbuildable
+      ? error.cause
+      : null;
+  const fix = !unbuildable
+    ? ""
+    : unbuildable.runYearOutOfRange
+      ? " A one-time run must fall in the years 2000 to 2100."
+      : " Check its dates, times and time zone.";
   const message = !error.persistenceRestored
     ? "The schedule could not be registered, and the change may still be saved. Check the scheduled task before retrying."
     : options.existingTask
       ? busy
         ? "The scheduler can't take this change right now, so the scheduled task was left as it was. Try again later."
-        : "The schedule could not be updated, so the scheduled task was left as it was."
+        : `The schedule could not be updated, so the scheduled task was left as it was.${fix}`
       : busy
         ? "The scheduler can't take this schedule right now, so the change was not saved. Try again later."
-        : "The schedule could not be registered, so the change was not saved.";
-  return new ApiHttpError(busy ? 503 : 500, {
-    code: busy ? "upstream_unavailable" : "internal_error",
+        : `The schedule could not be registered, so the change was not saved.${fix}`;
+  return new ApiHttpError(busy ? 503 : unbuildable ? 422 : 500, {
+    code: busy ? "upstream_unavailable" : unbuildable ? "validation_failed" : "internal_error",
     message,
     retryable: busy,
     outcomeUnknown: !error.persistenceRestored,

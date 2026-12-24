@@ -4,6 +4,7 @@ import {
 } from "./spreadsheet-artifact-date";
 import { SPREADSHEET_ARTIFACT_COMMAND_VERSION } from "./editable-artifact-versions";
 import { fnv1a64 } from "./editable-artifact-binary";
+import { compareCodeUnits, equalBytes } from "./values";
 
 /**
  * Canonical, identity-free spreadsheet mutation commands nested inside
@@ -659,7 +660,7 @@ function safeLength(value: bigint, label: string): number {
   return length;
 }
 
-function plainRecord(value: unknown, label: string): Record<string, unknown> {
+export function plainRecord(value: unknown, label: string): Record<string, unknown> {
   if (
     typeof value !== "object" ||
     value === null ||
@@ -692,7 +693,7 @@ function exactKeys(
   }
 }
 
-function ownArrayElement(value: readonly unknown[], index: number, label: string): unknown {
+export function ownArrayElement(value: readonly unknown[], index: number, label: string): unknown {
   if (!Object.hasOwn(value, index)) throw new TypeError(`${label} must be dense`);
   return value[index];
 }
@@ -715,16 +716,6 @@ function strictUtf8(value: string, label: string): Uint8Array {
     }
   }
   return textEncoder.encode(value);
-}
-
-function compareCodeUnits(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return (
-    left.byteLength === right.byteLength && left.every((value, index) => value === right[index])
-  );
 }
 
 function readU64At(bytes: Uint8Array, offset: number): bigint {

@@ -41,7 +41,7 @@ import { capabilityLogoSource } from "@opengeni/react/app/components/capabilitie
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
 import type { CapabilityCatalogItem } from "@opengeni/react/app/types";
 import { userErrorText } from "@opengeni/react/ui/api-error";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, urlHostOrText, asSentence } from "@opengeni/contracts/values";
 import { Button } from "@opengeni/react/ui/button";
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
@@ -119,14 +119,6 @@ function reachIsEmpty(reach: WorkspaceReach): boolean {
   return workspaceReachIsEmpty(reach, { owner: "organization", personalWorkspaces: "choice" });
 }
 
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
-}
-
 function protocolLabel(protocol: "openapi" | "graphql"): string {
   return protocol === "graphql" ? "GraphQL" : "OpenAPI";
 }
@@ -134,7 +126,7 @@ function protocolLabel(protocol: "openapi" | "graphql"): string {
 /** "OpenAPI · 12 tools · api.example.com" */
 export function apiPreviewSummary(preview: ApiIntegrationPreview): string {
   const tools = preview.tools.filter((tool) => !tool.deprecated).length;
-  return `${protocolLabel(preview.protocol)} · ${tools} ${tools === 1 ? "tool" : "tools"} · ${hostOf(preview.baseUrl)}`;
+  return `${protocolLabel(preview.protocol)} · ${tools} ${tools === 1 ? "tool" : "tools"} · ${urlHostOrText(preview.baseUrl)}`;
 }
 
 /** The organization's connectors, read once and kept current by this page's own changes. */
@@ -705,10 +697,6 @@ function useAutoConnectCheck(
   return { check: state.key === key ? state.check : { status: "checking" }, retry };
 }
 
-function sentence(text: string): string {
-  return /[.!?]$/u.test(text) ? text : `${text}.`;
-}
-
 /** Why "Connect everyone automatically" can't be chosen yet, or null. */
 export function autoConnectUnavailableReason(
   check: AutoConnectCheck,
@@ -726,7 +714,7 @@ export function autoConnectUnavailableReason(
       return `Couldn't check ${name}.`;
     case "done":
       if (check.support.supported) return null;
-      return sentence(check.support.reason ?? `${name} doesn't support auto-connect yet`);
+      return asSentence(check.support.reason ?? `${name} doesn't support auto-connect yet`);
   }
 }
 
@@ -1289,7 +1277,7 @@ function ConnectorPage({
               ? "Custom API"
               : "Custom server",
           ...(api ? [protocolLabel(api.protocol)] : []),
-          hostOf(connector.endpointUrl),
+          urlHostOrText(connector.endpointUrl),
           `Belongs to ${organizationName}`,
         ]}
         actions={

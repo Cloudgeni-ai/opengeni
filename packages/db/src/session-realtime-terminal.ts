@@ -7,11 +7,7 @@ import { isNoReplyText } from "@opengeni/contracts/no-reply";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "./database";
-import {
-  fromPostgresLosslessJson,
-  fromPostgresLosslessText,
-  LOSSLESS_CONTENT_CODEC_VERSION,
-} from "./lossless-json";
+import { LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import { mirrorSessionRealtimeContextInTransaction } from "./session-realtime-mirror";
 import {
   REALTIME_NEUTRAL_FAILURE_TEXT,
@@ -19,6 +15,7 @@ import {
 } from "./session-realtime-work-wording";
 import * as schema from "./schema";
 import { deterministicUuid } from "./deterministic-uuid";
+import { mapEntry, boundedPayload } from "./session-realtime-ledger/rows";
 
 const MAX_TEXT_BYTES = 131_072;
 const MAX_PAYLOAD_BYTES = 131_072;
@@ -91,14 +88,6 @@ export type ProjectSessionRealtimeDelegationTerminalResult = {
 
 function deterministicTerminalOperationId(turnId: string): string {
   return deterministicUuid(`opengeni:session-realtime-delegation-terminal:${turnId}`);
-}
-
-function boundedPayload(input: Record<string, unknown> | undefined): Record<string, unknown> {
-  const payload = input ?? {};
-  if (Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_PAYLOAD_BYTES) {
-    throw new Error("Realtime payload exceeds the durable ledger limit");
-  }
-  return payload;
 }
 
 function payloadBytes(value: Record<string, unknown>): number {
@@ -253,32 +242,6 @@ export function buildSessionRealtimeDelegationTerminalProjection(
         typeof terminal.output === "string" ? terminal.output : null,
       ),
     }),
-  };
-}
-
-function mapEntry(
-  row: typeof schema.sessionRealtimeEntries.$inferSelect,
-): SessionRealtimeTerminalEntry {
-  return {
-    id: row.id,
-    realtimeId: row.realtimeId,
-    operationId: row.operationId,
-    connectionEpoch: row.connectionEpoch,
-    sequence: row.sequence,
-    direction: row.direction as "provider_in" | "provider_out",
-    kind: row.kind as SessionRealtimeTerminalEntry["kind"],
-    role: row.role as "user" | "assistant" | null,
-    providerEventId: row.providerEventId,
-    delegationItemId: row.delegationItemId,
-    sourceUpdateId: row.sourceUpdateId,
-    historyItemId: row.historyItemId,
-    turnId: row.turnId,
-    text: row.text === null ? null : fromPostgresLosslessText(row.text, row.textCodecVersion),
-    payload: fromPostgresLosslessJson(row.payload, row.payloadCodecVersion),
-    clientAckedAt: row.clientAckedAt?.toISOString() ?? null,
-    providerAckedAt: row.providerAckedAt?.toISOString() ?? null,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
   };
 }
 

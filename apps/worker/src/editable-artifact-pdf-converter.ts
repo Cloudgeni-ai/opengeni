@@ -681,7 +681,7 @@ function abortError(): DOMException {
   return new DOMException("PDF conversion was cancelled", "AbortError");
 }
 
-async function sleepOrAbort(ms: number, signal: AbortSignal): Promise<boolean> {
+export async function sleepOrAbort(ms: number, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return false;
   return await new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => {

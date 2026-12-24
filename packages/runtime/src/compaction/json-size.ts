@@ -1,4 +1,5 @@
 import { isProxy } from "node:util/types";
+import { knownJsonText } from "@opengeni/tool-gateway";
 
 /**
  * Conservative tokenizer-independent text estimate used for every local input
@@ -60,6 +61,8 @@ function jsonValueNonAsciiCodeUnits(value: unknown, ancestors: Set<object>): num
       throw new TypeError("BigInt is not JSON serializable");
     case "object": {
       if (value === null) return 0;
+      const known = knownJsonText(value);
+      if (known) return known.nonAscii;
       const kind = plainJsonContainerKind(value);
       if (ancestors.has(value)) {
         throw new TypeError("Converting circular structure to JSON");
@@ -135,6 +138,8 @@ function jsonValueLength(value: unknown, ancestors: Set<object>): number | undef
       throw new TypeError("BigInt is not JSON serializable");
     case "object": {
       if (value === null) return 4;
+      const known = knownJsonText(value);
+      if (known) return known.length;
       const kind = plainJsonContainerKind(value);
       if (ancestors.has(value)) {
         throw new TypeError("Converting circular structure to JSON");
@@ -214,6 +219,8 @@ function jsonValueUtf8ByteLength(value: unknown, ancestors: Set<object>): number
       throw new TypeError("BigInt is not JSON serializable");
     case "object": {
       if (value === null) return 4;
+      const known = knownJsonText(value);
+      if (known) return known.bytes;
       const kind = plainJsonContainerKind(value);
       if (ancestors.has(value)) {
         throw new TypeError("Converting circular structure to JSON");
@@ -305,11 +312,6 @@ function plainJsonObjectValue(value: object, property: string): unknown {
 function isCanonicalArrayIndex(property: string, length: number): boolean {
   const index = Number(property);
   return Number.isSafeInteger(index) && index >= 0 && index < length && String(index) === property;
-}
-
-/** Count raw UTF-8 bytes using the standard three-byte lone-surrogate replacement. */
-export function utf8ByteLength(value: string): number {
-  return Buffer.byteLength(value, "utf8");
 }
 
 function jsonStringUtf8ByteLength(value: string): number {

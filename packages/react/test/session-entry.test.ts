@@ -135,7 +135,12 @@ describe("session-only entry", () => {
       throw new Error("Expected a single completed Vite build output");
     }
 
-    const reactSources = [...transformed].filter((id) => id.includes("/packages/react/src/"));
+    // Two small helpers without imports: the tab's session storage, or null
+    // where it is blocked, and two-digit numbers for times and durations.
+    const isSharedLeaf = (id: string) => /\/src\/lib\/(?:browser-storage|two-digits)\.ts$/.test(id);
+    const allReactSources = [...transformed].filter((id) => id.includes("/packages/react/src/"));
+    expect(allReactSources.filter(isSharedLeaf)).toHaveLength(2);
+    const reactSources = allReactSources.filter((id) => !isSharedLeaf(id));
     expect(reactSources.some((id) => id.endsWith("/src/session.ts"))).toBe(true);
     expect(reactSources.some((id) => id.endsWith("/src/timeline/index.ts"))).toBe(false);
     expect(reactSources.some((id) => id.endsWith("/src/provider.tsx"))).toBe(false);
@@ -284,9 +289,11 @@ describe("session-only entry", () => {
     );
     // Clock times in notices and failure texts (a formatter, a type-only import).
     expect(reactSources.some((id) => id.endsWith("/src/lib/clock-time.ts"))).toBe(true);
+    // The rule and words for an answer that came too late.
+    expect(reactSources.some((id) => id.endsWith("/src/answer-not-used.ts"))).toBe(true);
     // Saving a draft edit as the page goes away (an event listener, no imports).
     expect(reactSources.some((id) => id.endsWith("/src/lib/page-leave.ts"))).toBe(true);
-    expect(reactSources.length).toBe(149);
+    expect(reactSources.length).toBe(150);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

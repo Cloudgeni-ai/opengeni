@@ -82,6 +82,7 @@ import {
 import { SchedulePage, type ScheduleDetailProps } from "./schedule-detail";
 import { ScheduleForm } from "./schedule-form";
 import { useSchedulePicks, type SchedulePicks } from "./use-picks";
+import { delay } from "@opengeni/contracts/values";
 
 const TIME = { now: KIT_NOW, timeZone: KIT_TIME_ZONE };
 
@@ -128,10 +129,6 @@ function columnsFor(picks: SchedulePicks, items: readonly ScheduleItem[]): RowLi
   const columns = picks.rowList === "table" ? TABLE_COLUMNS : COLUMNS;
   const shared = items.some((item) => !personById(item.ownerId).isYou);
   return shared ? columns : columns.filter((column) => column.id !== "owner");
-}
-
-function wait(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /* ----------------------------------------------------------------------------
@@ -593,7 +590,7 @@ function RenameDialog({
           setError("Keep the name under 80 characters.");
           return false;
         }
-        await wait(400);
+        await delay(400);
         onRenamed(trimmed);
         return true;
       }}
@@ -649,7 +646,7 @@ function DeleteConfirm({
       confirmLabel="Delete schedule"
       pendingLabel="Deleting…"
       onConfirm={async () => {
-        await wait(600);
+        await delay(600);
         onDeleted();
       }}
       onClose={onClose}

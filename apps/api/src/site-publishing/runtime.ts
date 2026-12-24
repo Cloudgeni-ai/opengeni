@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import {
   parseSiteHostname,
@@ -21,9 +20,8 @@ import {
   consumeSiteRuntimeRate,
   findSiteHostname,
   findSiteViewerSession,
-  getPublishedSite,
+  getPublishedSiteWithPublication,
   getSession,
-  getSitePublication,
   getSiteWorkspaceMemberPermissions,
   isSiteWorkspaceMember,
   claimSiteRuntimeReservationSweep,
@@ -67,6 +65,7 @@ import {
   type SiteRuntimeViewer,
 } from "./viewer";
 import { errorMessage } from "@opengeni/contracts/values";
+import { hexDigest } from "../digests";
 
 /**
  * Site-runtime: the narrow API a Site gateway calls for one published Site
@@ -98,12 +97,9 @@ export async function findSiteRuntimeHost(
   const record = await findSiteHostname(deps.db, label);
   if (!record || record.releasedAt !== null) return null;
   const scope = { accountId: record.accountId, workspaceId: record.workspaceId };
-  const [publication, site] = await Promise.all([
-    getSitePublication(deps.db, scope, record.siteId),
-    getPublishedSite(deps.db, scope, record.siteId),
-  ]);
-  if (!publication || !site || publication.label !== label) return null;
-  return { domain, label, hostname: siteHostname(label, domain), scope, publication, site };
+  const found = await getPublishedSiteWithPublication(deps.db, scope, record.siteId);
+  if (!found || found.publication.label !== label) return null;
+  return { domain, label, hostname: siteHostname(label, domain), scope, ...found };
 }
 
 /** The Site behind a host when it is served: 404 for no Site, 410 when not served. */
@@ -121,10 +117,6 @@ export async function requireServedSiteRuntimeHost(
       status: publication.status === "suspended" ? "suspended" : "unpublished",
     });
   return { ...found, versionId: site.currentVersionId };
-}
-
-export function sha256Text(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
 /**
@@ -158,7 +150,7 @@ export async function resolveSiteRuntimeViewer(
   if (fields.session) {
     const session = await findSiteViewerSession(deps.db, scope, {
       siteId: site.id,
-      tokenHash: sha256Text(fields.session),
+      tokenHash: hexDigest(fields.session),
       idleSeconds: deps.settings.sitesViewerSessionIdleSeconds,
     });
     if (session) {

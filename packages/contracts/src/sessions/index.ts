@@ -54,12 +54,7 @@ export {
 } from "./composer";
 export {
   ClearSessionContextRequest,
-  CLEARED_RUN_STATE_MARKER,
-  CLEARED_RUN_STATE_BLOB,
-  isClearedRunStateBlob,
-  OPEN_SUFFIX_RUN_STATE_MARKER,
   OPEN_SUFFIX_RUN_STATE_BLOB,
-  isOpenSuffixRunStateBlob,
   CompactSessionContextRequest,
   CompactSessionContextResult,
 } from "./context-controls";
@@ -216,9 +211,9 @@ export {
   mergeResourceRefs,
   reasoningEffortForMetadata,
   latencyModeForMetadata,
-  stableJson,
   resourceIdentityKey,
 } from "./resource-merging";
+export { stableJson } from "../values";
 export { SessionAdmissionBlock, Session, CreateSessionResponse } from "./sessions";
 export {
   NestedAgentDepthAttemptValue,

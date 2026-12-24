@@ -4,8 +4,9 @@ import * as schema from "../schema";
 import { effectiveCapabilityOwnerSql } from "../capability-components";
 import { type Database, withWorkspaceRls, withWorkspaceSubjectRls } from "../database";
 import { organizationApiIntegrationRuntime } from "./organization";
-import { objectValue, storedRevision, stringArray, stringValue } from "./stored-revision";
+import { storedRevision, stringArray } from "./stored-revision";
 import type { ApiIntegrationRuntime } from "./types";
+import { recordOrEmpty, nonEmptyText } from "@opengeni/contracts/values";
 
 export async function listInstalledApiIntegrations(
   db: Database,
@@ -446,11 +447,11 @@ export async function listOwnApiIntegrationsInRlsContext(
 
   return rows.flatMap((row): ApiIntegrationRuntime[] => {
     const revision = storedRevision(row.revision);
-    const config = objectValue(row.bindingConfig);
-    const manifest = objectValue(row.manifest);
-    const capabilityId = stringValue(manifest.capabilityId);
-    const definitionId = stringValue(manifest.definitionId);
-    const definitionProvenance = stringValue(manifest.definitionProvenance);
+    const config = recordOrEmpty(row.bindingConfig);
+    const manifest = recordOrEmpty(row.manifest);
+    const capabilityId = nonEmptyText(manifest.capabilityId);
+    const definitionId = nonEmptyText(manifest.definitionId);
+    const definitionProvenance = nonEmptyText(manifest.definitionProvenance);
     const serverId = row.runtimeKey;
     if (
       !capabilityId ||
@@ -465,13 +466,15 @@ export async function listOwnApiIntegrationsInRlsContext(
     const requireApproval =
       stringArray(config.requireApproval) ??
       revision.tools.filter((tool) => tool.approvalMode === "ask").map((tool) => tool.id);
-    const connectionKind = stringValue(config.connectionKind);
-    const subjectScope = stringValue(config.subjectScope);
+    const connectionKind = nonEmptyText(config.connectionKind);
+    const subjectScope = nonEmptyText(config.subjectScope);
     const connectionRef: McpServerConnectionRef | null = row.connectionId
       ? {
           connectionId: row.connectionId,
           providerDomain: row.providerDomain,
-          ...(stringValue(manifest.provider) ? { provider: stringValue(manifest.provider)! } : {}),
+          ...(nonEmptyText(manifest.provider)
+            ? { provider: nonEmptyText(manifest.provider)! }
+            : {}),
           ...(connectionKind === "oauth2" ||
           connectionKind === "api_key" ||
           connectionKind === "app_install" ||
@@ -501,7 +504,7 @@ export async function listOwnApiIntegrationsInRlsContext(
         baseUrl: row.baseUrl,
         sourceUrl: row.sourceUrl,
         providerDomain: row.providerDomain,
-        authScheme: objectValue(row.authScheme),
+        authScheme: recordOrEmpty(row.authScheme),
         connectionRef,
         connectionStatus: row.connectionId ? row.connectionStatus : null,
         connectionLastUsedAt:

@@ -104,10 +104,6 @@ export class CodexRealtimeGenerationError extends Error {
   readonly name = "CodexRealtimeGenerationError";
 }
 
-export function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
 export function microphoneFailureMessage(error: CodexRealtimeMicrophoneError): string {
   switch (error.code) {
     case "permission_denied":

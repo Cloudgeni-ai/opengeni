@@ -21,6 +21,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { VoiceRecordingStore } from "../voice-recording-store";
 import { appendFinalTranscript } from "./use-transcription";
+import { errorStatus } from "@opengeni/contracts/values";
 
 export type VoiceInputStatus =
   | "idle"
@@ -527,7 +528,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
           void client.deleteRecording(workspace, recording.id).then(
             () => forgetTaken(recording.id),
             (cause: unknown) => {
-              if (httpStatus(cause) === 404) forgetTaken(recording.id);
+              if (errorStatus(cause) === 404) forgetTaken(recording.id);
             },
           );
           continue;
@@ -620,7 +621,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
             await client.deleteRecording(workspace, dictation.recordingId);
           }
         } catch (cause) {
-          if (httpStatus(cause) === 404 || httpStatus(cause) === 409) {
+          if (errorStatus(cause) === 404 || errorStatus(cause) === 409) {
             // Another tab or chat took it, or it expired: never insert it twice.
             insert = false;
           } else {
@@ -685,7 +686,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
             ? versions.find((item) => item.id === versionId)
             : [...versions].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
         } catch (cause) {
-          if (httpStatus(cause) === 404) {
+          if (errorStatus(cause) === 404) {
             if (generation === generationRef.current) settleIdle();
             return;
           }
@@ -1136,7 +1137,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
           ).id;
         } catch (cause) {
           if (generation !== generationRef.current) return;
-          if (httpStatus(cause) === 404) {
+          if (errorStatus(cause) === 404) {
             settleIdle();
             return;
           }
@@ -1531,11 +1532,6 @@ function errorCode(error: unknown): string {
   if (error instanceof DOMException && error.name === "NotSupportedError") return "not_supported";
   if (error instanceof TypeError) return "network";
   return "unknown";
-}
-
-function httpStatus(error: unknown): number | null {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === "number" ? status : null;
 }
 
 function sleep(milliseconds: number): Promise<void> {

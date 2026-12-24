@@ -102,6 +102,7 @@ import {
   creditDebitAttributionForGrant,
   withAccessGrantSessionRlsContext,
 } from "../access-grant-rls";
+import { errorStatus } from "@opengeni/contracts/values";
 
 export type ModelCallServiceDeps = {
   db: Database;
@@ -321,7 +322,7 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
           model: model.id,
           code: mapped.code ?? "unknown",
           errorName: error instanceof Error ? error.name : typeof error,
-          providerStatus: providerStatus(error) ?? 0,
+          providerStatus: errorStatus(error) ?? 0,
         });
       }
       throw mapped;
@@ -998,7 +999,7 @@ export function publicModelCallError(error: unknown): unknown {
       message: "The model could not produce output that matches the requested schema.",
     });
   }
-  const status = providerStatus(error);
+  const status = errorStatus(error);
   if (status === 429) {
     return new ModelCallError({
       status: 429,
@@ -1021,11 +1022,6 @@ export function publicModelCallError(error: unknown): unknown {
     code: "provider_error",
     message: "The model request failed.",
   });
-}
-
-function providerStatus(error: unknown): number | null {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === "number" ? status : null;
 }
 
 function modelNotFound(modelId: string): ModelCallError {

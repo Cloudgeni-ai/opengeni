@@ -12,7 +12,6 @@ import { useOpenGeniText } from "../messages/runtime";
 import { useEffect, useId, useMemo, useRef, useState, type ComponentProps } from "react";
 import { BotIcon, CheckIcon, CopyIcon, LoaderCircleIcon, PencilIcon } from "lucide-react";
 import { toast } from "sonner";
-import { userErrorText } from "../ui/api-error";
 import type { RecordingNote, RecordingNotesSummary } from "@opengeni/contracts";
 import { OpenGeniApiError } from "@opengeni/sdk";
 import { Markdown } from "../components/markdown";
@@ -35,6 +34,7 @@ import {
   meetingNotesForCopy,
   type MeetingMentionResolver,
 } from "./meeting-mentions";
+import { errorText } from "./meeting-detail-page/errors";
 
 /** How long typing pauses before the notepad saves. */
 export const NOTEPAD_SAVE_DELAY_MS = 800;
@@ -156,10 +156,6 @@ function isNotesChanged(error: unknown): boolean {
     error.status === 409 &&
     error.details?.code === "notes_changed"
   );
-}
-
-function errorText(error: unknown): string | undefined {
-  return error instanceof Error ? userErrorText(error) : undefined;
 }
 
 function MeetingNotesContent({

@@ -1,6 +1,7 @@
 import type { GenericPathOperation } from "./integration-definitions";
 import type { IntegrationToolDefinition } from "./types";
 import { IntegrationInvocationError } from "./types";
+import { decodedUriComponent, escapeRegExp } from "@opengeni/contracts/values";
 
 /**
  * Generic access to the rest of a reviewed API: one tool finds operations in
@@ -209,18 +210,6 @@ function invalid(message: string): IntegrationInvocationError {
   return new IntegrationInvocationError("parameter_invalid", message, "not_started", false);
 }
 
-function decodedOnce(segment: string): string {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return segment;
-  }
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 /** A value placed in a path segment: encoded, never `.` or `..`. */
 function encodedValue(value: string): string {
   if (value === "." || value === "..") throw invalid("A path segment cannot be . or ..");
@@ -260,7 +249,7 @@ export function resolveGenericPath(
     let literal = 0;
     let matched = true;
     for (const [index, part] of template.entries()) {
-      const value = decodedOnce(segments[index]!);
+      const value = decodedUriComponent(segments[index]!);
       const names = [...part.matchAll(/\{([^}]+)\}/g)];
       if (names.length === 0) {
         if (value.toLowerCase() !== part.toLowerCase()) {

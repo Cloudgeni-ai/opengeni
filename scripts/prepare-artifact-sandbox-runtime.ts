@@ -16,7 +16,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
@@ -32,6 +32,7 @@ import {
   locateVerifiedArtifactRuntime,
 } from "../packages/artifact-tool/src/runtime-cli";
 import { resolveCurrentArtifactRuntimeTarget } from "../packages/artifact-tool/src/runtime-cli";
+import { rejectSymlinkIfPresent, rejectBroadOutput, requireAbsolute } from "./lib/output-paths";
 
 const INSTALLATION_MANIFEST = "installation.json";
 const SKILL_FACADE = "skill-facade-entry.mjs";
@@ -928,26 +929,6 @@ function confinedRelativePath(root: string, path: string): string {
     );
   }
   return result;
-}
-
-function requireAbsolute(path: string, name: string): void {
-  if (!isAbsolute(path)) throw new TypeError(`${name} must be absolute`);
-}
-
-function rejectBroadOutput(path: string): void {
-  const normalized = resolve(path);
-  if (normalized === resolve("/") || normalized === dirname(normalized)) {
-    throw new TypeError("outputRoot is too broad");
-  }
-}
-
-async function rejectSymlinkIfPresent(path: string): Promise<void> {
-  try {
-    if ((await lstat(path)).isSymbolicLink())
-      throw new TypeError("outputRoot must not be a symlink");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
 }
 
 function parseArguments(args: readonly string[]): PrepareArtifactSandboxRuntimeOptions {

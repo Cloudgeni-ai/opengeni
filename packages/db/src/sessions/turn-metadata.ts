@@ -9,14 +9,14 @@ import {
   sandboxCapacityWaitFromMetadata,
 } from "../capacity-release-line";
 import { type Database, withWorkspaceSessionActivityRls } from "../database";
-import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
+import { withLosslessContentWriteVersion } from "../lossless-json";
 import { pauseResponseTrigger } from "../pause-response-trigger";
 import { PROVIDER_RECOVERY_SUSPENDED_AT } from "../provider-recovery-clock";
 import type { SandboxLeaseLiveness } from "../sandbox/lease-types";
 import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { transactionNow } from "../transaction-clock";
-import { mapEvent } from "./event-rows";
+import { mapEvent, sessionEventPayloadRecord } from "./event-rows";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
 
 /**
@@ -731,14 +731,4 @@ export async function isPauseResponseTriggerOf(
       candidateEventId: candidateTriggerEventId,
     })) === candidateTriggerEventId
   );
-}
-
-export function sessionEventPayloadRecord(
-  payload: unknown,
-  payloadCodecVersion: number | null,
-): Record<string, unknown> {
-  const logicalPayload = fromPostgresLosslessJson(payload, payloadCodecVersion);
-  return logicalPayload && typeof logicalPayload === "object" && !Array.isArray(logicalPayload)
-    ? (logicalPayload as Record<string, unknown>)
-    : {};
 }

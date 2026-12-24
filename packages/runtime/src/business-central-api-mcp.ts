@@ -1,8 +1,4 @@
-import {
-  MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY,
-  type McpServerConnectionRef,
-  type ToolAuthNeededPayload,
-} from "@opengeni/contracts";
+import { type McpServerConnectionRef, type ToolAuthNeededPayload } from "@opengeni/contracts";
 import {
   businessCentralApiBase,
   businessCentralEnvironment,
@@ -21,7 +17,10 @@ import {
 } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
 import { encodeQueryPath } from "./dataverse-web-api-mcp";
+import { businessRecordTool, type BusinessRecordTool } from "./business-record-tool";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
+import { recordList, stringOrEmpty, decodedUriComponent } from "@opengeni/contracts/values";
+import { withoutODataMetadata } from "./odata-rows";
 
 /**
  * Dynamics 365 Business Central through the environment's API (v2.0). A
@@ -47,11 +46,6 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u;
 const ENTITY_PATH =
   /^[A-Za-z_][A-Za-z0-9_]{0,127}(?:\([0-9a-fA-F-]{36}\)\/[A-Za-z_][A-Za-z0-9_]{0,127}){0,3}$/u;
 
-type BusinessCentralTool = Awaited<ReturnType<MCPServer["listTools"]>>[number] & {
-  annotations: Record<string, boolean>;
-  _meta?: Record<string, unknown>;
-};
-
 const company = {
   type: "string",
   maxLength: 128,
@@ -73,37 +67,15 @@ const recordShape = {
 };
 const recordId = { type: "string", description: "The record's id (GUID).", pattern: GUID.source };
 
-function tool(
-  name: string,
-  description: string,
-  properties: Record<string, unknown>,
-  required: string[],
-  effect: "read" | "write" | "delete",
-): BusinessCentralTool {
-  return {
-    name,
-    description,
-    inputSchema: { type: "object", properties, required, additionalProperties: false },
-    annotations: {
-      readOnlyHint: effect === "read",
-      destructiveHint: effect === "delete",
-      idempotentHint: effect !== "write",
-      openWorldHint: true,
-    },
-    // Changes to business records ask first unless the workspace chooses otherwise.
-    ...(effect === "read" ? {} : { _meta: { [MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY]: "ask" } }),
-  } as BusinessCentralTool;
-}
-
-export const BUSINESS_CENTRAL_API_TOOLS: readonly BusinessCentralTool[] = Object.freeze([
-  tool(
+export const BUSINESS_CENTRAL_API_TOOLS: readonly BusinessRecordTool[] = Object.freeze([
+  businessRecordTool(
     "business_central_list_companies",
     "Lists the companies in the connected Business Central environment: id, name and display name.",
     {},
     [],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "business_central_list_entities",
     `Lists the entity sets of the Business Central API (customers, vendors, items, salesOrders, salesInvoices, purchaseInvoices, generalLedgerEntries, …). Filter with search; at most ${ENTITY_LIST_LIMIT} are returned.`,
     {
@@ -116,7 +88,7 @@ export const BUSINESS_CENTRAL_API_TOOLS: readonly BusinessCentralTool[] = Object
     [],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "business_central_describe_entity",
     "Describes one entity set: its key, each property's type and length, choice (enum) values, navigation properties for $expand, and the actions a record supports (for example post on salesInvoices).",
     {
@@ -130,7 +102,7 @@ export const BUSINESS_CENTRAL_API_TOOLS: readonly BusinessCentralTool[] = Object
     ["entity"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "business_central_query",
     "Reads Business Central data in one company with an OData query relative to the company, for example customers?$select=number,displayName,balanceDue&$filter=balanceDue gt 0&$orderby=balanceDue desc&$top=10, salesInvoices?$filter=status eq 'Open'&$expand=salesInvoiceLines or items(<id>). Pass a returned nextLink as path to read the next page.",
     {
@@ -151,28 +123,28 @@ export const BUSINESS_CENTRAL_API_TOOLS: readonly BusinessCentralTool[] = Object
     ["path"],
     "read",
   ),
-  tool(
+  businessRecordTool(
     "business_central_create_record",
     "Creates a record in one company and returns it.",
     { company, entity: entityPath, record: recordShape },
     ["entity", "record"],
     "write",
   ),
-  tool(
+  businessRecordTool(
     "business_central_update_record",
     "Updates fields of an existing record and returns it. Only the given fields change.",
     { company, entity: entityPath, id: recordId, record: recordShape },
     ["entity", "id", "record"],
     "write",
   ),
-  tool(
+  businessRecordTool(
     "business_central_delete_record",
     "Deletes a record permanently.",
     { company, entity: entityPath, id: recordId },
     ["entity", "id"],
     "delete",
   ),
-  tool(
+  businessRecordTool(
     "business_central_run_action",
     "Runs an action on a record, for example post or send on salesInvoices, shipAndInvoice on salesOrders, or makeInvoice on salesQuotes; business_central_describe_entity lists each entity's actions.",
     {
@@ -386,7 +358,7 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
           { method: "POST", path: `${prefix}/${entity}`, body: recordArg(args.record) },
           signal,
         );
-        return { record: withoutEmpty(tidy(payload)) };
+        return { record: withoutEmpty(withoutODataMetadata(payload)) };
       }
       case "business_central_update_record": {
         const prefix = await this.companyPath(toolName, args.company, signal);
@@ -402,7 +374,7 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
           },
           signal,
         );
-        return { record: withoutEmpty(tidy(payload)) };
+        return { record: withoutEmpty(withoutODataMetadata(payload)) };
       }
       case "business_central_delete_record": {
         const prefix = await this.companyPath(toolName, args.company, signal);
@@ -438,10 +410,10 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
       { method: "GET", path: "companies?$select=id,name,displayName" },
       signal,
     ).then((payload) =>
-      arrayOf(payload.value).map((entry) => ({
-        id: stringOf(entry.id),
-        name: stringOf(entry.name),
-        displayName: stringOf(entry.displayName) || null,
+      recordList(payload.value).map((entry) => ({
+        id: stringOrEmpty(entry.id),
+        name: stringOrEmpty(entry.name),
+        displayName: stringOrEmpty(entry.displayName) || null,
       })),
     );
     try {
@@ -491,7 +463,7 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
       path = path.slice(this.base.length);
     }
     path = path.replace(/^\/+/u, "");
-    const resource = decodeUriComponentSafe(path.split("?")[0]!);
+    const resource = decodedUriComponent(path.split("?")[0]!);
     if (
       !/^[A-Za-z_]/u.test(path) ||
       /(^|[/\\])\.\.?([/\\]|$)/u.test(resource) ||
@@ -508,13 +480,13 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
   }
 
   private page(payload: Record<string, unknown>): Record<string, unknown> {
-    if (!Array.isArray(payload.value)) return { record: tidy(payload) };
-    const nextLink = stringOf(payload["@odata.nextLink"]);
+    if (!Array.isArray(payload.value)) return { record: withoutODataMetadata(payload) };
+    const nextLink = stringOrEmpty(payload["@odata.nextLink"]);
     const count = payload["@odata.count"];
     return {
       rows: payload.value.map((row) =>
         row && typeof row === "object" && !Array.isArray(row)
-          ? tidy(row as Record<string, unknown>)
+          ? withoutODataMetadata(row as Record<string, unknown>)
           : row,
       ),
       ...(typeof count === "number" && count >= 0 ? { count } : {}),
@@ -594,7 +566,7 @@ export class BusinessCentralApiMcpServer implements LocalMcpBridgeServer {
       toolName,
       { method: "GET", path: "$metadata", text: true },
       signal,
-    ).then((payload) => parseMetadata(stringOf(payload.text)));
+    ).then((payload) => parseMetadata(stringOrEmpty(payload.text)));
     try {
       return await this.model;
     } catch (error) {
@@ -865,24 +837,6 @@ function unknownOutcome(): BusinessCentralMutationOutcomeUnknownError {
   );
 }
 
-/** Drops OData bookkeeping. */
-function tidy(row: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(row)) {
-    if (key === "@odata.context" || key === "@odata.etag") continue;
-    out[key] = Array.isArray(value)
-      ? value.map((item) =>
-          item && typeof item === "object" && !Array.isArray(item)
-            ? tidy(item as Record<string, unknown>)
-            : item,
-        )
-      : value && typeof value === "object"
-        ? tidy(value as Record<string, unknown>)
-        : value;
-  }
-  return out;
-}
-
 /**
  * A written record returns every field; empty ones (blank text, the empty
  * GUID, the empty date) only add noise.
@@ -897,27 +851,6 @@ function withoutEmpty(row: Record<string, unknown>): Record<string, unknown> {
         value !== "0001-01-01",
     ),
   );
-}
-
-function decodeUriComponentSafe(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-function arrayOf(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter(
-        (item): item is Record<string, unknown> =>
-          Boolean(item) && typeof item === "object" && !Array.isArray(item),
-      )
-    : [];
-}
-
-function stringOf(value: unknown): string {
-  return typeof value === "string" ? value : "";
 }
 
 function requiredString(value: unknown, field: string): string {

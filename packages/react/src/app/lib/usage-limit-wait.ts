@@ -111,7 +111,7 @@ export function usageLimitHeadline(provider: string, nextProvider: string | null
   return provider === nextProvider ? limit : `Earlier run: ${limit}`;
 }
 
-function payloadRecord(event: SessionEvent): Record<string, unknown> {
+export function payloadRecord(event: SessionEvent): Record<string, unknown> {
   const payload = event.payload as Record<string, unknown> | null | undefined;
   return payload && typeof payload === "object" ? payload : {};
 }

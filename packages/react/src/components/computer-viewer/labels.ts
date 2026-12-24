@@ -18,10 +18,6 @@ export function sameComputerTarget(left: ComputerFrame, right: ComputerFrame): b
   );
 }
 
-export function isLiveComputer(session: ComputerSession): boolean {
-  return !["ending", "ended", "failed", "lost"].includes(session.lifecycle);
-}
-
 export function computerFailureMessage(t: OpenGeniText, session: ComputerSession): string | null {
   switch (session.failureCode) {
     case "machine_locked":
@@ -49,21 +45,6 @@ export function isAttachedChromeGenerationLoss(session: ComputerSession): boolea
     session.failureCode === "controller_transition_expired" &&
     session.placement.kind === "attached_device"
   );
-}
-
-export function isAttachedChromeGenerationLossError(error: Error | null): boolean {
-  if (!error) return false;
-  return /placement instance changed|controller authority changed/i.test(error.message);
-}
-
-export function countInterventions(
-  interventions: readonly InteractionIntervention[],
-): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const intervention of interventions) {
-    counts.set(intervention.resourceId, (counts.get(intervention.resourceId) ?? 0) + 1);
-  }
-  return counts;
 }
 
 export function interventionTitle(t: OpenGeniText, intervention: InteractionIntervention): string {

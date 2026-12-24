@@ -783,3 +783,10 @@ export function isTransactionHandle(db: Database): boolean {
  * it shared (see withSessionActivityRlsScope).
  */
 export type OrganizationMembershipFence = boolean | "shared" | "exclusive";
+
+export async function setWorkspaceRlsContext(
+  tx: Database,
+  workspaceId: string | null,
+): Promise<void> {
+  await tx.execute(sql`select set_config('opengeni.workspace_id', ${workspaceId ?? ""}, true)`);
+}

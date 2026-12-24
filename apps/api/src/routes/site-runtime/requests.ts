@@ -21,7 +21,7 @@ export function errorStatus(error: unknown): number {
   return typeof status === "number" && status >= 100 && status < 600 ? status : 500;
 }
 
-export function invalid(message: string) {
+export function invalidSiteRequest(message: string) {
   return sitePublishingError(400, "validation_failed", "site_invalid_request", message);
 }
 
@@ -39,11 +39,11 @@ export function parseJson<S extends z.ZodType>(bytes: Uint8Array, schema: S): z.
   try {
     value = bytes.byteLength === 0 ? null : JSON.parse(new TextDecoder().decode(bytes));
   } catch {
-    throw invalid("The request body must be JSON");
+    throw invalidSiteRequest("The request body must be JSON");
   }
   const parsed = schema.safeParse(value);
   if (!parsed.success)
-    throw invalid(
+    throw invalidSiteRequest(
       parsed.error.issues
         .slice(0, 3)
         .map((issue) => `${issue.path.join(".") || "request"}: ${issue.message}`)

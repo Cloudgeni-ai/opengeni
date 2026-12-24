@@ -1,6 +1,7 @@
 import { CapabilityCatalogItem } from "@opengeni/contracts";
 import { type Database, type InstalledSkillSummary, listInstalledSkills } from "@opengeni/db";
 import { type SkillLibraryEntry, listSkillLibraryEntries } from "@opengeni/runtime/skill-library";
+import { trimmedStringOrNull } from "@opengeni/contracts/values";
 
 /**
  * Curated skills are catalogued independently from the always-mounted bundle.
@@ -111,10 +112,6 @@ function installedSkillMetadata(skill: InstalledSkillSummary): Record<string, un
   };
 }
 
-function stringMetadata(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
 export function applyInstalledSkillEnablement(
   item: CapabilityCatalogItem,
   installation: InstalledSkillSummary | undefined,
@@ -122,12 +119,12 @@ export function applyInstalledSkillEnablement(
   if (!installation) {
     return { ...item, enabled: false, enabledReason: null, connectionRef: null };
   }
-  const catalogVersion = stringMetadata(item.metadata.version);
+  const catalogVersion = trimmedStringOrNull(item.metadata.version);
   const current =
     catalogVersion === null ||
     (catalogVersion === installation.version &&
-      stringMetadata(item.metadata.contentSha256) === installation.contentSha256 &&
-      stringMetadata(item.metadata.sourceCommit) === installation.sourceCommit);
+      trimmedStringOrNull(item.metadata.contentSha256) === installation.contentSha256 &&
+      trimmedStringOrNull(item.metadata.sourceCommit) === installation.sourceCommit);
   return {
     ...item,
     enabled: true,

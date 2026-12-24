@@ -41,14 +41,9 @@ import { OwnWhereItWorksCard } from "@opengeni/react/app/components/own-where-it
 import { ConfirmDialog } from "@opengeni/react/ui/confirm-dialog";
 import { Button } from "@opengeni/react/ui/button";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
-import { TechnicalDetails } from "@opengeni/react/ui/error-message";
 import { Notice } from "@opengeni/react/ui/notice";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import {
-  apiErrorTechnicalFacts,
-  userErrorTextWithoutReference,
-} from "@opengeni/react/ui/api-error";
 import {
   canManageWorkspaceSettings,
   hasWorkspacePermission,
@@ -56,6 +51,7 @@ import {
 import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import type { MachineView } from "@opengeni/react/machines";
 import { useSettingsPlaceTabs } from "@/components/settings/settings-places";
+import { FailureText } from "../components/failure-text";
 
 /** While the connect dialog waits for the new machine, look for it sooner. */
 const CONNECT_WATCH_POLL_MS = 3_000;
@@ -578,21 +574,6 @@ function ThisComputerPointer({ workspaceId }: { workspaceId: string }) {
     >
       Screen control, App-shots and the other permissions on this computer are in This computer.
     </Notice>
-  );
-}
-
-/** What to do next, with an API error's status and reference behind Technical details. */
-function FailureText({ error }: { error: unknown }) {
-  const facts = apiErrorTechnicalFacts(error);
-  return (
-    <>
-      {userErrorTextWithoutReference(error)}
-      {facts.length > 0 ? (
-        <div className="mt-1">
-          <TechnicalDetails facts={facts} />
-        </div>
-      ) : null}
-    </>
   );
 }
 

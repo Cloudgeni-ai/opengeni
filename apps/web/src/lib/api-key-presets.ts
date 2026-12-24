@@ -9,6 +9,7 @@
 
 import { apiKeyStatus as apiKeyStatusAt, type ApiKeyStatus } from "@/lib/api-key-status";
 import { defaultApiKeyPermissions } from "@opengeni/react/app/lib/permissions";
+import { countLabel } from "./permission-count";
 
 export type ApiKeyPresetId =
   | "read_only"
@@ -274,10 +275,6 @@ export function presetFor(permissions: readonly string[]): ApiKeyPresetId {
     }
   }
   return "custom";
-}
-
-export function countLabel(count: number): string {
-  return `${count} ${count === 1 ? "permission" : "permissions"}`;
 }
 
 /** The key's access in a few words: "Run sessions", or "Custom · 4 permissions". */

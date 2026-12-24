@@ -38,6 +38,7 @@ import {
   MODEL_TIMELINE_ANNOTATIONS_FIELD,
 } from "@opengeni/contracts";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
+import { historyItemType } from "./history-item-type";
 
 /** A history item is any JSON object; we only inspect a few discriminator fields. */
 export type HistoryItem = Record<string, unknown>;
@@ -74,14 +75,6 @@ export const TOOL_CALL_RESULT_TYPE_BY_CALL_TYPE: Record<string, string> = {
 
 const RESULT_TYPE_BY_CALL_TYPE = TOOL_CALL_RESULT_TYPE_BY_CALL_TYPE;
 const RESULT_TYPES = new Set(Object.values(RESULT_TYPE_BY_CALL_TYPE));
-
-function itemType(item: unknown): string | undefined {
-  if (!item || typeof item !== "object") {
-    return undefined;
-  }
-  const type = (item as { type?: unknown }).type;
-  return typeof type === "string" ? type : undefined;
-}
 
 /**
  * Correlation id for a tool call / result. The SDK's canonical history shape
@@ -166,7 +159,7 @@ function analyzeHistoryProtocolItems<T extends HistoryItem>(
   const duplicateOpenCountsByResultType = new Map<string, Map<string, number>>();
 
   items.forEach((item, index) => {
-    const type = itemType(item);
+    const type = historyItemType(item);
     const callId = callIdOf(item);
     if (!type || !callId) {
       return;
@@ -230,7 +223,7 @@ function analyzeHistoryProtocolItems<T extends HistoryItem>(
     // item's decision instead of searching through the same run repeatedly.
     let nextNonReasoningDropped = false;
     for (let index = items.length - 1; index >= 0; index -= 1) {
-      if (itemType(items[index]) === "reasoning") {
+      if (historyItemType(items[index]) === "reasoning") {
         if (nextNonReasoningDropped) dropped.add(index);
       } else {
         nextNonReasoningDropped = dropped.has(index);
@@ -267,14 +260,14 @@ export function extractOpenSuffixMembers<T extends HistoryItem>(
     if (!item) {
       continue;
     }
-    const type = itemType(item);
+    const type = historyItemType(item);
     const callId = callIdOf(item);
     if (!type || !callId || !RESULT_TYPE_BY_CALL_TYPE[type]) {
       continue;
     }
     const reasoningItems: T[] = [];
     for (let previous = index - 1; previous >= 0; previous -= 1) {
-      if (!dropped.has(previous) || itemType(items[previous]) !== "reasoning") {
+      if (!dropped.has(previous) || historyItemType(items[previous]) !== "reasoning") {
         break;
       }
       reasoningItems.unshift(items[previous]!);
@@ -418,15 +411,9 @@ export function stripInternalResumeMarker<T extends HistoryItem>(item: T): T {
 }
 
 /**
- * Build a one-attempt recovery view of a serialized RunState after the provider
- * explicitly rejected an opaque artifact. The durable RunState string is never
- * rewritten. Reasoning provider identity is removed and opaque remote compaction
- * entries are omitted only from this retry view. Messages and all tool records,
- * including tool_search, remain exactly as stored.
- *
- * A parse failure or no-op returns the original string by reference. The walk is
- * deliberately limited to the SDK's known RunState item locations rather than a
- * generic recursive rewrite.
+ * A reasoning item as sent again after the provider rejected its opaque
+ * artifact: without its provider id and encrypted content, everything else as
+ * stored. An item that carries neither is returned as it is.
  */
 export function projectRejectedReasoningArtifact<T extends Record<string, unknown>>(item: T): T {
   if (item.type !== "reasoning") return item;
@@ -463,93 +450,6 @@ export function projectRejectedReasoningArtifact<T extends Record<string, unknow
     }
   }
   return (changed ? projected : item) as T;
-}
-
-export function projectRejectedProviderArtifactsFromSerializedRunState(serialized: string): string {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(serialized);
-  } catch {
-    // Not JSON (e.g. a cleared-state sentinel handled elsewhere): forward as-is.
-    return serialized;
-  }
-  if (!parsed || typeof parsed !== "object") {
-    return serialized;
-  }
-  let changed = false;
-  const scrubItemArray = (arr: unknown): void => {
-    if (Array.isArray(arr)) {
-      for (let index = arr.length - 1; index >= 0; index -= 1) {
-        const item = arr[index];
-        if (
-          item &&
-          typeof item === "object" &&
-          (item as Record<string, unknown>).type === "compaction" &&
-          hasOpaqueProviderArtifact(item)
-        ) {
-          arr.splice(index, 1);
-          changed = true;
-        } else {
-          const projected =
-            item && typeof item === "object"
-              ? projectRejectedReasoningArtifact(item as Record<string, unknown>)
-              : item;
-          if (projected !== item) {
-            arr[index] = projected;
-            changed = true;
-          }
-        }
-      }
-    }
-  };
-  const root = parsed as Record<string, unknown>;
-  // 1. originalInput is either a string (no items) or an array of protocol items.
-  scrubItemArray(root.originalInput);
-  // 2. generatedItems are SDK run-item wrappers; a `reasoning_item` carries the
-  //    protocol reasoning shape under `rawItem`.
-  if (Array.isArray(root.generatedItems)) {
-    for (let index = root.generatedItems.length - 1; index >= 0; index -= 1) {
-      const wrapper = root.generatedItems[index];
-      if (
-        wrapper &&
-        typeof wrapper === "object" &&
-        "rawItem" in (wrapper as Record<string, unknown>)
-      ) {
-        const rawItem = (wrapper as Record<string, unknown>).rawItem;
-        if (
-          rawItem &&
-          typeof rawItem === "object" &&
-          (rawItem as Record<string, unknown>).type === "compaction" &&
-          hasOpaqueProviderArtifact(rawItem)
-        ) {
-          root.generatedItems.splice(index, 1);
-          changed = true;
-        } else if (rawItem && typeof rawItem === "object") {
-          const projected = projectRejectedReasoningArtifact(rawItem as Record<string, unknown>);
-          if (projected !== rawItem) {
-            (wrapper as Record<string, unknown>).rawItem = projected;
-            changed = true;
-          }
-        }
-      }
-    }
-  }
-  // 3. modelResponses[].output and lastModelResponse.output hold protocol items.
-  const scrubResponseOutput = (response: unknown): void => {
-    if (response && typeof response === "object") {
-      scrubItemArray((response as Record<string, unknown>).output);
-    }
-  };
-  if (Array.isArray(root.modelResponses)) {
-    for (const response of root.modelResponses) {
-      scrubResponseOutput(response);
-    }
-  }
-  scrubResponseOutput(root.lastModelResponse);
-  if (!changed) {
-    return serialized;
-  }
-  return JSON.stringify(parsed);
 }
 
 export function hasOpaqueProviderArtifact(item: unknown): boolean {
@@ -617,7 +517,7 @@ export function normalizeComputerCallActions<T extends HistoryItem>(items: reado
 
 /** Per-item form used by the run-local memoized wire projector. */
 export function normalizeComputerCallAction<T extends HistoryItem>(item: T): T {
-  if (itemType(item) !== "computer_call") return item;
+  if (historyItemType(item) !== "computer_call") return item;
   const record = item as Record<string, unknown>;
   const hasAction = record.action !== undefined && record.action !== null;
   const hasActions = Array.isArray(record.actions) && (record.actions as unknown[]).length > 0;

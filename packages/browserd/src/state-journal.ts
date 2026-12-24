@@ -7,6 +7,7 @@ import {
   type BrowserProfileArtifactReceipt,
 } from "./state-artifact";
 import { isRecord } from "@opengeni/contracts/values";
+import { boundedPositiveInteger } from "./supervisor/values";
 
 const DEFAULT_MAX_ENTRIES = 10_000;
 const MAX_RECEIPT_BYTES = 1024 * 1024;
@@ -56,7 +57,10 @@ export class SqliteBrowserStateTransferJournal {
     this.path = resolve(options.path);
     this.browserSessionId = requireUuid(options.browserSessionId, "browser session id");
     this.controllerGeneration = requireGeneration(options.controllerGeneration);
-    this.maxEntries = positiveInteger(options.maxEntries ?? DEFAULT_MAX_ENTRIES, "maxEntries");
+    this.maxEntries = boundedPositiveInteger(
+      options.maxEntries ?? DEFAULT_MAX_ENTRIES,
+      "maxEntries",
+    );
     this.database = database;
   }
 
@@ -424,10 +428,5 @@ function requireSha256(value: unknown, label: string): string {
   if (typeof value !== "string" || !/^[0-9a-f]{64}$/u.test(value)) {
     throw new Error(`${label} is invalid`);
   }
-  return value;
-}
-
-function positiveInteger(value: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${label} must be positive`);
   return value;
 }

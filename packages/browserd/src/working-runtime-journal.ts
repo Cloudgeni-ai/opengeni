@@ -6,6 +6,7 @@ import { InteractionControllerError } from "@opengeni/interaction";
 import { SqliteInteractionOperationJournal } from "./operation-journal";
 import type { OwnedManagedBrowserProcess } from "./runner/types";
 import { openSqliteFile } from "./sqlite-file";
+import { isRecord } from "@opengeni/contracts/values";
 
 export type BrowserWorkingRuntimeAuthority = {
   tokenGeneration: number;
@@ -657,7 +658,7 @@ export class BrowserWorkingRuntimeUnavailableError extends InteractionController
 
 function parseReceipt(value: unknown): BrowserWorkingRuntimeReceipt {
   if (
-    !record(value) ||
+    !isRecord(value) ||
     value.version !== 1 ||
     !uuid(value.browserSessionId) ||
     !uuid(value.operationId) ||
@@ -668,7 +669,7 @@ function parseReceipt(value: unknown): BrowserWorkingRuntimeReceipt {
       String(value.state),
     ) ||
     !["launch", "suspend", "retire", "adopt"].includes(String(value.intent)) ||
-    !record(value.authority) ||
+    !isRecord(value.authority) ||
     !Number.isSafeInteger(value.authority.tokenGeneration) ||
     Number(value.authority.tokenGeneration) < 1 ||
     !digest(value.authority.placementDigest) ||
@@ -676,7 +677,7 @@ function parseReceipt(value: unknown): BrowserWorkingRuntimeReceipt {
     !digest(value.authority.viewDigest) ||
     !digest(value.launchDigest) ||
     !(value.restoreAuthorityDigest === null || digest(value.restoreAuthorityDigest)) ||
-    !record(value.profile) ||
+    !isRecord(value.profile) ||
     !Number.isSafeInteger(value.profile.device) ||
     !Number.isSafeInteger(value.profile.inode) ||
     typeof value.directoryLaunchAllowed !== "boolean" ||
@@ -690,7 +691,7 @@ function parseReceipt(value: unknown): BrowserWorkingRuntimeReceipt {
     throw unavailable();
   if (value.process !== null) {
     if (
-      !record(value.process) ||
+      !isRecord(value.process) ||
       !Number.isSafeInteger(value.process.pid) ||
       Number(value.process.pid) < 2 ||
       Number(value.process.pid) > 2_147_483_647 ||
@@ -712,12 +713,9 @@ function parseReceipt(value: unknown): BrowserWorkingRuntimeReceipt {
   // All fields are validated and the journal fixes the state/size/authority envelope.
   return value as BrowserWorkingRuntimeReceipt;
 }
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 function identity(value: unknown) {
   return (
-    record(value) &&
+    isRecord(value) &&
     Object.keys(value).length === 2 &&
     Number.isSafeInteger(value.device) &&
     Number.isSafeInteger(value.inode)
@@ -725,7 +723,7 @@ function identity(value: unknown) {
 }
 function adoptionRecord(value: unknown) {
   return (
-    record(value) &&
+    isRecord(value) &&
     Object.keys(value).length === 5 &&
     uuid(value.operationId) &&
     digest(value.manifestDigest) &&

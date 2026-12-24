@@ -11,7 +11,6 @@ import {
   appPackageFilename,
   isSiteSqlTableName,
   normalizeWorkspaceArtifactSlug,
-  stableJson,
   type AccessGrant,
   type AppPackage,
   type AppPackageCollection,
@@ -91,6 +90,8 @@ import {
   storePackageServerCode,
 } from "./server";
 import { AppPackageError, reason } from "./errors";
+import { jsonBytes } from "../digests";
+import { stableJson } from "@opengeni/contracts/values";
 
 /**
  * App packages: export an app (a Site) with its definitions as one file, and
@@ -134,10 +135,6 @@ export function appPackageHttpError(error: unknown): ApiHttpError | null {
   if (error instanceof WorkspaceArtifactOperationError)
     return new ApiHttpError(422, { code: "validation_failed", message: error.message });
   return null;
-}
-
-export function jsonBytes(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value), "utf8");
 }
 
 // ---------------------------------------------------------------------------

@@ -4,7 +4,6 @@ import {
   OPENGENI_PERSONAL_SLACK_MCP_URL,
   assertOrganizationIntegrationAllowed,
   desktopAppReturnUrl,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   BeginConnectRequest,
@@ -69,6 +68,7 @@ import { startSlackBotInstall } from "../../integrations/slack-install";
 import { startSocialOAuth } from "../../integrations/social-oauth";
 import { assertAgentPreparedConnect, connectRequestActor } from "../../prepared-mcp-actor";
 import { PERSONAL_OWNER_SETTINGS, requireConnectAuthorization } from "./authorization";
+import { stableJson } from "@opengeni/contracts/values";
 
 export function registerCreateConnectAttemptRoute(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/connect/attempts", async (c) => {
@@ -595,7 +595,11 @@ export function registerCreateConnectAttemptRoute(app: Hono, deps: ApiRouteDeps)
                       }))
                     : ["slack-personal", "gmail", "google-drive", "google-calendar"].includes(
                           input.providerId,
-                        )
+                        ) ||
+                        // A reconnect goes back to the account's own server:
+                        // nobody is asked for an address Opengeni has.
+                        (input.providerId === "mcp-oauth" &&
+                          typeof existing?.metadata.mcpUrl === "string")
                       ? []
                       : input.providerId === "fiken-token"
                         ? [

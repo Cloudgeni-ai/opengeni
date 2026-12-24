@@ -51,6 +51,7 @@ import {
   useEditableArtifactView,
 } from "./editable-artifact-ui";
 import { useOpenGeniText, type OpenGeniText } from "../../messages/runtime";
+import { splitsSurrogate } from "./surrogate-pairs";
 
 const EMU_PER_CSS_PIXEL = 9_525;
 const PRESENTATION_CATALOG_PAGE = 128;
@@ -1181,13 +1182,6 @@ function samePresentationTextStyle(
     left.underline === right.underline &&
     left.language === right.language
   );
-}
-
-function splitsSurrogate(value: string, index: number): boolean {
-  if (index <= 0 || index >= value.length) return false;
-  const left = value.charCodeAt(index - 1);
-  const right = value.charCodeAt(index);
-  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
 }
 
 function rgbaCss(value: number): string {

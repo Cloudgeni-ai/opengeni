@@ -21,7 +21,6 @@ import {
   ScheduledTaskRunAcceptedExecution,
   resolveWorkspaceSessionToolDefaults,
   scheduledOccurrencePayloadUtf8Bytes,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   fitInheritedReasoningEffort,
@@ -150,6 +149,7 @@ import {
   unattendedSettingFor,
 } from "./session-policy";
 import { seedScheduledGeneratedSessionRoute } from "./session-route";
+import { stableJson } from "@opengeni/contracts/values";
 
 export function createScheduledTaskActivities(services: () => Promise<ControlActivityServices>) {
   const activities = {

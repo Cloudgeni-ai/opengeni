@@ -5,6 +5,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { anyOf } from "./sql-arrays";
 import * as schema from "./schema";
+import { isHighSurrogate } from "@opengeni/contracts/values";
 
 /**
  * Session-scoped content-addressed storage for large, highly repetitive JSON.
@@ -137,10 +138,6 @@ const GEAR = (() => {
   }
   return table;
 })();
-
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
 
 /**
  * Where the items of the body's top-level arrays end: the offset of each `,`

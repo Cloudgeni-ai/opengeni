@@ -39,7 +39,6 @@ import {
   validateStableId,
   validateTitle,
 } from "./field-validation";
-import { sameStringArray } from "./frontiers";
 import {
   insertLiveOutbox,
   insertOriginalImportBlobReference,
@@ -79,6 +78,7 @@ import type {
   TryCommitPersistedEditableArtifactTransactionResult,
 } from "./types";
 import { PostgresEditableArtifactUnitOfWork } from "./unit-of-work";
+import { sameStringList } from "@opengeni/contracts/values";
 
 /**
  * PostgreSQL authority adapter. Kernel inputs are copied from a detached,
@@ -787,7 +787,7 @@ export class PostgresEditableArtifactStore {
       request.receipt.clientTransactionId !== clientTransactionId ||
       request.receipt.requestHash !== requestHash ||
       (request.receipt.modality === "spreadsheet"
-        ? !sameStringArray(request.receipt.selectiveUndoOperationIds, expectedUndoTargets)
+        ? !sameStringList(request.receipt.selectiveUndoOperationIds, expectedUndoTargets)
         : expectedUndoTargets.length !== 0) ||
       (expectedPredecessor === null) !== (request.receipt.previousLocalTransactionId === null) ||
       (expectedPredecessor !== null &&

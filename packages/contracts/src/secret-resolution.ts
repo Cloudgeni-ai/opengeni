@@ -8,9 +8,10 @@
  * and in delivery locals (I1); TOTP codes are computed at dispatch (I4).
  */
 import type { RequestHumanInputToolInput } from "./sessions/human-input";
-import { parseSecretReference, secretNameKey, type SecretReference } from "./secret-references";
+import { parseSecretReference, type SecretReference } from "./secret-references";
 import { totpCodeAtDispatch, type SecretClock, type TotpParams } from "./secret-totp";
 import type { VaultFieldKind, VaultSource } from "./vaults";
+import { nameKey } from "./values";
 
 export type SecretPrincipal =
   | {
@@ -296,15 +297,11 @@ export function buildMissingSecretAskCard(
     const requestedField = segments.length === 3 ? segments[2] : segments[1];
     const totp = reference.otp && requestedField === undefined;
     const field = requestedField ?? (totp ? "totp" : "password");
-    const key = `${secretNameKey(item)}/${secretNameKey(field)}`;
+    const key = `${nameKey(item)}/${nameKey(field)}`;
     if (seen.has(key) || questions.length >= 20) continue;
     seen.add(key);
     const fieldKind =
-      totp || reference.otp
-        ? "totp"
-        : TEXT_FIELD_NAMES.has(secretNameKey(field))
-          ? "text"
-          : "concealed";
+      totp || reference.otp ? "totp" : TEXT_FIELD_NAMES.has(nameKey(field)) ? "text" : "concealed";
     const prompt =
       fieldKind === "totp"
         ? `Enter the two-factor setup key (or otpauth link) for ${item}. It is saved to a vault, never shown in chat.`

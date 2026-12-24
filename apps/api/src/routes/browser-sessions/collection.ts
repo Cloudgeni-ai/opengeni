@@ -10,6 +10,7 @@ import {
   EPHEMERAL_CHROMIUM_DRIVER_ID,
   type InteractionPlacement,
   browserSessionStorageMode,
+  interactionPlacementsEqual,
 } from "@opengeni/contracts";
 import { type ApiRouteDeps, requireAccessGrant } from "@opengeni/core";
 import {
@@ -85,12 +86,12 @@ import {
   requireOperationGeneration,
   requireSourceSession,
   requireUuidParam,
-  sameInteractionPlacement,
 } from "./requests";
 import { createStoredBrowserCleanup } from "./stored-browsers";
 import { prepareBrowserStateRestore, resolveBrowserNetworkRouteLaunch } from "./restore";
 import type { BrowserSuspension } from "./suspension";
 import { withInitialView } from "./targets";
+import { isAbortError } from "@opengeni/contracts/values";
 
 const LIGHTPANDA_DRIVER_ID = "opengeni.lightpanda.cdp.v1";
 
@@ -430,7 +431,7 @@ export function registerBrowserCollectionRoutes(
                   (error instanceof BrowserControlRequestError &&
                     error.retryable &&
                     !legacyInteractionCapacityError(error, "browser")) ||
-                  isAbort(error)
+                  isAbortError(error)
                 )
                   throw error;
                 if (capacitySuspendAllowed && browserControllerCapacityExhausted(error)) {
@@ -602,7 +603,7 @@ function assertCreateReplay(
   request: CreateBrowserSessionRequestValue,
   session: BrowserSessionValue,
 ): void {
-  if (request.placement && !sameInteractionPlacement(request.placement, session.placement)) {
+  if (request.placement && !interactionPlacementsEqual(request.placement, session.placement)) {
     throw new BrowserSessionOperationConflictError(
       "BrowserSession create operation is bound to another placement",
     );
@@ -643,8 +644,4 @@ function assertCreateReplay(
       "BrowserSession create operation is bound to another ComputerSession",
     );
   }
-}
-
-function isAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
 }

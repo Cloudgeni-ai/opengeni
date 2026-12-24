@@ -22,8 +22,8 @@ import {
   eventDuplicateAgentRunProducerKey,
   recordSkippedEventRun,
 } from "./occurrences";
-import { asDate } from "./rows";
 import { githubInstallationRouteKey } from "./sources";
+import { timestampDate } from "../column-values";
 
 type DeliveryRow = typeof schema.eventDeliveries.$inferSelect;
 
@@ -413,7 +413,7 @@ function deliveryRowFromRaw(raw: DeliveryRowRaw): DeliveryRow {
     workspaceId: raw.workspace_id,
     sourceId: raw.source_id,
     streamKey: raw.stream_key,
-    receivedAt: asDate(raw.received_at),
+    receivedAt: timestampDate(raw.received_at),
     status: raw.status,
     reason: raw.reason,
     dedupeKey: raw.dedupe_key,
@@ -423,7 +423,7 @@ function deliveryRowFromRaw(raw: DeliveryRowRaw): DeliveryRow {
     headers: raw.headers,
     eventCount: raw.event_count,
     duplicateCount: raw.duplicate_count,
-    lastDuplicateAt: raw.last_duplicate_at === null ? null : asDate(raw.last_duplicate_at),
+    lastDuplicateAt: raw.last_duplicate_at === null ? null : timestampDate(raw.last_duplicate_at),
     replayOfDeliveryId: raw.replay_of_delivery_id,
   };
 }
@@ -555,7 +555,7 @@ async function queueMatchingEvents(
       trigger.agent_repositories,
     );
     const missedBefore =
-      trigger.status === "blocked" ? asDate(trigger.listening_since).getTime() : null;
+      trigger.status === "blocked" ? timestampDate(trigger.listening_since).getTime() : null;
     for (const { id, event } of events) {
       if (
         trigger.stream_key !== event.streamKey ||
@@ -594,7 +594,7 @@ async function queueMatchingEvents(
     const ranked = [...agentTasks].sort(
       (a, b) =>
         Number(a.held) - Number(b.held) ||
-        asDate(a.task_created_at).getTime() - asDate(b.task_created_at).getTime() ||
+        timestampDate(a.task_created_at).getTime() - timestampDate(b.task_created_at).getTime() ||
         (a.task_id < b.task_id ? -1 : a.task_id > b.task_id ? 1 : 0),
     );
     const taken = new Set<string>();

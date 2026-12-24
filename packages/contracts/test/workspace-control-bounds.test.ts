@@ -7,9 +7,9 @@ import {
   WorkspaceInferenceControlRequest,
   boundWorkspaceControlEvent,
   sessionEventJsonBytes,
-  workspaceControlUtf8Bytes,
   type WorkspaceControlEvent,
 } from "../src";
+import { utf8ByteLength } from "../src/values";
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -34,7 +34,7 @@ function controlEvent(overrides: Partial<WorkspaceControlEvent> = {}): Workspace
 describe("workspace-control bounds", () => {
   test("accepts the exact UTF-8 reason boundary and rejects one byte more or NUL", () => {
     const exact = `${"界".repeat(2730)}xx`;
-    expect(workspaceControlUtf8Bytes(exact)).toBe(WORKSPACE_CONTROL_REASON_MAX_BYTES);
+    expect(utf8ByteLength(exact)).toBe(WORKSPACE_CONTROL_REASON_MAX_BYTES);
     expect(
       SessionControlRequest.parse({
         action: "pause",
@@ -67,27 +67,23 @@ describe("workspace-control bounds", () => {
     const reasonFact = bounded.truncation?.fields.find((field) => field.field === "reason");
     const actorFact = bounded.truncation?.fields.find((field) => field.field === "actor");
 
-    expect(workspaceControlUtf8Bytes(bounded.reason!)).toBeLessThanOrEqual(
-      WORKSPACE_CONTROL_REASON_MAX_BYTES,
-    );
-    expect(workspaceControlUtf8Bytes(bounded.actor)).toBeLessThanOrEqual(
-      WORKSPACE_CONTROL_ACTOR_MAX_BYTES,
-    );
+    expect(utf8ByteLength(bounded.reason!)).toBeLessThanOrEqual(WORKSPACE_CONTROL_REASON_MAX_BYTES);
+    expect(utf8ByteLength(bounded.actor)).toBeLessThanOrEqual(WORKSPACE_CONTROL_ACTOR_MAX_BYTES);
     expect(bounded.reason).toStartWith("HEAD-");
     expect(bounded.reason).toEndWith("…[truncated]");
     expect(bounded.actor).toStartWith("actor-");
     expect(bounded.actor).toEndWith("…[truncated]");
     expect(reasonFact).toEqual({
       field: "reason",
-      originalBytes: workspaceControlUtf8Bytes(reason),
-      deliveredBytes: workspaceControlUtf8Bytes(bounded.reason!),
-      omittedBytes: workspaceControlUtf8Bytes(reason) - workspaceControlUtf8Bytes(bounded.reason!),
+      originalBytes: utf8ByteLength(reason),
+      deliveredBytes: utf8ByteLength(bounded.reason!),
+      omittedBytes: utf8ByteLength(reason) - utf8ByteLength(bounded.reason!),
     });
     expect(actorFact).toEqual({
       field: "actor",
-      originalBytes: workspaceControlUtf8Bytes(actor),
-      deliveredBytes: workspaceControlUtf8Bytes(bounded.actor),
-      omittedBytes: workspaceControlUtf8Bytes(actor) - workspaceControlUtf8Bytes(bounded.actor),
+      originalBytes: utf8ByteLength(actor),
+      deliveredBytes: utf8ByteLength(bounded.actor),
+      omittedBytes: utf8ByteLength(actor) - utf8ByteLength(bounded.actor),
     });
     expect(bounded.truncation).toMatchObject({
       truncated: true,

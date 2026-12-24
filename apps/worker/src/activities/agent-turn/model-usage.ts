@@ -29,5 +29,4 @@ export {
   recordedModelUsageSettlement,
   settleRecordedModelUsage,
   recordModelUsageAndDebitCredits,
-  startOfUtcMonth,
 } from "./model-usage/settlement";

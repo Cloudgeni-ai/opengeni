@@ -10,7 +10,6 @@ import {
   SessionGoalReportDeliveries,
   SessionGoalReportRequirements,
   goalStoppedWithFailedChat,
-  sessionGoalUtf8Bytes,
 } from "@opengeni/contracts";
 import { type ApiRouteDeps, assertGoalResumeAllowed, workflowIdForSession } from "@opengeni/core";
 import {
@@ -31,6 +30,7 @@ import { editableArtifactActorForGrant } from "../routes/editable-artifacts";
 import { mcpMutationReceipt } from "./receipts";
 import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
 import { authorizeFirstPartySession, exactAgentCommandContext } from "./tool-support";
+import { utf8ByteLength } from "@opengeni/contracts/values";
 
 /** Only a prompt explicitly supplied through the human/API channel may redirect a user-paused goal. */
 export function isHumanDirectedTurn(turn: { source: string }): boolean {
@@ -106,7 +106,7 @@ const boundedGoalToolString = (maxBytes: number, field: string, purpose: string)
     .min(1)
     .max(maxBytes)
     .describe(purpose)
-    .refine((value) => sessionGoalUtf8Bytes(value) <= maxBytes, {
+    .refine((value) => utf8ByteLength(value) <= maxBytes, {
       message: `${field} exceeds ${maxBytes} UTF-8 bytes`,
     });
 const goalText = boundedGoalToolString(

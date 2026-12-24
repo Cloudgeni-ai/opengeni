@@ -21,7 +21,6 @@ import { organization, type OrganizationRole, type WorkspaceRole } from "../../f
 import {
   firstName,
   isEmail,
-  joinNames,
   organizationRoleOptions,
   REMOVED_PERSON,
   WORKSPACE_ROLE_OPTIONS,
@@ -29,7 +28,7 @@ import {
   type OrgWorkspace,
 } from "./org-data";
 import { useOrg } from "./org-store";
-import { wait } from "./picks";
+import { delay, joinNames } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Invite people, New workspace and Fine-tune (pages), and the confirmations
@@ -207,7 +206,7 @@ export function InviteForm({
   const submit = async () => {
     setShowErrors(true);
     if (emails.length === 0 || problems.length > 0) return false;
-    await wait(800);
+    await delay(800);
     const chosen: Record<string, WorkspaceRole> = {};
     if (questions.q39 === "per-workspace") {
       for (const [id, value] of Object.entries(grants)) if (value) chosen[id] = value;
@@ -378,7 +377,7 @@ export function OrgConfirmDialog({
         pendingLabel="Joining…"
         initialFocus="cancel"
         onSubmit={async () => {
-          await wait(600);
+          await delay(600);
           onJoin(confirm.workspace);
           return true;
         }}
@@ -420,7 +419,7 @@ export function OrgConfirmDialog({
         confirmLabel={vocab.suspendVerb}
         pendingLabel={pause ? "Pausing…" : "Suspending…"}
         onConfirm={async () => {
-          await wait(700);
+          await delay(700);
           onSuspend(person);
         }}
       />
@@ -469,7 +468,7 @@ export function OrgConfirmDialog({
         confirmLabel="Remove from organization"
         pendingLabel="Removing…"
         onConfirm={async () => {
-          await wait(800);
+          await delay(800);
           onRemove(person);
         }}
       />
@@ -495,7 +494,7 @@ export function OrgConfirmDialog({
         confirmLabel="Delete workspace"
         pendingLabel="Deleting…"
         onConfirm={async () => {
-          await wait(900);
+          await delay(900);
           onDeleteWorkspace(workspace);
         }}
       />
@@ -539,7 +538,7 @@ export function NewWorkspacePage({
           setError(`There's already a workspace called ${trimmed}.`);
           return false;
         }
-        await wait(700);
+        await delay(700);
         onCreate(trimmed, description.trim());
         return true;
       }}
@@ -624,7 +623,7 @@ export function FineTunePage({
       onCancel={onClose}
       onSubmitted={onClose}
       onSubmit={async () => {
-        await wait(600);
+        await delay(600);
         return true;
       }}
       className="flex-1"

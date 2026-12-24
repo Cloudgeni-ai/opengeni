@@ -1,5 +1,5 @@
 import { COMPUTER_SCREENSHOT_MAX_BYTES } from "@opengeni/contracts";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, isUuidString } from "@opengeni/contracts/values";
 import { type BrowserFrameMetadata, parseBrowserFrameMetadata } from "@opengeni/sdk";
 import { createHash } from "node:crypto";
 import { SHA256_PATTERN } from "./constants";
@@ -11,7 +11,6 @@ import type {
   ExpectedBrowserFrameEvidence,
   ExpectedComputerFrameEvidence,
 } from "./types";
-import { isUuidString } from "./value-checks";
 
 export function browserControlFrame(
   data: Uint8Array,

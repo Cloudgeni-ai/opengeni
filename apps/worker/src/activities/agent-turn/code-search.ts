@@ -31,6 +31,7 @@ import {
 import { configuredDecisionModel, type WorkerDecisionSettings } from "./decision-model";
 import { sideFeatureRouteRunnable } from "@opengeni/runtime";
 import { errorMessage } from "@opengeni/contracts/values";
+import { textResult } from "./web-search";
 
 /**
  * One breaker per worker process. Repeated decision-provider outages (including an exhausted
@@ -94,10 +95,6 @@ export type CodeSearchUsage = {
   provider: string | null;
   costSources: Array<"provider-reported" | "estimate" | "unknown">;
 };
-
-function textResult(text: string, isError: boolean) {
-  return { isError, content: [{ type: "text" as const, text }] };
-}
 
 /**
  * The model-facing `code_search` tool. A typed decision model scores candidates

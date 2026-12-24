@@ -1,4 +1,5 @@
 import { formatSpreadsheetGeneralDisplay } from "./spreadsheet-general-display";
+import { columnName } from "./spreadsheet-grid/column-name";
 
 const TILE_SIZE = 256;
 const MAX_CACHE_PHYSICAL_PIXELS = 32_000_000;
@@ -776,17 +777,6 @@ function ellipsize(context: CanvasRenderingContext2D, input: string, maximumWidt
 
 function finitePositive(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-function columnName(index: number): string {
-  let value = index + 1;
-  let result = "";
-  while (value > 0) {
-    const remainder = (value - 1) % 26;
-    result = String.fromCharCode(65 + remainder) + result;
-    value = Math.floor((value - 1) / 26);
-  }
-  return result;
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {

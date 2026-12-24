@@ -30,6 +30,7 @@ export type {
   OrganizationModelProviderAuthMethod,
 } from "./schema";
 import { deterministicUuid } from "./deterministic-uuid";
+import { jsonDigest } from "./digests";
 
 /** Providers whose organization key runs models, with custom models to choose. */
 export type OrganizationModelCatalogProviderKind =
@@ -221,10 +222,6 @@ function claudeAdmissionCarrier(
 export class OrganizationModelProviderConflictError extends Error {}
 export class OrganizationModelProviderLimitError extends Error {}
 
-function digest(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
 export function organizationModelProviderCredentialDigest(credential: string): string {
   return createHash("sha256").update(credential).digest("hex");
 }
@@ -402,7 +399,7 @@ export async function upsertOrganizationModelProviderConnection(
     await scopedDb.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider:${input.organizationId}:${input.providerKind}`}, 0))`,
     );
-    const requestHash = digest({
+    const requestHash = jsonDigest({
       operation: "upsert",
       expectedVersion: input.expectedVersion,
       credentialDigest: input.credentialDigest,
@@ -534,7 +531,7 @@ export async function revokeOrganizationModelProviderConnection(
     await scopedDb.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider-models:${input.organizationId}:${input.providerKind}`}, 0))`,
     );
-    const requestHash = digest({ operation: "revoke", expectedVersion: input.expectedVersion });
+    const requestHash = jsonDigest({ operation: "revoke", expectedVersion: input.expectedVersion });
     const [replay] = await scopedDb
       .select()
       .from(schema.organizationModelProviderConnectionOperations)
@@ -1085,7 +1082,7 @@ export async function createOrganizationModelProviderCustomModel(
     await scopedDb.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider-models:${input.organizationId}:${input.providerKind}`}, 0))`,
     );
-    const requestHash = digest({
+    const requestHash = jsonDigest({
       upstreamModelId: input.upstreamModelId,
       label: input.label ?? null,
       // Present only for embedding models, so every chat model keeps its hash.
@@ -1176,7 +1173,7 @@ export async function retireOrganizationModelProviderCustomModel(
     await scopedDb.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`organization-model-provider-models:${input.organizationId}:${input.providerKind}`}, 0))`,
     );
-    const requestHash = digest({
+    const requestHash = jsonDigest({
       customModelId: input.customModelId,
       expectedVersion: input.expectedVersion,
     });

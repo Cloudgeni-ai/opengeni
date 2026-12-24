@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  stableJson,
   type BrowserObservation,
   type BrowserRevisionMaterialization,
   type InteractionSemanticNodeValue,
@@ -14,6 +13,7 @@ import {
   type BrowserProfileManifest,
 } from "../src";
 import { resolvePinnedHeadlessShell } from "../src/headless-shell";
+import { stableJson } from "@opengeni/contracts/values";
 
 const e2e =
   process.env.OPENGENI_BROWSERD_E2E === "1" &&

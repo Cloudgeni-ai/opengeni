@@ -4,6 +4,7 @@ import type {
   NetworkRouteConfiguration,
   NetworkRouteConsistency,
 } from "@opengeni/contracts";
+import { canonicalJson } from "./controller-core";
 
 type BrowserControllerAuthorityScope = {
   rootSecret: string;
@@ -154,22 +155,6 @@ function writeField(hmac: ReturnType<typeof createHmac>, value: string): void {
   hmac.update(String(bytes.byteLength), "utf8");
   hmac.update(":", "utf8");
   hmac.update(bytes);
-}
-
-function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalJsonValue(value));
-}
-
-function canonicalJsonValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalJsonValue);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([key, entry]) => [key, canonicalJsonValue(entry)]),
-    );
-  }
-  return value;
 }
 
 function placementKey(placement: InteractionPlacement): string {

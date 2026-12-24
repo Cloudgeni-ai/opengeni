@@ -1,5 +1,6 @@
 import type { AttemptToolResult as AttemptToolResultValue } from "@opengeni/contracts";
 import { modelToolTextBudgetBytes } from "./model-tool-result-store";
+import { isRecord } from "@opengeni/contracts/values";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -410,8 +411,4 @@ function decodeHtmlEntities(text: string): string {
     }
     return NAMED_ENTITIES[body.toLowerCase()] ?? entity;
   });
-}
-
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

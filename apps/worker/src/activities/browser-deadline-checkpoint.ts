@@ -1,4 +1,3 @@
-import { Context } from "@temporalio/activity";
 import {
   environmentsEncryptionKeyBytes,
   resolveFirstPartyDelegationSecret,
@@ -42,21 +41,13 @@ import {
 } from "@opengeni/runtime";
 import type { ControlActivityServices } from "./types";
 import { errorMessage } from "@opengeni/contracts/values";
+import { heartbeatIfRunning } from "./activity-context";
 
 const UPLOAD_CLEANUP_GRACE_MS = 24 * 60 * 60_000;
 
-function heartbeat(): void {
-  try {
-    Context.current().heartbeat();
-  } catch {
-    // Direct embedded calls have no Temporal context. In-flight controller
-    // operations still settle under their exact durable database claim.
-  }
-}
-
 async function withActivityHeartbeat<T>(run: () => Promise<T>): Promise<T> {
-  heartbeat();
-  const timer = setInterval(heartbeat, 5_000);
+  heartbeatIfRunning();
+  const timer = setInterval(heartbeatIfRunning, 5_000);
   try {
     return await run();
   } finally {

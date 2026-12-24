@@ -49,7 +49,7 @@ function isBlock(node: HastChild): node is HastElement {
   return node.type === "element" && BLOCKS.has((node as HastElement).tagName);
 }
 
-function isBlank(node: HastChild): boolean {
+export function isBlank(node: HastChild): boolean {
   return node.type === "text" && (node.value ?? "").trim() === "";
 }
 
@@ -91,6 +91,8 @@ export function rehypeInlineFlow(options: InlineFlowOptions = {}) {
             )
           : runs(child.children);
       if (child.tagName === "li" && listKind) {
+        // The number the item was written with (remark-written-list-numbers).
+        if (typeof child.properties?.value === "number") item = child.properties.value;
         const marker = listKind === "ol" ? `${item}. ` : "• ";
         item += 1;
         if (nested.length > 0) nested[0] = [text(marker), ...nested[0]!];

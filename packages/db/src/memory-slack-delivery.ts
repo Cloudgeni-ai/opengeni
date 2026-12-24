@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  stableJson,
   type MemorySlackPublication,
   type MemorySlackPublicationConfiguration,
   type MemorySlackPublicationReceipt,
@@ -11,6 +10,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { withWorkspaceRls, type Database } from "./database";
 import * as schema from "./schema";
 import { deterministicUuid } from "./deterministic-uuid";
+import { recordOrNull, stableJson } from "@opengeni/contracts/values";
 
 export type MemorySlackPublicationActor = {
   kind: "human" | "agent" | "service";
@@ -576,7 +576,7 @@ function publicationAuthoritativePath(
   projection: Record<string, unknown>,
 ): string | null {
   if (row.sourceType === "workspace_memory") {
-    const authoritative = record(projection["authoritativeRecord"]);
+    const authoritative = recordOrNull(projection["authoritativeRecord"]);
     const memoryId = authoritative?.["memoryId"];
     return typeof memoryId === "string"
       ? `/workspaces/${row.workspaceId}/memory?memoryId=${encodeURIComponent(memoryId)}`
@@ -659,15 +659,9 @@ function bounded(value: string, maxBytes: number, label: string) {
   return trimmed;
 }
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function rawRows(value: unknown): Array<Record<string, unknown>> {
   if (Array.isArray(value)) return value as Array<Record<string, unknown>>;
-  const rows = record(value)?.["rows"];
+  const rows = recordOrNull(value)?.["rows"];
   return Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : [];
 }
 
@@ -702,7 +696,7 @@ function mapClaimedPublication(row: Record<string, unknown>): ClaimedMemorySlack
     sourceId: string("sourceId", "source_id"),
     sourceVersion: nullableString("sourceVersion", "source_version"),
     sourceIdempotencyKey: string("sourceIdempotencyKey", "source_idempotency_key"),
-    projection: record(raw(row, "projection", "projection")) ?? {},
+    projection: recordOrNull(raw(row, "projection", "projection")) ?? {},
     projectionSha256: string("projectionSha256", "projection_sha256"),
     importance: string("importance", "importance") as ClaimedMemorySlackPublication["importance"],
     deliveryMode: string(

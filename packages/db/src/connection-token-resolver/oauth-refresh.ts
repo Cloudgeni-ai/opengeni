@@ -31,6 +31,7 @@ import type { CustomApiAppRefreshClient } from "../custom-api-oauth-apps";
 import type { ConnectionKind, ConnectionStatus } from "@opengeni/contracts";
 import type { DnsLookup, FetchLike } from "@opengeni/network";
 import type { ConnectionOAuthClient } from "../connection-oauth-client";
+import { nonEmptyText } from "@opengeni/contracts/values";
 
 export class ConnectionRefreshHttpError extends Error {
   readonly httpStatus: number;
@@ -89,7 +90,7 @@ export async function refreshOAuthConnectionCredential(
       grantedScopes: cred.grantedScopes,
     };
   }
-  const refreshToken = stringValue((cred.credential as { refresh_token?: unknown }).refresh_token);
+  const refreshToken = nonEmptyText((cred.credential as { refresh_token?: unknown }).refresh_token);
   const personalGitHubMetadata = PersonalGitHubConnectionMetadata.safeParse(cred.metadata);
   const personalGitHub =
     cred.providerDomain.toLowerCase() === PERSONAL_GITHUB_PROVIDER_DOMAIN &&
@@ -144,7 +145,7 @@ export async function refreshOAuthConnectionCredential(
     body.set("client_id", clientId);
   }
   const tokenRequestEncoding =
-    stringValue(
+    nonEmptyText(
       (cred.credential as { token_request_encoding?: unknown }).token_request_encoding,
     ) === "json"
       ? "json"
@@ -167,7 +168,7 @@ export async function refreshOAuthConnectionCredential(
       : `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
   }
   const resource =
-    ref.resource ?? stringValue((cred.credential as { resource?: unknown }).resource);
+    ref.resource ?? nonEmptyText((cred.credential as { resource?: unknown }).resource);
   const resourceParameterSupported =
     (cred.credential as { resource_parameter_supported?: unknown }).resource_parameter_supported !==
     false;
@@ -179,7 +180,7 @@ export async function refreshOAuthConnectionCredential(
     false;
   // A grant whose provider needs the scope again on refresh (Microsoft Entra
   // ID refresh tokens span resources) recorded it when it was authorized.
-  const refreshScope = stringValue((cred.credential as { refresh_scope?: unknown }).refresh_scope);
+  const refreshScope = nonEmptyText((cred.credential as { refresh_scope?: unknown }).refresh_scope);
   // A custom API sign-in asks again for exactly the scopes it was signed in
   // with (its app's, such as offline_access openid profile beside the API's
   // own). The reference names only the scopes the API document declares;
@@ -221,14 +222,14 @@ export async function refreshOAuthConnectionCredential(
     );
   }
   const payload = await readOAuthTokenResponse(response);
-  const accessToken = stringValue(payload.access_token);
+  const accessToken = nonEmptyText(payload.access_token);
   if (!accessToken) {
-    const oauthErrorCode = stringValue(payload.error);
+    const oauthErrorCode = nonEmptyText(payload.error);
     if (oauthErrorCode) throw refreshRefusedIn200(oauthErrorCode);
     throw new Error("connection refresh response did not include access_token");
   }
   const expiresAt = expiresAtFromTokenResponse(payload, cred.expiresAt);
-  const scopeText = stringValue(payload.scope);
+  const scopeText = nonEmptyText(payload.scope);
   // RFC 6749 section 3.3 separates scopes with spaces and allows a comma in a
   // name. A custom API sign-in follows it exactly; other providers keep the
   // comma splitting some of them rely on.
@@ -257,10 +258,10 @@ export async function refreshOAuthConnectionCredential(
   const nextCredential = {
     ...cred.credential,
     access_token: accessToken,
-    refresh_token: stringValue(payload.refresh_token) ?? refreshToken,
+    refresh_token: nonEmptyText(payload.refresh_token) ?? refreshToken,
     token_type:
-      stringValue(payload.token_type) ??
-      stringValue((cred.credential as { token_type?: unknown }).token_type) ??
+      nonEmptyText(payload.token_type) ??
+      nonEmptyText((cred.credential as { token_type?: unknown }).token_type) ??
       "Bearer",
     ...(expiresAt ? { expires_at: expiresAt.toISOString() } : {}),
     ...(resource ? { resource } : {}),
@@ -364,7 +365,7 @@ async function readOAuthRefreshErrorCode(response: Response): Promise<string | n
       OAUTH_MAX_RESPONSE_BYTES,
       "OAuth refresh error response",
     );
-    const code = stringValue(payload.error);
+    const code = nonEmptyText(payload.error);
     return code && /^[a-z0-9_.-]{1,64}$/i.test(code) ? code : null;
   } catch {
     await cancelResponseBody(response);
@@ -376,7 +377,7 @@ function expiresAtFromTokenResponse(
   payload: Record<string, unknown>,
   fallback: Date | null,
 ): Date | null {
-  const expiresAt = stringValue(payload.expires_at);
+  const expiresAt = nonEmptyText(payload.expires_at);
   if (expiresAt) {
     const parsed = new Date(expiresAt);
     return Number.isNaN(parsed.getTime()) ? fallback : parsed;
@@ -525,10 +526,6 @@ function refreshClient(
     authMethod: client.tokenEndpointAuthMethod,
     tokenEndpoint: binding.tokenEndpoint,
   };
-}
-
-export function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
 async function cancelResponseBody(response: Response): Promise<void> {

@@ -21,7 +21,8 @@ import {
   useEmbeddedComputerInteraction,
 } from "../session-context";
 import { useOpenGeniText } from "../messages/runtime";
-import { errorMessage } from "@opengeni/contracts/values";
+import { isPlacementGenerationLossError } from "../lib/interaction-errors";
+import { relayDatagram } from "./relay-datagram";
 
 export type ComputerFrameConnectionState =
   | "idle"
@@ -438,13 +439,6 @@ export function useComputerFrameStream(
   return { ...result, reconnect };
 }
 
-function relayDatagram(tag: number, body: Uint8Array): ArrayBuffer {
-  const message = new Uint8Array(body.length + 1);
-  message[0] = tag;
-  message.set(body, 1);
-  return message.buffer as ArrayBuffer;
-}
-
 async function messageBytes(value: unknown): Promise<Uint8Array> {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
   if (ArrayBuffer.isView(value)) {
@@ -454,9 +448,4 @@ async function messageBytes(value: unknown): Promise<Uint8Array> {
     return new Uint8Array(await value.arrayBuffer());
   }
   throw new Error("desktop frame stream returned a non-binary message");
-}
-
-function isPlacementGenerationLossError(cause: unknown): boolean {
-  const message = errorMessage(cause);
-  return /placement instance changed|controller authority changed/i.test(message);
 }

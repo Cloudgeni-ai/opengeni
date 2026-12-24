@@ -1,6 +1,7 @@
 import type { EventActorKind, EventTypeDescriptor } from "@opengeni/contracts";
 import type { EventFieldKind } from "./event-data-shapes";
 import { oneLine, type NormalizedEventInput } from "./normalize";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 /**
  * New Gmail inbox messages as automation events. The feed reads each new
@@ -28,28 +29,22 @@ export type GmailMessageMetadata = {
   headers: Record<string, string>;
 };
 
-type Json = Record<string, unknown>;
-
-function object(value: unknown): Json | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null;
-}
-
 function text(value: unknown, max = 1_000): string | null {
   return typeof value === "string" && value.length > 0 ? value.slice(0, max) : null;
 }
 
 /** A Gmail message resource (`format=metadata`) as feed metadata; null when it is not one. */
 export function gmailMessageMetadata(value: unknown): GmailMessageMetadata | null {
-  const message = object(value);
+  const message = recordOrNull(value);
   const id = text(message?.id, 256);
   const threadId = text(message?.threadId, 256);
   if (!message || !id || !threadId) return null;
   const headers: Record<string, string> = {};
   const wanted = new Set(GMAIL_EVENT_HEADERS.map((name) => name.toLowerCase()));
-  const listed = object(message.payload)?.headers;
+  const listed = recordOrNull(message.payload)?.headers;
   for (const entry of Array.isArray(listed) ? listed : []) {
-    const name = text(object(entry)?.name, 100)?.toLowerCase();
-    const headerValue = text(object(entry)?.value, 2_000);
+    const name = text(recordOrNull(entry)?.name, 100)?.toLowerCase();
+    const headerValue = text(recordOrNull(entry)?.value, 2_000);
     if (name && headerValue && wanted.has(name) && !(name in headers)) headers[name] = headerValue;
   }
   return {
@@ -153,15 +148,15 @@ export function gmailDeliveryEvents(body: Uint8Array, receivedAt: Date): Normali
   } catch {
     return [];
   }
-  const stored = object(value);
+  const stored = recordOrNull(value);
   const mailbox = text(stored?.mailbox, 320);
   if (!stored || !mailbox || !Array.isArray(stored.messages)) return [];
   return stored.messages.flatMap((entry) => {
-    const message = object(entry);
+    const message = recordOrNull(entry);
     if (!message || typeof message.id !== "string" || typeof message.threadId !== "string") {
       return [];
     }
-    const headers = object(message.headers) ?? {};
+    const headers = recordOrNull(message.headers) ?? {};
     return [
       gmailMessageEvent(
         mailbox,

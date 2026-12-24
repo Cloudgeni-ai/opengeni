@@ -4,7 +4,7 @@ import type { PgColumn } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
-import { asDate } from "./rows";
+import { timestampDate } from "../column-values";
 
 type EventRow = typeof schema.inboundEvents.$inferSelect;
 
@@ -136,7 +136,7 @@ export async function listRecentEventTypes(
     return rows.map((row) => ({
       type: row.type,
       count: Number(row.count),
-      lastReceivedAt: asDate(row.last_received_at),
+      lastReceivedAt: timestampDate(row.last_received_at),
     }));
   });
 }

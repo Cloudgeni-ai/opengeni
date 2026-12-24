@@ -1,14 +1,11 @@
-import {
-  type ModelArgumentAdmittingServer,
-  admitsModelArguments,
-  isArgumentRecord,
-} from "../mcp/argument-admission";
+import { type ModelArgumentAdmittingServer, admitsModelArguments } from "../mcp/argument-admission";
 import {
   type ApprovalCapableAgent,
   opengeniApprovalHook,
   opengeniApprovalHooks,
 } from "./approval-hooks";
 import { installMcpToolWrapper } from "./mcp-tool-wrappers";
+import { isRecord } from "@opengeni/contracts/values";
 
 /**
  * Check a call's arguments against the tool's input schema before any
@@ -49,7 +46,7 @@ export function installModelArgumentAdmission(target: ApprovalCapableAgent): voi
             parsedInput: Parameters<typeof needsApproval>[1],
             callId: Parameters<typeof needsApproval>[2],
           ) => {
-            const admitted = isArgumentRecord(parsedInput)
+            const admitted = isRecord(parsedInput)
               ? await ownerOf(tool.name)?.admitModelArguments(tool.name, parsedInput)
               : undefined;
             return await needsApproval(

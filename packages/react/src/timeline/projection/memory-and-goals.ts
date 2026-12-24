@@ -2,7 +2,8 @@ import type { SessionEvent } from "@opengeni/sdk";
 import type { GoalItem, MemoryItem } from "../types";
 import { type TimelineBuild, closeStreamingTail } from "./build-state";
 import { rememberPendingWaitOutcome, shouldSuppressAgentGoalLandmark } from "./turn-progress";
-import { asRecord, stringValue } from "./values";
+import { asRecord } from "./values";
+import { stringOrEmpty } from "@opengeni/contracts/values";
 
 /** A confirmed instruction change found again after a restart. */
 export function onInstructionRecovered(
@@ -135,8 +136,8 @@ function memoryItem(
     id,
     turnId,
     variant: type === "memory.corrected" ? "corrected" : "saved",
-    memoryKind: stringValue(payload.kind),
-    preview: stringValue(payload.preview),
+    memoryKind: stringOrEmpty(payload.kind),
+    preview: stringOrEmpty(payload.preview),
     ...(payload.deduped === true ? { deduped: true } : {}),
     ...(replacementPreview ? { replacementPreview } : {}),
     ...(action ? { action } : {}),

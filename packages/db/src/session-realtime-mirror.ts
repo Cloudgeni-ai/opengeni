@@ -7,9 +7,12 @@ import {
 import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "./database";
-import { fromPostgresLosslessJson, LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
+import { LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import * as schema from "./schema";
 import { deterministicUuid } from "./deterministic-uuid";
+import { escapeXmlText } from "@opengeni/contracts/values";
+import { takeUtf8Head } from "./utf8-head";
+import { sessionEventPayloadRecord } from "./sessions/event-rows";
 
 const SESSION_REALTIME_MIRROR_MAX_TEXT_BYTES = 131_072;
 const SESSION_REALTIME_MIRROR_MAX_PAYLOAD_BYTES = 131_072;
@@ -44,14 +47,6 @@ export type MirrorSessionRealtimeContextResult = {
   entry: typeof schema.sessionRealtimeEntries.$inferSelect;
   replay: boolean;
 } | null;
-
-function takeUtf8Head(value: string, maximumBytes: number): string {
-  const bytes = Buffer.from(value, "utf8");
-  if (bytes.length <= maximumBytes) return value;
-  let end = maximumBytes;
-  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end -= 1;
-  return bytes.subarray(0, end).toString("utf8");
-}
 
 function boundedText(value: string): string {
   if (Buffer.byteLength(value, "utf8") <= SESSION_REALTIME_MIRROR_MAX_TEXT_BYTES) return value;
@@ -576,26 +571,12 @@ export async function loadPendingRealtimeToolApprovalsInTransaction(
     );
   const decided = new Set(
     decisions.flatMap((decision) => {
-      const payload = eventPayloadRecord(decision.payload, decision.payloadCodecVersion);
+      const payload = sessionEventPayloadRecord(decision.payload, decision.payloadCodecVersion);
       return typeof payload.approvalId === "string" ? [payload.approvalId] : [];
     }),
   );
   const approvals = realtimeToolApprovalsFromRequiresAction(
-    eventPayloadRecord(pause.payload, pause.payloadCodecVersion),
+    sessionEventPayloadRecord(pause.payload, pause.payloadCodecVersion),
   ).filter((approval) => !decided.has(approval.id));
   return approvals.length > 0 ? { sourceEventId: pause.id, approvals } : null;
-}
-
-function eventPayloadRecord(
-  payload: unknown,
-  payloadCodecVersion: number | null,
-): Record<string, unknown> {
-  const value = fromPostgresLosslessJson(payload, payloadCodecVersion);
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-export function escapeXmlText(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }

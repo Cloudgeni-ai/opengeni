@@ -24,7 +24,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
 use crate::support::{
     Act, FakeHost, Fleet, GuestStream, KEY, OTHER_KEY, TEAM, captured_from, host_status,
-    sandbox_status, until,
+    sandbox_status, steady, until,
 };
 
 /// What the fake guest saw.
@@ -327,7 +327,7 @@ fn envd_answer(sandbox: &Value) -> String {
 }
 
 async fn fleet_with_guest() -> (Fleet, FakeHost, Arc<Mutex<Levels>>, Arc<Seen>, Door) {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (host, levels) = host(&fleet, &seen).await;
     let door = Door::start(&fleet).await;
@@ -339,7 +339,7 @@ async fn fleet_with_guest() -> (Fleet, FakeHost, Arc<Mutex<Levels>>, Arc<Seen>, 
 /// image.
 #[tokio::test]
 async fn a_template_with_a_disk_size_gives_its_sandboxes_that_disk() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (host, _levels) = host(&fleet, &seen).await;
     let mut settings = Settings::default();
@@ -385,7 +385,7 @@ async fn a_template_with_a_disk_size_gives_its_sandboxes_that_disk() {
 /// one of its sandboxes guarantees the sandboxes started from it the same.
 #[tokio::test]
 async fn a_template_and_its_snapshots_guarantee_what_it_names() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (host, _levels) = host(&fleet, &seen).await;
     let mut settings = Settings::default();
@@ -461,6 +461,7 @@ async fn a_template_and_its_snapshots_guarantee_what_it_names() {
 #[tokio::test]
 async fn an_e2b_create_reaches_the_offers_its_team_is_given() {
     let fleet = Fleet::start_with(None, |settings| {
+        steady(settings);
         settings.reach = BTreeMap::from([(
             TEAM.to_owned(),
             BTreeSet::from(["builds".to_owned(), "previews".to_owned()]),
@@ -507,6 +508,7 @@ async fn an_e2b_create_reaches_the_offers_its_team_is_given() {
 #[tokio::test]
 async fn only_e2b_sandboxes_that_pause_at_their_timeout_sleep_or_are_checkpointed() {
     let fleet = Fleet::start_with(None, |settings| {
+        steady(settings);
         settings.sleep.checkpoint_every_ms = Some(600_000);
     })
     .await;
@@ -1131,7 +1133,7 @@ async fn timeouts_kill_or_pause() {
 /// still applies a later timeout: every round reads past them.
 #[tokio::test]
 async fn pauses_that_cannot_finish_do_not_hold_up_later_timeouts() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (_host, levels) = host(&fleet, &seen).await;
     let mut settings = Settings::default();
@@ -1443,7 +1445,7 @@ async fn a_sweep_of_a_record_read_before_the_timeout_moved_changes_nothing() {
 /// reaches them.
 #[tokio::test]
 async fn the_front_door_serves_https_for_the_api_and_sandbox_host_names() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (_host, _levels) = host(&fleet, &seen).await;
     let certified =
@@ -1612,7 +1614,7 @@ async fn a_filesystem_snapshot_is_a_template_creates_start_from() {
 async fn an_e2b_create_waits_for_its_image_before_its_deadline_starts() {
     const SOURCE: &str = "registry.example/sandbox@sha256:\
         00000000000000000000000000000000000000000000000000000000000000ab";
-    let fleet = Fleet::start_with_sources(&[("sandbox", SOURCE)], |_| {}).await;
+    let fleet = Fleet::start_with_sources(&[("sandbox", SOURCE)], steady).await;
     let mut settings = Settings::default();
     settings.templates.insert(
         "sandbox".into(),

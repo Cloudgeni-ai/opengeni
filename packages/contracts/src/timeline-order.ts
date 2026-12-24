@@ -9,6 +9,8 @@
  * appears, and one still waiting belongs only to the queue.
  */
 
+import { recordOrEmpty } from "./values";
+
 /** The fields of a session event these rules read. */
 export type TimelineOrderEvent = {
   id: string;
@@ -17,12 +19,6 @@ export type TimelineOrderEvent = {
   turnId?: string | null | undefined;
   payload?: unknown | undefined;
 };
-
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 
 export type TurnAnchorPrescan = {
   queuedTurnByTrigger: Map<string, string>;
@@ -47,7 +43,7 @@ export function prescanTurnAnchors(events: readonly TimelineOrderEvent[]): TurnA
   const userMessageSequenceById = new Map<string, number>();
 
   for (const event of ordered) {
-    const payload = record(event.payload);
+    const payload = recordOrEmpty(event.payload);
     const turnId = event.turnId ?? null;
     if (event.type === "user.message") {
       userMessageSequenceById.set(event.id, event.sequence);

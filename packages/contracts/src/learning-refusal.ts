@@ -1,3 +1,5 @@
+import { recordOrNull } from "./values";
+
 /**
  * Browser/React Native-safe learning-refusal fact. Deliberately free of the
  * zod runtime so synchronous timeline projection can read it.
@@ -35,19 +37,13 @@ export type LearningRefusal = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function oneOf<T extends string>(values: readonly T[], value: unknown): value is T {
   return typeof value === "string" && (values as readonly string[]).includes(value);
 }
 
 /** The exact closed fact, or null when the input is not one. */
 function exactRefusal(value: unknown): LearningRefusal | null {
-  const fact = record(value);
+  const fact = recordOrNull(value);
   if (!fact) return null;
   if (Object.keys(fact).some((key) => !["destination", "reason", "skillId"].includes(key)))
     return null;
@@ -69,7 +65,7 @@ function exactRefusal(value: unknown): LearningRefusal | null {
 export function withLearningRefusalMeta<T extends object>(result: T, refusal: LearningRefusal): T {
   const fact = exactRefusal(refusal);
   if (!fact) throw new TypeError("Invalid learning refusal");
-  const meta = record((result as { _meta?: unknown })._meta);
+  const meta = recordOrNull((result as { _meta?: unknown })._meta);
   return { ...result, _meta: { ...meta, [LEARNING_REFUSAL_META_KEY]: fact } } as T;
 }
 
@@ -80,7 +76,7 @@ export function withLearningRefusalMeta<T extends object>(result: T, refusal: Le
  * generic refusal rather than dropping the fact.
  */
 export function learningRefusalFromToolOutput(output: unknown): LearningRefusal | null {
-  const fact = record(record(record(output)?._meta)?.[LEARNING_REFUSAL_META_KEY]);
+  const fact = recordOrNull(recordOrNull(recordOrNull(output)?._meta)?.[LEARNING_REFUSAL_META_KEY]);
   if (!fact || typeof fact.reason !== "string") return null;
   return exactRefusal({
     destination: fact.destination,

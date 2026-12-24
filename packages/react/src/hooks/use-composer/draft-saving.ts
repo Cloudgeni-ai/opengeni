@@ -22,8 +22,10 @@ import {
   rememberPageDraftWrite,
   sendDraftBasis,
 } from "./left-drafts";
-import { asError, isOutcomeUnknownError, resolveSendExtras } from "./send-input";
+import { resolveSendExtras } from "./send-input";
 import type { ComposerSettings } from "./settings";
+import { normalizeError } from "../../lib/error-message";
+import { isOutcomeUnknownError } from "@opengeni/contracts/values";
 
 /** Writing the draft, and settling it with the sends that consume it. */
 export function useDraftSaving({
@@ -246,7 +248,7 @@ export function useDraftSaving({
             adoptDraftBase(saved);
             return true;
           } catch (cause) {
-            problem = asError(cause);
+            problem = normalizeError(cause);
             // No answer: the server may hold this write all the same.
             if (isOutcomeUnknownError(cause) || isTransientServiceFailure(cause)) {
               draftWriteUnconfirmedRef.current = true;
@@ -260,7 +262,7 @@ export function useDraftSaving({
           try {
             remote = await client.getComposerDraft(workspaceId, sessionId);
           } catch (cause) {
-            return fail(asError(cause));
+            return fail(normalizeError(cause));
           }
           if (!owned()) return false;
           const remoteContent = draftContentKey(draftPayload(remote));
@@ -569,7 +571,7 @@ export function useDraftSaving({
       try {
         return await submit(first.revision);
       } catch (cause) {
-        if (first.saved || !payload || !isDraftConflictError(asError(cause))) throw cause;
+        if (first.saved || !payload || !isDraftConflictError(normalizeError(cause))) throw cause;
         draftFencedSendRef.current = true;
         const next = await resolveSendDraftRevision(payload, owner);
         if (next.blocked) throw next.blocked;

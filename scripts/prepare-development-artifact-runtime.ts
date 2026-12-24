@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import {
   chmod,
   copyFile,
-  lstat,
   mkdir,
   mkdtemp,
   open,
@@ -51,6 +50,7 @@ import {
 } from "./artifact-kernel-rust";
 import { resolveDevelopmentArtifactRuntime } from "./resolve-development-artifact-runtime";
 import { checkDevelopmentSourceBuildPrerequisites } from "./check-development-prerequisites";
+import { rejectSymlinkIfPresent } from "./lib/output-paths";
 
 export { assertArtifactKernelRustcVersion } from "./artifact-kernel-rust";
 
@@ -494,15 +494,6 @@ function nativeLibraryName(): string {
   if (process.platform === "linux") return "libopengeni_artifact_kernel_napi.so";
   if (process.platform === "win32") return "opengeni_artifact_kernel_napi.dll";
   throw new Error(`Unsupported native build platform: ${process.platform}`);
-}
-
-async function rejectSymlinkIfPresent(path: string): Promise<void> {
-  try {
-    if ((await lstat(path)).isSymbolicLink())
-      throw new TypeError("outputRoot must not be a symlink");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
 }
 
 function requireAbsolute(path: string, name: string): void {

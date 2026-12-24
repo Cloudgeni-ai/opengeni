@@ -7,7 +7,6 @@ import {
   type SandboxBackend,
   type SandboxOs,
   type SessionEvent,
-  type SessionEventType,
   type SessionPromptRouting,
   type SessionTurn,
   type SessionTurnSource,
@@ -18,7 +17,7 @@ import {
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
-import { fromPostgresLosslessJson, fromPostgresLosslessText } from "../lossless-json";
+import { fromPostgresLosslessText } from "../lossless-json";
 import { type SessionCommandActor, type SessionCommandReceiptRow } from "../session-control/types";
 import { SessionControlInvariantError } from "../session-control/errors";
 import {
@@ -28,6 +27,7 @@ import {
 import { initiatorFromStorage } from "../turn-initiator";
 import { getComposerDraftInTransaction, withEffectiveComposerDraftPolicy } from "./composer-draft";
 import type { ComposerDraftRow } from "./types";
+import { mapEvent } from "../sessions/event-rows";
 
 /**
  * How a person's prompt asks to be delivered. `steer_or_send` is resolved to
@@ -73,27 +73,6 @@ export type SubmitHumanPromptResult = {
   waitsForMachineOwner: boolean;
   replay: boolean;
 };
-
-export function mapSubmittedPromptEvent(
-  row: typeof schema.sessionEvents.$inferSelect,
-): SessionEvent {
-  return {
-    id: row.id,
-    workspaceId: row.workspaceId,
-    sessionId: row.sessionId,
-    sequence: row.sequence,
-    type: row.type as SessionEventType,
-    payload: fromPostgresLosslessJson(row.payload, row.payloadCodecVersion),
-    occurredAt: row.occurredAt.toISOString(),
-    clientEventId: row.clientEventId,
-    turnId: row.turnId,
-    turnGeneration: row.turnGeneration,
-    turnAttemptId: row.turnAttemptId,
-    turnAssociation: row.turnAssociation as SessionEvent["turnAssociation"],
-    duplicateOfEventId: row.duplicateOfEventId,
-    duplicateReason: row.duplicateReason,
-  };
-}
 
 export function mapSubmittedPromptTurn(row: typeof schema.sessionTurns.$inferSelect): SessionTurn {
   const personalConnections = McpPersonalConnectionDelegations.parse(
@@ -184,7 +163,7 @@ export async function loadSubmittedHumanPromptReplay(
       ),
     )
     .limit(1);
-  const events = replayEvents.map(mapSubmittedPromptEvent);
+  const events = replayEvents.map(mapEvent);
   const accepted = events.find((event) => event.id === acceptedEventId);
   if (!accepted || !replayTurn || events.length !== eventIds.length) {
     throw new SessionControlInvariantError("Replayed prompt rows are incomplete");

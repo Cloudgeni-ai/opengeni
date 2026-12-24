@@ -1,6 +1,7 @@
 import { OpenGeniApiError } from "@opengeni/sdk";
 
 import { ApiError } from "./app-api";
+import { errorStatus } from "@opengeni/contracts/values";
 
 export type RetainedArtifactLoadErrorPresentation = Readonly<{
   title: string;
@@ -35,12 +36,6 @@ const networkPresentation = {
 
 const NETWORK_FETCH_MESSAGE =
   /^(Failed to fetch|fetch failed|Load failed|NetworkError when attempting to fetch resource\.)$/u;
-
-function errorStatus(error: unknown): number | null {
-  if (!error || typeof error !== "object") return null;
-  const status = (error as { status?: unknown }).status;
-  return typeof status === "number" ? status : null;
-}
 
 /** The API's typed "private" answer: the file exists but is Only me for someone else. */
 export function isPrivateFileLoadError(error: unknown): boolean {

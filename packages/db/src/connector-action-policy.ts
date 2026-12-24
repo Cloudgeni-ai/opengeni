@@ -1,7 +1,7 @@
 import type { ConnectorActionPolicySnapshotEntry } from "./schema";
 import type { McpConnectionAccountBinding, ToolReviewAgentRule } from "@opengeni/contracts";
-import { stableJson } from "@opengeni/contracts";
 import { createHash } from "node:crypto";
+import { stableJson } from "@opengeni/contracts/values";
 
 export function connectorToolPolicyRevision(
   policies: readonly ConnectorActionPolicySnapshotEntry[],

@@ -12,6 +12,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { rawRows, withWorkspaceSubjectRls } from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
+import { isoTimestamp } from "./column-values";
 
 export class GovernedLearningActivationAuthorityError extends Error {
   readonly name = "GovernedLearningActivationAuthorityError";
@@ -88,10 +89,6 @@ type UndoRow = {
   created_at: Date | string;
 };
 
-function iso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
-
 function activationFromRow(row: ActivationRow): ActivationReceipt {
   return GovernedLearningActivationReceipt.parse({
     id: row.id,
@@ -126,11 +123,11 @@ function activationFromRow(row: ActivationRow): ActivationReceipt {
     destinationNewVersion: Number(row.destination_new_version),
     destinationEventId: row.destination_event_id,
     outcome: "activated",
-    effectiveAt: iso(row.effective_at),
+    effectiveAt: isoTimestamp(row.effective_at),
     authorityKind: row.authority_kind ?? "automatic",
     humanInputRequestId: row.human_input_request_id ?? null,
     rollback: { supported: true, mechanism: "exact_head_and_latest_review" },
-    createdAt: iso(row.created_at),
+    createdAt: isoTimestamp(row.created_at),
   });
 }
 
@@ -158,8 +155,8 @@ function undoFromRow(row: UndoRow): UndoReceipt {
     destinationEventId: row.destination_event_id,
     outcome: "undone",
     superseded: false,
-    effectiveAt: iso(row.effective_at),
-    createdAt: iso(row.created_at),
+    effectiveAt: isoTimestamp(row.effective_at),
+    createdAt: isoTimestamp(row.created_at),
   });
 }
 

@@ -1,4 +1,5 @@
 import curatedDocument from "../data/catalog/curated.json";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 /**
  * The curated catalog overlay.
@@ -115,12 +116,6 @@ class CuratedCatalogError extends Error {
     super(`data/catalog/curated.json: ${message}`);
     this.name = "CuratedCatalogError";
   }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function optionalString(
@@ -245,7 +240,7 @@ function parsePresentation(raw: unknown, where: string): CuratedPresentation {
     return value;
   };
   const copyPair = (value: unknown, label: string): { title: string; description: string } => {
-    const pair = asRecord(value);
+    const pair = recordOrNull(value);
     if (
       !pair ||
       typeof pair.title !== "string" ||
@@ -294,7 +289,7 @@ function parsePresentation(raw: unknown, where: string): CuratedPresentation {
     presentation.capabilities = record.capabilities.map((value) => copyPair(value, "capabilities"));
   }
   if (record.scopeLabels !== undefined) {
-    const labels = asRecord(record.scopeLabels);
+    const labels = recordOrNull(record.scopeLabels);
     if (!labels || Object.keys(labels).length === 0) {
       throw new CuratedCatalogError(
         `${where}: presentation.scopeLabels must be a non-empty object`,
@@ -302,7 +297,7 @@ function parsePresentation(raw: unknown, where: string): CuratedPresentation {
     }
     const scopeLabels: Record<string, { label: string; description: string }> = {};
     for (const [scope, value] of Object.entries(labels)) {
-      const pair = asRecord(value);
+      const pair = recordOrNull(value);
       if (
         !scope.trim() ||
         scope.length > 1024 ||
@@ -481,7 +476,7 @@ function httpsUrl(value: string): boolean {
 }
 
 function parseIdentity(value: unknown, index: number): CatalogIdentityEntry {
-  const record = asRecord(value);
+  const record = recordOrNull(value);
   if (!record) throw new CuratedCatalogError(`identities[${index}] must be an object`);
   const mcpUrl = record.mcpUrl;
   if (typeof mcpUrl !== "string" || mcpUrl.trim().length === 0) {
@@ -533,7 +528,7 @@ function parseIdentity(value: unknown, index: number): CatalogIdentityEntry {
 }
 
 function parseEntry(value: unknown, index: number): CuratedCatalogEntry {
-  const record = asRecord(value);
+  const record = recordOrNull(value);
   if (!record) throw new CuratedCatalogError(`entries[${index}] must be an object`);
 
   const mcpUrl = record.mcpUrl;
@@ -646,7 +641,7 @@ function parseEntry(value: unknown, index: number): CuratedCatalogEntry {
  * name and tier to users without anyone noticing.
  */
 export function parseCuratedCatalog(document: unknown): CuratedCatalog {
-  const root = asRecord(document);
+  const root = recordOrNull(document);
   if (!root) throw new CuratedCatalogError("document must be an object");
   if (root.version !== 1) {
     throw new CuratedCatalogError(`unsupported version ${String(root.version)}; expected 1`);

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { type BrowserStateUploadAuthority, validateUploadAuthority } from "../state-upload";
-import { isUuid } from "./launch-failure";
 import { MAX_STATE_AAD_BYTES } from "./limits";
 import type { BrowserSessionReference, BrowserStateCaptureInput } from "./types";
+import { isUuid } from "@opengeni/contracts/values";
 
 export type ValidatedBrowserStateCaptureInput = BrowserSessionReference & {
   operationId: string;

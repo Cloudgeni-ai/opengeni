@@ -1,5 +1,5 @@
 import { FileBlob } from "./file-blob";
-import { rasterizeSvgToPng } from "./native-raster";
+import { rasterizeSvgToPng, importNativeRuntime } from "./native-raster";
 import {
   assertPresentationRenderPixelBudget,
   InvalidPresentationInputError,
@@ -526,7 +526,3 @@ type SharpModuleRuntime = {
     };
   };
 };
-
-async function importNativeRuntime<T>(specifier: string): Promise<T> {
-  return (await import(/* @vite-ignore */ specifier)) as T;
-}

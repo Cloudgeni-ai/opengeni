@@ -5,7 +5,7 @@ import {
   useAutomaticImageRetry,
   useImageLoadRecovery,
 } from "../../../lib/image-load-recovery";
-import { isRetainedImageContentType, useRetainedImageObjectUrl } from "../../../artifacts";
+import { useRetainedImageObjectUrl } from "../../../artifacts";
 import { createWorkspaceRetainedArtifactLoader, useLightboxOptional } from "../../../timeline";
 import { useAppContext } from "../../app-context";
 import { Button } from "../../../ui/button";
@@ -17,6 +17,7 @@ import {
   retainedImageCache,
   retainedImageScope,
 } from "./retained-image-cache";
+import { usableImage } from "../../../timeline/presented-image";
 
 const CHAT_IMAGE_HEIGHT = 360;
 
@@ -182,17 +183,6 @@ function InlineChatImageBody({
         </Link>
       ) : null}
     </>
-  );
-}
-
-function usableImage(
-  artifact: RetainedArtifactMetadata,
-  artifactId: string,
-): artifact is RetainedArtifactReference {
-  return (
-    artifact.available &&
-    artifact.artifactId === artifactId &&
-    isRetainedImageContentType(artifact.contentType)
   );
 }
 

@@ -20,7 +20,8 @@ import type {
 } from "../types";
 import { humanInputRequestsById } from "./human-input";
 import { endsCapacityWait } from "./session-status";
-import { elapsedDurationMs, failedAt, stringValue } from "./values";
+import { elapsedDurationMs, failedAt } from "./values";
+import { stringOrEmpty } from "@opengeni/contracts/values";
 
 export type PendingWaitOutcome = { id: string; reason: string; occurredAt: string };
 
@@ -158,7 +159,7 @@ export class TimelineBuild {
     this.humanInputRequests = humanInputRequestsById(events);
     this.humanInputToolCallIds = new Set(
       [...this.humanInputRequests.values()]
-        .map((request) => stringValue(request.toolCallId))
+        .map((request) => stringOrEmpty(request.toolCallId))
         .filter(Boolean),
     );
   }

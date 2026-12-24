@@ -1,4 +1,5 @@
 import { SESSION_GROUP_VISIBLE_STEP } from "./session-group-window";
+import { browserSessionStorage } from "../../lib/browser-storage";
 
 /**
  * Manual "Show more" windows outlive the rail itself. Leaving for Settings (or
@@ -67,14 +68,5 @@ export function writeSessionGroupWindows(
     else storage.setItem(memoryId, JSON.stringify({ view, counts: Object.fromEntries(expanded) }));
   } catch {
     // Quota or privacy mode: keep the in-memory window only.
-  }
-}
-
-function browserSessionStorage(): Storage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.sessionStorage;
-  } catch {
-    return null;
   }
 }

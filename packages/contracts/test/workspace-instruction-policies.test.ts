@@ -8,8 +8,8 @@ import {
   WorkspaceInstructionPolicyListResponse,
   WorkspaceInstructionPolicyOnboardingProposal,
   WorkspaceInstructionPolicyTarget,
-  normalizeWorkspaceInstructionPolicyRoleKey,
 } from "../src";
+import { normalizeStableKey } from "../src/values";
 
 describe("workspace instruction-policy contracts", () => {
   test("limits agent changes to append or one exact localized edit", () => {
@@ -64,9 +64,7 @@ describe("workspace instruction-policy contracts", () => {
   });
 
   test("normalizes role keys and rejects invalid kind/scope combinations", () => {
-    expect(normalizeWorkspaceInstructionPolicyRoleKey("  Incident   RESPONDER  ")).toBe(
-      "incident-responder",
-    );
+    expect(normalizeStableKey("  Incident   RESPONDER  ")).toBe("incident-responder");
     expect(
       CreateWorkspaceInstructionPolicyDraftRequest.parse({
         kind: "policy",

@@ -15,6 +15,7 @@ import {
   readWorkspaceInteractionRevision,
 } from "./interaction-revisions";
 import * as schema from "./schema";
+import { safeInteger } from "./browser-sessions/rows";
 
 const ATTACHED_DEVICE_LIVE_LIFECYCLES = ["starting", "active", "suspending", "restoring"] as const;
 // `ending` stays off this list so an in-flight `/end` can finish physical
@@ -67,11 +68,6 @@ export type ReconcileAttachedBrowserInventoryResult = {
   changed: boolean;
   revision: number;
 };
-
-function safeInteger(value: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${label} is outside safe range`);
-  return value;
-}
 
 /** Who is looking at a workspace's attached browsers. Personal (Only me)
  *  machines show their browsers only to their owner, exactly like the machines

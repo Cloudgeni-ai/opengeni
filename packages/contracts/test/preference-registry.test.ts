@@ -3,14 +3,12 @@ import {
   CreatePreferenceRegistryProposalRequest,
   PREFERENCE_REGISTRY_CONTENT_MAX_CHARS,
   PreferenceRegistryScopeTarget,
-  normalizePreferenceRegistryStableKey,
 } from "../src";
+import { normalizeStableKey } from "../src/values";
 
 describe("preference registry contracts", () => {
   test("normalizes stable keys while preserving a strict portable identifier", () => {
-    expect(normalizePreferenceRegistryStableKey("  Review   Style -- Concise  ")).toBe(
-      "review-style-concise",
-    );
+    expect(normalizeStableKey("  Review   Style -- Concise  ")).toBe("review-style-concise");
     const parsed = CreatePreferenceRegistryProposalRequest.parse({
       stableKey: "  Review   Style -- Concise  ",
       scope: "user",

@@ -15,6 +15,7 @@ import { readSiteToolAccountInventory, type SiteToolAccountInventory } from "../
 import { callWorkspaceToolGateway } from "../workspace-tool-gateway/call";
 import { prepareWorkspaceToolGatewayForGrant } from "../workspace-tool-gateway/prepare";
 import { type PreparedWorkspaceToolGateway } from "../workspace-tool-gateway/types";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 /**
  * Live status for Linear issues and Slack threads in a chat's Linked panel,
@@ -118,12 +119,6 @@ export function viewerAccountsFor(
   };
 }
 
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
 function text(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.replace(/\s+/gu, " ").trim();
@@ -139,7 +134,7 @@ export function viewerToolResultValue(result: ToolGatewayResult): unknown {
   const content = (result as { content?: unknown }).content;
   if (!Array.isArray(content)) return null;
   for (const part of content) {
-    const item = record(part);
+    const item = recordOrEmpty(part);
     if (item.type !== "text" || typeof item.text !== "string") continue;
     try {
       return JSON.parse(item.text);
@@ -152,8 +147,8 @@ export function viewerToolResultValue(result: ToolGatewayResult): unknown {
 
 /** The schema's property names, to call a tool with the argument names it takes. */
 function schemaProperties(entry: ToolGatewayCatalogEntry | undefined): Set<string> {
-  const schema = record(entry?.inputSchema);
-  return new Set(Object.keys(record(schema.properties)));
+  const schema = recordOrEmpty(entry?.inputSchema);
+  return new Set(Object.keys(recordOrEmpty(schema.properties)));
 }
 
 function pick(properties: Set<string>, names: readonly string[]): string | null {
@@ -214,18 +209,19 @@ function linearTypeFromName(name: string | null): string | null {
 
 /** A Linear issue's state, assignee and title from `get_issue`'s result. */
 export function linearIssueStatus(value: unknown): SessionLinkLiveStatus | null {
-  const top = record(value);
-  const issue = Object.keys(record(top.issue)).length > 0 ? record(top.issue) : top;
+  const top = recordOrEmpty(value);
+  const issue = Object.keys(recordOrEmpty(top.issue)).length > 0 ? recordOrEmpty(top.issue) : top;
   const title = text(issue.title, SESSION_LINK_TITLE_MAX_LENGTH);
   const status = issue.status ?? issue.state;
-  const statusName = text(typeof status === "string" ? status : record(status).name, 80);
+  const statusName = text(typeof status === "string" ? status : recordOrEmpty(status).name, 80);
   const statusType =
-    text(issue.statusType, 40)?.toLowerCase() ?? text(record(status).type, 40)?.toLowerCase();
+    text(issue.statusType, 40)?.toLowerCase() ??
+    text(recordOrEmpty(status).type, 40)?.toLowerCase();
   const assigneeValue = issue.assignee;
   const assignee = text(
     typeof assigneeValue === "string"
       ? assigneeValue
-      : (record(assigneeValue).displayName ?? record(assigneeValue).name),
+      : (recordOrEmpty(assigneeValue).displayName ?? recordOrEmpty(assigneeValue).name),
     SESSION_LINK_ASSIGNEE_MAX_LENGTH,
   );
   if (!title && !statusName) return null;
@@ -266,9 +262,9 @@ export function slackThreadStatus(
   value: unknown,
   link: Pick<SessionLink, "title">,
 ): SessionLinkLiveStatus | null {
-  const messages = record(value).messages;
+  const messages = recordOrEmpty(value).messages;
   if (!Array.isArray(messages) || messages.length === 0) return null;
-  const parent = record(messages[0]);
+  const parent = recordOrEmpty(messages[0]);
   const count = typeof parent.reply_count === "number" ? parent.reply_count : Number.NaN;
   // Unknown when the server leaves the count out, never "No replies".
   const replies = Number.isSafeInteger(count) && count >= 0 ? count : null;

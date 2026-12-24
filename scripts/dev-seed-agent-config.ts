@@ -31,6 +31,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readEnvFile } from "./lib/env-file";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -43,16 +44,6 @@ function fail(message: string): never {
   console.error(`dev-seed-agent-config: ${message}`);
   process.exit(1);
 }
-function readEnvFile(path: string): Record<string, string> {
-  if (!existsSync(path)) return {};
-  const values: Record<string, string> = {};
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    const match = line.match(/^([A-Z0-9_]+)=(.*)$/);
-    if (match) values[match[1]!] = match[2]!.replace(/^['"]|['"]$/g, "");
-  }
-  return values;
-}
-
 if (!flag("--yes"))
   fail("refusing to run without --yes (this writes fake data into the local dev stack).");
 const runTurns = !flag("--no-turns");

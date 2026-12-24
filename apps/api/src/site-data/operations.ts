@@ -30,7 +30,6 @@ import {
   meterSiteData,
   publicSiteDataLimits,
   resolveSiteDataAccess,
-  sha256Hex,
   prevalidateSiteDataWrite,
   siteDataFileContentType,
   siteDataFileName,
@@ -48,6 +47,7 @@ import {
 } from "./service";
 import { errorMessage } from "@opengeni/contracts/values";
 import { SITE_LIVE_TTL_SECONDS } from "@opengeni/contracts";
+import { hexDigest } from "../digests";
 
 /** Shared Site Data operations for HTTP routes, the Site bridge and agent tools. */
 
@@ -838,7 +838,7 @@ export async function uploadSiteDataFile(
   const contentType = siteDataFileContentType(input.contentType, bytes);
   const id = crypto.randomUUID();
   const objectKey = siteDataObjectKey(grant.workspaceId, siteId, id);
-  const sha256 = sha256Hex(bytes);
+  const sha256 = hexDigest(bytes);
   await objects.putObject({ key: objectKey, contentType, body: bytes, sha256 });
   try {
     return await access.store.insertFile(

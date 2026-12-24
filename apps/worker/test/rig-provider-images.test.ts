@@ -10,6 +10,7 @@ import {
   rigProviderImageProviderBindingKeyHash,
   rigProviderImageSetupHash,
   resolveRigProviderImageForRun,
+  settingsWithRigImage,
 } from "@opengeni/core";
 import { rigSetupScriptCommand } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
@@ -29,10 +30,7 @@ import {
   type BuildVerifiedRigProviderImageDependencies,
   type RigProviderImageColdBootDependencies,
 } from "../src/activities/rig-verification/provider-image";
-import {
-  recordComputeEnvironmentVerificationFailure,
-  settingsForRigVerification,
-} from "../src/activities/rig-verification/activities";
+import { recordComputeEnvironmentVerificationFailure } from "../src/activities/rig-verification/activities";
 import { rigPlatformChecksForSettings } from "../src/activities/rig-verification/checks";
 
 const VERSION_ID = "11111111-1111-4111-8111-111111111111";
@@ -417,13 +415,13 @@ describe("build-once rig provider image runtime", () => {
       modalImageRef: "deployment:latest",
       modalImageId: "im-deployment",
     });
-    const verification = settingsForRigVerification(deployment, null);
+    const verification = settingsWithRigImage(deployment, null);
     expect(verification).toBe(deployment);
     expect(verification.modalImageRef).toBe("deployment:latest");
     expect(verification.modalImageId).toBe("im-deployment");
     expect(rigProviderImageSourceImage(verification, "modal")).toBe("im-deployment");
 
-    const rigOverride = settingsForRigVerification(deployment, "rig:pinned");
+    const rigOverride = settingsWithRigImage(deployment, "rig:pinned");
     expect(rigOverride).toBe(deployment);
   });
 });

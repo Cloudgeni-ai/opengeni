@@ -1,5 +1,6 @@
-import { stableJson, executableToolSchema } from "@opengeni/contracts";
+import { executableToolSchema } from "@opengeni/contracts";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
+import { stableJson } from "@opengeni/contracts/values";
 
 export function apiIntegrationToolEffect(revision: StoredApiIntegrationRevision, toolId: string) {
   const tool = revision.tools.find((candidate) => candidate.id === toolId);

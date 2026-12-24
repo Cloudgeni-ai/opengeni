@@ -11,6 +11,7 @@ import * as schema from "./schema";
 import { othersPrivateSlackChatSql } from "./sessions/private-slack";
 import { modelCallTimingColumns, modelCallTimingOrNull } from "./model-call-timing";
 import { reconcileModelCallFactPage } from "./model-call-fact-reconciliation";
+import { finiteNumberOrNull } from "@opengeni/contracts/values";
 
 export const INSIGHTS_WARM_GROUP_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -608,14 +609,16 @@ async function insertModelCallFactFromUsageEvent(
       initiatorKind: turn?.initiatorKind ?? null,
       initiatorSubjectId: turn?.initiatorSubjectId ?? null,
       scheduledTaskId,
-      inputTokens: numberOrNull(payload.inputTokens),
-      outputTokens: numberOrNull(payload.outputTokens),
-      cachedTokens: numberOrNull(payload.cachedTokens),
-      cacheWriteTokens: numberOrNull(payload.cacheWriteTokens),
-      reasoningTokens: numberOrNull(payload.reasoningTokens),
+      inputTokens: finiteNumberOrNull(payload.inputTokens),
+      outputTokens: finiteNumberOrNull(payload.outputTokens),
+      cachedTokens: finiteNumberOrNull(payload.cachedTokens),
+      cacheWriteTokens: finiteNumberOrNull(payload.cacheWriteTokens),
+      reasoningTokens: finiteNumberOrNull(payload.reasoningTokens),
       totalTokens:
-        numberOrNull(payload.inputTokens) !== null || numberOrNull(payload.outputTokens) !== null
-          ? (numberOrNull(payload.inputTokens) ?? 0) + (numberOrNull(payload.outputTokens) ?? 0)
+        finiteNumberOrNull(payload.inputTokens) !== null ||
+        finiteNumberOrNull(payload.outputTokens) !== null
+          ? (finiteNumberOrNull(payload.inputTokens) ?? 0) +
+            (finiteNumberOrNull(payload.outputTokens) ?? 0)
           : null,
       pricedCostMicros,
       estimatedProviderCostMicros: estimate,
@@ -825,8 +828,4 @@ export async function reconcileModelCallFacts(
       (scoped) => reconcileModelCallFactPage(scoped, input, insertModelCallFactFromUsageEvent),
     );
   return reconcileModelCallFactPage(db, input, insertModelCallFactFromUsageEvent);
-}
-
-function numberOrNull(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }

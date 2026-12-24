@@ -1,3 +1,5 @@
+import { importRuntimeModule } from "./file-blob";
+
 export type BoundedZipEntry = {
   name: string;
   flags: number;
@@ -252,10 +254,6 @@ async function loadNodeZlib(): Promise<typeof import("node:zlib")> {
   // bundlers. Keep the fallback available to Node/Bun without granting the
   // browser codec graph an eager Node compatibility closure.
   return importRuntimeModule<typeof import("node:zlib")>("node:zlib");
-}
-
-function importRuntimeModule<T>(specifier: string): Promise<T> {
-  return import(/* @vite-ignore */ specifier) as Promise<T>;
 }
 
 export async function inflateBoundedZipEntry(

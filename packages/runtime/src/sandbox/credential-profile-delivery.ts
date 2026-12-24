@@ -27,6 +27,7 @@ import {
   type SecretResolver,
 } from "@opengeni/contracts";
 import type { SecretExecUse } from "./secret-delivery";
+import { utf8Bytes } from "../digests";
 
 /** Bytes of one profile value, the same cap as one referenced value. */
 const PROFILE_VALUE_MAX_BYTES = 102_400;
@@ -152,10 +153,6 @@ function profileReference(raw: string): SecretReference | null {
   const [token] = tokens;
   if (token?.type !== "reference" || token.reference.kind !== "secret") return null;
   return token.reference;
-}
-
-function utf8Length(value: string): number {
-  return Buffer.byteLength(value, "utf8");
 }
 
 /**
@@ -347,7 +344,7 @@ export function createCredentialEnvironment(
           skipped.set(entry.name, describeFailure("binary_value"));
           continue;
         }
-        const length = utf8Length(material);
+        const length = utf8Bytes(material);
         if (length > PROFILE_VALUE_MAX_BYTES || total + length > PROFILE_TOTAL_MAX_BYTES) {
           skipped.set(entry.name, describeFailure("too_large"));
           continue;

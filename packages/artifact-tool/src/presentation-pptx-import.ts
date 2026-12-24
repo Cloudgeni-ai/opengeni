@@ -11,7 +11,6 @@ import {
   type ImportContext,
   OFFICE_RELATIONSHIP_BASE,
   deduplicateIssues,
-  pptxSecurity,
   pptxZipFailure,
   resolveLimits,
   toBytes,
@@ -29,6 +28,7 @@ import {
 } from "./presentation-pptx-import/xml-values";
 import { setPresentationLossState } from "./presentation-pptx-state";
 import type { PptxXmlElement } from "./presentation-pptx-xml";
+import { pptxXmlSecurity } from "./presentation-pptx-xml";
 
 export { DEFAULT_PPTX_IMPORT_LIMITS } from "./presentation-pptx-import/context";
 
@@ -39,7 +39,7 @@ export async function importPresentationPptx(
   const limits = resolveLimits(options.limits);
   const bytes = await toBytes(input);
   if (bytes.byteLength === 0 || bytes.byteLength > limits.compressedBytes) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       bytes.byteLength === 0 ? "PPTX input is empty" : "PPTX exceeds its compressed byte limit",
       bytes.byteLength === 0 ? "invalid-package" : "limit-exceeded",
     );
@@ -84,7 +84,7 @@ export async function importPresentationPptx(
     (relationship) => relationship.type === `${OFFICE_RELATIONSHIP_BASE}officeDocument`,
   );
   if (officeDocuments.length !== 1 || officeDocuments[0]?.partName !== "ppt/presentation.xml") {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       "PPTX must contain exactly one canonical ppt/presentation.xml office document",
       "invalid-package",
       "_rels/.rels",

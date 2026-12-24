@@ -77,7 +77,7 @@ export function turnWebSearchPlan(
 /** Pages kept per attempt so paging through one page is not billed again. */
 const PAGE_CACHE_ENTRIES = 16;
 
-function textResult(text: string, isError: boolean) {
+export function textResult(text: string, isError: boolean) {
   return { isError, content: [{ type: "text" as const, text }] };
 }
 

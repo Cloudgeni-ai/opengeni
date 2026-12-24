@@ -50,8 +50,10 @@ import {
   settleSiteRuntimeConversationSpend,
   setSessionUsageLimitInTransaction,
   withWorkspaceSessionActivityRls,
+  type Database,
   type DbClient,
 } from "@opengeni/db";
+import { sql } from "drizzle-orm";
 import type { Settings } from "@opengeni/config";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -60,8 +62,12 @@ import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { createApp, type AppDependencies } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { buildOrganizationMcpServer } from "../src/organization-mcp";
-import { sha256Hex, signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
+import { signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
 import type { SiteContentScanner } from "../src/site-publishing/content-scanner";
+import {
+  authorizePublishedSiteTools,
+  publishedSiteToolAuthority,
+} from "../src/site-publishing/page-tool-authority";
 import { siteRuntimeBudgetLimits } from "../src/site-publishing/runtime";
 import { clearSiteOutsideFundingMemo } from "../src/site-publishing/agent-model";
 import { SITE_AGENT_DEFAULTS_VERSION } from "../src/site-publishing/agent-session";
@@ -77,6 +83,7 @@ import {
   sitePublishingEffects,
 } from "../src/site-publishing/service";
 import { recordSitePlatformUsage } from "../../../packages/db/test/helpers/workspace-rows";
+import { hexDigest } from "../src/digests";
 
 // Published Sites run the real management, sign-in and site-runtime routes
 // against PostgreSQL as the restricted application role. The gateway is played
@@ -87,7 +94,8 @@ beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("published-sites");
   if (!acquired) throw new Error("Published Sites tests require real PostgreSQL");
   shared = acquired;
-  db = createDb(shared.appUrl);
+  // One connection: a transaction that waits for a second one hangs its test.
+  db = createDb(shared.appUrl, { max: 1 });
 }, 180_000);
 afterAll(async () => {
   await db?.close();
@@ -1184,7 +1192,7 @@ test("site-runtime checks the gateway signature before anything else", async () 
   const unhashed = await sendUnread(withoutHash);
   expect(unhashed.status, JSON.stringify(unhashed.json)).toBe(401);
   expect(reason(unhashed)).toBe("missing_headers");
-  for (const value of ["not-a-hash", sha256Hex(new Uint8Array()).toUpperCase(), "0".repeat(63)]) {
+  for (const value of ["not-a-hash", hexDigest(new Uint8Array()).toUpperCase(), "0".repeat(63)]) {
     const malformed = await sendUnread({
       ...signedReport(SECRET),
       [SITE_GATEWAY_BODY_SHA256_HEADER]: value,
@@ -1206,7 +1214,7 @@ test("site-runtime checks the gateway signature before anything else", async () 
     body: { category: "spam" },
     sendBody: phishing,
     visitor,
-    headers: { [SITE_GATEWAY_BODY_SHA256_HEADER]: sha256Hex(new TextEncoder().encode(phishing)) },
+    headers: { [SITE_GATEWAY_BODY_SHA256_HEADER]: hexDigest(new TextEncoder().encode(phishing)) },
   });
   expect(rehashed.status).toBe(401);
   expect(reason(rehashed)).toBe("bad_signature");
@@ -1975,6 +1983,58 @@ test.each(["catalog", "declarations", "call", "resolve", "invoke"])(
   },
   180_000,
 );
+
+test("published page tools: a check inside a caller's transaction leaves its settings as they were", async () => {
+  const f = await pageToolsFixture();
+  try {
+    const authorization = await authorizePublishedSiteTools(
+      f.deps as unknown as ApiRouteDeps,
+      DOMAIN,
+      { host: f.host, session: f.session, visitor: "", clientIp: "", human: true },
+    );
+    const { origin, readVersion } = publishedSiteToolAuthority(authorization);
+    // Every setting the tenant rules read, and the lookups' own.
+    const settings = (tx: Database) =>
+      tx.execute(sql`select name, current_setting('opengeni.' || name, true) as value
+        from unnest(array['account_id', 'workspace_id', 'subject_id', 'actor_subject_id',
+          'organization_tenancy_lifecycle', 'site_hostname_label']) as name`);
+    const check = async (given: { lifecycle: string; label: string }) => {
+      const seen = await db.db.transaction(async (raw) => {
+        const tx = raw as unknown as Database;
+        await tx.execute(sql`select
+          set_config('opengeni.account_id', ${f.accountId}, true),
+          set_config('opengeni.organization_tenancy_lifecycle', ${given.lifecycle}, true),
+          set_config('opengeni.site_hostname_label', ${given.label}, true)`);
+        const before = [...(await settings(tx))];
+        const answer = await readVersion(
+          tx,
+          authorization.grant,
+          origin.siteId,
+          origin.versionId,
+        ).then(
+          ({ status }) => status,
+          (error: { status?: number }) => error.status,
+        );
+        return { answer, before, after: [...(await settings(tx))] };
+      });
+      expect(seen.after).toEqual(seen.before);
+      return seen.answer;
+    };
+    for (const given of [
+      { lifecycle: "", label: "" },
+      { lifecycle: "a-callers-own", label: "a-callers-own" },
+    ])
+      expect(await check(given)).toBe("active");
+    await shared.admin`delete from workspace_memberships where workspace_id = ${f.workspace.id} and subject_id = ${f.member.subjectId}`;
+    for (const given of [
+      { lifecycle: "", label: "" },
+      { lifecycle: "a-callers-own", label: "a-callers-own" },
+    ])
+      expect(await check(given)).toBe(403);
+  } finally {
+    f.close();
+  }
+}, 180_000);
 
 test("viewer sign-in: one-time PKCE codes bound to their host, then revocable sessions", async () => {
   const f = await fixture();

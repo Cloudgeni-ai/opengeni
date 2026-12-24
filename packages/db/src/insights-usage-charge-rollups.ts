@@ -12,7 +12,7 @@ const MAINTAIN_CHARGE_ROLLUPS =
 /** One call's statement timeout: a fold batch or one backfill step (at most a week and about 10,000 of one scope's debits). */
 export const INSIGHTS_USAGE_CHARGE_ROLLUP_CALL_TIMEOUT_MS = 60_000;
 
-function rows<T>(result: T[] | { rows: T[] }): T[] {
+export function rows<T>(result: T[] | { rows: T[] }): T[] {
   return Array.isArray(result) ? result : result.rows;
 }
 

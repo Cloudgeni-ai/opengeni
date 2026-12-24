@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { stableJson } from "@opengeni/contracts";
+import { stableJson } from "@opengeni/contracts/values";
 
 export function connectorActionFingerprint(input: {
   workspaceId: string;

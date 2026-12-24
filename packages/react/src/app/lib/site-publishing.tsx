@@ -17,6 +17,7 @@ import {
 } from "@opengeni/contracts";
 
 import { apiErrorFacts } from "../../ui/api-error";
+import { sameStringList } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Publishing a Site to the web: the pure parts of the Publish page. The API
@@ -317,7 +318,7 @@ export function publicationRequest(
   if (!saved || saved.label !== draft.label) request.label = draft.label;
   if (!saved || saved.access !== draft.access) request.access = draft.access;
   const emails = draft.access === "invited" ? draft.invitedEmails : (saved?.invitedEmails ?? []);
-  if (!saved ? emails.length > 0 : !sameList(saved.invitedEmails, emails))
+  if (!saved ? emails.length > 0 : !sameStringList(saved.invitedEmails, emails))
     request.invitedEmails = emails;
   if (
     !saved ||
@@ -344,10 +345,6 @@ export function publicationRequest(
   if (!saved || saved.noindex !== draft.noindex) request.noindex = draft.noindex;
   if (options.publish && saved?.status !== "active") request.status = "active";
   return request;
-}
-
-function sameList(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
 export function abuseCategoryLabel(category: string): string {

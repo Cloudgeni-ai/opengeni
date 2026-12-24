@@ -16,6 +16,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { ApiHttpError } from "../../http/api-error";
 import { oauthEndpointUrl } from "./endpoints";
+import { cancelResponse } from "../../http-responses";
 
 export const OAUTH_START_DEADLINE_MS = 15_000;
 
@@ -114,11 +115,11 @@ export async function fetchOAuthMetadata(
     signal,
   });
   if (response.status === 404 || response.status === 410) {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
     return { status: "absent", url, httpStatus: response.status };
   }
   if (!response.ok) {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
     throw new OAuthMetadataUpstreamError(response.status);
   }
   const payload = await readResponseJsonBounded<unknown>(
@@ -265,7 +266,7 @@ export async function readOAuthProviderError(
   const contentType = response.headers.get("content-type") ?? "";
   // application/json and +json types such as application/problem+json.
   if (!/^application\/(?:[\w.-]+\+)?json\b/iu.test(contentType.trim())) {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
     return null;
   }
   // Consume the original response, not a clone. The pinned transport owns a
@@ -308,20 +309,20 @@ export async function fetchOAuth(
   // Keep this allowlist deliberately narrow so future credential headers fail
   // closed instead of silently becoming redirectable.
   if (!oauthRequestMayFollowRedirect(init)) {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
     throw new HTTPException(422, {
       message: "OAuth credential-bearing requests may not follow redirects",
     });
   }
   if (hop >= 3) {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
     throw new HTTPException(422, {
       message: "OAuth fetch exceeded maximum redirect hops",
     });
   }
   const location = response.headers.get("location");
   if (!location) {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
     throw new HTTPException(422, {
       message: "OAuth fetch redirect was missing Location",
     });
@@ -330,12 +331,12 @@ export async function fetchOAuth(
   try {
     nextUrl = new URL(location, rawUrl).toString();
   } catch {
-    await cancelResponseBody(response);
+    await cancelResponse(response);
     throw new HTTPException(422, {
       message: "OAuth fetch redirect Location was invalid",
     });
   }
-  await cancelResponseBody(response);
+  await cancelResponse(response);
   return await fetchOAuth(nextUrl, settings, init, hop + 1);
 }
 
@@ -346,8 +347,4 @@ function oauthRequestMayFollowRedirect(init: RequestInit): boolean {
   }
   const headers = new Headers(init.headers);
   return [...headers.keys()].every((name) => name === "accept");
-}
-
-export async function cancelResponseBody(response: Response): Promise<void> {
-  await response.body?.cancel().catch(() => undefined);
 }

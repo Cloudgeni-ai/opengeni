@@ -1,3 +1,4 @@
+import { assertDatabaseUrl } from "@opengeni/config";
 import type { AttemptToolCatalog, ModelContextSnapshot } from "@opengeni/contracts";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { rawRows, withRlsContext, type Database } from "./database";
@@ -182,6 +183,7 @@ export async function runSessionContentCompactionCli(): Promise<void> {
   const { createDb, databasePasswordFileOptionsFromEnvironment } = await import("./index");
   const url = process.env.OPENGENI_DATABASE_URL;
   if (!url) throw new Error("Set OPENGENI_DATABASE_URL to the application database URL");
+  assertDatabaseUrl(url, "OPENGENI_DATABASE_URL");
   const batchArgument = process.argv.find((value) => value.startsWith("--batch-size="));
   const client = createDb(url, {
     serviceName: "session-content-compaction",

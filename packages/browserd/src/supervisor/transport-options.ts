@@ -1,9 +1,9 @@
 import { NetworkRouteConsistency } from "@opengeni/contracts";
 import { InteractionControllerError } from "@opengeni/interaction";
 import { resolve } from "node:path";
-import { isUuid } from "./launch-failure";
 import type { BrowserSupervisorNetworkRoute, BrowserSupervisorTransport } from "./types";
 import { boundedOpaqueText, boundedText, validateLocale, validateTimezone } from "./values";
+import { isUuid } from "@opengeni/contracts/values";
 
 export function validateBrowserTransport(
   input: BrowserSupervisorTransport,

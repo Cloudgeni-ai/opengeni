@@ -30,7 +30,6 @@ import {
   PORTABLE_REALPATH_EXISTING_FUNCTION,
   PORTABLE_SHA256_FILE_FUNCTION,
   PORTABLE_SHA256_STDIN_FUNCTION,
-  shellQuote,
 } from "./shell-functions";
 import {
   WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
@@ -65,6 +64,7 @@ import type {
   WorkspaceTransferJobOptions,
 } from "./types";
 import { assertPortableWorkspaceFilePath, assertSafeRelPath } from "./workspace-paths";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /** Moves whole files between the workspace and file storage, in steps that survive a lost connection. @internal */
 export class ChannelATransfers extends ChannelAFiles {

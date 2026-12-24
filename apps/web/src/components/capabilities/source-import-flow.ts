@@ -7,6 +7,7 @@ import type {
   PluginPreview,
   SkillImportPreview,
 } from "@opengeni/react/app/types";
+import { nonBlankStringOrNull } from "@opengeni/contracts/values";
 
 export type SourceImportKind = "skill" | "plugin";
 export type SourceImportIntent = "create" | "update";
@@ -192,7 +193,7 @@ export function pluginComponentConnections(
   component: PluginComponentPreview,
 ): ConnectionMetadata[] {
   if (!connections || !component.connectionRequired) return [];
-  const providerDomain = stringValue(component.facts.providerDomain)?.toLowerCase();
+  const providerDomain = nonBlankStringOrNull(component.facts.providerDomain)?.toLowerCase();
   if (!providerDomain) return [];
   return connections.filter(
     (connection) =>
@@ -234,8 +235,4 @@ export function sourceImportValidationError(state: SourceImportState): string | 
   }
   if (state.bindingsDirty) return "Recheck the Plugin with the selected Connections.";
   return null;
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value : null;
 }

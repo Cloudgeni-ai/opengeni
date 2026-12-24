@@ -37,7 +37,7 @@ import {
   runChecked,
   writePrivateFile,
 } from "./private-files";
-import { curlConfigQuote, shellQuote } from "./shell";
+import { curlConfigQuote } from "./shell";
 import {
   type BrowserControlFrame,
   type BrowserControlPlacementSession,
@@ -51,6 +51,7 @@ import {
   controllerDispatchCheckpoint,
 } from "./types";
 import { boundedPort, boundedTimeout, parseUnsignedInteger, requireToken } from "./value-checks";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /** Sends authenticated requests to the browser controller of one machine, over its exposed port or from inside the machine. @internal */
 export class BrowserControlRequests {

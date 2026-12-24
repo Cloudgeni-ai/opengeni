@@ -1,5 +1,8 @@
 import { posix as posixPath } from "node:path";
 import { BROWSER_CONTROL_PORT } from "@opengeni/contracts";
+import { shellQuote } from "@opengeni/contracts/values";
+import { boundedPort } from "./browser-control-client/value-checks";
+import { resultOutput } from "./recording";
 
 export { BROWSER_CONTROL_PORT };
 
@@ -118,7 +121,7 @@ export async function ensureBrowserControlServer(
         yieldTimeMs: timeoutMs,
         maxOutputTokens: 4_000,
       });
-  const output = outputOf(result);
+  const output = resultOutput(result);
   const exitCode = exitCodeOf(result) ?? inferExitCode(output);
   if (exitCode !== 0) throw new BrowserControlServerError(exitCode, output);
   const marker = (output.match(/OPENGENI_BROWSERD_UP[^\n]*/) ?? [""])[0];
@@ -129,13 +132,6 @@ export async function ensureBrowserControlServer(
     );
   }
   return { port, marker };
-}
-
-function outputOf(result: ExecResultLike | string): string {
-  if (typeof result === "string") return result;
-  return [result.output, result.stderr, result.stdout]
-    .filter((value): value is string => typeof value === "string" && value.length > 0)
-    .join("\n");
 }
 
 function exitCodeOf(result: ExecResultLike | string): number | null {
@@ -171,13 +167,6 @@ function inferExitCode(output: string): number {
   return -1;
 }
 
-function boundedPort(value: number): number {
-  if (!Number.isSafeInteger(value) || value < 1 || value > 65_535) {
-    throw new RangeError("browser controller port is invalid");
-  }
-  return value;
-}
-
 function boundedTimeout(value: number): number {
   if (!Number.isSafeInteger(value) || value < 1 || value > 10 * 60_000) {
     throw new RangeError("browser controller timeout is invalid");
@@ -201,8 +190,4 @@ function normalizeOrigins(values: readonly string[]): string[] {
     }
     return url.origin;
   });
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
 }

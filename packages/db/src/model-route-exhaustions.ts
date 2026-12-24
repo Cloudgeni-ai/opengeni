@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withAccountRls, withRlsContext, type Database } from "./database";
 import { readSubscriptionEffectiveSettings } from "./subscription-core-repository";
+import { timestampDate } from "./column-values";
 
 /**
  * Durable exhaustion state of an organization's API-key model routes
@@ -20,10 +21,6 @@ function cooldownInterval(cooldownMs: number) {
   return sql`(${ms}::bigint * interval '1 millisecond')`;
 }
 
-function asDate(value: Date | string): Date {
-  return value instanceof Date ? value : new Date(value);
-}
-
 /** The routes among `routeIds` recorded as exhausted for the organization. */
 export async function readModelRouteExhaustions(
   db: Database,
@@ -40,7 +37,10 @@ export async function readModelRouteExhaustions(
             sql`, `,
           )}]::text[])`,
     );
-    return rows.map((row) => ({ routeId: row.route_id, probeAfter: asDate(row.probe_after) }));
+    return rows.map((row) => ({
+      routeId: row.route_id,
+      probeAfter: timestampDate(row.probe_after),
+    }));
   });
 }
 
@@ -73,7 +73,7 @@ export async function recordModelRouteExhaustion(
         returning probe_after`,
     );
     if (!row) throw new Error("Model route exhaustion was not recorded");
-    return asDate(row.probe_after);
+    return timestampDate(row.probe_after);
   });
 }
 
@@ -104,7 +104,7 @@ export async function claimModelRouteProbe(
       sql`select probe_after from model_route_exhaustions
         where account_id = ${input.accountId}::uuid and route_id = ${input.routeId}`,
     );
-    return current ? asDate(current.probe_after) : null;
+    return current ? timestampDate(current.probe_after) : null;
   });
 }
 

@@ -344,7 +344,7 @@ export async function youngOrganizationTurnless(
   return !(await organizationHasAnyTurn(db, input.accountId));
 }
 
-async function forEachLimited<T>(
+export async function forEachLimited<T>(
   values: readonly T[],
   concurrency: number,
   visit: (value: T) => Promise<void>,

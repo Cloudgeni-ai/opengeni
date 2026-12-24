@@ -36,15 +36,12 @@ import {
   retainedImageCache,
   retainedImageScope,
 } from "./retained-image-cache";
+import { mediaTypeEssence } from "@opengeni/contracts/values";
 const RetainedTextPreview = lazy(() => import("./retained-text-preview"));
 const RetainedHtmlPreview = lazy(() => import("./retained-html-preview"));
 
 /** A chat's inline HTML page: the frame, below its toolbar, within the chat slot. */
 const INLINE_HTML_PREVIEW_HEIGHT = 300;
-
-function mediaTypeEssence(contentType: string): string {
-  return (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
-}
 
 export function retainedPreviewKind(contentType: string, filename?: string) {
   // Older sandbox publications predate media MIME classification. Use only the

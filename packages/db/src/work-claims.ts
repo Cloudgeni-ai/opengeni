@@ -20,6 +20,7 @@ import {
 import { sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { rawRows, withSessionActivityRlsContext } from "./database";
+import { isoTimestamp } from "./column-values";
 
 export type WorkClaimAttemptClaims = {
   accountId: string;
@@ -73,10 +74,6 @@ type WorkClaimMutationRow = {
   replayed: boolean;
 };
 
-function iso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
-
 function assertAttemptClaims(claims: WorkClaimAttemptClaims): void {
   if (!Number.isSafeInteger(claims.executionGeneration) || claims.executionGeneration < 1) {
     throw new Error("Work claims require a positive exact execution generation");
@@ -107,10 +104,10 @@ function mutationResultFromRow(row: WorkClaimMutationRow) {
       revision: Number(row.revision),
       provenance: row.provenance,
       version,
-      observedAt: iso(row.observed_at),
-      createdAt: iso(row.created_at),
-      updatedAt: iso(row.updated_at),
-      settledAt: row.settled_at === null ? null : iso(row.settled_at),
+      observedAt: isoTimestamp(row.observed_at),
+      createdAt: isoTimestamp(row.created_at),
+      updatedAt: isoTimestamp(row.updated_at),
+      settledAt: row.settled_at === null ? null : isoTimestamp(row.settled_at),
     }),
     mutation: WorkClaimMutationKind.parse(row.mutation_kind),
     replayed: row.replayed,

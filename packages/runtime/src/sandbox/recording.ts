@@ -23,6 +23,7 @@
 //   F14 duration is computed from wall-clock (stop − start), not assumed.
 
 import { DESKTOP_STREAM_PORT } from "@opengeni/contracts";
+import { shellQuote } from "@opengeni/contracts/values";
 
 export { DESKTOP_STREAM_PORT };
 
@@ -86,11 +87,7 @@ type RecordingSession = {
   }) => Promise<string>;
 };
 
-function shq(s: string): string {
-  return `'${s.replace(/'/g, `'\\''`)}'`;
-}
-
-function resultOutput(result: ExecResultLike | string): string {
+export function resultOutput(result: ExecResultLike | string): string {
   if (typeof result === "string") return result;
   return [result.output, result.stderr, result.stdout]
     .filter((v): v is string => typeof v === "string" && v.length > 0)
@@ -189,7 +186,7 @@ export async function startRecording(
     `nohup ffmpeg -hide_banner -loglevel error -f x11grab -draw_mouse 1 -framerate ${framerate} ` +
     `-video_size ${w}x${h} -i ${display}.0 -t ${maxSeconds} ${enc} ${boxPath} ` +
     `</dev/null >${logFile} 2>&1 & echo $! > ${pidFile}`;
-  await run(s, `bash -lc ${shq(ffmpeg)}`, input.runAs);
+  await run(s, `bash -lc ${shellQuote(ffmpeg)}`, input.runAs);
   return {
     recordingId: input.recordingId,
     codec,
@@ -211,7 +208,7 @@ export async function startRecording(
 export async function stopRecording(session: unknown, proc: RecordingProcess): Promise<void> {
   const s = session as RecordingSession;
   const wait = `kill -INT "$(cat ${proc.pidFile})" 2>/dev/null; for i in $(seq 1 80); do kill -0 "$(cat ${proc.pidFile})" 2>/dev/null || break; sleep 0.1; done`;
-  await run(s, `bash -lc ${shq(wait)}`, proc.runAs, STOP_YIELD_MS).catch(() => undefined);
+  await run(s, `bash -lc ${shellQuote(wait)}`, proc.runAs, STOP_YIELD_MS).catch(() => undefined);
 }
 
 export type RecordingArtifactMetadata = {
@@ -239,7 +236,7 @@ export async function inspectRecordingArtifact(
   const sizeOut = (
     await run(
       s,
-      `bash -lc ${shq(`stat -c %s ${proc.boxPath} 2>/dev/null || echo MISSING`)}`,
+      `bash -lc ${shellQuote(`stat -c %s ${proc.boxPath} 2>/dev/null || echo MISSING`)}`,
       proc.runAs,
     )
   ).trim();
@@ -293,17 +290,17 @@ export async function uploadRecordingArtifact(
   const metadata = await inspectRecordingArtifact(session, proc, input.maxBytes);
   const headers = Object.entries(input.requiredHeaders)
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([name, value]) => `--header ${shq(`${name}: ${value}`)}`)
+    .map(([name, value]) => `--header ${shellQuote(`${name}: ${value}`)}`)
     .join(" ");
   const upload = [
     "set -euo pipefail",
-    `curl --fail --silent --show-error --connect-timeout 20 --max-time ${maxSeconds} --request PUT ${headers} --upload-file ${shq(proc.boxPath)} ${shq(input.url)}`,
+    `curl --fail --silent --show-error --connect-timeout 20 --max-time ${maxSeconds} --request PUT ${headers} --upload-file ${shellQuote(proc.boxPath)} ${shellQuote(input.url)}`,
     `printf '${RECORDING_UPLOAD_OK}\\n'`,
   ].join("; ");
   const output = stripExecBanner(
     await run(
       session as RecordingSession,
-      `bash -lc ${shq(upload)}`,
+      `bash -lc ${shellQuote(upload)}`,
       proc.runAs,
       (maxSeconds + 10) * 1_000,
     ),

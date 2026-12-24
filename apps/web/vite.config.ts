@@ -66,12 +66,12 @@ const config = defineConfig({
             },
             {
               // Pure contract tables startup reads at module load: Site sign-in
-              // parses hostnames, and the contracts index builds tool-name and
-              // analytics schemas from the analytics tables. Keep them in one
+              // parses hostnames, and the contracts index builds tool-name,
+              // analytics and recording schemas from them. Keep them in one
               // leaf so they never share an entry-aware subgroup with
               // session-only code or with modules that import the index.
               name: "startup-contract-tables",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:site-publishing|product-analytics)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:site-publishing|product-analytics|recordings)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 22,
             },
@@ -114,6 +114,16 @@ const config = defineConfig({
               // a leaf.
               name: "startup-access-helpers",
               test: /packages[\\/](?:contracts[\\/]src[\\/](?:personal-integration-setup|passkey-only-account)|react[\\/]src[\\/]organization-model)\.tsx?$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
+              // Small modules without imports that every page loads. On its own
+              // each would be a request of a few hundred bytes, or land in a
+              // shared chunk and move that chunk's neighbours. Keep only
+              // import-free modules here, so this chunk never waits for another.
+              name: "startup-leaves",
+              test: /(?:packages[\\/]contracts[\\/]src[\\/](?:values|first-party-tool-aliases|repository-paths)|packages[\\/]react[\\/]src[\\/]lib[\\/](?:two-digits|browser-storage|base-url-origin)|packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]recent-errors|apps[\\/]web[\\/]src[\\/](?:lib[\\/](?:cloud-identities-route|pending-developer-setup|permission-count)|components[\\/]capabilities[\\/]capabilities-section))\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 22,
             },

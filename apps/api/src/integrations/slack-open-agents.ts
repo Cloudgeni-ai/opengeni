@@ -54,7 +54,7 @@ import {
   organizationAgentPersonRefusal,
   type OrganizationAgentPersonRefusal,
 } from "./organization-agents";
-import { escapeSlackMrkdwn } from "./slack-app-home";
+import { escapeXmlText } from "@opengeni/contracts/values";
 
 const OPEN_SLACK_AGENT_SUBJECT_PREFIX = "slack-agent:";
 
@@ -268,20 +268,20 @@ export function renderSlackOpenAgentStartLine(input: {
   notice: boolean;
 }): string {
   const passed = input.handedOffByName
-    ? ` · Passed on by *${escapeSlackMrkdwn(input.handedOffByName)}*`
+    ? ` · Passed on by *${escapeXmlText(input.handedOffByName)}*`
     : "";
   const notice = input.notice
     ? `\n${slackOpenAgentNoticeText(input.agentName, input.workspaceName)}`
     : "";
-  return `*${escapeSlackMrkdwn(input.agentName)}* is on it${passed}${notice}`;
+  return `*${escapeXmlText(input.agentName)}* is on it${passed}${notice}`;
 }
 
 /** Shown once per person and agent, the first time someone outside the workspace asks. */
 export function slackOpenAgentNoticeText(agentName: string, workspaceName: string | null): string {
   const where = workspaceName
-    ? `members of the *${escapeSlackMrkdwn(workspaceName)}* workspace`
+    ? `members of the *${escapeXmlText(workspaceName)}* workspace`
     : "members of its workspace";
-  return `_What you tell ${escapeSlackMrkdwn(agentName)} is visible to ${where}._`;
+  return `_What you tell ${escapeXmlText(agentName)} is visible to ${where}._`;
 }
 
 /** The private reply to someone whose Slack account isn't linked to Opengeni. */

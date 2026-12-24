@@ -1,5 +1,5 @@
 import type { RecordingCaptureSource } from "@opengeni/contracts";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, sha256Hex } from "@opengeni/contracts/values";
 import type { DesktopSystemAudioErrorCode } from "../desktop-bridge";
 import {
   type LiveTranscriber,
@@ -41,12 +41,6 @@ export function preferredRecordingMimeType(): string | null {
   if (!recorder) return null;
   if (typeof recorder.isTypeSupported !== "function") return "";
   return PREFERRED_MIME_TYPES.find((type) => recorder.isTypeSupported(type)) ?? "";
-}
-
-/** SHA-256 of bytes as lowercase hex, with Web Crypto. */
-export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes as unknown as BufferSource);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 type TrackCapture = {

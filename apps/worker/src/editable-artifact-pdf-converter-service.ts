@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 
-import { dbSearchPath, type Settings } from "@opengeni/config";
+import { assertDatabaseUrl, dbSearchPath, type Settings } from "@opengeni/config";
 import {
   createDb,
   databasePoolOptions,
@@ -17,6 +17,7 @@ import {
   createLibreOfficePdfConverter,
   libreOfficePdfConversionAvailable,
   type LibreOfficePdfConverterOptions,
+  sleepOrAbort,
 } from "./editable-artifact-pdf-converter";
 import { UnsafeDatabaseRolePostureError } from "./readiness-checks";
 
@@ -65,6 +66,7 @@ export function startEditableArtifactPdfConverter(
       return;
     }
     const searchPath = dbSearchPath(settings);
+    assertDatabaseUrl(databaseUrl, EDITABLE_ARTIFACT_PDF_CONVERTER_DATABASE_URL_ENV);
     client = createDb(databaseUrl, {
       serviceName: "artifact-pdf-converter",
       ...(searchPath ? { searchPath } : {}),
@@ -91,7 +93,7 @@ export function startEditableArtifactPdfConverter(
           origin: "worker",
           outcome: "retry",
         });
-        if (!(await sleep(STARTUP_RETRY_MS, abort.signal))) return;
+        if (!(await sleepOrAbort(STARTUP_RETRY_MS, abort.signal))) return;
       }
     }
     const objects = createObjectStorageBoundedPorts(objectStorage, {
@@ -156,19 +158,4 @@ function reportUnavailable(observability: Observability, errorCode: string): voi
     "PDF export is offered but this control worker cannot convert; PDF exports wait for a worker that can",
     { errorCode, origin: "worker" },
   );
-}
-
-async function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted) return false;
-  return await new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(true);
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }

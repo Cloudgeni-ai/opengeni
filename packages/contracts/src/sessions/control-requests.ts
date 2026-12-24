@@ -3,18 +3,16 @@ import * as primitives from "../primitives";
 import { defineSchema } from "../define-schema";
 import { LatencyMode } from "../models/latency";
 import { ReasoningEffort } from "../reasoning-effort";
-import {
-  WORKSPACE_CONTROL_REASON_MAX_BYTES,
-  workspaceControlUtf8Bytes,
-} from "../workspace-control-event";
+import { WORKSPACE_CONTROL_REASON_MAX_BYTES } from "../workspace-control-event";
 import { SessionCommandReceipt, SessionOperationKey } from "./control";
 import { SessionControlState } from "./lifecycle";
+import { utf8ByteLength } from "../values";
 
 const WorkspaceControlReason = /* @__PURE__ */ defineSchema(() =>
   primitives.nonEmptyString
     .refine((value) => !value.includes("\u0000"), "reason must not contain NUL bytes")
     .refine(
-      (value) => workspaceControlUtf8Bytes(value) <= WORKSPACE_CONTROL_REASON_MAX_BYTES,
+      (value) => utf8ByteLength(value) <= WORKSPACE_CONTROL_REASON_MAX_BYTES,
       `reason must not exceed ${WORKSPACE_CONTROL_REASON_MAX_BYTES} UTF-8 bytes`,
     ),
 );

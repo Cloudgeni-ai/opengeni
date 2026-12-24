@@ -1,5 +1,6 @@
 import type { ToolGatewayCatalogEntry } from "@opengeni/contracts";
-import { compareCanonicalStrings, parseVerifiedToolGatewayCatalog } from "./catalog";
+import { parseVerifiedToolGatewayCatalog } from "./catalog";
+import { isRecord, compareCodeUnits } from "@opengeni/contracts/values";
 
 export type GenerateToolGatewayDeclarationsOptions = {
   moduleSpecifier?: string;
@@ -112,7 +113,7 @@ function renderChildren(
 ): string[] {
   const lines: string[] = [];
   for (const [name, child] of [...node.children].sort(([left], [right]) =>
-    compareCanonicalStrings(left, right),
+    compareCodeUnits(left, right),
   )) {
     if (child.entry) {
       const entry = child.entry;
@@ -143,17 +144,17 @@ function renderChildren(
 }
 
 function rootObjectArgumentsAreOptional(schema: unknown): boolean {
-  if (!isObject(schema)) return false;
+  if (!isRecord(schema)) return false;
   const required = Array.isArray(schema.required)
     ? schema.required.filter((value): value is string => typeof value === "string")
     : [];
-  return required.length === 0 && (schema.type === "object" || isObject(schema.properties));
+  return required.length === 0 && (schema.type === "object" || isRecord(schema.properties));
 }
 
 function schemaType(schema: unknown, root: unknown, resolving: Set<string>, depth: number): string {
   if (depth > 48 || schema === true) return "unknown";
   if (schema === false) return "never";
-  if (!isObject(schema)) return "unknown";
+  if (!isRecord(schema)) return "unknown";
   if (typeof schema.$ref === "string") {
     if (!schema.$ref.startsWith("#/") || resolving.has(schema.$ref)) return "unknown";
     const resolved = resolveLocalReference(root, schema.$ref);
@@ -236,14 +237,14 @@ function objectType(
   resolving: Set<string>,
   depth: number,
 ): string {
-  const properties = isObject(schema.properties) ? schema.properties : {};
+  const properties = isRecord(schema.properties) ? schema.properties : {};
   const required = new Set(
     Array.isArray(schema.required)
       ? schema.required.filter((value): value is string => typeof value === "string")
       : [],
   );
   const entries = Object.entries(properties).sort(([left], [right]) =>
-    compareCanonicalStrings(left, right),
+    compareCodeUnits(left, right),
   );
   const fields = entries.map(
     ([name, value]) =>
@@ -251,7 +252,7 @@ function objectType(
   );
   for (const missing of [...required]
     .filter((name) => !Object.hasOwn(properties, name))
-    .sort(compareCanonicalStrings)) {
+    .sort(compareCodeUnits)) {
     fields.push(`readonly ${identifierOrQuoted(missing)}: unknown`);
   }
   if (schema.additionalProperties !== false) {
@@ -273,7 +274,7 @@ function objectType(
 }
 
 function inferredTypes(schema: Record<string, unknown>): string[] {
-  if (isObject(schema.properties) || Object.hasOwn(schema, "additionalProperties")) {
+  if (isRecord(schema.properties) || Object.hasOwn(schema, "additionalProperties")) {
     return ["object"];
   }
   if (Object.hasOwn(schema, "items") || Array.isArray(schema.prefixItems)) return ["array"];
@@ -283,7 +284,7 @@ function inferredTypes(schema: Record<string, unknown>): string[] {
 function resolveLocalReference(root: unknown, reference: string): unknown {
   let current = root;
   for (const encoded of reference.slice(2).split("/")) {
-    if (!isObject(current)) return undefined;
+    if (!isRecord(current)) return undefined;
     const segment = encoded.replace(/~1/gu, "/").replace(/~0/gu, "~");
     if (!Object.hasOwn(current, segment)) return undefined;
     current = current[segment];
@@ -301,9 +302,9 @@ function literalType(value: unknown): string {
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) return `readonly [${value.map(literalType).join(", ")}]`;
-  if (isObject(value)) {
+  if (isRecord(value)) {
     return `{ ${Object.entries(value)
-      .sort(([left], [right]) => compareCanonicalStrings(left, right))
+      .sort(([left], [right]) => compareCodeUnits(left, right))
       .map(([key, child]) => `readonly ${identifierOrQuoted(key)}: ${literalType(child)}`)
       .join("; ")} }`;
   }
@@ -347,8 +348,4 @@ function renderDoc(value: string, indent: number): string[] {
 
 function spaces(count: number): string {
   return " ".repeat(count);
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

@@ -1,8 +1,7 @@
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, shellQuote } from "@opengeni/contracts/values";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRetryableSetupFileWriteFailure } from "../sandbox-setup-soft-failure";
-import { shellQuote } from "../sandbox-setup/shell-quote";
 import { GIT_BROKER_SEED_ROOT } from "../sandbox/platform-credentials";
 import { gitBindingSeedEnv, gitCredentialBindingHash } from "./credential-bindings";
 import type {

@@ -10,10 +10,10 @@ import {
   referenceKey,
   replaceReferencesDeep,
   SecretReferenceSyntaxError,
-  secretNameKey,
   tokenizeSecretText,
   type SecretReference,
 } from "../src/index";
+import { nameKey } from "../src/values";
 
 const UUID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
@@ -319,8 +319,8 @@ describe("format, keys and deep helpers", () => {
   });
 
   test("secretNameKey", () => {
-    expect(secretNameKey("  GitHub ")).toBe("github");
-    expect(secretNameKey("Cafe\u0301")).toBe("café");
+    expect(nameKey("  GitHub ")).toBe("github");
+    expect(nameKey("Cafe\u0301")).toBe("café");
   });
 
   test("collect and replace deep", () => {

@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import * as schema from "../schema";
 import type { Database } from "../database";
-import { safeDatabaseErrorFacts } from "../persistence-errors";
+import { canonicalJsonValue } from "@opengeni/contracts/values";
 
 export type AuthRunRow = typeof schema.authRuns.$inferSelect;
 
@@ -41,25 +41,10 @@ export function iso(value: Date): string {
   return value.toISOString();
 }
 
-function canonicalJsonValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalJsonValue);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .filter(([, entry]) => entry !== undefined)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) => [key, canonicalJsonValue(entry)]),
-  );
-}
-
 export function operationDigest(value: Record<string, unknown>): string {
   return createHash("sha256")
     .update(JSON.stringify(canonicalJsonValue(value)))
     .digest("hex");
-}
-
-export function postgresConstraint(error: unknown): string | null {
-  return safeDatabaseErrorFacts(error).constraint ?? null;
 }
 
 export async function lockOperation(db: Database, operationId: string): Promise<void> {

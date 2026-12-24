@@ -1,7 +1,6 @@
 import {
   ArtifactBinaryReader,
   ArtifactBinaryWriter,
-  equalBytes,
   fnv1a64,
   strictUtf8,
 } from "../editable-artifact-binary";
@@ -47,6 +46,7 @@ import {
   writeString,
   writeTransform,
 } from "./values";
+import { equalBytes } from "../values";
 
 export type PresentationArtifactProjectedNode = Readonly<{
   id: string;

@@ -45,7 +45,7 @@ export async function rasterizeSvgToPng(
   return new Uint8Array(new Resvg(svg, resvgOptions).render().asPng());
 }
 
-async function importNativeRuntime<T>(specifier: string): Promise<T> {
+export async function importNativeRuntime<T>(specifier: string): Promise<T> {
   return (await import(/* @vite-ignore */ specifier)) as T;
 }
 

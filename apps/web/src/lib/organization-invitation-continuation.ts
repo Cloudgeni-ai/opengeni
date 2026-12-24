@@ -97,3 +97,7 @@ export function clearOrganizationInvitationContinuation(
     // A blocked session store must not prevent ordinary invitation handling.
   }
 }
+
+export function normalizeEmail(value: string): string {
+  return value.trim().toLowerCase();
+}

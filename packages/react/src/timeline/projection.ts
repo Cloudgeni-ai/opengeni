@@ -61,7 +61,7 @@ import {
   onTurnStarted,
   rememberPendingWaitOutcome,
 } from "./projection/turn-progress";
-import { asRecord, numberOrNull, stringValue } from "./projection/values";
+import { asRecord } from "./projection/values";
 import {
   onAccountSwitched,
   onApprovalDecision,
@@ -71,6 +71,7 @@ import {
   onRequiresAction,
 } from "./projection/waits";
 import type { StartupPhaseItem, TimelineItem, TurnStepsItem } from "./types";
+import { finiteNumberOrNull, stringOrEmpty } from "@opengeni/contracts/values";
 
 export { toolDisplayName, mcpToolLeaf, toolMatchesLeaf } from "./tool-display-name";
 /* --- helpers ---------------------------------------------------------------- */
@@ -156,7 +157,7 @@ export function buildTimeline(
         timeline,
         setupPhase,
         blockedReason ? "cancelled" : setupStatus,
-        numberOrNull(payload.durationMs),
+        finiteNumberOrNull(payload.durationMs),
         event.type === "rig.setup.skipped" ? "skipped" : null,
         0,
         undefined,
@@ -164,7 +165,7 @@ export function buildTimeline(
         blockedReason,
       );
       recordStartupFailureDetail(timeline, setupPhase, payload);
-      const rigName = setupPhase === "rig" ? stringValue(payload.rigName)?.trim() : undefined;
+      const rigName = setupPhase === "rig" ? stringOrEmpty(payload.rigName)?.trim() : undefined;
       if (rigName) {
         const rigItem = timeline.startupPhases.get(`${timeline.startupTurnId}:rig`)?.[0];
         if (rigItem) rigItem.subject = rigName;

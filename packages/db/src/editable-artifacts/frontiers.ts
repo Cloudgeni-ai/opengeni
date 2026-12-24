@@ -58,7 +58,3 @@ export function cloneFrontier(
 ): PersistedEditableArtifactCausalFrontier {
   return Object.freeze(frontier.map((entry) => Object.freeze({ ...entry })));
 }
-
-export function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
-}

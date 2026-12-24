@@ -37,7 +37,7 @@ import {
 } from "@opengeni/db";
 import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, clip } from "@opengeni/contracts/values";
 import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
 
 /**
@@ -77,10 +77,6 @@ export function eventChainLimitNoticeKey(taskId: string): string {
 
 export function eventOwnerOnlyNoticeKey(taskId: string): string {
   return `automation-owner-only-${taskId}`;
-}
-
-function clip(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
 
 export function eventThrottleNoticePayload(

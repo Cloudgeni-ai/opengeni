@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineSchema } from "./define-schema";
 import { SessionAvatar } from "./bots";
+import { escapeXmlText } from "./values";
 
 /**
  * Slack agents: named teammates people call through the one Opengeni Slack
@@ -264,11 +265,6 @@ export function slackAgentIntroLines(input: {
   return lines;
 }
 
-/** Slack's three escaped characters in message text. */
-export function escapeSlackText(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 const SLACK_USER_ID = /^[UWB][A-Z0-9]{1,63}$/u;
 
 /** Message lines as Slack mrkdwn, with real mentions where the ids are known. */
@@ -282,9 +278,9 @@ export function slackAgentMessageMrkdwn(
         .map((segment) => {
           switch (segment.kind) {
             case "text":
-              return escapeSlackText(segment.text);
+              return escapeXmlText(segment.text);
             case "bold":
-              return `*${escapeSlackText(segment.text)}*`;
+              return `*${escapeXmlText(segment.text)}*`;
             case "opengeni":
               return options.botUserId && SLACK_USER_ID.test(options.botUserId)
                 ? `<@${options.botUserId}>`
@@ -292,7 +288,7 @@ export function slackAgentMessageMrkdwn(
             case "person":
               return segment.slackUserId && SLACK_USER_ID.test(segment.slackUserId)
                 ? `<@${segment.slackUserId}>`
-                : `@${escapeSlackText(segment.name)}`;
+                : `@${escapeXmlText(segment.name)}`;
           }
         })
         .join("");

@@ -30,8 +30,8 @@ import {
   browserManifestDigest,
   browserRuntimeArchitecture,
   browserRuntimePlatform,
-  canonicalJson,
 } from "./values";
+import { canonicalJson } from "@opengeni/interaction/browser-state-authority";
 
 export function validateRestoreInput(
   input: BrowserStateRestoreInput,

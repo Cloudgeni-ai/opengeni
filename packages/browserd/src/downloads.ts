@@ -1,17 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, createReadStream } from "node:fs";
-import {
-  chmod,
-  copyFile,
-  link,
-  lstat,
-  mkdir,
-  open,
-  readdir,
-  rename,
-  rm,
-  statfs,
-} from "node:fs/promises";
+import { chmod, copyFile, link, lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   BrowserDownload,
@@ -23,6 +12,8 @@ import {
 } from "@opengeni/contracts";
 import { Database } from "bun:sqlite";
 import { openSqliteFile } from "./sqlite-file";
+import { boundedPositiveInteger } from "./supervisor/values";
+import { freeDiskBytes, isDiskFull } from "./workspace-files";
 
 const DEFAULT_MAX_EXPORT_ENTRIES = 10_000;
 /** A download stops when the disk could not hold the rest of it plus this
@@ -186,7 +177,7 @@ export class BrowserDownloadStore {
     this.now = options.now ?? (() => new Date());
     this.createId = options.createId ?? randomUUID;
     this.freeDiskBytes = options.freeDiskBytes ?? freeDiskBytes;
-    this.maxExportEntries = positiveSafeInteger(
+    this.maxExportEntries = boundedPositiveInteger(
       options.maxExportEntries ?? DEFAULT_MAX_EXPORT_ENTRIES,
       "maxExportEntries",
     );
@@ -1307,11 +1298,6 @@ function safeFilename(value: string): string {
   return bounded || "download";
 }
 
-function positiveSafeInteger(value: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${label} must be positive`);
-  return value;
-}
-
 function nonnegativeSafeInteger(value: number, label: string): number {
   if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${label} is invalid`);
   return value;
@@ -1416,19 +1402,4 @@ function downloadedFileName(filesDirectory: string, reportedPath: string): strin
  * URL, or the first part's (every part addresses the same object). */
 export function uploadTargetUrl(upload: BrowserDownloadExportRequestValue["upload"]): string {
   return "url" in upload ? upload.url : upload.parts[0]!.url;
-}
-
-/** Free bytes on the disk that holds `path`, for an unprivileged writer. */
-async function freeDiskBytes(path: string): Promise<number | null> {
-  try {
-    const facts = await statfs(path);
-    return Number(facts.bavail) * Number(facts.bsize);
-  } catch {
-    return null;
-  }
-}
-
-function isDiskFull(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  return code === "ENOSPC" || code === "EDQUOT";
 }

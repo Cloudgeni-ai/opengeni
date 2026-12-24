@@ -45,7 +45,7 @@ import { insertSessionTurnRowForTest } from "@opengeni/db/session-turn-fixtures"
 import { provisionRoles } from "@opengeni/db/provision-roles";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import type { SkillSaveInput } from "@opengeni/contracts";
-import { stableJson, skillReviewHumanInput, type SkillReviewReference } from "@opengeni/contracts";
+import { skillReviewHumanInput, type SkillReviewReference } from "@opengeni/contracts";
 import {
   approveSkill,
   rejectSkill,
@@ -64,6 +64,7 @@ import {
   insertKnowledgeSource,
   insertKnowledgeSourceObject,
 } from "../../db/test/helpers/scoped-knowledge-rows";
+import { stableJson } from "@opengeni/contracts/values";
 
 let shared: SharedTestDatabase | null = null;
 let adminClient: DbClient | null = null;

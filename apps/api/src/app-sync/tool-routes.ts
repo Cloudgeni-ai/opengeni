@@ -17,10 +17,10 @@ import {
   type RoutedTool,
   forbidden,
   invalid,
-  personGrant,
   readInventory,
   sameTool,
 } from "./context";
+import { liveMemberGrant } from "../site-tool-data";
 
 // --- calling the tool ------------------------------------------------------------
 
@@ -265,7 +265,7 @@ export async function routeToolForOwner(
   });
   let inventory: SiteToolAccountInventory | null = null;
   try {
-    const owner = await personGrant(deps, grant, ownerSubjectId);
+    const owner = await liveMemberGrant(deps, grant, ownerSubjectId);
     inventory = owner ? await readInventory(deps, owner) : null;
   } catch {
     inventory = null;

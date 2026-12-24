@@ -1,6 +1,5 @@
 import { claudeProviderId } from "@opengeni/config";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
-import { createHash } from "node:crypto";
 import {
   CreateWorkspaceGatewayCustomModelRequest,
   DeleteWorkspaceGatewayCustomModelRequest,
@@ -29,6 +28,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { acceptedCustomModelDefinition } from "../custom-model-definitions";
 import { parseRequestBody, requestValidationError } from "../http/request-body";
+import { jsonDigest } from "../digests";
 
 const Kind = z.enum(["anthropic", "claude_subscription"]);
 /** Every workspace custom model kind, for the definition setter. */
@@ -39,9 +39,6 @@ const DefinableKind = z.enum([
   "openrouter",
   "opper",
 ]);
-function requestHash(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
 function modelJson(model: WorkspaceProviderCustomModel) {
   const { definition, ...fields } = model;
   return WorkspaceGatewayCustomModel.parse({
@@ -101,7 +98,7 @@ export function registerWorkspaceModelProviderRoutes(app: Hono, deps: ApiRouteDe
       `${claudeProviderId(input.providerKind, "workspace")}/${payload.upstreamModelId}`.length > 256
     )
       throw new HTTPException(422, { message: "Claude model ID is too long" });
-    const hash = requestHash({
+    const hash = jsonDigest({
       action: "create",
       upstreamModelId: payload.upstreamModelId,
       label: payload.label ?? null,
@@ -174,7 +171,7 @@ export function registerWorkspaceModelProviderRoutes(app: Hono, deps: ApiRouteDe
       ...input,
       ...parsed.data,
       customModelId,
-      requestHash: requestHash({
+      requestHash: jsonDigest({
         action: "delete",
         customModelId,
         expectedVersion: parsed.data.expectedVersion,

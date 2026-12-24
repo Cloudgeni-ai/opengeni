@@ -16,6 +16,9 @@ import {
   type ArtifactRuntimeInstallationManifest,
   type ArtifactRuntimeTarget,
 } from "./runtime";
+import { sameJson } from "@opengeni/contracts/values";
+import { incompatible, integrity } from "./runtime-errors";
+import { defaultImporter } from "./runtime-importer";
 
 const MAX_INSTALLATION_MANIFEST_BYTES = 256 * 1024;
 const MAX_RELEASE_MANIFEST_BYTES = 1024 * 1024;
@@ -644,27 +647,11 @@ export function probeVerifiedArtifactSkillFacade(
   }
 }
 
-function defaultImporter(specifier: string): Promise<unknown> {
-  return import(/* @vite-ignore */ specifier);
-}
-
-function sameJson(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
   if (left.byteLength !== right.byteLength) return false;
   return left.every((value, index) => value === right[index]);
 }
 
-function integrity(message: string): never {
-  throw new ArtifactRuntimeError("ARTIFACT_RUNTIME_INTEGRITY", message);
-}
-
 function unavailable(message: string): never {
   throw new ArtifactRuntimeError("ARTIFACT_RUNTIME_UNAVAILABLE", message);
-}
-
-function incompatible(message: string): never {
-  throw new ArtifactRuntimeError("ARTIFACT_RUNTIME_INCOMPATIBLE", message);
 }

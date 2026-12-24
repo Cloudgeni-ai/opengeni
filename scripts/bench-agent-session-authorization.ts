@@ -14,6 +14,8 @@ import {
 import { startTestServices } from "@opengeni/testing/compose";
 import { sql } from "drizzle-orm";
 import postgres from "postgres";
+import { stringArgument, integerArgument } from "./lib/arguments";
+import { overLimit, distribution, samples, numberEnvironment } from "./lib/bench";
 
 const sessionCount = integerArgument("--sessions", 10_000);
 const sampleCount = integerArgument("--samples", 100);
@@ -191,10 +193,10 @@ try {
     parallel32Ms: numberEnvironment("OPENGENI_BENCH_AGENT_AUTH_PARALLEL_MS", 2_000),
   };
   const failures = [
-    ...check(metrics.selfReadMs.p95, thresholds.singleP95Ms, "self read p95"),
-    ...check(metrics.parentAppendMs.p95, thresholds.singleP95Ms, "parent append p95"),
-    ...check(metrics.lateralReadMs.p95, thresholds.singleP95Ms, "lateral decision p95"),
-    ...check(metrics.parallel32Ms, thresholds.parallel32Ms, "32-way authorization"),
+    ...overLimit(metrics.selfReadMs.p95, thresholds.singleP95Ms, "self read p95"),
+    ...overLimit(metrics.parentAppendMs.p95, thresholds.singleP95Ms, "parent append p95"),
+    ...overLimit(metrics.lateralReadMs.p95, thresholds.singleP95Ms, "lateral decision p95"),
+    ...overLimit(metrics.parallel32Ms, thresholds.parallel32Ms, "32-way authorization"),
     ...(lateralDenied === (expectedLateral === "denied")
       ? []
       : [`lateral decision was ${lateralDenied ? "denied" : "allowed"}`]),
@@ -217,53 +219,4 @@ try {
   await raw?.end().catch(() => undefined);
   await client?.close().catch(() => undefined);
   await services.down();
-}
-
-async function samples(count: number, run: () => Promise<unknown>): Promise<number[]> {
-  const values: number[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const started = performance.now();
-    await run();
-    values.push(performance.now() - started);
-  }
-  return values;
-}
-
-function distribution(values: number[]) {
-  const ordered = [...values].sort((left, right) => left - right);
-  const percentile = (value: number) =>
-    ordered[Math.min(ordered.length - 1, Math.ceil(value * ordered.length) - 1)]!;
-  return {
-    samples: ordered.length,
-    min: ordered[0]!,
-    p50: percentile(0.5),
-    p95: percentile(0.95),
-    p99: percentile(0.99),
-    max: ordered.at(-1)!,
-  };
-}
-
-function check(actual: number, maximum: number, label: string): string[] {
-  return actual <= maximum ? [] : [`${label}: ${actual.toFixed(2)} > ${maximum.toFixed(2)}`];
-}
-
-function stringArgument(name: string): string | undefined {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-}
-
-function integerArgument(name: string, fallback: number): number {
-  const value = stringArgument(name);
-  if (value === undefined) return fallback;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isSafeInteger(parsed)) throw new Error(`${name} must be an integer`);
-  return parsed;
-}
-
-function numberEnvironment(name: string, fallback: number): number {
-  const environmentValue = process.env[name];
-  if (!environmentValue) return fallback;
-  const parsed = Number(environmentValue);
-  if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`${name} must be positive`);
-  return parsed;
 }

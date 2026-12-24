@@ -35,6 +35,7 @@ import {
   useEditableArtifactView,
 } from "./editable-artifact-ui";
 import { useOpenGeniText, type OpenGeniText } from "../../messages/runtime";
+import { splitsSurrogate } from "./surrogate-pairs";
 
 const DOCUMENT_PAGE_ITEMS = 512;
 const DOCUMENT_MAX_BLOCKS = 4_096;
@@ -679,13 +680,6 @@ export function minimalUtf16TextEdit(
     range: { start, end: before.length - suffix },
     replacement: after.slice(start, after.length - suffix),
   };
-}
-
-function splitsSurrogate(value: string, index: number): boolean {
-  if (index <= 0 || index >= value.length) return false;
-  const left = value.charCodeAt(index - 1);
-  const right = value.charCodeAt(index);
-  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
 }
 
 function documentTextStylePatch(
