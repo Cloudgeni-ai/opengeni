@@ -20,24 +20,42 @@ import {
   useDecisionDeckHost,
 } from "./host";
 
+/** How the card's question looks, also when its chat's own form asks it. */
+export const CARD_TITLE =
+  "text-[20px] leading-[26px] font-semibold tracking-[-0.012em] text-pretty break-words text-og-fg";
+
 /** The agent's line on top of the card; it opens the chat. */
 export function DecisionCardWho({ card }: { card: DecisionCard }) {
   const t = useOpenGeniText();
   const asker = useDecisionCardAsker(card);
+  const { mixed, workspaceName } = useDecisionDeckHost();
+  const workspace = mixed ? workspaceName(card.workspaceId) : null;
   return (
     <Link
       {...decisionCardChat(card)}
-      aria-label={[t("decisionCards.openChat"), asker.name, asker.chat].filter(Boolean).join(", ")}
+      aria-label={[t("decisionCards.openChat"), asker.name, asker.chat, workspace]
+        .filter(Boolean)
+        .join(", ")}
       draggable={false}
       className={cn(
-        "group -mx-2 -my-1.5 flex min-w-0 items-center gap-2 self-start rounded-[10px] px-2 py-1.5 text-[13px] leading-6 no-underline",
-        "transition-colors duration-[120ms] hover:bg-og-hover",
-        "max-w-[calc(100%+1rem)] pointer-coarse:-my-2.5 pointer-coarse:py-2.5",
+        "group relative -ml-1.5 flex min-h-9 min-w-0 items-center gap-2 rounded-full bg-og-surface-2 pr-2.5 pl-2 text-[13px] leading-6 no-underline",
+        "transition-colors duration-[120ms] hover:bg-og-surface-3",
+        // As tall as a finger, without looking it.
+        "after:absolute after:inset-x-0 after:-inset-y-1",
       )}
     >
       <DecisionCardAvatar card={card} asker={asker} />
       {asker.name ? <span className="shrink-0 font-medium text-og-fg">{asker.name}</span> : null}
-      {asker.chat ? <span className="truncate text-og-fg-muted">{asker.chat}</span> : null}
+      {asker.chat ? (
+        <span
+          className={cn("truncate", asker.name ? "text-og-fg-muted" : "font-medium text-og-fg")}
+        >
+          {asker.chat}
+        </span>
+      ) : null}
+      {workspace ? (
+        <span className="-ml-1 max-w-[40%] shrink-0 truncate text-og-fg-muted">· {workspace}</span>
+      ) : null}
       <ChevronRightIcon
         aria-hidden="true"
         className="-ml-1 size-4 shrink-0 text-og-fg-subtle transition-transform duration-[120ms] group-hover:translate-x-0.5"
@@ -47,7 +65,7 @@ export function DecisionCardWho({ card }: { card: DecisionCard }) {
 }
 
 /** The card's own words; its links open as they would in its chat. */
-function CardText({ card }: { card: DecisionCard }) {
+export function CardText({ card }: { card: DecisionCard }) {
   const navigate = useNavigate();
   const openSession = useCallback(
     (workspaceId: string, sessionId: string) =>
@@ -76,6 +94,13 @@ function CardText({ card }: { card: DecisionCard }) {
 function Again({ card }: { card: DecisionCard }) {
   const t = useOpenGeniText();
   const { subjectId } = useDecisionDeckHost();
+  if (card.state === "assumed" && card.assumed) {
+    return (
+      <p className="rounded-[12px] bg-og-surface-2 px-3.5 py-3 text-[15px] leading-[21px] break-words text-og-fg">
+        {t("decisionCards.assumedForYou", { pick: card.assumed.pick })}
+      </p>
+    );
+  }
   const said = decisionCardEarlierWords(card, subjectId, t);
   if (!said && !card.changed) return null;
   return (
@@ -328,13 +353,7 @@ export function DecisionCardBody(props: {
       <div className={cn("empty:hidden", across)}>
         <Again card={card} />
       </div>
-      <h2
-        id={title}
-        className={cn(
-          "text-[20px] leading-[26px] font-semibold tracking-[-0.012em] text-pretty break-words text-og-fg",
-          across,
-        )}
-      >
+      <h2 id={title} className={cn(CARD_TITLE, across)}>
         {card.title}
       </h2>
       {card.body ? (

@@ -1,5 +1,5 @@
 // What every part of the deck needs from the page around it.
-import type { DecisionCard } from "@opengeni/sdk";
+import type { DecisionCard, DecisionCardPriority } from "@opengeni/sdk";
 import { createContext, useContext, useMemo } from "react";
 
 import {
@@ -15,6 +15,12 @@ export type DecisionDeckHost = {
   subjectId: string;
   /** Room for the list beside the cards. */
   wide: boolean;
+  /** Cards from several workspaces are mixed, so each says where it is from. */
+  mixed: boolean;
+  workspaceName: (workspaceId: string) => string | null;
+  onPriority: (card: DecisionCard, priority: DecisionCardPriority) => void;
+  /** The stack no longer says what is true; read it again. */
+  onStale: () => void;
 };
 
 const HostContext = createContext<DecisionDeckHost | null>(null);

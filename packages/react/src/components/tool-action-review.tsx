@@ -44,6 +44,7 @@ import {
   DecisionButton,
   decisionCardClass,
   decisionCardPad,
+  useDecisionFrame,
 } from "./decision-card";
 import { useDecisionPress, useDecisionRequest } from "./decision-press";
 
@@ -179,6 +180,7 @@ function ReviewScroller({
   titleId: string | undefined;
 }) {
   const t = useOpenGeniText();
+  const pad = useDecisionFrame()?.pad ?? decisionCardPad;
   const ref = useRef<HTMLDivElement>(null);
   const aboveRef = useRef<HTMLDivElement>(null);
   const belowRef = useRef<HTMLDivElement>(null);
@@ -246,7 +248,7 @@ function ReviewScroller({
           data-og-more={edges.below ? "" : undefined}
           className={cn(
             "flex min-w-0 shrink-0 items-center gap-1 border-t pt-2 text-og-xs leading-5 text-og-fg-muted",
-            decisionCardPad,
+            pad,
             edges.below ? "border-og-border" : "invisible border-transparent",
           )}
         >
@@ -291,6 +293,9 @@ export function ToolReviewFrame({
   const fit = useContext(ReviewFit) && !bare;
   const stack = useContext(ApprovalStack);
   const chrome = bare ? null : stack;
+  const around = useDecisionFrame();
+  const frame = bare ? null : around;
+  const pad = frame?.pad ?? decisionCardPad;
   const hasFooter = Boolean(footer || chrome?.failure);
   return (
     <article
@@ -301,7 +306,7 @@ export function ToolReviewFrame({
         fit && "flex min-h-0 flex-col",
         !bare &&
           (waiting
-            ? decisionCardClass
+            ? (frame?.surface ?? decisionCardClass)
             : "og-root @container/decision overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1"),
         rest.className,
       )}
@@ -311,7 +316,7 @@ export function ToolReviewFrame({
           "flex min-w-0 flex-col",
           fit && "shrink-0",
           fit && children && "pb-3",
-          bare ? "pb-1" : cn(decisionCardPad, "pt-3.5", !children && !hasFooter && "pb-4"),
+          bare ? "pb-1" : cn(pad, "pt-3.5", !children && !hasFooter && "pb-4"),
         )}
       >
         {/* The quiet status line: the state of the action and its account,
@@ -352,21 +357,22 @@ export function ToolReviewFrame({
         <h3
           tabIndex={-1}
           id={titleId}
-          className="m-0 mt-1 break-words text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden"
+          className={
+            frame
+              ? cn(frame.title, "mt-1")
+              : "m-0 mt-1 break-words text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden"
+          }
         >
           {title}
         </h3>
       </header>
       {children && fit ? (
-        <ReviewScroller titleId={titleId} className={cn(decisionCardPad, !hasFooter && "pb-4")}>
+        <ReviewScroller titleId={titleId} className={cn(pad, !hasFooter && "pb-4")}>
           {children}
         </ReviewScroller>
       ) : children ? (
         <div
-          className={cn(
-            "min-w-0",
-            bare ? "pt-2" : cn(decisionCardPad, "pt-3", !hasFooter && "pb-4"),
-          )}
+          className={cn("min-w-0", bare ? "pt-2" : cn(pad, "pt-3", !hasFooter && "pb-4"))}
           data-og-review-body=""
         >
           {children}
@@ -377,7 +383,7 @@ export function ToolReviewFrame({
           className={cn(
             "min-w-0",
             fit && "shrink-0",
-            bare ? "pt-3" : cn(decisionCardPad, "pb-3.5 pt-3"),
+            bare ? "pt-3" : (frame?.footer ?? cn(decisionCardPad, "pb-3.5 pt-3")),
           )}
         >
           {chrome?.failure ? <div className="mb-3">{chrome.failure}</div> : null}

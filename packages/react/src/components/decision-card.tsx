@@ -1,6 +1,8 @@
 import { LoaderCircleIcon } from "lucide-react";
 import {
+  createContext,
   forwardRef,
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
@@ -24,6 +26,25 @@ export const decisionCardClass =
 
 /** Padding for the card's own sections. */
 export const decisionCardPad = "px-4 @md/decision:px-5";
+
+/**
+ * How a question or an approval looks inside something that is itself the card
+ * (the stack of decision cards): that card's surface, padding, type and button
+ * sizes. It then fills the room it is given, and what it asks scrolls above its
+ * buttons. The card around it also shows that an answer is on its way, and
+ * offers what isn't an answer.
+ */
+export type DecisionFrame = {
+  surface: string;
+  pad: string;
+  title: string;
+  footer: string;
+  button: string;
+};
+const Frame = createContext<DecisionFrame | null>(null);
+export const DecisionFrameProvider = Frame.Provider;
+/** Null everywhere else: these cards then draw their own surface. */
+export const useDecisionFrame = (): DecisionFrame | null => useContext(Frame);
 
 /** The small square beside the heading: an app logo or an icon. */
 export function DecisionMark({
@@ -81,6 +102,15 @@ export function DecisionActions({
   pair?: boolean | undefined;
   inline?: boolean | undefined;
 }) {
+  if (useDecisionFrame())
+    return (
+      <div className={cn("flex min-w-0 flex-col gap-3", className)}>
+        {lead ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
+        ) : null}
+        <div className="flex min-w-0 gap-2.5 [&>button]:min-w-0 [&>button]:flex-1">{children}</div>
+      </div>
+    );
   if (inline)
     return (
       <div
@@ -166,13 +196,14 @@ export const DecisionButton = forwardRef<HTMLButtonElement, DecisionButtonProps>
     { kind = "secondary", busy = false, className, children, type = "button", ...rest },
     ref,
   ) {
+    const frame = useDecisionFrame();
     return (
       <button
         ref={ref}
         // oxlint-disable-next-line react/button-has-type -- forwarded, defaults to "button"
         type={type}
         aria-busy={busy || undefined}
-        className={decisionButtonClass(kind, className)}
+        className={decisionButtonClass(kind, cn(frame?.button, className))}
         {...rest}
       >
         {busy ? (

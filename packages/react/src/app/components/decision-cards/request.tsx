@@ -1,0 +1,157 @@
+// The middle and the buttons of a question or an approval in the stack: the
+// same components as in its chat, so the two never say different things.
+// Loaded when the stack holds one.
+import type { DecisionCard, HumanInputQuestion } from "@opengeni/sdk";
+import { useCallback, useMemo, useRef } from "react";
+
+import type { PendingApproval } from "../../../approvals";
+import { ApprovalSurface } from "../../../components/approval-surface";
+import { DecisionFrameProvider, type DecisionFrame } from "../../../components/decision-card";
+import { HumanInputForm } from "../../../components/human-input-form";
+import type { ToolReviewDetailsLoader } from "../../../components/tool-action-review";
+import {
+  questionMove,
+  type OpenDecisionCardRequest,
+  type RequestMove,
+} from "../../../decision-card-requests";
+import { useOpenGeniText } from "../../../messages";
+import { useAppContext } from "../../app-context";
+import { useNavigate } from "../../lib/navigation";
+import { secretSaveTargets } from "../../lib/secrets-ui";
+import { cn } from "../../lib/utils";
+import { CARD_TITLE } from "./body";
+import { decisionCardChat, useDecisionDeckHost } from "./host";
+import { useMoreBelow } from "./more-below";
+
+const frame = (wide: boolean): DecisionFrame => {
+  const pad = wide ? "px-7" : "px-5";
+  return {
+    surface:
+      "@container/decision box-border min-h-0 w-full min-w-0 flex-1 overflow-y-auto overscroll-contain text-og-fg",
+    pad,
+    title: cn("m-0 outline-hidden", CARD_TITLE),
+    // The card's own panel (later, or a few words) takes the place of these buttons.
+    footer: cn(
+      "sticky bottom-0 z-[1] mt-auto shrink-0 border-t border-transparent bg-og-surface-1 pt-3 transition-colors duration-[120ms]",
+      "group-data-[more=true]/request:border-og-border group-data-[panel=true]/card:hidden",
+      pad,
+    ),
+    button: cn(
+      "h-auto min-w-0 rounded-[12px] px-4 py-2 text-[15px] leading-5 whitespace-normal active:scale-[0.985] @md/decision:w-full",
+      wide ? "min-h-11 @md/decision:min-h-11" : "min-h-12 @md/decision:min-h-12",
+    ),
+  };
+};
+
+export type RequestBodyProps = {
+  card: DecisionCard;
+  open: OpenDecisionCardRequest;
+  /** Resolves once its chat has the answer; rejects when it doesn't count. */
+  onMove: (move: RequestMove) => Promise<void>;
+};
+
+export default function RequestBody(props: RequestBodyProps) {
+  const { wide } = useDecisionDeckHost();
+  const around = useRef<HTMLDivElement>(null);
+  const more = useMoreBelow(
+    useCallback(() => around.current?.querySelector("[data-human-input-request]") ?? null, []),
+  );
+  return (
+    <DecisionFrameProvider value={useMemo(() => frame(wide), [wide])}>
+      <div
+        ref={around}
+        data-more={more ? "true" : undefined}
+        className="group/request flex min-h-0 flex-1 flex-col"
+      >
+        {props.open.kind === "question" ? (
+          <Question {...props} request={props.open.request} />
+        ) : (
+          <Approval {...props} approval={props.open.approval} />
+        )}
+      </div>
+    </DecisionFrameProvider>
+  );
+}
+
+function Question({
+  card,
+  onMove,
+  request,
+}: RequestBodyProps & {
+  request: Extract<OpenDecisionCardRequest, { kind: "question" }>["request"];
+}) {
+  const t = useOpenGeniText();
+  const { accessContext, client } = useAppContext();
+  const { workspaceId } = card;
+  const loadSkillReview = useCallback(
+    (skill: NonNullable<HumanInputQuestion["skillReview"]>) =>
+      client.readWorkspaceSkill(workspaceId, skill.skillId, skill.revisionId),
+    [client, workspaceId],
+  );
+  return (
+    <HumanInputForm
+      request={request}
+      // The card may be waiting underneath; focus stays where the person is.
+      autoFocus={false}
+      decisionButtons
+      loadSkillReview={loadSkillReview}
+      allowedSaveTo={secretSaveTargets(accessContext, workspaceId)}
+      onSubmit={(response) => onMove(questionMove(request, response, t))}
+    />
+  );
+}
+
+function Approval({ approval, card, onMove }: RequestBodyProps & { approval: PendingApproval }) {
+  const t = useOpenGeniText();
+  const navigate = useNavigate();
+  const { client } = useAppContext();
+  const { sessionId, workspaceId } = card;
+  const loadReview = useCallback(
+    (asked: PendingApproval) => client.getToolActionReview(workspaceId, sessionId, asked.id),
+    [client, sessionId, workspaceId],
+  );
+  const loadDetails = useCallback<ToolReviewDetailsLoader>(
+    (review, path, offset) =>
+      client.getToolReviewDetails(workspaceId, sessionId, review.id, {
+        actionDigest: review.actionDigest,
+        path,
+        offset,
+      }),
+    [client, sessionId, workspaceId],
+  );
+  const approvals = useMemo(() => [approval], [approval]);
+  /** The button as it was pressed: "Send email" says more than "Approved". */
+  const pressed = useRef<string | null>(null);
+  const said = (otherwise: string) => pressed.current || otherwise;
+  return (
+    <div
+      className="contents"
+      onClickCapture={(event) => {
+        const button = (event.target as Element).closest("button");
+        pressed.current = button?.textContent?.trim() ?? null;
+      }}
+    >
+      <ApprovalSurface
+        approvals={approvals}
+        loadReview={loadReview}
+        loadDetails={loadDetails}
+        onApprove={(_approval, answer) =>
+          onMove({
+            kind: "approval",
+            decision: "approve",
+            answer,
+            said: said(t("decisionCards.approved")),
+          })
+        }
+        onReject={() =>
+          onMove({ kind: "approval", decision: "reject", said: said(t("decisionCards.declined")) })
+        }
+        // Asking the account's provider for more is the chat's to do.
+        onAllowAccess={async () => {
+          await navigate(decisionCardChat(card));
+          return false;
+        }}
+      />
+    </div>
+  );
+}

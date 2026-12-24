@@ -70,6 +70,12 @@ export type DecisionCardMove =
   /** An answer to a question or an approval in its chat. */
   | RequestMove;
 
+/** What the person wrote or said with a move; it is back on the card when the move doesn't count. */
+const wordsOf = (move: DecisionCardMove): string => {
+  if (move.kind === "away") return "";
+  return (move.kind === "answer" ? move.text : move.words) ?? "";
+};
+
 /** A move that has not reached the server yet. */
 export type UnsentDecisionCardMove = {
   /** Made once on this device; the server takes a repeat of it as the same answer. */
@@ -129,12 +135,14 @@ export type DecisionStackSnapshot = {
   waiting: readonly DecisionCard[];
   /** The workspace the person looks at alone; null for all of them. */
   only: string | null;
-  /** Every workspace where something waits, and how much. */
+  /** Every workspace where something waits, and how much; also the one looked at alone when nothing does. */
   workspaces: readonly { id: string; waiting: number }[];
   /** How much waits in the workspaces the filter leaves out. */
   elsewhere: number;
   /** What an answer is needed for, in every workspace. */
   needsYou: number;
+  /** The questions, approvals and other requests that stand here, so nothing else lists them too. */
+  requestIds: ReadonlySet<string>;
   /** Something pressing that came while another card was on screen. */
   news: DecisionCard | null;
   /** An answer the agent went on without is being changed: it is on screen, though it isn't waiting. */
@@ -167,6 +175,9 @@ const requestKey = (card: RequestCard): string => `${card.id}:${card.request.rou
 /** Whether two copies of a card ask the same thing in the same words. */
 const sameVersion = (a: DecisionCard, b: DecisionCard): boolean =>
   a.revision === b.revision && a.request?.round === b.request?.round;
+
+/** The levels a card can stand at, the most pressing first. */
+export const DECISION_CARD_PRIORITIES = [5, 4, 3, 2, 1] as const satisfies DecisionCardPriority[];
 
 /** What a card stands at: a server from before priorities says nothing. */
 export const decisionCardPriority = (card: DecisionCard): DecisionCardPriority =>
@@ -454,6 +465,8 @@ export class DecisionStackStore {
     if (!changing) this.changingId = null;
     const current = changing ?? reading;
     const counts = new Map<string, number>();
+    // The way back to all of them stays when the last one here is answered.
+    if (this.filter) counts.set(this.filter, 0);
     for (const { workspaceId } of waitingEverywhere) {
       counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1);
     }
@@ -473,6 +486,11 @@ export class DecisionStackStore {
       workspaces: [...counts].map(([id, count]) => ({ id, waiting: count })),
       elsewhere: waitingEverywhere.length - waiting.length,
       needsYou: waitingEverywhere.filter((card) => card.kind === "decision").length,
+      requestIds: new Set(
+        [...(this.loaded?.cards ?? []), ...this.answered.values()]
+          .filter(isRequestCard)
+          .map((card) => card.id),
+      ),
       news:
         waitingEverywhere.find((card) => card.id === this.newsId && card.id !== current?.id) ??
         null,
@@ -783,7 +801,7 @@ export class DecisionStackStore {
       given.kind === "answer" && !given.text && written ? { ...given, text: written } : given;
     const known = this.loaded?.cards.find((each) => each.id === card.id);
     if (known && !sameVersion(known, card)) {
-      if (move.kind === "answer" && move.text) this.setDraft(card.id, move.text);
+      if (wordsOf(move)) this.setDraft(card.id, wordsOf(move));
       this.notice = { key: ++this.noticeKey, card: known, kind: "changed" };
       this.changed();
       return false;
@@ -805,7 +823,7 @@ export class DecisionStackStore {
     this.keep((moves) => [...moves.filter((each) => each.cardId !== card.id), unsent]);
     this.latestId = unsent.id;
     // Put away, the card keeps them.
-    if (move.kind === "answer" && move.text) this.setDraft(card.id, "");
+    if (wordsOf(move)) this.setDraft(card.id, "");
     if (this.currentId === card.id) this.currentId = next?.id ?? null;
     if (this.changingId === card.id) this.changingId = null;
     this.notice = null;
@@ -832,9 +850,8 @@ export class DecisionStackStore {
     const { undoable } = this.getSnapshot();
     if (!undoable) return null;
     this.forget(undoable);
-    if (undoable.move.kind === "answer" && undoable.move.text) {
-      this.setDraft(undoable.cardId, undoable.move.text);
-    }
+    const words = wordsOf(undoable.move);
+    if (words) this.setDraft(undoable.cardId, words);
     const card = this.loaded?.cards.find((each) => each.id === undoable.cardId);
     if (card?.state === "assumed") this.changingId = card.id;
     else this.currentId = undoable.cardId;
@@ -1050,6 +1067,8 @@ export class DecisionStackStore {
     if (outcome && isOwnOutcome(outcome, move, subjectId)) this.settle(entry, card, move);
     else {
       this.forget(entry);
+      // It waits again, with what they wrote.
+      if (!outcome && move.words) this.setDraft(entry.cardId, move.words);
       if (card) this.tellOutcome(card, outcome, failure);
     }
     this.changed();
@@ -1204,6 +1223,19 @@ export function decisionCardWhen(when: Date, t: OpenGeniText, now = new Date()):
         },
   ).format(when);
   return t("decisionCards.dayAtTime", { day, time });
+}
+
+const PRIORITY_WORDS = {
+  5: "decisionCards.priorityNow",
+  4: "decisionCards.priorityToday",
+  3: "decisionCards.priorityWorkIsWaiting",
+  2: "decisionCards.priorityNoHurry",
+  1: "decisionCards.goodToKnow",
+} as const satisfies Record<DecisionCardPriority, string>;
+
+/** What a level says about waiting: "Now", "Today", "Work is waiting". */
+export function decisionCardPriorityWords(priority: DecisionCardPriority, t: OpenGeniText): string {
+  return t(PRIORITY_WORDS[priority]);
 }
 
 /** The way to say yes to a card: its button and what it sends. Null while a choice is missing. */

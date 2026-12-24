@@ -1,5 +1,5 @@
-// The line above the deck: what the person just did, with the seconds left to
-// undo it, or what became of a card while they were looking.
+// The lines above the deck: what the person just did, with the seconds left to
+// undo it, what became of a card while they were looking, and what came.
 import type { DecisionCard } from "@opengeni/sdk";
 import { XIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
@@ -8,10 +8,13 @@ import {
   DECISION_CARD_UNDO_MS,
   decisionCardMoveWords,
   decisionCardNoticeWords,
+  decisionCardPriority,
   type DecisionCardNotice,
   type UnsentDecisionCardMove,
 } from "../../../decision-cards-model";
+import { inertProps } from "../../../lib/inert";
 import { useOpenGeniText } from "../../../messages";
+import { cn } from "../../lib/utils";
 
 const RING = 2 * Math.PI * 8;
 
@@ -77,7 +80,25 @@ export function UndoBar(props: {
   );
 }
 
-export function NoticeBar(props: { notice: DecisionCardNotice; onClose: () => void }) {
+const LINE =
+  "flex h-12 w-full items-center gap-2 rounded-[12px] border border-og-border bg-og-surface-1 pr-0.5 pl-3 text-[14px] leading-[19px] text-og-fg";
+
+function Close({ onClose }: { onClose: () => void }) {
+  const t = useOpenGeniText();
+  return (
+    <button
+      type="button"
+      aria-label={t("decisionCards.close")}
+      onClick={onClose}
+      className={ICON_BUTTON}
+    >
+      <XIcon aria-hidden="true" className="size-[18px]" />
+    </button>
+  );
+}
+
+/** What became of a card, beside the page's own controls and never over them. */
+export function NoticeLine(props: { notice: DecisionCardNotice; onClose: () => void }) {
   const t = useOpenGeniText();
   const words = decisionCardNoticeWords(props.notice, t);
   const { onClose } = props;
@@ -88,16 +109,59 @@ export function NoticeBar(props: { notice: DecisionCardNotice; onClose: () => vo
     return () => clearTimeout(timer);
   }, [onClose, props.notice.kind, words]);
   return (
-    <Bar>
+    <div className={LINE}>
       <p className="line-clamp-2 min-w-0 flex-1 break-words">{words}</p>
+      <Close onClose={onClose} />
+    </div>
+  );
+}
+
+/** Something pressing that came while the person read another card. It stays until it is seen or closed. */
+export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClose: () => void }) {
+  const t = useOpenGeniText();
+  const now = decisionCardPriority(props.card) === 5;
+  return (
+    <div className={LINE}>
       <button
         type="button"
-        aria-label={t("decisionCards.close")}
-        onClick={onClose}
-        className={ICON_BUTTON}
+        onClick={props.onShow}
+        className="-ml-3 flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-[11px] pr-2 pl-3 text-left transition-colors duration-[120ms] hover:bg-og-hover"
       >
-        <XIcon aria-hidden="true" className="size-[18px]" />
+        <span className="min-w-0 flex-1">
+          <span
+            className={cn(
+              "block text-[12px] leading-4 font-medium",
+              now ? "text-og-danger" : "text-og-fg-muted",
+            )}
+          >
+            {t(now ? "decisionCards.newsNow" : "decisionCards.newsToday")}
+          </span>
+          <span className="block truncate font-medium">{props.card.title}</span>
+        </span>
+        <span className="shrink-0 font-semibold">{t("decisionCards.open")}</span>
       </button>
-    </Bar>
+      <Close onClose={props.onClose} />
+    </div>
+  );
+}
+
+/** Opens and closes without a jump; the card's buttons stay where they are. */
+export function LineSlot({ children }: { children: ReactNode }) {
+  const kept = useRef<ReactNode>(null);
+  const on = Boolean(children);
+  if (on) kept.current = children;
+  return (
+    <div
+      role="status"
+      {...inertProps(!on)}
+      className={cn(
+        "grid transition-[grid-template-rows,opacity] duration-[220ms] ease-og-out motion-reduce:transition-none",
+        on ? "grid-rows-[1fr]" : "grid-rows-[0fr] opacity-0",
+      )}
+    >
+      <div className="min-h-0 overflow-hidden">
+        <div className="pb-2">{kept.current}</div>
+      </div>
+    </div>
   );
 }

@@ -4,11 +4,15 @@ import type { DecisionCard } from "@opengeni/sdk";
 import { useState, type ReactNode } from "react";
 
 import {
+  DECISION_CARD_PRIORITIES,
   decisionCardLastWords,
+  decisionCardPriority,
+  decisionCardPriorityWords,
   decisionCardWhen,
   type DecisionStackSnapshot,
 } from "../../../decision-cards-model";
 import { useOpenGeniText } from "../../../messages";
+import { notificationPlainText } from "../../../notification-text";
 import { Button } from "../../../ui/button";
 import { Link } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
@@ -82,13 +86,19 @@ function Row(props: {
   );
 }
 
+function SectionTitle(props: { title: string; count?: number | undefined }) {
+  return (
+    <h2 className="px-2 pb-1 text-[13px] leading-5 font-medium text-og-fg-muted">
+      {props.title}
+      {props.count ? <span className="ml-1.5 tabular-nums">{props.count}</span> : null}
+    </h2>
+  );
+}
+
 function Section(props: { title: string; count?: number | undefined; children: ReactNode }) {
   return (
     <section>
-      <h2 className="px-2 pb-1 text-[13px] leading-5 font-medium text-og-fg-muted">
-        {props.title}
-        {props.count ? <span className="ml-1.5 tabular-nums">{props.count}</span> : null}
-      </h2>
+      <SectionTitle title={props.title} count={props.count} />
       <ul className="flex flex-col">{props.children}</ul>
     </section>
   );
@@ -101,8 +111,16 @@ export function DecisionCardList(props: {
   onShow: (card: DecisionCard) => void;
   /** Bring a card that was put away back now; rejects when it couldn't. */
   onBringBack: (card: DecisionCard) => Promise<void>;
+  /** Answer a card after all that its agent went on without. */
+  onChange: (card: DecisionCard) => void;
+  /** Look at every workspace again. */
+  onAll: () => void;
 }) {
   const { stack } = props;
+  const levels = DECISION_CARD_PRIORITIES.flatMap((priority) => {
+    const cards = stack.waiting.filter((card) => decisionCardPriority(card) === priority);
+    return cards.length > 0 ? [{ priority, cards }] : [];
+  });
   const t = useOpenGeniText();
   const { subjectId } = useDecisionDeckHost();
   const [bringing, setBringing] = useState<{ id: string; failed: boolean } | null>(null);
@@ -119,28 +137,45 @@ export function DecisionCardList(props: {
   return (
     <div className="flex flex-col gap-5">
       {stack.waiting.length === 0 && props.moreWaiting ? null : (
-        <Section title={t("decisionCards.waitingOnYou")} count={stack.waiting.length}>
-          {stack.waiting.length === 0 ? (
-            <li className="px-2 py-1 text-[14px] leading-5 text-og-fg-muted">
+        <section>
+          <SectionTitle title={t("decisionCards.waitingOnYou")} count={stack.waiting.length} />
+          {levels.length === 0 ? (
+            <p className="px-2 py-1 text-[14px] leading-5 text-og-fg-muted">
               {t("decisionCards.nothing")}
-            </li>
+            </p>
           ) : (
-            stack.waiting.map((card) => (
-              <Row
-                key={card.id}
-                card={card}
-                current={card.id === stack.current?.id}
-                line={
-                  card.kind === "fyi"
-                    ? t("decisionCards.goodToKnow")
-                    : (card.ifYouWait ?? card.body)
-                }
-                onShow={() => props.onShow(card)}
-              />
-            ))
+            <div className="flex flex-col gap-3">
+              {levels.map(({ cards, priority }) => (
+                <div key={priority}>
+                  <h3 className="px-2 pb-0.5 text-[13px] leading-5 font-semibold text-og-fg">
+                    {decisionCardPriorityWords(priority, t)}
+                  </h3>
+                  <ul className="flex flex-col">
+                    {cards.map((card) => (
+                      <Row
+                        key={card.id}
+                        card={card}
+                        current={card.id === stack.current?.id}
+                        line={card.ifYouWait ?? notificationPlainText(card.body)}
+                        onShow={() => props.onShow(card)}
+                      />
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
           )}
-        </Section>
+        </section>
       )}
+      {stack.elsewhere > 0 ? (
+        <button
+          type="button"
+          onClick={props.onAll}
+          className="-mt-3 min-h-9 cursor-pointer rounded-[10px] px-2 text-left text-[13px] leading-5 text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-hover hover:text-og-fg pointer-coarse:min-h-11"
+        >
+          {t("decisionCards.elsewhere", { count: stack.elsewhere })}
+        </button>
+      ) : null}
       {stack.withAgents.length > 0 ? (
         <Section title={t("decisionCards.withYourAgents")} count={stack.withAgents.length}>
           {stack.withAgents.map((card) => (
@@ -183,7 +218,7 @@ export function DecisionCardList(props: {
         </Section>
       ) : null}
       {stack.settled.length > 0 ? (
-        <Section title={t("decisionCards.answeredLately")}>
+        <Section title={t("decisionCards.earlier")}>
           {stack.settled.map((card) => (
             <Row
               key={card.id}
@@ -191,6 +226,19 @@ export function DecisionCardList(props: {
               line={said(card)}
               extra={card.failed ? t("decisionCards.agentStopped") : null}
               danger
+              action={
+                card.state === "assumed" ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={`${t("decisionCards.change")}, ${card.title}`}
+                    onClick={() => props.onChange(card)}
+                    className="mr-1 pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
+                  >
+                    {t("decisionCards.change")}
+                  </Button>
+                ) : null
+              }
             />
           ))}
         </Section>

@@ -14,6 +14,7 @@ import type {
   ToolActionReview,
 } from "@opengeni/sdk";
 import { projectPendingApprovals, type PendingApproval } from "./approvals";
+import { choiceOffersOther } from "./human-input-model";
 import type { OpenGeniText } from "./messages/runtime";
 import { OPEN_REQUEST_EVENT_LIMIT, OPEN_REQUEST_EVENT_TYPES } from "./request-events";
 
@@ -133,6 +134,8 @@ export type RequestMove =
       kind: "question";
       response: SubmitHumanInputResponseRequest;
       said: string;
+      /** What they wrote themselves: back on the card if it doesn't go out. */
+      words?: string | undefined;
       /** It is a no, or no answer: the card leaves to the left. */
       no?: boolean | undefined;
       /** Never kept on the device or tried again: it carries a secret or allows one. */
@@ -144,6 +147,8 @@ export type RequestMove =
       /** What the person filled in, when the tool's server asked for something. */
       answer?: McpElicitationAnswer | undefined;
       said: string;
+      /** Why not, or what to change. It goes to the agent with the no. */
+      words?: string | undefined;
     };
 
 /** The move for what the person did in a question's form. */
@@ -165,6 +170,31 @@ export function questionMove(
     ...(no ? { no } : {}),
     ...(secret || request.origin === "secret_use_approval" ? { once: true } : {}),
   };
+}
+
+/**
+ * The move for words written on a request instead of pressing its buttons, or
+ * null where only its own answers count. Words never approve anything: on an
+ * approval they are a no, with what to change.
+ */
+export function requestWordsMove(
+  open: OpenDecisionCardRequest,
+  words: string,
+  t: OpenGeniText,
+): RequestMove | null {
+  if (open.kind === "approval") {
+    return open.approval.elicitation
+      ? null
+      : { kind: "approval", decision: "reject", said: words, words };
+  }
+  // A list of answers has a field of its own for another one.
+  const [question] = open.request.questions;
+  const { length } = open.request.questions;
+  if (!question?.confirm || length !== 1 || !question.allowOther || !choiceOffersOther(question)) {
+    return null;
+  }
+  const answers = [{ questionId: question.id, values: [], other: words }];
+  return { ...questionMove(open.request, { outcome: "answered", answers }, t), words };
 }
 
 /** Whether a move lives in memory only and is sent once: what it allows may have changed later. */
@@ -190,6 +220,7 @@ export async function sendRequestMove(
           approvalId: sourceKey,
           decision: move.decision,
           ...move.answer,
+          ...(move.words ? { message: move.words } : {}),
           clientEventId: id,
         });
   return !event.clientEventId || event.clientEventId === id;

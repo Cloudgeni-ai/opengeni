@@ -229,7 +229,7 @@ export function DecisionCardList(props: {
         </Section>
       ) : null}
       {stack.settled.length > 0 ? (
-        <Section title={t("decisionCards.answeredLately")}>
+        <Section title={t("decisionCards.earlier")}>
           {stack.settled.map((card) => (
             <Row
               key={card.id}

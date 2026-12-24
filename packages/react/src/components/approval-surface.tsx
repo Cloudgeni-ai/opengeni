@@ -35,7 +35,7 @@ import {
   UNRECOVERABLE_TEXT,
   type ToolReviewDetailsLoader,
 } from "./tool-action-review";
-import { DecisionActions } from "./decision-card";
+import { DecisionActions, useDecisionFrame } from "./decision-card";
 import { DecisionRequestProvider, useDecisionPress, useTrackPresses } from "./decision-press";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
@@ -231,6 +231,7 @@ export function ApprovalSurface({
   className,
 }: ApprovalSurfaceProps) {
   const t = useOpenGeniText();
+  const framed = useDecisionFrame() !== null;
   const messages = { ...defaultApprovalSurfaceMessages(t), ...overrides };
   const formatError = useErrorMessage();
   const [pending, setPending] = useState<{
@@ -749,6 +750,7 @@ export function ApprovalSurface({
       // card's facts give up height (see `FitReviewsToRoom`).
       className={cn(
         "og-root box-border flex w-full min-h-0 min-w-0 flex-col space-y-2 py-2",
+        framed && "flex-1 py-0",
         className,
       )}
       data-og-approval-surface=""
@@ -757,10 +759,15 @@ export function ApprovalSurface({
           page) scrolls here instead of spilling over what follows. The bottom
           padding keeps the card's shadow; it overlaps the section's own
           padding exactly, so the stack around it never overflows. */}
-      <div className="-mb-2 flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-2">
+      <div
+        className={cn(
+          "-mb-2 flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-2",
+          framed && "mb-0 flex-1 pb-0",
+        )}
+      >
         {/* Several waiting: two card edges peek out above the one on top. */}
         <div
-          className={cn("relative flex min-h-0 flex-col", stacked && "pt-2")}
+          className={cn("relative flex min-h-0 flex-col", stacked && "pt-2", framed && "flex-1")}
           role={stacked ? "group" : undefined}
           aria-label={
             stacked
@@ -783,7 +790,7 @@ export function ApprovalSurface({
               />
             </>
           ) : null}
-          <div className="relative flex min-h-0 flex-col">
+          <div className={cn("relative flex min-h-0 flex-col", framed && "flex-1")}>
             <ApprovalStackChromeProvider value={{ pager, failure: failureLine }}>
               <DecisionRequestProvider value={selected}>
                 <FitReviewsToRoom>
@@ -800,7 +807,13 @@ export function ApprovalSurface({
                       custom={renderApproval?.(approval)}
                       onViewDetails={onViewDetails}
                       submitting={
-                        pending?.id === approval.id ? pending.decision : decidedBy(approval)
+                        // The frame shows a decision on its way; only the provider's
+                        // window is waited for on the card itself.
+                        framed && !pending?.consent
+                          ? null
+                          : pending?.id === approval.id
+                            ? pending.decision
+                            : decidedBy(approval)
                       }
                       consentPending={pending?.id === approval.id ? pending.consent : undefined}
                       allowsAccess={Boolean(onAllowAccess)}
@@ -904,6 +917,7 @@ function ApprovalRequest({
   onReject: () => void;
 }) {
   const t = useOpenGeniText();
+  const fill = cn("flex min-h-0 flex-col", useDecisionFrame() && "flex-1");
   const [retry, setRetry] = useState(0);
   // A server's question is answered from the approval itself; there is no
   // saved review of a call that has already started.
@@ -1024,11 +1038,7 @@ function ApprovalRequest({
   if (loading)
     // Approve waits for the review, Decline does not.
     return (
-      <div
-        className="flex min-h-0 flex-col"
-        data-approval-id={approval.id}
-        data-review-origin="pending"
-      >
+      <div className={fill} data-approval-id={approval.id} data-review-origin="pending">
         <ToolActionReviewCard
           review={{
             ...fallback,
@@ -1092,11 +1102,7 @@ function ApprovalRequest({
     );
   if (undecidable)
     return (
-      <div
-        className="flex min-h-0 flex-col"
-        data-approval-id={approval.id}
-        data-review-origin="pending"
-      >
+      <div className={fill} data-approval-id={approval.id} data-review-origin="pending">
         {custom}
         <ToolReviewFrame
           tone="waiting"
@@ -1126,11 +1132,7 @@ function ApprovalRequest({
     );
   if (!loaded && stableApproval.arguments === undefined)
     return (
-      <div
-        className="flex min-h-0 flex-col"
-        data-approval-id={approval.id}
-        data-review-origin="pending"
-      >
+      <div className={fill} data-approval-id={approval.id} data-review-origin="pending">
         {custom}
         <ToolReviewFrame
           tone="waiting"
@@ -1187,11 +1189,7 @@ function ApprovalRequest({
     );
   if (stableApproval.elicitation)
     return (
-      <div
-        className="flex min-h-0 flex-col"
-        data-approval-id={approval.id}
-        data-review-origin="pending"
-      >
+      <div className={fill} data-approval-id={approval.id} data-review-origin="pending">
         {custom}
         <McpElicitationRequest
           // A new question on the same call starts a fresh answer.
@@ -1219,11 +1217,7 @@ function ApprovalRequest({
       </div>
     );
   return (
-    <div
-      className="flex min-h-0 flex-col"
-      data-approval-id={approval.id}
-      data-review-origin="pending"
-    >
+    <div className={fill} data-approval-id={approval.id} data-review-origin="pending">
       {custom}
       <ToolActionReviewCard
         review={review}

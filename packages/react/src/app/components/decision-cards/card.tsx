@@ -2,8 +2,11 @@
 // follows a finger sideways, says what letting go will do, and leaves the way
 // it was answered. A mouse never drags it, so its text can be selected.
 import type { DecisionCard } from "@opengeni/sdk";
-import { CheckIcon, XIcon } from "lucide-react";
+import { CheckIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import {
+  lazy,
+  Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -13,6 +16,7 @@ import {
   type Ref,
 } from "react";
 
+import type { RequestMove } from "../../../decision-card-requests";
 import {
   DECISION_CARD_SWIPE_ANSWER_SHOWN,
   DECISION_CARD_SWIPE_ANSWERS,
@@ -22,9 +26,18 @@ import {
 } from "../../../decision-cards-model";
 import { inertProps } from "../../../lib/inert";
 import { prefersReducedMotion } from "../../../lib/motion";
+import { useOpenGeniText } from "../../../messages";
+import { Button } from "../../../ui/button";
 import { cn } from "../../lib/utils";
-import { DecisionCardBody, DecisionCardWho } from "./body";
+import { CARD_TITLE, CardText, DecisionCardBody, DecisionCardWho } from "./body";
 import { useDecisionDeckHost } from "./host";
+import { useMoreBelow } from "./more-below";
+import { answeredOnCard, useOpenRequest } from "./open-request";
+import { DecisionCardPriorityMenu } from "./priority";
+
+/** What a question and an approval look like: only a stack that holds one needs it. */
+export const loadRequestBody = () => import("./request");
+const RequestBody = lazy(loadRequestBody);
 
 export type CardMode = "current" | "behind" | "leaving";
 
@@ -82,6 +95,74 @@ function Flag(props: { side: "right" | "left"; swipe: SwipeSide; ready: boolean 
   );
 }
 
+/** A question or an approval, as its own chat asks it. */
+function RequestMiddle(props: {
+  card: DecisionCard;
+  attempt: number;
+  onMove: (move: RequestMove) => Promise<void>;
+}) {
+  const { card } = props;
+  const t = useOpenGeniText();
+  const { onStale, wide } = useDecisionDeckHost();
+  const { request, retry } = useOpenRequest(card);
+  const state = request?.state ?? "loading";
+  useEffect(() => {
+    if (state === "gone") onStale();
+  }, [onStale, state]);
+  const around = (children: ReactNode) => (
+    <div
+      aria-busy={state === "loading" ? "true" : undefined}
+      className={cn(
+        "flex min-h-0 flex-1 flex-col items-start gap-3.5 overflow-y-auto overscroll-contain pt-3.5 pb-5",
+        wide ? "px-7" : "px-5",
+      )}
+    >
+      <h2 className={CARD_TITLE}>{card.title}</h2>
+      {card.body ? <CardText card={card} /> : null}
+      {children}
+    </div>
+  );
+  // The chat's own words take the place of these as soon as they are here.
+  const waiting = around(
+    <LoaderCircleIcon
+      aria-hidden="true"
+      className="size-[18px] text-og-fg-muted motion-safe:animate-og-tw-spin"
+    />,
+  );
+  if (request?.state === "open") {
+    return (
+      <Suspense fallback={waiting}>
+        <RequestBody key={props.attempt} card={card} open={request.open} onMove={props.onMove} />
+      </Suspense>
+    );
+  }
+  if (state === "failed") {
+    return around(
+      <>
+        <p role="alert" className="text-[15px] leading-[21px] text-og-fg-muted">
+          {t("decisionCards.couldnTLoadRequest")}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          className="pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
+          onClick={retry}
+        >
+          {t("decisionCards.tryAgain")}
+        </Button>
+      </>,
+    );
+  }
+  if (state === "gone") {
+    return around(
+      <p role="status" className="text-[15px] leading-[21px] text-og-fg-muted">
+        {t("decisionCards.requestGone")}
+      </p>,
+    );
+  }
+  return waiting;
+}
+
 export type DecisionCardViewProps = {
   card: DecisionCard;
   mode: CardMode;
@@ -96,6 +177,12 @@ export type DecisionCardViewProps = {
   choiceId: string | null;
   onPick: (choiceId: string) => void;
   onGone: () => void;
+  /** Answers a question or an approval; resolves once its chat has the answer. */
+  onRequestMove: (move: RequestMove) => Promise<void>;
+  /** Taken back this many times: its form starts over, with what was typed. */
+  attempt: number;
+  /** The footer shows something other than the card's buttons. */
+  panelOpen: boolean;
   footer: ReactNode;
   ref?: Ref<HTMLElement> | undefined;
 };
@@ -121,7 +208,8 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const caught = useRef<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [ready, setReady] = useState(false);
-  const [more, setMore] = useState(false);
+  const more = useMoreBelow(useCallback(() => scroller.current, []));
+  const asks = answeredOnCard(card);
 
   const place = (dx: number) => {
     const node = root.current;
@@ -181,22 +269,6 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, way]);
 
-  // More text below the fold draws a line above the buttons.
-  useEffect(() => {
-    const node = scroller.current;
-    if (!node) return;
-    const measure = () => setMore(node.scrollTop + node.clientHeight < node.scrollHeight - 4);
-    measure();
-    node.addEventListener("scroll", measure, { passive: true });
-    const watch = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    watch?.observe(node);
-    if (node.firstElementChild) watch?.observe(node.firstElementChild);
-    return () => {
-      watch?.disconnect();
-      node.removeEventListener("scroll", measure);
-    };
-  }, []);
-
   const begin = (event: PointerEvent) => {
     const target = event.target as Element;
     if (mode !== "current" || !props.swipes || event.pointerType === "mouse") return;
@@ -248,6 +320,15 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   };
 
   const live = mode === "current";
+  const who = (
+    <div
+      className="flex min-w-0 items-center justify-between gap-3"
+      style={{ opacity: "var(--card-who, 1)" }}
+    >
+      <DecisionCardWho card={card} />
+      <DecisionCardPriorityMenu card={card} />
+    </div>
+  );
   return (
     <article
       ref={(node) => {
@@ -261,6 +342,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       aria-label={card.title}
       data-decision-card={card.id}
       data-mode={mode}
+      data-panel={props.panelOpen ? "true" : undefined}
       onPointerDown={begin}
       onPointerMove={follow}
       onPointerUp={end}
@@ -273,9 +355,9 @@ export function DecisionCardView(props: DecisionCardViewProps) {
         }
       }}
       className={cn(
-        "absolute inset-0 flex flex-col overflow-hidden rounded-[20px] border border-og-border bg-og-surface-1 outline-hidden",
+        "group/card absolute inset-0 flex flex-col overflow-hidden rounded-[20px] border border-og-border bg-og-surface-1 outline-hidden",
         // The scrolling text too, or the browser keeps sideways drags for itself.
-        "touch-pan-y **:touch-pan-y [&_pre]:touch-auto",
+        !asks && "touch-pan-y **:touch-pan-y [&_pre]:touch-auto",
         live ? "z-[2]" : mode === "leaving" ? "z-[3]" : "z-[1] scale-[0.965]",
         dragging || mode === "leaving"
           ? "shadow-og-lg select-none"
@@ -290,28 +372,33 @@ export function DecisionCardView(props: DecisionCardViewProps) {
           mode === "behind" && "opacity-40",
         )}
       >
-        <div
-          ref={scroller}
-          data-decision-card-scroller
-          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [container-type:size]"
-        >
-          <DecisionCardBody
-            card={card}
-            live={live}
-            who={
-              <div className="flex min-w-0 flex-col" style={{ opacity: "var(--card-who, 1)" }}>
-                <DecisionCardWho card={card} />
-              </div>
-            }
-            choiceId={props.choiceId}
-            onPick={props.onPick}
-          />
-        </div>
+        {asks ? (
+          <>
+            <div className={cn("shrink-0", wide ? "px-7 pt-6" : "px-5 pt-[18px]")}>{who}</div>
+            <RequestMiddle card={card} attempt={props.attempt} onMove={props.onRequestMove} />
+          </>
+        ) : (
+          <div
+            ref={scroller}
+            data-decision-card-scroller
+            className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [container-type:size]"
+          >
+            <DecisionCardBody
+              card={card}
+              live={live}
+              who={who}
+              choiceId={props.choiceId}
+              onPick={props.onPick}
+            />
+          </div>
+        )}
         <div
           className={cn(
             "relative max-h-[80%] shrink-0 overflow-y-auto border-t transition-colors duration-[120ms]",
             more ? "border-og-border" : "border-transparent",
-            wide ? "px-7 pt-4 pb-6" : "px-4 pt-3 pb-4",
+            wide ? "px-7 pb-6" : "px-4 pb-4",
+            // Right under the buttons of a question or an approval.
+            asks && !props.panelOpen ? "pt-2.5" : wide ? "pt-4" : "pt-3",
           )}
         >
           {props.footer}

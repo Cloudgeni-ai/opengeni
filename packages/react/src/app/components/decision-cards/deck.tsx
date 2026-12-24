@@ -1,8 +1,8 @@
 // The person's stack of decision cards: one card at a time, answered with a
 // key, a tap, a swipe or a few words, with five seconds to undo. With room for
 // it, every card is listed beside the stack; otherwise the list opens over it.
-import type { DecisionCard } from "@opengeni/sdk";
-import { InboxIcon, LayersIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import type { DecisionCard, DecisionCardPriority } from "@opengeni/sdk";
+import { ChevronDownIcon, InboxIcon, LayersIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { isRequestCard, requestWordsMove, type RequestMove } from "../../../decision-card-requests";
 import {
   decisionCardChoice,
   decisionCardNo,
@@ -30,14 +31,23 @@ import { isTextEntryTarget } from "../../../lib/keyboard-targets";
 import { useOpenGeniText } from "../../../messages";
 import { LightboxProvider } from "../../../timeline/screenshot-lightbox";
 import { Button } from "../../../ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "../../../ui/dropdown-menu";
 import { Sheet, SheetClose, SheetContent, SheetTitle } from "../../../ui/sheet";
 import { useWindowBarTitle } from "../../../ui/window-bar-title";
+import { useAppContext } from "../../app-context";
 import { cn } from "../../lib/utils";
-import { DecisionCardView, type CardMode, type SwipeSide } from "./card";
+import { DecisionCardView, loadRequestBody, type CardMode, type SwipeSide } from "./card";
 import { DecisionCardFooter, type DecisionCardPanel } from "./footer";
 import { DecisionDeckHostProvider } from "./host";
 import { DecisionCardList } from "./list";
-import { NoticeBar, UndoBar } from "./notice";
+import { LineSlot, NewsLine, NoticeLine, UndoBar } from "./notice";
+import { answeredOnCard, knownRequest } from "./open-request";
 import { useDecisionCardVoice } from "./voice";
 
 export type DecisionDeckProps = {
@@ -86,7 +96,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const t = useOpenGeniText();
   const titleInWindowBar = useWindowBarTitle(t("decisionCards.inbox"));
   const stack = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const { current, next, notice, undoable, waiting } = stack;
+  const { current, news, next, notice, undoable, waiting } = stack;
+  const { client, workspaces } = useAppContext();
 
   const page = useRef<HTMLDivElement>(null);
   const deck = useRef<HTMLDivElement>(null);
@@ -113,10 +124,19 @@ export function DecisionDeck(props: DecisionDeckProps) {
   }, []);
 
   const currentId = current?.id ?? null;
-  // A panel belongs to the card it was opened on, not to the one that follows.
-  const panel = opened && opened.id === currentId ? opened.panel : "none";
   const text =
     currentId === null ? "" : written?.id === currentId ? written.text : store.draft(currentId);
+  // A panel belongs to the card it was opened on, not to the one that follows.
+  const openedHere = opened?.id === currentId ? opened : null;
+  // Words begun on an approval stand where its buttons would be, so nobody
+  // approves and thinks the words went along.
+  const held = Boolean(current && answeredOnCard(current) && text.trim());
+  const panel =
+    openedHere && (openedHere.panel !== "none" || !held)
+      ? openedHere.panel
+      : held
+        ? "write"
+        : "none";
 
   // The keyboard stays in the stack when the button it was on goes away.
   const refocus = useRef(false);
@@ -154,6 +174,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (!value.trim()) dropRecordings(currentId);
     store.setDraft(currentId, value);
     setWritten({ id: currentId, text: value });
+    // The field stays while its last word is deleted.
+    if (panel === "write") setOpened({ id: currentId, panel });
   };
   const setPanel = useCallback(
     (to: DecisionCardPanel) => {
@@ -163,7 +185,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
     [currentId],
   );
 
-  act.current = (card, move) => {
+  act.current = (card, given) => {
+    let move = given;
+    if (isRequestCard(card) && given.kind === "answer") {
+      // A question or an approval is answered in its own chat, in its own terms.
+      const open = given.text ? knownRequest(client, card) : null;
+      const words = open && given.text ? requestWordsMove(open, given.text, t) : null;
+      if (!words) return false;
+      move = words;
+    }
     const recordings = recordingsOf(card.id);
     const sent: DecisionCardMove =
       move.kind === "answer" && recordings.length > 0
@@ -174,7 +204,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       return false;
     }
     // Put away, the card keeps its words and the recording behind them.
-    if (move.kind === "answer") dropRecordings(card.id);
+    if (move.kind !== "away") dropRecordings(card.id);
     keepFocus();
     setEntering(null);
     setOpened(null);
@@ -186,6 +216,14 @@ export function DecisionDeck(props: DecisionDeckProps) {
     return true;
   };
 
+  /** From a question's or an approval's own buttons, which wait to hear that it counts. */
+  const answerRequest = async (card: DecisionCard, move: RequestMove) => {
+    if (!act.current(card, move)) throw new Error(t("decisionCards.noticeChanged"));
+    if (!(await store.sent(card.id))) throw new Error(t("decisionCards.noticeNotSent"));
+  };
+  /** How often each card was taken back: its form then starts over. */
+  const attempts = useRef(new Map<string, number>());
+
   const undo = () => {
     const card = store.undo();
     if (!card || !undoable) return;
@@ -193,6 +231,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (move.kind === "answer" && move.text) {
       putRecordings(card.id, move.dictationRecordingIds ?? []);
     }
+    attempts.current.set(card.id, (attempts.current.get(card.id) ?? 0) + 1);
     keepFocus();
     setLeaving((now) => now.filter((each) => each.card.id !== card.id));
     setEntering({ id: card.id, way: decisionCardWay(move) });
@@ -210,6 +249,12 @@ export function DecisionDeck(props: DecisionDeckProps) {
     },
     [store],
   );
+  /** What the agent chose stands. */
+  const leave = () => {
+    keepFocus();
+    setOpened(null);
+    store.leave();
+  };
   const bringBack = useCallback(
     async (card: DecisionCard) => {
       await store.bringBack(card);
@@ -228,6 +273,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
     asked.current?.();
   }, [askedCardId, store]);
 
+  const openRequest = current ? knownRequest(client, current) : null;
+  const takesWords =
+    !current ||
+    !isRequestCard(current) ||
+    Boolean(openRequest && requestWordsMove(openRequest, "?", t));
+  const hasRequests = waiting.some(answeredOnCard);
+  useEffect(() => {
+    if (hasRequests) void loadRequestBody().catch(nothing);
+  }, [hasRequests]);
+
   const onKey = useRef(nothing as (event: KeyboardEvent) => void);
   onKey.current = (event) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -237,6 +292,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (layerOpen()) return;
     if (event.key === "Escape") {
       if (panel === "none") return;
+      // Words held on an approval are sent or thrown away with their own button.
+      if (panel === "write" && held) return;
       if (panel === "speak") voice?.discard();
       setPanel("none");
       event.preventDefault();
@@ -265,6 +322,12 @@ export function DecisionDeck(props: DecisionDeckProps) {
       return;
     }
     if (!current || panel !== "none") return;
+    if (isRequestCard(current)) {
+      // Its own buttons answer it, never a key pressed in passing.
+      if (key === "l") run(() => setPanel("later"));
+      else if (key === "m" && voice && takesWords) run(() => setPanel("speak"));
+      return;
+    }
     if (key === "ArrowRight" || key === "ArrowLeft") {
       const right = key === "ArrowRight" || current.kind === "fyi";
       const move = right
@@ -315,22 +378,99 @@ export function DecisionDeck(props: DecisionDeckProps) {
   // What hasn't gone out matters more than how to answer.
   const unsent = decisionCardsUnsentWords(stack, t);
   const swipeHint =
-    current && !swiped
+    current && !swiped && !isRequestCard(current)
       ? decisionCardSwipeHint(current, decisionCardChoice(current, stack), t)
       : null;
   const undoCard =
     undoable &&
     (stack.withAgents.find((card) => card.id === undoable.cardId) ??
       stack.away.find((card) => card.id === undoable.cardId));
-  const busy = Boolean(undoCard || notice);
+  // Only for its few seconds; everything else is told beside the controls.
+  const busy = Boolean(undoCard);
 
-  const host = useMemo(() => ({ subjectId, wide }), [subjectId, wide]);
+  const mixed = stack.only === null && stack.workspaces.length > 1;
+  const workspaceName = useCallback(
+    (id: string) => workspaces.find((each) => each.id === id)?.name ?? null,
+    [workspaces],
+  );
+  const host = useMemo(
+    () => ({
+      subjectId,
+      wide,
+      mixed,
+      workspaceName,
+      onPriority: (card: DecisionCard, priority: DecisionCardPriority) =>
+        void store.setPriority(card, priority),
+      onStale: () => void store.refresh(),
+    }),
+    [mixed, store, subjectId, wide, workspaceName],
+  );
+  const told = news ? (
+    <NewsLine key={news.id} card={news} onShow={() => show(news.id)} onClose={store.heard} />
+  ) : notice ? (
+    <NoticeLine key={notice.key} notice={notice} onClose={store.dismissNotice} />
+  ) : null;
+  const filter =
+    stack.workspaces.length > 1 || stack.only !== null ? (
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          aria-label={[
+            t("decisionCards.workspace"),
+            stack.only === null ? t("decisionCards.allWorkspaces") : workspaceName(stack.only),
+          ]
+            .filter(Boolean)
+            .join(": ")}
+          className="flex h-11 min-w-0 shrink cursor-pointer items-center gap-1 rounded-[10px] px-2.5 text-[14px] leading-5 text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-hover hover:text-og-fg data-[state=open]:bg-og-hover data-[state=open]:text-og-fg"
+        >
+          <span className="truncate">
+            {(stack.only && workspaceName(stack.only)) ?? t("decisionCards.allWorkspaces")}
+          </span>
+          <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-56">
+          <DropdownMenuRadioGroup
+            value={stack.only ?? ""}
+            onValueChange={(value) => {
+              setOpened(null);
+              setEntering(null);
+              store.only(value || null);
+            }}
+          >
+            <DropdownMenuRadioItem value="" className="min-h-10 pointer-coarse:min-h-11">
+              <span className="flex-1">{t("decisionCards.allWorkspaces")}</span>
+              <span className="text-og-fg-muted tabular-nums">
+                {stack.workspaces.reduce((sum, each) => sum + each.waiting, 0)}
+              </span>
+            </DropdownMenuRadioItem>
+            {stack.workspaces.map((each) => (
+              <DropdownMenuRadioItem
+                key={each.id}
+                value={each.id}
+                className="min-h-10 pointer-coarse:min-h-11"
+              >
+                <span className="min-w-0 flex-1 truncate">
+                  {workspaceName(each.id) ?? t("decisionCards.workspace")}
+                </span>
+                <span className="text-og-fg-muted tabular-nums">{each.waiting}</span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    ) : null;
   const list = (
     <DecisionCardList
       stack={stack}
       moreWaiting={props.moreWaiting}
       onShow={(card) => show(card.id)}
       onBringBack={bringBack}
+      onChange={(card) => {
+        setEntering(null);
+        setOpened(null);
+        setListOpen(false);
+        store.change(card);
+      }}
+      onAll={() => store.only(null)}
     />
   );
   const title = (
@@ -364,6 +504,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
             >
               <div className="flex items-center gap-1 pr-3 pb-3 pl-2">
                 {title}
+                {filter}
                 {props.actions}
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-3 pb-6">
@@ -390,6 +531,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                   )}
                 >
                   {title}
+                  {filter}
                   {props.actions}
                   {stack.loaded ? (
                     <button
@@ -418,12 +560,17 @@ export function DecisionDeck(props: DecisionDeckProps) {
               >
                 {undoable && undoCard ? (
                   <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
-                ) : notice ? (
-                  <NoticeBar key={notice.key} notice={notice} onClose={store.dismissNotice} />
+                ) : wide ? (
+                  told
                 ) : null}
               </div>
             </div>
-            {wide ? null : <div>{props.above}</div>}
+            {wide ? null : (
+              <div>
+                {props.above}
+                <LineSlot>{told}</LineSlot>
+              </div>
+            )}
             <div ref={deck} className="relative min-h-0">
               {current ? (
                 <>
@@ -473,13 +620,17 @@ export function DecisionDeck(props: DecisionDeckProps) {
               )}
               {shown.map(({ card, mode, way, from }) => {
                 const choiceId = decisionCardChoice(card, stack);
+                const swipes = !isRequestCard(card);
                 const yes = decisionCardYes(card, choiceId, t);
-                const no = decisionCardNo(card);
-                const right: SwipeSide = yes.move && {
-                  label: yes.label,
-                  icon: "check",
-                  onAnswer: swipe(yes.move),
-                };
+                const no = swipes ? decisionCardNo(card) : null;
+                const right: SwipeSide =
+                  !swipes || !yes.move
+                    ? null
+                    : {
+                        label: yes.label,
+                        icon: "check",
+                        onAnswer: swipe(yes.move),
+                      };
                 const left: SwipeSide = no
                   ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
                   : // Something to know has one answer, whichever way it goes.
@@ -495,7 +646,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                     mode={mode}
                     way={way}
                     enter={entering?.id === card.id ? entering.way : null}
-                    swipes={panel === "none"}
+                    swipes={swipes && panel === "none"}
                     yes={right}
                     no={left}
                     choiceId={choiceId}
@@ -503,6 +654,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
                     onGone={() =>
                       setLeaving((now) => now.filter((each) => each.card.id !== card.id))
                     }
+                    onRequestMove={(move) => answerRequest(card, move)}
+                    attempt={attempts.current.get(card.id) ?? 0}
+                    panelOpen={(live ? panel : (from?.panel ?? "none")) !== "none"}
                     footer={
                       <DecisionCardFooter
                         card={card}
@@ -510,6 +664,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
                         panel={live ? panel : (from?.panel ?? "none")}
                         onPanel={live ? setPanel : nothing}
                         onMove={live ? (move) => void act.current(card, move) : nothing}
+                        onLeave={live && stack.changing ? leave : undefined}
+                        focusPanel={openedHere !== null}
                         text={live ? text : (from?.text ?? "")}
                         onText={live ? setText : nothing}
                         voice={voice}
@@ -543,17 +699,21 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
                   {panel === "none" ? (
                     <>
-                      <Key
-                        // One answer, one key.
-                        keys={decisionCardNo(current) ? ["←", "→"] : ["→"]}
-                        does={t("decisionCards.hintAnswer")}
-                      />
-                      {voice ? <Key keys={["M"]} does={t("decisionCards.hintSpeak")} /> : null}
+                      {isRequestCard(current) ? null : (
+                        <Key
+                          // One answer, one key.
+                          keys={decisionCardNo(current) ? ["←", "→"] : ["→"]}
+                          does={t("decisionCards.hintAnswer")}
+                        />
+                      )}
+                      {voice && takesWords ? (
+                        <Key keys={["M"]} does={t("decisionCards.hintSpeak")} />
+                      ) : null}
                       <Key keys={["L"]} does={t("decisionCards.hintLater")} />
                       <Key keys={["U"]} does={t("decisionCards.hintUndo")} />
                       <Key keys={["↑", "↓"]} does={t("decisionCards.hintLook")} />
                     </>
-                  ) : (
+                  ) : panel === "write" && held ? null : (
                     <Key keys={["Esc"]} does={t("decisionCards.hintClose")} />
                   )}
                 </p>

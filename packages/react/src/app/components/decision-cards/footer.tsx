@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
+import { isRequestCard, questionMove, requestWordsMove } from "../../../decision-card-requests";
 import {
   decisionCardAwayDay,
   decisionCardAwayOptions,
@@ -23,10 +24,13 @@ import {
   type DecisionCardAwayOption,
   type DecisionCardMove,
 } from "../../../decision-cards-model";
+import { humanInputAgentMayDecide } from "../../../human-input-model";
 import { useOpenGeniText } from "../../../messages";
 import { Button } from "../../../ui/button";
+import { Link } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
-import { useDecisionDeckHost } from "./host";
+import { decisionCardChat, useDecisionDeckHost } from "./host";
+import { answeredOnCard, useOpenRequest } from "./open-request";
 import type { DecisionCardVoice } from "./voice";
 
 export type DecisionCardPanel = "none" | "write" | "speak" | "later";
@@ -38,6 +42,10 @@ export type DecisionCardFooterProps = {
   panel: DecisionCardPanel;
   onPanel: (panel: DecisionCardPanel) => void;
   onMove: (move: DecisionCardMove) => void;
+  /** Leaves what the agent chose; set while that answer is being changed. */
+  onLeave?: (() => void) | undefined;
+  /** The person opened the panel, so the keyboard goes there. */
+  focusPanel: boolean;
   /** What is written on this card and not sent. */
   text: string;
   onText: (text: string) => void;
@@ -68,8 +76,28 @@ function useFocusFirst<T extends HTMLElement>() {
   return ref;
 }
 
-function PanelHead({ title, onClose }: { title: string; onClose: () => void }) {
+function PanelHead(props: {
+  title: string;
+  onClose: () => void;
+  /** Closing throws away what is written, and says so. */
+  discards?: boolean | undefined;
+}) {
+  const { onClose, title } = props;
   const t = useOpenGeniText();
+  if (props.discards) {
+    return (
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-base leading-6 font-semibold text-og-fg">{title}</h3>
+        <button
+          type="button"
+          onClick={onClose}
+          className="-my-1.5 -mr-2.5 h-11 shrink-0 cursor-pointer rounded-[10px] px-2.5 text-[15px] leading-5 font-medium text-og-fg-muted transition-colors duration-[120ms] hover:text-og-fg"
+        >
+          {t("decisionCards.discardRecording")}
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="flex items-center justify-between gap-3">
       <h3 className="text-base leading-6 font-semibold text-og-fg">{title}</h3>
@@ -98,14 +126,130 @@ export function DecisionCardFooter(props: DecisionCardFooterProps) {
         <WritePanel {...props} />
       );
     case "none":
-      return <Buttons {...props} />;
+      if (answeredOnCard(props.card)) return <RequestButtons {...props} />;
+      return isRequestCard(props.card) ? <InChat {...props} /> : <Buttons {...props} />;
   }
 }
 
 /** Characters of a label that fit on one line of a half-width button on a phone. */
 const HALF_FITS = 16;
 
-function Buttons({ card, choiceId, onMove, onPanel, text, voice }: DecisionCardFooterProps) {
+function LaterButton({ onPanel }: Pick<DecisionCardFooterProps, "onPanel">) {
+  const t = useOpenGeniText();
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      className={cn(useAct(), "[&_svg]:text-og-fg-muted")}
+      onClick={() => onPanel("later")}
+    >
+      <Clock3Icon aria-hidden="true" />
+      {t("decisionCards.later")}
+    </Button>
+  );
+}
+
+/** Opens the field for the person's own words, or the microphone. */
+function WordsPill(
+  props: Pick<DecisionCardFooterProps, "onPanel" | "voice"> & { label: string; begun?: string },
+) {
+  const { begun, label, onPanel, voice } = props;
+  const t = useOpenGeniText();
+  const { wide } = useDecisionDeckHost();
+  return (
+    // Beside the microphone, not around it: a screen reader reaches both.
+    <div className="flex min-w-0 grow basis-[172px] items-center rounded-full bg-og-surface-2 pr-1.5 transition-colors duration-[120ms] has-[[data-write]:hover]:bg-og-surface-3">
+      <button
+        type="button"
+        data-write
+        onClick={() => onPanel("write")}
+        className={cn(
+          "min-w-0 flex-1 cursor-text truncate rounded-full pr-2 pl-[18px] text-left text-[15px] leading-5",
+          begun ? "text-og-fg" : "text-og-fg-muted",
+          wide ? "min-h-11" : "min-h-12",
+        )}
+      >
+        {/* Words begun and not sent stay in sight, so nobody thinks they are gone. */}
+        {begun ? (
+          <>
+            <span className="sr-only">{label}: </span>
+            {begun}
+          </>
+        ) : (
+          label
+        )}
+      </button>
+      {voice ? (
+        <button
+          type="button"
+          aria-label={t("decisionCards.speak")}
+          title={t("decisionCards.speak")}
+          onClick={() => onPanel("speak")}
+          className={ROUND}
+        >
+          <MicIcon aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Under a question's or an approval's own buttons: what isn't an answer to it. */
+function RequestButtons({ card, onMove, onPanel, voice }: DecisionCardFooterProps) {
+  const t = useOpenGeniText();
+  const act = useAct();
+  const { request } = useOpenRequest(card);
+  const open = request?.state === "open" ? request.open : null;
+  const question = open?.kind === "question" ? open.request : null;
+  const pass = (label: string, response: Parameters<typeof questionMove>[1]) => (
+    <Button
+      type="button"
+      variant="outline"
+      className={cn(act, "grow")}
+      onClick={() => question && onMove(questionMove(question, response, t))}
+    >
+      {label}
+    </Button>
+  );
+  return (
+    <div className="flex flex-wrap gap-2.5">
+      <LaterButton onPanel={onPanel} />
+      {question && humanInputAgentMayDecide(question)
+        ? pass(t("decisionCards.letTheAgentDecide"), { outcome: "skipped", agentDecides: true })
+        : question?.allowSkip
+          ? pass(t("decisionCards.skip"), { outcome: "skipped" })
+          : null}
+      {open && requestWordsMove(open, "?", t) ? (
+        <WordsPill label={wordsLabel(card, t)} onPanel={onPanel} voice={voice} />
+      ) : null}
+    </div>
+  );
+}
+
+/** An app to connect, or a paused goal: what it needs is done in its chat. */
+function InChat({ card, onPanel }: DecisionCardFooterProps) {
+  const t = useOpenGeniText();
+  return (
+    <div className="flex gap-2.5">
+      <LaterButton onPanel={onPanel} />
+      <Button asChild className={cn(useAct(), "grow")}>
+        <Link {...decisionCardChat(card)}>{t("decisionCards.openChat")}</Link>
+      </Button>
+    </div>
+  );
+}
+
+/** What the person's own words are for on this card. */
+function wordsLabel(card: DecisionCard, t: ReturnType<typeof useOpenGeniText>): string {
+  return t(
+    card.request?.kind === "approval"
+      ? "decisionCards.sayWhatToChange"
+      : "decisionCards.sayWhatYouWant",
+  );
+}
+
+function Buttons(props: DecisionCardFooterProps) {
+  const { card, choiceId, onLeave, onMove, onPanel, text, voice } = props;
   const t = useOpenGeniText();
   const { wide } = useDecisionDeckHost();
   const act = useAct();
@@ -135,49 +279,19 @@ function Buttons({ card, choiceId, onMove, onPanel, text, voice }: DecisionCardF
         </Button>
       </div>
       <div className="flex flex-wrap gap-2.5">
-        <Button
-          type="button"
-          variant="outline"
-          className={cn(act, "[&_svg]:text-og-fg-muted")}
-          onClick={() => onPanel("later")}
-        >
-          <Clock3Icon aria-hidden="true" />
-          {t("decisionCards.later")}
-        </Button>
-        {/* Beside the microphone, not around it: a screen reader reaches both. */}
-        <div className="flex min-w-0 grow basis-[172px] items-center rounded-full bg-og-surface-2 pr-1.5 transition-colors duration-[120ms] has-[[data-write]:hover]:bg-og-surface-3">
-          <button
-            type="button"
-            data-write
-            onClick={() => onPanel("write")}
-            className={cn(
-              "min-w-0 flex-1 cursor-text truncate rounded-full pr-2 pl-[18px] text-left text-[15px] leading-5",
-              begun ? "text-og-fg" : "text-og-fg-muted",
-              wide ? "min-h-11" : "min-h-12",
-            )}
-          >
-            {/* Words begun and not sent stay in sight, so nobody thinks they are gone. */}
-            {begun ? (
-              <>
-                <span className="sr-only">{t("decisionCards.sayWhatYouWant")}: </span>
-                {begun}
-              </>
-            ) : (
-              t("decisionCards.sayWhatYouWant")
-            )}
-          </button>
-          {voice ? (
-            <button
-              type="button"
-              aria-label={t("decisionCards.speak")}
-              title={t("decisionCards.speak")}
-              onClick={() => onPanel("speak")}
-              className={ROUND}
-            >
-              <MicIcon aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
+        {onLeave ? (
+          <Button type="button" variant="outline" className={act} onClick={onLeave}>
+            {t("decisionCards.leaveIt")}
+          </Button>
+        ) : (
+          <LaterButton onPanel={onPanel} />
+        )}
+        <WordsPill
+          label={t("decisionCards.sayWhatYouWant")}
+          begun={begun}
+          onPanel={onPanel}
+          voice={voice}
+        />
       </div>
     </div>
   );
@@ -369,22 +483,35 @@ function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void })
   );
 }
 
-function WritePanel({ onMove, onPanel, onText, text, voice }: DecisionCardFooterProps) {
+function WritePanel(props: DecisionCardFooterProps) {
+  const { card, focusPanel, onMove, onPanel, onText, text, voice } = props;
   const t = useOpenGeniText();
   const input = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const node = input.current;
-    if (!node) return;
+    if (!node || !focusPanel) return;
     node.focus({ preventScroll: true });
     node.setSelectionRange(node.value.length, node.value.length);
+    // Only when it opens.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const words = text.trim();
+  // Nobody approves with a condition in this field that never reaches the
+  // agent: the buttons come back when the words are sent or thrown away.
+  const holds = Boolean(words) && isRequestCard(card);
   const send = () => {
     if (words) onMove({ kind: "answer", answer: "words", text: words });
   };
   return (
     <div className={PANEL}>
-      <PanelHead title={t("decisionCards.sayWhatYouWant")} onClose={() => onPanel("none")} />
+      <PanelHead
+        title={wordsLabel(card, t)}
+        discards={holds}
+        onClose={() => {
+          if (holds) onText("");
+          onPanel("none");
+        }}
+      />
       <div className="flex min-h-12 items-end gap-2 rounded-[24px] border border-og-border-strong pr-1.5 pl-[18px] transition-colors duration-[120ms] focus-within:border-og-accent">
         <textarea
           ref={input}
