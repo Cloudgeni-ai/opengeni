@@ -38,7 +38,7 @@ async fn leave_as(lab: &Lab, id: Id, going: Going) -> Reply {
 }
 
 /// As a wake asks a draining host.
-async fn leave(lab: &Lab, id: Id) -> Reply {
+pub async fn leave(lab: &Lab, id: Id) -> Reply {
     let going = Going {
         awake: false,
         keep_memory: true,
@@ -131,8 +131,9 @@ async fn a_sandbox_made_ready_to_leave_wakes_elsewhere_with_its_programs() {
 
 /// A sandbox its host was told is to leave, and that was woken too often to
 /// be stored, is let go by a wake all the same once that is long enough
-/// ago: it then waits for the upload, no longer than for any hand-off, and
-/// once a wake has taken it back none waits again for as long.
+/// ago, however often it was told since: it then waits for the upload, no
+/// longer than for any hand-off, and once a wake has taken it back none
+/// waits again for as long.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sandbox_never_stored_is_let_go_by_a_wake_now_and_then() {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -146,8 +147,10 @@ async fn a_sandbox_never_stored_is_let_go_by_a_wake_now_and_then() {
         let sandbox = id(4);
         one.create(sandbox, PAUSE_SOON).await;
         one.run(sandbox, &["set kept"]).await;
-        assert_eq!(code(&leave(&one, sandbox).await), Some(ErrorCode::Busy));
-        sleep(within).await;
+        for _ in 0..2 {
+            assert_eq!(code(&leave(&one, sandbox).await), Some(ErrorCode::Busy));
+            sleep(within / 2).await;
+        }
         being_stored(&one, sandbox).await;
 
         // The store takes nothing: a wake cancels it as any hand-off.
@@ -174,31 +177,36 @@ async fn a_sandbox_never_stored_is_let_go_by_a_wake_now_and_then() {
     .expect("the hand-offs end");
 }
 
-/// Once a host is told that it stays, a sandbox it had told to leave is
-/// stored for that no more, also when no copy of it was ever whole: it
-/// sleeps as its rules say. Asked for again, it is stored again.
+/// Once a host is told that it stays, none of the sandboxes it had told to
+/// leave is stored for that any more, also when no copy of it was ever
+/// whole: each sleeps as its rules say. Asked for again, it is stored again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sandbox_of_a_host_that_stays_sleeps_as_its_rules_say_again() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let archives = Arc::new(Semaphore::new(0));
         let one = gated(&archives, |_| {}).await;
-        let sandbox = id(6);
-        one.create(sandbox, PAUSE_SOON).await;
-        one.run(sandbox, &["set kept"]).await;
-        assert_eq!(code(&leave(&one, sandbox).await), Some(ErrorCode::Busy));
-        // The upload never ends, and each wake cancels it.
-        for _ in 0..2 {
-            being_stored(&one, sandbox).await;
-            assert_eq!(one.run(sandbox, &["get"]).await, ["kept"]);
+        let sandboxes = [id(6), id(9)];
+        for sandbox in sandboxes {
+            one.create(sandbox, PAUSE_SOON).await;
+            one.run(sandbox, &["set kept"]).await;
+            assert_eq!(code(&leave(&one, sandbox).await), Some(ErrorCode::Busy));
+            // The upload never ends, and each wake cancels it.
+            for _ in 0..2 {
+                being_stored(&one, sandbox).await;
+                assert_eq!(one.run(sandbox, &["get"]).await, ["kept"]);
+            }
         }
         assert_eq!(one.client.call(&Request::Stay).await.unwrap(), Reply::Done);
-        for _ in 0..3 {
-            assert_eq!(one.run(sandbox, &["get"]).await, ["kept"]);
-            one.wait_level(sandbox, LevelName::Paused).await;
-            sleep(Duration::from_millis(300)).await;
-            let held = one.current(sandbox).await;
-            assert_eq!((held.level, held.step), (LevelName::Paused, None));
+        for sandbox in sandboxes {
+            for _ in 0..3 {
+                assert_eq!(one.run(sandbox, &["get"]).await, ["kept"]);
+                one.wait_level(sandbox, LevelName::Paused).await;
+                sleep(Duration::from_millis(300)).await;
+                let held = one.current(sandbox).await;
+                assert_eq!((held.level, held.step), (LevelName::Paused, None));
+            }
         }
+        let sandbox = sandboxes[0];
         assert_eq!(code(&leave(&one, sandbox).await), Some(ErrorCode::Busy));
         assert_eq!(one.run(sandbox, &["get"]).await, ["kept"]);
         being_stored(&one, sandbox).await;
