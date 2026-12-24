@@ -176,15 +176,23 @@ export async function postDecisionCardInTransaction(
         );
     }
   } else {
-    await tx.insert(decisionCards).values({
-      ...values,
-      id: input.cardId,
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      cardKey: input.key,
-      createdAt: now,
-    });
+    const inserted = await tx
+      .insert(decisionCards)
+      .values({
+        ...values,
+        id: input.cardId,
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        cardKey: input.key,
+        createdAt: now,
+      })
+      .onConflictDoNothing({
+        target: [decisionCards.workspaceId, decisionCards.sessionId, decisionCards.cardKey],
+      })
+      .returning({ id: decisionCards.id });
+    // A call at the same moment posted this key first.
+    if (inserted.length === 0) throw new DecisionCardConflictError("changed", input.cardId);
     await lockDecisionStacks(tx, input.accountId, deciders);
   }
   const first: string[] = [];
@@ -348,21 +356,25 @@ export async function withdrawEarlierRunCards(
   const earlier = await asPerson((tx) =>
     rawRows<{ card_id: string; session_id: string; title: string }>(
       tx,
-      sql`select distinct card.id as card_id, card.session_id, card.title
-        from scheduled_task_runs mine
+      // One row per schedule for this chat: it may have thousands of runs.
+      sql`with mine as (
+          select task_id, max(created_at) as last_at from scheduled_task_runs
+          where workspace_id = ${input.workspaceId}::uuid and session_id = ${input.sessionId}::uuid
+            and trigger_type in ('scheduled', 'manual', 'initial')
+          group by task_id
+        )
+        select distinct card.id as card_id, card.session_id, card.title
+        from mine
         join scheduled_task_runs before
-          on before.workspace_id = mine.workspace_id and before.task_id = mine.task_id
-            and before.created_at < mine.created_at and before.session_id <> mine.session_id
+          on before.workspace_id = ${input.workspaceId}::uuid and before.task_id = mine.task_id
+            and before.created_at < mine.last_at and before.session_id <> ${input.sessionId}::uuid
             and before.trigger_type in ('scheduled', 'manual', 'initial')
         join decision_cards card
           on card.workspace_id = before.workspace_id and card.session_id = before.session_id
             and card.card_key = ${input.key} and card.kind = 'fyi' and card.state = 'waiting'
-        where mine.workspace_id = ${input.workspaceId}::uuid
-          and mine.session_id = ${input.sessionId}::uuid
-          and mine.trigger_type in ('scheduled', 'manual', 'initial')
-          and not exists (select 1 from decision_card_places place
-            where place.workspace_id = card.workspace_id and place.card_id = card.id
-              and place.subject_id <> ${input.subjectId})`,
+        where not exists (select 1 from decision_card_places place
+          where place.workspace_id = card.workspace_id and place.card_id = card.id
+            and place.subject_id <> ${input.subjectId})`,
     ),
   );
   const withdrawn: { cardId: string; sessionId: string; title: string }[] = [];

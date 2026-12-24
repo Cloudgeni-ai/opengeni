@@ -140,6 +140,10 @@ tool search does list them, with a description that points to `decision_card`.
   updates the card; if they have read it, only changed content brings it back. A
   key that belongs to a waiting decision is refused, so news never replaces a
   question.
+- A card has one key in its chat, whoever it asks. In a shared chat, a
+  notification for one person never touches a card that asks someone else under
+  that key: that person gets a notification instead. `decision_card` refuses such
+  an FYI unless `deciders` names who it is for.
 - With urgency `time_sensitive`, with another member as recipient, or while an
   older notification is still open under the key, it sends a notification as
   before. An FYI card never alerts a phone.

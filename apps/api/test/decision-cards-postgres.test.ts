@@ -317,6 +317,13 @@ async function team() {
       );
     /** From here on another attempt has taken the turn over. */
     const replace = () => void (replaced = true);
+    /** The turn that runs was started by this person's message. */
+    const worksFor = async (subjectId: string) =>
+      await shared!.admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        await sql`update session_turns set initiating_human_subject_id = ${subjectId},
+          initiator_subject_id = ${subjectId} where id = ${claimed.turn.id}`;
+      });
     return {
       session,
       workspaceId,
@@ -325,6 +332,7 @@ async function team() {
       notify,
       messages,
       replace,
+      worksFor,
       turnId: claimed.turn.id,
       attemptId,
     };
@@ -1053,6 +1061,89 @@ describe("notify_user in a chat whose cards replace it", () => {
     expect(await stack()).toEqual([
       expect.objectContaining({ title: "Ship?", kind: "decision", revision: 1 }),
     ]);
+  });
+
+  test("in a shared chat, one person's news never lands on another person's card", async () => {
+    const { accountId, ada, bea, agent, answer, stack } = await team();
+    const report = await agent();
+    const titles = async (subjectId: string) =>
+      (await inboxOf(accountId, subjectId)).map((item) => item.title);
+    await report.notify({ title: "Ada's report is ready", key: "report" });
+    await report.worksFor(bea);
+    expect(await report.notify({ title: "Bea's report is ready", key: "report" })).toMatchObject({
+      delivered: true,
+    });
+    expect(await titles(bea)).toEqual(["Bea's report is ready"]);
+    // An urgent one of hers takes nothing back from Ada either.
+    await report.notify({ title: "Bea's failed", key: "report", urgency: "time_sensitive" });
+    expect(await titles(bea)).toEqual(["Bea's failed"]);
+    // The card tool says so instead of asking the wrong person.
+    const fyi = { kind: "fyi", title: "Bea's news" };
+    await expect(report.tool({ action: "post", key: "report", card: fyi })).rejects.toThrow(
+      /report is a card for someone else in this chat/,
+    );
+    const [note, ...others] = await stack();
+    expect(others).toEqual([]);
+    expect(note).toMatchObject({ title: "Ada's report is ready", state: "waiting", revision: 1 });
+    expect(await titles(ada)).toEqual([]);
+    expect(await stack(bea)).toEqual([]);
+    // Ada has read hers; the same words are still news to Bea.
+    expect((await answer(report, note!.id, { answer: "seen" })).status).toBe(200);
+    await report.call("notification_withdraw", { key: "report" });
+    expect(await titles(bea)).toEqual([]);
+    expect(await report.notify({ title: "Ada's report is ready", key: "report" })).toMatchObject({
+      delivered: true,
+    });
+    expect(await titles(bea)).toEqual(["Ada's report is ready"]);
+    // Naming her is how the agent gives her the card itself.
+    await report.tool({
+      action: "post",
+      key: "report",
+      card: { ...fyi, changed: "Bea has her own" },
+      deciders: [bea],
+    });
+    expect((await stack(bea)).map((each) => each.title)).toEqual(["Bea's news"]);
+  });
+
+  test("calls at the same moment with one key all count, on one card", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const all = [1, 2, 3, 4, 5];
+    for (const round of [0, 1]) {
+      const posted = await Promise.all(
+        all.map((n) => release.notify({ title: `${n} of round ${round}`, key: "p" })),
+      );
+      expect(posted.map((each) => each.delivered)).toEqual(all.map(() => true));
+      expect(await stack()).toEqual([
+        expect.objectContaining({ kind: "fyi", state: "waiting", revision: (round + 1) * 5 }),
+      ]);
+    }
+    await Promise.all(
+      all.map((n) =>
+        release.tool({ action: "post", key: "q", card: { ...card("Ship?"), body: `${n}` } }),
+      ),
+    );
+    expect((await stack())[0]).toMatchObject({ title: "Ship?", revision: 5 });
+  });
+
+  test("a chat its schedule has returned to for months still posts at once", async () => {
+    const { accountId, agent, stack } = await team();
+    const daily = await agent();
+    await shared!.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`insert into scheduled_task_runs (account_id, workspace_id, task_id, session_id,
+          trigger_type, status, created_at, producer_key, accepted_execution_snapshot)
+        select ${accountId}, ${daily.workspaceId}, ${crypto.randomUUID()}, ${daily.session.id},
+          'scheduled', 'dispatched', now() - interval '1 year' + n * interval '10 minutes',
+          gen_random_uuid()::text, '{}'::jsonb
+        from generate_series(1, 20000) n`;
+    });
+    await shared!.admin`analyze scheduled_task_runs`;
+    const start = performance.now();
+    await daily.notify({ title: "Today's report", key: "daily" });
+    // It took 24 seconds while every run was compared with every other.
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(await stack()).toHaveLength(1);
   });
 
   test("a teammate is still notified, not given a card of a chat they may not see", async () => {

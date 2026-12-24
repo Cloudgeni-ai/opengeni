@@ -69,19 +69,23 @@ const place = z.union([
   z.object({ after: z.string().uuid() }).strict(),
 ]);
 
+/** How many calls at the same moment with one key are waited out. */
+const AT_ONCE = 16;
+
 /** What `notify_user` and `notification_withdraw` do in a chat whose cards replace them. */
 export type DecisionCardNotices = {
   /**
    * The notification as an FYI card under its key. `still_dismissed`: they
-   * read this card and nothing in it changed, so it stays read.
+   * read this card and nothing in it changed, so it stays read. `not_theirs`:
+   * the chat's card under this key asks someone else, so nothing was posted.
    */
   post: (
     subjectId: string,
     key: string,
     card: z.input<typeof DecisionCardDraft>,
-  ) => Promise<"posted" | "updated" | "still_dismissed">;
-  /** Take back the FYI under this key, if one waits. */
-  withdraw: (key: string) => Promise<void>;
+  ) => Promise<"posted" | "updated" | "still_dismissed" | "not_theirs">;
+  /** Take back the FYI under this key, if one waits; with a person, only when it is theirs alone. */
+  withdraw: (key: string, subjectId?: string) => Promise<void>;
 };
 
 export function registerDecisionCardTool(input: {
@@ -286,7 +290,7 @@ export function registerDecisionCardTool(input: {
       return await explained(async () => {
         switch (args.action) {
           case "post":
-            return json(await post(owner.subjectId, args));
+            return json(await asItIsNow(() => post(owner.subjectId, args)));
           case "withdraw":
             return json(await withdraw(args.key));
           case "list":
@@ -320,6 +324,18 @@ export function registerDecisionCardTool(input: {
         throw new ToolArgumentError(error.message);
       }
       throw error;
+    }
+  }
+
+  /** Calls at the same moment with one key take turns, each on the card as the last one left it. */
+  async function asItIsNow<T>(run: () => Promise<T>): Promise<T> {
+    for (let left = AT_ONCE; ; left -= 1) {
+      try {
+        return await run();
+      } catch (error) {
+        const again = error instanceof DecisionCardConflictError && error.reason === "changed";
+        if (!again || left <= 1) throw error;
+      }
     }
   }
 
@@ -388,6 +404,16 @@ export function registerDecisionCardTool(input: {
     const { key, card: draft } = args;
     if (!key || !draft) throw new ToolArgumentError("post needs key and card");
     const previous = await ownCard(key);
+    if (
+      draft.kind === "fyi" &&
+      previous &&
+      !args.deciders &&
+      !previous.deciders.includes(subjectId)
+    ) {
+      throw new ToolArgumentError(
+        `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key, or name who it is for in deciders.`,
+      );
+    }
     const deciders = args.deciders
       ? (await Promise.all(args.deciders.map((each) => requireMember(deps, grant, each)))).map(
           (member) => member.subjectId,
@@ -645,10 +671,11 @@ export function registerDecisionCardTool(input: {
   };
 
   return {
-    post: (subjectId, key, written) =>
-      explained(async () => {
-        const card = DecisionCardDraft.parse(written);
+    post: (subjectId, key, written) => {
+      const card = DecisionCardDraft.parse(written);
+      const once = async () => {
         const previous = await ownCard(key);
+        if (previous && !onlyFor(previous, subjectId)) return "not_theirs";
         if (previous?.kind === "decision" && previous.state === "waiting") {
           throw new ToolArgumentError(
             `${key} is your decision card, which still waits. Post that card again with decision_card, or use another key.`,
@@ -660,13 +687,21 @@ export function registerDecisionCardTool(input: {
         }
         await post(subjectId, { key, card }, true);
         return previous?.state === "waiting" ? "updated" : "posted";
-      }),
-    withdraw: (key) =>
+      };
+      return explained(() => asItIsNow(once));
+    },
+    withdraw: (key, subjectId) =>
       explained(async () => {
         const card = await ownCard(key);
-        if (card?.kind === "fyi" && card.state === "waiting") await withdraw(key);
+        if (card?.kind !== "fyi" || card.state !== "waiting") return;
+        if (subjectId === undefined || onlyFor(card, subjectId)) await withdraw(key);
       }),
   };
+}
+
+/** Whether the card asks this person and nobody else. */
+function onlyFor(card: Pick<DecisionCardRow, "deciders">, subjectId: string): boolean {
+  return card.deciders.length === 1 && card.deciders[0] === subjectId;
 }
 
 /** A posted card in the shape it was written in, to tell a repeat from a change. */

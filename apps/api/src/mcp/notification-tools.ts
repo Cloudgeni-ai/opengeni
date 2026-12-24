@@ -420,14 +420,21 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         });
         if (!card.success) throw invalidNotification(card.error.issues[0]);
         const outcome = await cards().post(owner.subjectId, resolvedKey, card.data);
-        return json({
-          ok: true,
-          key: resolvedKey,
-          ...(outcome === "still_dismissed"
-            ? { delivered: false, ...undelivered(owner.subjectId, outcome) }
-            : { delivered: true, note: "Posted as an FYI card. Use decision_card for the next." }),
-          updatedInPlace: outcome === "updated",
-        });
+        // In a shared chat the key may hold another person's card. That stays
+        // theirs, and this person is notified as before.
+        if (outcome !== "not_theirs") {
+          return json({
+            ok: true,
+            key: resolvedKey,
+            ...(outcome === "still_dismissed"
+              ? { delivered: false, ...undelivered(owner.subjectId, outcome) }
+              : {
+                  delivered: true,
+                  note: "Posted as an FYI card. Use decision_card for the next.",
+                }),
+            updatedInPlace: outcome === "updated",
+          });
+        }
       }
       const parsed = SessionNotificationPostedPayload.safeParse({
         key: resolvedKey,
@@ -459,7 +466,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         { type: "session.notification.posted", payload },
       ]);
       // It says more now than the FYI card posted under this key before.
-      if (cards && !member) await cards().withdraw(resolvedKey);
+      if (cards && owner && !member) await cards().withdraw(resolvedKey, owner.subjectId);
       // No person owns this session (a key or service started it): Opengeni
       // notifies nobody itself, but an integration subscribed to notifications
       // through a webhook receives it and delivers it. Runs of an ownerless
