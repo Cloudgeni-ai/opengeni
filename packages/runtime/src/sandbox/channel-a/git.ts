@@ -646,16 +646,17 @@ export class ChannelAGit extends ChannelATransfers {
     });
     const commit = log.commits[0] ?? null;
     // Without a loaded commit the ref is bad, and the diff below reports it.
-    const fromRef =
+    // A first commit is pinned by its sha: if the ref moved meanwhile, the
+    // diff from the empty tree would list a later commit's whole repository.
+    const range =
       commit && commit.parents.length === 0
-        ? await this.firstCommitBase(repo, commit.sha)
-        : `${req.ref}^`;
+        ? { fromRef: await this.firstCommitBase(repo, commit.sha), toRef: commit.sha }
+        : { fromRef: `${req.ref}^`, toRef: req.ref };
     const diff = await this.gitDiff({
       path: req.path,
       staged: false,
       includeUntracked: false,
-      fromRef,
-      toRef: req.ref,
+      ...range,
       mergeBase: false,
       pathspec: [],
       contextLines: 3,
@@ -672,7 +673,8 @@ export class ChannelAGit extends ChannelATransfers {
    */
   private async firstCommitBase(repo: string, sha: string): Promise<string> {
     const { stdout, exitCode } = await this.runInConfinedDirectory(repo, {
-      cmd: `git cat-file commit ${shellQuote(sha)} | sed -n -e '/^$/q' -e '/^tree /p' -e '/^parent /p'`,
+      // LC_ALL=C: BSD sed refuses header bytes that are not valid UTF-8.
+      cmd: `git cat-file commit ${shellQuote(sha)} | LC_ALL=C sed -n -e '/^$/q' -e '/^tree /p' -e '/^parent /p'`,
     });
     const header = stdout.split("\n");
     // The pipe hides a failed `git cat-file`; every commit has a tree line.

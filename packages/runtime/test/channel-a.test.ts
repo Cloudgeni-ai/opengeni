@@ -4582,6 +4582,38 @@ describe("P4.4 SandboxChannelAService — Git (real local box)", () => {
     }
   });
 
+  test("git show keeps to the first commit when the ref moves during the read", async () => {
+    const { session } = await makeRepoWithStagedChange();
+    let moved = false;
+    const racing = new Proxy(session as ChannelASession, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target) as unknown;
+        if (typeof value !== "function") return value;
+        if (property !== "exec" && property !== "execCommand") return value.bind(target);
+        return async (args: { cmd: string }) => {
+          const result = await value.call(target, args);
+          if (!moved && args.cmd.includes("git cat-file commit")) {
+            moved = true;
+            runFixtureCommand(session.state.workspaceRootPath, "git commit -q -m second");
+          }
+          return result;
+        };
+      },
+    });
+    const shown = await new SandboxChannelAService({ session: racing }).gitShow({
+      path: "",
+      ref: "HEAD",
+      encoding: "utf8",
+      maxBytesPerFile: 512 * 1024,
+    });
+    expect(moved).toBe(true);
+    expect(shown.commit?.subject).toBe("baseline");
+    // The second commit has four lines.
+    expect(shown.files.map(({ path, additions }) => ({ path, additions }))).toEqual([
+      { path: "file.txt", additions: 3 },
+    ]);
+  });
+
   test("git show says when a shallow clone lacks the commit's parent", async () => {
     const { svc } = await makeRepoWithStagedChange();
     await svc.terminalExec({
