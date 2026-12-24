@@ -147,16 +147,19 @@ export abstract class LazyToolRanking extends LazyToolLookup {
 
   /**
    * Finish a decided search when its call is accepted: name the person's
-   * other connected accounts (once per turn), note tools every request
+   * other connected accounts (once per turn), say which of its tools their
+   * account may not use yet, note tools every request
    * already carries, and record what it loaded and showed for later searches.
    * Loading one account's tools by exact name (after browsing a group, say)
    * names the other accounts too, as a ranked search reaching that account does.
    */
   private commitSearch({ result, query, names }: SearchDecision): GenericSearchMarker {
     const accounts = this.connectedAccountsNotice(result);
+    const missing = this.missingAccessNotice(result);
+    const noted = accounts ? this.withNotice(result, "connectedAccounts", accounts) : result;
     return this.remembered(
       this.withAlreadyAvailable(
-        accounts ? this.withNotice(result, "connectedAccounts", accounts) : result,
+        missing ? this.withNotice(noted, "missingAccess", missing) : noted,
         query,
         names,
       ),

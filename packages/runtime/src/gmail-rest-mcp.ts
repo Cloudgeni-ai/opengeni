@@ -119,6 +119,8 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
   readonly bridge: LocalMcpBridgeDescriptor = GMAIL_REST_MCP_BRIDGE_DESCRIPTOR;
   private readonly fetchImpl: FetchLike;
   private pinnedConnectionId?: string;
+  /** What the account was last read to allow, or undefined when it doesn't say. */
+  private lastGrant?: { scopes: readonly string[]; fixed: boolean } | undefined;
   private readonly requestContext = new AsyncLocalStorage<{
     signal: AbortSignal | undefined;
     mutationSubmitted: boolean;
@@ -144,6 +146,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       throw new GmailRestAuthError("Authentication required for Gmail");
     }
     this.options.onResolvedConnectionId?.(result.connectionId);
+    this.rememberGrant(result);
   }
   async close(): Promise<void> {}
   async invalidateToolsCache(): Promise<void> {}
@@ -154,6 +157,17 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         gmailToolAvailableOnDeployment(tool.name, this.options),
       ),
     );
+  }
+
+  private rememberGrant(result: Extract<ResolveCredentialResult, { status: "ok" }>): void {
+    this.lastGrant = result.grantedScopes
+      ? { scopes: result.grantedScopes, fixed: !!result.proxy }
+      : undefined;
+  }
+
+  missingToolAccess(toolName: string): "can_allow" | "fixed" | undefined {
+    if (!this.lastGrant || !gmailToolScopeNeed(toolName, this.lastGrant.scopes)) return undefined;
+    return this.lastGrant.fixed ? "fixed" : "can_allow";
   }
 
   /** update_draft rewrites the whole draft; its approval reads the draft first with get_draft. */
@@ -1493,6 +1507,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       throw new GmailRestAuthError("Gmail account changed during this tool session");
     }
     this.pinnedConnectionId = result.connectionId;
+    this.rememberGrant(result);
     return result;
   }
 
