@@ -5,10 +5,16 @@ pub(crate) use opengeni_agent_engine::update_drain;
 use opengeni_agent_platform::{transactional_write::TransactionalWrite, Platform, PlatformError};
 use opengeni_agent_proto::v1::{self, control_request::Op, control_response::Result as ResultBody};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use update_drain::{UploadIdentity, WorkReservation};
 
 /// Existing protocol chunk bound (not a host workload policy).
 const CHUNK_BYTES: usize = 512 * 1024;
+
+/// How long an accepted upload may go without any request before its sender
+/// counts as gone. A sender asks again within seconds, so this only ends uploads
+/// whose server stopped midway or whose cancellation never arrived.
+pub const ABANDONED_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// A disjoint operation namespace so query/cancel can route without guessing.
 pub fn is_upload_id(id: &str) -> bool {
@@ -68,6 +74,15 @@ struct Upload {
     reservation: Option<WorkReservation>,
     last: Option<ChunkIdentity>,
     status: v1::OpStatus,
+    /// When the latest request for this upload was served.
+    touched: Instant,
+}
+
+/// What an abandoned upload still held: dropping it removes the staged file and
+/// then lets a waiting update proceed. The removal can block on the filesystem.
+pub struct Abandoned {
+    _staged: Option<Box<dyn TransactionalWrite>>,
+    _reservation: Option<WorkReservation>,
 }
 
 /// Owned by one WorkspaceLink: connection scope AND process instance, never
@@ -166,6 +181,14 @@ impl Uploads {
         connection_live: &dyn Fn() -> bool,
     ) -> v1::ControlResponse {
         let result = self.dispatch(platform, request, connection_live);
+        let operation = match &request.op {
+            Some(Op::WriteChunk(chunk)) => &chunk.op_id,
+            Some(Op::OpQuery(query)) => &query.op_id,
+            _ => &request.request_id,
+        };
+        if let Some(record) = self.records.get_mut(operation) {
+            record.touched = Instant::now();
+        }
         match result {
             Ok(result) => v1::ControlResponse {
                 request_id: request.request_id.clone(),
@@ -273,6 +296,7 @@ impl Uploads {
             begin: Some(start.clone()),
             staged: None,
             reservation: None,
+            touched: Instant::now(),
             last: None,
             status: v1::OpStatus {
                 op_id: id.into(),
@@ -323,6 +347,7 @@ impl Uploads {
             begin: None,
             staged: None,
             reservation: None,
+            touched: Instant::now(),
             last: None,
             status: v1::OpStatus {
                 op_id: id.into(),
@@ -330,15 +355,23 @@ impl Uploads {
             },
         });
         if record.status.state != v1::OpState::Complete as i32 {
-            record.staged = None;
-            record.reservation = None;
-            record.status.state = v1::OpState::Complete as i32;
-            record.status.exit = Some(v1::OpExit {
-                cancelled: true,
-                ..Default::default()
-            });
+            drop(record.end_cancelled());
         }
         Ok(ResultBody::OpStatus(record.status.clone()))
+    }
+
+    /// Ends the uploads nobody has asked about for [`ABANDONED_AFTER`], as if
+    /// they were cancelled. Without this, one whose server died keeps its staged
+    /// file and holds back every agent update until the connection is replaced.
+    pub fn end_abandoned(&mut self, now: Instant) -> Vec<Abandoned> {
+        self.records
+            .values_mut()
+            .filter(|record| {
+                record.staged.is_some()
+                    && now.saturating_duration_since(record.touched) >= ABANDONED_AFTER
+            })
+            .map(Upload::end_cancelled)
+            .collect()
     }
 
     fn chunk(
@@ -429,6 +462,18 @@ impl Uploads {
 }
 
 impl Upload {
+    fn end_cancelled(&mut self) -> Abandoned {
+        self.status.state = v1::OpState::Complete as i32;
+        self.status.exit = Some(v1::OpExit {
+            cancelled: true,
+            ..Default::default()
+        });
+        Abandoned {
+            _staged: self.staged.take(),
+            _reservation: self.reservation.take(),
+        }
+    }
+
     fn fail(&mut self, error: &v1::AgentError) {
         self.staged = None;
         self.reservation = None;
@@ -484,6 +529,48 @@ mod tests {
             }
             assert_eq!(drain.snapshot().unwrap().uploads, 0, "{outcome}");
         }
+    }
+
+    #[test]
+    fn an_upload_its_sender_abandoned_ends_as_cancelled_and_lets_an_update_proceed() {
+        use super::update_drain::UpdateDrain;
+        use std::sync::Arc;
+        let mut rig = Rig::new();
+        let drain = Arc::new(UpdateDrain::default());
+        let begin = request(start(b"synthetic"), 7);
+        let reserved = drain
+            .reserve_work(identity(&begin, "connection-one"))
+            .unwrap();
+        rig.uploads
+            .serve_reserved(&rig.platform, &begin, &|| true, &reserved);
+        drop(reserved);
+        let started = Instant::now();
+        assert!(rig.call(chunk(0, 0, b"syn", false)).error.is_none());
+
+        // Silent for less than that, the upload can still continue.
+        assert!(rig
+            .uploads
+            .end_abandoned(started + ABANDONED_AFTER)
+            .is_empty());
+        assert_eq!(drain.snapshot().unwrap().uploads, 1);
+        assert_eq!(std::fs::read_dir(rig.dir.path()).unwrap().count(), 1);
+
+        // Asking about it counts as its sender still being there.
+        rig.uploads.records.get_mut(ID).unwrap().touched = started;
+        rig.query();
+        assert!(rig
+            .uploads
+            .end_abandoned(started + ABANDONED_AFTER)
+            .is_empty());
+
+        let ended = rig.uploads.end_abandoned(Instant::now() + ABANDONED_AFTER);
+        assert_eq!(ended.len(), 1);
+        drop(ended);
+        assert_eq!(drain.snapshot().unwrap().uploads, 0);
+        assert_eq!(std::fs::read_dir(rig.dir.path()).unwrap().count(), 0);
+        assert!(rig.query().exit.unwrap().cancelled);
+        assert!(rig.call(chunk(1, 3, b"thetic", true)).error.is_some());
+        assert_eq!(std::fs::read_dir(rig.dir.path()).unwrap().count(), 0);
     }
 
     struct Rig {

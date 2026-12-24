@@ -36,6 +36,17 @@ use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// How long one enrollment request may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long polling outlasts failures when the server did not say when its code
+/// expires.
+const UNKNOWN_EXPIRY: Duration = Duration::from_secs(10 * 60);
+
+/// Attempts at the proof that follows an approval.
+const PROOF_ATTEMPTS: u32 = 4;
+const PROOF_RETRY_DELAY: Duration = Duration::from_secs(2);
+
 /// The endpoint paths, appended to the configured API base URL. Kept as
 /// constants beside the wire structs so a path rename is also a one-file change.
 const START_PATH: &str = "/v1/enrollments/device/start";
@@ -124,6 +135,18 @@ pub enum EnrollmentError {
     /// cannot complete enrollment until the deployment provisions it.
     #[error("the control plane's credential issuance is disabled for this deployment")]
     Disabled,
+}
+
+impl EnrollmentError {
+    /// Whether the same request may succeed shortly: the network dropped it, or
+    /// the server was busy, restarting or limiting requests.
+    fn passing(&self) -> bool {
+        match self {
+            Self::Transport(error) => !error.is_builder(),
+            Self::Status { status, .. } => matches!(status, 408 | 429 | 500..=599),
+            _ => false,
+        }
+    }
 }
 
 /// Errors raised while loading or persisting the durable install identity.
@@ -528,6 +551,7 @@ pub async fn enroll(
 ) -> Result<EnrollmentCredentials, EnrollmentError> {
     let client = reqwest::Client::builder()
         .user_agent(concat!("opengeni-agent/", env!("CARGO_PKG_VERSION")))
+        .timeout(REQUEST_TIMEOUT)
         .build()?;
 
     let start = start_device_auth(&client, req, identity).await?;
@@ -566,6 +590,8 @@ async fn start_device_auth(
 /// Polls `POST /enrollments/device/poll` until the flow resolves, honoring the
 /// server's poll interval. (The API rate-limits at the HTTP layer rather than
 /// returning an RFC 8628 `slow_down` state, so there is no in-loop backoff bump.)
+/// A failed poll is not an answer: the person may be approving right now, so
+/// polling goes on through passing failures until the code expires.
 async fn poll_until_resolved(
     client: &reqwest::Client,
     req: &EnrollmentRequest,
@@ -579,19 +605,35 @@ async fn poll_until_resolved(
         "polling for device authorization"
     );
 
+    let expiry = match start.expires_in_seconds {
+        0 => UNKNOWN_EXPIRY,
+        seconds => Duration::from_secs(u64::from(seconds)),
+    };
+    let expires_at = tokio::time::Instant::now() + expiry;
+
     loop {
         tokio::time::sleep(interval).await;
 
         let body = wire::PollRequest {
             device_code: start.device_code.clone(),
         };
-        let resp = client.post(&url).json(&body).send().await?;
-        let poll = parse_json::<wire::PollResponse>(resp, POLL_PATH).await?;
+        let answer = async {
+            let resp = client.post(&url).json(&body).send().await?;
+            parse_json::<wire::PollResponse>(resp, POLL_PATH).await
+        };
+        let poll = match answer.await {
+            Ok(poll) => poll,
+            Err(error) if error.passing() && tokio::time::Instant::now() < expires_at => {
+                tracing::warn!(%error, "could not check the authorization; trying again");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
 
         // The API returns a STRING state enum (`pending`/`authorized`/`denied`/
         // `expired`/`disabled`), NOT the proto's integer. We map it here; the API
-        // has no `slow_down` state (it rate-limits at the HTTP layer → 429, which
-        // surfaces as EnrollmentError::Status before we get here).
+        // has no `slow_down` state (it rate-limits at the HTTP layer → 429, a
+        // passing failure above).
         match poll.state {
             wire::PollState::Authorized => {
                 return poll
@@ -630,6 +672,7 @@ pub async fn exchange_token(
 ) -> Result<EnrollmentCredentials, EnrollmentError> {
     let client = reqwest::Client::builder()
         .user_agent(concat!("opengeni-agent/", env!("CARGO_PKG_VERSION")))
+        .timeout(REQUEST_TIMEOUT)
         .build()?;
 
     let url = join_url(&req.api_base_url, EXCHANGE_PATH);
@@ -656,7 +699,28 @@ pub async fn exchange_token(
 /// Enrollment alone accepts a public key; this existing signed renewal protocol
 /// makes that key usable as verified abuse-detection evidence. Older APIs that
 /// have no renewal endpoint retain their existing enrollment behavior.
+///
+/// The grant is already made and may not be given twice, so a passing failure
+/// here is retried rather than throwing the approval away.
 async fn prove_new_enrollment(
+    api_url: &str,
+    identity: &InstallIdentity,
+    credentials: EnrollmentCredentials,
+) -> Result<EnrollmentCredentials, EnrollmentError> {
+    let mut attempt = 1;
+    loop {
+        match prove_once(api_url, identity, credentials.clone()).await {
+            Err(error) if error.passing() && attempt < PROOF_ATTEMPTS => {
+                tracing::warn!(%error, "could not confirm the enrollment; trying again");
+                attempt += 1;
+                tokio::time::sleep(PROOF_RETRY_DELAY).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+async fn prove_once(
     api_url: &str,
     identity: &InstallIdentity,
     credentials: EnrollmentCredentials,
@@ -949,6 +1013,74 @@ mod wire {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The person is approving on the page while the network or the server has a
+    // bad moment; neither may cancel the installation.
+    #[tokio::test]
+    async fn an_enrollment_survives_passing_failures_but_not_a_refusal() {
+        const RENEW_PATH: &str = "/v1/enrollments/renew";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let request = EnrollmentRequest {
+            api_base_url: format!("http://{}", listener.local_addr().unwrap()),
+            workspace_id: "w".into(),
+            machine_name: "m".into(),
+            offer: EnrollmentOffer {
+                os: Os::Linux,
+                arch: Arch::X8664,
+                offers_display: false,
+                requests_screen_control: false,
+            },
+        };
+        let listener = std::sync::Arc::new(listener);
+        let server = tokio::spawn({
+            let listener = std::sync::Arc::clone(&listener);
+            async move {
+                let start = serde_json::json!({
+                    "deviceCode": "d", "userCode": "u", "verificationUri": "v",
+                    "intervalSeconds": 1, "expiresInSeconds": 600
+                });
+                let granted = serde_json::json!({
+                    "agentId":"a","workspaceId":"w","bearer":"b","natsUrls":[],
+                    "relayUrl":"","relayToken":"","updatePublicKey":"",
+                    "consentedWholeMachine":true,"consentedScreenControl":false
+                });
+                let authorized = serde_json::json!({"state": "authorized", "credentials": granted});
+                let mut paths = Vec::new();
+                for (status, body) in [
+                    ("200 OK", start),
+                    ("502 Bad Gateway", serde_json::json!({})),
+                    ("429 Too Many Requests", serde_json::json!({})),
+                    ("dropped", serde_json::json!({})),
+                    ("200 OK", authorized),
+                    ("503 Service Unavailable", serde_json::json!({})),
+                    ("200 OK", serde_json::json!({"credentials": granted})),
+                    ("401 Unauthorized", serde_json::json!({})),
+                ] {
+                    if status == "dropped" {
+                        drop(listener.accept().await.unwrap());
+                        continue;
+                    }
+                    let (line, _) = serve_once(&listener, status, body.to_string()).await;
+                    paths.push(line.split(' ').nth(1).unwrap().to_owned());
+                }
+                paths
+            }
+        });
+        let identity = InstallIdentity::generate();
+        let credentials = enroll(&request, &identity, |_| {}).await.unwrap();
+        assert_eq!(credentials.agent_id, "a");
+
+        let refused = prove_new_enrollment(&request.api_base_url, &identity, credentials).await;
+        assert!(matches!(
+            refused,
+            Err(EnrollmentError::Status { status: 401, .. })
+        ));
+        assert_eq!(
+            server.await.unwrap(),
+            [START_PATH, POLL_PATH, POLL_PATH, POLL_PATH, RENEW_PATH, RENEW_PATH, RENEW_PATH]
+        );
+    }
 
     #[tokio::test]
     async fn initial_enrollment_proves_key_and_keeps_older_servers_compatible() {
@@ -1296,7 +1428,7 @@ mod tests {
     /// Serves one HTTP request with `status` and `body`, returning the request's
     /// first line and JSON body.
     async fn serve_once(
-        listener: tokio::net::TcpListener,
+        listener: &tokio::net::TcpListener,
         status: &'static str,
         body: String,
     ) -> (String, serde_json::Value) {
@@ -1402,7 +1534,7 @@ mod tests {
         for (status, body, expected) in cases {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/", listener.local_addr().unwrap());
-            let server = tokio::spawn(serve_once(listener, status, body));
+            let server = tokio::spawn(async move { serve_once(&listener, status, body).await });
             let connection = crate::config::StoredConnection::new(
                 &url,
                 crate::config::StoredCredentials::from_proto(

@@ -1268,6 +1268,12 @@ describe("personal GitHub OAuth settings", () => {
         () => getSettings(),
       ).githubPersonalAllRepositoriesEnabled,
     ).toBe(true);
+    expect(withEnv({}, () => getSettings()).githubPersonalPartialAccessEnabled).toBe(false);
+    expect(
+      withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED: "true" }, () =>
+        getSettings(),
+      ).githubPersonalPartialAccessEnabled,
+    ).toBe(true);
     expect(withEnv(enabled, () => getSettings())).toMatchObject({
       githubRestMcpEnabled: true,
       githubPersonalOauthEnabled: true,

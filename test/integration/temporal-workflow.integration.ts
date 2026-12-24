@@ -9,6 +9,8 @@ import {
   CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES,
   createTurnWorkerTuner,
 } from "../../apps/worker/src/concurrency";
+import { documentIndexRoundWorkflowId } from "../../apps/worker/src/document-index-contract";
+import { createWorkerWorkflowStarts } from "../../apps/worker/src/workflow-starts";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
 import { CAPACITY_WAIT_RUN_HISTORY_EVENTS } from "../../apps/worker/src/workflows/session";
 import { preClaimAdmissionFailure } from "../../apps/worker/src/activities/agent-turn/errors/pre-claim";
@@ -3305,6 +3307,62 @@ describe("Temporal workflow integration", () => {
           },
         ]);
         expect(result).toMatchObject({ id: "document-1", status: "ready" });
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
+  test(
+    "a waiting document's next round runs once, on the unchanged document workflow",
+    async () => {
+      const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+      const scope = workflowScope();
+      const client = sessionClient(connection);
+      const starts = createWorkerWorkflowStarts(
+        { temporalTaskQueue: taskQueue },
+        client.workflow as never,
+      );
+      const input = { ...scope, documentId: crypto.randomUUID() };
+      const workflowId = `document-index-${input.documentId}-${crypto.randomUUID()}`;
+      const next = {
+        workspaceId: scope.workspaceId,
+        workflowId: documentIndexRoundWorkflowId(workflowId, 1),
+        delayMs: 500,
+        input: { ...input, wait: { round: 1, reads: 1, large: true } },
+      };
+      const calls: unknown[] = [];
+      const answers: string[] = [];
+      const worker = await jobWorker(nativeConnection, taskQueue, {
+        indexDocument: async (received: { wait?: unknown }) => {
+          calls.push(received);
+          if (received.wait) return { status: "ready" };
+          // An attempt whose answer was lost starts the same round again.
+          answers.push(await starts.startDocumentIndexRound(next));
+          answers.push(await starts.startDocumentIndexRound(next));
+          return { status: "queued" };
+        },
+        runAgentTurn: async () => ({ status: "idle" }),
+        failSessionAttempt: async () => undefined,
+        settleSessionInterruptions: async () => ({ action: "continue" as const }),
+      });
+      const run = worker.run();
+      try {
+        const handle = await client.workflow.start("documentIndexWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [input],
+        });
+        expect(await handle.result()).toMatchObject({ status: "queued" });
+        expect(await client.workflow.getHandle(next.workflowId).result()).toMatchObject({
+          status: "ready",
+        });
+        // Also after the round has ended.
+        answers.push(await starts.startDocumentIndexRound(next));
+        expect(answers).toEqual(["started", "already_running", "already_running"]);
+        expect(calls).toEqual([input, next.input]);
       } finally {
         worker.shutdown();
         await run;

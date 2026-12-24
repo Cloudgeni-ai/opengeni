@@ -406,9 +406,10 @@ async function disconnectVaultConnection(
   const context = vaultContextFor(authorization, workspaceId);
   return deps.db.transaction(async (tx) => {
     const linkedVaults = async () =>
-      (await listVaultsForSubject(tx, context, { workspaceId })).filter(
-        (row) => row.providerConnectionId === connection.id,
-      );
+      (await listVaultsForSubject(tx, context, { workspaceId }))
+        .filter((row) => row.providerConnectionId === connection.id)
+        // A write locks a connection's vaults by id (set_vault_sync_status): the same order here.
+        .sort((a, b) => (a.id < b.id ? -1 : 1));
     const unlinkedVaultIds: string[] = [];
     for (const row of await linkedVaults()) {
       await deleteVault(tx, context, {
@@ -1273,6 +1274,7 @@ export function registerVaultProviderRoutes(
           currentCredentials: loaded.currentCredentials,
           pendingCredentials: loaded.pendingCredentials,
           isNew: false,
+          reconnected: true,
         });
         return c.json(result.body, result.status);
       } catch (error) {
@@ -1432,6 +1434,8 @@ export function registerVaultProviderRoutes(
     currentCredentials: StoredVaultProviderCredentials | null;
     pendingCredentials?: StoredVaultProviderCredentials | null;
     isNew: boolean;
+    /** A person connected it again, possibly with the same credentials. */
+    reconnected?: boolean;
   }): Promise<{ body: InstallVaultProviderResponse; status: 200 | 201 | 202 }> {
     const { authorization, workspaceId } = input;
     const { grant } = authorization;
@@ -1465,8 +1469,11 @@ export function registerVaultProviderRoutes(
       const nextStatus = pending ? connection.status : ("active" as const);
       const previousDetails = externalVaultConnectionDetails(connection.metadata);
       // A read-only verification must not invalidate in-flight provider calls.
-      // Actual credential, status or capability changes still advance the fence.
+      // Actual credential, status or capability changes still advance the fence,
+      // and so does connecting again: every process then drops what the
+      // provider refused to the version before.
       const generationChanged =
+        (input.reconnected === true && ready !== undefined) ||
         !isDeepStrictEqual(nextBundle, storedBundle) ||
         nextStatus !== connection.status ||
         !isDeepStrictEqual(previousDetails?.operations, nextMetadata.operations);

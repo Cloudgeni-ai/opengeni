@@ -196,14 +196,10 @@ export class BitwardenHttp {
       const body = await readBounded(response, options.maxBytes ?? SMALL_RESPONSE_BYTES);
       return { status: response.status, headers: response.headers, body };
     } catch (error) {
-      if (error instanceof VaultProviderError) throw error;
+      // An answer too large to read says nothing about whether a write was applied.
+      if (error instanceof VaultProviderError && !(options.write && sent)) throw error;
       if (options.signal?.aborted && !timedOut) options.signal.throwIfAborted();
-      if (options.write) {
-        throw new VaultProviderError(
-          "provider_outcome_unknown",
-          `Bitwarden did not confirm ${options.what}${sent ? "" : " (the request may not have been sent)"}; check the item before trying again`,
-        );
-      }
+      if (options.write) throw unconfirmedWrite(options.what, sent);
       throw new VaultProviderError(
         "provider_unavailable",
         timedOut
@@ -495,6 +491,14 @@ async function readBounded(response: Response, maxBytes: number): Promise<Uint8A
   return out;
 }
 
+/** A write whose answer never came or can't be read: it may have been applied. */
+export function unconfirmedWrite(what: string, sent = true): VaultProviderError {
+  return new VaultProviderError(
+    "provider_outcome_unknown",
+    `Bitwarden did not confirm ${what}${sent ? "" : " (the request may not have been sent)"}; check the item before trying again`,
+  );
+}
+
 function tooLarge(): VaultProviderError {
   return new VaultProviderError(
     "provider_inventory_incomplete",
@@ -518,9 +522,15 @@ function parseJson(body: Uint8Array, what: string): unknown {
   return value;
 }
 
+/** The longest a 429 is honored, whatever its `Retry-After` says. */
+const MAX_RETRY_AFTER_MS = 60 * 60_000;
+
 export function rateLimited(headers: Headers, what: string): VaultProviderError {
   const seconds = Number(headers.get("retry-after"));
-  const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : 60_000;
+  const retryAfterMs =
+    Number.isFinite(seconds) && seconds > 0
+      ? Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS)
+      : 60_000;
   return new VaultProviderError(
     "provider_rate_limited",
     `Bitwarden is limiting requests (${what}); try again shortly`,

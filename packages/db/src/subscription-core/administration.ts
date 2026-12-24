@@ -35,6 +35,7 @@ import {
   subscriptionConnectionEffectiveStatus,
 } from "../subscription-core-repository";
 import { organizationAdministeredConnection, type SubscriptionCoreAccessAudit } from "./access";
+import { knowsSubscriptionRefreshLeases } from "./refresh-lease";
 import { auditSubscriptionCoreEnabledChange } from "./access-audit";
 import { SubscriptionCoreError } from "./errors";
 import {
@@ -785,8 +786,8 @@ async function visibleSharedConnection(
   if (!connectionId) return null;
   // Management must not accept a stale primary/allocator target after removal.
   // Use the same lifecycle order as disconnect before reading its current row.
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(
-    ${`subscription-refresh:${connectionId}`}, 0))`);
+  await tx.execute(sql`select ${knowsSubscriptionRefreshLeases}, pg_advisory_xact_lock(
+    hashtextextended(${`subscription-refresh:${connectionId}`}, 0))`);
   const [row] = await rawRows<{
     allocator_enabled: boolean;
     allocator_version: number | string;

@@ -46,8 +46,13 @@ export type RefreshLeaseClaim<Lease, Refusal> =
 export type RefreshLeaseSteps<Lease, Refusal, Exchanged> = {
   /** `failuresBefore`: the failures counted when this request first had to wait. */
   claim: (failuresBefore: number | undefined) => Promise<RefreshLeaseClaim<Lease, Refusal>>;
-  /** The provider call. Runs outside any transaction and must stop on `signal`. */
-  exchange: (lease: Lease, signal: AbortSignal) => Promise<Exchanged>;
+  /**
+   * The provider call. Runs outside any transaction and must stop on `signal`.
+   * With more than one request, call `beforeSend` right before each: it throws
+   * once the deadline has passed, also when this process was frozen and
+   * `signal` had no chance to abort yet.
+   */
+  exchange: (lease: Lease, signal: AbortSignal, beforeSend: () => void) => Promise<Exchanged>;
   /** Extends the claim by REFRESH_LEASE_MS; false once the row no longer carries it. */
   renew: (lease: Lease) => Promise<boolean>;
   /** Stores the answer only while the row still carries `lease`; says whether it did. */
@@ -116,7 +121,7 @@ async function settle<Lease, Refusal, Exchanged>(
   const keeper = keepLease(() => steps.renew(lease), startedAt);
   let exchanged: Exchanged;
   try {
-    exchanged = await steps.exchange(lease, keeper.signal);
+    exchanged = await steps.exchange(lease, keeper.signal, keeper.beforeSend);
   } catch (error) {
     await release("failed");
     throw error;
@@ -170,6 +175,10 @@ function keepLease(renew: () => Promise<boolean>, claimedAt: number) {
   const timer = setInterval(tick, KEEP_TICK_MS);
   return {
     signal: abort.signal,
+    beforeSend: () => {
+      tick();
+      abort.signal.throwIfAborted();
+    },
     stop: () => clearInterval(timer),
     runsOutAt: () => confirmedAt + REFRESH_LEASE_MS,
   };

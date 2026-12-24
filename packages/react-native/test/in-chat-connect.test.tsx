@@ -773,19 +773,176 @@ function connectRequest(): AuthNeededItem {
   } as Partial<AuthNeededItem>);
 }
 
-function ConnectHarness({ client, item }: { client: unknown; item: AuthNeededItem }) {
+const noBrowser = async () => undefined;
+
+function ConnectHarness({
+  client,
+  item,
+  openAuthSession = noBrowser,
+}: {
+  client: unknown;
+  item: AuthNeededItem;
+  openAuthSession?: (url: string) => Promise<unknown>;
+}) {
   const render = useNativeInChatConnect({
     client: client as never,
     workspaceId: "workspace",
     sessionId: "session",
     items: [item],
     options: {
-      browser: { openAuthSession: async () => undefined },
+      browser: { openAuthSession },
       returnUrl: "https://console.example/return",
     },
   });
   return <>{render?.(item)}</>;
 }
+
+const COMPOSE = "https://www.googleapis.com/auth/gmail.compose";
+
+/**
+ * What the server answers for a Google account that lives in another
+ * workspace than the chat: its details step asks for nothing, and the
+ * sign-in link comes once the attempt is continued.
+ */
+function googleStepUp(end: "allowed" | "closed" | "declined" | "unknown") {
+  const calls: string[] = [];
+  const begins: unknown[] = [];
+  const account = {
+    id: "conn-1",
+    providerId: "gmail",
+    ownership: "personal",
+    label: "kari@example.com",
+    version: 1,
+    status: "connected",
+  };
+  let done = false;
+  const answer = (revision: number, overrides: Partial<ConnectAttempt>) =>
+    ({
+      id: "attempt-1",
+      workspaceId: "home",
+      providerId: "gmail",
+      ownership: "personal",
+      revision,
+      state: "authorizing",
+      credentialsCommitted: false,
+      integrationInstalled: false,
+      completionRequirement: "connection",
+      nextAction: { type: "authorize", url: "https://accounts.google.com/o/oauth2/v2/auth?x=1" },
+      expiresAt: "2030-01-01T00:00:00.000Z",
+      requestedScopes: [COMPOSE],
+      ...overrides,
+    }) as ConnectAttempt;
+  const transport = {
+    accounts: async (workspaceId: string) =>
+      workspaceId === "home" && end !== "unknown" ? [account] : [],
+    pending: async () => [],
+    begin: async (workspaceId: string, input: unknown) => {
+      calls.push(`begin:${workspaceId}`);
+      begins.push(input);
+      return answer(1, {
+        state: "credential_input",
+        nextAction: { type: "credentials", fields: [] },
+        account: { ...account, status: "auth_needed" } as NonNullable<ConnectAttempt["account"]>,
+      });
+    },
+    advance: async (workspaceId: string) => {
+      calls.push(`advance:${workspaceId}`);
+      return answer(2, {});
+    },
+    get: async () =>
+      done && end === "allowed"
+        ? answer(3, { state: "complete", nextAction: { type: "none" } })
+        : done && end === "declined"
+          ? answer(3, { state: "failed", nextAction: { type: "none" } })
+          : answer(2, {}),
+    cancel: async (workspaceId: string) => {
+      calls.push(`cancel:${workspaceId}`);
+      return answer(3, { state: "cancelled", nextAction: { type: "none" } });
+    },
+  } as unknown as ConnectTransport;
+  const client = {
+    getClientConfig: async () => ({ chatConnections: true }),
+    connectTransport: () => transport,
+    listOwnConnectionAccounts: async () => [
+      { id: "conn-1", workspaceId: "home", subjectId: "person" },
+    ],
+    continueAfterCapabilitySetup: async (
+      workspaceId: string,
+      sessionId: string,
+      input: { connectionId: string },
+    ) => {
+      calls.push(`continue:${workspaceId}:${sessionId}:${input.connectionId}`);
+    },
+  };
+  const openAuthSession = async (url: string) => {
+    calls.push(`open:${url}`);
+    done = true;
+  };
+  return { client, calls, begins, openAuthSession };
+}
+
+describe("native request for more access", () => {
+  const request = () =>
+    authItem({
+      reason: "insufficient_scope",
+      providerDomain: "gmailmcp.googleapis.com",
+      connectionId: "conn-1",
+      scopes: [COMPOSE],
+    });
+  async function press(h: ReturnType<typeof googleStepUp>) {
+    mounted = await renderComponent(
+      <ConnectHarness client={h.client} item={request()} openAuthSession={h.openAuthSession} />,
+    );
+    await flush();
+    expect(mounted.container.textContent).toContain(
+      "Allow Opengeni to write and send email from your Gmail",
+    );
+    await act(async () => buttonNamed("Allow in Google")!.click());
+    for (let pass = 0; pass < 60 && buttonNamed("Waiting for Google…"); pass += 1)
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  }
+
+  test("one press opens Google for an account from another workspace, and the agent carries on", async () => {
+    const h = googleStepUp("allowed");
+    await press(h);
+    expect(h.calls).toEqual([
+      "begin:home",
+      "advance:home",
+      "open:https://accounts.google.com/o/oauth2/v2/auth?x=1",
+      "continue:workspace:session:conn-1",
+    ]);
+    // The sign-in browser closes on the page that hands back to the app.
+    expect(h.begins).toEqual([
+      expect.objectContaining({
+        returnUrl: "https://console.example/return",
+        reconnectAccountId: "conn-1",
+        requestedScopes: [COMPOSE],
+      }),
+    ]);
+    expect(h.begins[0]).not.toHaveProperty("finishInPopup");
+    expect(mounted!.container.textContent).toContain("Allowed");
+    expect(buttonLabels()).toEqual([]);
+  });
+
+  for (const end of ["closed", "declined"] as const)
+    test(`${end} without allowing: the card says so and can be pressed again`, async () => {
+      const h = googleStepUp(end);
+      await press(h);
+      expect(mounted!.container.textContent).toContain(
+        "Google didn't give Opengeni the access, so nothing was done. You can try again.",
+      );
+      expect(buttonNamed("Allow in Google")).toBeDefined();
+      expect(h.calls.some((call) => call.startsWith("continue"))).toBe(false);
+    });
+
+  test("an account the phone can't ask for says where to do it", async () => {
+    const h = googleStepUp("unknown");
+    await press(h);
+    expect(mounted!.container.textContent).toContain(
+      "This access can't be allowed here. Open the chat on a computer to allow it.",
+    );
+  });
+});
 
 describe("native in-chat connect requests", () => {
   test("a failed read of the person's access offers a retry, not a dead end", async () => {
