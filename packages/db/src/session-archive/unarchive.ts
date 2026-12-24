@@ -122,7 +122,8 @@ export async function unarchiveSession(
         if (live.length > 0) {
           await tx
             .update(schema.sessions)
-            .set({ archivedAt: null, archiveRequestedBy: null })
+            // Not idle again until a whole idle period from now, as after Undo.
+            .set({ archivedAt: null, archiveRequestedBy: null, contentRestoreRequestedAt: now })
             .where(
               and(
                 eq(schema.sessions.workspaceId, scope.workspaceId),

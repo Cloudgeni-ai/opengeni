@@ -199,9 +199,9 @@ export const sessions = pgTable(
     /** Who archived the chat; null when the idle archiver did. */
     archiveRequestedBy: text("archive_requested_by"),
     /**
-     * When someone last asked to restore the chat's stored content (migration
-     * 1261). A stored chat with this set is waiting to be restored; once live
-     * again it marks the restore, which counts as activity for the idle period.
+     * When someone last brought the archived chat back (migration 1261). A
+     * stored chat with this set is waiting to be restored; on a live chat it
+     * marks the Undo or restore, which counts as activity for the idle period.
      */
     contentRestoreRequestedAt: timestamp("content_restore_requested_at", { withTimezone: true }),
     resources: jsonb("resources").$type<unknown[]>().notNull().default([]),

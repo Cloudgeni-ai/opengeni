@@ -33,12 +33,14 @@ import {
   readSessionArchiveTranscriptEvents,
   readSessionEventStorageGapEnd,
   requestSessionArchive,
+  SESSION_ARCHIVE_STORE_AFTER_SECONDS,
   SessionArchiveBlockedError,
   sessionArchiveExportSql,
   sessionArchiveTranscriptEvent,
   setSessionKeepLive,
   submitHumanPromptInTransaction,
   unarchiveSession,
+  undoSessionArchive,
   updateWorkspaceSettings,
   withRlsContext,
   withWorkspaceSessionActivityRls,
@@ -575,6 +577,82 @@ describe("idle-session archive lifecycle", () => {
     expect(await unarchiveSession(client.db, scope)).toMatchObject({ outcome: "undone" });
     await archivedAgo(20);
     expect(await taken(scope)).toEqual({ listed: true, rechecked: true });
+  });
+
+  test("storing never starts while Undo is still accepted", async () => {
+    const { scope, subjectId } = await idleSession();
+    // Within the last second Undo accepts. Asked again when a slow database
+    // let that second pass before it answered.
+    const undoLeftMs = 900;
+    let archivedAt: Date;
+    let answer: Awaited<ReturnType<typeof taken>>;
+    do {
+      const now = new Date();
+      archivedAt = new Date(
+        now.getTime() - SESSION_ARCHIVE_STORE_AFTER_SECONDS * 1_000 + undoLeftMs,
+      );
+      await backdoor(
+        (sql) => sql`update sessions set archived_at = null where id = ${scope.sessionId}`,
+      );
+      await requestSessionArchive(client.db, { ...scope, subjectId }, archivedAt);
+      answer = await taken(scope);
+    } while (Date.now() - archivedAt.getTime() >= SESSION_ARCHIVE_STORE_AFTER_SECONDS * 1_000);
+    expect(answer).toEqual({ listed: false, rechecked: false });
+    const lastMoment = new Date(archivedAt.getTime() + SESSION_ARCHIVE_STORE_AFTER_SECONDS * 1_000);
+    expect(await undoSessionArchive(client.db, scope, lastMoment)).toBe(true);
+  });
+
+  test("an old chat brought back by Undo or Restore stays live for a whole idle period", async () => {
+    for (const [archivedAgoMs, outcome] of [
+      [2_000, "undone"],
+      [60_000, "restored"],
+    ] as const) {
+      const { scope, subjectId } = await idleSession();
+      expect(await taken(scope)).toEqual({ listed: true, rechecked: true });
+      await requestSessionArchive(
+        client.db,
+        { ...scope, subjectId },
+        new Date(Date.now() - archivedAgoMs),
+      );
+      expect(await unarchiveSession(client.db, scope)).toMatchObject({ outcome });
+      expect(await taken(scope)).toEqual({ listed: false, rechecked: false });
+      // Left alone for another idle period, it is archived as any other chat.
+      await backdoor(
+        (sql) => sql`update sessions
+          set content_restore_requested_at = content_restore_requested_at - interval '45 days'
+          where id = ${scope.sessionId}`,
+      );
+      expect(await taken(scope)).toEqual({ listed: true, rechecked: true });
+    }
+  });
+
+  test("the refusal names an untitled chat by its first message, also one with unusual characters", async () => {
+    const { scope, subjectId } = await idleSession();
+    // PostgreSQL text holds no NUL, so each is stored as a longer escape: the
+    // first words lie past the part that is read of an ordinary message.
+    const message = `${"\0".repeat(1_000)}Plan the spring newsletter\n${"Details. ".repeat(2_000)}`;
+    const child = await createSession(client.db, {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      initialMessage: message,
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      parentSessionId: scope.sessionId,
+    });
+    await setSessionKeepLive(client.db, { ...scope, sessionId: child.id, keepLive: true });
+    const refusal = await requestSessionArchive(client.db, { ...scope, subjectId }).catch(
+      (error: unknown) => error,
+    );
+    expect(refusal).toBeInstanceOf(SessionArchiveBlockedError);
+    expect((refusal as SessionArchiveBlockedError).blockers).toContainEqual({
+      kind: "keep_live",
+      sessionId: child.id,
+      title: "Plan the spring newsletter",
+    });
   });
 
   test("chats people archived are listed before idle ones, however old those are", async () => {

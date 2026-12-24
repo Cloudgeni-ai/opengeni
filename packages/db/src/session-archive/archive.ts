@@ -318,7 +318,9 @@ export async function undoSessionArchive(
         // Only what this Archive marked: a sub-chat stored on its own stays so.
         await tx
           .update(schema.sessions)
-          .set({ archivedAt: null, archiveRequestedBy: null })
+          // Asked for now, so an old chat counts as used now: the idle archiver
+          // leaves it live for a whole idle period.
+          .set({ archivedAt: null, archiveRequestedBy: null, contentRestoreRequestedAt: now })
           .where(
             and(
               eq(schema.sessions.workspaceId, scope.workspaceId),

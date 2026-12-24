@@ -583,10 +583,11 @@ root's) come back:
 The restore transaction queues the old bundle and transcript for deletion
 after 35 days (840 hours). An earlier [database backup](backups.md#archived-chats-need-object-storage)
 can still name them. A later Archive uses new keys and does not reset the
-earlier deadline. A restored chat counts as active for the idle period, so
-the idle archiver does not take
-it back on its next pass. If the workflow is lost, the maintenance pass
-finishes any restore requested more than five minutes earlier.
+earlier deadline. A chat brought back, whether by Undo, before it was stored
+or from storage, counts as active for the idle period from then on
+(`content_restore_requested_at`), so the idle archiver does not take it back
+on its next pass. If the workflow is lost, the maintenance pass finishes any
+restore requested more than five minutes earlier.
 
 A restored chat takes new messages again. Stopping an archived chat's work is
 a Cancel with the reason `Archived`, which leaves the chat and its sub-chats
