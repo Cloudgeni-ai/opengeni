@@ -5,11 +5,11 @@ use super::packs::noise;
 use super::*;
 use crate::observe::notes::{self, Notes};
 
-const BLOCK: usize = 4096;
+pub(super) const BLOCK: usize = 4096;
 
 /// A directory for disks, where they can share extents if the tests are
 /// given such a place, and whether they can there.
-fn disks() -> (tempfile::TempDir, bool) {
+pub(super) fn disks() -> (tempfile::TempDir, bool) {
     let given = std::env::var_os("COMPUTE_TEST_SHARED_EXTENTS_DIR");
     let dir = given
         .as_ref()
@@ -20,7 +20,7 @@ fn disks() -> (tempfile::TempDir, bool) {
     (dir, shares)
 }
 
-fn moved(notes: &Notes, what: &str) -> u64 {
+pub(super) fn moved(notes: &Notes, what: &str) -> u64 {
     let found = notes.bytes.iter().find(|(known, _)| *known == what);
     found.map_or(0, |(_, bytes)| *bytes)
 }

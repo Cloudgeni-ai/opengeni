@@ -102,6 +102,7 @@ const FIRST_PARTY_ACTION_LABELS: Partial<Record<FirstPartyMcpToolName, string>> 
   session_links_remove: "Remove a link",
   notify_user: "Notify you",
   call_user: "Call you",
+  decision_card: "Ask you with a decision card",
   notification_withdraw: "Withdraw a notification",
   inbox_tidy: "Tidy your inbox",
   set_other_session_title: "Rename another session",

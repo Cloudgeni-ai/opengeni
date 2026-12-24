@@ -5,6 +5,7 @@ import {
 } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import type { PrivateSubjectId } from "../private-subject";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
 import { getInboundEvents } from "./inbound-events";
@@ -198,7 +199,7 @@ export async function scheduledTaskRunOwnerOnly(
  */
 export function eventSummariesForReader(
   events: readonly InboundEventSummary[],
-  reader: { ownerSubjectId: string | null; readerSubjectId: string | null },
+  reader: { ownerSubjectId: string | null; readerSubjectId: PrivateSubjectId | null },
 ): InboundEventSummary[] {
   const owner = reader.ownerSubjectId !== null && reader.readerSubjectId === reader.ownerSubjectId;
   if (owner) return [...events];

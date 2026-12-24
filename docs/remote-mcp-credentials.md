@@ -356,7 +356,7 @@ integration).
   when both have one, else the email), at most 100. One token's refusal
   doesn't prove the grant ended (a password change, the per-client token cap
   or an unused token's expiry ends only that token), so the broker then
-  refreshes each one with its own token under its own refresh lock and
+  refreshes each one with its own token under its own refresh lease and
   version check, detached from the failing request. Only a connection whose
   own refresh is refused moves to `needs_reauth`, through the normal path
   (provider adapter, or the generic transition with
@@ -581,7 +581,7 @@ the server-written `connections.oauth_client` column
   secret, or to a `tokenEndpoint` written into metadata, and the next release
   that knows the binding refreshes it normally. A new sign-in carries no
   client ID or token endpoint over from the connection's metadata. Every refresh reads the app's current
-  secret and auth method under the refresh lock, so an administrator's
+  secret and auth method under the refresh lease, so an administrator's
   rotation takes effect without a new sign-in. Refresh fails closed, before
   any request, once the app is removed (even if it is set up again, which
   gives it a new generation) or names a different client ID or token

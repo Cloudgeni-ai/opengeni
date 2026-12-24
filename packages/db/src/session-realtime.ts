@@ -337,7 +337,10 @@ async function endWithEvent(
   row: RealtimeRow,
   reason: SessionRealtimeEndReason,
   now: Date,
-  owner: Pick<EndSessionRealtimeInput, "ownerSubjectLabel" | "appActionGrant"> = {},
+  owner: Pick<EndSessionRealtimeInput, "ownerSubjectLabel" | "appActionGrant"> & {
+    /** Without a request, whether the hand-off keeps the call's own access; default true. */
+    inheritAppActionGrant?: boolean;
+  } = {},
 ): Promise<{
   mode: SessionRealtimeMode;
   eventId: string;
@@ -376,7 +379,7 @@ async function endWithEvent(
     ownerSubjectId: ended.ownerSubjectId,
     ownerSubjectLabel: owner.ownerSubjectLabel,
     appActionGrant: owner.appActionGrant,
-    inheritAppActionGrant: reason !== "authority_revoked",
+    inheritAppActionGrant: owner.inheritAppActionGrant ?? true,
     now,
   });
   const workflowWakeRevision = await registerNormalModeWake(db, session, `realtime_${reason}`);
@@ -1020,7 +1023,8 @@ export async function settleExpiredSessionRealtimeInTransaction(
 /**
  * End the chat's voice session because the chat became Only me: whoever
  * started it, its delegations and account bindings stop applying. An
- * already-expired lease ends as `lease_expired`, exactly as it would lazily.
+ * already-expired lease ends as `lease_expired`, exactly as it would lazily,
+ * but its hand-off gets no app-action access either.
  * Callers hold the session-event write locks.
  */
 export async function endSessionRealtimeForPrivateTransitionInTransaction(
@@ -1042,6 +1046,7 @@ export async function endSessionRealtimeForPrivateTransitionInTransaction(
     row,
     row.leaseExpiresAt <= now ? "lease_expired" : "authority_revoked",
     now,
+    { inheritAppActionGrant: false },
   );
   return { eventId: ended.eventId, workflowWakeRevision: ended.workflowWakeRevision };
 }

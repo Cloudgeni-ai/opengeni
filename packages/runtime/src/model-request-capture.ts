@@ -36,11 +36,11 @@ const pendingPrefixCaptures = new WeakMap<ModelRequestCapture, { request: ModelR
 export type ModelCallAdmissionPoint = "model_entry" | "transport";
 
 /**
- * A Responses request the provider bills but whose usage never reaches the
- * run's events. One the provider ended as `failed` or `incomplete` reports
- * its usage, but the Agents SDK throws before its `response_done`; `response`
- * is the provider's own terminal response (id, status and usage), read with
- * `modelResponseUsageFromResponse`. An interrupted one reports none.
+ * A model request the provider bills but whose usage never reaches the run's
+ * events, because it fails before its `response_done`. `response` holds the
+ * response id and the usage the provider reported, read with
+ * `modelResponseUsageFromResponse`: final for `failed` and `incomplete`,
+ * partial or absent for `interrupted`.
  */
 export type UnsuccessfulModelResponse =
   | {
@@ -51,8 +51,8 @@ export type UnsuccessfulModelResponse =
       /**
        * The provider created the response, but its stream ended before a
        * terminal event: the caller cancelled it, the connection was lost or
-       * the stream failed. The provider bills what it processed but reported
-       * no usage, so the host can only estimate it. A request that ended
+       * the stream failed. The provider bills what it processed but did not
+       * report all of it, so the host estimates the rest. A request that ended
        * before the provider created its response is not reported. A Steer's
        * preemption is not reported here: its response ends with a preempted
        * `response_done`.
@@ -60,8 +60,13 @@ export type UnsuccessfulModelResponse =
       status: "interrupted";
       /** The provider's response id, from the stream's first event. */
       responseId: string;
-      /** Output text the provider streamed before the end, for an estimate. */
+      /** Streamed output that `response` does not count, for an estimate. */
       streamedText: string;
+      /**
+       * Usage the provider reported before the end, if any: Claude reports a
+       * request's input when it starts. Without it the input is estimated too.
+       */
+      response?: unknown;
     };
 
 /** Awaited producer-side authority, separate from observational request capture. */

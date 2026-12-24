@@ -14,7 +14,7 @@
     "preview:check": "bun src/visual-check.ts"
   },
   "dependencies": {
-    "@opengeni/sdk": "1.1.0",
+    "@opengeni/sdk": "6.48.0",
     "vue": "3.5.43"
   },
   "devDependencies": {

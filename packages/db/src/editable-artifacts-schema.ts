@@ -123,7 +123,7 @@ export const editableArtifacts = pgTable(
     /**
      * Who can open it: the whole workspace, or only its owner ("Only me"),
      * like a chat or a Site. Enforced by
-     * `opengeni_private.authorize_editable_artifact_actor` (migration 1160).
+     * `opengeni_private.authorize_editable_artifact_actor` (migration 2126).
      */
     visibility: text("visibility", { enum: ["workspace_shared", "user_private"] })
       .notNull()

@@ -19,7 +19,10 @@ import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import { sessionAttemptPendingWritersSql } from "../session-attempt-writers";
 import { SessionControlInvariantError } from "../session-control/errors";
 import { closeSessionTurnAttemptInTransaction } from "../session-control/attempts";
-import { evaluateSessionControl } from "../session-control/effective-control";
+import {
+  evaluateSessionControl,
+  sessionHasOwnOpenInterruption,
+} from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { liveSessionHistoryItem } from "../session-history-live";
 import { projectSessionRealtimeDelegationTerminalInTransaction } from "../session-realtime-ledger";
@@ -44,6 +47,8 @@ import {
   type SandboxSetupOutcomeUnknown,
   type SandboxSetupRecoveryExhausted,
   type SessionTurnRecoveryRetry,
+  RETURNED_ATTEMPTS_METADATA_KEY,
+  consecutiveReturnedAttempts,
   metadataWithoutTurnDispatchAttempt,
   providerRecoveryCountFromTurnMetadata,
   readTurnDispatchMetadata,
@@ -557,7 +562,22 @@ export type RecoverSessionDispatchInput = {
   attemptId: string;
   timeoutType: "HEARTBEAT" | "SCHEDULE_TO_START";
   maxRedispatches: number;
+  /**
+   * The attempt's activity returned without settling its turn, and says where
+   * it ended. No worker died: the turn is tried again after a pause that grows
+   * with every such end in a row, within its own bound.
+   */
+  returned?: { exitReason: string };
 };
+
+/** Attempts in a row that may return without settling their turn before it fails. */
+export const RETURNED_ATTEMPT_LIMIT = 10;
+const RETURNED_ATTEMPT_RETRY_MAX_MS = 60_000;
+
+/** The pause after the nth such end in a row: 1 s, doubling to a minute. */
+export function returnedAttemptRetryMs(consecutive: number): number {
+  return Math.min(RETURNED_ATTEMPT_RETRY_MAX_MS, 1_000 * 2 ** Math.min(6, consecutive - 1));
+}
 
 export type ReconcileSettledSessionAttemptInput = {
   accountId: string;
@@ -721,6 +741,7 @@ async function recoverSessionOwner(
 ): Promise<RecoverSessionDispatchResult | { action: "pending"; events: [] }> {
   const proof = "activitySettled" in input ? input : null;
   const timeoutType = "timeoutType" in input ? input.timeoutType : null;
+  const returned = "returned" in input ? (input.returned ?? null) : null;
   const persistence = {
     stage: "session_lifecycle_outbox.recover_dispatch",
     eventTypes: [
@@ -863,7 +884,13 @@ async function recoverSessionOwner(
           turn.metadata?.[SANDBOX_SETUP_OUTCOME_UNKNOWN_METADATA_KEY] !== undefined ||
           turn.metadata?.[SANDBOX_SETUP_RECOVERY_EXHAUSTED_METADATA_KEY] !== undefined ||
           turn.metadata?.[SANDBOX_LIFECYCLE_WAIT_METADATA_KEY] !== undefined ||
-          effectiveControl.settlement !== null
+          // This session's own interruptions only: a descendant that is still
+          // stopping must not keep this turn from being recovered.
+          (await sessionHasOwnOpenInterruption(
+            tx as unknown as Database,
+            workspaceId,
+            input.sessionId,
+          ))
         )
           return { action: "stale", events: [], turnStatus, activeTurnId: session.activeTurnId };
         if (!proof.activitySettled) return { action: "pending", events: [] };
@@ -910,10 +937,32 @@ async function recoverSessionOwner(
         };
       }
       const metadata = { ...(turn.metadata ?? {}) } as Record<string, unknown>;
-      const redispatches = redispatchMetadata.count + 1;
-      metadata.workerDeathRedispatches = redispatches;
+      // A worker death counts over the turn's life. An attempt that returned
+      // counts only in a row: any other attempt in between starts it again.
+      const redispatches = returned
+        ? consecutiveReturnedAttempts(turn.metadata, turn.executionGeneration) + 1
+        : redispatchMetadata.count + 1;
+      const maxRedispatches = returned ? RETURNED_ATTEMPT_LIMIT - 1 : input.maxRedispatches;
+      if (returned && redispatches > maxRedispatches) {
+        // A person's "Try again" starts with the whole bound.
+        delete metadata[RETURNED_ATTEMPTS_METADATA_KEY];
+      } else if (returned) {
+        metadata[RETURNED_ATTEMPTS_METADATA_KEY] = {
+          count: redispatches,
+          executionGeneration: turn.executionGeneration,
+        };
+      } else {
+        metadata.workerDeathRedispatches = redispatches;
+      }
 
       const now = new Date();
+      const retryNotBefore =
+        returned && redispatches <= maxRedispatches
+          ? new Date(
+              (await transactionNow(tx as unknown as Database)).getTime() +
+                returnedAttemptRetryMs(redispatches),
+            )
+          : null;
       await closeSessionTurnAttemptInTransaction(tx as unknown as Database, {
         id: input.attemptId,
         accountId: session.accountId,
@@ -921,7 +970,7 @@ async function recoverSessionOwner(
         sessionId: input.sessionId,
         turnId: turn.id,
         executionGeneration: turn.executionGeneration,
-        outcome: redispatches > input.maxRedispatches ? "failed" : "lease_lost_recoverable",
+        outcome: redispatches > maxRedispatches ? "failed" : "lease_lost_recoverable",
         closedAt: now,
       });
       let sequence = session.lastSequence;
@@ -935,7 +984,7 @@ async function recoverSessionOwner(
           reason: "worker_death",
           sequence,
           now,
-          preserveInterruptionRows: redispatches <= input.maxRedispatches,
+          preserveInterruptionRows: redispatches <= maxRedispatches,
         },
       );
       sequence = closedTools.sequence;
@@ -950,7 +999,7 @@ async function recoverSessionOwner(
         sequence = receipt.sequence;
         quiescenceEvents.push(receipt);
       }
-      if (redispatches > input.maxRedispatches) {
+      if (redispatches > maxRedispatches) {
         const inserted = await tx
           .insert(schema.sessionEvents)
           .values(
@@ -968,9 +1017,17 @@ async function recoverSessionOwner(
                   turnAssociation: "current",
                   payload: {
                     triggerEventId: turn.triggerEventId,
-                    code: "worker_death_redispatch_exhausted",
-                    error: `Worker ownership was lost ${redispatches} times while running this turn (${proof ? "settled activity" : "heartbeat timeout"}); giving up after ${input.maxRedispatches} re-dispatches.`,
-                    redispatches: input.maxRedispatches,
+                    ...(returned
+                      ? {
+                          code: "attempt_returned_exhausted",
+                          error: `${redispatches} attempts in a row ended without finishing this turn (last exit: ${returned.exitReason}); giving up.`,
+                          exitReason: returned.exitReason,
+                        }
+                      : {
+                          code: "worker_death_redispatch_exhausted",
+                          error: `Worker ownership was lost ${redispatches} times while running this turn (${proof ? "settled activity" : "heartbeat timeout"}); giving up after ${maxRedispatches} re-dispatches.`,
+                        }),
+                    redispatches: maxRedispatches,
                   },
                   occurredAt: now,
                 },
@@ -1053,7 +1110,7 @@ async function recoverSessionOwner(
         return {
           action: "exceeded" as const,
           turnId: turn.id,
-          redispatches: input.maxRedispatches,
+          redispatches: maxRedispatches,
           events: [...closedTools.events, ...quiescenceEvents, ...inserted.map(mapEvent)],
         };
       }
@@ -1075,8 +1132,18 @@ async function recoverSessionOwner(
                 turnAssociation: "current",
                 payload: {
                   triggerEventId: turn.triggerEventId,
-                  reason: proof ? "settled_activity" : "worker_death",
+                  reason: proof
+                    ? "settled_activity"
+                    : returned
+                      ? "attempt_returned"
+                      : "worker_death",
                   redispatches,
+                  ...(returned && retryNotBefore
+                    ? {
+                        exitReason: returned.exitReason,
+                        retryNotBefore: retryNotBefore.toISOString(),
+                      }
+                    : {}),
                 },
                 occurredAt: now,
               },
@@ -1099,7 +1166,18 @@ async function recoverSessionOwner(
           ),
         )
         .returning();
-      const requeuedMetadata = metadataWithoutTurnDispatchAttempt(metadata);
+      const requeuedMetadata = {
+        ...metadataWithoutTurnDispatchAttempt(metadata),
+        ...(retryNotBefore
+          ? {
+              [RECOVERY_RETRY_METADATA_KEY]: {
+                version: 1,
+                notBefore: retryNotBefore.toISOString(),
+                afterSequence: sequence,
+              } satisfies SessionTurnRecoveryRetry,
+            }
+          : {}),
+      };
       await tx
         .update(schema.sessionTurns)
         .set({
@@ -1141,6 +1219,7 @@ async function recoverSessionOwner(
         sessionId: input.sessionId,
         temporalWorkflowId: attempt.temporalWorkflowId,
         reason: "turn_recovery_requested",
+        ...(retryNotBefore ? { notBefore: retryNotBefore } : {}),
       });
       return {
         action: "recovering" as const,
