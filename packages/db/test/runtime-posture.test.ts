@@ -1894,16 +1894,16 @@ describe("runtime database posture evaluator", () => {
         ).length;
       const contracts = hasCurrentMainActivityLedger
         ? ([
-            [FORCE_RLS_TABLES, 341],
+            [FORCE_RLS_TABLES, 342],
             [NON_RLS_RUNTIME_TABLES, 19],
-            [RUNTIME_FULL_DML_TABLES, 180],
+            [RUNTIME_FULL_DML_TABLES, 181],
             [RUNTIME_READ_ONLY_TABLES, 26],
             [readUpdateTables, 1],
             [RUNTIME_READ_UPDATE_DELETE_TABLES, 0],
             [RUNTIME_READ_INSERT_TABLES, 48],
             [RUNTIME_READ_INSERT_UPDATE_TABLES, 33],
             [PROTECTED_NO_DIRECT_DML_TABLES, 72],
-            [RUNTIME_DML_TABLES, 288],
+            [RUNTIME_DML_TABLES, 289],
           ] as const)
         : ([
             [FORCE_RLS_TABLES, 223],
@@ -2306,7 +2306,7 @@ describe("runtime database posture evaluator", () => {
 
       expect(Object.keys(RUNTIME_TABLE_PRIVILEGES).sort()).toEqual([...RUNTIME_DML_TABLES]);
       const tableCount =
-        (hasCurrentMainActivityLedger ? 343 : 218) +
+        (hasCurrentMainActivityLedger ? 344 : 218) +
         9 +
         12 +
         2 +

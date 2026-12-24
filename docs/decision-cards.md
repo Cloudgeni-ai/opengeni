@@ -195,8 +195,10 @@ agent can answer them. Reading and answering cards are no app actions either
 
 ## One stack for everything that needs the person
 
-Status: designed. Cards an agent can go on without (`assume`) are built; the rest
-of this section is not. Everything here applies only where
+Status: cards an agent can go on without (`assume`) are built, and so are the
+list of everything that waits, its order and its alerts (`packages/db/src/decision-cards/requests.ts`).
+What agents are told about it, edited approvals and the apps are designed only.
+Everything here applies only where
 `decisionCardsEnabled` is on. Where it is off, the tools, instructions, model
 requests, events, API answers and packaged chat stay as they are. An embedding
 product that wants the stack asks for it in its own code; the packaged chat never
@@ -222,7 +224,9 @@ list below the stack.
 Only the first row is a decision card. The others are already inbox items
 (`needsYou`), and stay the only record of themselves: the stack reads them and
 shows them as cards. `GET /v1/decision-cards` returns them in the same list and
-order as cards, with `request` set:
+order as cards, with `request` set. Only a client that asks for them gets them
+(`?requests=true`), since an older one would answer a request as if it were a
+card:
 
 ```ts
 request: {
@@ -239,7 +243,8 @@ The app reads the rest where the chat reads it: the question from
 the frame, the order and Undo; the middle and the buttons are the same component
 as in the chat, so the two never say different things. An item leaves the stack
 when its record settles, whoever settled it and wherever: app, chat, Slack, a
-phone notification, voice or expiry.
+phone notification, voice or expiry. Only what still waits is listed; the app
+keeps what it saw settle under Earlier until it reads the list again.
 
 A chat that has another item in the stack doesn't show its paused goal as well.
 
@@ -304,12 +309,16 @@ the reply.
 Approvals, waiting questions and access start at priority 3: work stands still. The
 person can choose another. An agent can too, with a reason they see: on the
 question itself, and with `action priority` for another chat's item. The number is
-kept on the inbox item.
+kept beside the request (`decision_request_priorities`), one for everyone it asks
+and one for each person who chose their own. The person puts a request away with
+the inbox's own snooze, through the same `PATCH` as a card.
 
-One rule alerts phones for all of them (`decisionCardAlerts`): priority 5 or 4, when
-it is new, comes back or got more pressing. An approval, or a question the turn
-waits on, also alerts at 3 when the person wrote in that chat during the last 30
-minutes: they are working with it, and it stands still. One item alerts once,
+One rule alerts phones for all of them: priority 5 or 4 when it is new. An
+approval, or a question the turn waits on, also alerts at 3 when the person wrote
+in that chat, or in the one that started it, during the last 30 minutes: they are
+working with it, and it stands still (`decisionRequestAlerts`). The alert is
+queued as before cards and checked against this rule just before it is sent. When
+one event asks several things, the most pressing decides. One item alerts once,
 whichever way it is shown.
 
 The badge counts what waits in the stack and needs an answer.

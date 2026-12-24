@@ -27,6 +27,8 @@ export {
   DecisionCardPriority,
   DecisionCardAssumed,
   DecisionCardPriorityReason,
+  DecisionCardRequestKind,
+  DecisionCardRequest,
   DecisionCardContent,
   DecisionCardDraft,
   DecisionCardState,

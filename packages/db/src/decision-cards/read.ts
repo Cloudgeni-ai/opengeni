@@ -427,7 +427,7 @@ export async function readPlacedDecisionCards(
   });
 }
 
-const cardsTurnedOn = sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`;
+export const cardsTurnedOn = sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`;
 
 /** The account's workspaces that have decision cards turned on. */
 export async function listWorkspacesWithDecisionCards(

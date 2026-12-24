@@ -49,6 +49,22 @@ export type DecisionCardAnswer = {
   createdAt: string;
 };
 
+/**
+ * What else than an agent's card can stand in the stack: a question the agent's
+ * turn waits on, a tool call that waits for approval, an account the agent waits
+ * to be connected, or a goal paused until the person acts.
+ */
+export type DecisionCardRequestKind = "question" | "approval" | "access" | "goal_paused";
+
+/** The record behind such a card. It is read and answered through its chat, as before. */
+export type DecisionCardRequest = {
+  kind: DecisionCardRequestKind;
+  /** The question's or approval's id, or the connection card's key. */
+  sourceKey: string;
+  /** Which of the call's questions this is, when an MCP server asks. */
+  round: number | null;
+};
+
 export type DecisionCard = {
   id: string;
   workspaceId: string;
@@ -109,6 +125,11 @@ export type DecisionCard = {
     | undefined;
   /** Why the agent took it back, when it said so. */
   withdrawnBecause?: string | null | undefined;
+  /**
+   * Set when this is a request from a chat instead of an agent's card. Only sent
+   * to a client that asks for them, and never answered with `answerDecisionCard`.
+   */
+  request?: DecisionCardRequest | null | undefined;
   /** Every answer so far, oldest first. */
   answers: DecisionCardAnswer[];
   /** The chat event that posted or last updated it. */

@@ -9,6 +9,7 @@ import {
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import {
+  applySessionTurnSettlement,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
@@ -19,10 +20,13 @@ import {
   listDueDecisionCards,
   listSessionEvents,
   registerNativePushDevice,
+  requestAlertStands,
   sessionToolFacts,
   setMemberNotificationsAllowed,
+  setStackRequestPriorityInTransaction,
   settleDueDecisionCard,
   synchronizeCanonicalHumanLoginBindings,
+  withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -314,11 +318,74 @@ async function team() {
         await sql`update session_turns set initiating_human_subject_id = ${subjectId},
           initiator_subject_id = ${subjectId} where id = ${claimed.turn.id}`;
       });
+    /** The turn stops for the person: a question, approvals, or both at once. */
+    const pause = async (
+      asks: { question?: string; expiresAt?: Date; approvals?: string[] } = {},
+    ) => {
+      const questions = [
+        {
+          id: "box",
+          kind: "single_select" as const,
+          prompt: asks.question ?? "",
+          options: [
+            { id: "s", label: "Small box" },
+            { id: "l", label: "Large box" },
+          ],
+          required: true,
+          allowOther: true,
+        },
+      ];
+      const request = {
+        id: crypto.randomUUID(),
+        toolCallId: "call-question",
+        questions,
+        allowSkip: false,
+        expiresAt: asks.expiresAt ?? null,
+      };
+      const approvals = (asks.approvals ?? []).map((id) => ({ id, name: "send_email" }));
+      const settled = await applySessionTurnSettlement(client.db, workspaceId, {
+        sessionId: session.id,
+        turnId: claimed.turn.id,
+        triggerEventId: claimed.turn.triggerEventId,
+        attemptId,
+        turnStatus: "requires_action",
+        sessionStatus: "requires_action",
+        activeTurnId: claimed.turn.id,
+        runState: {
+          serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
+          pendingApprovals: approvals,
+          humanInputRequests: asks.question ? [request] : [],
+        },
+        events: [
+          ...(asks.question
+            ? [
+                {
+                  type: "session.humanInput.requested" as const,
+                  payload: {
+                    request: {
+                      ...request,
+                      toolCallId: undefined,
+                      expiresAt: request.expiresAt?.toISOString() ?? null,
+                    },
+                  },
+                },
+              ]
+            : []),
+          ...(approvals.length
+            ? [{ type: "session.requiresAction" as const, payload: { approvals } }]
+            : []),
+          { type: "session.status.changed", payload: { status: "requires_action" } },
+        ],
+      });
+      expect(settled.action).toBe("settled");
+      return request.id;
+    };
     return {
       session,
       workspaceId,
       tool,
       messages,
+      pause,
       replace,
       worksFor,
       turnId: claimed.turn.id,
@@ -327,6 +394,12 @@ async function team() {
   };
   const stack = async (subjectId = ada) => {
     const listed = await http(subjectId, "GET", "/v1/decision-cards");
+    expect(listed.status).toBe(200);
+    return listed.json.cards as Record<string, any>[];
+  };
+  /** The stack as a client reads it that shows questions and approvals too. */
+  const wholeStack = async (subjectId = ada) => {
+    const listed = await http(subjectId, "GET", "/v1/decision-cards?requests=true");
     expect(listed.status).toBe(200);
     return listed.json.cards as Record<string, any>[];
   };
@@ -342,7 +415,7 @@ async function team() {
       `/v1/workspaces/${of.workspaceId}/decision-cards/${cardId}/answers`,
       { answerId: crypto.randomUUID(), revision: 1, ...body },
     );
-  return { accountId, main, second, ada, bea, http, agent, stack, answer };
+  return { accountId, main, second, ada, bea, http, agent, stack, wholeStack, answer };
 }
 
 describe("a card from post to answer", () => {
@@ -1399,6 +1472,262 @@ describe("a card that says what its agent goes on with", () => {
     );
     await expect(withdraw("box", { chose, because: "Why not" })).rejects.toThrow("not both");
     expect((await stack()).map((each) => each.state)).toEqual(["waiting", "waiting", "waiting"]);
+  });
+});
+
+describe("questions and approvals in the stack", () => {
+  const titles = (cards: Record<string, any>[]) => cards.map((each) => each.title);
+  /** Another thing the person's inbox asks of them. */
+  const inboxItem = async (
+    of: { workspaceId: string; session: { id: string; accountId: string } },
+    subjectId: string,
+    item: { kind: string; sourceKey: string; title: string },
+  ) =>
+    await shared!.admin`select opengeni_private.open_inbox_item_v1(
+      ${of.session.accountId}::uuid, ${of.workspaceId}::uuid, ${of.session.id}::uuid, ${subjectId},
+      ${item.kind}, ${item.sourceKey}, ${item.title}, '', 'normal', '[]'::jsonb)`;
+
+  test("stand among the cards in one order, only for a client that asks for them", async () => {
+    const { ada, agent, stack, wholeStack } = await team();
+    const [release, asks, buys] = [await agent(), await agent(), await agent()];
+    await release.tool({ action: "post", key: "a", card: card("Today?"), priority: 4 });
+    await release.tool({ action: "post", key: "b", card: card("Some day?"), priority: 2 });
+    const expiresAt = new Date(Date.now() + 3_600_000);
+    const questionId = await asks.pause({ question: "Which box?", expiresAt });
+    await buys.pause({ approvals: ["call-mail"] });
+    // An account to connect asks; a plain notice doesn't.
+    const blocked = { workspaceId: buys.workspaceId, session: buys.session };
+    await inboxItem(blocked, ada, {
+      kind: "notification",
+      sourceKey: "connection-card:gmail",
+      title: "Connect Gmail",
+    });
+    await inboxItem(blocked, ada, { kind: "notification", sourceKey: "done", title: "Done" });
+
+    expect(titles(await stack())).toEqual(["Today?", "Some day?"]);
+    const all = await wholeStack();
+    // What has a deadline comes first among equals.
+    expect(titles(all)[1]).toBe("Which box?");
+    expect(all.map((each) => [each.priority, each.request?.kind ?? null])).toEqual([
+      [4, null],
+      [3, "question"],
+      [3, "approval"],
+      [3, "access"],
+      [2, null],
+    ]);
+    expect(all[1]).toMatchObject({
+      kind: "decision",
+      state: "waiting",
+      sessionId: asks.session.id,
+      decideBy: expiresAt.toISOString(),
+      request: { kind: "question", sourceKey: questionId, round: null },
+      answers: [],
+    });
+    expect(all[2]!.request.sourceKey).toBe("call-mail");
+  });
+
+  test("a paused goal is shown unless its chat already asks something", async () => {
+    const { ada, agent, wholeStack } = await team();
+    const [idle, asks, posts] = [await agent(), await agent(), await agent()];
+    for (const each of [idle, asks, posts]) {
+      await inboxItem(each, ada, { kind: "goal_paused", sourceKey: "goal", title: "Paused" });
+    }
+    await asks.pause({ question: "Which box?" });
+    await posts.tool({ action: "post", key: "a", card: card("Ship it?") });
+    expect((await wholeStack()).map((each) => [each.title, each.sessionId])).toEqual([
+      ["Paused", idle.session.id],
+      ["Which box?", asks.session.id],
+      ["Ship it?", posts.session.id],
+    ]);
+  });
+
+  test("answered twice at the same moment, one answer counts and nothing is left", async () => {
+    const { ada, http, agent, wholeStack } = await team();
+    for (let round = 0; round < 5; round += 1) {
+      const asks = await agent();
+      const requestId = await asks.pause({ question: "Which box?", approvals: ["call-mail"] });
+      expect((await wholeStack()).map((each) => each.request.kind).sort()).toEqual([
+        "approval",
+        "question",
+      ]);
+      const send = async (event: Record<string, unknown>) =>
+        await http(
+          ada,
+          "POST",
+          `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}/events`,
+          event,
+        );
+      const answers = await Promise.all(
+        ["s", "l"].map((id) =>
+          send({
+            type: "user.humanInputResponse",
+            payload: {
+              requestId,
+              response: { outcome: "answered", answers: [{ questionId: "box", values: [id] }] },
+            },
+          }),
+        ),
+      );
+      // The late one is told what was answered.
+      expect(answers.map((each) => each.status).sort()).toEqual([200, 202]);
+      expect(answers[0]!.json.payload.response).toEqual(answers[1]!.json.payload.response);
+      const decisions = await Promise.all(
+        ["approve", "reject"].map((decision) =>
+          send({ type: "user.approvalDecision", payload: { approvalId: "call-mail", decision } }),
+        ),
+      );
+      expect(decisions.filter((each) => each.status < 300)).toHaveLength(1);
+      const events = await listSessionEvents(client.db, asks.workspaceId, asks.session.id, 0, 500);
+      for (const type of ["user.humanInputResponse", "user.approvalDecision"]) {
+        expect(events.filter((each) => each.type === type)).toHaveLength(1);
+      }
+      expect(await wholeStack()).toEqual([]);
+    }
+  });
+
+  test("the person moves one and puts one away; an agent never undoes that", async () => {
+    const { ada, bea, http, agent, wholeStack } = await team();
+    const [first, second] = [await agent(), await agent()];
+    await first.pause({ question: "First?" });
+    const secondId = await second.pause({ question: "Second?" });
+    const [, under] = await wholeStack();
+    expect(under).toMatchObject({ title: "Second?", priorityReason: null });
+    const path = `/v1/workspaces/${second.workspaceId}/decision-cards/${under!.id}`;
+    const agentSets = async (priority: 1 | 5, subjectId: string | null = null) =>
+      await withWorkspaceSubjectRls(client.db, second.workspaceId, ada, (tx) =>
+        setStackRequestPriorityInTransaction(
+          tx,
+          {
+            accountId: second.session.accountId,
+            workspaceId: second.workspaceId,
+            sessionId: second.session.id,
+            kind: "question",
+            sourceKey: secondId,
+          },
+          {
+            subjectId,
+            priority,
+            byPerson: false,
+            reason: { agentSessionId: second.session.id, because: "The site is down" },
+          },
+        ),
+      );
+    await agentSets(5);
+    expect((await wholeStack())[0]).toMatchObject({
+      title: "Second?",
+      priority: 5,
+      priorityReason: { because: "The site is down", agentSessionId: second.session.id },
+    });
+    expect((await http(ada, "PATCH", path, { priority: 1 })).json).toMatchObject({
+      priority: 1,
+      priorityReason: null,
+      request: { sourceKey: secondId },
+    });
+    await agentSets(5);
+    await agentSets(5, ada);
+    expect(titles(await wholeStack())).toEqual(["First?", "Second?"]);
+
+    const awayUntil = new Date(Date.now() + 3_600_000).toISOString();
+    expect((await http(ada, "PATCH", path, { awayUntil })).json).toMatchObject({
+      state: "away",
+      awayUntil,
+    });
+    expect((await wholeStack())[1]).toMatchObject({ state: "away", awayUntil });
+    expect((await http(ada, "PATCH", path, { awayUntil: null })).json).toMatchObject({
+      state: "waiting",
+      awayUntil: null,
+    });
+    expect((await second.messages()).length).toBe(0);
+    expect((await http(bea, "PATCH", path, { priority: 5 })).status).toBe(404);
+    expect(await wholeStack(bea)).toEqual([]);
+  });
+
+  test("a host that closes the chat closes them too, and so does turning cards off", async () => {
+    const { ada, http, agent, wholeStack } = await team();
+    const asks = await agent();
+    await asks.pause({ question: "Which box?" });
+    const [asked] = await wholeStack();
+    const path = `/v1/workspaces/${asks.workspaceId}/decision-cards/${asked!.id}`;
+    await withHost(
+      (input) => input.target.sessionId !== asks.session.id,
+      async () => {
+        expect(await wholeStack()).toEqual([]);
+        expect((await http(ada, "PATCH", path, { priority: 5 })).status).toBe(404);
+      },
+    );
+    expect(await wholeStack()).toMatchObject([{ priority: 3 }]);
+    await shared!.admin`update workspaces set settings = '{"decisionCardsEnabled": false}'::jsonb
+      where id = ${asks.workspaceId}`;
+    expect(await wholeStack()).toEqual([]);
+  });
+
+  test("a phone alerts at 4 and 5, and at 3 while the person is in that chat", async () => {
+    const { ada, bea, agent } = await team();
+    const { admin } = shared!;
+    const [asks, buys] = [await agent(), await agent()];
+    const requestId = await asks.pause({ question: "Which box?" });
+    await buys.pause({ approvals: ["call-a", "call-b"] });
+    const alerts = async (of: typeof asks, type: string, subjectId = ada) => {
+      const events = await listSessionEvents(client.db, of.workspaceId, of.session.id, 0, 500);
+      return await requestAlertStands(client.db, {
+        workspaceId: of.workspaceId,
+        subjectId,
+        sessionId: of.session.id,
+        sequence: events.find((event) => event.type === type)!.sequence,
+      });
+    };
+    const question = async (subjectId = ada) =>
+      await alerts(asks, "session.humanInput.requested", subjectId);
+    const approval = async () => await alerts(buys, "session.requiresAction");
+    const rate = async (of: typeof asks, kind: string, sourceKey: string, priority: number) =>
+      await admin`insert into decision_request_priorities
+          (account_id, workspace_id, session_id, request_kind, source_key, subject_id, priority)
+        values (${of.session.accountId}, ${of.workspaceId}, ${of.session.id}, ${kind},
+          ${sourceKey}, '', ${priority})
+        on conflict (workspace_id, session_id, request_kind, source_key, subject_id)
+          do update set priority = excluded.priority`;
+    const wroteLast = async (of: typeof asks, minutesAgo: number) =>
+      await admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        await sql`update session_turns
+          set created_at = now() - make_interval(mins => ${minutesAgo}::integer)
+          where session_id = ${of.session.id}`;
+      });
+
+    // They wrote the message this turn answers just now.
+    expect([await question(), await question(bea), await approval()]).toEqual([true, false, true]);
+    await rate(asks, "question", requestId, 2);
+    expect(await question()).toBe(false);
+    await wroteLast(asks, 31);
+    await wroteLast(buys, 31);
+    for (const [priority, alerted] of [
+      [3, false],
+      [4, true],
+      [5, true],
+    ] as const) {
+      await rate(asks, "question", requestId, priority);
+      expect(await question()).toBe(alerted);
+    }
+    // The most pressing of what the event asks decides.
+    expect(await approval()).toBe(false);
+    await rate(buys, "approval", "call-b", 4);
+    expect(await approval()).toBe(true);
+    await rate(buys, "approval", "call-b", 1);
+
+    // A question in a chat that theirs started counts as theirs.
+    const main = await agent();
+    await admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set parent_session_id = ${main.session.id},
+        root_session_id = ${main.session.id} where id = ${buys.session.id}`;
+    });
+    expect(await approval()).toBe(true);
+    await wroteLast(main, 31);
+    expect(await approval()).toBe(false);
+
+    // Without decision cards nothing changes: every one alerts.
+    await admin`update workspaces set settings = '{}'::jsonb where id = ${asks.workspaceId}`;
+    expect([await question(), await approval()]).toEqual([true, true]);
   });
 });
 

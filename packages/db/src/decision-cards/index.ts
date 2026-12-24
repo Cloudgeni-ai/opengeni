@@ -29,6 +29,16 @@ export {
   listDueDecisionCards,
   settleDueDecisionCard,
 } from "./assume";
+export { compareInStack } from "./order";
+export {
+  type StackRequestRef,
+  type StackRequestRow,
+  getStackRequest,
+  listStackRequests,
+  requestAlertStands,
+  setStackRequestPriorityInTransaction,
+  updateStackRequest,
+} from "./requests";
 export {
   type PostDecisionCardInput,
   type SettleDecisionCardInput,

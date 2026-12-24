@@ -4,6 +4,7 @@ import type {
   DecisionCardKind,
   DecisionCardPriority,
   DecisionCardPriorityReason,
+  DecisionCardRequestKind,
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import {
@@ -179,6 +180,50 @@ export const decisionCardAlerts = pgTable(
       name: "decision_card_alerts_card_fk",
       columns: [table.workspaceId, table.cardId],
       foreignColumns: [decisionCards.workspaceId, decisionCards.id],
+    }).onDelete("cascade"),
+  }),
+);
+
+/** The priority of a request in the stack, where someone chose one (2234). */
+export const decisionRequestPriorities = pgTable(
+  "decision_request_priorities",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    requestKind: text("request_kind").$type<DecisionCardRequestKind>().notNull(),
+    /** The question's or approval's own id, a connection card's key, or `goal`. */
+    sourceKey: text("source_key").notNull(),
+    /** Empty for the number its own agent gave it. */
+    subjectId: text("subject_id").notNull(),
+    priority: smallint("priority").$type<DecisionCardPriority>().notNull(),
+    /** The person chose it themselves, so agents no longer change it. */
+    byPerson: boolean("by_person").notNull().default(false),
+    /** Why an agent chose it, and the chat it did so from. */
+    because: text("because"),
+    agentSessionId: uuid("agent_session_id"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    identity: primaryKey({
+      name: "decision_request_priorities_pkey",
+      columns: [
+        table.workspaceId,
+        table.sessionId,
+        table.requestKind,
+        table.sourceKey,
+        table.subjectId,
+      ],
+    }),
+    workspace: foreignKey({
+      name: "decision_request_priorities_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    session: foreignKey({
+      name: "decision_request_priorities_session_fk",
+      columns: [table.workspaceId, table.sessionId],
+      foreignColumns: [sessions.workspaceId, sessions.id],
     }).onDelete("cascade"),
   }),
 );

@@ -258,6 +258,35 @@ export const DecisionCardAssumed = /* @__PURE__ */ defineSchema(() =>
 
 export type DecisionCardAssumed = z.infer<typeof DecisionCardAssumed>;
 
+/** What else than an agent's card can stand in the stack: a record that lives in its chat. */
+export const DecisionCardRequestKind = /* @__PURE__ */ defineSchema(() =>
+  z.enum([
+    /** A question the agent's turn waits on (`request_human_input`). */
+    "question",
+    /** A tool call that waits for approval. */
+    "approval",
+    /** An account or service the agent waits to be connected. */
+    "access",
+    /** A goal paused until the person acts. */
+    "goal_paused",
+  ]),
+);
+
+export type DecisionCardRequestKind = z.infer<typeof DecisionCardRequestKind>;
+
+/** The record behind a card that isn't an agent's own. It is read and answered through its chat. */
+export const DecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    kind: DecisionCardRequestKind,
+    /** The question's or approval's id, or the connection card's key. */
+    sourceKey: primitives.string,
+    /** Which of the call's questions this is, when an MCP server asks. */
+    round: primitives.positiveInteger.nullable(),
+  }),
+);
+
+export type DecisionCardRequest = z.infer<typeof DecisionCardRequest>;
+
 export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
   DecisionCardContent.extend({
     id: primitives.uuid,
@@ -284,6 +313,8 @@ export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
     assumed: DecisionCardAssumed.nullable().default(null),
     /** Why the agent took it back, when it said so. */
     withdrawnBecause: primitives.nullableString.default(null),
+    /** Set when this is a question, approval or other request from a chat, not an agent's card. */
+    request: DecisionCardRequest.nullable().default(null),
     /** Every answer so far, oldest first. */
     answers: z.array(DecisionCardAnswer),
     /** The chat event that posted or last updated it. */

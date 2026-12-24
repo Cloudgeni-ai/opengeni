@@ -3,6 +3,7 @@
 // that message's own transaction, so either both happen or neither does.
 import {
   type AnswerDecisionCardRequest,
+  DECISION_CARD_BODY_MAX_CHARS,
   DecisionCard,
   DecisionCardContent,
   type DecisionCardConflict,
@@ -19,6 +20,7 @@ import {
   readWorkspacePeople,
   SessionCommandIdempotencyError,
   settleDecisionCardInTransaction,
+  type StackRequestRow,
   withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
@@ -93,6 +95,35 @@ export function presentDecisionCard(
     eventSequence: card.eventSequence,
     createdAt: card.createdAt,
     updatedAt: card.updatedAt,
+  });
+}
+
+/** A question, approval or other request from a chat, as a card in the stack. */
+export function presentStackRequest(request: StackRequestRow, now = Date.now()): DecisionCard {
+  const away = request.awayUntil !== null && Date.parse(request.awayUntil) > now;
+  return DecisionCard.parse({
+    ...DecisionCardContent.parse({}),
+    body: request.body.slice(0, DECISION_CARD_BODY_MAX_CHARS),
+    id: request.id,
+    workspaceId: request.workspaceId,
+    sessionId: request.sessionId,
+    sessionTitle: request.sessionTitle,
+    sessionAvatar: request.sessionAvatar,
+    agentId: request.agentId,
+    kind: "decision",
+    title: request.title,
+    decideBy: request.decideBy,
+    priority: request.priority,
+    priorityReason: request.priorityReason,
+    state: away ? "away" : "waiting",
+    revision: request.round ?? 1,
+    awayUntil: away ? request.awayUntil : null,
+    failed: false,
+    request: { kind: request.kind, sourceKey: request.sourceKey, round: request.round },
+    answers: [],
+    eventSequence: request.eventSequence,
+    createdAt: request.createdAt,
+    updatedAt: request.updatedAt,
   });
 }
 

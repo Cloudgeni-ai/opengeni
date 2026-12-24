@@ -24,6 +24,12 @@ export const decisionCardAlerts = (
   priority: DecisionCardPriority,
 ): boolean => kind === "decision" && priority >= 4;
 
+/** The same rule for what stops work in a chat: also at 3 while the person is in that chat. */
+export const decisionRequestAlerts = (
+  priority: DecisionCardPriority,
+  personIsThere: boolean,
+): boolean => decisionCardAlerts("decision", priority) || (priority === 3 && personIsThere);
+
 /** The order of a stack, from the top. */
 export const stackOrder = () => [
   desc(decisionCardPlaces.priority),
@@ -31,6 +37,25 @@ export const stackOrder = () => [
   asc(decisionCardPlaces.createdAt),
   asc(decisionCardPlaces.cardId),
 ];
+
+type StackPosition = {
+  id: string;
+  priority: DecisionCardPriority;
+  decideBy: string | null;
+  createdAt: string;
+};
+
+/** {@link stackOrder} for what is already read, with cards and requests together. */
+export function compareInStack(a: StackPosition, b: StackPosition): number {
+  const time = (value: string | null) => (value === null ? Infinity : Date.parse(value));
+  const deadlines = time(a.decideBy) === time(b.decideBy) ? 0 : time(a.decideBy) - time(b.decideBy);
+  return (
+    b.priority - a.priority ||
+    deadlines ||
+    time(a.createdAt) - time(b.createdAt) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+}
 
 /**
  * Hold these people's stacks until the transaction ends. Taken after any
