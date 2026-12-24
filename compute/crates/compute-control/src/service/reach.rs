@@ -120,7 +120,9 @@ impl Passed {
 
 /// What a wake last waited on, which decides what it answers at its
 /// deadline: a caller told there is no room waits for some, one told the
-/// sandbox is unavailable asks again at once.
+/// sandbox is unavailable asks again at once. Empty while it knows of
+/// nothing but another caller's turn, which [`Service::anothers_turn`]
+/// then explains.
 #[derive(Debug, Default)]
 struct WaitedOn {
     why: String,
@@ -239,9 +241,7 @@ impl<S: Store> Service<S> {
             // hold it yet: asked once that settles, not meanwhile.
             if turn.is_none() && self.placing_now(id) {
                 turn = self.turn(id, deadline).await.map(|(held, _)| held);
-                if turn.is_none() {
-                    self.anothers_turn(id, &mut waited_on).await;
-                }
+                waited_on = WaitedOn::default();
                 continue;
             }
             turn = None;
@@ -319,6 +319,9 @@ impl<S: Store> Service<S> {
             }
         }
         passed.log_pause(id, false);
+        if waited_on.why.is_empty() {
+            self.anothers_turn(id, &mut waited_on).await;
+        }
         Err(waited_on.failure(id, self.settings.wake_within))
     }
 
@@ -376,8 +379,8 @@ impl<S: Store> Service<S> {
         }
     }
 
-    /// Notes what a wake that never got its turn to place sandbox `id`
-    /// waited on: the caller that has the turn, unless that one waits for
+    /// Notes what a wake that at its deadline had only waited for its turn
+    /// to place sandbox `id`, or just got it, waited on: the caller that has the turn, unless that one waits for
     /// room itself. Reads the row once, at the wake's deadline.
     async fn anothers_turn(&self, id: Id, waited_on: &mut WaitedOn) {
         if let Ok(Some(row)) = self.store.sandbox(id).await {
@@ -710,12 +713,13 @@ impl<S: Store> Service<S> {
     ) -> Result<(), Failure> {
         if turn.is_none() {
             let Some((held, waited)) = self.turn(row.id, deadline).await else {
-                self.anothers_turn(row.id, waited_on).await;
+                *waited_on = WaitedOn::default();
                 return Ok(());
             };
             *turn = Some(held);
             // Another caller had the turn: it may have placed it.
             if waited {
+                *waited_on = WaitedOn::default();
                 return Ok(());
             }
         }
