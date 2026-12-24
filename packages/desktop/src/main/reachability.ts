@@ -38,6 +38,25 @@ export class MainFrameLoad {
   }
 }
 
+/** Crashes closer together than this are one page crashing again and again. */
+const CRASH_AGAIN_MS = 60_000;
+
+/**
+ * When to reload a page whose process crashed: at once the first time, later
+ * and later while it keeps crashing, so it never becomes a tight loop.
+ */
+export class CrashReloads {
+  private again = 0;
+  private last = Number.NEGATIVE_INFINITY;
+
+  /** Milliseconds to wait before reloading after a crash at `now`. */
+  delayMs(now: number): number {
+    this.again = now - this.last < CRASH_AGAIN_MS ? this.again + 1 : 0;
+    this.last = now;
+    return this.again === 0 ? 0 : retryDelayMs(this.again - 1);
+  }
+}
+
 const RETRY_DELAYS_MS = [3_000, 6_000, 12_000, 30_000];
 
 /** How long to wait before the next automatic try: quick at first, then every 30 seconds. */

@@ -113,7 +113,8 @@ stores its values as before. A run's content cache checks each body from the
 previous one: when it keeps the previous body's start into a top-level array
 (the history) and its end from that array's `]`, only the items in between are
 parsed. It also reuses the previous request's locator while the field and its
-body member's text repeat.
+body member's text repeat. Between requests the cache keeps lengths and digests
+of the previous body's chunks, never its text, which is as large as the chat.
 
 `packages/db/src/session-content-blobs.ts` is the only encoder and hydrator.
 Every reader selects `content_refs` and hydrates; a NULL value is the legacy

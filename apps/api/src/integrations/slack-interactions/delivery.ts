@@ -56,11 +56,11 @@ import {
   withSlackPreviousContinuationCopy,
 } from "./session-policy";
 import { retireSlackStartMessageButton, slackPostSeed, withWorkspaceLine } from "./start-message";
+import { deterministicUuid } from "../../deterministic-uuid";
 import {
   SLACK_INTERACTION_BOT_SUBJECT_ID,
   boundedOutput,
   boundedString,
-  deterministicUuid,
   record,
   safePayloadText,
   slackChannelIsDirectMessage,
