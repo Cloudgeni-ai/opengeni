@@ -1143,7 +1143,10 @@ describe("notify_user in a chat whose cards replace it", () => {
     await daily.notify({ title: "Today's report", key: "daily" });
     // It took 24 seconds while every run was compared with every other.
     expect(performance.now() - start).toBeLessThan(5_000);
-    expect(await stack()).toHaveLength(1);
+    // Its own earlier runs never take back what it just posted.
+    expect(await stack()).toEqual([
+      expect.objectContaining({ title: "Today's report", state: "waiting" }),
+    ]);
   });
 
   test("a teammate is still notified, not given a card of a chat they may not see", async () => {
