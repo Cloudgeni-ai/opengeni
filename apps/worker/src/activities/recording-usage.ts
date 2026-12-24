@@ -230,35 +230,6 @@ export function stoppedBySignal(child: { signalCode: unknown }, stderr: string):
   );
 }
 
-/** Run a program for the current stage, the way the dictation segmenter expects. */
-export async function runMeasuredCommand(
-  command: string,
-  args: string[],
-  signal?: AbortSignal,
-): Promise<{ exitCode: number | null; stderr: string; spawnError: boolean; cancelled: boolean }> {
-  let child;
-  try {
-    child = Bun.spawn([command, ...args], { stdin: "ignore", stdout: "ignore", stderr: "pipe" });
-  } catch {
-    return { exitCode: null, stderr: "", spawnError: true, cancelled: signal?.aborted ?? false };
-  }
-  trackRecordingProcesses([child]);
-  const abort = () => child.kill("SIGKILL");
-  signal?.addEventListener("abort", abort, { once: true });
-  if (signal?.aborted) abort();
-  try {
-    const [exitCode, stderr] = await Promise.all([child.exited, readTail(child.stderr, 65_536)]);
-    return {
-      exitCode: child.signalCode ? null : exitCode,
-      stderr: stderr.trim(),
-      spawnError: false,
-      cancelled: signal?.aborted ?? false,
-    };
-  } finally {
-    signal?.removeEventListener("abort", abort);
-  }
-}
-
 export type RecordingUsageLabels = {
   purpose: "meeting" | "dictation";
   provider: string;

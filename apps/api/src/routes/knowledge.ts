@@ -18,6 +18,7 @@ import {
 } from "@opengeni/contracts";
 import {
   changeKnowledgeEntryReach,
+  KnowledgeFileRefusedError,
   prepareKnowledgeFile,
   prepareKnowledgeSave,
   searchKnowledgeEntries,
@@ -104,6 +105,12 @@ function knowledgeHttpError(error: unknown): never {
       details: { code: error.code },
     });
   if (error instanceof KnowledgeEntryIdRequiredError)
+    throw new ApiHttpError(422, {
+      code: "validation_failed",
+      message: error.message,
+      details: { code: error.code },
+    });
+  if (error instanceof KnowledgeFileRefusedError)
     throw new ApiHttpError(422, {
       code: "validation_failed",
       message: error.message,

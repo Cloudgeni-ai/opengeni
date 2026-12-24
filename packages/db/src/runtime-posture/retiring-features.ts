@@ -58,4 +58,26 @@ export const RETIRING_FEATURE_TABLES = {
   // release since reads or writes it. Drop it only once a production release
   // contains this entry and the readiness baseline pin points at it.
   githubWebhookDeliveryStates: ["github_webhook_delivery_states"],
+  // The first Knowledge store. Since 2152 no worker and no routine that stays
+  // reads or writes these tables. Drop them, together with the routines in
+  // RETIRING_SCOPED_KNOWLEDGE_ROUTINES, only once a production release contains
+  // this entry and the readiness baseline pin points at it.
+  scopedKnowledge: [
+    "knowledge_change_proposals",
+    "knowledge_claim_evidence",
+    "knowledge_claim_relations",
+    "knowledge_claim_reviews",
+    "knowledge_claims",
+    "knowledge_document_versions",
+    "knowledge_entities",
+    "knowledge_entity_aliases",
+    "knowledge_facts",
+    "knowledge_lifecycle_events",
+    "knowledge_operation_receipts",
+    "knowledge_providers",
+    "knowledge_source_acl_versions",
+    "knowledge_source_objects",
+    "knowledge_sources",
+    "knowledge_sync_runs",
+  ],
 } as const;
