@@ -404,6 +404,28 @@ test("a small file keeps its lines when a large one is shown under its name", as
   ]);
 });
 
+test("a file does not get the lines of another shown under its name", async () => {
+  const files = (content: string, indent = "") => [
+    { path: "d/x", content: `${indent}same\n${content} large\n` },
+    { path: "x", content: `${indent}same\n${content} small\n` },
+  ];
+  const repo = repository(files("old"), files("new", "  "));
+  // Each file then has half the lines Git counts, so both together match.
+  Bun.spawnSync(["git", "config", "diff.external", baseNameDiff("-w")], { cwd: repo });
+  const shown = (await viewer(repo).show()).files;
+  expect(
+    shown.map((file) => [
+      file.path,
+      ...file.hunks.flatMap((hunk) =>
+        hunk.lines.filter(({ type }) => type !== "context").map(({ text }) => text),
+      ),
+    ]),
+  ).toEqual([
+    ["d/x", "old large", "new large"],
+    ["x", "old small", "new small"],
+  ]);
+});
+
 test("two files shown under one name do not make every file be read alone", async () => {
   const moved = lines(1_000, "moved");
   const files = (content: string) => [
@@ -439,11 +461,11 @@ test("two files shown under one name do not make every file be read alone", asyn
 }, 60_000);
 
 /** A custom diff command that prints only a file's base name in its header. */
-function baseNameDiff(): string {
+function baseNameDiff(option = ""): string {
   const script = join(temporary("bin"), "diff");
   writeFileSync(
     script,
-    '#!/bin/sh\nname=$(basename "$1")\necho "diff --git a/$name b/$name"\ndiff -u "$2" "$5"\nexit 0\n',
+    `#!/bin/sh\nname=$(basename "$1")\necho "diff --git a/$name b/$name"\ndiff -u ${option} "$2" "$5"\nexit 0\n`,
   );
   chmodSync(script, 0o755);
   return script;

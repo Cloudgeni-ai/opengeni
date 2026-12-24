@@ -91,6 +91,10 @@ export function matchSectionsToFiles(input: {
       const hasLines = !stat.binary && stat.additions + stat.deletions > 0;
       return hasLines ? null : trackedFileDiff(stat, "", status);
     }
+    if (own.length > 1 && !isTypeChange(own)) {
+      // A custom diff command showed another file under this one's name.
+      return input.patchCut ? trackedFileDiff(stat, null, status) : null;
+    }
     const whole = own.every((section) => sectionWithinLimit(section, Infinity) !== null)
       ? own.join("")
       : null;
@@ -101,10 +105,9 @@ export function matchSectionsToFiles(input: {
     );
     if (file.isBinary) return file;
     if (file.truncated) {
-      // It may be over the limit only because it holds another file's lines: the
-      // next file came without a header, or a file came under this one's name.
+      // It may be over the limit only because the next file came without a header.
       const nextIsMissing = index + 1 < input.stats.length && !ownSections[index + 1];
-      return (nextIsMissing || own.length > 1) && !input.patchCut ? null : file;
+      return nextIsMissing && !input.patchCut ? null : file;
     }
     // Sections are counted one at a time: joined, the second header would count
     // as changed lines.
@@ -113,6 +116,15 @@ export function matchSectionsToFiles(input: {
     if (hasCountedLines(stat, hunks)) return file;
     return input.patchCut ? trackedFileDiff(stat, null, status) : null;
   });
+}
+
+/** Whether the sections are the two Git prints when a file's type changes. */
+function isTypeChange(sections: readonly string[]): boolean {
+  return (
+    sections.length === 2 &&
+    /^.*\ndeleted file mode /.test(sections[0]!) &&
+    /^.*\nnew file mode /.test(sections[1]!)
+  );
 }
 
 /** Whether the hunks hold exactly the lines Git counted for the file. They hold
