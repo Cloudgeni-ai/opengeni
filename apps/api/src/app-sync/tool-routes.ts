@@ -42,7 +42,7 @@ export const callAppSyncToolThroughGateway: AppSyncToolCaller = async ({
       // Pages of two accounts must not become one result.
       if (account.used !== undefined && account.used !== current)
         throw invalid(
-          "The connected account changed while the sync was running, so the sync stopped. Run it again.",
+          "The connected account changed or was disconnected while the sync was running, so the sync stopped. The next run uses the account connected then.",
         );
       account.used = current;
     }
