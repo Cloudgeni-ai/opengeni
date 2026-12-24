@@ -23,7 +23,9 @@ import {
   initializeSessionStartAtomically,
   linkProviderVault,
   listVaultItems,
+  loadVaultPasskeys,
   setSecretApprovalRules,
+  updateVault,
   upsertVaultItem,
   type DbClient,
 } from "@opengeni/db";
@@ -35,7 +37,10 @@ import {
 } from "@opengeni/vaults";
 import { createFakeVaultProvider } from "@opengeni/vaults/testing/fake-provider";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { createVaultInteractionSecretsPort } from "../src/interaction-secrets-vault";
+import {
+  CONNECTED_PASSKEY_MAX_AGE_MS,
+  createVaultInteractionSecretsPort,
+} from "../src/interaction-secrets-vault";
 
 setDefaultTimeout(180_000);
 
@@ -50,8 +55,22 @@ beforeAll(async () => {
       throw new Error("Real PostgreSQL is required");
     return;
   }
-  client = createDb(shared.appUrl, { max: 4 });
 }, 180_000);
+
+const LOAD_VAULT_PASSKEYS =
+  "opengeni_private.load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)";
+
+/** The one-call load is withheld from the runtime for one release, so both
+ * ways of loading serve. A client learns once that it is granted. */
+async function offerPasskeyLoad(offered: boolean): Promise<void> {
+  if (!shared) return;
+  await shared.admin.unsafe(
+    `${offered ? "grant" : "revoke"} execute on function ${LOAD_VAULT_PASSKEYS}
+      ${offered ? "to" : "from"} opengeni_app`,
+  );
+  await client?.close();
+  client = createDb(shared.appUrl, { max: 4 });
+}
 
 afterAll(async () => {
   await client?.close().catch(() => undefined);
@@ -71,6 +90,17 @@ async function agentAttempt(): Promise<{
   });
   const grant = access.workspaceGrants[0]!;
   const subjectId = `user:${userId}`;
+  const principal = await startAttempt({ ...grant, subjectId });
+  return { subjectId, principal };
+}
+
+async function startAttempt(grant: {
+  accountId: string;
+  workspaceId: string;
+  subjectId: string;
+}): Promise<Extract<SecretPrincipal, { kind: "attempt" }>> {
+  const db = client!.db;
+  const { subjectId } = grant;
   const session = await createSession(db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
@@ -103,16 +133,13 @@ async function agentAttempt(): Promise<{
   });
   if (claimed.action !== "claimed") throw new Error(`claim failed: ${claimed.reason}`);
   return {
-    subjectId,
-    principal: {
-      kind: "attempt",
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId,
-      sessionId: session.id,
-      turnId: claimed.turn.id,
-      attemptId,
-      executionGeneration: claimed.turn.executionGeneration,
-    },
+    kind: "attempt",
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    sessionId: session.id,
+    turnId: claimed.turn.id,
+    attemptId,
+    executionGeneration: claimed.turn.executionGeneration,
   };
 }
 
@@ -126,9 +153,14 @@ const credential: BrowserPasskeyCredentialMaterial = {
   signCount: 1,
 };
 
-describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIRE_REAL_DB !== "1")(
-  "vault-backed interaction secrets (PostgreSQL)",
-  () => {
+const withoutDatabase =
+  !process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIRE_REAL_DB !== "1";
+
+describe.skipIf(withoutDatabase).each(["item by item", "in one call"])(
+  "vault-backed interaction secrets (PostgreSQL), passkeys loaded %s",
+  (way) => {
+    beforeAll(() => offerPasskeyLoad(way === "in one call"));
+
     for (const backupEligibility of [undefined, false, true]) {
       test(`passkeys: save, lease, count and release with backup eligibility ${backupEligibility}`, async () => {
         if (!client) return;
@@ -640,6 +672,11 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       onOpen = async () => {
         await shared!.admin`delete from vault_items where id = ${gone.id}`;
       };
+      if (way === "in one call") {
+        // The rows came together, so this load still has it. The next one,
+        // before the next action, does not.
+        expect((await lease()).credentials.map(({ userName }) => userName)).toContain("dave");
+      }
       const without = await lease();
       expect(without.credentials.map(({ userName }) => userName).sort()).toEqual([
         "alice",
@@ -647,9 +684,11 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         "erin",
         "frank",
       ]);
-      expect(logs.at(-1)![1]).toMatchObject({
-        skipped: expect.arrayContaining([{ itemId: gone.id, reason: "provider_read_failed" }]),
-      });
+      if (way === "item by item") {
+        expect(logs.at(-1)![1]).toMatchObject({
+          skipped: expect.arrayContaining([{ itemId: gone.id, reason: "provider_read_failed" }]),
+        });
+      }
       await store.release("browser-many");
     });
 
@@ -698,3 +737,438 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
     });
   },
 );
+
+/** Every column of the rows a passkey load reads that its fingerprint leaves
+ * out, because it changes nothing a browser gets. A new column is in the
+ * fingerprint by itself. */
+const LEFT_OUT: Record<string, string[]> = {
+  vault_items: ["last_used_at", "username_hint_encrypted"],
+  vault_item_fields: [],
+  secret_approval_rules: [],
+  vaults: [
+    "last_synced_at",
+    "provider_freshness",
+    "rate_limited_until",
+    "sync_error_code",
+    "sync_error_message",
+    "sync_status",
+    "updated_at",
+  ],
+  connections: [
+    "claude_usage_snapshot",
+    "credential_encrypted",
+    "last_error",
+    "last_refresh_at",
+    "last_used_at",
+    "list_pricing",
+    "oauth_client",
+    "price_basis_azure_deployment",
+    "price_basis_model_id",
+    "updated_at",
+  ],
+};
+
+/** Another value of a column's type. */
+function changedValue(column: string, type: string): string {
+  const name = `"${column}"`;
+  switch (type) {
+    case "uuid":
+      return "gen_random_uuid()";
+    case "text":
+      return `coalesce(${name}, '') || 'x'`;
+    case "boolean":
+      return `not coalesce(${name}, false)`;
+    case "integer":
+    case "bigint":
+      return `coalesce(${name}, 0) + 1`;
+    case "timestamp with time zone":
+      return `coalesce(${name}, now()) + interval '1 day'`;
+    case "jsonb":
+      return `case jsonb_typeof(${name}) when 'array' then ${name} || '[{"changed":true}]'
+        else coalesce(${name}, '{}') || '{"changed":true}' end`;
+    case "text[]":
+      return `coalesce(${name}, '{}') || 'x'::text`;
+    case "uuid[]":
+      return `coalesce(${name}, '{}') || gen_random_uuid()`;
+    default:
+      throw new Error(`say how to change a ${type} (${column})`);
+  }
+}
+
+describe.skipIf(withoutDatabase)("passkeys loaded again only when something changed", () => {
+  beforeAll(() => offerPasskeyLoad(true));
+
+  /** An attempt with one hosted passkey and one in a connected password manager. */
+  async function browserUser() {
+    const db = client!.db;
+    const { principal, subjectId } = await agentAttempt();
+    const scope = { accountId: principal.accountId, workspaceId: principal.workspaceId };
+    const context = { kind: "subject" as const, ...scope, subjectId };
+    const host = createFakeVaultProvider({
+      capabilities: { passkeys: true },
+      vaults: [
+        {
+          externalVaultId: "logins",
+          name: "Logins",
+          items: [
+            {
+              name: "Connected",
+              type: "login",
+              websites: ["https://example.com"],
+              fields: [{ name: "username", value: "carol" }],
+              passkeys: [
+                {
+                  credentialId: "Y29ubmVjdGVk",
+                  rpId: "example.com",
+                  userHandle: "dXNlci1oYW5kbGU",
+                  userName: "carol",
+                  userDisplayName: "Carol",
+                  privateKey: "connected-key",
+                  signCount: 1,
+                  backupEligibility: false,
+                  backupState: false,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const readPasskeys = host.readPasskeys!.bind(host);
+    const provider = { reads: 0, reachable: true };
+    host.readPasskeys = async (...args) => {
+      provider.reads += 1;
+      if (!provider.reachable) throw new VaultProviderError("provider_unavailable", "no answer");
+      return await readPasskeys(...args);
+    };
+    const providers = createVaultProviderRegistry({ host: async () => host });
+    const store = createVaultInteractionSecretsPort({
+      db,
+      encryptionKey: key,
+      providersFor: () => providers,
+    }).passkeys!;
+    const hosted = await store.saveRegistered(principal, { credential, origin: null });
+    const connect = async () => {
+      const vault = await linkProviderVault(db, context, {
+        ownerKind: "workspace",
+        name: "Logins",
+        source: "host",
+        providerVaultRef: "logins",
+        mode: "read_write",
+      });
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+      const { items } = await listVaultItems(db, context, { vaultId: vault.id });
+      return { vaultId: vault.id, itemId: items[0]!.id };
+    };
+    /** What an action finds, given the tag its browser confirmed. */
+    const lease = async (held: string | null, holder = "browser-a", who = principal) => {
+      provider.reads = 0;
+      const { credentials, tag } = await store.leaseUnlessHeld!(who, holder, 600, held);
+      return {
+        users: credentials?.map(({ userName }) => userName).sort() ?? null,
+        tag,
+        reads: provider.reads,
+      };
+    };
+    return { db, principal, subjectId, scope, context, store, hosted, provider, connect, lease };
+  }
+
+  const older = (tag: string, ms: number) => {
+    const [version, readAt, fingerprint] = tag.split(".");
+    return `${version}.${Number(readAt) - ms}.${fingerprint}`;
+  };
+
+  test("an unchanged set is neither read nor loaded, and says when it was read", async () => {
+    if (!client) return;
+    const { db, connect, lease } = await browserUser();
+    await connect();
+    const first = await lease(null);
+    expect(first).toMatchObject({ users: ["alice", "carol"], reads: 1 });
+    // The tag holds a version, a time and a hash: nothing of a passkey.
+    expect(first.tag).toMatch(/^1\.\d{13}\.[0-9a-f]{64}$/u);
+    const transaction = spyOn(db, "transaction");
+    try {
+      expect(await lease(first.tag)).toEqual({ users: null, tag: first.tag, reads: 0 });
+      expect(transaction.mock.calls).toHaveLength(1);
+      // A load reads the database twice: the rows with their fingerprint, and
+      // the stored values those rows name by version. Whatever else a load
+      // comes to read must be in the fingerprint (migration 2217).
+      transaction.mockClear();
+      expect((await lease(null)).users).toEqual(["alice", "carol"]);
+      expect(transaction.mock.calls).toHaveLength(2);
+    } finally {
+      transaction.mockRestore();
+    }
+    // Anything that is not a tag of this format loads in full.
+    const [, readAt, fingerprint] = first.tag!.split(".");
+    for (const other of [
+      "",
+      "x",
+      `0.${readAt}.${fingerprint}`,
+      `1.${readAt}`,
+      `1.soon.${fingerprint}`,
+      `${first.tag}.x`,
+      `1.${readAt}.${"0".repeat(64)}`,
+    ]) {
+      expect((await lease(other)).users).toEqual(["alice", "carol"]);
+    }
+  });
+
+  test("a connected password manager is read again a minute after it was read", async () => {
+    if (!client) return;
+    const { connect, lease, provider, store, principal, hosted } = await browserUser();
+    // Hosted passkeys change only here, so they have no age.
+    const alone = await lease(null);
+    expect((await lease(older(alone.tag!, 24 * 3_600_000))).users).toBeNull();
+
+    const { itemId } = await connect();
+    const { tag } = await lease(alone.tag);
+    // Nearly a minute old: kept, and no action in between made it younger.
+    const nearly = older(tag!, CONNECTED_PASSKEY_MAX_AGE_MS - 20_000);
+    expect(await lease(nearly)).toEqual({ users: null, tag: nearly, reads: 0 });
+    const due = older(tag!, CONNECTED_PASSKEY_MAX_AGE_MS);
+    const again = await lease(due);
+    expect(again).toMatchObject({ users: ["alice", "carol"], reads: 1 });
+    expect(Number(again.tag!.split(".")[1])).toBeGreaterThanOrEqual(Number(tag!.split(".")[1]));
+    // A time still to come is no reason to keep anything.
+    expect((await lease(older(tag!, -60_000))).users).toEqual(["alice", "carol"]);
+
+    // A set that lacks a passkey its manager did not give is never kept.
+    provider.reachable = false;
+    expect(await lease(null)).toMatchObject({ users: ["alice"], tag: null });
+    provider.reachable = true;
+
+    // A used passkey ends the set in every browser that holds it.
+    for (const [used, credentialId] of [
+      [itemId, "Y29ubmVjdGVk"],
+      [hosted.itemId, credential.credentialId],
+    ] as const) {
+      const a = (await lease(null, "browser-a")).tag;
+      const b = (await lease(null, "browser-b")).tag;
+      expect((await lease(a, "browser-a")).users).toBeNull();
+      expect((await lease(b, "browser-b")).users).toBeNull();
+      await store.updateSignCount(principal, used, 9, credentialId);
+      expect((await lease(a, "browser-a")).users).toEqual(["alice", "carol"]);
+      expect((await lease(b, "browser-b")).users).toEqual(["alice", "carol"]);
+    }
+  });
+
+  test("what an attempt may use is worked out at every action", async () => {
+    if (!client || !shared) return;
+    const user = await browserUser();
+    const { db, principal, subjectId, scope, context, lease } = user;
+    const { itemId, vaultId } = await user.connect();
+    let { tag } = await lease(null);
+    const expectLoad = async (users: string[]) => {
+      const next = await lease(tag);
+      expect(next.users).toEqual(users);
+      tag = next.tag;
+      expect((await lease(tag)).users).toBeNull();
+    };
+
+    // A new rule asks a person before each use, so the passkey goes at once.
+    const rule = { itemId, vaultId, subjectId, fieldKeys: [] };
+    await setSecretApprovalRules(db, scope, { ...rule, item: true });
+    await expectLoad(["alice"]);
+    await setSecretApprovalRules(db, scope, { ...rule, item: false });
+    await expectLoad(["alice", "carol"]);
+
+    // Secrets switched off in the chat.
+    const secrets = async (enabled: boolean) =>
+      await shared!.admin`
+        update sessions set agent_config = jsonb_set(coalesce(agent_config, '{}'), '{capabilities}',
+          ${shared!.admin.json({ secrets: enabled })}) where id = ${principal.sessionId}`;
+    await secrets(false);
+    await expectLoad(["alice"]);
+    await secrets(true);
+    await expectLoad(["alice", "carol"]);
+
+    // An organization vault that stops working in this workspace.
+    const organization = await createVault(db, context, {
+      name: "Shared logins",
+      ownerKind: "organization",
+      allowOrganization: true,
+    });
+    const moved = await getVaultItem(db, context, { itemId: user.hosted.itemId });
+    await shared.admin`
+      update vault_items set vault_id = ${organization.id} where id = ${moved.id}`;
+    let { generation } = organization;
+    const share = async (everywhere: boolean) => {
+      const updated = await updateVault(db, context, {
+        vaultId: organization.id,
+        expectedGeneration: Number(generation),
+        availability: {
+          allowedWorkspaceIds: everywhere ? null : [],
+          allowPersonalWorkspaces: everywhere,
+        },
+        allowOrganization: true,
+      });
+      generation = updated.generation;
+    };
+    await share(true);
+    await expectLoad(["alice", "carol"]);
+    await share(false);
+    await expectLoad(["carol"]);
+
+    // Another attempt of the same person never takes over a set.
+    const other = await startAttempt({ ...scope, subjectId });
+    expect((await lease(tag, "browser-a", other)).users).toEqual(["carol"]);
+  });
+
+  test("a value that changed after the rows were read is not marked as theirs", async () => {
+    if (!client || !shared) return;
+    const { db, context, hosted, lease } = await browserUser();
+    const row = await getVaultItem(db, context, { itemId: hosted.itemId });
+    const transaction = db.transaction.bind(db);
+    let transactions = 0;
+    const spy = spyOn(db, "transaction").mockImplementation((async (
+      ...args: Parameters<typeof transaction>
+    ) => {
+      const result = await transaction(...args);
+      transactions += 1;
+      if (transactions === 1) {
+        const field = row.fields.find(({ name }) => name === "privateKey")!;
+        await shared!.admin`
+          insert into vault_field_versions
+          select (jsonb_populate_record(first, '{"version": 2}')).*
+          from vault_field_versions first where first.field_id = ${field.id} and first.version = 1`;
+        await shared!.admin`
+          update vault_item_fields set current_version = 2 where id = ${field.id}`;
+      }
+      return result;
+    }) as typeof db.transaction);
+    try {
+      expect(await lease(null)).toMatchObject({ users: ["alice"], tag: null });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await lease(null)).tag).not.toBeNull();
+  });
+
+  test("a lease is written when another browser holds it or half its time is gone", async () => {
+    if (!client || !shared) return;
+    const { hosted, lease } = await browserUser();
+    const written = async () => {
+      const [row] = await shared!.admin`
+        select holder, xmin::text as writer from vault_passkey_leases
+        where item_id = ${hosted.itemId}`;
+      return row as { holder: string; writer: string };
+    };
+    const { tag } = await lease(null, "browser-a");
+    const first = await written();
+    expect(first.holder).toBe("browser-a");
+    await lease(tag, "browser-a");
+    expect(await written()).toEqual(first);
+    // The set is unchanged, and the lease still moves to who acts last.
+    expect((await lease(tag, "browser-b")).users).toBeNull();
+    const second = await written();
+    expect(second.holder).toBe("browser-b");
+    await shared.admin`
+      update vault_passkey_leases set expires_at = now() + interval '4 minutes'
+      where item_id = ${hosted.itemId}`;
+    const aged = await written();
+    expect((await lease(tag, "browser-b")).users).toBeNull();
+    expect((await written()).writer).not.toBe(aged.writer);
+  });
+
+  test("every column of the rows a load reads is in the fingerprint, or listed as left out", async () => {
+    if (!client || !shared) return;
+    const { db, principal, subjectId, scope, hosted, connect } = await browserUser();
+    const { itemId, vaultId } = await connect();
+    await setSecretApprovalRules(db, scope, {
+      itemId,
+      vaultId,
+      subjectId,
+      item: false,
+      fieldKeys: ["password"],
+    });
+    const ctx = { kind: "principal" as const, principal };
+    const input = { holder: "browser-a", ttlSeconds: 600, held: null, connectedMaxAgeMs: 60_000 };
+    const loaded = (await loadVaultPasskeys(db, ctx, input))!;
+    // What a load takes from the database beside the item itself. An addition
+    // here must be in the fingerprint too.
+    expect(Object.keys(loaded).sort()).toEqual([
+      "fingerprint",
+      "itemIds",
+      "items",
+      "readAtMs",
+      "secretsEnabled",
+      "subjectId",
+    ]);
+    expect(Object.keys(loaded.items![0]!).sort()).toEqual([
+      "approvalFieldKeys",
+      "item",
+      "providerCacheEpoch",
+      "providerConnectionId",
+      "providerItemRef",
+      "providerVaultRef",
+    ]);
+
+    const undo = new Error("undo");
+    const connectionId = crypto.randomUUID();
+    const targets: Record<string, string> = {
+      vault_items: `id = '${itemId}'`,
+      vault_item_fields: `item_id = '${hosted.itemId}' and name = 'userName'`,
+      secret_approval_rules: `item_id = '${itemId}'`,
+      vaults: `id = '${vaultId}'`,
+      connections: `id = '${connectionId}'`,
+    };
+    const unnoticed: Record<string, string[]> = {};
+    await shared.admin
+      .begin(async (tx) => {
+        // Any value goes: only here, and undone below.
+        await tx`set local session_replication_role = replica`;
+        await tx`select set_config('opengeni.account_id', ${principal.accountId}, true),
+          set_config('opengeni.workspace_id', ${principal.workspaceId}, true)`;
+        const checks = await tx`
+          select conrelid::regclass::text as owner, quote_ident(conname) as name from pg_constraint
+          where contype = 'c' and conrelid::regclass::text = any(${Object.keys(targets)})`;
+        for (const { owner, name } of checks)
+          await tx.unsafe(`alter table ${owner} drop constraint ${name}`);
+        await tx`
+          insert into connections (id, account_id, workspace_id, provider_domain, kind, status,
+            credential_encrypted, authority_scope, origin_workspace_id)
+          values (${connectionId}, ${principal.accountId}, ${principal.workspaceId}, 'example.com',
+            'api_key', 'active', 'sealed', 'workspace', ${principal.workspaceId})`;
+        await tx`update vaults set provider_connection_id = ${connectionId} where id = ${vaultId}`;
+        const fingerprint = async (sql: typeof tx) => {
+          const [row] = await sql`select opengeni_private.load_vault_passkeys_v1(
+            ${sql.json(principal)}, 'browser-a', 600, null, null, 60000) ->> 'fingerprint' as value`;
+          return row!["value"] as string;
+        };
+        const before = await fingerprint(tx);
+        expect(await fingerprint(tx)).toBe(before);
+        for (const [table, row] of Object.entries(targets)) {
+          const columns = await tx`
+            select attname as name, format_type(atttypid, atttypmod) as type from pg_attribute
+            where attrelid = ${table}::regclass and attnum > 0 and not attisdropped
+              and attgenerated = '' order by attname`;
+          expect(columns.length).toBeGreaterThan(4);
+          unnoticed[table] = [];
+          for (const { name, type } of columns) {
+            await tx
+              .savepoint(async (step) => {
+                const changed = await step.unsafe(
+                  `update ${table} set "${name}" = ${changedValue(name, type)} where ${row}`,
+                );
+                expect(changed.count).toBe(1);
+                if ((await fingerprint(step as typeof tx)) === before) unnoticed[table]!.push(name);
+                throw undo;
+              })
+              .catch((error: unknown) => {
+                if (error !== undo) throw error;
+              });
+          }
+        }
+        // Stored values are never in it, not even encrypted: their version is.
+        await tx`update vault_field_versions set value_encrypted = 'other' where field_id in (
+          select id from vault_item_fields where item_id = ${hosted.itemId})`;
+        expect(await fingerprint(tx)).toBe(before);
+        throw undo;
+      })
+      .catch((error: unknown) => {
+        if (error !== undo) throw error;
+      });
+    expect(unnoticed).toEqual(LEFT_OUT);
+  });
+});

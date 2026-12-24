@@ -1045,6 +1045,75 @@ export async function leaseVaultPasskeys(
   );
 }
 
+const LOAD_VAULT_PASSKEYS =
+  "opengeni_private.load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)";
+const WITHHELD_RECHECK_MS = 60_000;
+const passkeyLoadGrants = new WeakMap<Database, { granted: boolean; at: number }>();
+
+/** False while the routine's runtime EXECUTE is withheld
+ * (DEFERRED_RUNTIME_PRIVATE_ROUTINES) or it does not exist yet. */
+async function vaultPasskeyLoadAvailable(db: Database): Promise<boolean> {
+  const known = passkeyLoadGrants.get(db);
+  if (known && (known.granted || Date.now() - known.at < WITHHELD_RECHECK_MS)) return known.granted;
+  const [row] = await rawRows<{ granted: boolean | null }>(
+    db,
+    sql`select has_function_privilege(to_regprocedure(${LOAD_VAULT_PASSKEYS})::oid, 'EXECUTE') as granted`,
+  );
+  const granted = row?.granted === true;
+  passkeyLoadGrants.set(db, { granted, at: Date.now() });
+  return granted;
+}
+
+/** What a browser already holds: the load's fingerprint, and when it was read. */
+export type VaultPasskeyLoadMark = { fingerprint: string; readAtMs: number };
+
+export type VaultPasskeyLoad = VaultPasskeyLoadMark & {
+  /** The person the attempt acts for. */
+  subjectId: string | null;
+  /** Whether secrets are on in the attempt's chat. */
+  secretsEnabled: boolean;
+  itemIds: string[];
+  /** Null when the browser's set is still right. */
+  items: Array<{
+    item: VaultItemRow;
+    /** Fields a person must approve each use of; "" is the whole item. */
+    approvalFieldKeys: string[];
+    providerItemRef: string | null;
+    providerConnectionId: string | null;
+    providerVaultRef: string | null;
+    providerCacheEpoch: string;
+  }> | null;
+};
+
+/**
+ * Lease every passkey the principal may use and read what loading them takes,
+ * in one statement, so the fingerprint always stands for the rows it came
+ * with. The items are left out when the fingerprint is the one `held` names,
+ * except when some live in a connected password manager and were read
+ * `connectedMaxAgeMs` ago or longer. Null while the database does not offer it
+ * to this role yet.
+ */
+export async function loadVaultPasskeys(
+  db: Database,
+  context: VaultDbContext,
+  input: {
+    holder: string;
+    ttlSeconds: number;
+    held: VaultPasskeyLoadMark | null;
+    connectedMaxAgeMs: number;
+  },
+): Promise<VaultPasskeyLoad | null> {
+  if (!(await vaultPasskeyLoadAvailable(db))) return null;
+  return await inVaultContext(db, context, (scoped, principal) =>
+    one<VaultPasskeyLoad>(
+      scoped,
+      sql`select opengeni_private.load_vault_passkeys_v1(${principal}::jsonb, ${input.holder},
+        ${input.ttlSeconds}::integer, ${input.held?.fingerprint ?? null},
+        ${input.held?.readAtMs ?? null}::bigint, ${input.connectedMaxAgeMs}::integer) as value`,
+    ),
+  );
+}
+
 export async function releaseVaultPasskeyLeases(
   db: Database,
   context: VaultDbContext,

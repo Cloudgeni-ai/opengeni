@@ -30,18 +30,22 @@ import {
   getVaultItems,
   isVaultError,
   leaseVaultPasskeys,
+  loadVaultPasskeys,
   listSecretApprovalRules,
   readVaultFieldCiphertexts,
   releaseVaultPasskeyLeases,
   resolveSecretReferenceCandidates,
   updatePasskeySignCount,
   type ProviderVaultItemRefRow,
+  type ProviderVaultSyncTargetRow,
   type VaultItemRow,
+  type VaultPasskeyLoadMark,
 } from "@opengeni/db";
 import type {
   AttemptSecretPrincipal,
   InteractionPasskeyStore,
   InteractionSecretsPort,
+  PasskeyLease,
 } from "./interaction-secrets";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -50,6 +54,12 @@ const CAPABILITY_CACHE_LIMIT = 512;
 const HOLDER_PRINCIPALS_LIMIT = 1_024;
 /** Provider reads one lease may make: one per connected login with a passkey. */
 const PROVIDER_PASSKEY_READS_PER_LEASE = 32;
+/** A browser keeps passkeys from a connected password manager at most this long
+ * after they were read there: nothing here tells when they change there. */
+export const CONNECTED_PASSKEY_MAX_AGE_MS = 60_000;
+/** Raise it when what is loaded from the same rows changes, so that no browser
+ * keeps a set an earlier release loaded. */
+const PASSKEY_TAG_VERSION = "1";
 
 type PasskeyFieldName = (typeof PASSKEY_FIELD_NAMES)[number];
 
@@ -88,6 +98,38 @@ function fieldKey(name: string): string {
   return name.toLowerCase();
 }
 
+function isConnectedPasskeyItem(row: VaultItemRow): boolean {
+  return row.vaultSource !== "opengeni" && (row.providerPasskeys?.length ?? 0) > 0;
+}
+
+function usablePasskeyRows(
+  rows: readonly VaultItemRow[],
+  ruleFieldKeys: ReadonlyMap<string, readonly string[]>,
+): VaultItemRow[] {
+  return rows.filter(
+    (row) => !passkeyNeedsApproval(ruleFieldKeys.get(row.id) ?? [], isConnectedPasskeyItem(row)),
+  );
+}
+
+/** Where a connected vault's passkeys are read. */
+type PasskeyVaultTarget = Pick<
+  ProviderVaultSyncTargetRow,
+  "source" | "mode" | "providerConnectionId" | "providerVaultRef" | "providerCacheEpoch"
+>;
+
+/** What one load is made of. */
+type PasskeySource = {
+  rows: VaultItemRow[];
+  ruleFieldKeys: ReadonlyMap<string, readonly string[]>;
+  /** Marks the set these rows make; null when nothing vouches for it. */
+  tag: string | null;
+  secretsEnabled(): Promise<boolean>;
+  registry(): Promise<VaultProviderRegistry | null>;
+  /** The vault a connected item is read from; undefined to look it up. */
+  vaultTarget(row: VaultItemRow): PasskeyVaultTarget | undefined;
+  itemRef(row: VaultItemRow): Promise<Pick<ProviderVaultItemRefRow, "providerItemRef">>;
+};
+
 /** The fields of a hosted passkey item that make up its passkey. */
 function passkeyFields(row: VaultItemRow) {
   return PASSKEY_FIELD_NAMES.flatMap((name) => {
@@ -111,6 +153,18 @@ export function passkeyItemName(credential: BrowserPasskeyCredentialMaterial): s
 /** base64url without padding, whichever base64 spelling came in. */
 function base64url(value: string): string {
   return value.replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+}
+
+/** A loaded set's tag: what it was loaded from and when, no part of a passkey. */
+function passkeySetTag({ fingerprint, readAtMs }: VaultPasskeyLoadMark): string {
+  return `${PASSKEY_TAG_VERSION}.${readAtMs}.${fingerprint}`;
+}
+
+function parsePasskeySetTag(tag: string | null): VaultPasskeyLoadMark | null {
+  const [version, readAt, fingerprint, ...rest] = (tag ?? "").split(".");
+  if (version !== PASSKEY_TAG_VERSION || !readAt || !fingerprint || rest.length > 0) return null;
+  const readAtMs = Number(readAt);
+  return Number.isSafeInteger(readAtMs) ? { fingerprint, readAtMs } : null;
 }
 
 function clampSignCount(value: number): number {
@@ -164,22 +218,28 @@ export function createVaultInteractionSecretsPort(deps: {
   }
 
   /** The stored values that hosted passkeys' items do not carry themselves, by
-   * field, read together. */
+   * field, read together, and whether they are all the versions the rows name. */
   async function storedPasskeyFields(
     principal: AttemptSecretPrincipal,
     rows: readonly VaultItemRow[],
-  ): Promise<Map<string, string | null>> {
-    const fieldIds = rows.flatMap((row) =>
+  ): Promise<{ values: Map<string, string | null>; asListed: boolean }> {
+    const fields = rows.flatMap((row) =>
       passkeyFields(row)
         .filter(({ field }) => (field.valueEncrypted ?? null) === null)
-        .map(({ field }) => field.id),
+        .map(({ field }) => field),
     );
+    const fieldIds = fields.map(({ id }) => id);
     const read = await readVaultFieldCiphertexts(deps.db, context(principal), {
       fieldIds,
       purpose: "internal",
       metadata: { surface: "browser", use: "passkey_load" },
     });
-    return new Map(fieldIds.map((fieldId, index) => [fieldId, read[index]!.valueEncrypted]));
+    return {
+      values: new Map(fieldIds.map((fieldId, index) => [fieldId, read[index]!.valueEncrypted])),
+      asListed: fields.every(
+        ({ currentVersion }, index) => read[index]!.version === currentVersion,
+      ),
+    };
   }
 
   function credentialFromItem(
@@ -217,12 +277,13 @@ export function createVaultInteractionSecretsPort(deps: {
    */
   async function providerRegistry(
     principal: AttemptSecretPrincipal,
+    known?: { subjectId: string | null },
   ): Promise<VaultProviderRegistry | null> {
     if (!deps.providersFor) return null;
-    const { meta } = await resolveSecretReferenceCandidates(deps.db, context(principal), {
-      refs: [],
-    });
-    return deps.providersFor(principal.workspaceId, meta.subjectId, principal);
+    const { subjectId } =
+      known ??
+      (await resolveSecretReferenceCandidates(deps.db, context(principal), { refs: [] })).meta;
+    return deps.providersFor(principal.workspaceId, subjectId, principal);
   }
 
   /** A connected vault and its provider. */
@@ -230,8 +291,10 @@ export function createVaultInteractionSecretsPort(deps: {
     principal: AttemptSecretPrincipal,
     vaultId: string,
     registry: VaultProviderRegistry,
+    known?: PasskeyVaultTarget,
   ) {
-    const target = await getProviderVaultSyncTarget(deps.db, context(principal), vaultId);
+    const target =
+      known ?? (await getProviderVaultSyncTarget(deps.db, context(principal), vaultId));
     const provider = await registry.forVault({
       source: target.source,
       providerConnectionId: target.providerConnectionId,
@@ -270,7 +333,7 @@ export function createVaultInteractionSecretsPort(deps: {
    * it keeps rising when the provider cannot store it.
    */
   async function providerCredentials(
-    itemRef: (row: VaultItemRow) => Promise<ProviderVaultItemRefRow>,
+    itemRef: PasskeySource["itemRef"],
     row: VaultItemRow,
     { target, provider }: Awaited<ReturnType<typeof providerVault>>,
     budget: ReturnType<typeof createProviderCallBudget>,
@@ -303,10 +366,6 @@ export function createVaultInteractionSecretsPort(deps: {
     }));
   }
 
-  function isConnectedPasskeyItem(row: VaultItemRow): boolean {
-    return row.vaultSource !== "opengeni" && (row.providerPasskeys?.length ?? 0) > 0;
-  }
-
   /** The last lease outcome logged per holder, so an unchanged one logs once. */
   const loggedLeases = new Map<string, string>();
 
@@ -331,92 +390,167 @@ export function createVaultInteractionSecretsPort(deps: {
     deps.log("browser.passkey.leased", fields);
   }
 
-  const passkeys: InteractionPasskeyStore = {
-    async lease(principal, holder, ttlSeconds) {
-      holders.delete(holder);
-      holders.set(holder, principal);
-      while (holders.size > HOLDER_PRINCIPALS_LIMIT) holders.delete(holders.keys().next().value!);
-      const itemIds = await leaseVaultPasskeys(deps.db, context(principal), {
-        holder,
-        ttlSeconds,
-      });
-      const ruleFieldKeys = new Map<string, string[]>();
-      for (const rule of await listSecretApprovalRules(
-        deps.db,
-        { accountId: principal.accountId, workspaceId: principal.workspaceId },
-        itemIds,
-      )) {
-        const group = ruleFieldKeys.get(rule.itemId);
-        if (group) group.push(rule.fieldKey);
-        else ruleFieldKeys.set(rule.itemId, [rule.fieldKey]);
+  /** The items a load reads one by one, as before the database offers them in
+   * one call with their fingerprint. */
+  async function separatePasskeySource(
+    principal: AttemptSecretPrincipal,
+    holder: string,
+    ttlSeconds: number,
+  ): Promise<PasskeySource> {
+    const itemIds = await leaseVaultPasskeys(deps.db, context(principal), { holder, ttlSeconds });
+    const ruleFieldKeys = new Map<string, string[]>();
+    for (const rule of await listSecretApprovalRules(
+      deps.db,
+      { accountId: principal.accountId, workspaceId: principal.workspaceId },
+      itemIds,
+    )) {
+      const group = ruleFieldKeys.get(rule.itemId);
+      if (group) group.push(rule.fieldKey);
+      else ruleFieldKeys.set(rule.itemId, [rule.fieldKey]);
+    }
+    const rows = await getVaultItems(deps.db, context(principal), { itemIds });
+    const usable = usablePasskeyRows(rows, ruleFieldKeys);
+    return {
+      rows,
+      ruleFieldKeys,
+      tag: null,
+      secretsEnabled: () => secretsEnabled(principal),
+      registry: () => providerRegistry(principal),
+      vaultTarget: () => undefined,
+      itemRef: providerItemRefs(principal, usable.filter(isConnectedPasskeyItem)),
+    };
+  }
+
+  /** What a load reads, or null when the set marked `held` is still right. */
+  async function passkeySource(
+    principal: AttemptSecretPrincipal,
+    holder: string,
+    ttlSeconds: number,
+    held: string | null,
+  ): Promise<PasskeySource | null> {
+    const loaded = await loadVaultPasskeys(deps.db, context(principal), {
+      holder,
+      ttlSeconds,
+      held: parsePasskeySetTag(held),
+      connectedMaxAgeMs: CONNECTED_PASSKEY_MAX_AGE_MS,
+    });
+    if (loaded === null) return await separatePasskeySource(principal, holder, ttlSeconds);
+    if (loaded.items === null) return null;
+    const byItem = new Map(loaded.items.map((entry) => [entry.item.id, entry]));
+    return {
+      rows: loaded.items.map(({ item }) => item),
+      ruleFieldKeys: new Map(
+        loaded.items.map(({ item, approvalFieldKeys }) => [item.id, approvalFieldKeys]),
+      ),
+      tag: passkeySetTag(loaded),
+      // Everything below comes from the statement the fingerprint stands for.
+      secretsEnabled: async () => loaded.secretsEnabled,
+      registry: () => providerRegistry(principal, loaded),
+      vaultTarget: (row) => {
+        const entry = byItem.get(row.id)!;
+        return {
+          source: row.vaultSource as PasskeyVaultTarget["source"],
+          mode: row.vaultMode,
+          providerConnectionId: entry.providerConnectionId,
+          // A connected vault always has one.
+          providerVaultRef: entry.providerVaultRef!,
+          providerCacheEpoch: entry.providerCacheEpoch,
+        };
+      },
+      itemRef: async (row) => {
+        const ref = byItem.get(row.id)?.providerItemRef;
+        if (!ref) throw new Error("the item has no place in its password manager");
+        return { providerItemRef: ref };
+      },
+    };
+  }
+
+  async function leaseUnlessHeld(
+    principal: AttemptSecretPrincipal,
+    holder: string,
+    ttlSeconds: number,
+    held: string | null,
+  ): Promise<PasskeyLease> {
+    holders.delete(holder);
+    holders.set(holder, principal);
+    while (holders.size > HOLDER_PRINCIPALS_LIMIT) holders.delete(holders.keys().next().value!);
+    const source = await passkeySource(principal, holder, ttlSeconds, held);
+    if (source === null) return { credentials: null, tag: held };
+    const { rows } = source;
+    // A passkey that needs a person's approval for each use is never read, nor
+    // loaded into a browser, without one.
+    const usable = usablePasskeyRows(rows, source.ruleFieldKeys);
+    const stored = await storedPasskeyFields(
+      principal,
+      usable.filter((row) => !isConnectedPasskeyItem(row)),
+    );
+    const credentials: BrowserPasskeyCredential[] = [];
+    const skipped: Array<{ itemId: string; reason: PasskeyLeaseSkipReason }> = [];
+    // A set that is short of a passkey because something failed, or that holds
+    // a newer value than its tag stands for, is loaded again next time.
+    let complete = stored.asListed;
+    const skip = (itemId: string, reason: PasskeyLeaseSkipReason) => {
+      skipped.push({ itemId, reason });
+      if (reason === "provider_unavailable" || reason === "provider_read_failed") complete = false;
+    };
+    let registry: VaultProviderRegistry | null | undefined;
+    // One provider per vault for this lease: its connection is loaded and
+    // its account opened once, however many of its items hold a passkey.
+    const providerVaults = new Map<string, ReturnType<typeof providerVault>>();
+    const budget = createProviderCallBudget(PROVIDER_PASSKEY_READS_PER_LEASE);
+    for (const row of rows) {
+      const itemId = row.id;
+      const connected = isConnectedPasskeyItem(row);
+      if (!usable.includes(row)) {
+        skip(itemId, "approval_required");
+        continue;
       }
-      const credentials: BrowserPasskeyCredential[] = [];
-      const skipped: Array<{ itemId: string; reason: PasskeyLeaseSkipReason }> = [];
-      const skip = (itemId: string, reason: PasskeyLeaseSkipReason) =>
-        skipped.push({ itemId, reason });
-      let registry: VaultProviderRegistry | null | undefined;
-      // One provider per vault for this lease: its connection is loaded and
-      // its account opened once, however many of its items hold a passkey.
-      const providerVaults = new Map<string, ReturnType<typeof providerVault>>();
-      const budget = createProviderCallBudget(PROVIDER_PASSKEY_READS_PER_LEASE);
-      const rows = await getVaultItems(deps.db, context(principal), { itemIds });
-      // A passkey that needs a person's approval for each use is never read, nor
-      // loaded into a browser, without one.
-      const usable = rows.filter(
-        (row) =>
-          !passkeyNeedsApproval(ruleFieldKeys.get(row.id) ?? [], isConnectedPasskeyItem(row)),
-      );
-      const storedFields = await storedPasskeyFields(
-        principal,
-        usable.filter((row) => !isConnectedPasskeyItem(row)),
-      );
-      const itemRef = providerItemRefs(principal, usable.filter(isConnectedPasskeyItem));
-      for (const row of rows) {
-        const itemId = row.id;
-        const connected = isConnectedPasskeyItem(row);
-        if (!usable.includes(row)) {
-          skip(itemId, "approval_required");
+      if (connected) {
+        if (!(await source.secretsEnabled())) {
+          skip(itemId, "secrets_disabled");
           continue;
         }
-        if (connected) {
-          if (!(await secretsEnabled(principal))) {
-            skip(itemId, "secrets_disabled");
+        try {
+          registry ??= await source.registry();
+          if (!registry) {
+            skip(itemId, "provider_unavailable");
             continue;
           }
-          try {
-            registry ??= await providerRegistry(principal);
-            if (!registry) {
-              skip(itemId, "provider_unavailable");
-              continue;
-            }
-            let vault = providerVaults.get(row.vaultId);
-            if (!vault) {
-              vault = providerVault(principal, row.vaultId, registry);
-              providerVaults.set(row.vaultId, vault);
-              // A failure is this item's alone: the next one opens it again.
-              vault.catch(() => providerVaults.delete(row.vaultId));
-            }
-            const read = await providerCredentials(itemRef, row, await vault, budget);
-            if (typeof read === "string") skip(itemId, read);
-            else if (read.length === 0) skip(itemId, "provider_returned_no_passkeys");
-            else credentials.push(...read);
-          } catch (error) {
-            // One unreachable password manager never blocks the other passkeys.
-            deps.log?.("browser.passkey.provider_read_failed", {
-              itemId,
-              message: errorMessage(error),
-            });
-            skip(itemId, "provider_read_failed");
+          let vault = providerVaults.get(row.vaultId);
+          if (!vault) {
+            vault = providerVault(principal, row.vaultId, registry, source.vaultTarget(row));
+            providerVaults.set(row.vaultId, vault);
+            // A failure is this item's alone: the next one opens it again.
+            vault.catch(() => providerVaults.delete(row.vaultId));
           }
-          continue;
+          const read = await providerCredentials(source.itemRef, row, await vault, budget);
+          if (typeof read === "string") skip(itemId, read);
+          else if (read.length === 0) skip(itemId, "provider_returned_no_passkeys");
+          else credentials.push(...read);
+        } catch (error) {
+          // One unreachable password manager never blocks the other passkeys.
+          deps.log?.("browser.passkey.provider_read_failed", {
+            itemId,
+            message: errorMessage(error),
+          });
+          skip(itemId, "provider_read_failed");
         }
-        const credential = credentialFromItem(row, storedFields);
-        if (credential) credentials.push(credential);
-        else skip(itemId, "incomplete_passkey");
+        continue;
       }
-      logLease(holder, credentials, skipped);
-      return credentials;
+      const credential = credentialFromItem(row, stored.values);
+      if (credential) credentials.push(credential);
+      else skip(itemId, "incomplete_passkey");
+    }
+    logLease(holder, credentials, skipped);
+    return { credentials, tag: complete ? source.tag : null };
+  }
+
+  const passkeys: InteractionPasskeyStore = {
+    async lease(principal, holder, ttlSeconds) {
+      const { credentials } = await leaseUnlessHeld(principal, holder, ttlSeconds, null);
+      return credentials ?? [];
     },
+    leaseUnlessHeld,
     async saveRegistered(principal, { credential, origin }) {
       const fields = [
         { name: "rpId", kind: "text" as const, value: credential.rpId },

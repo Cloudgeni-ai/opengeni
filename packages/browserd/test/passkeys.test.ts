@@ -539,3 +539,113 @@ test("a set loaded for another owner never carries the previous owner's passkeys
   await sync([credential], alice);
   expect(cdp.installed("a")).toEqual({ [STANDARD_ID]: 7 });
 });
+
+/** The tag a manager keeps of the set a caller loaded, seen by a sync that changes nothing. */
+function taggedSetup() {
+  const { cdp, manager } = setup();
+  const owner = randomUUID();
+  const sync = async (
+    credentials: BrowserPasskeyCredential[] | null,
+    options: Partial<BrowserPasskeySyncRequest> = {},
+  ) =>
+    await manager.sync({
+      protocolVersion: 1,
+      ...binding,
+      credentials,
+      acknowledgeEventIds: [],
+      owner,
+      ...options,
+    });
+  const tag = async () => (await sync(null)).credentialsTag;
+  const register = (sessionId: string, credentialId: string) =>
+    cdp.emit(sessionId, "WebAuthn.credentialAdded", {
+      authenticatorId: `authenticator-${sessionId}`,
+      credential: {
+        credentialId,
+        rpId: "login.example.test",
+        privateKey: "bmV3LWtleQ==",
+        userHandle: "dXNlci0y",
+        signCount: 0,
+      },
+    });
+  return { cdp, manager, sync, tag, register };
+}
+
+test("keeps the tag of the loaded set while every tab holds exactly that set", async () => {
+  const { cdp, manager, sync, tag } = taggedSetup();
+  await manager.attachTarget(cdp, { targetId: "tab-a", sessionId: "a" });
+  expect(await tag()).toBeUndefined();
+  const credential = vaultCredential();
+  expect((await sync([credential], { credentialsTag: "set-1" })).credentialsTag).toBe("set-1");
+  expect(await tag()).toBe("set-1");
+  // A new tab receives the same set, and a closed one takes its copy along.
+  await manager.attachTarget(cdp, { targetId: "tab-b", sessionId: "b" });
+  expect(cdp.installed("b")).toEqual({ [STANDARD_ID]: 4 });
+  expect(await tag()).toBe("set-1");
+  manager.detachSession("b");
+  expect(await tag()).toBe("set-1");
+  // Echoes of the manager's own work are no change.
+  cdp.emit("a", "WebAuthn.credentialAdded", {
+    authenticatorId: "authenticator-a",
+    credential: { credentialId: STANDARD_ID, rpId: credential.rpId, privateKey: "x", signCount: 4 },
+  });
+  expect(await tag()).toBe("set-1");
+  // A set without passkeys is a set too.
+  expect((await sync([], { credentialsTag: "set-2" })).credentialsTag).toBe("set-2");
+  expect(cdp.installed("a")).toEqual({});
+  // A replacement that names no tag, as one for nobody does, leaves none.
+  expect(await sync([credential])).not.toHaveProperty("credentialsTag");
+  expect(await tag()).toBeUndefined();
+  // Another browser process holds nothing, so it has no tag either.
+  expect(await taggedSetup().tag()).toBeUndefined();
+});
+
+test("a used, registered or deleted passkey and a failed install end the tag", async () => {
+  const { cdp, manager, sync, tag, register } = taggedSetup();
+  await manager.attachTarget(cdp, { targetId: "tab-a", sessionId: "a" });
+  const credential = vaultCredential();
+  const load = async (credentialsTag: string, options: Partial<BrowserPasskeySyncRequest> = {}) =>
+    (await sync([credential], { credentialsTag, ...options })).credentialsTag;
+
+  expect(await load("set-1")).toBe("set-1");
+  cdp.emit("a", "WebAuthn.credentialAsserted", {
+    authenticatorId: "authenticator-a",
+    credential: { credentialId: STANDARD_ID, rpId: credential.rpId, signCount: 5 },
+  });
+  expect(await tag()).toBeUndefined();
+
+  expect(await load("set-2")).toBe("set-2");
+  cdp.emit("a", "WebAuthn.credentialDeleted", {
+    authenticatorId: "authenticator-a",
+    credentialId: STANDARD_ID,
+  });
+  expect(await tag()).toBeUndefined();
+
+  expect(await load("set-3")).toBe("set-3");
+  register("a", "bmV3LWNyZWQ=");
+  const registered = await sync(null);
+  expect(registered.credentialsTag).toBeUndefined();
+  // Until it is saved, the tabs hold it beside whatever set is loaded.
+  expect(await load("set-4")).toBeUndefined();
+  const acknowledgeEventIds = registered.events.map(({ eventId }) => eventId);
+  expect(await load("set-5", { acknowledgeEventIds })).toBe("set-5");
+  expect(cdp.installed("a")).toEqual({ [STANDARD_ID]: 5 });
+
+  const send = cdp.send.bind(cdp);
+  let failing = "b";
+  cdp.send = async (method, params, options) => {
+    if (method === "WebAuthn.addCredential" && options?.sessionId === failing) {
+      throw new Error("no answer");
+    }
+    return await send(method, params, options);
+  };
+  await manager.attachTarget(cdp, { targetId: "tab-b", sessionId: "b" });
+  expect(await tag()).toBeUndefined();
+  // The tab that lacks it gets it with the next load, which then counts.
+  failing = "";
+  expect(await load("set-6")).toBe("set-6");
+  expect(cdp.installed("b")).toEqual({ [STANDARD_ID]: 5 });
+  failing = "a";
+  const newer = [{ ...credential, signCount: 9 }];
+  expect((await sync(newer, { credentialsTag: "set-7" })).credentialsTag).toBeUndefined();
+});
