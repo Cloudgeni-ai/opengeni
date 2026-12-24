@@ -39,6 +39,7 @@ import {
 } from "../timeline/decision-card";
 import { Icon } from "../timeline/icon";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "../timeline/theme";
+import { useOnceItStood } from "./in-place";
 
 const RING = 2 * Math.PI * 8;
 const AnimatedCircle = createAnimatedComponent(Circle);
@@ -165,12 +166,13 @@ function lineStyle(theme: ReturnType<typeof useNativeTimelineTheme>): ViewStyle 
 
 function Close({ onClose }: { onClose: () => void }) {
   const t = useOpenGeniText();
+  const onceItStood = useOnceItStood();
   const c = useNativeTimelineTheme().colors;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={t("decisionCards.close")}
-      onPress={onClose}
+      onPress={onceItStood(onClose)}
       style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
     >
       <Icon name="x" size={18} color={c["fg-muted"]} />
@@ -266,8 +268,11 @@ export function LostAnswer(props: {
   }, [copied]);
   const line = { ...fontStyle(theme), fontSize: 14, lineHeight: 20, color: c.fg };
   // One above the other, their words come before what puts them away.
+  const onceItStood = useOnceItStood();
   const beside = width >= BESIDE_FROM * Math.max(1, fontScale);
-  const dismiss = <DecisionButton label={t("decisionCards.dismiss")} onPress={onDismiss} />;
+  const dismiss = (
+    <DecisionButton label={t("decisionCards.dismiss")} onPress={onceItStood(onDismiss)} />
+  );
   const copy =
     words && onCopy ? (
       <DecisionButton
@@ -347,6 +352,7 @@ export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClos
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  const onceItStood = useOnceItStood();
   const now = decisionCardPriority(props.card) === 5;
   const came = t(now ? "decisionCards.newsNow" : "decisionCards.newsToday");
   const title = { ...fontStyle(theme, 500), fontSize: 14, lineHeight: 19, color: c.fg };
@@ -355,7 +361,7 @@ export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClos
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${came}: ${props.card.title}. ${t("decisionCards.open")}`}
-        onPress={props.onShow}
+        onPress={onceItStood(props.onShow)}
         style={({ pressed }) => ({
           flex: 1,
           height: "100%",

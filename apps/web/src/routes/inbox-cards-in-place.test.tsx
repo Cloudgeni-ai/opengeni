@@ -237,3 +237,29 @@ test("on a short screen the page scrolls to the card under a notice, and a key b
     }
   }
 });
+
+test("a double press on Dismiss puts away one of two notices, and the next stays to be read", async () => {
+  const { store } = await open("answered-elsewhere");
+  for (const count of [1, 2]) {
+    clock += IN_PLACE;
+    await key("ArrowRight");
+    await actRun(() => store.flush());
+    await until(() => store.getSnapshot().lost.length === count);
+  }
+  const next = store.getSnapshot().lost[1]!;
+  const dismiss = () =>
+    [...document.querySelectorAll<HTMLElement>("section[data-lost-answer] button")].find(
+      (each) => each.textContent === "Dismiss",
+    )!;
+  clock += DECISION_CARD_IN_PLACE_MS;
+  await press(dismiss());
+  expect(store.getSnapshot().lost).toEqual([next]);
+  await press(dismiss(), 300);
+  expect(store.getSnapshot().lost).toEqual([next]);
+  expect(document.querySelector("section[data-lost-answer]")!.textContent).toContain(
+    next.asked.title,
+  );
+  clock += DECISION_CARD_IN_PLACE_MS;
+  await press(dismiss());
+  expect(store.getSnapshot().lost).toEqual([]);
+});

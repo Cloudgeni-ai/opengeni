@@ -19,6 +19,7 @@ import { copyTextToClipboard } from "../../../lib/clipboard";
 import { inertProps } from "../../../lib/inert";
 import { useOpenGeniText } from "../../../messages";
 import { cn } from "../../lib/utils";
+import { useOnceItStood } from "./in-place";
 
 const RING = 2 * Math.PI * 8;
 
@@ -89,11 +90,12 @@ const LINE =
 
 function Close({ onClose }: { onClose: () => void }) {
   const t = useOpenGeniText();
+  const onceItStood = useOnceItStood();
   return (
     <button
       type="button"
       aria-label={t("decisionCards.close")}
-      onClick={onClose}
+      onClick={onceItStood(onClose)}
       className={ICON_BUTTON}
     >
       <XIcon aria-hidden="true" className="size-[18px]" />
@@ -137,12 +139,13 @@ export function LostLine(props: { lost: DecisionCardLost; onClose: () => void })
 /** Something pressing that came while the person read another card. It stays until it is seen or closed. */
 export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClose: () => void }) {
   const t = useOpenGeniText();
+  const onceItStood = useOnceItStood();
   const now = decisionCardPriority(props.card) === 5;
   return (
     <div className={LINE}>
       <button
         type="button"
-        onClick={props.onShow}
+        onClick={onceItStood(props.onShow)}
         className="-ml-3 flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-[11px] pr-2 pl-3 text-left transition-colors duration-[120ms] hover:bg-og-hover"
       >
         <span className="min-w-0 flex-1">
@@ -176,6 +179,7 @@ export function LostAnswer(props: { lost: DecisionCardLost; onDismiss: () => voi
   const t = useOpenGeniText();
   const { did, instead, words } = decisionCardLostWords(lost, t);
   const title = t("decisionCards.lostTitle");
+  const onceItStood = useOnceItStood();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -216,7 +220,9 @@ export function LostAnswer(props: { lost: DecisionCardLost; onDismiss: () => voi
             </span>
           </DecisionButton>
         ) : null}
-        <DecisionButton onClick={onDismiss}>{t("decisionCards.dismiss")}</DecisionButton>
+        <DecisionButton onClick={onceItStood(onDismiss)}>
+          {t("decisionCards.dismiss")}
+        </DecisionButton>
       </DecisionActions>
     </section>
   );
