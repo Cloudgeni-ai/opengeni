@@ -329,6 +329,38 @@ describe("credentials limited to selected workspaces", () => {
     }
   }, 120_000);
 
+  test("a product's workspace created by someone else during the call stays outside the limit", async () => {
+    const limited = await personalKey(selected(inside));
+    const id = crypto.randomUUID();
+    let answer!: Promise<Result>;
+    await shared.admin.begin(async (other) => {
+      await other`
+        insert into workspaces (id, account_id, name, external_source, external_id)
+        values (${id}, ${organizationId}, 'Raced', 'acme-product', 'raced')`;
+      await other`
+        insert into workspace_inference_controls (workspace_id, account_id)
+        values (${id}, ${organizationId})`;
+      // The call finds no workspace yet, then waits for this one to be saved.
+      answer = limited("PUT", "/v1/workspaces/external", {
+        accountId: organizationId,
+        externalSource: "acme-product",
+        externalId: "raced",
+        name: "Raced",
+      });
+      const deadline = Date.now() + 30_000;
+      for (let waiting = 0; waiting === 0;) {
+        if (Date.now() > deadline) throw new Error("the call never waited for the other create");
+        await Bun.sleep(50);
+        const [row] = await shared.admin<{ waiting: number }[]>`
+          select count(*)::int as waiting from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+            and query ilike 'insert into "workspaces"%'`;
+        waiting = row!.waiting;
+      }
+    });
+    expect(outcome(await answer)).toEqual(OUT_OF_SCOPE);
+  }, 60_000);
+
   test("only a credential for every workspace changes who the organization trusts to sign people in", async () => {
     const issuers = `${base()}/mcp-trusted-issuers`;
     const issuer = (workspaceScope: OrganizationWorkspaceScope) => ({
