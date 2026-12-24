@@ -37,6 +37,7 @@ import {
   documentLossPreservationEnvelope,
 } from "./document-docx-state";
 import { FileBlob } from "./file-blob";
+import { modelOfficeSource } from "./office-model-refusal";
 
 export {
   DOCX_MEDIA_TYPE,
@@ -136,7 +137,15 @@ export async function importDocx(
       [opaqueContentIssue(imported.opaqueContent, "error")],
     );
   }
-  const document = documentFromImportedDocx(imported, await semanticNamespace(imported));
+  const namespace = await semanticNamespace(imported);
+  const document = modelOfficeSource(
+    () => documentFromImportedDocx(imported, namespace),
+    (detail) =>
+      new DocxImportError(
+        "invalid_package",
+        `The document contains an invalid or unsupported value${detail}`,
+      ),
+  );
   if (hasOpaqueContent(imported.opaqueContent)) {
     DOCUMENT_LOSS_PRESERVATION.set(document, {
       sourceBytes,

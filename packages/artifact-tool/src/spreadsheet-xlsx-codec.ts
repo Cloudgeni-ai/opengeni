@@ -1,5 +1,6 @@
 import { sha256Hex } from "@opengeni/contracts/values";
 import { FileBlob } from "./file-blob";
+import { modelOfficeSource } from "./office-model-refusal";
 import type { Workbook } from "./spreadsheet";
 import {
   SpreadsheetFidelityError,
@@ -59,7 +60,14 @@ export class SpreadsheetXlsxCodec {
     // toBytes always returns an owned, full-span Uint8Array. Hand that buffer to ExcelJS directly;
     // retaining unsupported OOXML then needs only this one canonical package copy.
     const excelWorkbook = await loadExcelWorkbook(sourceBytes, preflight.relationships);
-    const workbook = importWorkbook(excelWorkbook, preflight.comments);
+    const workbook = modelOfficeSource(
+      () => importWorkbook(excelWorkbook, preflight.comments),
+      (detail) =>
+        new SpreadsheetSecurityError(
+          `The workbook contains an invalid or unsupported value${detail}`,
+          "invalid-package",
+        ),
+    );
     LOSS_PRESERVATION.set(workbook, {
       sourceBytes,
       sourceDigest: await sha256Hex(sourceBytes),
