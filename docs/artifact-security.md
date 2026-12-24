@@ -131,6 +131,17 @@ entry, 16/32 MiB XML per-part/aggregate, 16 million retained XML characters,
 part at a time; ignored metadata/configuration trees and expanded buffers are
 not cached. Semantic DTO/model allocations remain independently bounded.
 
+Word and python-docx write settings, styles and parts that do not affect what
+the page shows. The DOCX importer accepts an explicit allowlist of such
+settings, and keeps `word/stylesWithEffects.xml` and a `docProps/thumbnail`
+with a raster image name and content type as opaque inert parts; their bytes are
+never decoded. A style or list the model cannot hold is refused only when text
+uses it; syntax, entity, inheritance and size limits still cover unused ones.
+An edited document exports without the accepted settings and unused styles.
+From a theme only the font names and base colors are read. A theme font must
+resolve to a named font, and a stored color is used only when the theme
+resolves to it.
+
 ## Office and relationship policy
 
 OOXML is parsed with DTDs and all entity declarations disabled. XML readers cap

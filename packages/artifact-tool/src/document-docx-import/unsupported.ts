@@ -1,6 +1,25 @@
 import { DocxImportError } from "./contract";
 import { type XmlElement, elementChildren } from "./xml";
 
+/** A reason can quote a name from the file, and is kept for every unused definition. */
+const MAX_REASON_CHARACTERS = 300;
+
+/**
+ * Runs a parse of a definition that the document may never use. Unsupported
+ * formatting is returned as a reason; every other failure still throws.
+ */
+export function parseOrReason<Value>(
+  parse: () => Value,
+): { value: Value; reason?: undefined } | { value?: undefined; reason: string } {
+  try {
+    return { value: parse() };
+  } catch (error) {
+    if (error instanceof DocxImportError && error.code === "unsupported_feature")
+      return { reason: error.message.slice(0, MAX_REASON_CHARACTERS) };
+    throw error;
+  }
+}
+
 export function assertAllowedPropertyChildren(
   element: XmlElement | undefined,
   allowed: ReadonlySet<string>,

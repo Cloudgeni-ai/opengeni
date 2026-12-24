@@ -23,6 +23,18 @@ const RELATIONSHIP_POLICIES: readonly RelationshipPolicy[] = [
     opaque: true,
   },
   {
+    source: /^$/,
+    kind: "thumbnail",
+    target: /^docProps\/thumbnail\.(?:png|jpe?g)$/i,
+    opaque: true,
+  },
+  {
+    source: /^xl\/worksheets\/[^/]+\.xml$/i,
+    kind: "printerSettings",
+    target: /^xl\/printerSettings\/[^/]+\.bin$/i,
+    opaque: true,
+  },
+  {
     source: /^xl\/workbook\.xml$/i,
     kind: "styles",
     target: /^xl\/styles\.xml$/i,
@@ -180,6 +192,9 @@ function relationshipKind(type: string): string | null {
     type === "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
   ) {
     return "core-properties";
+  }
+  if (type === "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail") {
+    return "thumbnail";
   }
   for (const prefix of OFFICE_RELATIONSHIP_PREFIXES) {
     if (type.startsWith(prefix)) {

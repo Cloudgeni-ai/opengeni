@@ -27,6 +27,17 @@ const FORMULA_ELEMENTS = new Set([
   "totalsRowFormula",
 ]);
 
+const PLAIN_SHEET = String.raw`(?:'(?:[^'[\]|:*?/\\]|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!`;
+const PLAIN_RANGE = String.raw`(?:\$?[A-Z]{1,3}\$?\d{1,7}(?::\$?[A-Z]{1,3}\$?\d{1,7})?|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?\d{1,7}:\$?\d{1,7})`;
+/**
+ * Ranges on sheets of this workbook, however large: Excel stores repeated header rows,
+ * print areas and filters as names like this. Names are not imported, so nothing reads them.
+ */
+const PLAIN_RANGES = new RegExp(
+  `^${PLAIN_SHEET}${PLAIN_RANGE}(?:,${PLAIN_SHEET}${PLAIN_RANGE})*$`,
+  "u",
+);
+
 const STYLE_RECORD_ELEMENTS = new Set([
   "numFmt",
   "font",
@@ -357,7 +368,8 @@ export function inspectXml(
             entryName,
           );
         }
-        assertSafeFormula(formula, entryName);
+        const inert = activeFormula.name === "definedName" && PLAIN_RANGES.test(formula);
+        if (!inert) assertSafeFormula(formula, entryName);
       }
       activeFormula = null;
     }
