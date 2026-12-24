@@ -121,7 +121,6 @@ import {
 } from "./provider-sync";
 import {
   archiveProviderVaultItem,
-  assertPrimaryFieldKept,
   assertProviderVaultAccepts,
   assertProviderVaultReleases,
   assertProviderVaultWritable,
@@ -1354,9 +1353,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
           existing: null,
           change: withoutUseOnly(req),
         });
-        const saved = await getVaultItem(deps.db, context, { itemId });
-        assertPrimaryFieldKept(vault, saved, req.primaryFieldName);
-        return await present(actor, workspaceId, saved);
+        return await present(actor, workspaceId, await getVaultItem(deps.db, context, { itemId }));
       }
       const write = await itemWrite(
         withoutUseOnly(req),
@@ -1406,9 +1403,11 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
           },
           change: changes,
         });
-        const saved = await getVaultItem(deps.db, context, { itemId: updatedId });
-        assertPrimaryFieldKept(vault, saved, changes.primaryFieldName);
-        return await present(actor, workspaceId, saved);
+        return await present(
+          actor,
+          workspaceId,
+          await getVaultItem(deps.db, context, { itemId: updatedId }),
+        );
       }
       const write = await itemWrite(
         changes,

@@ -406,11 +406,14 @@ anything is written. With `provider_conflict`:
 - `opengeni.type` is reserved (see [Item types](#item-types)).
 
 With `vault_operation_unsupported`, and `details.operation` naming the part:
-an expiry date (`expiresAt`), and a `primaryFieldName` other than the field a
-reference without a field reads after the save. Only Opengeni vaults store
-these. When only the provider's own listing settles which field that is, as
-after some renames, the save goes through; if it is another field, it fails
-with `provider_outcome_unknown` and `details.saved: true`.
+an expiry date (`expiresAt`), and a `primaryFieldName` when the item is certain
+to have another primary field. That is so when the item has, or gets, the usual
+field of its type, such as a login's password, or when the save changes no
+field's name or kind and adds or removes none. Only Opengeni vaults store these
+choices. In other saves the provider's own listing decides, as when a new item
+has no password or the primary field is renamed: the save goes through, and
+`primaryFieldId` in the response is the field a reference without a field
+reads, which can differ from the one asked for.
 
 PostgreSQL cannot store the NUL character or half of an emoji. Where a
 provider sends one, the mirrored name, website or passkey user name shows `�`
