@@ -34,7 +34,12 @@ import {
   withoutProviderWrites,
 } from "./mapping";
 import { vaultErrorCodeForProvider } from "./provider-registry";
-import { syncLinkedProviderVault, type ProviderVaultSyncResult } from "./provider-sync";
+import {
+  storableProviderRef,
+  storableVersion,
+  syncLinkedProviderVault,
+  type ProviderVaultSyncResult,
+} from "./provider-sync";
 import { prepareTypedFields, standardFieldKind } from "./typed-fields";
 
 /**
@@ -561,7 +566,7 @@ export async function writeProviderVaultItemOutcome(
   } catch (error) {
     return mutationFailure(vault, error, existing ? `the change to ${name}` : `saving ${name}`);
   }
-  return await refreshAndFind(deps, vault, written.externalItemId);
+  return await refreshAndFind(deps, vault, storableProviderRef(written.externalItemId));
 }
 
 /** Thrown when a confirmed provider write is not listed yet: it must not be saved again. */
@@ -703,12 +708,17 @@ export async function observeProviderItemVersion(
       },
       vault.providerVaultRef ?? "",
     );
-    const item = inventory.items.find((meta) => meta.externalItemId === input.providerItemRef);
+    const item = inventory.items.find(
+      (meta) => storableProviderRef(meta.externalItemId) === input.providerItemRef,
+    );
     // An item the connected account archived is not one a move may copy from.
     if (!item || item.archivedAt) return { listed: false, consistent: inventory.consistent };
     return {
       listed: true,
-      version: typeof item.version === "string" && item.version.length > 0 ? item.version : null,
+      version:
+        typeof item.version === "string" && item.version.length > 0
+          ? storableVersion(item.version)
+          : null,
     };
   } catch (error) {
     if (isVaultProviderError(error)) {

@@ -7,6 +7,7 @@ import {
   providerUsernameHint,
   safeFieldName,
   safeSecretName,
+  storableText,
   totpUri,
   uniqueName,
   VAULT_TYPE_MARKER_FIELD,
@@ -485,7 +486,9 @@ export function mapRecord(record: KeeperRecord): MappedKeeperRecord {
         }
       }
       const label = typeof entry.label === "string" && entry.label.trim() ? entry.label : "";
-      const baseId = list === "fields" ? `f:${entry.type}` : `c:${label || entry.type}`;
+      // The id holds the label; the mirror must be able to store it.
+      const baseId =
+        list === "fields" ? `f:${entry.type}` : `c:${storableText(label || entry.type)}`;
       const parts = structuredParts(entry);
       if (parts) {
         // A labelled custom field names its parts after itself: "home city".

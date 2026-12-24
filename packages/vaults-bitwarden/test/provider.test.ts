@@ -254,6 +254,14 @@ describe("Bitwarden adapter beyond the contract", () => {
     expect(teamItems.map((item) => item.name).sort()).toEqual(["Both", "Team login"]);
   });
 
+  test("a collection name with an emoji at the cut is listed whole", async () => {
+    const fake = await FakeBitwarden.create();
+    const id = fake.addCollection(`${"x".repeat(119)}\u{1f600}`);
+    const { provider } = await connect(fake);
+    const vaults = await provider.listVaults(context());
+    expect(vaults.find((vault) => vault.externalVaultId === id)!.name).toBe("x".repeat(119));
+  });
+
   test("the change token moves when an item changes elsewhere", async () => {
     const fake = await FakeBitwarden.create();
     const id = fake.addCipher(fake.login("Mine", { password: "p" }));

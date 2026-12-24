@@ -589,9 +589,9 @@ function routes(state: MockState): Route[] {
         if (body.websites) found.websites = body.websites;
         if (body.expiresAt !== undefined) found.expiresAt = body.expiresAt;
         for (const input of body.fields ?? []) {
-          const existing = found.fields.find(
-            (field) => field.id === input.fieldId || field.name === input.name,
-          );
+          const existing =
+            found.fields.find((field) => field.id === input.fieldId) ??
+            found.fields.find((field) => field.name === input.name);
           if (input.remove && existing) {
             found.fields = found.fields.filter((field) => field !== existing);
             continue;

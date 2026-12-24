@@ -1,0 +1,10 @@
+---
+"@opengeni/vaults": patch
+"@opengeni/vaults-onepassword": patch
+"@opengeni/vaults-protonpass": patch
+"@opengeni/vaults-keeper": patch
+"@opengeni/vaults-bitwarden": patch
+"@opengeni/core": patch
+---
+
+Three fixes for connected and hosted vaults. One item with a long title that was cut through an emoji, or with text PostgreSQL cannot store, no longer stops its whole vault from syncing: names are cut on whole characters and the rest is replaced by `�`. Names already mirrored do not change. Saving a public key or fingerprint that does not belong to the private key of a 1Password or Proton Pass SSH key is now refused with the reason, where it used to report success without saving it; the public key of a passphrase-protected PEM key is refused there too, because it cannot be checked. And a change to a hosted item that names a field by its id always changes that field, where a field that merely had the given name could be changed instead.

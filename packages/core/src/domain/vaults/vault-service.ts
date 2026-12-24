@@ -369,11 +369,12 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     resolveReference: (raw: string) => Promise<string>,
     generated: string[],
   ): Promise<VaultFieldWrite> {
-    const current = existing?.fields.find(
-      (field) =>
-        (input.fieldId !== undefined && field.id === input.fieldId) ||
-        secretNameKey(field.name) === secretNameKey(input.name),
-    );
+    // The id decides; a field that merely has the name is another one.
+    const current =
+      (input.fieldId !== undefined
+        ? existing?.fields.find((field) => field.id === input.fieldId)
+        : undefined) ??
+      existing?.fields.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
     const name = current?.name ?? input.name;
     const write: VaultFieldWrite = { name };
     if (current) write.fieldId = current.id;

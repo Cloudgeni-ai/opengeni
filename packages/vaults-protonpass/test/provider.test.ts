@@ -779,6 +779,8 @@ describe("writes", () => {
 
   test("refuses card, identity and SSH key shapes Proton Pass cannot hold, before pass-cli", async () => {
     const { fake, provider } = setup();
+    const own = generateSshKeyPair("ed25519");
+    const other = generateSshKeyPair("ed25519");
     for (const item of [
       {
         name: "brand",
@@ -818,11 +820,52 @@ describe("writes", () => {
         fields: [{ name: "host", kind: "text" as const, value: "example.test" }],
       },
       { name: "ssh empty", type: "ssh_key" as const, websites: [], fields: [] },
+      ...(
+        [
+          ["public key", other.publicKey],
+          ["fingerprint", other.fingerprint],
+        ] as const
+      ).map(([name, value]) => ({
+        name: `ssh other ${name}`,
+        type: "ssh_key" as const,
+        websites: [],
+        fields: [
+          { name: "private key", kind: "concealed" as const, value: own.privateKey },
+          { name, kind: "text" as const, value },
+        ],
+      })),
     ]) {
       const error = await errorOf(provider.writeItem(ctx(), RW, item));
       expect([item.name, error.code]).toEqual([item.name, "provider_unavailable"]);
     }
     expect(fake.log()).toEqual([]);
+  });
+
+  test("titles and field names the mirror cannot store are listed as ones it can", () => {
+    const long = `${"x".repeat(119)}\u{1f600}`;
+    const { meta } = mapItem({
+      id: "i1",
+      share_id: RW,
+      state: "Active",
+      flags: [],
+      create_time: "2026-10-01T00:00:00",
+      modify_time: "2026-10-01T00:00:00",
+      content: {
+        title: long,
+        note: "",
+        content: {
+          Login: { email: "", username: "", password: "p", urls: [], totp_uri: "", passkeys: [] },
+        },
+        extra_fields: [long, "half\ud83d", "a\0b"].map((name) => ({
+          name,
+          content: { Text: "v" },
+        })),
+      },
+    } as unknown as Parameters<typeof mapItem>[0]);
+    const texts = [meta.name, ...meta.fields.flatMap((f) => [f.name, f.externalFieldId])];
+    expect(meta.name).toBe("x".repeat(119));
+    expect(texts.filter((text) => /\p{Surrogate}/u.test(text) || text.includes("\0"))).toEqual([]);
+    expect(meta.fields).toHaveLength(5);
   });
 
   test("reads every Proton item kind as its own type and category", () => {

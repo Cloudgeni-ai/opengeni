@@ -1,10 +1,14 @@
 import { standardVaultFieldName, VAULT_LIMITS, vaultItemCategoryToken } from "@opengeni/contracts";
 import {
+  cutText,
   decodeItemTypeMarker,
   encodeItemTypeMarker,
   isItemTypeMarkerName,
   nameKey,
   providerUsernameHint,
+  sameSshKeyDetail,
+  sshPublicKeyFromPrivateKey,
+  storableText,
   uniqueName,
   VAULT_TYPE_MARKER_FIELD,
 } from "@opengeni/vaults";
@@ -174,9 +178,10 @@ const LISTED_NAME_FORBIDDEN_CHARS = /[/{}#\\\u0000-\u001f\u007f]/g;
 
 function listedName(raw: string, fallback: string): string {
   const max = VAULT_LIMITS.nameMaxChars;
-  let name = raw.replace(LISTED_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max).trim();
-  if (!name)
-    name = fallback.replace(LISTED_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max) || "item";
+  const listed = (text: string) =>
+    cutText(storableText(text.replace(LISTED_NAME_FORBIDDEN_CHARS, "-")).trim(), max);
+  let name = listed(raw).trim();
+  if (!name) name = listed(fallback) || "item";
   if (/^id:/i.test(name)) name = `id-${name.slice(3)}`;
   return name;
 }
@@ -345,11 +350,55 @@ function builtInFieldFor(
   return null;
 }
 
+type SshDetailPart = "publicKey" | "fingerprint";
+
 /** 1Password derives an SSH key item's public key and fingerprint from its private key. */
-function isDerivedSshField(category: string, field: WriteField): boolean {
-  if (category !== "SshKey") return false;
+function derivedSshPart(category: string, field: WriteField): SshDetailPart | null {
+  if (category !== "SshKey") return null;
   const standard = standardVaultFieldName("ssh_key", field.name);
-  return standard === "public key" || standard === "fingerprint";
+  if (standard === "public key") return "publicKey";
+  return standard === "fingerprint" ? "fingerprint" : null;
+}
+
+/** A write of an SSH detail; `target` is set when the item lists that detail. */
+interface DerivedSshWrite {
+  field: WriteField;
+  part: SshDetailPart;
+  target?: SdkItemField;
+}
+
+/**
+ * 1Password has no place for a public key or fingerprint of its own, so
+ * writing one succeeds only when the saved private key yields the same.
+ * `before` holds each private key as it was read.
+ */
+function checkDerivedSshWrites(
+  writes: readonly DerivedSshWrite[],
+  fields: readonly SdkItemField[],
+  before: ReadonlyMap<SdkItemField, string> = new Map(),
+) {
+  for (const { field, part, target } of writes) {
+    const key = target ?? fields.find((candidate) => candidate.fieldType === "SshKey");
+    const kept = key && key.fieldType === "SshKey" && fields.includes(key) ? key : undefined;
+    if (field.remove || (field.value !== undefined && !field.value.trim())) {
+      if (!target || !kept) continue;
+      throw new VaultProviderError(
+        "provider_conflict",
+        `1Password works out "${field.name}" from the private key, so it cannot be removed on its own; remove the private key or archive the item`,
+      );
+    }
+    const value = requireValue(field);
+    if (kept) {
+      // Its listed details belong to the private key as it was read.
+      const unchanged = before.get(kept) === kept.value;
+      if (unchanged && sameSshKeyDetail(part, value, sshDetails(kept))) continue;
+      if (sameSshKeyDetail(part, value, sshPublicKeyFromPrivateKey(kept.value))) continue;
+    }
+    throw new VaultProviderError(
+      "provider_conflict",
+      `1Password works out "${field.name}" from the private key and cannot store this one; leave it out, or save it under another name`,
+    );
+  }
 }
 
 /** Sets, replaces or (null) removes the `opengeni.type` marker field. */
@@ -434,7 +483,6 @@ function addField(
   category: string,
   field: WriteField,
 ) {
-  if (isDerivedSshField(category, field)) return;
   const value = requireValue(field);
   const builtIn = builtInFieldFor(category, field);
   if (builtIn && !target.fields.some((existing) => existing.id === builtIn.id)) {
@@ -471,6 +519,7 @@ export function buildCreateParams(
     websites: toWebsites(category, write.websites),
   };
   const files: Array<{ field: WriteField; file: { name: string; bytes: Uint8Array } }> = [];
+  const derived: DerivedSshWrite[] = [];
   for (const field of write.fields) {
     if (field.remove) continue;
     if (field.kind === "file") {
@@ -487,8 +536,14 @@ export function buildCreateParams(
       params.notes = requireValue(field);
       continue;
     }
+    const part = derivedSshPart(category, field);
+    if (part) {
+      derived.push({ field, part });
+      continue;
+    }
     addField(params, category, field);
   }
+  checkDerivedSshWrites(derived, params.fields);
   setMarker(params, marker);
   if (files.length > 0) {
     ensureOpengeniSection(params);
@@ -635,6 +690,12 @@ export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
   // Ids are matched against the item as read: removing a field can shorten the
   // id of another one that shared its 1Password id.
   const listed = mapItemFields(next);
+  const keysBefore = new Map(
+    next.fields
+      .filter((field) => field.fieldType === "SshKey")
+      .map((field) => [field, field.value] as const),
+  );
+  const derived: DerivedSshWrite[] = [];
   for (const field of write.fields) {
     const target = field.externalFieldId
       ? listed.find((candidate) => candidate.externalFieldId === field.externalFieldId)
@@ -660,9 +721,16 @@ export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
       continue;
     }
     if (field.kind === "file") continue;
-    // Derived from the private key by 1Password; never stored separately.
-    if (target?.source === "sshDetail" || (!target && isDerivedSshField(next.category, field)))
+    // Derived from the private key by 1Password; checked once all fields are applied.
+    if (target?.source === "sshDetail") {
+      derived.push({ field, part: target.part, target: target.field });
       continue;
+    }
+    const part = target ? null : derivedSshPart(next.category, field);
+    if (part) {
+      derived.push({ field, part });
+      continue;
+    }
     if (!field.externalFieldId && (notes ? next.notes : target)) throw nameInUse(field.name);
     if (notes) {
       next.notes = field.remove ? "" : requireValue(field);
@@ -682,5 +750,6 @@ export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
     }
     addField(next, next.category, field);
   }
+  checkDerivedSshWrites(derived, next.fields, keysBefore);
   return next;
 }

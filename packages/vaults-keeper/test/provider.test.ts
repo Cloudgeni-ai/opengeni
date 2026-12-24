@@ -957,6 +957,56 @@ describe("writes", () => {
     expect(upstream.code).toBe("provider_conflict");
   });
 
+  test("titles and labels the mirror cannot store are listed as ones it can, and stay readable", async () => {
+    const { fake, provider, rw } = await world();
+    const long = `${"x".repeat(119)}\u{1f600}`;
+    const labels = [long, "half\ud83d", "other\ud83e", "a\0b"];
+    const { uid: bad } = fake.addRecord(rw, {
+      ...loginData("Bad"),
+      title: long,
+      custom: labels.map((label, index) => ({ type: "secret", label, value: [`v${index}`] })),
+    });
+    const listed = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === bad,
+    )!;
+    const custom = listed.fields.filter((field) => field.externalFieldId.startsWith("c:"));
+    expect([listed.name, custom[0]!.name]).toEqual(["x".repeat(119), "x".repeat(119)]);
+    for (const text of custom.flatMap((field) => [field.name, field.externalFieldId])) {
+      expect(!/\p{Surrogate}/u.test(text) && !text.includes("\0")).toBe(true);
+    }
+    const values = await provider.readFields(
+      ctx(),
+      rw,
+      bad,
+      custom.map((field) => field.externalFieldId),
+    );
+    expect(values.map((value) => (value.material as { value: string }).value)).toEqual([
+      "v0",
+      "v1",
+      "v2",
+      "v3",
+    ]);
+  });
+
+  test("a written SSH fingerprint is kept as a field, never dropped", async () => {
+    const { provider, rw } = await world();
+    const saved = await provider.writeItem(ctx(), rw, {
+      name: "Deploy key",
+      type: "ssh_key",
+      websites: [],
+      fields: [
+        { name: "private key", kind: "concealed", value: "key" },
+        { name: "public key", kind: "text", value: "ssh-ed25519 AAAA" },
+        { name: "fingerprint", kind: "text", value: "SHA256:x" },
+      ],
+    });
+    const field = saved.fields.find((candidate) => candidate.name === "fingerprint")!;
+    const [read] = await provider.readFields(ctx(), rw, saved.externalItemId, [
+      field.externalFieldId,
+    ]);
+    expect(read!.material).toMatchObject({ value: "SHA256:x" });
+  });
+
   test("a field without an id never changes a listed one that holds a value", async () => {
     const { fake, provider, rw } = await world();
     const { uid: door } = fake.addRecord(
