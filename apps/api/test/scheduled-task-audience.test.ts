@@ -654,7 +654,12 @@ test("an edit the scheduler refuses leaves who can see the automation as it was"
 });
 
 test("a refused edit keeps an Only me its owner chose while the edit was being saved", async () => {
-  for (const by of ["owner's edit", "owner's resume", "admin's resume"] as const) {
+  for (const by of [
+    "owner's edit",
+    "owner's edit of what it learns",
+    "owner's resume",
+    "admin's resume",
+  ] as const) {
     const f = await fixture();
     const created = await f.create(f.owner.headers, { visibility: "workspace", status: "paused" });
     const { id } = (await created.json()) as { id: string };
@@ -662,17 +667,26 @@ test("a refused edit keeps an Only me its owner chose while the edit was being s
     const colleague = async () => (await f.app.request(url, { headers: f.other.headers })).status;
     expect(await colleague()).toBe(200);
     refuseSync(f.workflowClient);
+    const agentLearning = {
+      scope: "workspace",
+      operationId: crypto.randomUUID(),
+      expectedVersion: 0,
+      settings: { knowledge: "off" },
+    };
     // The request reads the automation, then waits here for the owner's choice.
     let refused!: Promise<Response>;
     await shared.admin.begin(async (tx) => {
       const [{ pid }] = (await tx`select pg_backend_pid() as pid`) as unknown as [{ pid: number }];
       await tx`update scheduled_tasks set visibility = 'user_private' where id = ${id}`;
       refused = Promise.resolve(
-        by === "owner's edit"
+        by.startsWith("owner's edit")
           ? f.app.request(url, {
               method: "PATCH",
               headers: f.owner.headers,
-              body: JSON.stringify({ name: "Renamed" }),
+              body: JSON.stringify({
+                name: "Renamed",
+                ...(by === "owner's edit" ? {} : { agentLearning }),
+              }),
             })
           : f.app.request(`${url}/resume`, {
               method: "POST",
