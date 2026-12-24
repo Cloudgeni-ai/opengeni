@@ -4,14 +4,24 @@ import {
   DocumentParagraph,
   type TrackedChange,
 } from "../document";
-import type { ImportedComment, ImportedDocument, ImportedParagraph } from "../document-docx-import";
+import {
+  type ImportedComment,
+  type ImportedDocument,
+  type ImportedParagraph,
+  hasRunFormatting,
+} from "../document-docx-import";
 import { UnsupportedArtifactFeatureError } from "../errors";
 import {
   validateNonCrossingComments,
   validateNonOverlappingChanges,
   validateReviewMarkupForDocx,
 } from "./export-review";
-import { type ImportedStyleMap, resolveImportedStyle } from "./import-styles";
+import { mergeRunStyles } from "./import-fonts";
+import {
+  type ImportedStyleMap,
+  noteLeftOutRunSettings,
+  resolveImportedStyle,
+} from "./import-styles";
 import { type ParagraphProjection, appendMap, initials } from "./values";
 
 export function importComments(
@@ -162,9 +172,7 @@ function importedCommentText(comment: ImportedComment, styles: ImportedStyleMap)
     Object.keys(paragraph.style).length > 0 ||
     paragraph.inlines.some(
       (inline) =>
-        inline.kind !== "run" ||
-        inline.styleId !== undefined ||
-        Object.keys(inline.style).length > 0,
+        inline.kind !== "run" || inline.styleId !== undefined || hasRunFormatting(inline.style),
     ) ||
     paragraph.commentAnchors.length > 0
   ) {
@@ -177,14 +185,21 @@ function importedCommentText(comment: ImportedComment, styles: ImportedStyleMap)
   // Resolve defaults solely to detect a formatted default that would otherwise
   // be silently flattened from this deliberately plain comment subset.
   const defaults = resolveImportedStyle(undefined, styles, "paragraph");
-  if (Object.keys(defaults.paragraph).length > 0 || Object.keys(defaults.run).length > 0) {
+  if (Object.keys(defaults.paragraph).length > 0 || hasRunFormatting(defaults.run)) {
     throw new UnsupportedArtifactFeatureError(
       "document",
       "formatted default style inside comments",
       "DOCX import",
     );
   }
-  return paragraph.inlines.map((inline) => (inline.kind === "run" ? inline.text : "")).join("");
+  return paragraph.inlines
+    .map((inline) => {
+      if (inline.kind !== "run") return "";
+      const style = mergeRunStyles(defaults.run, inline.style);
+      noteLeftOutRunSettings(style, inline.text, styles.leftOut);
+      return inline.text;
+    })
+    .join("");
 }
 
 function inlineIndexToTextOffset(paragraph: ImportedParagraph, index: number): number {

@@ -183,6 +183,11 @@ agent connect attempts keep their own exact returns and finish there.
   server, which decides which of its users finishes the consent. Someone who
   holds their own workspace API key therefore can still send its consent link
   to another person; that workspace-owned case is a product decision.
+  **Risk:** whoever opens such a link and signs in at the provider finishes the
+  connection, and their account lands in the workspace the key belongs to.
+  Opengeni does not check who that is. Treat these links like a password: give
+  each one only to the person whose account should be connected, and have your
+  own server check who is asking before it hands one out.
   Personal-only connectors such as Gmail need a signed-in person, so they never
   take this lane.
 

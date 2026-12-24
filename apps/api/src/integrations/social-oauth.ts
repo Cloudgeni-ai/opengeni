@@ -644,7 +644,9 @@ export async function freshSocialAccessToken(
     };
   }
   if (!bundle.refreshToken) {
-    await markNeedsReauth(deps, ref, loaded.credentialEncrypted);
+    if (!(await markNeedsReauth(deps, ref, loaded.credentialEncrypted))) {
+      throw new Error(socialConnectionChangedMessage(ref.connectionId));
+    }
     throw new Error(
       `Social connection ${ref.connectionId} token expired and no refresh token is stored; reconnect it`,
     );
@@ -702,7 +704,9 @@ export async function freshSocialAccessToken(
         };
       }
     }
-    await markNeedsReauth(deps, ref, loaded.credentialEncrypted);
+    if (!(await markNeedsReauth(deps, ref, loaded.credentialEncrypted))) {
+      throw new Error(socialConnectionChangedMessage(ref.connectionId), { cause: error });
+    }
     throw new Error(
       `Social connection ${ref.connectionId} token refresh was rejected; reconnect it (${errorMessage(error)})`,
       { cause: error },
@@ -738,18 +742,24 @@ function socialAccountKey(connection: SocialConnection): string {
   return `${connection.id}:${connection.externalAccountId ?? connection.accountHandle}`;
 }
 
+export function socialConnectionChangedMessage(connectionId: string): string {
+  return `Social connection ${connectionId} changed while this call was running; try again`;
+}
+
+/** Whether the row still held this credential, and so now asks for a sign-in. */
 export async function markNeedsReauth(
   deps: SocialOAuthDeps,
   ref: { workspaceId: string; connectionId: string; subjectId?: string | null },
   expectedCredentialEncrypted: string,
-): Promise<void> {
-  await updateSocialConnectionCredential(deps.db, {
+): Promise<boolean> {
+  const marked = await updateSocialConnectionCredential(deps.db, {
     workspaceId: ref.workspaceId,
     connectionId: ref.connectionId,
     ...(ref.subjectId !== undefined ? { subjectId: ref.subjectId } : {}),
     expectedCredentialEncrypted,
     status: "needs_reauth",
   });
+  return marked !== null;
 }
 
 export function parseSocialCredentialBundle(raw: string): SocialCredentialBundle {

@@ -7,8 +7,10 @@ import {
   type ImportedSection,
   type ImportedStyle,
   type ImportedStyleDefaults,
+  hasDefaultFormatting,
 } from "../document-docx-import";
 import { UnsupportedArtifactFeatureError } from "../errors";
+import type { OfficeLeftOutContent } from "../office-left-out";
 import { importedFontFamily, mergeRunStyles, usesComplexScript } from "./import-fonts";
 import { type ParagraphProjection, normalizeHex } from "./values";
 
@@ -27,13 +29,19 @@ export type ImportedListKinds = ReadonlyMap<
 /** The styles of a document by id, with the formatting they all build on. */
 export type ImportedStyleMap = ReadonlyMap<string, ImportedStyle> & {
   readonly docDefaults?: ImportedStyleDefaults;
+  /** The document defaults change how text looks. */
+  readonly hasDefaultFormatting: boolean;
+  /** Collects what the imported content had that the model cannot hold. */
+  readonly leftOut: Set<OfficeLeftOutContent>;
 };
 
 export function importedStyleMap(imported: ImportedDocument): ImportedStyleMap {
-  const styles = new Map(imported.styles.map((style) => [style.styleId, style]));
-  return imported.docDefaults
-    ? Object.assign(styles, { docDefaults: imported.docDefaults })
-    : styles;
+  const { docDefaults } = imported;
+  return Object.assign(new Map(imported.styles.map((style) => [style.styleId, style])), {
+    ...(docDefaults ? { docDefaults } : {}),
+    hasDefaultFormatting: hasDefaultFormatting(docDefaults),
+    leftOut: new Set<OfficeLeftOutContent>(),
+  });
 }
 
 type ResolvedImportedStyle = ImportedStyleDefaults;
@@ -259,7 +267,24 @@ export function mapImportedParagraphStyle(
   };
 }
 
-export function mapImportedRunStyle(style: ImportedRunStyle, text: string): DocumentTextStyle {
+/** Notes the settings that the model cannot hold and that this text really uses. */
+export function noteLeftOutRunSettings(
+  style: ImportedRunStyle,
+  text: string,
+  leftOut: Set<OfficeLeftOutContent>,
+): void {
+  if (text === "") return;
+  const { kerning = 0, ligatures = "none", language } = style.dropped ?? {};
+  const kerned = kerning > 0 && (style.fontSizePt === undefined || style.fontSizePt * 2 >= kerning);
+  if (kerned || ligatures !== "none") leftOut.add("typography");
+  if (style.language ?? language) leftOut.add("language");
+}
+
+export function mapImportedRunStyle(
+  style: ImportedRunStyle,
+  text: string,
+  leftOut: Set<OfficeLeftOutContent>,
+): DocumentTextStyle {
   if (style.highlight && style.highlight !== "none")
     throw new UnsupportedArtifactFeatureError("document", "text highlighting", "DOCX import");
   if (style.verticalAlign && style.verticalAlign !== "baseline")
@@ -295,10 +320,8 @@ export function mapImportedRunStyle(style: ImportedRunStyle, text: string): Docu
       "DOCX import",
     );
   }
-  if (style.language) {
-    throw new UnsupportedArtifactFeatureError("document", "run language metadata", "DOCX import");
-  }
-  const fontFamily = importedFontFamily(style, text);
+  noteLeftOutRunSettings(style, text, leftOut);
+  const fontFamily = importedFontFamily(style, text, leftOut);
   return {
     ...(fontFamily ? { fontFamily } : {}),
     ...(style.fontSizePt !== undefined ? { fontSizePt: style.fontSizePt } : {}),

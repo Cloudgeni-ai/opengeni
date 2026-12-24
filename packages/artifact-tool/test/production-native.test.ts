@@ -1,4 +1,5 @@
 import { describe, expect, test as bunTest } from "bun:test";
+import ExcelJS from "exceljs";
 import { decodeEditableArtifactCausalFrontier } from "@opengeni/contracts/editable-artifact-causal-frontier";
 
 import {
@@ -12,6 +13,7 @@ import {
   configureArtifactRuntime,
   disposeArtifact,
   getArtifactCompositeDiagnostics,
+  officeImportLeftOut,
 } from "../src";
 import { createArtifactSnapshot } from "../src/snapshot";
 import {
@@ -178,6 +180,25 @@ describe("production facade over the real native addon", () => {
     } finally {
       disposeArtifact(production);
     }
+  });
+
+  test("names what an import left out of the production artifact", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    sheet.getCell("A1").value = 1;
+    const leftOut = async () => {
+      const workbook = await SpreadsheetFile.importXlsx(
+        new Uint8Array(await source.xlsx.writeBuffer()),
+      );
+      try {
+        return officeImportLeftOut(workbook);
+      } finally {
+        disposeArtifact(workbook);
+      }
+    };
+    expect(await leftOut()).toEqual([]);
+    sheet.getCell("A1").note = "Check this";
+    expect(await leftOut()).toEqual(["comments"]);
   });
 
   test("rejects fractional imported pixel dimensions instead of discarding geometry", async () => {

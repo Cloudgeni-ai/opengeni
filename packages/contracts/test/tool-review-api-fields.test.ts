@@ -41,6 +41,35 @@ test("each plain reading still opens its exact structure in Details", () => {
   );
 });
 
+test("an email that sends replies elsewhere shows where", () => {
+  const emailRows = (replyTo?: string, argument?: string) =>
+    toolReviewFields(
+      { draftId: "d-1", ...(argument ? { replyTo: argument } : {}) },
+      {
+        kind: "gmail",
+        email: {
+          from: "ola@example.com",
+          to: "kari@example.com",
+          cc: "",
+          bcc: "",
+          ...(replyTo ? { replyTo } : {}),
+          subject: "Invoice",
+          textBody: "Hi",
+          htmlBody: "",
+          contentSha256: "0".repeat(64),
+          attachments: [],
+        },
+      },
+    )
+      .fields.filter((field) => field.path.endsWith("/replyTo"))
+      .map((field) => field.preview);
+  expect(emailRows("other@example.com")).toEqual(["other@example.com"]);
+  // Shown once when the call names it too, and from the call when an older review lacks it.
+  expect(emailRows("other@example.com", "other@example.com")).toEqual(["other@example.com"]);
+  expect(emailRows(undefined, "other@example.com")).toEqual(["other@example.com"]);
+  expect(emailRows()).toEqual([]);
+});
+
 test("an email's card reads like an email, whatever order its saved fields come back in", () => {
   // The database keeps an object's keys sorted by length, then alphabetically.
   const saved = (value: Record<string, unknown>) =>

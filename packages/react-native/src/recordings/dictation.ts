@@ -215,6 +215,8 @@ function nativeError(
       return t("composerTranscriptionControl.noSoundFromMicrophone");
     case "no_speech":
       return t("composerTranscriptionControl.noSpeechHeard");
+    case "recording_cut_short":
+      return t("composerTranscriptionControl.recordingCutShort");
     case "invalid_audio":
       return held
         ? t("native.voiceInput.couldNotTranscribe")

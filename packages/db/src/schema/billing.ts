@@ -255,6 +255,9 @@ export const billingAutoTopUpOperations = pgTable(
       .on(table.accountId)
       .where(sql`${table.state} = 'pending'`),
     month: index("billing_auto_top_up_month").on(table.accountId, table.reservationMonth),
+    undelivered: index("billing_auto_top_up_undelivered")
+      .on(table.accountId)
+      .where(sql`${table.state} <> 'pending' and ${table.notificationDeliveredAt} is null`),
   }),
 );
 

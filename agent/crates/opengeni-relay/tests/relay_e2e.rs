@@ -2418,6 +2418,49 @@ async fn a_terminal_nobody_watches_keeps_running() {
     assert_eq!(output.matches("tick").count() as u64, seconds, "{output}");
 }
 
+/// The shell waits at its prompt, so nothing would draw the screen again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_terminal_still_shows_its_screen_when_it_is_reopened() {
+    use opengeni_agent_platform::StreamRegistry as _;
+    let (base, _shutdown, metrics) = start_relay(|c| c.pair_timeout_secs = 4).await;
+    let hub = relay_hub(&base);
+    let opened = hub
+        .open_pty(
+            &v1::PtyOpenRequest {
+                command: vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    "echo prompt; exec cat".to_string(),
+                ],
+                cols: 80,
+                rows: 24,
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .expect("the terminal opens");
+    let channel = opened.channel.expect("a channel");
+    for _ in 0..2 {
+        let mut viewer = view_channel(&base, &channel).await;
+        // The newline the machine types at the start may be echoed first.
+        let shown = async {
+            let mut screen = Vec::new();
+            while !String::from_utf8_lossy(&screen).contains("prompt") {
+                let frame = viewer.recv_frame().await.expect("the terminal is open");
+                screen.extend_from_slice(&frame.data);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), shown)
+            .await
+            .expect("the screen is replayed");
+        drop(viewer);
+        tokio::time::sleep(UNWATCHED).await;
+    }
+    assert_eq!(metrics.live_channels(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_renewal_carries_the_input_rights_of_the_new_token() {
     let (base, _shutdown, _m) = start_relay(|_| {}).await;

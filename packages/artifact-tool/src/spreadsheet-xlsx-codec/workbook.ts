@@ -67,7 +67,15 @@ type ExcelPackageModel = {
   mediaIndex: Record<string, number | undefined>;
   drawings: Record<string, { anchors?: Array<{ picture?: object } | undefined> } | undefined>;
   drawingRels: Record<string, ExcelRelationship[] | undefined>;
+  styles?: { getStyleModel(id: number): Partial<ExcelJS.Style> | null } | undefined;
 };
+
+const DEFAULT_FONT = new WeakMap<ExcelJS.Workbook, Partial<ExcelJS.Font>>();
+
+/** The font of cells without a style of their own, in a workbook read from a file. */
+export function defaultExcelFont(workbook: ExcelJS.Workbook): Partial<ExcelJS.Font> | undefined {
+  return DEFAULT_FONT.get(workbook);
+}
 
 /** The merged ranges of a loaded workbook by sheet id, until importWorkbook applies them. */
 const PENDING_MERGES = new WeakMap<ExcelJS.Workbook, Map<number, string[]>>();
@@ -151,6 +159,9 @@ function prepareExcelImport(
       // Preflight reports charts as opaque content.
       model.drawings[name] = { anchors: [] };
     }
+    // ExcelJS drops the style table once it has applied it to the cells.
+    const font = model.styles?.getStyleModel(0)?.font;
+    if (font) DEFAULT_FONT.set(workbook, font);
     assertPictureCount(model);
     // Names are not imported, and ExcelJS creates an object for every cell one covers.
     model.definedNames = [];
@@ -228,14 +239,13 @@ function cellValueReader(limits: ImportedTextLimits): (value: ExcelJS.CellValue)
   };
 }
 
-type SparseExcelRow = {
-  number: number;
-  height?: number;
+type SparseExcelRow = Pick<ExcelJS.Row, "number" | "height" | "hidden" | "outlineLevel"> & {
+  style?: Partial<ExcelJS.Style>;
   _cells: Array<ExcelJS.Cell | undefined>;
 };
 
 /** ExcelJS's own storage: arrays by row and column number, with holes for what is absent. */
-type SparseExcelSheet = {
+export type SparseExcelSheet = {
   _rows: Array<SparseExcelRow | undefined>;
   _merges: Record<string, { range: string }>;
 };
@@ -244,7 +254,7 @@ type SparseExcelSheet = {
  * The filled entries of a sparse array, in order. ExcelJS's own iteration and `model` visit
  * every index up to the last row or column, however few of them a sheet uses.
  */
-function presentEntries<T>(entries: ReadonlyArray<T | undefined>): T[] {
+export function presentEntries<T>(entries: ReadonlyArray<T | undefined>): T[] {
   const present: T[] = [];
   for (const [index, entry] of Object.entries(entries)) {
     // Leaves out a row without a number, as ExcelJS's own iteration does.

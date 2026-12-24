@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 
 import {
   app,
+  autoUpdater,
   BrowserWindow,
   desktopCapturer,
   dialog,
@@ -101,6 +102,7 @@ import { buildApplicationMenu, readMenuActions } from "./menu";
 import { flushMarks, mark, measuring, privateMemoryMb } from "./perf";
 import { retryDelayMs } from "./reachability";
 import { nativeSignInUrl, parseSignInCallback, pkcePair, randomState } from "./pkce";
+import { asksBeforeQuitting, type ComputerSummary } from "./quit-question";
 import { handleSystemAudioIpc, SystemAudioCaptures } from "./system-audio";
 import { AppTray, type TrayMeeting, type TrayMeetingAction } from "./tray";
 import { AppUpdates } from "./updates";
@@ -219,6 +221,8 @@ export class DesktopShell {
   /** Quitting was confirmed (or needs no confirmation); the agent is stopping. */
   private quitConfirmed = false;
   private confirmingQuit = false;
+  /** This computer's state when it last answered, for quitting while it doesn't. */
+  private lastSummary: ComputerSummary | null = null;
   private readonly lastPaths = new Map<string, string>();
   /** Each account page's menu bar actions, as it last reported them. */
   private readonly pageMenuActions = new Map<
@@ -693,7 +697,19 @@ export class DesktopShell {
             this.quitConfirmed = true;
             this.quitting = true;
           },
+          () => {
+            // A quit the person confirmed meanwhile goes on.
+            if (this.confirmingQuit) return;
+            this.quitConfirmed = false;
+            this.quitting = false;
+          },
         );
+        // The updater can take longer than that to restart, and then closes
+        // the windows before `before-quit`.
+        autoUpdater.on("before-quit-for-update", () => {
+          this.quitConfirmed = true;
+          this.quitting = true;
+        });
         this.updates.start();
       }
       if (this.config.thisComputer) void this.computer.boot();
@@ -728,16 +744,14 @@ export class DesktopShell {
     if (this.confirmingQuit) return;
     this.confirmingQuit = true;
     try {
-      // Quitting never depends on the agent or the server answering.
-      const summary = this.config.thisComputer
-        ? await within(QUIT_SUMMARY_WAIT_MS, this.computer.summary()).catch(() => null)
-        : null;
-      if (
-        summary?.running &&
-        summary.management !== "service" &&
-        !summary.handsBackOnQuit &&
-        !summary.needsPermissions
-      ) {
+      const asks =
+        this.config.thisComputer &&
+        (await asksBeforeQuitting(
+          () => this.computer.summary(),
+          this.lastSummary,
+          QUIT_SUMMARY_WAIT_MS,
+        ));
+      if (asks) {
         const parent = this.window?.window;
         const options: Electron.MessageBoxOptions = {
           type: "question",
@@ -1763,6 +1777,7 @@ export class DesktopShell {
         };
     // A later refresh read a newer state: don't put this one over it.
     if (refresh !== this.trayRefreshes) return;
+    this.lastSummary = summary;
     if (app.isPackaged) {
       const change = this.computer.openAtLoginChange(
         this.config.thisComputer && summary.connected,

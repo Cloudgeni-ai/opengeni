@@ -358,6 +358,34 @@ export function autoTopUpCreditKey(operationKey: string): string {
   return `stripe:auto-top-up:${operationKey}`;
 }
 
+/** False while the runtime's EXECUTE is withheld
+ * (DEFERRED_RUNTIME_PRIVATE_ROUTINES) or the routine does not exist yet. */
+export async function dueAutoTopUpAccountsAvailable(db: Database): Promise<boolean> {
+  const [grant] = await rawRows<{ granted: boolean | null }>(
+    db,
+    sql`select has_function_privilege(to_regprocedure(
+      'opengeni_private.due_auto_top_up_accounts_v1(boolean, uuid, integer)')::oid, 'EXECUTE')
+      as granted`,
+  );
+  return grant?.granted === true;
+}
+
+/** Organizations automatic top-up may have work for, in id order: those with a
+ * payment or notice still to finish, or those that may need a new charge. The
+ * rules are in the SQL routine (migration 2246). Advisory: it can name an
+ * organization with nothing to do, and never authorizes a charge. */
+export async function listDueAutoTopUpAccounts(
+  db: Database,
+  input: { unfinished: boolean; after: string | null; limit: number },
+): Promise<string[]> {
+  const rows = await rawRows<{ account_id: string }>(
+    db,
+    sql`select account_id from opengeni_private.due_auto_top_up_accounts_v1(
+      ${input.unfinished}, ${input.after}::uuid, ${input.limit})`,
+  );
+  return rows.map((row) => row.account_id);
+}
+
 export interface AutoTopUpStore {
   locked<T>(accountId: string, run: (account: AutoTopUpAccountStore) => Promise<T>): Promise<T>;
 }

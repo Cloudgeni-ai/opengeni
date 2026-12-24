@@ -7,14 +7,16 @@ import {
   type DocumentStory,
   DocumentTextRun,
 } from "../document";
-import type {
-  ImportedBlock,
-  ImportedDocument,
-  ImportedHeaderFooter,
-  ImportedParagraph,
-  ImportedSection,
+import {
+  type ImportedBlock,
+  type ImportedDocument,
+  type ImportedHeaderFooter,
+  type ImportedParagraph,
+  type ImportedSection,
+  hasRunFormatting,
 } from "../document-docx-import";
 import { UnsupportedArtifactFeatureError } from "../errors";
+import { recordLeftOut } from "../office-left-out";
 import {
   importComments,
   importTrackedChanges,
@@ -109,6 +111,7 @@ export function documentFromImportedDocx(
   importTrackedChanges(document, imported, paragraphMap);
   validateImportedReviewProjection(document);
   document.toJSON();
+  recordLeftOut(document, styleMap.leftOut);
   return document;
 }
 
@@ -194,12 +197,16 @@ function importedParagraph(
     const inheritedRun = resolveImportedStyle(inline.styleId, styles, "character").run;
     return new DocumentTextRun(
       inline.text,
-      mapImportedRunStyle(mergeRunStyles(inherited.run, inheritedRun, inline.style), inline.text),
+      mapImportedRunStyle(
+        mergeRunStyles(inherited.run, inheritedRun, inline.style),
+        inline.text,
+        styles.leftOut,
+      ),
     );
   });
   // An empty paragraph is as tall as the text it would hold.
-  if (runs.length === 0 && styles.docDefaults)
-    runs.push(new DocumentTextRun("", mapImportedRunStyle(inherited.run, "")));
+  if (runs.length === 0 && styles.hasDefaultFormatting)
+    runs.push(new DocumentTextRun("", mapImportedRunStyle(inherited.run, "", styles.leftOut)));
   return { runs: runs.length > 0 ? runs : "", style: paragraphStyle };
 }
 
@@ -269,7 +276,7 @@ function isEmptyStoryPlaceholder(story: ImportedHeaderFooter): boolean {
         inline.kind === "run" &&
         inline.text.length === 0 &&
         inline.styleId === undefined &&
-        Object.keys(inline.style).length === 0,
+        !hasRunFormatting(inline.style),
     )
   );
 }
@@ -336,7 +343,7 @@ function isOnlyPageBreak(paragraph: ImportedParagraph, styles: ImportedStyleMap)
   // A page break of the model carries no formatting. The formatting of ordinary
   // text shows nothing on a paragraph that holds only the break.
   const plain =
-    styles.docDefaults !== undefined &&
+    styles.hasDefaultFormatting &&
     (paragraph.styleId === undefined || canonicalStyleId(paragraph.styleId, styles) === "Normal") &&
     inherited.paragraph.pageBreakBefore !== true &&
     inherited.paragraph.list === undefined &&
@@ -346,7 +353,6 @@ function isOnlyPageBreak(paragraph: ImportedParagraph, styles: ImportedStyleMap)
     paragraph.inlines[0]?.kind === "pageBreak" &&
     paragraph.commentAnchors.length === 0 &&
     Object.keys(paragraph.style).length === 0 &&
-    (plain ||
-      (Object.keys(inherited.paragraph).length === 0 && Object.keys(inherited.run).length === 0))
+    (plain || (Object.keys(inherited.paragraph).length === 0 && !hasRunFormatting(inherited.run)))
   );
 }

@@ -40,8 +40,9 @@ import {
 } from "@/sign-in-return";
 import {
   apnsEnvironment,
-  pushRegistrationIsStale,
   pushRegistrationProblem,
+  refreshPushRegistration,
+  type CurrentPushDevice,
 } from "@/push-registration";
 
 /** The rules a person can turn on, in the order Settings shows them. */
@@ -415,6 +416,18 @@ function pushEnvironment(): Promise<"development" | "production"> {
   return Platform.OS === "ios"
     ? apnsEnvironment(Application.getIosPushNotificationServiceEnvironmentAsync, __DEV__)
     : Promise.resolve(__DEV__ ? "development" : "production");
+}
+
+function currentPushDevice(voipToken: string | null): CurrentPushDevice {
+  return {
+    platform: Platform.OS === "android" ? "android" : "ios",
+    appId: appId(),
+    voipToken,
+    token: () => devicePushToken().catch(() => null),
+    environment: pushEnvironment,
+    granted: async () => (await Notifications.getPermissionsAsync()).status === "granted",
+    isCallRule,
+  };
 }
 
 /**
@@ -829,8 +842,16 @@ Notifications.setNotificationHandler({
  * device's token for the active account when notifications are on.
  */
 export function NotificationRouting() {
-  const { accounts, account, status, switchAccount, chooseAccount, setWorkspaceId, client } =
-    useAccount();
+  const {
+    accounts,
+    account,
+    status,
+    switchAccount,
+    chooseAccount,
+    setWorkspaceId,
+    client,
+    otherAccountClients,
+  } = useAccount();
   const pathname = usePathname();
   const openSessionId = pathname.startsWith("/session/")
     ? pathname.slice("/session/".length)
@@ -1004,47 +1025,30 @@ export function NotificationRouting() {
   // The badge and Notification Center follow every read of the shared inbox,
   // coming to the foreground included (AppInboxProvider).
 
-  // Tokens rotate: re-register the current tokens for the active account.
+  // Tokens rotate: re-register the current ones, for the account in use and
+  // for the others signed in on this phone.
   const voipToken = useNativeVoipToken(sharedCallAdapter());
   useEffect(() => {
     if (status !== "ready") return;
     let live = true;
-    void (async () => {
-      const device = await client.getNativePushDevice().catch(() => null);
-      if (!live || !device || device.rules.length === 0) return;
-      const { status: granted } = await Notifications.getPermissionsAsync();
-      if (granted !== "granted" && !device.rules.every(isCallRule)) return;
-      const token = await devicePushToken().catch(() => null);
-      if (!token || !live) return;
-      const environment = await pushEnvironment();
-      const callsVoipToken =
-        Platform.OS === "ios" && device.rules.some(isCallRule) ? voipToken : null;
-      if (
-        !live ||
-        !pushRegistrationIsStale(device, {
-          token,
-          voipToken: callsVoipToken,
-          environment,
-          appId: appId(),
-        })
-      ) {
-        return;
-      }
-      await client
-        .registerNativePushDevice({
-          platform: Platform.OS === "android" ? "android" : "ios",
-          appId: appId(),
-          environment,
-          token,
-          rules: device.rules,
-          voipToken: Platform.OS === "ios" ? (voipToken ?? device.voipToken ?? null) : null,
-        })
-        .catch(() => undefined);
-    })();
+    void refreshPushRegistration(client, currentPushDevice(voipToken), () => live);
     return () => {
       live = false;
     };
   }, [client, status, voipToken]);
+  const accountsLoaded = status !== "loading";
+  useEffect(() => {
+    if (!accountsLoaded) return;
+    let live = true;
+    void otherAccountClients().then((others) => {
+      for (const { client: other, signedIn } of others) {
+        void refreshPushRegistration(other, currentPushDevice(voipToken), () => live && signedIn());
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [accountsLoaded, otherAccountClients, voipToken]);
 
   return null;
 }

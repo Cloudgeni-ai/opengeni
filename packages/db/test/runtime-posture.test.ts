@@ -4568,6 +4568,15 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "browser_session_associations",
     "interaction_operations",
     "auth_runs",
+    "billing_auto_top_up_settings",
+    "billing_auto_top_up_operations",
+    "billing_credit_notifications",
+    "plan_credit_periods",
+    "credit_debit_allocations",
+    "credit_ledger_entries",
+    "credit_ledger_account_totals",
+    // The plan routines' check looks for all of its tables once one is here.
+    "organization_plans",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4759,6 +4768,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
       "signup_rule_facts_v1(uuid, boolean)",
       "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
       "unused_agent_browsers_v1(bigint, integer, uuid)",
@@ -4782,6 +4792,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "list_due_event_trigger_tasks_v2(integer)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
       "signup_rule_facts_v1(uuid, boolean)",
       "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
       "unused_agent_browsers_v1(bigint, integer, uuid)",
@@ -4891,6 +4902,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
+      "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
       "sync_decision_card_pushes_v1(uuid)",
     ]) {
       const posture = eventPosture(false);

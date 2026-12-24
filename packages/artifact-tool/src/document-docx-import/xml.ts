@@ -583,8 +583,18 @@ export function requirePrefixedNamespaceTree(
     if (rebound !== undefined && rebound !== expected) {
       throw new DocxImportError("invalid_package", `${prefix} XML namespace is rebound`, partName);
     }
-    for (const child of elementChildren(element)) stack.push(child);
+    for (const child of elementChildren(element))
+      if (!isLigatureSetting(child, element)) stack.push(child);
   }
+}
+
+/** The one setting of a newer Word version that text formatting may hold. */
+function isLigatureSetting(element: XmlElement, parent: XmlElement): boolean {
+  return (
+    element.name === "w14:ligatures" &&
+    parent.name === "w:rPr" &&
+    elementChildren(element).length === 0
+  );
 }
 
 const KNOWN_XML_NAMESPACES = new Map<string, string>([

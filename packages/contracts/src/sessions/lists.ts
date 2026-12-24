@@ -8,6 +8,7 @@ import { SESSION_ACTIVITIES } from "../session-activity";
 import { SessionStatus } from "../session-topology-primitives";
 import { SessionScopeSubjectId } from "./authorization";
 import { SessionTurnStatus } from "./lifecycle";
+import { SessionListCounts } from "./list-counts";
 import { Session } from "./sessions";
 
 export type SessionSummary = Session;
@@ -109,6 +110,8 @@ export const SessionListResponse = /* @__PURE__ */ defineSkillContractSchema(() 
     /** Explicit receipt for the `sessionIds` selection; older servers ignore it. */
     sessionIdsApplied: z.literal(true).optional(),
     totals: SessionListTotals.optional(),
+    /** Instead of `totals`, for a request with `counts` on a plain active root page. */
+    counts: SessionListCounts.optional(),
     /** Effective server ordering; name uses ASCII-space trim, ASCII case fold,
      * UTF-8 byte order, then id ASC. Date keys and their id ties use DESC. */
     sortBy: z.enum(["updatedAt", "createdAt", "name", "archivedAt"]).optional(),

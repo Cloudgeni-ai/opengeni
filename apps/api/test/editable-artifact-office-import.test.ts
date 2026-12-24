@@ -55,6 +55,23 @@ describe("editable artifact Office import adapter", () => {
         stateHash: `sha256:${"c".repeat(64)}`,
       },
     });
+    expect(result.originalImport).not.toHaveProperty("leftOut");
+  });
+
+  test("passes on what the import left out", async () => {
+    const adapter = new EditableArtifactOfficeImportAdapter({
+      db: {} as never,
+      objectStorage: storage(),
+      runtime: runtime(),
+      sourceObjects: writer("source-ref", []),
+      snapshotObjects: writer("snapshot-ref", []),
+      readFiles: async () => [file()],
+      prepareOffice: async () => ({ ...prepared(), leftOut: ["comments", "charts"] }),
+    });
+    expect((await adapter.prepare(request())).originalImport.leftOut).toEqual([
+      "comments",
+      "charts",
+    ]);
   });
 
   test("fails before native import when the object generation changes", async () => {

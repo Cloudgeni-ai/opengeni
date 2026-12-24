@@ -27,6 +27,7 @@ import { createGunzip, gunzip } from "node:zlib";
 import {
   ZERO_OID,
   packBoundary,
+  eventLoopYielder,
   parseReceivePackRequest,
   readPackCommits,
   receivePackRejection,
@@ -408,6 +409,22 @@ export function requestDigest(parts: unknown[]): string {
   return hash.digest("hex").slice(0, 40);
 }
 
+/** `requestDigest` of a push's ref updates, letting other requests run while it works. */
+async function pushDigest(repository: string, commands: ReceivePackCommand[]): Promise<string> {
+  const hash = createHash("sha256");
+  hash.update(`${canonicalJson("git-push")}\0${canonicalJson(repository)}\0[`);
+  const yieldIfDue = eventLoopYielder();
+  let separator = "";
+  for (const command of commands) {
+    const pause = yieldIfDue();
+    if (pause) await pause;
+    hash.update(separator + canonicalJson([command.oldOid, command.newOid, command.ref]));
+    separator = ",";
+  }
+  hash.update("]\0");
+  return hash.digest("hex").slice(0, 40);
+}
+
 /**
  * Read a request body up to `maxBytes`. Returns the bytes read and, when the
  * body is longer, a stream that replays them followed by the rest.
@@ -504,7 +521,7 @@ async function readPush(
       raw = null;
     }
   }
-  const request = raw ? parseReceivePackRequest(raw) : null;
+  const request = raw ? await parseReceivePackRequest(raw) : null;
   if (!request || !raw) {
     // A compressed push is inflated only as far as its first bytes.
     const head = raw
@@ -522,7 +539,10 @@ async function readPush(
       : null;
   const updates: Extract<PushReading, { request: ReceivePackRequest }>["updates"] = [];
   let remaining = PUSH_WALK_MAX_WORK;
+  const yieldIfDue = eventLoopYielder();
   for (const command of moved) {
+    const pause = yieldIfDue();
+    if (pause) await pause;
     if (!pack?.commits.has(command.newOid)) {
       // Moving a ref to a commit GitHub already has (no new objects).
       updates.push({ command, fastForward: false, joins: [command.newOid] });
@@ -550,8 +570,8 @@ export type PushInspection =
   | { kind: "forward"; body: Uint8Array | ReadableStream<Uint8Array>; requestId: string | null }
   | { kind: "respond"; response: Response };
 
-/** A push waiting for its turn to be read: when that starts and ends, and whether its client left. */
-export type PushTurn = { signal: AbortSignal; waiting: () => void; started: () => void };
+/** Told once Opengeni has what it reads of a push, so the client is no longer waited for; `signal` is whether it left. */
+export type PushTurn = { signal: AbortSignal; waiting: () => void };
 
 function refLabel(ref: string): string {
   return ref.replace(/^refs\/heads\//u, "").replace(/^refs\/tags\//u, "tag ");
@@ -584,10 +604,7 @@ export async function inspectPersonalGitHubPush(input: {
   input.turn?.waiting();
   const reading = await readInTurn(
     input.identity.claims.ownerSubjectId,
-    () => {
-      input.turn?.started();
-      return readPush(prefix, input.gzip);
-    },
+    () => readPush(prefix, input.gzip),
     input.turn?.signal,
   );
   const request = reading.request;
@@ -657,10 +674,11 @@ export async function inspectPersonalGitHubPush(input: {
     }
     ordinary = request.commands.filter((command) => command.newOid !== ZERO_OID);
   }
+  // Each part takes more than one character, so 240 fill the title.
   const parts = [
-    ...deletions.map((command) => `delete ${refLabel(command.ref)}`),
-    ...forced.map((command) => `force-push ${refLabel(command.ref)}`),
-    ...ordinary.map((command) => `push ${refLabel(command.ref)}`),
+    ...deletions.slice(0, 240).map((command) => `delete ${refLabel(command.ref)}`),
+    ...forced.slice(0, 240).map((command) => `force-push ${refLabel(command.ref)}`),
+    ...ordinary.slice(0, 240).map((command) => `push ${refLabel(command.ref)}`),
   ];
   const title = `${capitalize(parts.join(", "))} on ${input.repositoryFullName}`.slice(0, 240);
   const sensitive = [...deletions, ...forced].some(
@@ -668,11 +686,7 @@ export async function inspectPersonalGitHubPush(input: {
   );
   const decision = await input.decide(input.identity, {
     action: { kind: "write", tools: ["ref_create"], sensitive, title },
-    digest: requestDigest([
-      "git-push",
-      input.repositoryFullName.toLowerCase(),
-      request.commands.map((command) => [command.oldOid, command.newOid, command.ref]),
-    ]),
+    digest: await pushDigest(input.repositoryFullName.toLowerCase(), request.commands),
     reviewArguments: {
       repository: input.repositoryFullName,
       updates: [
@@ -702,22 +716,16 @@ export async function inspectPersonalGitHubPush(input: {
     return { kind: "forward", body: forwardBody, requestId: decision.requestId };
   }
   const asked = new Set([...deletions, ...forced, ...ordinary].map((command) => command.ref));
-  const reasons = new Map(
-    request.commands.map((command) => [
-      command.ref,
-      asked.has(command.ref)
-        ? decision.waiting
-          ? "waiting for approval"
-          : "refused by the GitHub gateway"
-        : "not pushed: another ref in this push needs approval",
-    ]),
-  );
+  const askedReason = decision.waiting ? "waiting for approval" : "refused by the GitHub gateway";
   return {
     kind: "respond",
     response: new Response(
-      receivePackRejection(request, reasons, "refused by the GitHub gateway", [
-        `GitHub gateway: ${decision.message}`,
-      ]) as unknown as BodyInit,
+      (await receivePackRejection(
+        request,
+        (ref) =>
+          asked.has(ref) ? askedReason : "not pushed: another ref in this push needs approval",
+        [`GitHub gateway: ${decision.message}`],
+      )) as unknown as BodyInit,
       {
         status: 200,
         headers: {

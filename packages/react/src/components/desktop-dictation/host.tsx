@@ -600,6 +600,8 @@ export function dictationErrorMessage(code: string | null, t: OpenGeniText): str
       return t("desktopDictation.host.unreadable");
     case "no_sound":
       return t("desktopDictation.host.noSound");
+    case "recording_cut_short":
+      return t("composerTranscriptionControl.recordingCutShort");
     case "storage_unavailable":
       return t("desktopDictation.host.notSaved");
     case "network":

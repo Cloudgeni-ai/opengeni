@@ -113,8 +113,10 @@ export class StripeAutoTopUps {
   }
 
   /** Bounded one-operation pass. The caller's maintenance scheduler supplies account
-   * IDs; an advisory discovery result never grants consent or payment authority. */
-  async process(accountId: string): Promise<void> {
+   * IDs; an advisory discovery result never grants consent or payment authority.
+   * "idle" means Stripe was not contacted. */
+  async process(accountId: string): Promise<"idle" | "worked"> {
+    let contactedStripe = false;
     const operation = await this.store.locked(accountId, async (account) => {
       await account.deliverOutstanding();
       const pending = await account.pending();
@@ -145,6 +147,7 @@ export class StripeAutoTopUps {
         return null;
       }
       let customer: Stripe.Customer;
+      contactedStripe = true;
       try {
         customer = await this.validCustomer(account, settings);
       } catch (error) {
@@ -214,7 +217,7 @@ export class StripeAutoTopUps {
         },
       });
     });
-    if (!operation) return;
+    if (!operation) return contactedStripe ? "worked" : "idle";
 
     // Unconfirmed creates can safely leave orphaned *uncharged* objects after
     // lost responses and Stripe's request cache expiry. Only one canonical ID
@@ -374,6 +377,7 @@ export class StripeAutoTopUps {
         );
       }
     });
+    return "worked";
   }
 
   private async validCustomer(

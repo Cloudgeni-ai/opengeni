@@ -11,6 +11,7 @@ import {
   BrowserRecordingSaveResponse,
   BrowserRecordingStartRequest,
   BrowserRecordingSummary,
+  browserDownloadNotSaveable,
   type FileAsset,
   type RecordingVisibility,
 } from "@opengeni/contracts";
@@ -68,6 +69,7 @@ import {
   readyBrowserRecordingOutputs,
   stageBrowserRecordingBundle,
 } from "../../browser-recording-save";
+import { ApiHttpError } from "../../http/api-error";
 import { publishSandboxFileArtifact } from "../../sandbox-file-artifacts";
 import { withChannelA } from "../../sandbox/channel-a";
 import { sanitizeFilename } from "../files";
@@ -303,14 +305,11 @@ export function registerBrowserDownloadRoutes(
               browserSessionId,
               "session.control",
               "browser.read",
-              async ({ sessionClient, record, binding }) => {
+              async ({ sessionClient, record }) => {
                 const download = await sessionClient.download(downloadId);
-                if (
-                  download.status !== "completed" ||
-                  !download.sha256 ||
-                  download.controllerGeneration !== binding.controllerGeneration
-                ) {
-                  throw new InteractionResourceStateError("Browser download is not ready to save");
+                if (download.status !== "completed" || !download.sha256) {
+                  const refusal = browserDownloadNotSaveable(download);
+                  throw new ApiHttpError(409, { code: "conflict", ...refusal });
                 }
                 return { download, sourceSessionId: record.sourceSessionId };
               },

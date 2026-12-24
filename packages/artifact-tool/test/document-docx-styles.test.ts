@@ -4,6 +4,7 @@ import { type Document, DocumentTextRun } from "../src/document";
 import { exportDocx, importDocx } from "../src/document-docx-codec";
 import { DocxImportError, importDocx as readDocx } from "../src/document-docx-import";
 import { UnsupportedArtifactFeatureError } from "../src/errors";
+import { leftOutOnImport } from "../src/office-left-out";
 import { type DocxFixture, asArrayBuffer, docxFixture } from "./docx-package-fixture";
 
 type RunJson = { text: string; style?: Record<string, unknown> };
@@ -149,8 +150,8 @@ describe("styles a document defines but does not use", () => {
   const bordered = `<w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="4" w:color="4F81BD"/></w:pBdr></w:pPr>`;
   const cases: Record<string, { styles: string; use: string }> = {
     border: { styles: style("Heading1", "heading 1", bordered), use: "Heading1" },
-    kerning: {
-      styles: style("Heading1", "heading 1", `<w:rPr><w:kern w:val="28"/></w:rPr>`),
+    spacing: {
+      styles: style("Heading1", "heading 1", `<w:rPr><w:spacing w:val="28"/></w:rPr>`),
       use: "Heading1",
     },
     named: { styles: style("Quote", "Quote", ""), use: "Quote" },
@@ -324,7 +325,6 @@ describe("document defaults", () => {
       `<w:b/>`,
       `<w:i/>`,
       `<w:strike/>`,
-      `<w:kern w:val="2"/>`,
       `<w:spacing w:val="20"/>`,
       `<w:lang w:val="en-US" w:other="x"/>`,
     ])
@@ -373,9 +373,7 @@ describe("theme fonts and colors", () => {
     expect(await refusal(themed("Text", theme("+mn-lt")))).toContain(reference);
     expect(await refusal(themed("Text", theme("")))).toContain(reference);
     const scripts = "text whose scripts use different or unnamed fonts";
-    expect(await refusal(themed("漢字", theme()))).toContain(scripts);
     expect(await refusal(themed("שלום", theme()))).toContain(scripts);
-    expect(await refusal(themed("Text 漢字", theme("Calibri", "MS Mincho")))).toContain(scripts);
     const second = `<Relationship Id="t2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>`;
     expect(await refusal({ ...themed("Text", theme()), documentRelationships: second })).not.toBe(
       "imported",
@@ -433,5 +431,112 @@ describe("built-in styles of translated Word versions", () => {
     expect(await refusal({ body: paragraph("Text", "<w:keepLines/>") })).toContain(
       "keep-lines paragraph pagination",
     );
+  });
+});
+
+describe("settings the editable copy leaves out", () => {
+  const LANGUAGE = `<w:lang w:val="en-US" w:eastAsia="en-US" w:bidi="ar-SA"/>`;
+  const LIGATURES = `<w14:ligatures w14:val="standardContextual"/>`;
+  /** The defaults Word 365 writes into every new document. */
+  const word365 = (run = ""): string =>
+    defaults(
+      `${THEME_FONTS}<w:kern w:val="2"/><w:sz w:val="24"/><w:szCs w:val="24"/>${LANGUAGE}${LIGATURES}${run}`,
+      `<w:spacing w:after="160" w:line="278" w:lineRule="auto"/>`,
+    ) + NORMAL;
+  const open = async (input: DocxFixture): Promise<Document> =>
+    await importDocx(asArrayBuffer(await docxFixture(input)));
+  const leftOut = async (input: DocxFixture): Promise<readonly string[]> =>
+    leftOutOnImport(await open(input));
+
+  test("a new Word document imports, and says what it left out", async () => {
+    const document = await open({
+      styles: word365(),
+      theme: theme("Aptos"),
+      body:
+        paragraph("Text") +
+        `<w:p><w:pPr><w:rPr>${LANGUAGE}<w:kern w:val="0"/>${LIGATURES}</w:rPr></w:pPr></w:p>`,
+    });
+    const run = { fontFamily: "Aptos", fontSizePt: 12 };
+    expect(contentOf(document)).toMatchObject([
+      { runs: [{ text: "Text", style: run }], style: { spaceAfterPt: 8, lineHeight: 278 / 240 } },
+      { runs: [{ text: "", style: run }] },
+    ]);
+    expect(leftOutOnImport(document)).toEqual(["typography", "language"]);
+    document.blocks.addParagraph([new DocumentTextRun("Added", run)]);
+    const edited = await exportDocx(document, { unsupportedContent: "discard" });
+    const again = await importDocx(await edited.arrayBuffer());
+    expect(contentOf(again)).toEqual(contentOf(document));
+    expect(leftOutOnImport(again)).toEqual([]);
+  });
+
+  test("only what the text uses is named", async () => {
+    const kern = (value: number, size = 24): string =>
+      `<w:kern w:val="${value}"/><w:sz w:val="${size}"/>`;
+    const heading = style("Heading1", "heading 1", `<w:rPr><w:kern w:val="28"/></w:rPr>`);
+    const cases: Array<[string, DocxFixture, string[]]> = [
+      ["nothing", { body: paragraph("Text") }, []],
+      ["no text", { styles: word365(), theme: theme(), body: "<w:p/>" }, []],
+      ["unused style", { styles: NORMAL + heading, body: paragraph("Text") }, []],
+      [
+        "used style",
+        { styles: NORMAL + heading, body: paragraph("Text", `<w:pStyle w:val="Heading1"/>`) },
+        ["typography"],
+      ],
+      ["kerning off", { body: paragraph("Text", "", kern(0)) }, []],
+      ["text too small to kern", { body: paragraph("Text", "", kern(28)) }, []],
+      ["kerned text", { body: paragraph("Text", "", kern(24)) }, ["typography"]],
+      ["ligatures off", { body: paragraph("Text", "", `<w14:ligatures w14:val="none"/>`) }, []],
+      ["language", { body: paragraph("Tekst", "", `<w:lang w:val="nb-NO"/>`) }, ["language"]],
+    ];
+    for (const [name, input, expected] of cases)
+      expect([name, await leftOut(input)]).toEqual([name, expected]);
+  });
+
+  test("a language alone changes nothing in the document", async () => {
+    const body = `${paragraph("Text")}<w:p/><w:p><w:r><w:br w:type="page"/></w:r></w:p>`;
+    const plain = await open({ body, styles: NORMAL });
+    const tagged = await open({ body, styles: defaults(LANGUAGE) + NORMAL });
+    expect(blocksOf(tagged)).toEqual(blocksOf(plain));
+  });
+
+  test("East Asian text keeps its characters when only the theme names its font", async () => {
+    const text = async (value: string, themeXml: string): Promise<unknown[]> => {
+      const document = await open({
+        styles: defaults(THEME_FONTS) + NORMAL,
+        theme: themeXml,
+        body: paragraph(value),
+      });
+      const [run] = blocksOf(document)[0]?.runs ?? [];
+      return [run?.text, run?.style?.fontFamily, leftOutOnImport(document)];
+    };
+    const left = ["east_asian_fonts"];
+    expect(await text("漢字", theme())).toEqual(["漢字", "Calibri", left]);
+    expect(await text("Text 漢字", theme("Calibri", "MS Mincho"))).toEqual([
+      "Text 漢字",
+      "Calibri",
+      left,
+    ]);
+    expect(await text("漢字", theme("Calibri", "MS Mincho"))).toEqual(["漢字", "MS Mincho", []]);
+  });
+
+  test("other settings stay refused", async () => {
+    for (const properties of [
+      `<w:rPr><w:sz w:val="40"/></w:rPr>`,
+      `<w:rPr><w:vanish/></w:rPr>`,
+      `<w:rPr><w:del w:id="1" w:author="A"/></w:rPr>`,
+    ])
+      expect([properties, await refusal({ body: paragraph("Text", properties) })]).not.toEqual([
+        properties,
+        "imported",
+      ]);
+    for (const run of [
+      `<w:ligatures w:val="standard"/>`,
+      `<w14:numForm w14:val="oldStyle"/>`,
+      `<w:kern w:val="2" w:other="1"/>`,
+    ])
+      expect([run, await refusal({ body: paragraph("Text", "", run) })]).not.toEqual([
+        run,
+        "imported",
+      ]);
   });
 });
