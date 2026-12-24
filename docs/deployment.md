@@ -6085,9 +6085,22 @@ plus the callout account/user names. The relay process itself listens on
 `OPENGENI_RELAY_BIND`, and serves `GET /metrics` only on
 `OPENGENI_RELAY_METRICS_BIND` when that is set (see Service endpoints below).
 The relay's non-secret tuning
-knobs are `OPENGENI_RELAY_RING_FRAMES`, `OPENGENI_RELAY_SPLICE_BUFFER`,
+knobs are `OPENGENI_RELAY_RING_FRAMES`, `OPENGENI_RELAY_RING_BYTES`,
+`OPENGENI_RELAY_SPLICE_BUFFER`, `OPENGENI_RELAY_SPLICE_BUFFER_BYTES`,
+`OPENGENI_RELAY_STALL_TIMEOUT_SECS`,
 `OPENGENI_RELAY_RATE_BURST_BYTES`, `OPENGENI_RELAY_RATE_BYTES_PER_SEC`, and
-`OPENGENI_RELAY_PAIR_TIMEOUT_SECS`. A missing token secret makes the relay reject
+`OPENGENI_RELAY_PAIR_TIMEOUT_SECS`. The two ring settings bound what each channel
+direction keeps for replay after a reconnect: the most recent 1024 frames or
+16 MiB of frame data, whichever is reached first. The two splice settings bound
+what waits to be written to one connection (256 messages or 4 MiB). At that bound
+a picture stream drops its oldest waiting frames and keeps the newest; terminal
+output and all input are never dropped, and the relay stops reading from the
+sender until there is room. A connection that takes nothing for the stall timeout
+(10 seconds) while terminal data or input waits is disconnected, so its sender
+continues, and resumes from the replay buffer when it reconnects. A slow connection
+that keeps reading stays connected: the relay sends it regular WebSocket pings, and
+each answer counts as taking data. A proxy in front of the relay must pass pings and
+their answers through, or answer them itself. A missing token secret makes the relay reject
 every connection (fail-closed).
 
 ### Agent binary distribution
