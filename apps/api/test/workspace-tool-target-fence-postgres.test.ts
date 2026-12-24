@@ -1352,7 +1352,10 @@ describe("targeted tool fence on PostgreSQL", () => {
       const full = await siteFixture(fixture, 127);
       expect(full.identities).toHaveLength(128);
       // A warm replica; then the same request pinning 1 and 128 tools.
-      expect((await fixture.manifest(replica, one)).status).toBe(200);
+      // Measured as well, which waits for its event stream: otherwise the stream's
+      // own checks may still run and be counted with the next request.
+      const warm = await measure(provider, () => fixture.manifest(replica, one));
+      expect(warm.status).toBe(200);
       const profiles: Awaited<ReturnType<typeof measure>>[] = [];
       for (const site of [one, full]) {
         const result = await measure(provider, () => fixture.manifest(replica, site));
