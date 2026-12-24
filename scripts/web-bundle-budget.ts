@@ -189,19 +189,23 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 14 Dec 2026: the shared session view's guided setup card, its job sources
     // and cloud rows, and the agent setup contract and SDK calls it uses (#8916).
     // 19 Dec 2026: fits main 78fa43e6's measurement.
-    measured: { raw: 2_662_729, gzip: 722_192, files: 78 },
+    // 24 Dec 2026: 3 KB raw for decision cards: the question whether the person
+    // has them, and their shared strings. The stack itself loads only then.
+    measured: { raw: 2_691_131, gzip: 729_181, files: 78 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
     // 14 Dec 2026: as Console opened directly (#8916).
-    measured: { raw: 2_662_297, gzip: 722_080, files: 77 },
+    // 24 Dec 2026: as Console opened directly.
+    measured: { raw: 2_690_694, gzip: 729_065, files: 77 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
     // 14 Dec 2026: as Console opened directly (#8916).
-    measured: { raw: 2_681_932, gzip: 729_015, files: 79 },
+    // 24 Dec 2026: as Console opened directly.
+    measured: { raw: 2_710_373, gzip: 735_996, files: 79 },
   },
   {
     name: "Console agent opened directly",
@@ -209,7 +213,8 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 14 Dec 2026: the agent page's guided setup (setup review, trigger summary,
     // tool picker and connect cards) and the featured ready-made agents (#8916).
     // 19 Dec 2026: fits main 78fa43e6's measurement.
-    measured: { raw: 2_705_497, gzip: 737_635, files: 82 },
+    // 24 Dec 2026: as Console opened directly.
+    measured: { raw: 2_733_917, gzip: 744_626, files: 82 },
   },
   {
     name: "Console members or usage opened directly",
