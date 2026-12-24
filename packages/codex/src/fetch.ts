@@ -1,6 +1,6 @@
 // codexSubscriptionFetch — the transport installed on the OpenAI client for the
-// "codex-subscription" provider. Mirrors the runtime's computerCallNormalizingFetch
-// pattern: wraps a base fetch and returns a (input, init) => Promise<Response>.
+// "codex-subscription" provider. Like the runtime's request policies, it wraps
+// a base fetch and returns a (input, init) => Promise<Response>.
 //
 // It reads the per-request Codex context from AsyncLocalStorage at CALL time, so a
 // single process-cached client serves every workspace with the correct token. It:
