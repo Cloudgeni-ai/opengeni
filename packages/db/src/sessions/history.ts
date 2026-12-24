@@ -187,21 +187,24 @@ export async function appendSessionHistoryItemsInTransaction(
             item: schema.sessionHistoryItems.item,
             itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
             // Measured exactly as the active-history guard measures:
-            // bytes of the ordered JSON text, shape of the jsonb projection
-            // the insert trigger maintains.
+            // bytes of the ordered JSON text, shape of its jsonb decoding.
             jsonBytes: sql<string>`octet_length(${schema.sessionHistoryItems.item}::text)`,
-            jsonNodes: jsonbNodeCountSql(sql`session_history_items.item`),
-            jsonProperties: jsonbPropertyCountSql(sql`session_history_items.item`),
+            // Both counts from one decoding of the row.
+            jsonShape: sql<string>`(select ${jsonbNodeCountSql(sql`decoded.value`)}::text || ',' || ${jsonbPropertyCountSql(sql`decoded.value`)}::text
+              from (select session_history_items.item_ordered::jsonb as value offset 0) decoded)`,
           });
   // Rows skipped by ON CONFLICT were already stored, so only fresh inserts
   // add to the active footprint.
   const appendedFootprint = inserted.reduce<ActiveSessionHistoryFootprint>(
-    (total, row) => ({
-      jsonBytes: total.jsonBytes + Number(row.jsonBytes) + 1,
-      rows: total.rows + 1,
-      jsonNodes: total.jsonNodes + Number(row.jsonNodes),
-      jsonProperties: total.jsonProperties + Number(row.jsonProperties),
-    }),
+    (total, row) => {
+      const [jsonNodes, jsonProperties] = row.jsonShape.split(",").map(Number);
+      return {
+        jsonBytes: total.jsonBytes + Number(row.jsonBytes) + 1,
+        rows: total.rows + 1,
+        jsonNodes: total.jsonNodes + jsonNodes!,
+        jsonProperties: total.jsonProperties + jsonProperties!,
+      };
+    },
     { jsonBytes: 0, rows: 0, jsonNodes: 0, jsonProperties: 0 },
   );
   const saved = inserted.map(({ position, turnId, item, itemCodecVersion }) => ({

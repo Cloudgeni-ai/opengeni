@@ -15,9 +15,10 @@ import {
 import {
   Image,
   Pressable,
-  ScrollView,
+  type ScrollView,
   Text,
   View,
+  useWindowDimensions,
   type TextProps,
   type TextStyle,
 } from "react-native";
@@ -45,6 +46,7 @@ import {
 import { PlainTextMessage } from "./plain-text-message";
 import { PROSE_LINE_BREAK } from "./prose-text";
 import { Icon } from "./icon";
+import { SidewaysScroll } from "./message-body";
 import { isStandaloneLinkGroup, soleTextGroupOf } from "./markdown-standalone-links";
 import { DisplayMath, InlineMath } from "./markdown-math";
 import { markdownItMath } from "./markdown-math-parser";
@@ -254,7 +256,7 @@ function CodeFence({
           paddingVertical: 10,
         }}
       >
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <SidewaysScroll showsHorizontalScrollIndicator={false}>
           <Text
             selectable
             style={{
@@ -266,7 +268,7 @@ function CodeFence({
           >
             {content}
           </Text>
-        </ScrollView>
+        </SidewaysScroll>
       </View>
       <View
         onLayout={(event) => {
@@ -326,10 +328,16 @@ function astText(node: AstNode): string {
   return typeof node.content === "string" ? node.content : "";
 }
 
-function tableRows(table: AstNode): string[][] {
+/** A cell's text for measuring: code stands in digits, which are as wide as its own characters. */
+function measuredText(node: AstNode): string {
+  if (node.type === "code_inline") return astText(node).replace(/\S/g, "0");
+  return node.children?.length ? node.children.map(measuredText).join("") : astText(node);
+}
+
+function tableRows(table: AstNode, cellText = astText): string[][] {
   const rows: string[][] = [];
   const visit = (node: AstNode) => {
-    if (node.type === "tr") rows.push((node.children ?? []).map((cell) => astText(cell).trim()));
+    if (node.type === "tr") rows.push((node.children ?? []).map((cell) => cellText(cell).trim()));
     else (node.children ?? []).forEach(visit);
   };
   visit(table);
@@ -356,7 +364,11 @@ function MarkdownTable({
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const rows = useMemo(() => tableRows(node), [node]);
-  const columns = useMemo(() => tableColumns(rows), [rows]);
+  const fontSize = theme.size.base * useWindowDimensions().fontScale;
+  const columns = useMemo(
+    () => tableColumns(tableRows(node, measuredText), fontSize),
+    [node, fontSize],
+  );
   const [available, setAvailable] = useState(0);
   // Web wraps tables in overflow-x-auto: a table that cannot fit keeps readable
   // columns and scrolls sideways instead of crushing every cell.
@@ -405,9 +417,8 @@ function MarkdownTable({
       ) : null}
       {scrolls ? (
         <View>
-          <ScrollView
-            ref={scroller}
-            horizontal
+          <SidewaysScroll
+            scrollRef={scroller}
             nestedScrollEnabled
             directionalLockEnabled
             showsHorizontalScrollIndicator
@@ -420,7 +431,7 @@ function MarkdownTable({
             accessibilityHint={m.scrollTableHint}
           >
             <View style={{ width: scrollWidth }}>{body}</View>
-          </ScrollView>
+          </SidewaysScroll>
           {atEnd ? null : (
             <Svg
               pointerEvents="none"
@@ -503,6 +514,25 @@ function PressableMarkdownLink({ link }: { link: ReactElement<TextProps> }) {
       pressed ? { backgroundColor: withAlphaColor(theme.colors.link, 0.18) } : null,
     ],
   });
+}
+
+/**
+ * Rules whose elements keep their identity while a message streams. The parser
+ * gives every node a new key on each parse, which would remount the whole
+ * message for each delta: a table would lose its measured columns and jump back
+ * to its first one. Among siblings, type and position are enough.
+ */
+function withStableKeys(rules: RenderRules): RenderRules {
+  return Object.fromEntries(
+    Object.entries(rules).map(([type, rule]) => [
+      type,
+      rule &&
+        ((node: { key: string; type: string; index?: number }, ...rest: unknown[]) => {
+          node.key = `${node.type}:${node.index ?? 0}`;
+          return (rule as (...args: unknown[]) => ReactNode)(node, ...rest);
+        }),
+    ]),
+  ) as RenderRules;
 }
 
 function webRules(
@@ -653,10 +683,12 @@ function webRules(
       const src = typeof attributes?.src === "string" ? attributes.src : "";
       const alt = typeof attributes?.alt === "string" ? attributes.alt : "";
       const custom = src ? media.renderImage?.({ src, alt }) : undefined;
+      // Another picture in the same place starts loading afresh.
+      const key = `${node.key}:${src}`;
       return custom !== undefined && custom !== null ? (
-        <View key={node.key}>{custom}</View>
+        <View key={key}>{custom}</View>
       ) : (
-        <MarkdownImage key={node.key} src={src} alt={alt} />
+        <MarkdownImage key={key} src={src} alt={alt} />
       );
     },
     // `$$…$$` math (messages with math only; see MATH_PARSER).
@@ -1028,7 +1060,10 @@ function TrimmedMarkdown({
     const base = webMarkdownStyles(theme, tone);
     return textStyle ? { ...base, body: { ...base.body, ...textStyle } } : base;
   }, [theme, tone, textStyle]);
-  const rules = useMemo(() => webRules(theme, tone, onCopy, media), [theme, tone, onCopy, media]);
+  const rules = useMemo(
+    () => withStableKeys(webRules(theme, tone, onCopy, media)),
+    [theme, tone, onCopy, media],
+  );
   const rendering = useMemo<ChunkRendering>(
     () => ({ styles, rules, onLinkPress, interactive: !!media.renderInteractiveBlock }),
     [styles, rules, onLinkPress, media.renderInteractiveBlock],

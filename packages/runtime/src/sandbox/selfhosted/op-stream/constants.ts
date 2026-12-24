@@ -16,6 +16,11 @@ export const OP_STREAM_FRAME_OVERHEAD_UNITS = 64;
  *  best-effort and healed by repetition). */
 export const OP_STREAM_ACK_INTERVAL_MS = 5_000;
 
+/** A liveness tick is answered with an ack unless one was sent within the ack
+ *  interval divided by this. Live ticks come one interval apart, so
+ *  each is answered; the ticks of a replay arrive together and share one. */
+export const OP_STREAM_TICK_ACK_SHARE = 5;
+
 /** Frame-silence threshold before the client starts probing with OpQuery. The
  *  runner emits Progress every 5s while an op is alive and quiet, so 30s of
  *  TOTAL silence means frames are not reaching us (or the op is gone). */

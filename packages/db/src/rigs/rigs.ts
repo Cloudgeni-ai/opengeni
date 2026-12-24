@@ -62,6 +62,35 @@ export class RigChangeAlreadyVerifyingError extends Error {
   }
 }
 
+/**
+ * A result arrived from a verification run that no longer owns the change: the
+ * change was settled or verified again after that run was declared lost.
+ */
+export class RigVerificationSupersededError extends Error {
+  constructor(public readonly changeId: string) {
+    super(`Sandbox Environment change ${changeId} is no longer owned by this verification run`);
+    this.name = "RigVerificationSupersededError";
+  }
+}
+
+/** The one verification run whose result a change still accepts. */
+export type RigVerificationRunIdentity = { attempt: number; runId: string };
+
+export function assertRigVerificationRunCurrent(
+  changeId: string,
+  current: { status: string; verification: unknown },
+  expected: RigVerificationRunIdentity,
+): void {
+  const verification = current.verification as { attempt?: unknown; runId?: unknown } | null;
+  if (
+    current.status !== "verifying" ||
+    verification?.attempt !== expected.attempt ||
+    verification.runId !== expected.runId
+  ) {
+    throw new RigVerificationSupersededError(changeId);
+  }
+}
+
 export class RigImageOverrideUnsupportedError extends Error {
   constructor() {
     super(

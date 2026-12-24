@@ -8,7 +8,13 @@
 //! both planes (the control-plane `resolveRelayTokenSecret` falls back to the
 //! stream-token secret), so the relay accepts one OR both.
 
+use std::time::Duration;
+
 use clap::Parser;
+
+/// Enough for the output that sockets and proxies hold (about 10 MB) at 34 KB/s, on
+/// top of how long before its expiry a token is replaced.
+const EXPIRED_BACKLOG_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// The relay edge configuration.
 #[derive(Debug, Clone, Parser)]
@@ -89,6 +95,12 @@ pub struct RelayConfig {
     /// stream again for as long as its token could open it.
     #[arg(long, env = "OPENGENI_RELAY_PAIR_TIMEOUT_SECS", default_value_t = 120)]
     pub pair_timeout_secs: u64,
+
+    /// The longest a machine's connection may outlive its token while the relay still
+    /// reads what the machine sent earlier, where its renewal may be waiting. Not an
+    /// operator setting; tests shorten it.
+    #[arg(skip = EXPIRED_BACKLOG_LIMIT)]
+    pub expired_backlog_limit: Duration,
 }
 
 impl RelayConfig {
@@ -138,6 +150,7 @@ impl RelayConfig {
             rate_burst_bytes: 1024 * 1024,
             rate_bytes_per_sec: 1024 * 1024,
             pair_timeout_secs: 5,
+            expired_backlog_limit: EXPIRED_BACKLOG_LIMIT,
         }
     }
 }

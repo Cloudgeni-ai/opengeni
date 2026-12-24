@@ -1,5 +1,10 @@
-import type { Channel, ChatSession as Session } from "@opengeni/sdk";
-import type { PinnedSessionLists } from "@opengeni/react/session-list-model";
+import {
+  sessionListEntry,
+  type Channel,
+  type ChatSession as Session,
+  type SessionListEntry,
+} from "@opengeni/sdk";
+import type { PinnedSessionLists, SessionListRow } from "@opengeni/react/session-list-model";
 import type { ProjectChatCounts, SavedProjectPage } from "./project-chats";
 import type { NativePersistenceAdapter } from "@opengeni/react-native";
 import { ChatDirectory } from "./chat-directory";
@@ -16,7 +21,8 @@ import { ChatDirectory } from "./chat-directory";
  */
 type Lists = {
   home?: PinnedSessionLists<Session>;
-  sessions?: PinnedSessionLists<Session>;
+  /** The chats menu's rows, as its summary pages return them. */
+  sessions?: PinnedSessionLists<SessionListRow>;
   projects?: Channel[];
   /** Chats per project in the chats menu; null from a server that doesn't count them. */
   chatCounts?: ProjectChatCounts | null;
@@ -71,7 +77,7 @@ export function createSessionListCache(storage?: NativePersistenceAdapter) {
    */
   function updateSessions(
     workspaceId: string,
-    update: (current: PinnedSessionLists<Session>) => PinnedSessionLists<Session>,
+    update: (current: PinnedSessionLists<SessionListRow>) => PinnedSessionLists<SessionListRow>,
   ): void {
     const current = lists.get(workspaceId)?.sessions;
     if (!current) return;
@@ -101,7 +107,13 @@ export function createSessionListCache(storage?: NativePersistenceAdapter) {
     if (!cached?.home && !cached?.sessions) return;
     const home = cached.home ? withSessionRow(cached.home, session, options) : undefined;
     const sessions = cached.sessions
-      ? withSessionRow(cached.sessions, session, options)
+      ? withRow<SessionListRow>(
+          cached.sessions,
+          session,
+          summaryChanges(session),
+          () => sessionListEntry(session),
+          options,
+        )
       : undefined;
     if (home === cached.home && sessions === cached.sessions) return;
     rememberLists(session.workspaceId, {
@@ -123,6 +135,29 @@ export function createSessionListCache(storage?: NativePersistenceAdapter) {
   };
 }
 
+/** Row facts a full session doesn't carry; the summary works them out from it. */
+const DERIVED: ReadonlySet<string> = new Set<keyof SessionListEntry>([
+  "displayTitle",
+  "renameSeed",
+  "scheduledTaskId",
+  "siteOrigin",
+  "activity",
+]);
+
+/**
+ * What a chat's full session changes in its menu row: only what it says. The
+ * summary fills in defaults for the rest (not pinned, read), which would undo
+ * what the row already knows.
+ */
+function summaryChanges(session: Session): Partial<SessionListEntry> {
+  const said = session as unknown as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.entries(sessionListEntry(session)).filter(
+      ([key]) => DERIVED.has(key) || said[key] !== undefined,
+    ),
+  );
+}
+
 /**
  * Put one session's latest row into a pinned list: replaced where it already
  * is, or, for a chat just created, added as the newest top-level chat. An
@@ -135,13 +170,23 @@ export function withSessionRow(
   session: Session,
   options: { created?: boolean } = {},
 ): PinnedSessionLists<Session> {
-  const replace = (rows: Session[]) =>
-    rows.map((row) => (row.id === session.id ? { ...row, ...session } : row));
+  return withRow(current, session, session, () => session, options);
+}
+
+function withRow<Row extends SessionListRow>(
+  current: PinnedSessionLists<Row>,
+  session: Session,
+  changes: Partial<Row>,
+  added: () => Row,
+  options: { created?: boolean },
+): PinnedSessionLists<Row> {
+  const replace = (rows: Row[]) =>
+    rows.map((row) => (row.id === session.id ? { ...row, ...changes } : row));
   if (current.pinned.some((row) => row.id === session.id))
     return { ...current, pinned: replace(current.pinned) };
   if (current.sessions.some((row) => row.id === session.id))
     return { ...current, sessions: replace(current.sessions) };
   // Sub-agents live under their parent, not in these lists.
   if (!options.created || session.parentSessionId) return current;
-  return { ...current, sessions: [session, ...current.sessions] };
+  return { ...current, sessions: [added(), ...current.sessions] };
 }

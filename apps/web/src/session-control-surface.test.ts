@@ -31,8 +31,8 @@ describe("session control surface architecture", () => {
     expect(route).toContain("newSessionDraft.flushForSend(submittedSnapshot)");
     expect(route).toContain("<NewSessionDraftSyncNotice />");
     expect(route).toContain("newSessionDraft.isCurrentSignature(visibleSignature)");
-    expect(route).toContain("suspendAutosave: submitting");
-    expect(route).toContain("disabled={newSessionDraft.loading || submitting}");
+    expect(route).toContain("suspendAutosave: submitting || cannotStart");
+    expect(route).toContain("disabled={newSessionDraft.loading || submitting || cannotStart}");
     expect(route).toContain("if (!outcomeUnknown) await preserveNewerLocalDraft()");
     // Send is never checked against the draft, so there is no retry loop. Only
     // an older server can still refuse it; that one attempt must not leave
@@ -58,8 +58,8 @@ describe("session control surface architecture", () => {
     expect(route).toContain(
       "{ unavailable: connectionAccounts.unavailable, maintenance: connectionAccounts.maintenance }",
     );
-    expect(route).toContain(
-      "error: newSessionDraft.unavailable || newSessionDraft.conflict ? null : newSessionDraft.error",
+    expect(route).toMatch(
+      /error:\s*cannotStart \|\|\s*createFailureMessage !== null \|\|\s*newSessionDraft\.unavailable \|\|\s*newSessionDraft\.conflict\s*\? null\s*: newSessionDraft\.error,/,
     );
     expect(route).toContain("newSessionDraft.reportUnavailable(error)");
     expect(route).toContain('"Couldn\'t send your message. Try again."');

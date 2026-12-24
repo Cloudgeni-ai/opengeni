@@ -1622,7 +1622,7 @@ principal that created it; Opengeni accepts only the exact non-inheritable,
 non-settable, superuser-granted management edge. PostgreSQL 15 and every
 uncertain or privilege-bearing edge remain fail-closed.
 
-Dedicated-schema deployments use a search path shaped like `<schema>,opengeni_private,public`; `public` stays last so pgcrypto/pgvector symbols resolve. `rlsStrategy: "force"` is the standalone posture: Opengeni connects as a non-owner role and FORCE RLS applies. `rlsStrategy: "scoped"` is the embedded owner-role posture: the host owns the isolation boundary, but Opengeni still emits the `opengeni.account_id` / `opengeni.workspace_id` GUCs on scoped queries.
+Dedicated-schema deployments use a search path shaped like `<schema>,opengeni_private,public`; `public` stays last so extensions an administrator installed there, such as pgcrypto, still resolve. pgvector is the exception: it must be in the dedicated schema, or migrations stop with `type "vector" does not exist`. The migrations install it there when their role may; otherwise an administrator runs `CREATE EXTENSION vector SCHEMA <schema>` before the first migration, and `OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR`, which checks `public`, stays unset. `rlsStrategy: "force"` is the standalone posture: Opengeni connects as a non-owner role and FORCE RLS applies. `rlsStrategy: "scoped"` is the embedded owner-role posture: the host owns the isolation boundary, but Opengeni still emits the `opengeni.account_id` / `opengeni.workspace_id` GUCs on scoped queries.
 
 ### Worker
 
@@ -1683,6 +1683,18 @@ lifecycle endpoints itself, or provide distinct per-process settings/ports.
 `entitlements`, and `connectionCredentials`. The lifecycle API requires the
 host-owned `db` and broker-backed `bus` so readiness and resource ownership are
 unambiguous; the lower-level factory retains standalone defaults.
+
+Readiness probes use the injected `db` unless the host passes another handle.
+`createReadinessPool(open, { probeTimeoutMs })` from `@opengeni/db` gives them a
+connection of their own that is replaced when it stops answering; `open` returns
+a `createDb` handle with `max: 1`, and `probeTimeoutMs` is the probes' timeout
+(2 seconds unless `readinessTimeoutMs` says otherwise). Pass it as
+`http: { readinessPool }` to the worker or `readinessPool` to the API
+dependencies, and close it after they stop. Without it readiness works as before.
+For an API whose requests use another pool, also pass `askShared`, one query on
+that pool: after a replacement, readiness then waits until that pool answers.
+Opengeni's own images patch the `postgres` driver. With the unpatched package a
+replaced connection stays open until its peer closes it; readiness still recovers.
 
 ### Temporal transport
 
