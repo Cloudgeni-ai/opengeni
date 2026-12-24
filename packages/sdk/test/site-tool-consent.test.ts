@@ -44,6 +44,7 @@ function harness(
     confirm?: false;
     connect?: boolean;
     capabilityId?: string | null;
+    accountsNow?: (asked: number) => Array<Record<string, unknown>>;
   } = {},
 ) {
   const invokes: Array<ToolGatewayInvokeRequest & Record<string, unknown>> = [];
@@ -96,7 +97,10 @@ function harness(
               }
             : {
                 version: 1,
-                accounts,
+                accounts:
+                  options.accountsNow?.(
+                    host.filter((request) => request.path.endsWith("/site-consent")).length,
+                  ) ?? accounts,
                 selected: (body.identity as ToolGatewayIdentity).serverId.startsWith("account-")
                   ? body.identity
                   : null,
@@ -171,6 +175,7 @@ describe("Site tool consent in the host bridge", () => {
     });
     expect(h.host.map((request) => request.path)).toEqual([
       "/v1/workspaces/workspace/tools/site-consent",
+      "/v1/workspaces/workspace/tools/site-consent",
       "/v1/workspaces/workspace/tools/target-approvals",
     ]);
     // The host asks the provider to read the exact arguments it will send.
@@ -180,7 +185,13 @@ describe("Site tool consent in the host bridge", () => {
       siteArtifactId: "site",
       siteVersionId: "version",
     });
+    // Before approving it checks that the chosen account is still the one shown.
     expect(h.host[1]!.body).toEqual({
+      identity: home,
+      siteArtifactId: "site",
+      siteVersionId: "version",
+    });
+    expect(h.host[2]!.body).toEqual({
       identity: home,
       operationId: "op-1",
       arguments: { to: ["bendik@cloudgeni.ai"], subject: "Hello" },
@@ -203,9 +214,62 @@ describe("Site tool consent in the host bridge", () => {
       decide: () => ({ identity: { serverId: "account-someone-else", toolName: "send_message" } }),
     });
     await h.invoke();
-    expect(h.host[1]!.body.identity).toEqual(work);
-    expect(h.host[1]!.body).not.toHaveProperty("rememberForSite");
+    expect(h.host.at(-1)!.path).toEndWith("/target-approvals");
+    expect(h.host.at(-1)!.body.identity).toEqual(work);
+    expect(h.host.at(-1)!.body).not.toHaveProperty("rememberForSite");
     expect(h.invokes[1]!.target).toEqual({ identity: work });
+  });
+
+  for (const [what, changed] of [
+    ["another address", { account: "eve@work.example", connectionGeneration: 2 }],
+    ["another account with the same name", { connectionGeneration: 2 }],
+  ] as const)
+    test(`${what} connected while the viewer decided is asked about again`, async () => {
+      const shown = { ...accounts[0]!, connectionId: "connection", connectionGeneration: 1 };
+      const h = harness({
+        accountsNow: (asked) => [asked === 1 ? shown : { ...shown, ...changed }],
+      });
+      await h.invoke();
+      expect(h.prompts.map((prompt) => prompt.accounts[0])).toEqual([
+        shown,
+        { ...shown, ...changed },
+      ]);
+      const approvals = h.host.filter((request) => request.path.endsWith("/target-approvals"));
+      expect(approvals).toHaveLength(1);
+      expect(h.host.at(-1)).toBe(approvals[0]!);
+      expect(h.invokes).toHaveLength(2);
+    });
+
+  test("an API that leaves out the connection's generation is not asked about again", async () => {
+    for (const missing of [1, 2]) {
+      const shown = { ...accounts[0]!, connectionId: "connection" };
+      const h = harness({
+        // Cancelling a repeated question ends the call instead of looping.
+        decide: () => (h.prompts.length > 1 ? null : {}),
+        accountsNow: (asked) => [asked === missing ? shown : { ...shown, connectionGeneration: 1 }],
+      });
+      await h.invoke();
+      expect(h.prompts).toHaveLength(1);
+      expect(h.invokes).toHaveLength(2);
+    }
+  });
+
+  test("an account that keeps changing stops with nothing approved or run", async () => {
+    const h = harness({
+      decide: () => (h.prompts.length > 5 ? null : {}),
+      accountsNow: (asked) => [
+        { ...accounts[0]!, connectionId: "connection", connectionGeneration: asked },
+      ],
+    });
+    const error = await h.invoke().catch((reason: unknown) => reason);
+    expect(error).toMatchObject({
+      code: "site_tool_unavailable",
+      retryable: true,
+      outcomeUnknown: false,
+    });
+    expect(h.prompts).toHaveLength(3);
+    expect(h.host.some((request) => request.path.endsWith("/target-approvals"))).toBe(false);
+    expect(h.invokes).toHaveLength(1);
   });
 
   test("cancel runs nothing and mints no approval", async () => {

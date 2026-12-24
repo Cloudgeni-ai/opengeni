@@ -533,7 +533,7 @@ describe("social connector end-to-end flow", () => {
           const used = await refresh;
           expect(used.bundle.accessToken).toBe("first-access-2");
           expect(used.connection.accountHandle).toBe("first");
-        } else await expect(refresh).rejects.toThrow("token refresh was rejected");
+        } else await expect(refresh).rejects.toThrow("changed while this call was running");
 
         const after = await loadSocialConnectionCredential(
           client.db,
@@ -592,7 +592,7 @@ describe("social connector end-to-end flow", () => {
       };
       await expect(
         socialSearchLive({ db: client.db, settings, providerFetch }, ref, { query: "anything" }),
-      ).rejects.toThrow("reconnect the social connection");
+      ).rejects.toThrow("changed while this call was running; try again");
       const after = await loadSocialConnectionCredential(
         client.db,
         ref.workspaceId,

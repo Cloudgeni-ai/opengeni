@@ -129,6 +129,8 @@ export type ToolGatewaySiteConsentAccount = {
   account: string;
   /** The viewer's own connection behind the route, for reconnecting it. */
   connectionId?: string;
+  /** Changes when a different account is connected to the same connection. */
+  connectionGeneration?: number;
   /** The catalog capability that reconnects it, when there is one. */
   capabilityId?: string | null;
   /** The connection is shared with the workspace rather than the viewer's own. */
@@ -143,6 +145,8 @@ export type ToolGatewaySiteConsentReview = {
     to: string;
     cc: string;
     bcc: string;
+    /** Where replies go instead of `from`, when the message says so. */
+    replyTo?: string;
     subject: string;
     attachments: number;
   };

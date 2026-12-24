@@ -7,6 +7,8 @@ import {
   githubBrowserGrantFromState,
   githubBrowserGrantMaxAgeSeconds,
   githubSessionReturnPath,
+  githubStarterAccepted,
+  githubStarterClaims,
 } from "../src/github-browser-flow";
 
 const grant: AccessGrant = {
@@ -73,6 +75,24 @@ describe("GitHub configured-token browser handoff", () => {
         1_001,
       ),
     ).toBeNull();
+  });
+
+  test("names the starter only for a person on a managed deployment", () => {
+    const person = "user:starter";
+    expect(githubStarterClaims({ productAccessMode: "managed" }, person)).toEqual({
+      starterSubjectId: "user:starter",
+    });
+    for (const productAccessMode of ["configured", "local"] as const)
+      expect(githubStarterClaims({ productAccessMode }, person)).toEqual({});
+    for (const subjectId of ["api_key:1", "external:1", "worker:first-party-mcp", null, undefined])
+      expect(githubStarterClaims({ productAccessMode: "managed" }, subjectId)).toEqual({});
+
+    const state = { nonce: "nonce", iat: 1_000 };
+    expect(githubStarterAccepted(state, "user:anyone")).toBe(true);
+    const named = { ...state, starterSubjectId: "user:starter" };
+    expect(githubStarterAccepted(named, "user:starter")).toBe(true);
+    expect(githubStarterAccepted(named, "user:other")).toBe(false);
+    expect(continuedGitHubBrowserGrantClaims(named)).toEqual({ starterSubjectId: "user:starter" });
   });
 
   test("carries only the server-validated session return path through GitHub state rotations", () => {
