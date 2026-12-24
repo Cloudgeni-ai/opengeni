@@ -5,7 +5,7 @@ import {
   createAttemptToolEnvironment,
 } from "@opengeni/codemode";
 import { McpOperationRecoverySchema, type Settings } from "@opengeni/config";
-import { DEFAULT_FIRST_PARTY_MCP_PERMISSIONS } from "@opengeni/contracts";
+import { DEFAULT_FIRST_PARTY_MCP_PERMISSIONS, type ToolReviewContext } from "@opengeni/contracts";
 import { type ToolGatewayCatalogWarning, digestCanonicalJson } from "@opengeni/tool-gateway";
 import { type PrefixedMcpServer, mcpOperationRecoveryByServer } from "../mcp/prefixed-mcp-server";
 import {
@@ -109,6 +109,13 @@ export async function prepareAttemptToolEnvironment(
     ),
     (serverId, toolName) =>
       serversByRegistryId.get(serverId)?.bridgeListsOnlyReads(toolName) ?? false,
+    new Map(
+      prepared.servers.map(({ server }) => [
+        server.registryId,
+        (name: string, args: Record<string, unknown>, reviewed: ToolReviewContext) =>
+          server.confirmReviewed(name, args, reviewed),
+      ]),
+    ),
   );
   const subjectId = options.subjectId ?? "worker:mcp-model";
   const secretArguments = createSecretArgumentResolver({ resolver: options.secretResolver });

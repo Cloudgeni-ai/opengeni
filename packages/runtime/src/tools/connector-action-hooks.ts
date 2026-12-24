@@ -72,7 +72,13 @@ export type ConnectorActionPolicyPreparation =
 
 export type ConnectorActionExecutionAdmission =
   | { allowed: true; managed: false }
-  | { allowed: true; managed: true; requestId: string }
+  | {
+      allowed: true;
+      managed: true;
+      requestId: string;
+      /** What a person approved, when the call runs under their approval. */
+      reviewed?: import("@opengeni/contracts").ToolReviewContext;
+    }
   | {
       allowed: false;
       managed: true;
@@ -151,6 +157,16 @@ export type ToolReviewReader = (
   args: Record<string, unknown>,
   options?: ToolReviewReadOptions,
 ) => Promise<Partial<import("@opengeni/contracts").ToolReviewContext>>;
+
+/**
+ * Reads what an approved call reaches once more, right before it runs, and
+ * says whether it is still what the person was shown.
+ */
+export type ToolReviewConfirmer = (
+  toolName: string,
+  args: Record<string, unknown>,
+  reviewed: import("@opengeni/contracts").ToolReviewContext,
+) => Promise<"unchanged" | "changed" | "unread">;
 
 /**
  * A direct call of a server's tool, as its policy would check it: "runs"

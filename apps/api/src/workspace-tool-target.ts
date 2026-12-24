@@ -1213,7 +1213,9 @@ async function reviewSiteToolCall(
       const email = context.email;
       if (!email) return null;
       return ToolGatewaySiteConsentReview.parse({
-        kind: "gmail",
+        // Gmail's own wording never names another provider's action; every
+        // other reader says what the call reaches in `affected`.
+        kind: context.affected ? "generic" : "gmail",
         email: {
           from: email.from,
           to: email.to,

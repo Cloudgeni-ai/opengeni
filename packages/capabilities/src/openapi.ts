@@ -12,6 +12,12 @@ import {
   fetchWithDeadline,
   readIntegrationResponse,
 } from "./http";
+import { microsoftReviewReader, type MicrosoftReviewReader } from "./microsoft-review";
+import {
+  REVIEW_CONFIRM_TIMEOUT_MS,
+  REVIEW_READ_TIMEOUT_MS,
+  withinReviewTime,
+} from "./review-facts";
 import { canonicalJson, immutableRevisionId, sha256Hex, stableToolId } from "./revision";
 import { DISPLAY_TITLE_META_KEY, displayTitleMeta } from "./operation-titles";
 import type { GenericPathOperation } from "./integration-definitions";
@@ -33,6 +39,7 @@ import type {
   JsonSchema,
 } from "./types";
 import { IntegrationInvocationError, IntegrationProtocolError } from "./types";
+import type { ToolReviewContext } from "@opengeni/contracts";
 import { isRecord } from "@opengeni/contracts/values";
 
 export type OpenApiHttpMethod =
@@ -430,6 +437,83 @@ export class OpenApiMcpServer implements MCPServer {
             "opengeni/revisionId": this.options.revision.id,
           },
         }) as LocalMcpTool,
+    );
+  }
+
+  /** Who and what a call that names only an id reaches, for the person approving it. */
+  async reviewContext(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<Partial<ToolReviewContext>> {
+    const reader = this.reviewReader(toolName, args);
+    if (!reader) return {};
+    try {
+      return await this.readReview(reader, toolName, REVIEW_READ_TIMEOUT_MS);
+    } catch {
+      // The person still decides, knowing what could not be loaded.
+      return { affected: { facts: [], unread: [reader.unread] } };
+    }
+  }
+
+  async confirmReviewed(
+    toolName: string,
+    args: Record<string, unknown>,
+    reviewed: ToolReviewContext,
+  ): Promise<"unchanged" | "changed" | "unread"> {
+    const reader = this.reviewReader(toolName, args);
+    if (!reader) return "unread";
+    try {
+      const now = await this.readReview(reader, toolName, REVIEW_CONFIRM_TIMEOUT_MS);
+      return now.affected?.sha256 === reviewed.affected?.sha256 ? "unchanged" : "changed";
+    } catch {
+      return "unread";
+    }
+  }
+
+  private reviewReader(
+    toolName: string,
+    toolArgs: Record<string, unknown>,
+  ): MicrosoftReviewReader | null {
+    const toolBinding = this.options.revision.bindings[toolName];
+    const role = toolBinding?.genericPath?.role;
+    if (!toolBinding || role === "find" || role === "read") return null;
+    try {
+      const { binding, args } = toolBinding.genericPath
+        ? genericPathCall(this.options.revision, toolBinding, toolArgs)
+        : { binding: toolBinding, args: toolArgs };
+      const base = new URL(binding.serverUrl).pathname.replace(/\/$/, "");
+      return microsoftReviewReader({
+        definitionId: this.options.revision.definitionId,
+        method: binding.method,
+        path: buildOperationUrl(binding, { path: args.path }).pathname.slice(base.length),
+        body: args.body,
+      });
+    } catch {
+      // Arguments the call itself refuses with the real reason.
+      return null;
+    }
+  }
+
+  private async readReview(
+    reader: MicrosoftReviewReader,
+    toolName: string,
+    limitMs: number,
+  ): Promise<Partial<ToolReviewContext>> {
+    const { serverUrl } = this.options.revision.bindings[toolName]!;
+    return await withinReviewTime(limitMs, (signal) =>
+      reader.read(async (path, query) => {
+        // The action's own account and access; a review never asks for more.
+        const result = await sendReviewedOperation(
+          this.options,
+          { method: "get", pathTemplate: path, serverUrl, parameters: [] },
+          toolName,
+          query ? { query } : {},
+          signal,
+        );
+        if (result.ok !== true || !isRecord(result.data))
+          throw new Error("The provider did not return what the review reads");
+        return result.data;
+      }),
     );
   }
 

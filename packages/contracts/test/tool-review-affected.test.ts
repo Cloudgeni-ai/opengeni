@@ -1,0 +1,53 @@
+import { expect, test } from "bun:test";
+import {
+  ToolReviewContext,
+  toolReviewContextForViewer,
+  toolReviewFields,
+} from "../src/tool-action-review";
+
+// Who and what a call with only ids reaches, as the approval card reads it.
+const context: ToolReviewContext = {
+  kind: "generic",
+  affected: {
+    facts: [
+      { label: "Event", value: "Budget review" },
+      { label: "Guests", value: "ann@example.com, bob@example.com", shared: "2 guests" },
+    ],
+    unread: ["Organizer"],
+    sha256: "a".repeat(64),
+  },
+};
+const rows = (args: unknown, value: ToolReviewContext | undefined) =>
+  toolReviewFields(args, value, "delete_event").fields.map((field) => [
+    field.path,
+    field.label,
+    field.preview,
+  ]);
+
+test("what a call reaches comes above its own arguments, with what couldn't be loaded", () => {
+  expect(rows({ eventId: "e1" }, ToolReviewContext.parse(context))).toEqual([
+    ["/$target/0", "Event", "Budget review"],
+    ["/$target/1", "Guests", "ann@example.com, bob@example.com"],
+    ["/$unread/0", "Organizer", "Couldn't be loaded"],
+    ["/eventId", "Event ID", "e1"],
+  ]);
+});
+
+test("someone who may not see the account's values gets only the shared wording", () => {
+  expect(toolReviewContextForViewer(context, true)).toBe(context);
+  expect(toolReviewContextForViewer(undefined, false)).toBeUndefined();
+  expect(rows({ eventId: "e1" }, toolReviewContextForViewer(context, false))).toEqual([
+    ["/$target/0", "Guests", "2 guests"],
+    ["/$unread/0", "Organizer", "Couldn't be loaded"],
+    ["/eventId", "Event ID", "e1"],
+  ]);
+});
+
+test("many arguments never push out what a call reaches, and the rest is counted", () => {
+  const args = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`field${index}`, "x"]));
+  const plain = toolReviewFields(args, { kind: "generic" }, "delete_event");
+  const shown = toolReviewFields(args, context, "delete_event");
+  expect(shown.fields.slice(0, 2).map((field) => field.label)).toEqual(["Event", "Guests"]);
+  expect(shown.fields.length).toBeLessThanOrEqual(16);
+  expect(shown.fields.length + shown.moreFields).toBe(plain.fields.length + plain.moreFields + 3);
+});

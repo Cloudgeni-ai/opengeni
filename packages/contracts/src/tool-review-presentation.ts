@@ -289,6 +289,15 @@ export function toolReviewFields(
       })),
       moreFields: 0,
     };
+  const affected = affectedReviewFields(context?.affected);
+  if (affected.length > 0) {
+    const rest = toolReviewFields(argumentsValue, { ...context!, affected: undefined }, toolName);
+    const fields = [...affected, ...rest.fields];
+    return {
+      fields: fields.slice(0, 16),
+      moreFields: rest.moreFields + Math.max(0, fields.length - 16),
+    };
+  }
   const args = decodeReviewArguments(argumentsValue);
   if (!args) return { fields: [], moreFields: 0 };
   const entries = Object.entries(args);
@@ -335,6 +344,12 @@ export function toolReviewFields(
             "/textBody",
             "/htmlBody",
             "/attachments",
+            "/body/message/from",
+            "/body/message/toRecipients",
+            "/body/message/ccRecipients",
+            "/body/message/bccRecipients",
+            "/body/message/replyTo",
+            "/body/message/subject",
           ].includes(field.path),
       ),
     ];
@@ -430,6 +445,25 @@ export function toolReviewFields(
       };
     }),
   };
+}
+
+/** Who and what a call with only identifiers reaches, above its own arguments. */
+function affectedReviewFields(affected: ToolReviewContext["affected"]): ToolActionReview["fields"] {
+  if (!affected) return [];
+  return [
+    ...affected.facts.map((fact, index) => ({
+      path: `/$target/${index}`,
+      label: fact.label,
+      preview: fact.value,
+      truncated: false,
+    })),
+    ...(affected.unread ?? []).map((label, index) => ({
+      path: `/$unread/${index}`,
+      label,
+      preview: "Couldn't be loaded",
+      truncated: false,
+    })),
+  ];
 }
 
 /** The tool that runs an app action as the person (see @opengeni/contracts/app-actions). */

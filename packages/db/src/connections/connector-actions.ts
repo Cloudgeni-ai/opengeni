@@ -87,6 +87,8 @@ export type BeginConnectorActionExecutionResult =
       managed: true;
       requestId: string;
       actionFingerprint: string;
+      /** What a person approved, when the call runs under their approval. */
+      reviewed?: import("@opengeni/contracts").ToolReviewContext;
     }
   | {
       allowed: false;
@@ -1221,6 +1223,7 @@ export async function beginConnectorActionExecution(
           managed: true,
           requestId: row.id,
           actionFingerprint: row.actionFingerprint,
+          ...(row.reviewContext ? { reviewed: row.reviewContext } : {}),
         } as const;
       }
       if (row.status === "rejected" && row.inputRound > 0 && invocation.deliversDecline) {

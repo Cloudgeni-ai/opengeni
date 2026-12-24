@@ -105,6 +105,39 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
         .max(12)
         .optional(),
       /**
+       * Who and what a call reaches when its arguments carry only identifiers
+       * (a calendar event's guests, a Teams chat's members), read from the
+       * provider with the account the action runs on. Shown above the call's
+       * own arguments, which stay on the card.
+       */
+      affected: z
+        .object({
+          facts: z
+            .array(
+              z
+                .object({
+                  label: z.string().max(64),
+                  value: z.string().max(1000),
+                  /**
+                   * The value for everyone except the person whose own account
+                   * it was read with ("3 guests"); absent, they don't see it.
+                   */
+                  shared: z.string().max(256).optional(),
+                })
+                .strict(),
+            )
+            .max(12),
+          /** Labels of what could not be read, so the card says so. */
+          unread: z.array(z.string().max(64)).max(12).optional(),
+          /**
+           * What was shown, as a digest. The runtime reads it again right
+           * before the approved call runs and refuses when it changed.
+           */
+          sha256: primitives.string.regex(/^[0-9a-f]{64}$/).optional(),
+        })
+        .strict()
+        .optional(),
+      /**
        * Provider metadata for the whole selection, read when the review was
        * prepared. Only the details page reads it; entries may be missing.
        */
@@ -152,6 +185,27 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type ToolReviewContext = z.infer<typeof ToolReviewContext>;
+
+/**
+ * The review context as one viewer may read it. Names of affected people and
+ * records come from the account's own data, so a viewer who may not see that
+ * account's values gets only the shared wording.
+ */
+export function toolReviewContextForViewer(
+  context: ToolReviewContext | undefined,
+  seesAccountValues: boolean,
+): ToolReviewContext | undefined {
+  if (!context?.affected || seesAccountValues) return context;
+  return {
+    ...context,
+    affected: {
+      ...context.affected,
+      facts: context.affected.facts.flatMap(({ label, shared }) =>
+        shared === undefined ? [] : [{ label, value: shared }],
+      ),
+    },
+  };
+}
 
 // Names are exact saved identities, never display labels. A name protected by
 // any reachable schema stays protected at every depth (conservative for sibling

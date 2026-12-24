@@ -7,10 +7,18 @@ import {
 import { listNames, stringList, withAddedAndRemoved } from "./tool-review-known-reads";
 import type { McpServerConnectionRef, ToolAuthNeededPayload } from "@opengeni/contracts";
 import {
+  canonicalJson,
   defineLocalMcpBridgeDescriptor,
   type LocalMcpBridgeAdapter,
   type LocalMcpBridgeDescriptor,
   type LocalMcpBridgeServer,
+  REVIEW_CONFIRM_TIMEOUT_MS,
+  REVIEW_READ_TIMEOUT_MS,
+  reviewEventFacts,
+  reviewText,
+  sha256Hex,
+  type ToolReviewAffected,
+  withinReviewTime,
 } from "@opengeni/capabilities";
 import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
@@ -155,6 +163,8 @@ type CalendarEvent = {
   recurringEventId?: string;
   recurrence?: string[];
   attendees?: CalendarAttendee[];
+  /** Google left some guests out of `attendees`. */
+  attendeesOmitted?: boolean;
   organizer?: { email?: string; displayName?: string; self?: boolean };
   hangoutLink?: string;
   conferenceData?: { entryPoints?: Array<{ entryPointType?: string; uri?: string }> };
@@ -428,9 +438,9 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
 
   /**
    * Describes the event an update or delete targets, read from Google rather
-   * than from the agent's arguments. Samples only enrich the review card: a
-   * missing or unreadable event is left out and the action reports the real
-   * problem when it runs. Authentication and access refusals fail closed.
+   * than from the agent's arguments. An event that is missing, unreadable or
+   * too slow to read is named as such on the card, and the action reports the
+   * real problem when it runs. Authentication and access refusals fail closed.
    */
   async reviewContext(
     toolName: string,
@@ -438,16 +448,18 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
   ): Promise<Partial<import("@opengeni/contracts").ToolReviewContext>> {
     if (toolName !== "update_event" && toolName !== "delete_event") return {};
     const eventId = requiredString(args.eventId, "eventId", 1024);
-    const calendarId = calendarIdArg(args.calendarId);
     let event: CalendarEvent;
     let zone: string;
     try {
-      zone = await this.zone(args.timeZone, toolName);
-      event = await this.readEvent(calendarId, eventId, zone, toolName);
+      ({ event, zone } = await this.readForReview(toolName, args, REVIEW_READ_TIMEOUT_MS));
     } catch (error) {
-      if (error instanceof CalendarProviderError && error.status !== 401 && error.status !== 403)
-        return {};
-      throw error;
+      if (
+        error instanceof CalendarAuthError ||
+        error instanceof CalendarInputError ||
+        (error instanceof CalendarProviderError && (error.status === 401 || error.status === 403))
+      )
+        throw error;
+      return { affected: { facts: [], unread: ["Event"] } };
     }
     const clean = (value: string) =>
       value
@@ -465,7 +477,37 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
       ],
       // What an update changes, from the event just read: no second read.
       ...(toolName === "update_event" ? eventCurrentValues(event, zone, args) : {}),
+      affected: eventAffected(event, zone, toolName === "update_event"),
     };
+  }
+
+  async confirmReviewed(
+    toolName: string,
+    args: Record<string, unknown>,
+    reviewed: import("@opengeni/contracts").ToolReviewContext,
+  ): Promise<"unchanged" | "changed" | "unread"> {
+    try {
+      const { event, zone } = await this.readForReview(toolName, args, REVIEW_CONFIRM_TIMEOUT_MS);
+      const now = eventAffected(event, zone, toolName === "update_event");
+      return now.sha256 === reviewed.affected?.sha256 ? "unchanged" : "changed";
+    } catch {
+      return "unread";
+    }
+  }
+
+  private async readForReview(
+    toolName: string,
+    args: Record<string, unknown>,
+    limitMs: number,
+  ): Promise<{ event: CalendarEvent; zone: string }> {
+    const eventId = requiredString(args.eventId, "eventId", 1024);
+    const calendarId = calendarIdArg(args.calendarId);
+    return await withinReviewTime(limitMs, (signal) =>
+      this.requestContext.run({ signal, mutationSubmitted: false }, async () => {
+        const zone = await this.zone(args.timeZone, toolName);
+        return { event: await this.readEvent(calendarId, eventId, zone, toolName), zone };
+      }),
+    );
   }
 
   async callTool(toolName: string, args: Record<string, unknown> | null): Promise<any> {
@@ -1514,6 +1556,42 @@ function projectEventDetail(event: CalendarEvent, zone: string) {
       ? { eventTimeZone: event.start.timeZone }
       : {}),
     ...(event.htmlLink ? { link: event.htmlLink } : {}),
+  };
+}
+
+/** Whom a change to an event reaches, and a digest of what the person was shown. */
+function eventAffected(event: CalendarEvent, zone: string, changes: boolean): ToolReviewAffected {
+  const guests = (event.attendees ?? []).filter((guest) => guest.self !== true);
+  const organizer = event.organizer?.self === true ? undefined : event.organizer;
+  // An instant, however Google writes its offset.
+  const time = (value: EventTime | undefined) =>
+    value?.date ?? (value?.dateTime ? Date.parse(value.dateTime) : null);
+  return {
+    facts: reviewEventFacts(
+      {
+        title: event.summary,
+        when: describeEventTime(event, zone),
+        recurring: (event.recurrence?.length ?? 0) > 0,
+        ...(organizer
+          ? { organizer: { name: organizer.displayName, address: organizer.email } }
+          : {}),
+        guests: guests.map((guest) => ({ name: guest.displayName, address: guest.email })),
+        guestsIncomplete: event.attendeesOmitted === true,
+      },
+      changes,
+    ),
+    // Replies to the invitation don't change what was approved.
+    sha256: sha256Hex(
+      canonicalJson({
+        title: reviewText(event.summary),
+        start: time(event.start),
+        end: time(event.end),
+        organizer: event.organizer?.email?.toLowerCase() ?? null,
+        guests: guests
+          .map((guest) => (guest.email ?? guest.displayName ?? "").toLowerCase())
+          .sort(),
+      }),
+    ),
   };
 }
 

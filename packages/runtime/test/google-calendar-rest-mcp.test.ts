@@ -683,8 +683,19 @@ describe("Google Calendar REST bridge", () => {
       before: { values: { title: "Dentist" } },
       // The event's id names it; it isn't a field the update sets.
       after: { values: {}, replaces: ["eventId"] },
+      affected: {
+        facts: [
+          { label: "Event", value: "Dentist" },
+          { label: "When now", value: "Thu 2026-03-19 14:00 to 15:00 (Europe/Oslo)" },
+          { label: "Guests now", value: "No guests", shared: "No guests" },
+        ],
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      },
     });
-    expect(await instance.reviewContext("delete_event", { eventId: "missing" })).toEqual({});
+    // An event that can't be read is named as such; the person still decides.
+    expect(await instance.reviewContext("delete_event", { eventId: "missing" })).toEqual({
+      affected: { facts: [], unread: ["Event"] },
+    });
     expect(
       await instance.reviewContext("create_event", { title: "x", start: "2026-03-19" }),
     ).toEqual({});
@@ -738,5 +749,115 @@ describe("Google Calendar REST bridge", () => {
       removeAttendees: ["g110@x.io"],
     });
     expect(review.before).toBeUndefined();
+  });
+
+  describe("who a change to an event reaches", () => {
+    const meeting = (extra: Record<string, unknown> = {}) =>
+      timed("2026-03-19T14:00:00+01:00", "2026-03-19T15:00:00+01:00", {
+        summary: "Budget review",
+        organizer: { email: "boss@example.com", displayName: "Kari Boss" },
+        attendees: [
+          { email: "me@example.com", self: true, responseStatus: "accepted" },
+          { email: "ann@example.com", displayName: "Doe, Ann", responseStatus: "needsAction" },
+          { email: "bob@example.com", responseStatus: "needsAction" },
+        ],
+        ...extra,
+      });
+    const facts = async (event: unknown, tool = "delete_event") => {
+      const { instance } = server({ fetchImpl: () => Response.json(event) });
+      const { affected } = await instance.reviewContext(tool, { eventId: "evt_1" });
+      return affected!.facts;
+    };
+
+    test("a deletion names the event, its organizer and every other guest", async () => {
+      expect(await facts(meeting())).toEqual([
+        { label: "Event", value: "Budget review" },
+        { label: "When", value: "Thu 2026-03-19 14:00 to 15:00 (Europe/Oslo)" },
+        { label: "Organizer", value: "Kari Boss <boss@example.com>" },
+        {
+          label: "Guests",
+          value: '"Doe, Ann" <ann@example.com>, bob@example.com',
+          shared: "2 guests",
+        },
+      ]);
+    });
+
+    test("a series, an own meeting and a cut guest list say so", async () => {
+      expect(
+        await facts(
+          meeting({
+            recurrence: ["RRULE:FREQ=WEEKLY"],
+            organizer: { email: "me@example.com", self: true },
+            attendeesOmitted: true,
+            attendees: [{ email: "ann@example.com" }],
+          }),
+        ),
+      ).toEqual([
+        { label: "Event", value: "Budget review (all occurrences)" },
+        { label: "When", value: "Thu 2026-03-19 14:00 to 15:00 (Europe/Oslo)" },
+        {
+          label: "Guests",
+          value: "ann@example.com (the list is incomplete)",
+          shared: "At least 1 guest",
+        },
+      ]);
+      const guests = (
+        await facts(
+          meeting({
+            attendees: Array.from({ length: 200 }, (_, index) => ({
+              email: `guest${index}@example.com`,
+            })),
+          }),
+        )
+      ).at(-1)!;
+      expect(guests.shared).toBe("200 guests");
+      expect(guests.value.length).toBeLessThanOrEqual(1000);
+      const shown = guests.value.split(" and ")[0]!.split(", ").length;
+      expect(guests.value).toEndWith(` and ${200 - shown} more`);
+    });
+
+    test("an approved change runs only while the event is still what was shown", async () => {
+      let event: unknown = meeting();
+      let status = 200;
+      const { instance, requests } = server({
+        fetchImpl: () => Response.json(event, { status }),
+      });
+      const args = { eventId: "evt_1" };
+      const reviewed = {
+        kind: "generic" as const,
+        ...(await instance.reviewContext("delete_event", args)),
+      };
+      const confirm = () => instance.confirmReviewed("delete_event", args, reviewed);
+      expect(await confirm()).toBe("unchanged");
+      // Someone answering the invitation doesn't change what was approved.
+      event = meeting({
+        attendees: [
+          { email: "bob@example.com", responseStatus: "accepted" },
+          { email: "ann@example.com", displayName: "Doe, Ann", responseStatus: "declined" },
+          { email: "me@example.com", self: true, responseStatus: "tentative" },
+        ],
+      });
+      expect(await confirm()).toBe("unchanged");
+      for (const change of [
+        { summary: "Layoffs" },
+        { attendees: [{ email: "ann@example.com" }, { email: "ceo@example.com" }] },
+        { start: { dateTime: "2026-03-20T14:00:00+01:00" } },
+      ]) {
+        event = meeting(change);
+        expect(await confirm()).toBe("changed");
+      }
+      status = 503;
+      expect(await confirm()).toBe("unread");
+      expect(requests.every((request) => request.method === "GET")).toBe(true);
+    });
+
+    test("a slow provider never holds up the approval", async () => {
+      const { instance } = server({ fetchImpl: () => new Promise<Response>(() => {}) });
+      const started = Date.now();
+      expect(await instance.reviewContext("delete_event", { eventId: "evt_1" })).toEqual({
+        affected: { facts: [], unread: ["Event"] },
+      });
+      expect(Date.now() - started).toBeLessThan(6_000);
+    }, 10_000);
   });
 });

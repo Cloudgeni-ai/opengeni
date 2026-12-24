@@ -90,21 +90,22 @@ function oneLine(text: string): string {
 }
 
 function reviewLines(review: ToolActionReview): string[] {
-  const fields = review.fields.map((field) => `${field.label}: ${field.preview}`);
-  // An app action's fields are what the server found about its target; they
-  // come right under the question, before anything the agent sent.
-  const serverFacts = review.fields.some((field) => field.path.startsWith("/$target/"));
+  const fieldLine = (field: ToolActionReview["fields"][number]) =>
+    `${field.label}: ${field.preview}`;
+  // What the server found about the target comes right under the question,
+  // before anything the agent sent.
+  const found = (field: ToolActionReview["fields"][number]) => field.path.startsWith("/$target/");
   return (
     [
       review.title,
-      ...(serverFacts ? fields : []),
+      ...review.fields.filter(found).map(fieldLine),
       review.accountLabel,
       review.consequence,
       ...review.effects,
       ...(review.samples ?? []).map((sample) =>
         [sample.title, sample.subtitle].filter(Boolean).join(" — "),
       ),
-      ...(serverFacts ? [] : fields),
+      ...review.fields.filter((field) => !found(field)).map(fieldLine),
       review.moreFields ? `${review.moreFields} more fields in full details.` : null,
       review.reason,
     ]

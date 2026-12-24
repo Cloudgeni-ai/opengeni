@@ -4,6 +4,7 @@ import {
   approvalIdentifier,
   McpConnectionAccountBindings,
   ToolActionReview,
+  toolReviewContextForViewer,
   toolReviewContextFromSchema,
   type ToolReviewContext,
   type ToolReviewReasonCode,
@@ -461,7 +462,13 @@ export async function getToolActionReview(
   const changedSinceRequested =
     changes.length > 0 &&
     toolReviewChangedSinceRequested(body, before, waiting ? live?.revision : undefined);
-  const reviewFields = toolReviewFields(args, context, request.toolName);
+  // Names of affected people and events follow the same rule: anyone else, and
+  // a view without a person, gets the shared wording ("3 guests").
+  const reviewFields = toolReviewFields(
+    args,
+    toolReviewContextForViewer(context, readsAsConnection),
+    request.toolName,
+  );
   return ToolActionReview.parse({
     version: 1,
     id: request.approvalId,
