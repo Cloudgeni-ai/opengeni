@@ -214,13 +214,14 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     if (GMAIL_COMPOSE_REVIEW_TOOLS.includes(toolName)) {
       // Reading for the preview uses read access when the tool's own is missing.
       const messageTool = readOnly ? "get_message" : toolName;
+      const reply = toolName === "send_draft" ? null : await this.readReply(args, messageTool);
       const raw =
         toolName === "send_draft"
           ? await this.readDraftRaw(
               requiredId(args.draftId, "draftId"),
               readOnly ? "get_draft" : toolName,
             )
-          : await this.composeMime(args, await this.readReply(args, messageTool), messageTool);
+          : await this.composeMime(args, reply, messageTool);
       if (toolName === "send_draft") assertContentHash(raw, args.expectedContentSha256);
       const parsed = await PostalMime.parse(raw, {
         maxHeadersSize: 128 * 1024,
@@ -237,6 +238,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       );
       const clean = (value: string) =>
         value.replaceAll("\u0000", "").replace(/\p{Surrogate}/gu, "�");
+      const answered = reply ? headerMap(reply.payload?.headers) : undefined;
       return {
         protectedFields: ["raw"],
         email: {
@@ -256,6 +258,14 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
                 ? Buffer.byteLength(attachment.content)
                 : attachment.content.byteLength,
           })),
+          ...(answered
+            ? {
+                inReplyTo: {
+                  from: clean(decodeWords(answered.from ?? "")).slice(0, 4096),
+                  subject: clean(decodeWords(answered.subject ?? "")).slice(0, 32768),
+                },
+              }
+            : {}),
         },
       };
     }

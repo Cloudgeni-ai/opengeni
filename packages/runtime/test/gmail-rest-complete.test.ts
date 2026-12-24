@@ -921,6 +921,35 @@ describe("Gmail review snapshots", () => {
     ).rejects.toThrow();
     expect(gets).toBe(2);
   });
+  test("a reply's review names the message it answers from the mailbox, not from the call", async () => {
+    const server = make(async (input, init) => {
+      expect(init?.method ?? "GET").toBe("GET");
+      expect(new URL(input.toString()).pathname).toEndWith("/messages/m-1");
+      return Response.json({
+        id: "m-1",
+        threadId: "t-1",
+        payload: {
+          headers: [
+            { name: "From", value: "=?utf-8?q?J=C3=B8rn?= <jorn@example.test>" },
+            { name: "Subject", value: "=?utf-8?q?L=C3=B8rdag?=" },
+            { name: "Message-ID", value: "<one@example.test>" },
+          ],
+        },
+      });
+    });
+    const message = { to: ["jorn@example.test"], subject: "Re: Lørdag", body: "Yes" };
+    const reply = await server.reviewContext("send_message", {
+      ...message,
+      replyToMessageId: "m-1",
+    });
+    expect(reply.email?.inReplyTo).toEqual({
+      from: "Jørn <jorn@example.test>",
+      subject: "Lørdag",
+    });
+    expect((await server.reviewContext("send_message", message)).email).not.toHaveProperty(
+      "inReplyTo",
+    );
+  });
 });
 
 describe("Gmail lightweight selection and truthful results", () => {

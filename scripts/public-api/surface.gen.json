@@ -47030,6 +47030,7 @@
       "reviewConsequenceIcon": "value",
       "ReviewConsequenceIcon": "type",
       "reviewFacts": "value",
+      "reviewFieldLines": "value",
       "reviewSampleIcon": "value",
       "ReviewSampleIcon": "type",
       "unchangedApproval": "value",

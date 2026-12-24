@@ -29,6 +29,14 @@ export const VISIBLE_REVIEW_FIELDS = 6;
 export const VISIBLE_REVIEW_SAMPLES = 3;
 /** Long text on a card (a value, the consequence) shows this many lines, then "Show all". */
 export const REVIEW_CLAMP_LINES = 6;
+/** An email's text is what the person approves, so far more of it shows at once. */
+const REVIEW_MESSAGE_CLAMP_LINES = 16;
+/** How many lines a field's value shows before "Show all". */
+export function reviewFieldLines(field: { path: string }): number {
+  return field.path === "/$email/textBody" || field.path === "/$email/htmlBody"
+    ? REVIEW_MESSAGE_CLAMP_LINES
+    : REVIEW_CLAMP_LINES;
+}
 
 /** The small icon beside each named record: chosen by what kind of records they are. */
 export type ReviewSampleIcon = "mail" | "conversation" | "record";
@@ -89,7 +97,12 @@ export function reviewFacts(review: ToolActionReview) {
   const fields = selection
     ? review.fields.filter((field) => !SELECTION_PATHS.has(field.path))
     : review.fields;
-  const shown = review.detailsAvailable ? fields.slice(0, VISIBLE_REVIEW_FIELDS) : fields;
+  // Every part of an email is what the person approves: none waits in Details.
+  const shown = review.detailsAvailable
+    ? fields.filter(
+        (field, index) => index < VISIBLE_REVIEW_FIELDS || field.path.startsWith("/$email/"),
+      )
+    : fields;
   const samples = (review.samples ?? []).slice(0, VISIBLE_REVIEW_SAMPLES);
   return {
     selection,
