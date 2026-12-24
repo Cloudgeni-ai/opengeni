@@ -48,6 +48,7 @@ import { Icon } from "./icon";
 import { isStandaloneLinkGroup, soleTextGroupOf } from "./markdown-standalone-links";
 import { DisplayMath, InlineMath } from "./markdown-math";
 import { markdownItMath } from "./markdown-math-parser";
+import { markdownItWrittenListNumbers, writtenItemNumber } from "./markdown-written-list-numbers";
 import { withAlpha as withAlphaColor } from "./primitives";
 import type { NativeMarkdownRenderer } from "./message-timeline/types";
 import {
@@ -74,6 +75,7 @@ import { tableColumns, tableLayout } from "./markdown-table-layout";
 const PARSER = (() => {
   const parser = MarkdownIt({ typographer: false, linkify: true });
   parser.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
+  parser.use(markdownItWrittenListNumbers);
   return parser;
 })();
 
@@ -81,6 +83,7 @@ const PARSER = (() => {
 const MATH_PARSER = (() => {
   const parser = MarkdownIt({ typographer: false, linkify: true });
   parser.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
+  parser.use(markdownItWrittenListNumbers);
   parser.use(markdownItMath);
   return parser;
 })();
@@ -572,7 +575,12 @@ function webRules(
           </View>
         );
       }
-      if (parent.some((entry: { type: string }) => entry.type === "bullet_list")) {
+      // The nearest list decides: steps under a bullet are numbered, and
+      // bullets under a step are bullets.
+      const list = parent.find(
+        (entry: { type: string }) => entry.type === "bullet_list" || entry.type === "ordered_list",
+      );
+      if (list?.type === "bullet_list") {
         // A drawn disc: the text bullet glyph renders noticeably smaller than
         // the browser's list-disc marker at the same line height.
         const disc = 5.5;
@@ -595,7 +603,16 @@ function webRules(
           </View>
         );
       }
-      return renderRules.list_item!(node, children, parent, styles, inheritedStyles);
+      // The library numbers items by their place in the list; give it the
+      // place that shows the number the item was written with.
+      const written = writtenItemNumber(node);
+      return renderRules.list_item!(
+        written === undefined ? node : { ...node, index: written - 1 },
+        children,
+        written === undefined || !list ? parent : [{ ...list, attributes: {} }],
+        styles,
+        inheritedStyles,
+      );
     },
     table: (node, children) => (
       <MarkdownTable key={node.key} node={node} onCopy={onCopy}>
