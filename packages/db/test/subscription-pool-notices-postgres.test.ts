@@ -674,6 +674,55 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     expect(await pushes(org.owner.authSessionId)).toHaveLength(2);
   });
 
+  test("a shortage that links the accounts of a closed one remembers what that told", async () => {
+    const org = await organization();
+    const refill = new Date(Date.now() + 100 * HOUR);
+    const one = await workspace(org, "One", org.owner);
+    const two = await workspace(org, "Two", org.owner);
+    const three = await workspace(org, "Three");
+    const accounts: string[] = [];
+    for (const used of [one, two]) {
+      const id = await connectClaude(org, null, `closed-${crypto.randomUUID()}@example.test`);
+      accounts.push(id);
+      await assign(org, id, [used]);
+      await markUsed(org, used);
+      await weekly(org, id, 100, [7, 7, 7, 7], refill);
+    }
+    expect(await sweep()).toMatchObject({ opened: 2 });
+    for (const { id } of await notices(org, org.owner.subjectId)) {
+      await updateInboxItemAttention(client.db, {
+        itemId: id,
+        accountId: org.accountId,
+        subjectId: org.owner.subjectId,
+        dismissed: true,
+      });
+    }
+
+    // Two has capacity again, so its shortage closes before its end.
+    await weekly(org, accounts[1]!, 20, [0], refill);
+    await sweep();
+    const states = async () => {
+      const rows = await shared.admin<{ state: string }[]>`
+        select state from opengeni_private.subscription_pool_notices
+        where account_id = ${org.accountId}::uuid order by state`;
+      return rows.map(({ state }) => state);
+    };
+    expect(await states()).toEqual(["clear", "dry"]);
+
+    // A workspace the reader isn't in links both accounts, and Two runs out again.
+    await assign(org, accounts[0]!, [one, three]);
+    await assign(org, accounts[1]!, [two, three]);
+    await markUsed(org, three);
+    await observe(org, accounts[1]!, 100, refill);
+    await sweep();
+    expect(await states()).toEqual(["clear", "dry"]);
+    expect((await items(org)).map((row) => [row.status, row.content_version])).toEqual([
+      ["dismissed", 1],
+      ["dismissed", 1],
+    ]);
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(2);
+  });
+
   test("a workspace that loses its last account with something left brings the notice back", async () => {
     const org = await organization();
     const refill = new Date(Date.now() + 100 * HOUR);
