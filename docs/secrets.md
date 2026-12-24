@@ -975,10 +975,13 @@ read-write) or create a managed vault with
   stores it on the same connection, so linked vaults keep their links and sync
   again. A token for a different 1Password account is refused with
   `provider_conflict`.
-- `DELETE /connections/:connectionId/1password` unlinks every vault linked
-  through the connection, then revokes it. Nothing is deleted in 1Password.
-  Removing an organization's connection needs organization administration, also
-  through `DELETE /connections/:connectionId`.
+- `DELETE /connections/:connectionId/1password` unlinks the vaults linked
+  through the connection that this workspace reaches, and revokes it. Nothing
+  is deleted in 1Password. `DELETE /connections/:connectionId` does the same
+  for a 1Password connection when the caller may also manage its vaults, and
+  otherwise only revokes it. Removing an organization's connection needs
+  organization administration on both. If a vault is linked at the same moment,
+  the call answers 409 and changes nothing; send it again.
 - Opengeni mirrors item metadata, including a username display hint when the
   provider already has it in its inventory. This hint is encrypted with the
   existing vault envelope key, bounded to 1,024 characters (empty or longer hints are
