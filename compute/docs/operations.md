@@ -439,6 +439,14 @@ installs three units:
   and `systemctl set-environment` are not part of what is recorded: after
   changing only those, restart the agent yourself.
 
+  While the agent is away, programs in running sandboxes go on, but what
+  the agent does for them waits or ends. A name lookup waits and is
+  answered after the restart, up to 5 s later with glibc's resolver
+  ([ADR 11](adr/0011-fixed-guest-network.md)). Connections through the
+  agent (commands, terminals, file access, previews, and those a guest
+  opens to a port of its host) end and must be opened again. Connections
+  to the internet do not pass through it and go on.
+
 #### A machine going down
 
 A planned power-off or restart of the machine (a `systemctl reboot`, an
