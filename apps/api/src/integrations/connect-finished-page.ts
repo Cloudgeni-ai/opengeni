@@ -11,7 +11,7 @@ export const CONNECT_FINISHED_PATH = "/v1/integrations/connect/finished";
 
 const CLOSE_SCRIPT = "window.close();";
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")

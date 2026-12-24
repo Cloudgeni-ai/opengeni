@@ -176,13 +176,6 @@ export function ascii(bytes: Uint8Array, offset: number, length: number): string
   return String.fromCharCode(...bytes.subarray(offset, offset + length));
 }
 
-export function base64Sextet(code: number): number {
-  if (code >= 0x41 && code <= 0x5a) return code - 0x41;
-  if (code >= 0x61 && code <= 0x7a) return code - 0x61 + 26;
-  if (code >= 0x30 && code <= 0x39) return code - 0x30 + 52;
-  return code === 0x2b ? 62 : 63;
-}
-
 export function readUint32(bytes: Uint8Array, offset: number): number {
   return (
     ((bytes[offset]! << 24) |

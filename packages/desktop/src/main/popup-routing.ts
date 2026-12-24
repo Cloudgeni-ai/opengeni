@@ -32,7 +32,7 @@ function isBlank(url: string): boolean {
   return url === "" || url === "about:blank";
 }
 
-function sameOrigin(url: string, baseUrl: string): boolean {
+export function sameOrigin(url: string, baseUrl: string): boolean {
   try {
     return new URL(url).origin === new URL(baseUrl).origin;
   } catch {

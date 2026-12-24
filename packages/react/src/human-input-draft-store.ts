@@ -1,5 +1,6 @@
 import type { HumanInputQuestion } from "@opengeni/sdk";
 import { choiceOffersOther, type HumanInputAnswerDraft } from "./human-input-model";
+import { browserSessionStorage } from "./lib/browser-storage";
 
 /**
  * Unsent answers to a structured human-input request, so navigating away from
@@ -40,14 +41,6 @@ const MAX_SERIALIZED_LENGTH = 64 * 1024;
 
 const memory = new Map<string, StoredHumanInputDraft>();
 let memoryOwner: string | null = null;
-
-function browserStorage(): DraftStorage | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
 
 function scopePrefix(workspaceId: string, sessionId: string): string {
   return `${STORAGE_PREFIX}${encodeURIComponent(workspaceId)}:${encodeURIComponent(sessionId)}:`;
@@ -102,7 +95,7 @@ function storageKeys(storage: DraftStorage): string[] {
   return keys;
 }
 
-function removeKey(key: string, storage: DraftStorage | null = browserStorage()): void {
+function removeKey(key: string, storage: DraftStorage | null = browserSessionStorage()): void {
   memory.delete(key);
   try {
     storage?.removeItem(key);
@@ -159,7 +152,7 @@ export function readHumanInputDraft(
   now: number = Date.now(),
 ): Record<string, HumanInputAnswerDraft> | null {
   const key = humanInputDraftKey(scope);
-  const storage = browserStorage();
+  const storage = browserSessionStorage();
   let stored = memory.get(key) ?? null;
   if (!stored) {
     try {
@@ -188,7 +181,7 @@ export function writeHumanInputDraft(
   now: number = Date.now(),
 ): void {
   const key = humanInputDraftKey(scope);
-  const storage = browserStorage();
+  const storage = browserSessionStorage();
   const fitted = Object.fromEntries(
     Object.entries(fitToQuestions(questions, drafts)).filter(([, draft]) => !isEmptyDraft(draft)),
   );
@@ -230,7 +223,7 @@ export function forgetSessionHumanInputDrafts(workspaceId: string, sessionId: st
  * another person's unsent text.
  */
 export function forgetAllHumanInputDrafts(): void {
-  const storage = browserStorage();
+  const storage = browserSessionStorage();
   for (const key of [...memory.keys()]) removeKey(key, storage);
   if (storage) for (const key of storageKeys(storage)) removeKey(key, storage);
   memoryOwner = null;
@@ -249,7 +242,7 @@ export function forgetAllHumanInputDrafts(): void {
  * without unsent answers stores nothing.
  */
 export function claimHumanInputDraftOwner(ownerId: string): void {
-  const storage = browserStorage();
+  const storage = browserSessionStorage();
   let previous = memoryOwner;
   if (previous === null) {
     try {
@@ -288,7 +281,7 @@ export function pruneHumanInputDrafts(
 ): void {
   const prefix = scopePrefix(workspaceId, sessionId);
   const keep = new Set([...pendingRequestIds].map((id) => `${prefix}${encodeURIComponent(id)}`));
-  const storage = browserStorage();
+  const storage = browserSessionStorage();
   const candidates = new Set([...memory.keys()].filter((key) => key.startsWith(prefix)));
   if (storage)
     for (const key of storageKeys(storage)) if (key.startsWith(prefix)) candidates.add(key);

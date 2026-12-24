@@ -52,6 +52,7 @@ import {
   type OrgAgentCredentialSource,
 } from "@opengeni/observability";
 import type { UnavailableMcpConnector } from "./errors/mcp-connectors";
+import { delay } from "@opengeni/contracts/values";
 
 /** Refresh a stored OAuth login that expires within this window. */
 export const END_USER_LOGIN_REFRESH_WINDOW_MS = 5 * 60_000;
@@ -399,7 +400,7 @@ async function storedLoginHeaders(
         break;
       }
       if (credential.expiresAt.getTime() > now()) break;
-      await (input.sleep ?? defaultSleep)(REFRESH_LOCK_RETRY_MS);
+      await (input.sleep ?? delay)(REFRESH_LOCK_RETRY_MS);
       outcome = await attempt();
     }
     if (outcome.outcome === "missing") return { kind: "missing" };
@@ -503,8 +504,4 @@ async function refreshOAuthLogin(
   } finally {
     clearTimeout(timeout);
   }
-}
-
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

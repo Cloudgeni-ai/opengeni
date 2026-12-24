@@ -10,7 +10,7 @@ import {
   type LogoAssetValidation,
 } from "@opengeni/capabilities";
 import vendoredManifestDocument from "../data/catalog/logos/manifest.json";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, recordOrNull } from "@opengeni/contracts/values";
 
 // The acceptance rule itself lives in @opengeni/capabilities so the API applies
 // the same rule to connected MCP server icons.
@@ -80,12 +80,6 @@ export class VendoredLogoManifestError extends Error {
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 const SAFE_FILE_NAME = /^[a-z0-9][a-z0-9.-]*\.(?:svg|jpg|jpeg|png|gif|webp|ico)$/;
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function requiredString(record: Record<string, unknown>, key: string, where: string): string {
   const value = record[key];
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -95,7 +89,7 @@ function requiredString(record: Record<string, unknown>, key: string, where: str
 }
 
 function parseEntry(value: unknown, index: number): VendoredLogoEntry {
-  const record = asRecord(value);
+  const record = recordOrNull(value);
   if (!record) throw new VendoredLogoManifestError(`entries[${index}] must be an object`);
   const capabilityId = requiredString(record, "capabilityId", `entries[${index}]`);
   const where = capabilityId;
@@ -163,7 +157,7 @@ function parseEntry(value: unknown, index: number): VendoredLogoEntry {
  * shipping monograms for curated connectors.
  */
 export function parseVendoredLogoManifest(document: unknown): VendoredLogoManifest {
-  const root = asRecord(document);
+  const root = recordOrNull(document);
   if (!root) throw new VendoredLogoManifestError("document must be an object");
   if (root.version !== 1) {
     throw new VendoredLogoManifestError(`unsupported version ${String(root.version)}; expected 1`);

@@ -6,19 +6,8 @@ import {
 import { ConnectionKind, type ConnectionKind as ConnectionKindValue } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { getExternalLinkTurnAuthorizationInTransaction } from "./external-link-work";
-import { rawRows, setSubjectRlsContext, withRlsContext, type Database } from "./database";
-import { listOwnLoginsTurnedOnInOwnerScope } from "./user-resource-authority";
-
-async function withOwnerContext<T>(
-  db: Database,
-  input: { accountId: string; workspaceId: string; subjectId: string },
-  fn: (db: Database) => Promise<T>,
-): Promise<T> {
-  return await withRlsContext(db, input, async (scopedDb) => {
-    await setSubjectRlsContext(scopedDb, input.subjectId);
-    return await fn(scopedDb);
-  });
-}
+import { rawRows, withRlsContext, type Database } from "./database";
+import { listOwnLoginsTurnedOnInOwnerScope, withOwnerContext } from "./user-resource-authority";
 
 /** Called only after the core layer has established the authenticated sender. */
 export async function listOwnedConnectionAccounts(

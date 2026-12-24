@@ -4,6 +4,7 @@ import {
   type BrowserSession as BrowserSessionValue,
   type InteractionPlacement,
   type Session,
+  interactionPlacementsEqual,
 } from "@opengeni/contracts";
 import { type ApiRouteDeps, relayConfigFromSettings, requireAccessGrant } from "@opengeni/core";
 import {
@@ -58,10 +59,9 @@ import {
   nativeBrowserControllerAuthority,
   placementClientOptions,
   requireUuidParam,
-  sameInteractionPlacement,
 } from "./requests";
 
-function controllerOnlySession(url: string): BrowserControlPlacementSession {
+export function controllerOnlySession(url: string): BrowserControlPlacementSession {
   const endpoint = exposedPortEndpointFromUrl(url);
   return {
     resolveExposedPort: async (port: number) => {
@@ -554,7 +554,7 @@ export async function ensureLinkedComputerController(
   if (
     record.session.lifecycle !== "active" ||
     !record.session.controller ||
-    !sameInteractionPlacement(record.session.placement, browser.placement) ||
+    !interactionPlacementsEqual(record.session.placement, browser.placement) ||
     record.session.controller.placementInstanceId !== placement.placementInstanceId
   ) {
     throw new BrowserSessionStateError(
@@ -579,7 +579,7 @@ export async function ensureLinkedComputerController(
   try {
     await sessionClient.heartbeat();
   } catch (error) {
-    if (!isMissingLinkedComputerControllerSession(error)) throw error;
+    if (!isMissingComputerControllerSession(error)) throw error;
     await client.createComputerSession({
       cursorIdentity: await computerCursorIdentity(
         deps,
@@ -597,7 +597,7 @@ export async function ensureLinkedComputerController(
   return reference;
 }
 
-function isMissingLinkedComputerControllerSession(error: unknown): boolean {
+export function isMissingComputerControllerSession(error: unknown): boolean {
   if (!(error instanceof BrowserControlRequestError)) return false;
   if (error.status === 401 && error.error.code === "permission_denied") return true;
   return (

@@ -34,6 +34,8 @@ import type {
   EditableArtifactSyncTicket,
   EditableArtifactSyncTransport,
 } from "./types";
+import { causalFrontiersEqual } from "./causal-frontier";
+import { isPlainRecord } from "./plain-record";
 
 const LIVE_PATH = "/v1/editable-artifacts/live";
 const LIVE_SUBPROTOCOL = "opengeni-artifact-v2";
@@ -1170,7 +1172,7 @@ function snapshotChunkAuthorityEqual(
   if (frame.modality !== metadata.modality) return false;
   if ("causalFrontier" in frame) {
     if (!("causalFrontier" in metadata)) return false;
-    return frontiersEqual(frame.causalFrontier, metadata.causalFrontier);
+    return causalFrontiersEqual(frame.causalFrontier, metadata.causalFrontier);
   }
   if (!("nativeRevision" in metadata)) return false;
   return frame.nativeRevision === metadata.nativeRevision;
@@ -1198,19 +1200,6 @@ function cloneFrontier(frontier: EditableArtifactCausalFrontier): EditableArtifa
     previous = entry.replicaId;
     return { replicaId: entry.replicaId, counter: entry.counter };
   });
-}
-
-function frontiersEqual(
-  left: EditableArtifactCausalFrontier,
-  right: EditableArtifactCausalFrontier,
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every(
-      (entry, index) =>
-        entry.replicaId === right[index]?.replicaId && entry.counter === right[index]?.counter,
-    )
-  );
 }
 
 async function binaryMessage(value: unknown, maximumBytes: number): Promise<Uint8Array> {
@@ -1455,15 +1444,6 @@ function closeReason(value: string): EditableArtifactLiveClose["reason"] {
   if (value === "permission_changed") return "permission_changed";
   if (value === "ticket_expired" || value === "ticket_replayed") return "ticket_expired";
   return value === "closed" ? "closed" : "transport_error";
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
 }
 
 const RESYNC_CLOSE_REASONS = new Set([

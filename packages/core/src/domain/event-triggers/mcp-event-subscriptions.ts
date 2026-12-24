@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type McpServerConfig } from "@opengeni/config";
 import type { EventDelivery } from "@opengeni/contracts";
 import {
@@ -59,6 +59,7 @@ import { BLOCKED_RETRY_MIN_MS, blockedRetryAt, postTriggerNotices } from "./trig
 import { generateStandardWebhookSecret, verifyStandardWebhook } from "./webhook-signatures";
 import { eventSourceWebhookUrl } from "./webhook-url";
 import { errorMessage } from "@opengeni/contracts/values";
+import { hexDigest } from "../../digests";
 
 /**
  * Keeps every MCP event subscription that an automation wants alive. One pump
@@ -95,10 +96,6 @@ const TRANSIENT_FIRST_RETRY_MS = 30_000;
 const BLOCK_AFTER_FAILING_MS = 60 * 60_000;
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-
-function sha256Hex(value: Uint8Array | string): string {
-  return createHash("sha256").update(value).digest("hex");
-}
 
 function httpUrl(value: string | null): string | null {
   return value && /^https?:\/\//iu.test(value) ? value : null;
@@ -219,10 +216,10 @@ async function pollStep(context: StepContext): Promise<StepOutcome> {
               ? `${result.skipped} malformed event${result.skipped === 1 ? " was" : "s were"} left out`
               : null,
           // The store keeps dedupe keys per stream.
-          dedupeKey: `poll:${sha256Hex(`${requested ?? ""}\u0000${body}`)}`,
+          dedupeKey: `poll:${hexDigest(`${requested ?? ""}\u0000${body}`)}`,
           body: bytes.byteLength <= 1024 * 1024 ? bytes : null,
           bodyBytes: bytes.byteLength,
-          bodySha256: sha256Hex(bytes),
+          bodySha256: hexDigest(bytes),
           headers: {},
           events: storedOccurrences(result.events, receivedAt, {
             refire: false,
@@ -714,7 +711,7 @@ export async function receiveMcpEventWebhook(input: {
   }
   const key = environmentsEncryptionKeyBytes(settings);
   if (!key) return { outcome: "not_found" };
-  const bodySha256 = sha256Hex(input.body);
+  const bodySha256 = hexDigest(input.body);
   const base = {
     accountId: subscription.accountId,
     workspaceId,

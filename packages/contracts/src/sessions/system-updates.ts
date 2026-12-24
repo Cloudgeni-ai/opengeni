@@ -8,8 +8,9 @@ import { ToolRef } from "../tools/tool-refs";
 import { MediaGenerationResult } from "../video-generation";
 import { SessionCommandFailure } from "./background-commands";
 import { EffectiveSessionControl } from "./control";
-import { utf8Bytes, utf8PrefixForResult, utf8SuffixForResult } from "./event-compact-results";
+import { utf8PrefixForResult, utf8SuffixForResult } from "./event-compact-results";
 import { SessionTurn } from "./turns";
+import { utf8ByteLength } from "../values";
 
 export const SystemUpdateClassification = /* @__PURE__ */ defineSchema(() =>
   z.enum(["success", "failure", "action_required", "info"]),
@@ -423,13 +424,13 @@ function headTailWithinBytes(
   maxBytes: number,
   marker: (omittedBytes: number) => string,
 ): string {
-  const totalBytes = utf8Bytes(output);
+  const totalBytes = utf8ByteLength(output);
   // Reserve the widest marker first: the real omitted count never has more
   // digits than the total, so the result always fits the bound.
-  const budget = maxBytes - utf8Bytes(marker(totalBytes));
+  const budget = maxBytes - utf8ByteLength(marker(totalBytes));
   const head = utf8PrefixForResult(output, Math.floor(budget * 0.7));
-  const tail = utf8SuffixForResult(output, budget - utf8Bytes(head));
-  return `${head}${marker(totalBytes - utf8Bytes(head) - utf8Bytes(tail))}${tail}`;
+  const tail = utf8SuffixForResult(output, budget - utf8ByteLength(head));
+  return `${head}${marker(totalBytes - utf8ByteLength(head) - utf8ByteLength(tail))}${tail}`;
 }
 
 /** Bounded, UTF-8 safe copy of one child's final answer for its parent. */
@@ -438,7 +439,7 @@ export function childTerminalResultFinalAnswer(input: {
   sequence: number;
   output: string;
 }): ChildTerminalResultFinalAnswer {
-  const totalBytes = utf8Bytes(input.output);
+  const totalBytes = utf8ByteLength(input.output);
   if (totalBytes <= CHILD_TERMINAL_RESULT_FINAL_ANSWER_MAX_BYTES) {
     return { sequence: input.sequence, text: input.output, truncated: false, totalBytes };
   }
@@ -480,9 +481,9 @@ export function childTerminalResultFinalAnswerWithGoalContinuations(input: {
   );
   const newest = goalContinuations.at(-1);
   if (!newest) return childTerminalResultFinalAnswer(input);
-  const totalBytes = utf8Bytes(input.output);
+  const totalBytes = utf8ByteLength(input.output);
   const combinedBytes = goalContinuations.reduce(
-    (sum, continuation) => sum + utf8Bytes(continuation.output),
+    (sum, continuation) => sum + utf8ByteLength(continuation.output),
     totalBytes,
   );
   if (combinedBytes <= CHILD_TERMINAL_RESULT_FINAL_ANSWER_MAX_BYTES) {
@@ -501,12 +502,12 @@ export function childTerminalResultFinalAnswerWithGoalContinuations(input: {
     { sequence: input.sequence, output: input.output },
     ...goalContinuations.slice(0, -1),
   ];
-  const lead = `[... ${combinedBytes - utf8Bytes(newest.output)} bytes of earlier output from this child (${earlier.length === 1 ? "1 turn" : `${earlier.length} turns`}) omitted here. Call finalAnswer.nextAction to read the complete result. ...]\n\n`;
-  const budget = CHILD_TERMINAL_RESULT_FINAL_ANSWER_MAX_BYTES - utf8Bytes(lead);
+  const lead = `[... ${combinedBytes - utf8ByteLength(newest.output)} bytes of earlier output from this child (${earlier.length === 1 ? "1 turn" : `${earlier.length} turns`}) omitted here. Call finalAnswer.nextAction to read the complete result. ...]\n\n`;
+  const budget = CHILD_TERMINAL_RESULT_FINAL_ANSWER_MAX_BYTES - utf8ByteLength(lead);
   return {
     sequence: newest.sequence,
     text: `${lead}${
-      utf8Bytes(newest.output) <= budget
+      utf8ByteLength(newest.output) <= budget
         ? newest.output
         : headTailWithinBytes(
             newest.output,

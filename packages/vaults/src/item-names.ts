@@ -1,12 +1,9 @@
 import { type TotpParams, VAULT_LIMITS } from "@opengeni/contracts";
+import { nameKey } from "@opengeni/contracts/values";
 
 // Mirrors contracts isValidSecretName (Q-10): no / { } # \ or control chars,
 // trimmed, 1..120 chars, not "id:…"; field names additionally may not be "otp".
 const FORBIDDEN_NAME_CHARS = /[/{}#\\\u0000-\u001f\u007f-\u009f]/g;
-
-export function nameKey(name: string): string {
-  return name.normalize("NFC").trim().toLowerCase();
-}
 
 export function safeSecretName(raw: string, fallback: string): string {
   const max = VAULT_LIMITS.nameMaxChars;

@@ -23,6 +23,7 @@ import {
   type OmittedConnectionAccount,
   type PersonalWorkspaceOriginConnections,
 } from "./personal-connection-delegations";
+import { canonicalResourceUrl } from "@opengeni/contracts/values";
 
 /**
  * Generic MCP enablement is classified as this key (see `prepareCapabilityEnable`
@@ -69,17 +70,6 @@ export type PersonalWorkspaceExtensionMcpServer = EnabledMcpCapabilityServer & {
   lapsedOwnAccountIds?: string[];
 };
 
-function canonicalUrl(value: string): string {
-  try {
-    const url = new URL(value);
-    url.hash = "";
-    url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
-    return url.toString();
-  } catch {
-    return value.trim();
-  }
-}
-
 /**
  * The same match the account binder applies, against one owned connection.
  * An account from either integration backend counts as the connector's: the
@@ -106,7 +96,7 @@ function refMatchesLoginService(
     (!ref.kind || ref.kind === connection.kind) &&
     (!ref.resource ||
       (typeof connection.metadata.resource === "string" &&
-        canonicalUrl(connection.metadata.resource) === canonicalUrl(ref.resource)))
+        canonicalResourceUrl(connection.metadata.resource) === canonicalResourceUrl(ref.resource)))
   );
 }
 
@@ -121,7 +111,7 @@ export function loginConnectorEndpoint(connection: ConnectionMetadata): string |
 
 /** Whether two connector endpoints are the same, written either way. */
 export function sameConnectorEndpoint(left: string, right: string): boolean {
-  return canonicalUrl(left) === canonicalUrl(right);
+  return canonicalResourceUrl(left) === canonicalResourceUrl(right);
 }
 
 /**
@@ -138,7 +128,7 @@ export function loginConnectorTurnedOn(
   const endpoint = loginConnectorEndpoint(connection);
   return servers.some(
     (server) =>
-      (endpoint !== null && canonicalUrl(server.url) === canonicalUrl(endpoint)) ||
+      (endpoint !== null && canonicalResourceUrl(server.url) === canonicalResourceUrl(endpoint)) ||
       (server.connectionRef !== undefined &&
         refMatchesLoginService(server.connectionRef, connection)),
   );
@@ -230,7 +220,7 @@ export async function personalWorkspaceExtensionMcpServers(
   const ownServers =
     typeof input.ownServers === "function" ? await input.ownServers() : input.ownServers;
   const takenIds = new Set(ownServers.map((server) => server.id));
-  const takenEndpoints = new Set(ownServers.map((server) => canonicalUrl(server.url)));
+  const takenEndpoints = new Set(ownServers.map((server) => canonicalResourceUrl(server.url)));
   type Candidate = {
     origin: PersonalWorkspaceOriginConnections;
     server: OriginMcpCapabilityServer;
@@ -266,9 +256,9 @@ export async function personalWorkspaceExtensionMcpServers(
     for (const candidate of candidates) {
       if ((candidate.connection.status === "active") !== working) continue;
       const { server } = candidate;
-      if (takenIds.has(server.id) || takenEndpoints.has(canonicalUrl(server.url))) continue;
+      if (takenIds.has(server.id) || takenEndpoints.has(canonicalResourceUrl(server.url))) continue;
       takenIds.add(server.id);
-      takenEndpoints.add(canonicalUrl(server.url));
+      takenEndpoints.add(canonicalResourceUrl(server.url));
       claimed.add(candidate);
     }
   }

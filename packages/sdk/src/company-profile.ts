@@ -109,7 +109,3 @@ export type CompanyProfileDiffResponse = {
   format: "unified_json";
   diff: string;
 };
-
-export function normalizeCompanyProfileStableKey(value: string): string {
-  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, "-").replace(/-+/g, "-");
-}

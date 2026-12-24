@@ -7,6 +7,7 @@ import {
   useEmbeddedBrowserInteraction,
 } from "../session-context";
 import { usePageLiveActivity } from "./internal";
+import { asError } from "@opengeni/contracts/values";
 
 export type UseBrowserDownloadsOptions = EmbeddedBrowserInteractionClientOverride<ChatClient> & {
   browserSessionId: string | null;
@@ -210,10 +211,6 @@ function sortDownloads(downloads: readonly BrowserDownload[]): BrowserDownload[]
     (left, right) =>
       right.startedAt.localeCompare(left.startedAt) || left.id.localeCompare(right.id),
   );
-}
-
-function asError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
 }
 
 export type BrowserDownloadsClient = EmbeddedBrowserInteractionClientLike<ChatClient>;

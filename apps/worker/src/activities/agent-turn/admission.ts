@@ -38,9 +38,8 @@ import {
 } from "@opengeni/contracts";
 import { SESSION_USAGE_LIMIT_SEGMENT } from "@opengeni/contracts/session-usage-limit-refusal";
 import { createHash } from "node:crypto";
-import { startOfUtcMonth } from "./model-usage/settlement";
 import { flushHeldSessionUsageReceipts } from "./session-usage-custody";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, startOfUtcMonth } from "@opengeni/contracts/values";
 
 /**
  * A turn refused at admission with a fixed, secret-free message that tells the

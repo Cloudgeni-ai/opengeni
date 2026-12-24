@@ -5,9 +5,9 @@ import {
   ChannelAUnavailableError,
   ChannelAValidationError,
 } from "./errors";
-import { shellQuote } from "./shell-functions";
 import type { WorkspaceTransferTiming } from "./transfer-messages";
 import type { WorkspaceFileExportRequest } from "./types";
+import { shellQuote } from "@opengeni/contracts/values";
 
 export function workspaceImportOperationId(value: unknown): string {
   if (

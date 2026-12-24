@@ -28,8 +28,3 @@ export function initials(author: string): string {
 export function ptToTwip(value: number): number {
   return Math.round(value * 20);
 }
-
-export function normalizeHex(value: string): string {
-  if (!/^#?[0-9A-Fa-f]{6}$/.test(value)) throw new Error(`Invalid or unsafe color: ${value}`);
-  return `#${value.replace(/^#/, "").toUpperCase()}`;
-}

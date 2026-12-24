@@ -153,7 +153,7 @@ export function adminStepUpEnforced(deps: Pick<ApiRouteDeps, "settings" | "manag
   );
 }
 
-async function rows<T>(
+export async function rows<T>(
   deps: Pick<ApiRouteDeps, "db">,
   query: ReturnType<typeof sql>,
 ): Promise<T[]> {

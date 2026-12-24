@@ -48,6 +48,7 @@ import type {
   IntegrationFacetDefinitionSummary,
   IntegrationInstanceFacetsResponse,
 } from "@opengeni/react/app/types";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 type FacetEntry = IntegrationInstanceFacetsResponse["facets"][number];
 /** The SDK still lists the removed `knowledge_source` kind; this panel never shows it. */
@@ -821,14 +822,14 @@ function FacetField({
 
 export function facetFields(definition: IntegrationFacetDefinitionSummary): FacetFieldDefinition[] {
   const schema = definition.configSchema;
-  const properties = objectValue(schema.properties);
+  const properties = recordOrEmpty(schema.properties);
   const required = new Set(
     Array.isArray(schema.required)
       ? schema.required.filter((entry): entry is string => typeof entry === "string")
       : [],
   );
   return Object.entries(properties).flatMap(([key, raw]): FacetFieldDefinition[] => {
-    const property = objectValue(raw);
+    const property = recordOrEmpty(raw);
     const type = property.type;
     if (type !== "string" && type !== "boolean" && type !== "integer" && type !== "number") {
       return [];
@@ -915,12 +916,6 @@ function humanize(value: string): string {
     .replaceAll(/[-_]/g, " ")
     .trim();
   return spaced ? spaced[0]!.toUpperCase() + spaced.slice(1) : value;
-}
-
-function objectValue(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 export function visibleIntegrationFacets(

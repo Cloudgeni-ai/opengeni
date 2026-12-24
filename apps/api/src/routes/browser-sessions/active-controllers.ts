@@ -3,6 +3,7 @@ import {
   type Session,
   type SessionAuthorizationOperation,
   browserSessionStorageMode,
+  interactionPlacementsEqual,
 } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
@@ -49,7 +50,6 @@ import {
   releaseInteractionHolder,
   requestOrigin,
   requireSourceSession,
-  sameInteractionPlacement,
 } from "./requests";
 import { resolveActiveBrowserNetworkRouteLaunch } from "./restore";
 
@@ -90,7 +90,7 @@ async function recoverActiveBrowserController(
       current.session.controller.placementInstanceId !== placement.placementInstanceId ||
       current.session.controller.controllerId !== binding.controllerId ||
       current.tokenGeneration !== record.tokenGeneration ||
-      !sameInteractionPlacement(current.session.placement, record.session.placement) ||
+      !interactionPlacementsEqual(current.session.placement, record.session.placement) ||
       current.session.driverId !== record.session.driverId ||
       current.session.engine !== record.session.engine ||
       current.session.headless !== record.session.headless ||

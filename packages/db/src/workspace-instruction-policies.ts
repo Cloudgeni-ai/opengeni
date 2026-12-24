@@ -31,6 +31,7 @@ import type { Database } from "./database";
 import { withRlsContext, withWorkspaceRls, withWorkspaceSubjectRls } from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import * as schema from "./schema";
+import { isoTimestamp } from "./column-values";
 
 type DraftRequestInput = WorkspaceInstructionPolicyTarget & {
   operationId: string;
@@ -197,7 +198,7 @@ export type WorkspaceStateAcceptedAttemptGovernance = {
   } | null;
 };
 
-function contentHash(content: string): string {
+export function contentHash(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
@@ -293,10 +294,6 @@ function onboardingProposalRequestFingerprint(input: OnboardingProposalRequestIn
   ]);
 }
 
-function iso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
-
 /**
  * Inspect one immutable accepted attempt only when the authenticated caller is
  * exactly its frozen initiating human. The null result deliberately conflates
@@ -375,7 +372,7 @@ export async function getWorkspaceStateAcceptedAttemptGovernance(
     return {
       attemptId: attempt.attemptId,
       executionGeneration: attempt.executionGeneration,
-      acceptedAt: iso(attempt.acceptedAt),
+      acceptedAt: isoTimestamp(attempt.acceptedAt),
       policySnapshot: policyRow
         ? WorkspaceInstructionPolicySnapshot.parse({
             id: policyRow.id,
@@ -388,7 +385,7 @@ export async function getWorkspaceStateAcceptedAttemptGovernance(
             roleSource: policyRow.roleSource,
             entries: policyRow.entries,
             entryHash: policyRow.entryHash,
-            createdAt: iso(policyRow.createdAt),
+            createdAt: isoTimestamp(policyRow.createdAt),
           })
         : null,
       preferenceSnapshot: preferenceRow
@@ -404,7 +401,7 @@ export async function getWorkspaceStateAcceptedAttemptGovernance(
               descriptorHash: preferenceRow.descriptorHash,
               descriptors: preferenceRow.descriptors,
               truncated: preferenceRow.truncated,
-              createdAt: iso(preferenceRow.createdAt),
+              createdAt: isoTimestamp(preferenceRow.createdAt),
             });
             return {
               id: snapshot.id,
@@ -450,7 +447,7 @@ function revisionFromRow(row: RevisionRow): WorkspaceInstructionPolicyRevision {
     },
     supersedesRevisionId: row.supersedesRevisionId,
     createdBySubjectId: row.createdBySubjectId,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -464,7 +461,7 @@ function headFromRow(row: HeadRow): WorkspaceInstructionPolicyHead {
     revision: row.revision,
     contentHash: row.contentHash,
     activationVersion: row.activationVersion,
-    activatedAt: iso(row.activatedAt),
+    activatedAt: isoTimestamp(row.activatedAt),
   };
 }
 
@@ -475,7 +472,7 @@ function inactiveHeadFromRow(row: DeactivationEventRow): WorkspaceInstructionPol
     scope: row.scope as WorkspaceInstructionPolicyScope,
     roleKey: row.roleKey,
     activationVersion: row.activationVersion,
-    deactivatedAt: iso(row.createdAt),
+    deactivatedAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -505,7 +502,7 @@ function eventFromRow(row: EventRow): WorkspaceInstructionPolicyActivationEvent 
     },
     actorSubjectId: row.actorSubjectId,
     reason: row.reason,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -529,7 +526,7 @@ function deactivationEventFromRow(
     },
     actorSubjectId: row.actorSubjectId,
     reason: row.reason,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -562,12 +559,12 @@ function onboardingProposalFromRow(
             revision: row.baselineRevision!,
             contentHash: row.baselineContentHash!,
             activationVersion: row.baselineActivationVersion,
-            activatedAt: iso(row.baselineActivatedAt!),
+            activatedAt: isoTimestamp(row.baselineActivatedAt!),
           },
     draft: revisionFromRow(draftRow),
     status: "proposed",
     createdBySubjectId: row.createdBySubjectId,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -581,7 +578,7 @@ function headFromEventRow(row: EventRow): WorkspaceInstructionPolicyHead {
     revision: row.newRevision,
     contentHash: row.newContentHash,
     activationVersion: row.activationVersion,
-    activatedAt: iso(row.createdAt),
+    activatedAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -1726,7 +1723,7 @@ export async function getOrCreateWorkspaceInstructionPolicySnapshot(
       }
       const snapshot = WorkspaceInstructionPolicySnapshot.parse({
         ...row,
-        createdAt: iso(row.createdAt),
+        createdAt: isoTimestamp(row.createdAt),
       });
       if (snapshot.entries.length === 0) {
         return ResolvedWorkspaceInstructionPolicySnapshot.parse(snapshot);

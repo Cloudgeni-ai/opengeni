@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { decodeEditableArtifactCausalFrontier } from "@opengeni/contracts/editable-artifact-causal-frontier";
 import {
   EDITABLE_ARTIFACT_PRODUCT_MAX_SNAPSHOT_BYTES,
@@ -12,6 +11,7 @@ import {
   SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION,
 } from "@opengeni/contracts/editable-artifact-versions";
 import type { ArtifactSnapshot } from "./snapshot";
+import { prefixedDigest } from "./digests";
 
 export type ArtifactOfficeModality = "spreadsheet" | "document" | "presentation";
 export type ArtifactOfficeMimeType =
@@ -122,7 +122,7 @@ export async function prepareArtifactOfficeImport(
       source: Object.freeze({
         filename: input.filename,
         byteSize: sourceBytes.byteLength,
-        contentHash: sha256(sourceBytes),
+        contentHash: prefixedDigest(sourceBytes),
         mimeType: input.mimeType,
       }),
       snapshot,
@@ -162,7 +162,7 @@ function validateSnapshot(
   const common = {
     bytes,
     byteSize: bytes.byteLength,
-    contentHash: sha256(bytes),
+    contentHash: prefixedDigest(bytes),
     stateHash: snapshot.stateHash as `sha256:${string}`,
     kernelVersion: snapshot.kernelVersion,
   };
@@ -265,8 +265,4 @@ function exactFunction(value: unknown, label: string): (...args: unknown[]) => u
     throw new TypeError(`Verified artifact facade is missing ${label}()`);
   }
   return value as (...args: unknown[]) => unknown;
-}
-
-function sha256(bytes: Uint8Array): `sha256:${string}` {
-  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }

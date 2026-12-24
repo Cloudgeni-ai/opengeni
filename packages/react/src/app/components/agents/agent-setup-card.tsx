@@ -59,6 +59,7 @@ import {
   type AgentSetupWhen,
 } from "./agent-setup-model";
 import { AgentRepositoryPicker } from "./agent-repositories";
+import { lowerFirst } from "@opengeni/contracts/values";
 
 type Kind = AgentSetupWhen["kind"];
 
@@ -756,8 +757,4 @@ export function AgentSetupCard({
       </div>
     </section>
   );
-}
-
-function lowerFirst(text: string): string {
-  return text.charAt(0).toLowerCase() + text.slice(1);
 }

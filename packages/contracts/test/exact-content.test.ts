@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { SessionEvent, stableJson } from "../src";
+import { SessionEvent } from "../src";
+import { stableJson } from "../src/values";
 
 function exactContentCorpus(): string[] {
   const tokenLike = ["gh", "p_", "A".repeat(24)].join("");

@@ -76,6 +76,7 @@ import { ScreenshotShortcutLine } from "./screenshot-shortcut";
 import { useMeetingScreenPicker } from "./screen-picker";
 import { useRecordingImages, type RecordingsClientOverride } from "../hooks/use-recordings";
 import { OpenGeniContext } from "../session-context";
+import { errorMessage, capitalized } from "@opengeni/contracts/values";
 
 const defaultText = createOpenGeniText();
 
@@ -298,7 +299,7 @@ export function lostTrackText(
   const still = recorder.tracks.find((track) => !track.lost);
   const paused = recorder.state === "paused";
   if (!still || lost.length > 1) {
-    const reasons = sentence(
+    const reasons = capitalized(
       lost
         .map((track) => lostReason(track, kind, msg))
         .join(msg("meetings.recorderPanel.lostReasonJoin")),
@@ -358,11 +359,6 @@ function trackInSentence(
   return kind === "desktop"
     ? msg("meetings.recorderPanel.computerAudioInSentence")
     : msg("meetings.recorderPanel.tabAudioInSentence");
-}
-
-/** Start with a capital letter. */
-function sentence(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** What brings a stopped track back with a click, or null when it comes back by itself. */
@@ -488,7 +484,7 @@ function RecorderStatusLine({
       const text =
         typeof code === "string"
           ? recorderErrorText(
-              { code, message: errorMessageOf(error) } as Parameters<typeof recorderErrorText>[0],
+              { code, message: errorMessage(error) } as Parameters<typeof recorderErrorText>[0],
               recorder.systemAudioKind,
               msg,
               showModels,
@@ -527,10 +523,6 @@ function RecorderStatusLine({
       ) : null}
     </div>
   );
-}
-
-function errorMessageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** True while audio is waiting on this device: offline, or online but refused for now. */

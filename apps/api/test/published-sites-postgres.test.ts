@@ -62,7 +62,7 @@ import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { createApp, type AppDependencies } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { buildOrganizationMcpServer } from "../src/organization-mcp";
-import { sha256Hex, signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
+import { signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
 import type { SiteContentScanner } from "../src/site-publishing/content-scanner";
 import {
   authorizePublishedSiteTools,
@@ -83,6 +83,7 @@ import {
   sitePublishingEffects,
 } from "../src/site-publishing/service";
 import { recordSitePlatformUsage } from "../../../packages/db/test/helpers/workspace-rows";
+import { hexDigest } from "../src/digests";
 
 // Published Sites run the real management, sign-in and site-runtime routes
 // against PostgreSQL as the restricted application role. The gateway is played
@@ -1191,7 +1192,7 @@ test("site-runtime checks the gateway signature before anything else", async () 
   const unhashed = await sendUnread(withoutHash);
   expect(unhashed.status, JSON.stringify(unhashed.json)).toBe(401);
   expect(reason(unhashed)).toBe("missing_headers");
-  for (const value of ["not-a-hash", sha256Hex(new Uint8Array()).toUpperCase(), "0".repeat(63)]) {
+  for (const value of ["not-a-hash", hexDigest(new Uint8Array()).toUpperCase(), "0".repeat(63)]) {
     const malformed = await sendUnread({
       ...signedReport(SECRET),
       [SITE_GATEWAY_BODY_SHA256_HEADER]: value,
@@ -1213,7 +1214,7 @@ test("site-runtime checks the gateway signature before anything else", async () 
     body: { category: "spam" },
     sendBody: phishing,
     visitor,
-    headers: { [SITE_GATEWAY_BODY_SHA256_HEADER]: sha256Hex(new TextEncoder().encode(phishing)) },
+    headers: { [SITE_GATEWAY_BODY_SHA256_HEADER]: hexDigest(new TextEncoder().encode(phishing)) },
   });
   expect(rehashed.status).toBe(401);
   expect(reason(rehashed)).toBe("bad_signature");

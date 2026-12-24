@@ -9,10 +9,10 @@ import { FormDialog } from "@opengeni/react/ui/form-dialog";
 import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import { formatBytes } from "@opengeni/react/app/lib/format";
 import { cn } from "@opengeni/react/app/lib/utils";
 
 import { errorText } from "./knowledge-data";
+import { formatBytes } from "@opengeni/react";
 
 /* ----------------------------------------------------------------------------
    Upload files: a centered prompt with a drop zone. Each file is saved as its

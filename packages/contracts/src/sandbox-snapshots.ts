@@ -1,3 +1,5 @@
+import { isNonNegativeInteger } from "./values";
+
 export const WORKSPACE_ARCHIVE_DESCRIPTOR_VERSION = 2 as const;
 
 export type WorkspaceTreeFingerprint = {
@@ -117,7 +119,7 @@ export function parseWorkspaceArchiveObjectRef(value: unknown): WorkspaceArchive
     !parseWorkspaceArchiveObjectKey(candidate.key) ||
     typeof candidate.sha256 !== "string" ||
     !SHA256.test(candidate.sha256) ||
-    !nonnegativeInteger(candidate.bytes) ||
+    !isNonNegativeInteger(candidate.bytes) ||
     candidate.bytes <= 0 ||
     typeof candidate.backend !== "string" ||
     candidate.backend.length === 0 ||
@@ -237,10 +239,6 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const TAR_REVISION = /^wa1:([0-9]{13}):([a-f0-9]{64})$/;
 const NATIVE_REVISION = /^wa2:([0-9]{13}):([a-f0-9]{64})$/;
 
-function nonnegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
 function commonDescriptorFieldsValid(
   candidate: Partial<WorkspaceArchiveDescriptor>,
 ): candidate is Partial<WorkspaceArchiveDescriptor> & {
@@ -253,7 +251,7 @@ function commonDescriptorFieldsValid(
     typeof candidate.revision === "string" &&
     typeof candidate.archiveSha256 === "string" &&
     SHA256.test(candidate.archiveSha256) &&
-    nonnegativeInteger(candidate.archiveBytes) &&
+    isNonNegativeInteger(candidate.archiveBytes) &&
     candidate.archiveBytes > 0 &&
     typeof candidate.capturedAt === "string" &&
     Number.isFinite(Date.parse(candidate.capturedAt))
@@ -290,9 +288,9 @@ export function parseWorkspaceArchiveDescriptor(value: unknown): WorkspaceArchiv
       workspace?.algorithm !== "sha256" ||
       typeof workspace.sha256 !== "string" ||
       !SHA256.test(workspace.sha256) ||
-      !nonnegativeInteger(workspace.entryCount) ||
-      !nonnegativeInteger(workspace.fileCount) ||
-      !nonnegativeInteger(workspace.totalFileBytes) ||
+      !isNonNegativeInteger(workspace.entryCount) ||
+      !isNonNegativeInteger(workspace.fileCount) ||
+      !isNonNegativeInteger(workspace.totalFileBytes) ||
       (workspace.projection !== undefined && workspace.projection !== "sdk_local_archive_v1")
     ) {
       return null;

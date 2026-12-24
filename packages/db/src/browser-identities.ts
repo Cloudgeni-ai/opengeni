@@ -27,7 +27,6 @@ import {
   advanceWorkspaceInteractionRevision,
   readWorkspaceInteractionRevision,
 } from "./interaction-revisions";
-import { safeDatabaseErrorFacts } from "./persistence-errors";
 import {
   commitBrowserStateUploadInTransaction,
   markBrowserStateUploadsDeletePendingInTransaction,
@@ -36,6 +35,13 @@ import {
   type BrowserStateArtifactCommitInput,
 } from "./browser-state-artifacts";
 import * as schema from "./schema";
+import {
+  safeInteger,
+  postgresConstraint,
+  loadOperation,
+  lockOperation,
+  lockBrowserSession,
+} from "./browser-sessions/rows";
 
 type BrowserIdentityRow = typeof schema.browserIdentities.$inferSelect;
 type BrowserRevisionRow = typeof schema.browserRevisions.$inferSelect;
@@ -108,11 +114,6 @@ export type BrowserRevisionArtifactAuthority = {
 
 function iso(value: Date): string {
   return value.toISOString();
-}
-
-function safeInteger(value: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${label} is outside safe range`);
-  return value;
 }
 
 function identityFromRow(
@@ -638,7 +639,7 @@ export async function prepareBrowserRevisionPublication(
           // Resolve a terminal idempotency replay before consulting mutable
           // session/identity state. Ending a session cannot invalidate its
           // already-completed publication receipt.
-          const existing = await loadInteractionOperation(tx, input.workspaceId, input.operationId);
+          const existing = await loadOperation(tx, input.workspaceId, input.operationId);
           if (existing) {
             assertPublicationOperation(existing, input.browserSessionId, digest);
             if (existing.state === "completed") {
@@ -669,8 +670,8 @@ export async function prepareBrowserRevisionPublication(
           );
           let operation = existing;
           if (operation) {
-            await lockInteractionOperation(tx, input.workspaceId, input.operationId);
-            operation = await loadInteractionOperation(tx, input.workspaceId, input.operationId);
+            await lockOperation(tx, input.workspaceId, input.operationId);
+            operation = await loadOperation(tx, input.workspaceId, input.operationId);
             assertPublicationOperation(operation, input.browserSessionId, digest);
             if (operation.state === "completed") {
               const response = await loadPublicationResponse(
@@ -717,9 +718,7 @@ export async function prepareBrowserRevisionPublication(
               })
               .onConflictDoNothing({ target: schema.interactionOperations.operationId })
               .returning();
-            operation =
-              inserted ??
-              (await loadInteractionOperation(tx, input.workspaceId, input.operationId));
+            operation = inserted ?? (await loadOperation(tx, input.workspaceId, input.operationId));
           }
           if (!operation) {
             throw new BrowserIdentityConflictError(
@@ -781,7 +780,7 @@ export async function dispatchBrowserRevisionPublication(
     async (scopedDb) =>
       await scopedDb.transaction(async (txRaw) => {
         const tx = txRaw as unknown as Database;
-        const beforeLock = await loadInteractionOperation(tx, input.workspaceId, input.operationId);
+        const beforeLock = await loadOperation(tx, input.workspaceId, input.operationId);
         assertPublicationOperation(beforeLock, input.browserSessionId, digest);
         if (beforeLock.state === "completed") {
           const response = await loadPublicationResponse(
@@ -801,8 +800,8 @@ export async function dispatchBrowserRevisionPublication(
 
         await lockBrowserSession(tx, input.workspaceId, input.browserSessionId);
         const session = await loadBrowserSessionRow(tx, input.workspaceId, input.browserSessionId);
-        await lockInteractionOperation(tx, input.workspaceId, input.operationId);
-        const operation = await loadInteractionOperation(tx, input.workspaceId, input.operationId);
+        await lockOperation(tx, input.workspaceId, input.operationId);
+        const operation = await loadOperation(tx, input.workspaceId, input.operationId);
         assertPublicationOperation(operation, input.browserSessionId, digest);
         if (operation.state === "completed") {
           const response = await loadPublicationResponse(
@@ -917,7 +916,7 @@ export async function commitBrowserRevisionPublication(
     async (scopedDb) =>
       await scopedDb.transaction(async (txRaw) => {
         const tx = txRaw as unknown as Database;
-        const beforeLock = await loadInteractionOperation(tx, input.workspaceId, input.operationId);
+        const beforeLock = await loadOperation(tx, input.workspaceId, input.operationId);
         assertPublicationOperation(beforeLock, input.browserSessionId, digest);
         if (beforeLock.state === "completed") {
           const replayed = await loadPublicationResponse(
@@ -937,8 +936,8 @@ export async function commitBrowserRevisionPublication(
 
         await lockBrowserSession(tx, input.workspaceId, input.browserSessionId);
         const session = await loadBrowserSessionRow(tx, input.workspaceId, input.browserSessionId);
-        await lockInteractionOperation(tx, input.workspaceId, input.operationId);
-        const operation = await loadInteractionOperation(tx, input.workspaceId, input.operationId);
+        await lockOperation(tx, input.workspaceId, input.operationId);
+        const operation = await loadOperation(tx, input.workspaceId, input.operationId);
         assertPublicationOperation(operation, input.browserSessionId, digest);
         if (operation.state === "completed") {
           const replayed = await loadPublicationResponse(
@@ -1161,8 +1160,8 @@ export async function failBrowserRevisionPublication(
     async (scopedDb) =>
       await scopedDb.transaction(async (txRaw) => {
         const tx = txRaw as unknown as Database;
-        await lockInteractionOperation(tx, input.workspaceId, input.operationId);
-        const operation = await loadInteractionOperation(tx, input.workspaceId, input.operationId);
+        await lockOperation(tx, input.workspaceId, input.operationId);
+        const operation = await loadOperation(tx, input.workspaceId, input.operationId);
         if (!operation) throw new BrowserIdentityNotFoundError("Publication operation not found");
         if (
           operation.resourceKind !== "browser_session" ||
@@ -1333,24 +1332,6 @@ async function loadBrowserSessionRow(
   return row ?? null;
 }
 
-async function loadInteractionOperation(
-  db: Database,
-  workspaceId: string,
-  operationId: string,
-): Promise<InteractionOperationRow | null> {
-  const [row] = await db
-    .select()
-    .from(schema.interactionOperations)
-    .where(
-      and(
-        eq(schema.interactionOperations.workspaceId, workspaceId),
-        eq(schema.interactionOperations.operationId, operationId),
-      ),
-    )
-    .limit(1);
-  return row ?? null;
-}
-
 function assertPublicationOperation(
   operation: InteractionOperationRow | null,
   browserSessionId: string,
@@ -1402,24 +1383,4 @@ async function loadBrowserIdentityMutationOperation(
     )
     .limit(1);
   return row ?? null;
-}
-
-async function lockBrowserSession(db: Database, workspaceId: string, browserSessionId: string) {
-  await db.execute(sql`
-    select id from browser_sessions
-    where workspace_id = ${workspaceId} and id = ${browserSessionId}
-    for update
-  `);
-}
-
-async function lockInteractionOperation(db: Database, workspaceId: string, operationId: string) {
-  await db.execute(sql`
-    select operation_id from interaction_operations
-    where workspace_id = ${workspaceId} and operation_id = ${operationId}
-    for update
-  `);
-}
-
-function postgresConstraint(error: unknown): string | null {
-  return safeDatabaseErrorFacts(error).constraint ?? null;
 }

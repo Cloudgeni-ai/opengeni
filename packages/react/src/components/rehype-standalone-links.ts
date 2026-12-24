@@ -5,6 +5,8 @@
 
    Structural hast types keep the module dependency-free, like stream-reveal. */
 
+import { isBlank } from "./rehype-inline-flow";
+
 type HastElement = {
   type: "element";
   tagName: string;
@@ -21,10 +23,6 @@ const CONTAINERS = new Set(["p", "li"]);
 
 function isElement(node: HastChild): node is HastElement {
   return node.type === "element";
-}
-
-function isBlank(node: HastChild): boolean {
-  return node.type === "text" && (node.value ?? "").trim() === "";
 }
 
 /** The single link a paragraph or list item holds, ignoring whitespace. */

@@ -1,4 +1,3 @@
-import { SITE_FRAME_HEADER } from "@opengeni/contracts/site-session-http";
 import {
   SITE_SQL_ERROR_STATUS,
   SITE_SQL_EXPORT_NEXT_CURSOR_HEADER,
@@ -18,7 +17,6 @@ import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { ApiHttpError } from "../http/api-error";
 import { USER_CONTENT_SECURITY_HEADERS } from "../http/user-content";
-import type { SiteDataSurface } from "../site-data/service";
 import {
   defineSiteSqlQuery,
   describeSiteSql,
@@ -30,6 +28,7 @@ import {
 import { exportSiteSql, importSiteSql } from "../site-sql/transfer";
 import { runSiteSqlQuery, runSiteSqlStatement } from "../site-sql/run";
 import { SiteSqlError } from "../site-sql/access";
+import { surface } from "./site-data";
 
 const SiteId = z.string().uuid();
 
@@ -87,14 +86,6 @@ function siteId(context: Context): string {
   const parsed = SiteId.safeParse(context.req.param("artifactId"));
   if (!parsed.success) throw siteSqlHttpError(new SiteSqlError("not_found", "App not found"));
   return parsed.data;
-}
-
-/** Like Site Data: the frame marker or pinned Site id makes a request framed. */
-function surface(context: Context): SiteDataSurface {
-  const frame = context.req.header("x-opengeni-site-id");
-  const marked = context.req.header(SITE_FRAME_HEADER) !== undefined;
-  if (!frame && !marked) return {};
-  return { frameSiteId: frame ?? "" };
 }
 
 function refuseFramed(context: Context, what: string): void {

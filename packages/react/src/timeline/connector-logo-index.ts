@@ -27,7 +27,7 @@ export function normalizeConnectorDomain(domain: string): string {
     .replace(/^www\./, "");
 }
 
-function urlHost(url: string | null | undefined): string | null {
+export function urlHost(url: string | null | undefined): string | null {
   if (!url) return null;
   try {
     return new URL(url).hostname || null;

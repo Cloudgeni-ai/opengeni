@@ -28,27 +28,26 @@ import {
   type MigrationName,
 } from "./migration-ordinals";
 import { errorMessage } from "@opengeni/contracts/values";
-
-async function git(root: string, ...command: string[]) {
-  const child = Bun.spawn(["git", ...command], { cwd: root, stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  return { code: await child.exited, stdout, stderr };
-}
+import { gitOutput } from "./lib/git";
 
 async function loadLedger(
   root: string,
   ref: string,
   required: boolean,
 ): Promise<{ ref: string; files: MigrationName[] } | null> {
-  let tree = await git(root, "ls-tree", "--name-only", ref, "--", `${MIGRATIONS_DIR}/`);
+  let tree = await gitOutput(root, "ls-tree", "--name-only", ref, "--", `${MIGRATIONS_DIR}/`);
   if (tree.code !== 0 && (ref === "origin/main" || ref === "origin/production")) {
     const branch = ref === "origin/main" ? "main" : "production";
-    const fetched = await git(root, "fetch", "--no-tags", "--quiet", "origin", branch);
+    const fetched = await gitOutput(root, "fetch", "--no-tags", "--quiet", "origin", branch);
     if (fetched.code === 0) {
-      tree = await git(root, "ls-tree", "--name-only", "FETCH_HEAD", "--", `${MIGRATIONS_DIR}/`);
+      tree = await gitOutput(
+        root,
+        "ls-tree",
+        "--name-only",
+        "FETCH_HEAD",
+        "--",
+        `${MIGRATIONS_DIR}/`,
+      );
     }
   }
   if (tree.code !== 0) {

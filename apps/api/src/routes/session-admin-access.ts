@@ -37,6 +37,7 @@ import {
 import { requireOrganizationCodexHuman } from "./codex/authority";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parseRequestBody } from "../http/request-body";
+import { parseOrganizationId } from "./organization-model-defaults";
 
 /* ----------------------------------------------------------------------------
    Full access for agent sessions (named "admin access" in the API).
@@ -51,14 +52,6 @@ import { parseRequestBody } from "../http/request-body";
    this as them; an agent with less can read the state and end access, never
    start it.
    -------------------------------------------------------------------------- */
-
-const OrganizationId = z.string().uuid();
-
-function parseOrganizationId(value: string | undefined): string {
-  const parsed = OrganizationId.safeParse(value);
-  if (!parsed.success) throw new HTTPException(404, { message: "organization not found" });
-  return parsed.data;
-}
 
 function administratorsOnly(error: unknown): never {
   if (nestedPostgresSqlState(error) === "42501") {

@@ -13,7 +13,7 @@ import type {
 } from "@openai/agents/sandbox";
 import { withSandboxOperationPurpose } from "./operation-purpose";
 import { runWithSecretCarryForRewrittenCommand } from "./secret-delivery";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, utf8ByteLength, shellQuote } from "@opengeni/contracts/values";
 import {
   AZURE_CLI_FEDERATED_TOKEN_VARIABLE,
   azureCliConfigDirectory,
@@ -84,16 +84,12 @@ export class RunCredentialValidationError extends Error {
   }
 }
 
-function byteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
-
 function assertBoundedString(value: unknown, label: string, maxBytes: number): void {
   if (value === undefined) return;
   if (typeof value !== "string") {
     throw new RunCredentialValidationError(`${label} must be a string`);
   }
-  if (byteLength(value) > maxBytes) {
+  if (utf8ByteLength(value) > maxBytes) {
     throw new RunCredentialValidationError(`${label} exceeds ${maxBytes} bytes`);
   }
   if (value?.includes("\0")) {
@@ -293,7 +289,7 @@ export function normalizeRunCredentialsResolution(
       `run credential environment value: ${name}`,
       MAX_ENVIRONMENT_VALUE_BYTES,
     );
-    const valueBytes = byteLength(value);
+    const valueBytes = utf8ByteLength(value);
     totalBytes += valueBytes;
     Object.defineProperty(environment, name, {
       value,
@@ -333,7 +329,7 @@ export function normalizeRunCredentialsResolution(
       `run credential file content: ${path}`,
       MAX_CREDENTIAL_FILE_BYTES,
     );
-    const contentBytes = byteLength(content);
+    const contentBytes = utf8ByteLength(content);
     if (file.mode !== undefined && file.mode !== "0400" && file.mode !== "0600") {
       throw new RunCredentialValidationError(`run credential file mode is invalid: ${path}`);
     }
@@ -435,10 +431,6 @@ export function runCredentialRoot(sessionId: string): string {
 
 export function runCredentialPointerFile(sessionId: string): string {
   return `${runCredentialRoot(sessionId)}/current`;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function base64(value: string): string {
@@ -580,7 +572,7 @@ async function runCredentialSteps(
     output = await runCredentialCommand(session, cmd, commandRunner, deadlineSeconds);
   };
   for (const step of steps) {
-    const stepBytes = byteLength(step) + 5;
+    const stepBytes = utf8ByteLength(step) + 5;
     if (batch.length > 0 && batchBytes + stepBytes > COMMAND_STEP_BUDGET_BYTES) await flush();
     batch.push(step);
     batchBytes += stepBytes;
@@ -613,7 +605,7 @@ function credentialFileWriteSteps(
     credentialFileCommand(
       directory,
       relativePath,
-      `[ "$(wc -c < "$_opengeni_credential_path" | tr -d '[:space:]')" = ${shellQuote(String(byteLength(content)))} ]`,
+      `[ "$(wc -c < "$_opengeni_credential_path" | tr -d '[:space:]')" = ${shellQuote(String(utf8ByteLength(content)))} ]`,
     ),
   );
   return steps;

@@ -3,8 +3,9 @@ import {
   pptxXmlAttribute,
   pptxXmlChildren,
   pptxXmlQualifiedAttribute,
+  pptxXmlSecurity,
 } from "../presentation-pptx-xml";
-import { OFFICE_RELATIONSHIP_BASE, type Relationship, pptxSecurity } from "./context";
+import { OFFICE_RELATIONSHIP_BASE, type Relationship } from "./context";
 
 export const PRESENTATION_MAIN_TYPE =
   "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml";
@@ -33,7 +34,7 @@ export function requiredRelationshipId(
   localName: "id" | "embed" = "id",
 ): string {
   if (!element)
-    throw pptxSecurity("Relationship reference is missing", "invalid-package", partName);
+    throw pptxXmlSecurity("Relationship reference is missing", "invalid-package", partName);
   const direct = pptxXmlQualifiedAttribute(element, `r:${localName}`);
   if (direct) return direct;
   const candidates = [...element.attributes].filter(
@@ -43,7 +44,7 @@ export function requiredRelationshipId(
       element.attributeNamespaces?.get(name) === OFFICE_RELATIONSHIP_BASE.slice(0, -1),
   );
   if (candidates.length !== 1 || !candidates[0]?.[1]) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       "Relationship reference is missing or ambiguous",
       "invalid-package",
       partName,
@@ -59,7 +60,7 @@ export function requiredChild(
 ): PptxXmlElement {
   const candidates = pptxXmlChildren(parent).filter((child) => child.localName === localName);
   if (candidates.length !== 1 || !candidates[0]) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       `Required ${localName} element is missing or duplicated`,
       "invalid-package",
       partName,
@@ -75,7 +76,7 @@ export function requireRoot(
   partName: string,
 ): void {
   if (element.localName !== localName || element.namespaceUri !== namespaceUri) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       `OOXML root must be ${localName} in ${namespaceUri}`,
       "invalid-package",
       partName,
@@ -90,7 +91,11 @@ export function requiredAttribute(
 ): string {
   const value = pptxXmlAttribute(element, localName);
   if (value === undefined || value.length === 0) {
-    throw pptxSecurity(`Required ${localName} attribute is missing`, "invalid-package", partName);
+    throw pptxXmlSecurity(
+      `Required ${localName} attribute is missing`,
+      "invalid-package",
+      partName,
+    );
   }
   return value;
 }
@@ -104,7 +109,7 @@ export function byRelationshipId(
 export function emuNumber(value: string, partName: string): number {
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || Math.abs(parsed) > 9_525_000_000) {
-    throw pptxSecurity(
+    throw pptxXmlSecurity(
       "Presentation geometry is outside supported bounds",
       "invalid-package",
       partName,
@@ -116,7 +121,7 @@ export function emuNumber(value: string, partName: string): number {
 export function positiveEmu(value: string, partName: string): number {
   const parsed = emuNumber(value, partName);
   if (parsed <= 0) {
-    throw pptxSecurity("Presentation extent must be positive", "invalid-package", partName);
+    throw pptxXmlSecurity("Presentation extent must be positive", "invalid-package", partName);
   }
   return parsed;
 }
@@ -129,7 +134,7 @@ export function positiveEmu(value: string, partName: string): number {
 export function extentEmu(value: string, partName: string): number {
   const parsed = emuNumber(value, partName);
   if (parsed < 0) {
-    throw pptxSecurity("Presentation extent must not be negative", "invalid-package", partName);
+    throw pptxXmlSecurity("Presentation extent must not be negative", "invalid-package", partName);
   }
   return parsed === 0 ? 1 / EMU_PER_PIXEL : parsed;
 }
@@ -144,7 +149,7 @@ export function optionalInteger(value: string | undefined, partName: string): nu
   if (value === undefined) return undefined;
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    throw pptxSecurity("OOXML integer is invalid", "invalid-package", partName);
+    throw pptxXmlSecurity("OOXML integer is invalid", "invalid-package", partName);
   }
   return parsed;
 }
@@ -156,7 +161,7 @@ export function optionalPositiveInteger(
   const parsed = optionalInteger(value, partName);
   if (parsed === undefined) return undefined;
   if (parsed <= 0 || parsed > 1_024) {
-    throw pptxSecurity("OOXML span is outside supported bounds", "invalid-package", partName);
+    throw pptxXmlSecurity("OOXML span is outside supported bounds", "invalid-package", partName);
   }
   return parsed;
 }

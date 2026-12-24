@@ -16,6 +16,7 @@ import {
   type AcceptanceBundleExpectations,
   type WorkbenchAcceptanceBundle,
 } from "./verify-workbench-acceptance-bundle";
+import { requireRecord } from "./lib/strict-values";
 
 const shaPattern = /^[0-9a-f]{40}$/;
 const hashPattern = /^[0-9a-f]{64}$/;
@@ -115,7 +116,7 @@ async function main(): Promise<void> {
 }
 
 function candidateProvenance(value: unknown, sourceSha: string): CandidateProvenance {
-  const item = record(value, "candidate provenance");
+  const item = requireRecord(value, "candidate provenance");
   const producer = validateReleaseProducerMetadata(item.producer, {
     kind: "candidate",
     sourceSha,
@@ -129,15 +130,8 @@ function candidateProvenance(value: unknown, sourceSha: string): CandidateProven
 }
 
 function cloneRecord(value: unknown, label: string): Record<string, unknown> {
-  const item = record(value, label);
+  const item = requireRecord(value, label);
   return structuredClone(item);
-}
-
-function record(value: unknown, label: string): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${label} must be an object`);
-  }
-  return value as Record<string, unknown>;
 }
 
 function parseJson(value: string, label: string): unknown {

@@ -1,3 +1,5 @@
+import { recordOrEmpty } from "@opengeni/contracts/values";
+
 export type DeploymentHealthStatus = "healthy" | "degraded" | "incident" | "audit_error";
 
 export type DeploymentHealthCheckStatus = "passed" | "degraded" | "failed" | "error" | "skipped";
@@ -408,12 +410,12 @@ function evaluateNodes(value: unknown): DeploymentHealthCheck {
     return failedCheck("kubernetes-nodes", "Kubernetes returned no nodes");
   }
   const unavailable = items.flatMap((item) => {
-    const record = objectValue(item);
-    const conditions = arrayValue(objectValue(record.status).conditions);
-    const ready = conditions.find((condition) => objectValue(condition).type === "Ready");
-    return objectValue(ready).status === "True"
+    const record = recordOrEmpty(item);
+    const conditions = arrayValue(recordOrEmpty(record.status).conditions);
+    const ready = conditions.find((condition) => recordOrEmpty(condition).type === "Ready");
+    return recordOrEmpty(ready).status === "True"
       ? []
-      : [stringValue(objectValue(record.metadata).name)];
+      : [stringValue(recordOrEmpty(record.metadata).name)];
   });
   return unavailable.length > 0
     ? failedCheck("kubernetes-nodes", "One or more Kubernetes nodes are not Ready", {
@@ -436,10 +438,10 @@ function evaluateWorkloads(value: unknown): DeploymentHealthCheck {
   }
   const unavailable: string[] = [];
   for (const item of items) {
-    const record = objectValue(item);
-    const metadata = objectValue(record.metadata);
-    const spec = objectValue(record.spec);
-    const status = objectValue(record.status);
+    const record = recordOrEmpty(item);
+    const metadata = recordOrEmpty(record.metadata);
+    const spec = recordOrEmpty(record.spec);
+    const status = recordOrEmpty(record.status);
     const kind = stringValue(record.kind);
     const name = stringValue(metadata.name);
     const desired = numberValue(spec.replicas, 1);
@@ -482,23 +484,23 @@ function evaluatePods(
   const unavailable: string[] = [];
   const recentRestarts: Array<{ pod: string; container: string; restartCount: number }> = [];
   for (const item of items) {
-    const record = objectValue(item);
-    const metadata = objectValue(record.metadata);
-    const status = objectValue(record.status);
+    const record = recordOrEmpty(item);
+    const metadata = recordOrEmpty(record.metadata);
+    const status = recordOrEmpty(record.status);
     const name = stringValue(metadata.name);
     const ready = arrayValue(status.conditions).some((condition) => {
-      const entry = objectValue(condition);
+      const entry = recordOrEmpty(condition);
       return entry.type === "Ready" && entry.status === "True";
     });
     if (status.phase !== "Running" || !ready || metadata.deletionTimestamp) {
       unavailable.push(name);
     }
     for (const container of arrayValue(status.containerStatuses)) {
-      const entry = objectValue(container);
+      const entry = recordOrEmpty(container);
       const restartCount = numberValue(entry.restartCount);
       if (restartCount <= 0) continue;
       const finishedAt = stringValue(
-        objectValue(objectValue(entry.lastState).terminated).finishedAt,
+        recordOrEmpty(recordOrEmpty(entry.lastState).terminated).finishedAt,
       );
       if (!finishedAt || withinWindow(finishedAt, now, restartWindowSeconds)) {
         recentRestarts.push({
@@ -531,7 +533,7 @@ function evaluatePods(
 }
 
 function evaluateHelmRelease(value: unknown, release: string): DeploymentHealthCheck {
-  const items = arrayValue(value).map(objectValue);
+  const items = arrayValue(value).map(recordOrEmpty);
   const matched = items.find((item) => item.name === release);
   if (!matched) return failedCheck("helm-release", "The Opengeni Helm release was not found");
   const status = stringValue(matched.status);
@@ -549,10 +551,10 @@ function evaluateHelmRelease(value: unknown, release: string): DeploymentHealthC
 function evaluatePersistentVolumeClaims(value: unknown): DeploymentHealthCheck {
   const items = listItems(value);
   const unavailable = items.flatMap((item) => {
-    const record = objectValue(item);
-    return objectValue(record.status).phase === "Bound"
+    const record = recordOrEmpty(item);
+    return recordOrEmpty(record.status).phase === "Bound"
       ? []
-      : [stringValue(objectValue(record.metadata).name)];
+      : [stringValue(recordOrEmpty(record.metadata).name)];
   });
   return unavailable.length > 0
     ? failedCheck("persistent-volume-claims", "One or more PVCs are not Bound", {
@@ -573,7 +575,7 @@ function evaluateWarningEvents(
   warningWindowSeconds: number,
 ): DeploymentHealthCheck {
   const recent = listItems(value).flatMap((item) => {
-    const record = objectValue(item);
+    const record = recordOrEmpty(item);
     const observedAt = [record.eventTime, record.lastTimestamp, record.firstTimestamp]
       .map(stringValue)
       .find(Boolean);
@@ -581,8 +583,8 @@ function evaluateWarningEvents(
     return [
       {
         reason: stringValue(record.reason),
-        object: `${stringValue(objectValue(record.involvedObject).kind)}/${stringValue(
-          objectValue(record.involvedObject).name,
+        object: `${stringValue(recordOrEmpty(record.involvedObject).kind)}/${stringValue(
+          recordOrEmpty(record.involvedObject).name,
         )}`,
       },
     ];
@@ -619,7 +621,7 @@ function serviceProxyJsonCheck(
   }
   let payload: Record<string, unknown>;
   try {
-    payload = objectValue(JSON.parse(result.stdout));
+    payload = recordOrEmpty(JSON.parse(result.stdout));
   } catch {
     return {
       check: errorCheck(service.id, `${service.service}/${service.path} returned invalid JSON`),
@@ -690,7 +692,7 @@ function observabilityVerificationCheck(
     );
   }
   try {
-    const payload = objectValue(JSON.parse(result.stdout));
+    const payload = recordOrEmpty(JSON.parse(result.stdout));
     if (payload.ok !== true) {
       return failedCheck(
         "observability-verification",
@@ -782,13 +784,7 @@ function isCommandFailure(value: unknown): value is CommandFailure {
 }
 
 function listItems(value: unknown): unknown[] {
-  return arrayValue(objectValue(value).items);
-}
-
-function objectValue(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+  return arrayValue(recordOrEmpty(value).items);
 }
 
 function arrayValue(value: unknown): unknown[] {

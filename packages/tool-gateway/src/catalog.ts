@@ -13,7 +13,7 @@ import {
 } from "./known-entries";
 import { ToolGatewayCatalogIntegrityError, ToolGatewayCatalogTooLargeError } from "./errors";
 
-export { compareCanonicalStrings, digestCanonicalJson } from "./canonical-json";
+export { digestCanonicalJson } from "./canonical-json";
 
 export function digestToolGatewayCatalog(catalog: Omit<ToolGatewayCatalogValue, "digest">): string {
   const { createdAt: _createdAt, ...authoritative } = catalog;

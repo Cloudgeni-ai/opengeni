@@ -10,8 +10,8 @@ import {
   isInlineImageContent,
   isInlineMediaContent,
 } from "./image-content";
-import { base64Sextet } from "./image-formats";
 import type { RetainableSessionImageMediaType } from "./validation";
+import { base64Sextet } from "../../base64";
 
 export type TypedScreenshotToolOutput = {
   callId: string;

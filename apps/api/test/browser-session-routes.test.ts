@@ -2022,7 +2022,7 @@ describe("BrowserSession route discipline", () => {
       create.indexOf("client.createSession"),
     );
     const binding = sourceUnit(source, "async function ensureLinkedComputerController");
-    expect(binding).toContain("sameInteractionPlacement");
+    expect(binding).toContain("interactionPlacementsEqual");
     expect(binding).toContain("record.session.controller.placementInstanceId");
     expect(binding).toContain(
       "controllerGeneration: record.session.controller.controllerGeneration",

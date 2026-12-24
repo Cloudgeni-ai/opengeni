@@ -12,6 +12,7 @@ import {
   useEmbeddedBrowserInteraction,
 } from "../session-context";
 import { useInteractionInvalidation } from "./use-interaction-invalidation";
+import { asError } from "@opengeni/contracts/values";
 
 export type UseSiteAuthConnectionsOptions = EmbeddedBrowserInteractionClientOverride<ChatClient> & {
   enabled?: boolean | undefined;
@@ -218,10 +219,6 @@ function sortConnections(connections: readonly SiteAuthConnection[]): SiteAuthCo
       left.name.localeCompare(right.name) ||
       left.accountLabel.localeCompare(right.accountLabel),
   );
-}
-
-function asError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
 }
 
 export type SiteAuthConnectionsClient = EmbeddedBrowserInteractionClientLike<ChatClient>;

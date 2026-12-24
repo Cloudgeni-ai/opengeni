@@ -44,6 +44,12 @@ export function mapProjectedEvent(row: SessionEventProjectionRow): SessionEvent 
   };
 }
 
-export function utf8JsonBytes(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value), "utf8");
+export function sessionEventPayloadRecord(
+  payload: unknown,
+  payloadCodecVersion: number | null,
+): Record<string, unknown> {
+  const value = fromPostgresLosslessJson(payload, payloadCodecVersion);
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
 }

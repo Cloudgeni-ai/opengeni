@@ -20,7 +20,6 @@ import {
   FRAME_CAPTURE_TIMEOUT_MS,
   SCREENSHOT_CAPTURE_TIMEOUT_MS,
   UNDRAWN_SURFACE_TIMED_OUT,
-  delay,
   finiteScale,
 } from "./limits";
 import { CaptureBusyError, DialogOpenedSignal, frameStreamDiagnostic } from "./page-errors";
@@ -40,6 +39,7 @@ import type {
   TargetState,
 } from "./types";
 import { BrowserViewport, VIEWPORT_PAGE_BUSY_MESSAGE } from "./viewport";
+import { delay } from "@opengeni/contracts/values";
 
 // A screenshot stream is the compatibility floor for every Chromium build.
 // Keep it interactive even when Page.startScreencast is unavailable or a

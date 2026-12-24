@@ -1,3 +1,5 @@
+import { type RetainedArtifactMetadata } from "@opengeni/sdk";
+import { type RetainedArtifactReference } from "@opengeni/sdk";
 import { normalizeMcpOutput, parseSandboxFileArtifactReceipt } from "@opengeni/sdk";
 import { paymentPageOf } from "./payment-page";
 import { mcpToolLeaf } from "./tool-display-name";
@@ -63,4 +65,15 @@ export function timelineGroupContainsPresentedImage(group: TimelineGroup): boole
     case "turn":
       return group.groups.some(timelineGroupContainsPresentedImage);
   }
+}
+
+export function usableImage(
+  artifact: RetainedArtifactMetadata,
+  artifactId: string,
+): artifact is RetainedArtifactReference {
+  return (
+    artifact.available &&
+    artifact.artifactId === artifactId &&
+    isRetainedImageContentType(artifact.contentType)
+  );
 }

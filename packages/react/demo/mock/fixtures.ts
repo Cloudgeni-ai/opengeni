@@ -90,10 +90,6 @@ export function fabricateHumanInputRequest(): SessionHumanInputRequest {
   };
 }
 
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 export function fabricateBrowserClipboard(
   browserSessionId: string,
   controllerGeneration = "demo-controller-1",

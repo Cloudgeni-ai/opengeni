@@ -1,3 +1,5 @@
+import { requireRecord, requireString, requireExactKeys } from "./lib/strict-values";
+
 export const RELEASE_REPOSITORY = "Cloudgeni-ai/opengeni" as const;
 export const RELEASE_CANDIDATE_WORKFLOW = ".github/workflows/release-candidate.yml" as const;
 export const RELEASE_ACCEPTANCE_WORKFLOW = ".github/workflows/release-acceptance.yml" as const;
@@ -119,8 +121,8 @@ export function validateReleaseProducerMetadata(
     sourceTreeSha?: string;
   },
 ): ReleaseProducerMetadata {
-  const item = record(value, "release producer");
-  exactKeys(
+  const item = requireRecord(value, "release producer");
+  requireExactKeys(
     item,
     [
       "repository",
@@ -208,18 +210,18 @@ export function validateTrustedReleaseArtifact(
     now?: number;
   },
 ): TrustedReleaseArtifact {
-  const item = record(value, "trusted release artifact");
-  exactKeys(
+  const item = requireRecord(value, "trusted release artifact");
+  requireExactKeys(
     item,
     ["id", "name", "digest", "expiresAt", "url", "archiveDownloadUrl"],
     "trusted release artifact",
   );
   const id = positiveInteger(item.id as number, "artifact.id");
-  const name = string(item.name, "artifact.name");
-  const digest = string(item.digest, "artifact.digest");
-  const expiresAt = string(item.expiresAt, "artifact.expiresAt");
-  const url = string(item.url, "artifact.url");
-  const archiveDownloadUrl = string(item.archiveDownloadUrl, "artifact.archiveDownloadUrl");
+  const name = requireString(item.name, "artifact.name");
+  const digest = requireString(item.digest, "artifact.digest");
+  const expiresAt = requireString(item.expiresAt, "artifact.expiresAt");
+  const url = requireString(item.url, "artifact.url");
+  const archiveDownloadUrl = requireString(item.archiveDownloadUrl, "artifact.archiveDownloadUrl");
   const expiration = Date.parse(expiresAt);
   if (!Number.isFinite(expiration) || expiration <= (expected.now ?? Date.now())) {
     throw new Error("trusted release artifact is expired or has an invalid expiry");
@@ -255,30 +257,6 @@ function positiveInteger(value: number | string, label: string): number {
     throw new Error(`release producer ${label} must be a positive integer`);
   }
   return parsed;
-}
-
-function record(value: unknown, label: string): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${label} must be an object`);
-  }
-  return value as Record<string, unknown>;
-}
-
-function exactKeys(
-  value: Record<string, unknown>,
-  expected: readonly string[],
-  label: string,
-): void {
-  const actual = Object.keys(value).sort();
-  const canonical = [...expected].sort();
-  if (actual.length !== canonical.length || actual.some((key, index) => key !== canonical[index])) {
-    throw new Error(`${label} must contain exactly: ${canonical.join(", ")}`);
-  }
-}
-
-function string(value: unknown, label: string): string {
-  if (typeof value !== "string" || value.length === 0) throw new Error(`${label} is missing`);
-  return value;
 }
 
 function githubServerUrl(): string {

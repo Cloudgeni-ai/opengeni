@@ -11,6 +11,7 @@ import {
   useEmbeddedComputerInteraction,
 } from "../session-context";
 import { useInteractionInvalidation } from "./use-interaction-invalidation";
+import { isLiveComputer, timestamp } from "../lib/interaction-sessions";
 
 export type UseComputerSessionsOptions = EmbeddedComputerInteractionClientOverride<ChatClient> & {
   /** Current agent/session relevance. Workspace peers remain in `sessions`. */
@@ -233,15 +234,6 @@ function sortComputerSessions(sessions: readonly ComputerSession[]): ComputerSes
       left.id.localeCompare(right.id)
     );
   });
-}
-
-function isLiveComputer(session: ComputerSession): boolean {
-  return !["ending", "ended", "failed", "lost"].includes(session.lifecycle);
-}
-
-function timestamp(value: string): number {
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function mergeSession(

@@ -1,6 +1,7 @@
 import { HTTP2_CONNECTION_LOST_CODES } from "@opengeni/network";
 import { AnthropicRequestError } from "./anthropic-request-error";
 import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
+import { errorMessage } from "@opengeni/contracts/values";
 
 /**
  * The closed classes of a failed model request. The provider boundary that
@@ -109,10 +110,6 @@ const CONTEXT_OVERFLOW_WORDING = [
   /\bmaximum prompt length is \d/i,
   /\binput token count\b.{0,40}\bexceeds the maximum number of tokens\b/i,
 ];
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /** Whether a provider's error text says the request exceeds the model's context window. */
 export function isContextOverflowText(text: string): boolean {
@@ -328,7 +325,7 @@ export function classifyModelProviderFailure(error: unknown): ModelProviderFailu
   }
   if (error instanceof ResponsesStreamingTerminalError) return fromStreamTerminal(error);
   if (statusClass) return statusClass;
-  const message = messageOf(error);
+  const message = errorMessage(error);
   const ownCode =
     typeof error === "object" && error !== null && "code" in error
       ? String((error as { code?: unknown }).code)

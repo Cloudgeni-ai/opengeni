@@ -25,6 +25,7 @@
  */
 
 import type { ToolCallItem } from "./types";
+import { decodedUriComponent } from "@opengeni/contracts/values";
 
 /** How name rules read a text (see the module comment). */
 export type CredentialContext = "command" | "text";
@@ -159,14 +160,6 @@ const SIGNED_LINK_FRAGMENT_PLACEHOLDER = "#[signature hidden]";
 /** Replaces a credential value found outside a whole link. */
 const SECRET_VALUE_PLACEHOLDER = "[hidden]";
 
-function decoded(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
 /**
  * Whether a value looks like a credential rather than a word: long, with no
  * spaces, and mixing letters with digits (or long and mixing cases). Only such
@@ -174,7 +167,7 @@ function decoded(value: string): string {
  * erases the word "settings" from a row.
  */
 export function credentialShaped(value: string): boolean {
-  const text = decoded(value);
+  const text = decodedUriComponent(value);
   if (text.length < 12 || /\s/.test(text) || text.startsWith("[")) return false;
   if (/\d/.test(text) && /[A-Za-z]/.test(text)) return true;
   return text.length >= 24 && /[a-z]/.test(text) && /[A-Z]/.test(text);
@@ -309,7 +302,7 @@ export function signedValues(text: string): string[] {
   const add = (value: string | undefined) => {
     if (!value || !credentialShaped(value)) return;
     values.add(value);
-    const decodedValue = decoded(value);
+    const decodedValue = decodedUriComponent(value);
     if (decodedValue !== value && credentialShaped(decodedValue)) values.add(decodedValue);
   };
   for (const match of plain.matchAll(new RegExp(PARAM_SOURCE, "gi"))) {

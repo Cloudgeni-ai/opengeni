@@ -9,7 +9,6 @@ export {
   SESSION_GOAL_ROOT_CONSTRAINT_MAX_BYTES,
   SESSION_GOAL_ROOT_CONSTRAINTS_MAX_BYTES,
   SESSION_GOAL_ROOT_CONSTRAINTS_MAX_ITEMS,
-  sessionGoalUtf8Bytes,
   normalizeSessionGoalRootConstraints,
   SessionGoalRootConstraintsWrite,
   SessionGoalSnapshot,

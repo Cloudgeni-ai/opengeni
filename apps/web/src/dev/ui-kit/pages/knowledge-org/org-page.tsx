@@ -55,7 +55,6 @@ import {
   initialWorkspaces,
   LOCAL_USER,
   organizationRoleOptions,
-  withArticle,
   workspaceRoleLabel,
   WORKSPACE_ROLE_OPTIONS,
   type OrgPerson,
@@ -79,7 +78,9 @@ import {
   type OrgStore,
 } from "./org-store";
 import { AccessMatrix, WorkspaceDetail, WorkspacesView, membersOf } from "./org-workspaces";
-import { usePagePicks, wait, type PickedKey } from "./picks";
+import { usePagePicks, type PickedKey } from "./picks";
+import { delay } from "@opengeni/contracts/values";
+import { withArticle } from "../../../../lib/with-article";
 
 /* ----------------------------------------------------------------------------
    Organization settings (brief section 10, "Organization: people and
@@ -261,7 +262,7 @@ export function OrgPagePreview() {
     openWorkspace,
     setOrganizationRole: async (person: OrgPerson, role: OrganizationRole) => {
       const before = person.organizationRole;
-      await wait(600);
+      await delay(600);
       updatePerson(person.id, (current) => ({ ...current, organizationRole: role }));
       const label = organizationRoleOptions(vocab.adminLabel).find(
         (each) => each.id === role,
@@ -277,7 +278,7 @@ export function OrgPagePreview() {
       const workspace = workspaces.find((each) => each.id === workspaceId);
       if (!person || !workspace) return;
       const before = person.grants[workspaceId];
-      await wait(500);
+      await delay(500);
       const apply = (value: typeof before | null) =>
         updatePerson(personId, (current) => {
           const grants = { ...current.grants };
@@ -336,7 +337,7 @@ export function OrgPagePreview() {
     requestDeleteWorkspace: (workspace: OrgWorkspace) =>
       setConfirm({ kind: "delete-workspace", workspace }),
     renameWorkspace: async (workspace: OrgWorkspace, name: string) => {
-      await wait(500);
+      await delay(500);
       setWorkspaces((current) =>
         current.map((each) => (each.id === workspace.id ? { ...each, name } : each)),
       );
@@ -918,7 +919,7 @@ function SecurityBody() {
               pending={pending}
               onCheckedChange={async (next) => {
                 setPending(true);
-                await wait(500);
+                await delay(500);
                 setOnlyMe(next);
                 setPending(false);
                 toast(
@@ -1098,7 +1099,7 @@ function RenameOrganizationDialog({
           setError("Name the organization.");
           return false;
         }
-        await wait(600);
+        await delay(600);
         toast(`Renamed to ${name.trim()}`);
         return true;
       }}

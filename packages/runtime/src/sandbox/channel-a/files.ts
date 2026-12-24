@@ -51,7 +51,6 @@ import {
   PORTABLE_DESCRIPTOR_FUNCTIONS,
   PORTABLE_REALPATH_EXISTING_FUNCTION,
   PORTABLE_SHA256_FILE_FUNCTION,
-  shellQuote,
 } from "./shell-functions";
 import type { FsWriteFilesRequest, FsWriteFilesResponse, SandboxFilePathOptions } from "./types";
 import {
@@ -66,6 +65,7 @@ import {
   strictWorkspaceRelativePath,
   stripDotSlash,
 } from "./workspace-paths";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /** Lists, reads, writes, moves and deletes files of the workspace. @internal */
 export class ChannelAFiles extends ChannelACommands {

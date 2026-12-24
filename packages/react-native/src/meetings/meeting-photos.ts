@@ -22,6 +22,7 @@ import {
   type MeetingPhotoStorage,
   type PendingMeetingPhoto,
 } from "./meeting-photo-queue";
+import { sha256Hex } from "../sha256";
 
 function photosDirectory(scope?: string): Directory {
   const base = new Directory(Paths.document, "opengeni-meeting-images");
@@ -99,11 +100,6 @@ export function forgetMeetingPhotos(scope?: string): void {
   queues.delete(scope ?? "");
   const directory = photosDirectory(scope);
   if (directory.exists) directory.delete();
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, bytes as never);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /**

@@ -1,5 +1,4 @@
 import { Buffer } from "node:buffer";
-import { createHash } from "node:crypto";
 import { connectorAttachmentFileName } from "../connector-attachments";
 import { optionalEmailArray, optionalString, requiredString } from "./arguments";
 import { MAX_ATTACHMENT_BYTES } from "./constants";
@@ -7,6 +6,7 @@ import { GmailRestInputError } from "./errors";
 import { encodeHeader, escapeQuoted, headerMap, safeHeaderValue } from "./headers";
 import { formatMailbox } from "./mailboxes";
 import type { GmailMessage } from "./types";
+import { hexDigest } from "../digests";
 
 export function buildDraftMime(args: Record<string, unknown>, reply: GmailMessage | null): string {
   const to = optionalEmailArray(args.to, "to");
@@ -149,15 +149,11 @@ function wrapBase64(value: string): string {
   return value.match(/.{1,76}/gu)?.join("\r\n") ?? "";
 }
 
-export function sha256(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 export function assertContentHash(bytes: Uint8Array, value: unknown): void {
   if (
     typeof value !== "string" ||
     !/^[a-f0-9]{64}$/iu.test(value) ||
-    sha256(bytes) !== value.toLowerCase()
+    hexDigest(bytes) !== value.toLowerCase()
   )
     throw new GmailRestInputError(
       "Draft content changed or no exact reviewed contentSha256 was supplied; read the draft again before sending",

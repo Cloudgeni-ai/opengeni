@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import {
   generatePassword,
   isValidTotpInput,
-  secretNameKey,
   VAULT_LIMITS,
   type VaultFieldInput,
   type VaultFieldKind,
@@ -36,6 +35,7 @@ import {
 import { vaultErrorCodeForProvider } from "./provider-registry";
 import { syncLinkedProviderVault, type ProviderVaultSyncResult } from "./provider-sync";
 import { prepareTypedFields, standardFieldKind } from "./typed-fields";
+import { nameKey } from "@opengeni/contracts/values";
 
 /**
  * Edits of items in a read-write connected vault (OP-3, external vaults §10):
@@ -122,7 +122,7 @@ const TEXT_FIELD_NAMES = ["username", "user", "email", "login", "account"];
 function defaultKind(type: VaultItemType, name: string): VaultFieldKind {
   return (
     standardFieldKind(type, name) ??
-    (TEXT_FIELD_NAMES.includes(secretNameKey(name)) ? "text" : "concealed")
+    (TEXT_FIELD_NAMES.includes(nameKey(name)) ? "text" : "concealed")
   );
 }
 
@@ -231,7 +231,7 @@ function planFieldWrites(
   existing: readonly VaultFieldRow[],
 ): PlannedField[] {
   return fields.map((input) => {
-    const named = existing.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
+    const named = existing.find((field) => nameKey(field.name) === nameKey(input.name));
     const byId = !creating && input.fieldId !== undefined;
     const current = byId ? existing.find((field) => field.id === input.fieldId) : named;
     // An id names the field to change; its name never picks another one.

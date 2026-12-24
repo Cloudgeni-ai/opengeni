@@ -1,5 +1,4 @@
 import type { ConnectionMetadata } from "@opengeni/sdk";
-import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import { UnplugIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -18,6 +17,7 @@ import {
   MODEL_SETTINGS_STALE_TIME_MS,
   useSharedQuery,
 } from "@opengeni/react/app/lib/shared-query";
+import { liveVoiceErrorMessage } from "./live-voice-error";
 
 /* ----------------------------------------------------------------------------
    A workspace's own OpenAI API key for GPT-Live voice: an API-key connection
@@ -50,18 +50,6 @@ function isOpenAiLiveConnection(connection: ConnectionMetadata): boolean {
 
 function connectionRegion(connection: ConnectionMetadata | null): Region {
   return connection?.metadata.region === "eu" ? "eu" : "us";
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof OpenGeniApiError) {
-    try {
-      const body = JSON.parse(error.body);
-      if (typeof body.error?.message === "string") return body.error.message;
-    } catch {
-      /* Keep the SDK message when the body has no structured error. */
-    }
-  }
-  return error instanceof Error ? error.message : fallback;
 }
 
 /** One workspace's own OpenAI key for GPT-Live voice. */
@@ -123,7 +111,9 @@ export function OpenAiLiveVoiceConnection({
         });
       }
     } catch (error) {
-      throw new Error(errorMessage(error, "Could not save the OpenAI key"), { cause: error });
+      throw new Error(liveVoiceErrorMessage(error, "Could not save the OpenAI key"), {
+        cause: error,
+      });
     }
     refresh();
     toast.success("OpenAI connected for voice");
@@ -134,7 +124,9 @@ export function OpenAiLiveVoiceConnection({
     try {
       await client.deleteConnection(workspaceId, connection.id);
     } catch (error) {
-      throw new Error(errorMessage(error, "Could not disconnect OpenAI"), { cause: error });
+      throw new Error(liveVoiceErrorMessage(error, "Could not disconnect OpenAI"), {
+        cause: error,
+      });
     }
     refresh();
   }

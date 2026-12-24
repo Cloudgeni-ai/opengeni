@@ -3,6 +3,7 @@ import type {
   FeedbackRecentException,
   FeedbackRecentRequest,
 } from "@opengeni/sdk";
+import { clip } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    What happened in the app just before a feedback report: its latest API
@@ -18,10 +19,6 @@ export const FEEDBACK_TRAIL_LIMITS = { requests: 20, exceptions: 10, breadcrumbs
 let requests: FeedbackRecentRequest[] = [];
 let exceptions: FeedbackRecentException[] = [];
 let breadcrumbs: FeedbackBreadcrumb[] = [];
-
-function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-}
 
 /** An address without its query or fragment; data and blob addresses keep only their scheme. */
 export function addressWithoutQuery(address: string): string {

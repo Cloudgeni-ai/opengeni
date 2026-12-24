@@ -48,7 +48,6 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { rawRows } from "../../packages/db/src/database";
-import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
 import { createOrchestratorWorkerRuntime } from "../../apps/worker/src/orchestrator/runtime";
 import { runSessionLoop } from "../../apps/worker/src/orchestrator/session-loop";
 import {
@@ -59,6 +58,7 @@ import {
   postgresTestWorker,
   type OrchestratorTestDatabase,
 } from "./helpers/orchestrator";
+import { currentActivityContext } from "../../apps/worker/src/activities/activity-context";
 
 // The stuck-work checker (docs/postgres-orchestrator.md §5, "Stuck work") on
 // a real PostgreSQL database: for each session, turn and wake-outbox kind, a

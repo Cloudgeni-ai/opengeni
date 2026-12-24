@@ -21,7 +21,6 @@ import {
   VOICE_TRANSCRIPTION_SOURCE_TYPE,
   voiceTranscriptionSettlementKeys,
   VOICE_CREDIT_USAGE,
-  type CreditDebitAttribution,
   type Database,
   type UsageEventProcessingResidency,
 } from "@opengeni/db";
@@ -37,7 +36,9 @@ import {
   voiceCreditStanding,
   voiceInsufficientCreditsMessage,
   workspaceCreditsDisabled,
+  initiatingHuman,
 } from "./realtime-voice-billing";
+import { startOfUtcMonth } from "@opengeni/contracts/values";
 
 /** How the billed quantity was measured; recorded on the ledger entry. */
 export type VoiceInputBillingBasis =
@@ -91,17 +92,6 @@ export function voiceInputBillableUsage(input: {
     code: "provider",
     message: "Transcription usage was not reported.",
   });
-}
-
-function initiatingHuman(attribution: CreditDebitAttribution): string | null {
-  return attribution.kind === "human" || attribution.kind === "turn"
-    ? attribution.initiatingHumanSubjectId
-    : null;
-}
-
-function startOfUtcMonth(): Date {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
 /**

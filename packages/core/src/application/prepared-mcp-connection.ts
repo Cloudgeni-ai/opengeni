@@ -3,7 +3,6 @@ import { isDeepStrictEqual } from "node:util";
 import {
   CapabilityCatalogItem,
   McpServerConnectionRef,
-  stableJson,
   type AccessGrant,
   type ConnectionMetadata,
 } from "@opengeni/contracts";
@@ -23,6 +22,7 @@ import {
   type McpCapabilityProbe,
 } from "../domain/capabilities/mcp-probe";
 import type { McpServerLogoStorage } from "../domain/mcp-server-logo";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** Initialize/list tools before committing anything. Secret headers stay in this
  * invocation; the installation contains only an ordinary native connection ref.

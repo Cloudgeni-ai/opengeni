@@ -2,6 +2,7 @@ import { z } from "zod";
 import * as primitives from "../primitives";
 import { defineSchema } from "../define-schema";
 import { SessionGoalReportRequirements } from "../session-goal-reports";
+import { utf8ByteLength } from "../values";
 
 export const SessionGoalCreatedBy = /* @__PURE__ */ defineSchema(() =>
   z.enum(["api", "agent", "scheduled_task"]),
@@ -35,17 +36,13 @@ export const SESSION_GOAL_ROOT_CONSTRAINTS_MAX_BYTES = 4 * 1024;
 
 export const SESSION_GOAL_ROOT_CONSTRAINTS_MAX_ITEMS = 16;
 
-export function sessionGoalUtf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
-
 function boundedSessionGoalString(maxBytes: number, field: string) {
   return primitives.nonEmptyString
     .max(maxBytes)
     .describe(
       `${field}: at most ${maxBytes} UTF-8 bytes. Write concise, human-readable text with normal spacing; summarize instead of compressing words.`,
     )
-    .refine((value) => sessionGoalUtf8Bytes(value) <= maxBytes, {
+    .refine((value) => utf8ByteLength(value) <= maxBytes, {
       message: `${field} exceeds ${maxBytes} UTF-8 bytes`,
     });
 }
@@ -79,7 +76,7 @@ export const SessionGoalRootConstraintsWrite = /* @__PURE__ */ defineSchema(() =
         .max(SESSION_GOAL_ROOT_CONSTRAINTS_MAX_ITEMS)
         .refine(
           (values) =>
-            values.reduce((total, value) => total + sessionGoalUtf8Bytes(value), 0) <=
+            values.reduce((total, value) => total + utf8ByteLength(value), 0) <=
             SESSION_GOAL_ROOT_CONSTRAINTS_MAX_BYTES,
           {
             message: `goal root constraints exceed ${SESSION_GOAL_ROOT_CONSTRAINTS_MAX_BYTES} aggregate UTF-8 bytes`,

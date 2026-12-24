@@ -8,8 +8,9 @@ import type {
 } from "@opengeni/sdk";
 import { prescanTurnAnchors } from "@opengeni/sdk/timeline-order";
 import type { HumanInputAnswerSummary, HumanInputItem } from "../types";
-import { asRecord, stringValue } from "./values";
+import { asRecord } from "./values";
 import { workerCompletionPayload } from "./workers";
+import { stringOrEmpty } from "@opengeni/contracts/values";
 
 /** Message identity only: queue placement needs the surrounding turn history. */
 export function isTimelineUserQuestion(event: SessionEvent): boolean {
@@ -26,7 +27,7 @@ export function humanInputRequestsById(
   for (const event of events) {
     if (event.type !== "session.humanInput.requested") continue;
     const request = asRecord(asRecord(event.payload).request);
-    const requestId = stringValue(request.id);
+    const requestId = stringOrEmpty(request.id);
     if (requestId) requests.set(requestId, request);
   }
   return requests;
@@ -48,7 +49,7 @@ export function humanInputItemFromResponse(
     return null;
   }
 
-  const requestId = stringValue(payload.requestId);
+  const requestId = stringOrEmpty(payload.requestId);
   const request = requests.get(requestId);
   const questions = humanInputQuestions(request?.questions);
   const normalizedResponse: HumanInputResponse =
@@ -88,8 +89,8 @@ export function humanInputItemFromResponse(
 function humanInputQuestions(value: unknown): HumanInputQuestion[] {
   if (!Array.isArray(value)) return [];
   return value.map(asRecord).flatMap((question) => {
-    const id = stringValue(question.id);
-    const prompt = stringValue(question.prompt);
+    const id = stringOrEmpty(question.id);
+    const prompt = stringOrEmpty(question.prompt);
     const kind = question.kind;
     if (
       !id ||
@@ -103,10 +104,10 @@ function humanInputQuestions(value: unknown): HumanInputQuestion[] {
     if (kind === "secret" && !secret) return [];
     const options = Array.isArray(question.options)
       ? question.options.map(asRecord).flatMap((option) => {
-          const optionId = stringValue(option.id);
-          const label = stringValue(option.label);
+          const optionId = stringOrEmpty(option.id);
+          const label = stringOrEmpty(option.label);
           return optionId && label
-            ? [{ id: optionId, label, description: stringValue(option.description) || null }]
+            ? [{ id: optionId, label, description: stringOrEmpty(option.description) || null }]
             : [];
         })
       : [];
@@ -115,8 +116,8 @@ function humanInputQuestions(value: unknown): HumanInputQuestion[] {
         id,
         kind,
         prompt,
-        label: stringValue(question.label) || null,
-        helpText: stringValue(question.helpText) || null,
+        label: stringOrEmpty(question.label) || null,
+        helpText: stringOrEmpty(question.helpText) || null,
         options,
         required: question.required === true,
         allowOther: question.allowOther === true,
@@ -128,7 +129,7 @@ function humanInputQuestions(value: unknown): HumanInputQuestion[] {
 
 function humanInputSecretSpec(value: unknown): HumanInputSecretSpec | null {
   const spec = asRecord(value);
-  const item = stringValue(spec.item);
+  const item = stringOrEmpty(spec.item);
   if (!item) return null;
   return spec as unknown as HumanInputSecretSpec;
 }
@@ -136,9 +137,9 @@ function humanInputSecretSpec(value: unknown): HumanInputSecretSpec | null {
 function humanInputSecretResult(value: unknown): HumanInputSecretAnswerResult | null {
   if (value === undefined || value === null) return null;
   const result = asRecord(value);
-  const reference = stringValue(result.reference);
-  const vaultName = stringValue(result.vaultName);
-  const itemName = stringValue(result.itemName);
+  const reference = stringOrEmpty(result.reference);
+  const vaultName = stringOrEmpty(result.vaultName);
+  const itemName = stringOrEmpty(result.itemName);
   const saveTo = result.saveTo;
   if (
     !reference ||
@@ -150,7 +151,7 @@ function humanInputSecretResult(value: unknown): HumanInputSecretAnswerResult | 
   }
   return {
     reference,
-    username: stringValue(result.username) || null,
+    username: stringOrEmpty(result.username) || null,
     vaultName,
     itemName,
     saveTo,
@@ -158,7 +159,7 @@ function humanInputSecretResult(value: unknown): HumanInputSecretAnswerResult | 
 }
 
 function humanInputAnswer(value: Record<string, unknown>): HumanInputAnswer | null {
-  const questionId = stringValue(value.questionId);
+  const questionId = stringOrEmpty(value.questionId);
   if (!questionId) return null;
   const secret = humanInputSecretResult(value.secret);
   return {

@@ -44,6 +44,7 @@ import type {
   WorkspaceCodexSubscriptionMode,
   WorkspaceCodexSubscriptionSource,
 } from "./codex-account-types";
+import { nullableTimestampDate } from "./column-values";
 
 export { SubscriptionCoreCodexSourceRefusedError } from "./subscription-core-codex-errors";
 
@@ -96,10 +97,6 @@ export async function pinSubscriptionCoreSessionCodexAccount(
   };
 }
 
-function date(value: Date | string | null | undefined): Date | null {
-  return value === null || value === undefined ? null : new Date(value);
-}
-
 function stateDate(value: unknown): Date | null {
   if (typeof value !== "string" && typeof value !== "number") return null;
   const parsed = new Date(value);
@@ -138,19 +135,19 @@ function projectAccount(
     status: row.status,
     extraCreditsEnabled: row.extra_credits_enabled,
     extraCreditsVersion: Number(row.extra_credits_version),
-    extraCreditsUpdatedAt: date(row.extra_credits_updated_at),
+    extraCreditsUpdatedAt: nullableTimestampDate(row.extra_credits_updated_at),
     allocatorEnabled: row.allocator_enabled,
     allocatorVersion: Number(row.allocator_version),
     allocatorUpdatedBySubjectId: null,
-    allocatorUpdatedAt: date(row.updated_at),
+    allocatorUpdatedAt: nullableTimestampDate(row.updated_at),
     resetCreditAvailableCount:
       typeof resetCount === "number" && Number.isSafeInteger(resetCount) ? resetCount : null,
     resetCreditsCheckedAt: stateDate(row.provider_state?.resetCreditsCheckedAt),
     connectedBySubjectId: row.connected_by_subject_id,
     isActive: row.id === input.primaryConnectionId,
-    expiresAt: date(row.expires_at),
-    lastRefreshAt: date(row.last_refresh_at),
-    signedInAt: date(row.signed_in_at),
+    expiresAt: nullableTimestampDate(row.expires_at),
+    lastRefreshAt: nullableTimestampDate(row.last_refresh_at),
+    signedInAt: nullableTimestampDate(row.signed_in_at),
     lastError: row.last_error,
     primaryUsedPercent: primary?.usedPercent ?? null,
     primaryResetAt: primary?.resetsAt == null ? null : new Date(primary.resetsAt),

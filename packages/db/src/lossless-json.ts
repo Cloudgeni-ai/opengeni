@@ -3,6 +3,7 @@ import {
   createJsonSafeWarning,
   toJsonSafeValue,
 } from "@opengeni/contracts/json-safe";
+import { isPlainRecord } from "@opengeni/contracts/values";
 
 const JSON_STRING_PREFIX = "opengeni_lossless_json_string_v2_81f06e15:";
 const JSON_KEY_PREFIX = "opengeni_lossless_json_key_v2_7ca6071d:";
@@ -196,7 +197,7 @@ function encodeJsonValue(value: unknown, ancestors: Set<object>, depth: number):
   ) {
     throw new UnsupportedCanonicalValueError(`Canonical JSON cannot contain ${typeof value}`);
   }
-  if (!isPlainObject(value) && !Array.isArray(value)) {
+  if (!isPlainRecord(value) && !Array.isArray(value)) {
     throw new UnsupportedCanonicalValueError("Canonical JSON requires arrays and plain objects");
   }
   if (ancestors.has(value)) {
@@ -283,7 +284,7 @@ function decodeJsonValue(value: unknown, depth: number): TransformResult {
     }
     return changed ? { value: output, changed: true } : { value, changed: false };
   }
-  if (!isPlainObject(value)) return { value, changed: false };
+  if (!isPlainRecord(value)) return { value, changed: false };
 
   const output: Record<string, unknown> = {};
   let changed = false;
@@ -356,10 +357,4 @@ export function hasPostgresIncompatibleJsonStrings(value: unknown): boolean {
   return Object.entries(value).some(
     ([key, item]) => !isPostgresSafeString(key) || hasPostgresIncompatibleJsonStrings(item),
   );
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }

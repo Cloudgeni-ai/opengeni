@@ -1,3 +1,5 @@
+import { shellQuote } from "@opengeni/contracts/values";
+
 // Shell program behind SandboxChannelAService.fsWriteFiles. One provider
 // command verifies a directory tree and creates every missing file in it, so a
 // multi-file write costs one round trip (and, on routed sessions, one durable
@@ -51,10 +53,6 @@ export type WriteFilesOutput = {
 };
 
 const BATCH_OK = "__OPENGENI_FS_BATCH_OK__";
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
 
 /** UTF-8 bytes one fragment adds to the final quoted `bash -c` command. */
 export function quotedByteLength(fragment: string): number {

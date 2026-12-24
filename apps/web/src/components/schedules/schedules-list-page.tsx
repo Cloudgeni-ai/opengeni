@@ -88,6 +88,7 @@ import {
   useCanCreateScheduleWithAgent,
   useCreateWithOpenGeni,
 } from "./create-with-opengeni";
+import { useNarrow } from "../../lib/use-narrow";
 
 /**
  * Fan-out bound for the per-schedule last-run probe. The list is served with a
@@ -128,26 +129,6 @@ async function mapWithConcurrency<T, R>(
   });
   await Promise.all(workers);
   return results;
-}
-
-/**
- * True on phone widths. The list drops its fact columns there, so the switch
- * sits by the ⋯ menu and every row keeps one height.
- */
-function useNarrow(): boolean {
-  const query = "(max-width: 639px)";
-  const [narrow, setNarrow] = useState(
-    () => typeof window !== "undefined" && window.matchMedia?.(query).matches === true,
-  );
-  useEffect(() => {
-    const media = window.matchMedia?.(query);
-    if (!media) return;
-    const update = () => setNarrow(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
-  return narrow;
 }
 
 const COLUMNS: RowListColumn[] = [

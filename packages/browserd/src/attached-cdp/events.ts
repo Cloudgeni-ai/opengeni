@@ -123,10 +123,6 @@ export function parseFoundDownloads(value: unknown): FoundDownload[] {
   });
 }
 
-export function eventKey(method: string, sessionId: string | null): string {
-  return `${sessionId ?? ""}\0${method}`;
-}
-
 export function listenerCount(listeners: Map<string, Set<EventListener>>): number {
   let count = 0;
   for (const values of listeners.values()) count += values.size;

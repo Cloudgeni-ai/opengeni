@@ -12,6 +12,7 @@ import { DisabledReasonTooltip, SettingRow } from "@opengeni/react/ui/setting-ro
 import { StatusDot } from "@opengeni/react/ui/status-dot";
 import { cn } from "@opengeni/react/app/lib/utils";
 import { durationLabel, useWorkspaceTimerClock, workspaceTimerLabel } from "@/lib/workspace-timer";
+import { localInputValue } from "../../lib/local-input-value";
 
 type Control = Workspace["inferenceControl"];
 type TimerRequest = Omit<WorkspacePauseTimerRequest, "clientEventId" | "expectedRevision">;
@@ -68,13 +69,6 @@ function clockLabel(at: number, from: number): string {
     month: "short",
   });
   return `${day.replace(",", "")}, ${time}`;
-}
-
-/** `YYYY-MM-DDTHH:mm` in local time, for a datetime-local input. */
-function localInputValue(at: number): string {
-  const date = new Date(at);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /** Two hours from now, on the next quarter hour. */

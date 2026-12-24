@@ -6,6 +6,7 @@ import type {
 } from "@opengeni/sdk";
 
 import { codexWaitIsUsageLimit } from "./codex-model-switch";
+import { payloadRecord } from "./usage-limit-wait";
 
 /**
  * Who started this chat's active turn when it waits for Codex usage although
@@ -95,9 +96,4 @@ export function ownAccountWithRoom(
 function queuedTurnId(event: SessionEvent): string | null {
   const id = payloadRecord(event).turnId;
   return typeof id === "string" ? id : (event.turnId ?? null);
-}
-
-function payloadRecord(event: SessionEvent): Record<string, unknown> {
-  const payload = event.payload as Record<string, unknown> | null | undefined;
-  return payload && typeof payload === "object" ? payload : {};
 }

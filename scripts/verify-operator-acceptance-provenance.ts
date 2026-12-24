@@ -2,6 +2,7 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fetchGitHubRead } from "./github-read-retry";
+import { requirePositiveInteger } from "./lib/strict-values";
 
 const repositoryPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const workflowPattern = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
@@ -72,12 +73,12 @@ export async function verifyOperatorAcceptanceProvenance(input: {
   if (!shaPattern.test(input.sourceSha)) {
     throw new Error("source SHA must be 40 lowercase hexadecimal characters");
   }
-  const requestedRunId = positiveInteger(input.runId, "requested workflow run id");
+  const requestedRunId = requirePositiveInteger(input.runId, "requested workflow run id");
   const run = record<GitHubRun>(
     await input.api.get(`/repos/${repository}/actions/runs/${requestedRunId}`),
     "operator workflow run",
   );
-  const runId = positiveInteger(run.id, "operator workflow run id");
+  const runId = requirePositiveInteger(run.id, "operator workflow run id");
   if (runId !== requestedRunId) {
     throw new Error("operator workflow run response ID does not match the requested run");
   }
@@ -133,14 +134,14 @@ export async function verifyOperatorAcceptanceProvenance(input: {
     );
   }
   const artifact = matches[0]!;
-  const artifactRunId = positiveInteger(
+  const artifactRunId = requirePositiveInteger(
     artifact.workflow_run?.id ?? artifact.workflow_run?.run_id,
     "operator artifact workflow run id",
   );
   if (artifactRunId !== runId) {
     throw new Error("operator acceptance artifact is not owned by the selected run");
   }
-  const artifactId = positiveInteger(artifact.id, "operator artifact id");
+  const artifactId = requirePositiveInteger(artifact.id, "operator artifact id");
   const digest = text(artifact.digest, "operator artifact digest");
   if (!digestPattern.test(digest)) {
     throw new Error("operator acceptance artifact digest must be exact SHA-256");
@@ -156,7 +157,7 @@ export async function verifyOperatorAcceptanceProvenance(input: {
     repository,
     workflowPath,
     runId,
-    runAttempt: positiveInteger(run.run_attempt, "operator workflow run attempt"),
+    runAttempt: requirePositiveInteger(run.run_attempt, "operator workflow run attempt"),
     headSha,
     runUrl: expectedRunUrl,
     artifact: {
@@ -271,12 +272,6 @@ function trustedWorkflow(value: string): string {
     throw new Error("operator workflow must be a canonical workflow path");
   }
   return value;
-}
-
-function positiveInteger(value: unknown, label: string): number {
-  const number = typeof value === "number" ? value : Number(value);
-  if (!Number.isSafeInteger(number) || number <= 0) throw new Error(`${label} is invalid`);
-  return number;
 }
 
 function text(value: unknown, label: string): string {

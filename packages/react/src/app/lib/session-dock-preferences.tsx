@@ -1,3 +1,5 @@
+import { browserStorage } from "../../lib/browser-storage";
+
 const SESSION_DOCK_PREFERENCE_VERSION = 1;
 
 type DockPreferenceStorage = Pick<Storage, "getItem" | "setItem">;
@@ -108,13 +110,4 @@ function collapsedStorageKey(layoutStorageId: string): string {
 
 function navigationStorageKey(layoutStorageId: string): string {
   return `${layoutStorageId}:navigation`;
-}
-
-function browserStorage(): Storage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 }

@@ -11,6 +11,7 @@ import {
   providerEnabled,
   servableAgainAt,
   type Ineligibility,
+  findModel,
 } from "./eligibility";
 import { mapReasoningLevel } from "./reasoning";
 import {
@@ -21,7 +22,6 @@ import {
 } from "./settings";
 import { spreadHash } from "./spread";
 import type {
-  ModelDescriptor,
   ModelId,
   ModelTier,
   PlacementDecision,
@@ -31,10 +31,6 @@ import type {
   SubscriptionConnection,
   WaitReason,
 } from "./types";
-
-function findModel(input: PlacementInput, modelId: ModelId): ModelDescriptor | undefined {
-  return input.models.find((model) => model.id === modelId);
-}
 
 /** Every model tier, as declared once in the pure package (D-35). */
 export const MODEL_TIERS: readonly ModelTier[] = Object.freeze(["frontier", "standard", "fast"]);

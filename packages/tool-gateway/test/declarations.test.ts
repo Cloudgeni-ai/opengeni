@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import {
-  compareCanonicalStrings,
   createWorkspaceToolGateway,
   digestCanonicalJson,
   generateToolGatewayDeclarations,
 } from "../src";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 test("generates digest-pinned SDK declarations from the workspace catalog", () => {
   const catalog = createWorkspaceToolGateway({
@@ -44,7 +44,7 @@ test("generates digest-pinned SDK declarations from the workspace catalog", () =
 });
 
 test("uses locale-independent canonical ordering for digests and declarations", () => {
-  expect(["ä", "z", "A"].sort(compareCanonicalStrings)).toEqual(["A", "z", "ä"]);
+  expect(["ä", "z", "A"].sort(compareCodeUnits)).toEqual(["A", "z", "ä"]);
 
   const value = { ä: 1, z: 2, A: 3 };
   const expected = digestCanonicalJson({ A: 3, z: 2, ä: 1 });

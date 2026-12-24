@@ -10,7 +10,6 @@ import {
   SITE_DATA_MAX_UNIQUE_SET_FIELDS,
   type SiteDataAudience,
   type SiteDataGuestAccess,
-  isPlainJsonObject,
   parseSiteDataPath,
 } from "../site-data-policy";
 import { validationError } from "./errors";
@@ -23,6 +22,7 @@ import type {
   SiteDataFilter,
   SiteDataFilterOp,
 } from "./types";
+import { isRecord } from "@opengeni/contracts/values";
 
 /** Validate and normalize a collection definition. */
 export function normalizeSiteDataCollectionDefinition(
@@ -50,7 +50,7 @@ export function normalizeSiteDataCollectionDefinition(
     throw validationError(`Audience must be one of ${SITE_DATA_AUDIENCES.join(", ")}`);
   const jsonSchema = definition.jsonSchema ?? null;
   if (jsonSchema !== null) {
-    if (!isPlainJsonObject(jsonSchema)) throw validationError("jsonSchema must be an object");
+    if (!isRecord(jsonSchema)) throw validationError("jsonSchema must be an object");
     if (Buffer.byteLength(JSON.stringify(jsonSchema), "utf8") > SITE_DATA_MAX_JSON_SCHEMA_BYTES)
       throw validationError("jsonSchema is larger than 64 KB");
   }
@@ -91,7 +91,7 @@ export function normalizeSiteDataCollectionDefinition(
  */
 function normalizeBadge(input: unknown): SiteDataBadgeRule | null {
   if (input === null) return null;
-  if (!isPlainJsonObject(input)) throw validationError("badge must be an object or null");
+  if (!isRecord(input)) throw validationError("badge must be an object or null");
   const { count, dot, ...rest } = input;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) throw validationError(`Unknown badge setting: ${unknown}`);
@@ -99,7 +99,7 @@ function normalizeBadge(input: unknown): SiteDataBadgeRule | null {
     throw validationError("badge.dot must be true or false");
   let where: SiteDataFilter[] | undefined;
   if (count !== undefined && count !== null) {
-    if (!isPlainJsonObject(count)) throw validationError("badge.count must be an object");
+    if (!isRecord(count)) throw validationError("badge.count must be an object");
     const { where: filters = [], ...countRest } = count;
     const unknownCount = Object.keys(countRest)[0];
     if (unknownCount !== undefined)
@@ -107,7 +107,7 @@ function normalizeBadge(input: unknown): SiteDataBadgeRule | null {
     if (!Array.isArray(filters) || filters.length > SITE_DATA_MAX_FILTERS)
       throw validationError(`badge.count.where has at most ${SITE_DATA_MAX_FILTERS} filters`);
     where = filters.map((filter: unknown) => {
-      if (!isPlainJsonObject(filter) || typeof filter.field !== "string")
+      if (!isRecord(filter) || typeof filter.field !== "string")
         throw validationError("Each badge filter needs a field and an op");
       const normalized = {
         field: filter.field,

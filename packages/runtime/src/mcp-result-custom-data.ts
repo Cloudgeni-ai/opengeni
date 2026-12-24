@@ -7,6 +7,7 @@ import {
 import type { MCPServer } from "@openai/agents";
 import { randomUUID } from "node:crypto";
 import { normalizeProtocolJsonValue } from "./protocol-json";
+import { isPlainRecord } from "@opengeni/contracts/values";
 
 export const OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY = "__opengeniMcpResultV1" as const;
 export const OPENGENI_INNER_MCP_CUSTOM_DATA_KEY = "__opengeniInnerMcpCustomData" as const;
@@ -225,12 +226,6 @@ function cloneSdkMcpCustomDataContextValue<T>(value: T): T {
   } catch {
     return value;
   }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 function normalizeSdkToolOutputCustomData(value: unknown): Record<string, unknown> | undefined {

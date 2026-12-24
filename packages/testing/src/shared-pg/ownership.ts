@@ -225,10 +225,6 @@ export function quoteLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-export function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
-
 /** `og_<label up to 24>_<12 hex>`, the harness's per-test naming scheme. */
 export function isPerTestDatabaseName(
   name: string,

@@ -25,7 +25,6 @@ import { useAppContext } from "../../app-context";
 import { hasWorkspacePermission } from "../../lib/permissions";
 import {
   classifySessionUsageLimitSaveError,
-  isOutcomeUnknown,
   parseSessionUsageLimitDraft,
   sessionUsageLimitCapability,
   sessionUsageLimitInputValue,
@@ -35,6 +34,7 @@ import {
 } from "../../lib/session-usage-limit";
 import { cn } from "../../lib/utils";
 import type { Session } from "../../types";
+import { isOutcomeUnknownError } from "@opengeni/contracts/values";
 
 const DISABLED_REASON = "New limits are turned off here. You can still remove a limit.";
 
@@ -196,7 +196,7 @@ export function SessionUsageLimitSection(props: {
           // The response was lost: re-send the same operation, which the
           // server applies at most once, until it answers.
           const retryIn = SESSION_USAGE_LIMIT_UNKNOWN_RETRY_MS[attempt];
-          if (!isOutcomeUnknown(error) || retryIn === undefined) throw error;
+          if (!isOutcomeUnknownError(error) || retryIn === undefined) throw error;
           await new Promise((resolve) => setTimeout(resolve, retryIn));
         }
       }

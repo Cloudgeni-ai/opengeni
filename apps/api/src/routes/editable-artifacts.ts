@@ -57,6 +57,7 @@ import {
   type PersistedEditableArtifactAudience,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
+import { utf8ByteLength, isStorableText } from "@opengeni/contracts/values";
 
 export const EDITABLE_ARTIFACT_HTTP_REQUEST_MAX_BYTES = 4 * 1024;
 export const EDITABLE_ARTIFACT_EXPORT_REQUEST_MAX_BYTES = 260 * 1024;
@@ -92,7 +93,7 @@ const VersionName = z
     (value) =>
       utf8ByteLength(value) <= EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES &&
       value.trim() === value &&
-      isWellFormedPersistedText(value),
+      isStorableText(value),
   );
 const AttemptId = z.string().uuid();
 const SessionId = z.string().uuid();
@@ -170,7 +171,7 @@ const PinEditableArtifactVersionRequest = z
           !/[\u0000-\u001f\u007f]/u.test(value) &&
           utf8ByteLength(value) >= 1 &&
           utf8ByteLength(value) <= 256 &&
-          isWellFormedPersistedText(value),
+          isStorableText(value),
       ),
   })
   .strict();
@@ -289,28 +290,9 @@ const MaterializationJobResult = z
   })
   .strict();
 
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
-
-function isWellFormedPersistedText(value: string): boolean {
-  if (value.includes("\0")) return false;
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (!Number.isFinite(next) || next < 0xdc00 || next > 0xdfff) return false;
-      index += 1;
-    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function isValidArtifactTitle(value: string): boolean {
   const bytes = utf8ByteLength(value);
-  return bytes >= 1 && bytes <= 512 && value.trim() === value && isWellFormedPersistedText(value);
+  return bytes >= 1 && bytes <= 512 && value.trim() === value && isStorableText(value);
 }
 
 export type EditableArtifactRouteScope = Readonly<{

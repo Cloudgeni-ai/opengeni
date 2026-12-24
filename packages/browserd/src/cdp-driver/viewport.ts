@@ -2,14 +2,13 @@ import {
   BrowserObservation,
   type BrowserObservation as BrowserObservationValue,
 } from "@opengeni/contracts";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, delay } from "@opengeni/contracts/values";
 import { InteractionControllerError, InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { CdpCommandTimeoutError } from "../cdp";
 import { BrowserFrames } from "./frames";
 import {
   FRAME_CAPTURE_TIMEOUT_MS,
   UNDRAWN_SURFACE_TIMED_OUT,
-  delay,
   missingExecutionContext,
   numberField,
 } from "./limits";

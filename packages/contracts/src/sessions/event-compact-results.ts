@@ -5,6 +5,7 @@ import {
 } from "../event-preview";
 import type { SessionEventSemanticClass, SessionEventType } from "./event-types";
 import type { SessionEvent } from "./events";
+import { utf8ByteLength, isRecord } from "../values";
 
 export type SessionEventCompactResult = {
   version: 1;
@@ -87,7 +88,7 @@ export function compactSessionEventResult(
     last: event.sequence,
   },
 ): SessionEventCompactResult {
-  const payload = isSessionEventJsonRecord(event.payload) ? event.payload : {};
+  const payload = isRecord(event.payload) ? event.payload : {};
   const fields: string[] = [];
   let originalBytes = 0;
 
@@ -151,7 +152,7 @@ export function compactSessionEventResult(
     originalBytes += failure.originalBytes ?? 0;
   }
 
-  if (isSessionEventJsonRecord(payload.truncation) && payload.truncation.truncated === true) {
+  if (isRecord(payload.truncation) && payload.truncation.truncated === true) {
     fields.push("payload");
   }
 
@@ -208,10 +209,6 @@ export function compactSessionEventResult(
   return compact;
 }
 
-function isSessionEventJsonRecord(value: unknown): value is JsonRecord {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function firstOwnPayloadValue(payload: JsonRecord, keys: readonly string[]): unknown | undefined {
   for (const key of keys) {
     if (Object.prototype.hasOwnProperty.call(payload, key)) return payload[key];
@@ -228,11 +225,14 @@ function compactResultText(value: string): CompactValue & { value: string } {
   let projected = value;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const marker = `…[${omittedBytes} UTF-8 bytes omitted from compact result]…`;
-    const budget = Math.max(0, SESSION_EVENT_COMPACT_RESULT_TEXT_MAX_BYTES - utf8Bytes(marker));
+    const budget = Math.max(
+      0,
+      SESSION_EVENT_COMPACT_RESULT_TEXT_MAX_BYTES - utf8ByteLength(marker),
+    );
     const head = utf8PrefixForResult(value, Math.floor(budget * 0.7));
-    const tail = utf8SuffixForResult(value, budget - utf8Bytes(head));
+    const tail = utf8SuffixForResult(value, budget - utf8ByteLength(head));
     projected = `${head}${marker}${tail}`;
-    const nextOmitted = Math.max(0, originalBytes - utf8Bytes(head) - utf8Bytes(tail));
+    const nextOmitted = Math.max(0, originalBytes - utf8ByteLength(head) - utf8ByteLength(tail));
     if (nextOmitted === omittedBytes) break;
     omittedBytes = nextOmitted;
   }
@@ -324,10 +324,6 @@ function compactResultStatus(
   return "unknown";
 }
 
-export function utf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
-
 export function utf8PrefixForResult(value: string, maxBytes: number): string {
   let bytes = 0;
   let index = 0;
@@ -335,7 +331,7 @@ export function utf8PrefixForResult(value: string, maxBytes: number): string {
     const codePoint = value.codePointAt(index);
     if (codePoint === undefined) break;
     const character = String.fromCodePoint(codePoint);
-    const next = utf8Bytes(character);
+    const next = utf8ByteLength(character);
     if (bytes + next > maxBytes) break;
     bytes += next;
     index += character.length;
@@ -352,7 +348,7 @@ export function utf8SuffixForResult(value: string, maxBytes: number): string {
         ? 2
         : 1;
     const character = value.slice(index - width, index);
-    const next = utf8Bytes(character);
+    const next = utf8ByteLength(character);
     if (bytes + next > maxBytes) break;
     bytes += next;
     index -= width;

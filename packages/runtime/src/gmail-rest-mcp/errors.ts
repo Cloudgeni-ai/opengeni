@@ -24,14 +24,6 @@ export function gmailProviderReason(payload: unknown): string | undefined {
   return typeof reason === "string" ? reason : undefined;
 }
 
-export function gmailRetryAfter(value: string | null): number | undefined {
-  if (!value) return undefined;
-  const milliseconds = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
-  return Number.isFinite(milliseconds) && milliseconds >= 0
-    ? Math.min(milliseconds, 86_400_000)
-    : undefined;
-}
-
 export function gmailProviderError(status: number, payload: unknown): string {
   const reason = gmailProviderReason(payload);
   const explanation =

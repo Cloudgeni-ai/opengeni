@@ -4,6 +4,8 @@
  * parity tests keep it aligned with `session-usage-limits.ts`.
  */
 
+import { recordOrNull } from "./values";
+
 /** `turn.completed.segmentLimit` for a stop caused by a task usage limit. */
 export const SESSION_USAGE_LIMIT_SEGMENT = "session_usage_limit" as const;
 /** `SessionGoal.pausedReason` for a goal paused by a task usage limit. */
@@ -22,12 +24,6 @@ export type ParsedSessionUsageLimitReachedRefusal = {
   usedMicros: number;
   message: string;
 };
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 function micros(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max;
@@ -52,11 +48,11 @@ function boundedMessage(value: string): string {
 export function parseSessionUsageLimitReachedRefusal(
   value: unknown,
 ): ParsedSessionUsageLimitReachedRefusal | null {
-  const outer = record(value);
+  const outer = recordOrNull(value);
   if (!outer) return null;
-  const source = record(outer.sessionUsageLimit) ?? outer;
+  const source = recordOrNull(outer.sessionUsageLimit) ?? outer;
   if (source.code !== "session_usage_limit_reached") return null;
-  const fields = record(source.details) ?? source;
+  const fields = recordOrNull(source.details) ?? source;
   if (
     fields.basis !== BASIS ||
     typeof fields.rootSessionId !== "string" ||

@@ -1,5 +1,5 @@
 import type { Context } from "@temporalio/activity";
-import { currentActivityContext } from "./streaming";
+import { currentActivityContext } from "./activity-context";
 
 /**
  * How often a long maintenance activity reports that it is alive: a third of

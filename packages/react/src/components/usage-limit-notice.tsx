@@ -12,6 +12,7 @@ import {
 } from "../usage/allowance-copy";
 import { summarizeUsage, usagePercentLabel, type UsageSummary } from "../usage/summary";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { readDismissed } from "./usage-limit-dismissal";
 
 export type UsageLimitNoticeLabels = AllowanceLabels & {
   /** "You've used 85% of your usage limit." */
@@ -96,15 +97,6 @@ function LoadingNotice({
   Pick<UsageLimitNoticeProps, "client" | "workspaceId" | "period" | "refreshKey">) {
   const { summary } = useUsage({ client, workspaceId, period, refreshKey });
   return <UsageLimitNoticeView {...view} summary={summary} />;
-}
-
-function readDismissed(key: string | null): boolean {
-  if (!key || typeof sessionStorage === "undefined") return false;
-  try {
-    return sessionStorage.getItem(key) === "1";
-  } catch {
-    return false;
-  }
 }
 
 /** Presentational notice for a summary you computed (`summarizeUsage`). */

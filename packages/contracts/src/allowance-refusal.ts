@@ -1,12 +1,7 @@
 import type { AllowanceExhaustedRefusal } from "./usage-allowances";
+import { recordOrNull } from "./values";
 
 const MESSAGE_MAX_UTF8_BYTES = 1_024;
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 /** Mirror the canonical offset datetime's calendar/time bounds without loading
  * the schema runtime into synchronous browser/React Native session projection.
@@ -32,9 +27,9 @@ function resetTimestamp(value: unknown): value is string | null {
  * LimitDecision's allowed:false and transport/SQL diagnostics never cross out.
  */
 export function parseAllowanceExhaustedRefusal(value: unknown): AllowanceExhaustedRefusal | null {
-  const source = record(value);
+  const source = recordOrNull(value);
   if (source?.code !== "allowance_exhausted") return null;
-  const fields = record(source.details) ?? source;
+  const fields = recordOrNull(source.details) ?? source;
   const scope = fields.scope;
   const subjectId = scope === "member" ? fields.subjectId : undefined;
   if (

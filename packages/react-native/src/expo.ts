@@ -29,6 +29,8 @@ import {
   type NativeVoiceRecorder,
   type NativeVoiceRecording,
 } from "./voice-input";
+import { bytesToHexText } from "@opengeni/contracts/values";
+import { bytesFromBase64 } from "./base64";
 
 export { createExpoCallAdapter, parseNativeCallEvent } from "./realtime/expo-call";
 
@@ -36,17 +38,6 @@ function lifecycleState(value: string | null | undefined): NativeLifecycleState 
   if (value === "active") return "active";
   if (value === "background") return "background";
   return "inactive";
-}
-
-function bytesToHex(bytes: Uint8Array): string {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function base64ToBytes(base64: string): Uint8Array {
-  const binary = globalThis.atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return bytes;
 }
 
 function fallbackFilename(uri: string, contentType: string): string {
@@ -151,7 +142,7 @@ export const expoCryptoAdapter: OpenGeniReactNativeAdapters["crypto"] = {
         ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
         : Uint8Array.from(bytes);
     const digest = await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, digestInput);
-    return bytesToHex(new Uint8Array(digest));
+    return bytesToHexText(new Uint8Array(digest));
   },
 };
 
@@ -202,7 +193,7 @@ export const expoFileAdapter: OpenGeniReactNativeAdapters["files"] = {
   },
   // Expo FileSystem's iOS `bytes()` requests write authority that read-only photo-picker
   // exports do not grant; `base64()` uses read authority, so decode once here.
-  readBytes: async (source) => base64ToBytes(await new File(source.uri).base64()),
+  readBytes: async (source) => bytesFromBase64(await new File(source.uri).base64()),
   uploadSource: (source, onProgress) => expoFileUploadSource(new File(source.uri), onProgress),
 };
 

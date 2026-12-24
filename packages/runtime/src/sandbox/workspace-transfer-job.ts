@@ -61,6 +61,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { shellQuote } from "@opengeni/contracts/values";
 
 export const WORKSPACE_TRANSFER_ROOT = "/tmp/opengeni-private/workspace-transfers";
 /** How often a running job renews its heartbeat. */
@@ -81,10 +82,6 @@ export type WorkspaceTransferState =
   | { kind: "running"; transferredBytes: number }
   | { kind: "lost" }
   | { kind: "done"; exitCode: number; stdout: string };
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
 
 /** The job directory of one operation. `key` is a UUID (or other
  * `[0-9a-f-]` identifier) chosen by the caller. */

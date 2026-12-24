@@ -4,7 +4,6 @@ import { ApplicationFailure } from "@temporalio/activity";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
 import { waitFor } from "@opengeni/testing/process";
-import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
 import {
   CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES,
   createTurnWorkerTuner,
@@ -46,6 +45,7 @@ import {
   type PostgresJobClient,
   type PostgresTestWorkerOptions,
 } from "./helpers/orchestrator";
+import { currentActivityContext } from "../../apps/worker/src/activities/activity-context";
 
 // An ungraceful worker death cannot be faked by throwing a TimeoutFailure
 // from the activity (the worker coerces thrown activity errors into

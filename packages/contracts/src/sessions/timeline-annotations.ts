@@ -1,6 +1,7 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
 import { defineSchema } from "../define-schema";
+import { utf8ByteLength } from "../values";
 
 export const TIMELINE_ANNOTATION_QUOTE_MAX_BYTES = 16 * 1024;
 
@@ -24,13 +25,9 @@ export const TimelineAnnotationSourceEventType = /* @__PURE__ */ defineSchema(()
 
 export type TimelineAnnotationSourceEventType = z.infer<typeof TimelineAnnotationSourceEventType>;
 
-function timelineAnnotationUtf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
-
 function timelineAnnotationBoundedText(maxBytes: number, label: string) {
   return primitives.string.superRefine((value, ctx) => {
-    if (timelineAnnotationUtf8Bytes(value) > maxBytes) {
+    if (utf8ByteLength(value) > maxBytes) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: `${label} must be at most ${maxBytes} UTF-8 bytes`,
@@ -158,7 +155,7 @@ function timelineAnnotationArray<T extends z.ZodTypeAny>(item: T) {
       }
       if (typeof id === "string") ids.add(id);
     }
-    if (timelineAnnotationUtf8Bytes(JSON.stringify(annotations)) > TIMELINE_ANNOTATIONS_MAX_BYTES) {
+    if (utf8ByteLength(JSON.stringify(annotations)) > TIMELINE_ANNOTATIONS_MAX_BYTES) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: `annotations must be at most ${TIMELINE_ANNOTATIONS_MAX_BYTES} UTF-8 bytes`,

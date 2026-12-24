@@ -12,6 +12,7 @@ import {
   useEmbeddedInterventions,
 } from "../session-context";
 import { useInteractionInvalidation } from "./use-interaction-invalidation";
+import { asError } from "@opengeni/contracts/values";
 
 export type UseInteractionInterventionsOptions = EmbeddedInterventionClientOverride<ChatClient> & {
   enabled?: boolean | undefined;
@@ -234,10 +235,6 @@ function sortInterventions(
   return [...interventions].sort(
     (left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
   );
-}
-
-function asError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
 }
 
 export type InteractionInterventionsClient = EmbeddedInterventionClientLike<ChatClient>;

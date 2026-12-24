@@ -10,7 +10,6 @@ import {
   VAULT_CREDENTIAL_SOURCE,
   credentialHeaderReferences,
   credentialHeadersHaveSecretReferences,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   AdvanceConnectRequest,
@@ -69,6 +68,7 @@ import {
 import { assertAgentPreparedConnect, connectRequestActor } from "../../prepared-mcp-actor";
 import { resolveForRoute, validatedIntegrationInstallInput } from "../api-integrations";
 import { vaultProviderRegistryFor } from "../vault-providers";
+import { stableJson } from "@opengeni/contracts/values";
 
 export function registerAdvanceConnectAttemptRoute(app: Hono, deps: ApiRouteDeps): void {
   const transport = createPinnedIntegrationTransport({

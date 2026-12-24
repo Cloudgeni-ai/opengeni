@@ -64,7 +64,6 @@ import {
   estimateTextTokens,
   jsonSerializedLength,
   jsonSerializedUtf8ByteLength,
-  utf8ByteLength,
 } from "../src/compaction/json-size";
 import {
   compactionReplacementFingerprint,
@@ -87,6 +86,7 @@ import {
   MODEL_ATTACHMENT_REFS_FIELD,
 } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
+import { utf8Bytes } from "../src/digests";
 
 function user(text: string): CompactionItem {
   return { type: "message", role: "user", content: text };
@@ -224,7 +224,7 @@ describe("non-materializing plain JSON length", () => {
       // TextEncoder and Bun 1.4's corrected Buffer.byteLength implementation
       // follow the same replacement contract for lone UTF-16 surrogates.
       const encodedLength = new TextEncoder().encode(value).length;
-      expect(utf8ByteLength(value)).toBe(encodedLength);
+      expect(utf8Bytes(value)).toBe(encodedLength);
       expect(estimateSerializedValueTokens(value)).toBe(estimateTextTokens(value));
     }
 

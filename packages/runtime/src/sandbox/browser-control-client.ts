@@ -5,7 +5,7 @@ import {
   ComputerSessionCapabilities,
   ComputerTarget,
 } from "@opengeni/contracts";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, shellQuote } from "@opengeni/contracts/values";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { BrowserControlSessionClient } from "./browser-control-client/browser-session";
@@ -47,7 +47,6 @@ import {
   writePrivateFile,
 } from "./browser-control-client/private-files";
 import { BrowserControlRequests, nativeControllerKey } from "./browser-control-client/requests";
-import { shellQuote } from "./browser-control-client/shell";
 import {
   type BrowserControlPlacementSession,
   type BrowserViewGrant,

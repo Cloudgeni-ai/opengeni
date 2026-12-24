@@ -56,10 +56,6 @@ export function sendDraftBasis(
 /** How long reading a chat's draft waits for such a save before reading anyway. */
 export const LEFT_DRAFT_SAVE_WAIT_MS = 3_000;
 
-export function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 export type UnsavedComposerDraft = {
   client: Pick<ReturnType<typeof useEmbeddedSession>["client"], "saveComposerDraft">;
   workspaceId: string;

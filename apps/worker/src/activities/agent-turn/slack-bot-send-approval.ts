@@ -60,7 +60,7 @@ export type PreparedSlackBotMessageFacts = {
 
 const FACT_VALUE_LIMIT = 256;
 
-function factValue(value: string): string {
+export function factValue(value: string): string {
   if (value.length <= FACT_VALUE_LIMIT) return value;
   let cut = "";
   for (const point of value) {

@@ -3,7 +3,7 @@ import {
   type OAuthProviderProfile,
   builtInOAuthProfileFor,
 } from "../oauth-profiles";
-import { uniqueStrings } from "./types";
+import { uniqueStrings } from "@opengeni/contracts/values";
 
 function chooseAuthorizeScopes(
   requested: string[] | undefined,

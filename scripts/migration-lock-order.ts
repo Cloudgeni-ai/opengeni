@@ -22,6 +22,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { splitStatements, stripComments, stripRoutineBodies } from "./migration-rls-backfills";
+import { stripStringLiterals } from "./lib/sql-text";
 
 export { MIGRATIONS_DIR } from "./migration-rls-backfills";
 
@@ -40,11 +41,6 @@ const DO_BLOCK = /^DO\b/i;
 const DYNAMIC_TABLE_LOCK = /\b(?:ALTER\s+TABLE|LOCK\s+TABLE)\b/i;
 // Blocking acquisitions only: `pg_try_advisory_*` has no word boundary here.
 const ADVISORY_LOCK = /\bpg_advisory_(?:xact_)?lock(?:_shared)?\s*\(/i;
-
-/** Blank single-quoted literals: SQL text inside a string is not executed here. */
-function stripStringLiterals(text: string): string {
-  return text.replace(/'(?:[^']|'')*'/g, "''");
-}
 
 function executableText(statement: string): string {
   return stripStringLiterals(stripComments(stripRoutineBodies(statement))).trim();

@@ -4,8 +4,8 @@ import { cn } from "../../lib/cn";
 import { useOpenGeniText } from "../../messages/runtime";
 import { ComposerTip } from "../attachment-chips";
 import { ComposerSendPresenceContext, useComposerController } from "./context";
-import { mergeRefs } from "./input";
 import { type ComposerSendButtonProps, stopPresence } from "./run-controls";
+import { mergeRefs } from "../../lib/refs";
 
 export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>(
   function ComposerSendButton(

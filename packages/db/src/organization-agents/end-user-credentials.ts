@@ -4,7 +4,7 @@ import { type Database, rawRows, withRlsContext } from "../database";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "../environment-crypto";
 import { nestedPostgresSqlState } from "../persistence-errors";
 import { type OrgAgentActor, OrgAgentError } from "./errors";
-import { audit, iso, isoOrNull } from "./scope";
+import { audit, isoOrNull } from "./scope";
 import {
   type EndUserToolCredentialMaterial,
   type ToolServerRow,
@@ -12,6 +12,7 @@ import {
   selectToolServer,
   toolServerNotFound,
 } from "./tool-servers";
+import { isoFromColumn } from "../column-values";
 
 export function encodeEndUserToolCredentialMaterial(
   key: Uint8Array | null,
@@ -43,7 +44,7 @@ function mapCredential(toolServerKey: string, row: CredentialRow): EndUserToolCr
     kind: row.kind,
     expiresAt: isoOrNull(row.expires_at),
     refreshFailedAt: isoOrNull(row.refresh_failed_at),
-    updatedAt: iso(row.updated_at),
+    updatedAt: isoFromColumn(row.updated_at),
     lastUsedAt: isoOrNull(row.last_used_at),
   };
 }

@@ -6,10 +6,6 @@ import {
 } from "../../lib/composer-footer-signals";
 import { useComposerController } from "./context";
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
 export type ComposerFooterProps = ComponentPropsWithoutRef<"div">;
 
 export const Footer = forwardRef<HTMLDivElement, ComposerFooterProps>(function ComposerFooter(

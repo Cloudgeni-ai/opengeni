@@ -1,9 +1,4 @@
-import {
-  AppSyncDefinition,
-  stableJson,
-  type AccessGrant,
-  type AppPackageSync,
-} from "@opengeni/contracts";
+import { AppSyncDefinition, type AccessGrant, type AppPackageSync } from "@opengeni/contracts";
 import { hasPermission, type ApiRouteDeps } from "@opengeni/core";
 import { syncName, type AppSyncHooks, type AppSyncUpgradePlan } from "../app-packages/syncs";
 import { issueSummary, withSharedUnionIssues } from "../http/union-issues";
@@ -14,6 +9,7 @@ import {
   listAppSyncs,
   updateAppSync,
 } from "./manage";
+import { stableJson } from "@opengeni/contracts/values";
 
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message.slice(0, 500) : "Unknown error";

@@ -11,10 +11,6 @@ export function BrowserNotice(props: { icon: ReactNode; text: string }) {
   );
 }
 
-export function isLiveBrowser(session: BrowserSession): boolean {
-  return !["ending", "ended", "failed", "lost"].includes(session.lifecycle);
-}
-
 export function attachedChromeGenerationLoss(
   sessions: readonly BrowserSession[],
 ): { deviceId: string } | null {
@@ -25,21 +21,6 @@ export function attachedChromeGenerationLoss(
       session.placement.kind === "attached_device",
   );
   return lost?.placement.kind === "attached_device" ? { deviceId: lost.placement.deviceId } : null;
-}
-
-export function isAttachedChromeGenerationLossError(error: Error | null): boolean {
-  if (!error) return false;
-  return /placement instance changed|controller authority changed/i.test(error.message);
-}
-
-export function countInterventions(
-  interventions: readonly InteractionIntervention[],
-): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const intervention of interventions) {
-    counts.set(intervention.resourceId, (counts.get(intervention.resourceId) ?? 0) + 1);
-  }
-  return counts;
 }
 
 export function interventionTitle(t: OpenGeniText, intervention: InteractionIntervention): string {

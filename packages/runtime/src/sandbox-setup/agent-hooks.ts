@@ -27,8 +27,8 @@ import {
   runSandboxLifecycleCommand,
 } from "./lifecycle-hooks";
 import { runRigSetupHook } from "./rig-setup";
-import { shellQuote } from "./shell-quote";
 import { managedShellToolsBackend, runManagedShellToolsHook } from "./shell-tools";
+import { shellQuote } from "@opengeni/contracts/values";
 
 export function sandboxRepositoryCloneHooksForAgent(
   agent: Agent<any, any>,

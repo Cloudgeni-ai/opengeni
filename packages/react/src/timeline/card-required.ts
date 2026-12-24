@@ -1,3 +1,5 @@
+import { recordOrNull } from "@opengeni/contracts/values";
+
 /**
  * A tool the agent called was refused because the organization has no
  * verified card: its result's error carries this code (see
@@ -10,14 +12,8 @@ const SANDBOX_CARD_REQUIRED_CODE = "sandbox_card_required";
 /** Tool outputs larger than this are never an error result worth parsing. */
 const MAX_PARSED_TEXT = 8_192;
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function errorCode(value: unknown): unknown {
-  return record(record(value)?.error)?.code;
+  return recordOrNull(recordOrNull(value)?.error)?.code;
 }
 
 function parsed(text: unknown): unknown {
@@ -33,12 +29,12 @@ function parsed(text: unknown): unknown {
 /** True when a tool output is the refusal for a missing verified card. */
 export function cardRequiredFromToolOutput(output: unknown): boolean {
   if (typeof output === "string") return errorCode(parsed(output)) === SANDBOX_CARD_REQUIRED_CODE;
-  const result = record(output);
+  const result = recordOrNull(output);
   if (!result) return false;
   if (errorCode(result) === SANDBOX_CARD_REQUIRED_CODE) return true;
   if (errorCode(result.structuredContent) === SANDBOX_CARD_REQUIRED_CODE) return true;
   const content = Array.isArray(result.content) ? result.content : [];
   return content.some(
-    (part) => errorCode(parsed(record(part)?.text)) === SANDBOX_CARD_REQUIRED_CODE,
+    (part) => errorCode(parsed(recordOrNull(part)?.text)) === SANDBOX_CARD_REQUIRED_CODE,
   );
 }

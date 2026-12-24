@@ -31,10 +31,6 @@ export function tool<T extends z.ZodType>(spec: {
 
 /* ---------------------------------------------------------------- helpers */
 
-export function json(value: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value) }] };
-}
-
 export function failure(message: string, details?: Record<string, unknown>): CallToolResult {
   return {
     content: [

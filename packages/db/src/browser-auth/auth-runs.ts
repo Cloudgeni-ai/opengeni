@@ -40,9 +40,9 @@ import {
   loadOperation,
   lockOperation,
   operationDigest,
-  postgresConstraint,
 } from "./operations";
 import { getSiteAuthConnectionRow, siteAuthConnectionFromRow } from "./site-connections";
+import { postgresConstraint } from "../browser-sessions/rows";
 
 export function authRunFromRow(row: AuthRunRow): AuthRunValue {
   return AuthRun.parse({

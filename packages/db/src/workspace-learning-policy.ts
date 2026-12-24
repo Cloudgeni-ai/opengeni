@@ -10,6 +10,7 @@ import { asc, desc, eq } from "drizzle-orm";
 import type { Database } from "./database";
 import { withRlsContext } from "./database";
 import * as schema from "./schema";
+import { isoTimestamp } from "./column-values";
 
 export class WorkspaceLearningPolicyConflictError extends Error {
   readonly name = "WorkspaceLearningPolicyConflictError";
@@ -48,10 +49,6 @@ export class WorkspaceLearningPolicyAuthorityError extends Error {
 type RevisionRow = typeof schema.workspaceLearningPolicyRevisions.$inferSelect;
 type HeadRow = typeof schema.workspaceLearningPolicyHeads.$inferSelect;
 type EventRow = typeof schema.workspaceLearningPolicyActivationEvents.$inferSelect;
-function iso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
-
 function revisionIdentity(row: RevisionRow) {
   return { id: row.id, revision: row.revision, policyHash: row.policyHash };
 }
@@ -66,7 +63,7 @@ function revisionFromRow(row: RevisionRow): WorkspaceLearningPolicyRevision {
     sourceOverrides: canonicalizeWorkspaceLearningSourceOverrides(row.sourceOverrides),
     supersedesRevisionId: row.supersedesRevisionId,
     createdBySubjectId: row.createdBySubjectId,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 
@@ -78,7 +75,7 @@ function headFromRow(row: HeadRow): WorkspaceLearningPolicyHead {
     revision: row.revision,
     policyHash: row.policyHash,
     activationVersion: row.activationVersion,
-    activatedAt: iso(row.activatedAt),
+    activatedAt: isoTimestamp(row.activatedAt),
   };
 }
 
@@ -105,7 +102,7 @@ function eventFromRow(row: EventRow): WorkspaceLearningPolicyActivationEvent {
     },
     actorSubjectId: row.actorSubjectId,
     reason: row.reason,
-    createdAt: iso(row.createdAt),
+    createdAt: isoTimestamp(row.createdAt),
   };
 }
 

@@ -23,7 +23,6 @@ import {
   slackNoAccessToAgentText,
   slackUnknownAgentText,
 } from "../slack-agents";
-import { escapeSlackMrkdwn } from "../slack-app-home";
 import { type OpenGeniSlackBotClient } from "../slack-bot/client";
 import { type SlackMessageBlock } from "../slack-bot/messages";
 import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
@@ -50,6 +49,7 @@ import { SlackInteractionPermanentError } from "./errors";
 import { linkUrl, slackWorkspaceUrl } from "./links";
 import { deterministicUuid } from "../../deterministic-uuid";
 import { SLACK_INTERACTION_BOT_SUBJECT_ID, boundedOutput } from "./text";
+import { escapeXmlText } from "@opengeni/contracts/values";
 
 /**
  * Gather the durable facts the routing decision needs, then decide.
@@ -658,7 +658,7 @@ export async function handleSlackRouteChoice(
   if (chosenAgent) {
     await replaceCard(
       "answered",
-      `*${escapeSlackMrkdwn(chosenAgent.name)}* answers in <#${prompt.slackChannelId}> from now on. You can change this in Opengeni under Capabilities, then Slack.`,
+      `*${escapeXmlText(chosenAgent.name)}* answers in <#${prompt.slackChannelId}> from now on. You can change this in Opengeni under Capabilities, then Slack.`,
     );
     return;
   }

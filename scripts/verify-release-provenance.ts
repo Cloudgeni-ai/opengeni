@@ -12,6 +12,7 @@ import {
   type TrustedReleaseArtifact,
 } from "./release-provenance";
 import { fetchGitHubRead } from "./github-read-retry";
+import { requireString, requirePositiveInteger } from "./lib/strict-values";
 
 type GitHubRun = {
   id?: unknown;
@@ -115,23 +116,23 @@ export async function verifyReleaseProvenance(input: {
   api: ReleaseProvenanceApi;
   now?: number;
 }): Promise<VerifiedReleaseProvenance> {
-  const requestedRunId = positiveInteger(input.runId, "requested workflow run id");
+  const requestedRunId = requirePositiveInteger(input.runId, "requested workflow run id");
   const run = asRecord<GitHubRun>(
     await input.api.get(`/repos/${RELEASE_REPOSITORY}/actions/runs/${requestedRunId}`),
   );
-  const runId = positiveInteger(run.id, "workflow run id");
+  const runId = requirePositiveInteger(run.id, "workflow run id");
   if (runId !== requestedRunId)
     throw new Error("workflow run response ID does not match the requested run");
   if (run.status !== "completed") throw new Error("release producer workflow is not completed");
-  const headRepository = string(
+  const headRepository = requireString(
     (run.head_repository as { full_name?: unknown } | undefined)?.full_name,
     "workflow head repository",
   );
   if (headRepository !== RELEASE_REPOSITORY) {
     throw new Error("release producer head repository is not the trusted repository");
   }
-  const headBranch = string(run.head_branch, "workflow controller ref");
-  const runHeadSha = string(run.head_sha, "workflow run head SHA");
+  const headBranch = requireString(run.head_branch, "workflow controller ref");
+  const runHeadSha = requireString(run.head_sha, "workflow run head SHA");
   if (!sourceShaPattern.test(runHeadSha)) {
     throw new Error("workflow run head SHA must be a full lowercase SHA");
   }
@@ -159,7 +160,7 @@ export async function verifyReleaseProvenance(input: {
       input.kind === "candidate"
         ? {
             runId,
-            runAttempt: positiveInteger(run.run_attempt, "workflow run attempt"),
+            runAttempt: requirePositiveInteger(run.run_attempt, "workflow run attempt"),
           }
         : undefined,
     );
@@ -180,8 +181,8 @@ export async function verifyReleaseProvenance(input: {
   const sourceCommit = asRecord<GitHubCommit>(
     await input.api.get(`/repos/${RELEASE_REPOSITORY}/commits/${input.sourceSha}`),
   );
-  const sourceTreeSha = string(sourceCommit.commit?.tree?.sha, "source tree SHA");
-  const commitSha = string(sourceCommit.sha, "source commit SHA");
+  const sourceTreeSha = requireString(sourceCommit.commit?.tree?.sha, "source tree SHA");
+  const commitSha = requireString(sourceCommit.sha, "source commit SHA");
   if (commitSha !== input.sourceSha)
     throw new Error("source commit response does not match the requested source SHA");
 
@@ -191,14 +192,14 @@ export async function verifyReleaseProvenance(input: {
     runAttempt: run.run_attempt as number,
     sourceSha: input.sourceSha,
     sourceTreeSha,
-    repository: string(
+    repository: requireString(
       (run.repository as { full_name?: unknown } | undefined)?.full_name,
       "run repository",
     ),
-    workflowPath: string(run.path, "workflow path"),
-    event: string(run.event, "workflow event"),
-    conclusion: string(run.conclusion, "workflow conclusion"),
-    runUrl: string(run.html_url, "workflow run URL"),
+    workflowPath: requireString(run.path, "workflow path"),
+    event: requireString(run.event, "workflow event"),
+    conclusion: requireString(run.conclusion, "workflow conclusion"),
+    runUrl: requireString(run.html_url, "workflow run URL"),
   });
 
   const artifactsResponse = asRecord<{ artifacts?: unknown }>(
@@ -223,7 +224,7 @@ export async function verifyReleaseProvenance(input: {
   }
   const artifact = matches[0]!;
   const artifactRunId = artifact.workflow_run?.id ?? artifact.workflow_run?.run_id;
-  if (positiveInteger(artifactRunId, "artifact workflow run id") !== runId) {
+  if (requirePositiveInteger(artifactRunId, "artifact workflow run id") !== runId) {
     throw new Error("release artifact is not owned by the selected workflow run");
   }
   return {
@@ -239,10 +240,10 @@ export async function verifyReleaseProvenance(input: {
       runId,
       runAttempt: producer.runAttempt,
       artifact: {
-        id: positiveInteger(artifact.id, "artifact id"),
-        name: string(artifact.name, "artifact name"),
-        digest: string(artifact.digest, "artifact digest"),
-        expires_at: string(artifact.expires_at, "artifact expiry"),
+        id: requirePositiveInteger(artifact.id, "artifact id"),
+        name: requireString(artifact.name, "artifact name"),
+        digest: requireString(artifact.digest, "artifact digest"),
+        expires_at: requireString(artifact.expires_at, "artifact expiry"),
       },
       now: input.now,
     }),
@@ -370,17 +371,6 @@ function asRecord<T>(value: unknown): T & Record<string, unknown> {
   return value as T & Record<string, unknown>;
 }
 
-function string(value: unknown, label: string): string {
-  if (typeof value !== "string" || value.length === 0) throw new Error(`${label} is missing`);
-  return value;
-}
-
-function positiveInteger(value: unknown, label: string): number {
-  const number = typeof value === "number" ? value : Number(value);
-  if (!Number.isSafeInteger(number) || number <= 0) throw new Error(`${label} is invalid`);
-  return number;
-}
-
 async function verifyRetainedController(
   api: ReleaseProvenanceApi,
   controllerSha: string,
@@ -404,10 +394,13 @@ async function verifyRetainedController(
   }
 
   const release = asRecord<GitHubRelease>(releaseValue);
-  const releaseId = positiveInteger(release.id, "controller immutable release id");
+  const releaseId = requirePositiveInteger(release.id, "controller immutable release id");
   const expectedReleaseName = `${releaseControllerReleaseNamePrefix}${controllerSha}`;
   const expectedReleaseUrl = `https://github.com/${RELEASE_REPOSITORY}/releases/tag/${tagName}`;
-  const publishedAt = string(release.published_at, "controller immutable release publication time");
+  const publishedAt = requireString(
+    release.published_at,
+    "controller immutable release publication time",
+  );
   if (!Number.isFinite(Date.parse(publishedAt))) {
     throw new Error("controller immutable release publication time is invalid");
   }
@@ -436,7 +429,9 @@ async function verifyRetainedController(
     const records = Array.isArray(jobs.jobs)
       ? jobs.jobs.map((value) => asRecord<GitHubJob>(value))
       : [];
-    if (positiveInteger(jobs.total_count, "candidate workflow job count") !== records.length) {
+    if (
+      requirePositiveInteger(jobs.total_count, "candidate workflow job count") !== records.length
+    ) {
       throw new Error("candidate workflow job listing is incomplete");
     }
     const admissionJobs = records.filter((job) => job.name === candidateAdmissionJobName);
@@ -444,7 +439,7 @@ async function verifyRetainedController(
       throw new Error("candidate workflow does not contain exactly one controller admission job");
     }
     const record = admissionJobs[0]!;
-    const admissionId = positiveInteger(record.id, "candidate controller admission job id");
+    const admissionId = requirePositiveInteger(record.id, "candidate controller admission job id");
     const expectedJobUrl = `https://github.com/${RELEASE_REPOSITORY}/actions/runs/${admission.runId}/job/${admissionId}`;
     if (
       record.status !== "completed" ||

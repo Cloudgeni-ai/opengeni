@@ -17,7 +17,8 @@ import {
   TRANSIENT_RECONNECT_INTERVAL_MS,
   TRANSIENT_RETRY_DELAYS_MS,
 } from "../lib/transient-retry";
-import { delay, LEFT_DRAFT_SAVE_WAIT_MS } from "./use-composer/left-drafts";
+import { LEFT_DRAFT_SAVE_WAIT_MS } from "./use-composer/left-drafts";
+import { asError, delay } from "@opengeni/contracts/values";
 
 export type NewSessionDraftEditable = Omit<SaveNewSessionDraftRequest, "expectedRevision">;
 
@@ -1136,8 +1137,4 @@ export function newSessionDraftConflictRevision(cause: unknown): number | undefi
   } catch {
     return undefined;
   }
-}
-
-function asError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
 }

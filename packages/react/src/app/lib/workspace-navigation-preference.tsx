@@ -1,6 +1,7 @@
 import type { AccessContext, Workspace } from "../types";
 
 import { authorizedWorkspaceFromList } from "./workspace-scope-context";
+import { browserStorage } from "../../lib/browser-storage";
 
 const WORKSPACE_NAVIGATION_PREFERENCE_VERSION = 1;
 const MAX_WORKSPACE_ID_LENGTH = 256;
@@ -151,13 +152,4 @@ function boundedWorkspaceId(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_WORKSPACE_ID_LENGTH
     ? value
     : null;
-}
-
-function browserStorage(): Storage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 }

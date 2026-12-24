@@ -11,12 +11,7 @@ import { markActionFailure } from "../../lib/transient-retry";
 import type { DraftLoading } from "./draft-loading";
 import type { DraftSaving } from "./draft-saving";
 import type { ComposerFields } from "./fields";
-import {
-  asError,
-  generateClientEventId,
-  replayOutcomeUnknown,
-  resolveSendExtras,
-} from "./send-input";
+import { generateClientEventId, replayOutcomeUnknown, resolveSendExtras } from "./send-input";
 import type { ComposerSettings } from "./settings";
 import { rejectsStopAction } from "./stored-operations";
 import type { UseComposerOptions } from "./types";
@@ -342,7 +337,7 @@ export function useSessionControls({
           targetKeyRef.current === ownedTargetKey &&
           targetGeneration.current === ownedGeneration
         ) {
-          setError(markActionFailure(asError(cause)));
+          setError(markActionFailure(normalizeError(cause)));
         }
       } finally {
         if (

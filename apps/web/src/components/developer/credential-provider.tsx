@@ -52,19 +52,19 @@ import type {
   ProviderTest,
 } from "./integrations-api";
 import {
-  actionFailed,
   dateLabel,
   displayUrl,
   ExternalLink,
   LoadFailure,
   Unavailable,
-  urlHost,
   useLoad,
   workspaceFilterLabel,
   type Load,
 } from "./shared";
 import { CodeSample, CREDENTIAL_PROVIDER_GUIDE_URL, EndpointTestResult } from "./test-result";
 import { WorkspaceFilterField, type RegistrationReach } from "./workspace-filter-field";
+import { actionFailed } from "../../lib/action-failed";
+import { urlHostOrText } from "@opengeni/contracts/values";
 
 type InheritedProvider = WorkspaceInheritedIntegrationsResponse["credentialProvider"];
 
@@ -590,7 +590,8 @@ export function CredentialProviderPage({
         ) : inherited ? (
           <DetailSection>
             <InlineHelp icon>
-              Runs here use this instead of your organization's provider ({urlHost(inherited.url)}
+              Runs here use this instead of your organization's provider (
+              {urlHostOrText(inherited.url)}
               ). Remove it to use the organization's again.
             </InlineHelp>
           </DetailSection>
@@ -608,7 +609,7 @@ export function CredentialProviderPage({
           organization
             ? "Shared workspaces without their own provider get no credentials from your product."
             : inherited
-              ? `New runs here use your organization's provider (${urlHost(inherited.url)}) again.`
+              ? `New runs here use your organization's provider (${urlHostOrText(inherited.url)}) again.`
               : "New runs in this workspace get no credentials from your product.",
           "Runs already going keep what they have until it expires.",
           "Its signing secret is deleted. This can't be undone.",
@@ -797,7 +798,7 @@ function ProviderForm({
         {!own && inherited ? (
           <Notice tone="muted">
             Runs here will use this endpoint instead of your organization's provider (
-            {urlHost(inherited.url)}).
+            {urlHostOrText(inherited.url)}).
           </Notice>
         ) : null}
         <Field

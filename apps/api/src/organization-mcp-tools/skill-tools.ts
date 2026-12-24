@@ -10,11 +10,11 @@ import {
   errorMessage,
   failure,
   inWorkspace,
-  json,
   stableUuid,
   tool,
 } from "./call-context";
 import { SkillsSyncInput, WorkspaceOnlyInput } from "./inputs";
+import { json } from "../organization-mcp/results";
 
 type SkillSummary = {
   id: string;

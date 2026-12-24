@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { BROWSER_STATE_ARTIFACT_CONTENT_TYPE } from "@opengeni/contracts";
+import { canonicalTimestamp } from "./state-download";
 
 export { BROWSER_STATE_ARTIFACT_CONTENT_TYPE } from "@opengeni/contracts";
 
@@ -129,15 +130,6 @@ export function validateUploadAuthority(
 
 function allowedHeader(name: string): boolean {
   return name === "content-type" || name === "x-ms-blob-type";
-}
-
-function canonicalTimestamp(value: string, label: string): Date {
-  if (typeof value !== "string") throw new Error(`${label} is invalid`);
-  const parsed = new Date(value);
-  if (!Number.isFinite(parsed.valueOf()) || parsed.toISOString() !== value) {
-    throw new Error(`${label} is invalid`);
-  }
-  return parsed;
 }
 
 function boundedTimeout(value: number): number {

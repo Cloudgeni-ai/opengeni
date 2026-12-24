@@ -4,6 +4,7 @@ import { AvailableHere } from "@/components/settings/available-here";
 import type { AvailableHereClient } from "@/components/settings/available-here-model";
 
 import { KitSection, StateCell, StatesGrid } from "../kit";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Available here: the real page against an in-memory client. "partial" fails
@@ -14,10 +15,6 @@ const WORKSPACE = "22222222-2222-4222-8222-222222222222";
 
 type Fixture = "ready" | "personal" | "loading" | "error" | "partial" | "member" | "empty";
 
-function wait(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function denied(): never {
   throw new OpenGeniApiError(403, '{"error":"missing permission"}');
 }
@@ -27,7 +24,7 @@ function useFixtureClient(fixture: Fixture): AvailableHereClient {
     const empty = fixture === "empty";
     async function settle() {
       if (fixture === "loading") await new Promise<never>(() => {});
-      await wait(250);
+      await delay(250);
       if (fixture === "error") throw new Error("The service didn't answer. Try again.");
     }
     const client = {

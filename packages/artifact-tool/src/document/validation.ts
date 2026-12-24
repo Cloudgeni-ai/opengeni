@@ -534,7 +534,7 @@ export function validateIsoDate(value: string): string {
   return value;
 }
 
-function normalizeHex(value: string): string {
+export function normalizeHex(value: string): string {
   if (!/^#?[0-9A-Fa-f]{6}$/.test(value)) throw new Error(`Invalid or unsafe color: ${value}`);
   return `#${value.replace(/^#/, "").toUpperCase()}`;
 }

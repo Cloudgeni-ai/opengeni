@@ -35,7 +35,7 @@ import {
   enqueueFailedChildOutboxForTurnTx,
   lockChildLifecycleOutboxWriteRowsTx,
 } from "./child-outbox";
-import { mapEvent } from "./event-rows";
+import { mapEvent, sessionEventPayloadRecord } from "./event-rows";
 import {
   RECOVERY_RETRY_METADATA_KEY,
   SANDBOX_LIFECYCLE_WAIT_METADATA_KEY,
@@ -56,7 +56,6 @@ import {
   recoveryTurnMetadata,
   sandboxLifecycleWaitFromTurnMetadata,
   sandboxSetupOutcomeUnknownFromTurnMetadata,
-  sessionEventPayloadRecord,
 } from "./turn-metadata";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
 

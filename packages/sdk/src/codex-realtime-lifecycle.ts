@@ -1,4 +1,5 @@
 import type { SessionEvent, SessionRealtimeModel } from "./types";
+import { recordOrNull, nonEmptyTextOrNull } from "@opengeni/contracts/values";
 
 export type SessionRealtimeLifecycleProjection =
   | {
@@ -49,13 +50,13 @@ export function projectSessionRealtimeLifecycle(
 ): SessionRealtimeLifecycleProjection | null {
   let projected: SessionRealtimeLifecycleProjection | null = null;
   for (const event of [...events].sort((left, right) => left.sequence - right.sequence)) {
-    const payload = recordValue(event.payload);
+    const payload = recordOrNull(event.payload);
     if (event.type === "session.realtime.started") {
-      const realtimeId = stringValue(payload?.realtimeId);
-      const operationId = stringValue(payload?.operationId);
+      const realtimeId = nonEmptyTextOrNull(payload?.realtimeId);
+      const operationId = nonEmptyTextOrNull(payload?.operationId);
       const version = positiveInteger(payload?.version);
       const connectionEpoch = positiveInteger(payload?.connectionEpoch);
-      const leaseExpiresAt = stringValue(payload?.leaseExpiresAt);
+      const leaseExpiresAt = nonEmptyTextOrNull(payload?.leaseExpiresAt);
       const model = realtimeModel(payload?.model);
       if (realtimeId && operationId && version && connectionEpoch && leaseExpiresAt && model) {
         projected = {
@@ -69,8 +70,8 @@ export function projectSessionRealtimeLifecycle(
         };
       }
     } else if (event.type === "session.realtime.ended") {
-      const realtimeId = stringValue(payload?.realtimeId);
-      const operationId = stringValue(payload?.operationId);
+      const realtimeId = nonEmptyTextOrNull(payload?.realtimeId);
+      const operationId = nonEmptyTextOrNull(payload?.operationId);
       const version = positiveInteger(payload?.version);
       const connectionEpoch = positiveInteger(payload?.connectionEpoch);
       const reason = endReason(payload?.reason);
@@ -91,16 +92,6 @@ export function projectSessionRealtimeLifecycle(
 
 function realtimeModel(value: unknown): SessionRealtimeModel | null {
   return isSessionRealtimeModel(value) ? value : null;
-}
-
-function recordValue(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 function positiveInteger(value: unknown): number | null {

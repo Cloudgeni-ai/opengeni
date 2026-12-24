@@ -17,7 +17,7 @@ export type QueuedGitHubWebhook = {
   attempts: number;
 };
 
-function pgCode(error: unknown): string | undefined {
+export function pgCode(error: unknown): string | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
     const code = (current as { code?: unknown }).code;

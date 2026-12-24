@@ -4,7 +4,6 @@ import {
   OPENGENI_PERSONAL_SLACK_MCP_URL,
   assertOrganizationIntegrationAllowed,
   desktopAppReturnUrl,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   BeginConnectRequest,
@@ -69,6 +68,7 @@ import { startSlackBotInstall } from "../../integrations/slack-install";
 import { startSocialOAuth } from "../../integrations/social-oauth";
 import { assertAgentPreparedConnect, connectRequestActor } from "../../prepared-mcp-actor";
 import { PERSONAL_OWNER_SETTINGS, requireConnectAuthorization } from "./authorization";
+import { stableJson } from "@opengeni/contracts/values";
 
 export function registerCreateConnectAttemptRoute(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/connect/attempts", async (c) => {

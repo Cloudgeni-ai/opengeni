@@ -15,7 +15,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Agent, run as runAgent, type Tool } from "@openai/agents";
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
-import { wrapChannelABoxWithRouting } from "@opengeni/core";
+import { wrapChannelABoxWithRouting, routingEnabled } from "@opengeni/core";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -74,7 +74,7 @@ import {
 import { swapActiveSandbox, type FleetContext } from "@opengeni/core";
 import { establishSelfhostedTurnSession } from "../src/sandbox-routing/selfhosted-session";
 import { wrapLazyTurnBoxWithRouting } from "../src/sandbox-routing/wrap-lazy-turn-box";
-import { wrapTurnBoxWithRouting, routingEnabled } from "../src/sandbox-routing/wrap-turn-box";
+import { wrapTurnBoxWithRouting } from "../src/sandbox-routing/wrap-turn-box";
 import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import { reconcileActiveSandboxPointer } from "../src/activities/agent-turn";
 import { postClaimDatabaseRecoveryFailure } from "../src/activities/agent-turn/errors/database";

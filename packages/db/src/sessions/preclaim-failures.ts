@@ -39,13 +39,13 @@ import {
   enqueueFailedChildOutboxWithoutTurnTx,
   lockChildLifecycleOutboxWriteRowsTx,
 } from "./child-outbox";
-import { mapEvent } from "./event-rows";
+import { mapEvent, sessionEventPayloadRecord } from "./event-rows";
 import {
   type SessionWorkTrigger,
   refusePendingUpdateInTransaction,
   selectQueuedSessionClaimBatch,
 } from "./system-update-batches";
-import { isPauseResponseTriggerOf, sessionEventPayloadRecord } from "./turn-metadata";
+import { isPauseResponseTriggerOf } from "./turn-metadata";
 import { isTerminalSessionTurnStatus } from "./turn-settlement";
 import type { RefusedSystemUpdate } from "./update-refusal";
 import { pendingSystemUpdateWakeClassesTx } from "./work-peek";

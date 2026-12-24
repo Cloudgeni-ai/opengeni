@@ -6,9 +6,7 @@
  * this to do the same.
  */
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import { isRecord } from "@opengeni/contracts/values";
 
 /** The event without the turn's credit usage (a copy only when it has one). */
 export function withoutTurnCreditUsage<T extends { payload?: unknown }>(event: T): T {

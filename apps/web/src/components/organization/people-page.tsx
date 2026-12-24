@@ -97,11 +97,11 @@ import {
   memberStatusLabel,
   ORGANIZATION_ROLE_LABELS,
   organizationRoleOptions,
-  withArticle,
   workspaceRoleLabel,
   workspaceRoleOptions,
   WORKSPACE_SEARCH_THRESHOLD,
 } from "./organization-people-model";
+import { withArticle } from "../../lib/with-article";
 
 /* ----------------------------------------------------------------------------
    Organization settings > Members: one list for everyone in the organization,

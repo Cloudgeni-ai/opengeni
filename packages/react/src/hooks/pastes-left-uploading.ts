@@ -1,3 +1,5 @@
+import { browserSessionStorage } from "../lib/browser-storage";
+
 // Pasted texts whose upload had not finished when their draft closed, by
 // client, workspace and draft. Held in page memory only until that draft opens
 // again, and only for the person signed in when they were kept. Two fences:
@@ -15,17 +17,9 @@ type KeptPaste = {
 const TOKEN_KEY = "opengeni.pastesLeftUploading";
 let kept = new WeakMap<object, Map<string, { token: string; pastes: KeptPaste[] }>>();
 
-function storage(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
-
 /** This tab's token for the signed-in person, or null where none can be kept. */
 export function pastesToken(create: boolean): string | null {
-  const store = storage();
+  const store = browserSessionStorage();
   if (!store) return null;
   try {
     const current = store.getItem(TOKEN_KEY);

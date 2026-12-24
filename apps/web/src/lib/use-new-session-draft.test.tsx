@@ -7,7 +7,6 @@ import type {
   OpenGeniClient,
   SaveNewSessionDraftRequest,
 } from "@opengeni/sdk";
-import { stableJson } from "@opengeni/contracts";
 import { OpenGeniApiError } from "@opengeni/sdk";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -38,6 +37,7 @@ import {
   useNewSessionDraft,
   type NewSessionDraftEditable,
 } from "@opengeni/react/app/lib/use-new-session-draft";
+import { stableJson } from "@opengeni/contracts/values";
 
 registerDom();
 

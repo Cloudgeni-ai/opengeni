@@ -2,6 +2,7 @@ import type {
   AttemptToolIdentity,
   AttemptToolResult as AttemptToolResultValue,
 } from "@opengeni/contracts";
+import { isRecord } from "@opengeni/contracts/values";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -167,8 +168,4 @@ function omittedSize(bytes: unknown): string {
 
 function seconds(milliseconds: unknown): string {
   return typeof milliseconds === "number" ? `${Math.round(milliseconds / 1000)} s` : "0 s";
-}
-
-function isRecord(value: unknown): value is JsonRecord {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

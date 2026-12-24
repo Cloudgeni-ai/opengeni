@@ -2,6 +2,7 @@ import type { EventActorKind, EventTypeDescriptor } from "@opengeni/contracts";
 import type { EventFieldKind } from "./event-data-shapes";
 import { oneLine, truncateText, type NormalizedEventInput } from "./normalize";
 import { WebhookBodyError, type WebhookAdapterReading } from "./webhook-adapters";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 /**
  * Slack Events API callbacks as automation events. The Slack app already
@@ -15,10 +16,6 @@ import { WebhookBodyError, type WebhookAdapterReading } from "./webhook-adapters
 const TEXT_MAX_CHARS = 1_500;
 
 type Json = Record<string, unknown>;
-
-function object(value: unknown): Json | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null;
-}
 
 function text(value: unknown, max = 256): string | null {
   return typeof value === "string" && value.length > 0 ? value.slice(0, max) : null;
@@ -63,15 +60,15 @@ function readEnvelope(body: Uint8Array): Envelope | { ignored: string } {
   } catch {
     throw new WebhookBodyError("The body is not JSON");
   }
-  const envelope = object(parsed);
+  const envelope = recordOrNull(parsed);
   if (!envelope) throw new WebhookBodyError("The body is not a JSON object");
   if (envelope.type !== "event_callback") return { ignored: "Not a Slack event" };
-  const event = object(envelope.event);
+  const event = recordOrNull(envelope.event);
   if (!event) throw new WebhookBodyError("The Slack callback has no event");
   const botUserIds = new Set<string>();
   if (Array.isArray(envelope.authorizations)) {
     for (const authorization of envelope.authorizations) {
-      const found = object(authorization);
+      const found = recordOrNull(authorization);
       const user = text(found?.user_id, 64);
       if (user && found?.is_bot === true) botUserIds.add(user);
     }
@@ -88,7 +85,7 @@ function readEnvelope(body: Uint8Array): Envelope | { ignored: string } {
 
 function actorKind(envelope: Envelope, message: Json): EventActorKind {
   const user = text(message.user, 64);
-  const appId = text(object(message.bot_profile)?.app_id, 64) ?? text(message.app_id, 64);
+  const appId = text(recordOrNull(message.bot_profile)?.app_id, 64) ?? text(message.app_id, 64);
   if ((appId && appId === envelope.appId) || (user && envelope.botUserIds.has(user))) {
     return "opengeni";
   }
@@ -137,8 +134,8 @@ function readMessage(envelope: Envelope): NormalizedEventInput | { ignored: stri
     url: channelUrl(envelope.teamId, channelId),
   };
   if (subtype === "message_changed") {
-    const message = object(event.message) ?? {};
-    const before = object(event.previous_message);
+    const message = recordOrNull(event.message) ?? {};
+    const before = recordOrNull(event.previous_message);
     if (typeof message.text === "string" && message.text === before?.text) {
       return { ignored: "Slack updated the message without changing its text" };
     }
@@ -153,7 +150,7 @@ function readMessage(envelope: Envelope): NormalizedEventInput | { ignored: stri
     };
   }
   if (subtype === "message_deleted") {
-    const before = object(event.previous_message) ?? {};
+    const before = recordOrNull(event.previous_message) ?? {};
     const ts = text(event.deleted_ts, 64) ?? text(before.ts, 64);
     return {
       ...base,
@@ -203,7 +200,7 @@ function readMessage(envelope: Envelope): NormalizedEventInput | { ignored: stri
 
 function readReaction(envelope: Envelope): NormalizedEventInput | { ignored: string } {
   const { event } = envelope;
-  const item = object(event.item) ?? {};
+  const item = recordOrNull(event.item) ?? {};
   const channelId = text(item.channel, 64);
   const kind = channelKind(null, channelId);
   if (kind === "direct") return { ignored: "Direct messages with Opengeni stay private" };

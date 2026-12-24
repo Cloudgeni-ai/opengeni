@@ -1,3 +1,6 @@
+import { shellQuote } from "@opengeni/contracts/values";
+import { positiveSafeInteger } from "./browser-control-client/value-checks";
+
 // Shell fragment that reads an exact number of stdin bytes into a file, bounded
 // in time. Commands that receive a private payload over a provider's stdin
 // channel use it, so a writer that stops or whose `writeStdin` fails never
@@ -84,17 +87,6 @@ export function boundedStdinReadToFile(input: {
     ].join("\n"),
     file,
   };
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
-}
-
-function positiveSafeInteger(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
-    throw new RangeError(`${label} is invalid`);
-  }
-  return value;
 }
 
 function nonNegativeSafeInteger(value: unknown, label: string): number {

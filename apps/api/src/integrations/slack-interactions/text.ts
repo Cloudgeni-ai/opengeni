@@ -8,6 +8,7 @@ import type {
 import type { ImportedSlackReactionImage } from "../../slack-reaction-files";
 import type { OpenGeniSlackBotClient } from "../slack-bot/client";
 import { slackTextAuthoredByInvoker } from "../slack-routing";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 export const MAX_SLACK_TEXT_CHARS = 3_500;
 
@@ -106,12 +107,6 @@ export function isDirectMessageShortcut(
   return entry.triggerKind === "message_shortcut" && entry.slackChannelId.startsWith("D");
 }
 
-export function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 export function boundedString(value: unknown, max: number): string | null {
   return typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= max
     ? value
@@ -130,6 +125,6 @@ export function boundedOutput(value: string, limit = MAX_SLACK_TEXT_CHARS) {
 }
 
 export function safePayloadText(payload: unknown, field: string) {
-  const value = record(payload)?.[field];
+  const value = recordOrNull(payload)?.[field];
   return typeof value === "string" ? boundedOutput(value) : "";
 }

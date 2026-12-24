@@ -1,11 +1,11 @@
 import {
   ArtifactBinaryReader,
   ArtifactBinaryWriter,
-  equalBytes,
   fnv1a64,
   positiveSafeInteger,
   strictUtf8,
 } from "./editable-artifact-binary";
+import { equalBytes } from "./values";
 
 export const EDITABLE_ARTIFACT_CAUSAL_FRONTIER_VERSION = 1 as const;
 /** Exact effective Rust OGACF001 bound (`MAX_INTENT_CAUSAL_ACTORS`). */

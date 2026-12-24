@@ -10,8 +10,8 @@ import type {
   EditableArtifactStoredReplica,
 } from "../types";
 import { MAX_IDENTIFIER_BYTES } from "./limits";
-import { compareCodeUnits } from "./ordering";
 import { boundedNonEmpty } from "./values";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 export function cloneSnapshot(
   snapshot: EditableArtifactSpreadsheetSnapshot,
@@ -100,19 +100,6 @@ export function cloneFrontier(
   return frontier.map((entry) => ({ ...entry }));
 }
 
-export function frontiersEqual(
-  left: readonly Readonly<{ replicaId: string; counter: number }>[],
-  right: readonly Readonly<{ replicaId: string; counter: number }>[],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every(
-      (entry, index) =>
-        entry.replicaId === right[index]?.replicaId && entry.counter === right[index]?.counter,
-    )
-  );
-}
-
 export function normalizeIdentifiers(values: readonly string[], label: string): readonly string[] {
   if (!Array.isArray(values)) throw new TypeError(`${label} must be an array`);
   if (values.length > 1_024) throw new RangeError(`${label} exceeds 1024 entries`);
@@ -126,8 +113,4 @@ export function normalizeIdentifiers(values: readonly string[], label: string): 
     }
   }
   return normalized;
-}
-
-export function identifiersEqual(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
 }

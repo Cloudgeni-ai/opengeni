@@ -1,4 +1,5 @@
 import { matchSiteOperation, type SiteOperation } from "./site-operations";
+import { recordOrNull } from "./values";
 
 const SITE_WORKSPACE_PREFIX = "/v1/workspaces/site-host";
 /** Site Data, Site SQL and server code routes under any published Site: `<prefix>/published-artifacts/<id>/data|files|sql|notify|server`. */
@@ -332,12 +333,6 @@ export const SITE_FRAME_SESSION_CREATE_FIELDS: readonly string[] = Object.freeze
   "timeZone",
 ]);
 
-function bodyRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 /** Absent, null, an empty list or an empty object asks for nothing. */
 function emptyBodyValue(value: unknown): boolean {
   if (value === undefined || value === null) return true;
@@ -372,7 +367,7 @@ export function siteFrameBodyRefusal(
   suffix: string,
   body: unknown,
 ): string | null {
-  const record = bodyRecord(body);
+  const record = recordOrNull(body);
   if (!record) return null;
   if (operationId === "sessions.create")
     return refusedField(record, SITE_FRAME_SESSION_CREATE_FIELDS);
@@ -387,7 +382,7 @@ export function siteFrameBodyRefusal(
   if (refused) return refused;
   if (operationId !== "sessions.send") return null;
   if (record.type !== "user.message") return "type";
-  const payload = bodyRecord(record.payload);
+  const payload = recordOrNull(record.payload);
   return payload ? refusedField(payload, SITE_FRAME_MESSAGE_FIELDS, "payload.") : null;
 }
 
@@ -399,12 +394,12 @@ export function siteFrameBodyRefusal(
  * as before. Site frames are always checked against the full body.
  */
 export function withoutFileResources(body: unknown): unknown {
-  const record = bodyRecord(body);
+  const record = recordOrNull(body);
   if (!record) return body;
   const { resources, ...rest } = record;
   if (
     !Array.isArray(resources) ||
-    !resources.every((resource) => bodyRecord(resource)?.kind === "file")
+    !resources.every((resource) => recordOrNull(resource)?.kind === "file")
   )
     return body;
   return rest;

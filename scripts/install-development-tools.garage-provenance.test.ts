@@ -6,9 +6,10 @@ import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import provenance from "./install-development-tools.garage-provenance.json";
-import { assetFor, detectTarget, downloadAsset, sha256 } from "./install-development-tools";
+import { assetFor, detectTarget, downloadAsset } from "./install-development-tools";
+import { hexDigest } from "./lib/digests";
 
-const digest = (bytes: Uint8Array) => `sha256:${sha256(bytes)}`;
+const digest = (bytes: Uint8Array) => `sha256:${hexDigest(bytes)}`;
 const encoded = (value: unknown, pretty = false) =>
   Buffer.from(JSON.stringify(value, null, pretty ? 2 : undefined));
 
@@ -212,9 +213,9 @@ test.skipIf(process.env.OPENGENI_VERIFY_GARAGE_PROVENANCE !== "1")(
       expect(config.rootfs.diff_ids).toEqual([digest(tar)]);
       const binary = garageFromPinnedLayer(tar);
       expect(binary.length).toBe(target.binarySize);
-      expect(sha256(binary)).toBe(target.binarySha256);
+      expect(hexDigest(binary)).toBe(target.binarySha256);
       const native = await downloadAsset(target.nativeUrl);
-      expect(sha256(native)).toBe(target.binarySha256);
+      expect(hexDigest(native)).toBe(target.binarySha256);
       expect(Buffer.from(native).equals(binary)).toBe(true);
     }
   },

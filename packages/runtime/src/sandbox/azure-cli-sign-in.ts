@@ -36,9 +36,7 @@
  * retrying for a minute.
  */
 
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
+import { shellQuote } from "@opengeni/contracts/values";
 
 export const AZURE_CLI_FEDERATED_TOKEN_VARIABLE = "AZURE_FEDERATED_TOKEN_FILE";
 

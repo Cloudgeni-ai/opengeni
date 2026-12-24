@@ -8,6 +8,7 @@ import {
   type VaultProviderCapabilities,
   type VaultProviderContext,
 } from "./provider";
+import { nonEmptyText } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Cloud secret stores as read-only vault providers: AWS Secrets Manager,
@@ -132,15 +133,12 @@ async function readJson(response: Response): Promise<Record<string, unknown>> {
   }
 }
 
-function str(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
 /** The cloud's own error words, bounded. Never contains a secret value. */
 function cloudMessage(json: Record<string, unknown>): string | undefined {
   const nested =
     json.error && typeof json.error === "object" ? (json.error as Record<string, unknown>) : null;
-  const said = str(nested?.message) ?? str(json.message) ?? str(json.Message);
+  const said =
+    nonEmptyText(nested?.message) ?? nonEmptyText(json.message) ?? nonEmptyText(json.Message);
   return said?.split(/\r?\n/u)[0]?.slice(0, 400);
 }
 
@@ -171,7 +169,7 @@ function refusal(
     );
   }
   // AWS answers 400 with a typed error for most refusals.
-  const type = str(json.__type)?.split("#").pop();
+  const type = nonEmptyText(json.__type)?.split("#").pop();
   if (type === "ResourceNotFoundException") {
     return new VaultProviderError(
       "provider_not_found",
@@ -303,14 +301,14 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
         : [];
       return {
         items: list.flatMap((secret) => {
-          const name = str(secret.Name);
+          const name = nonEmptyText(secret.Name);
           if (!name) return [];
           rememberLongName(name);
           const meta = item(name, iso(secret.LastChangedDate) ?? iso(secret.CreatedDate));
           // A lookup by prefix needs the full name, to read a shortened item ID.
           return [namePrefix ? { ...meta, name } : meta];
         }),
-        next: str(json.NextToken),
+        next: nonEmptyText(json.NextToken),
       };
     }
     if (kind === "azurekeyvault") {
@@ -328,14 +326,14 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
       const list = Array.isArray(json.value) ? (json.value as Record<string, unknown>[]) : [];
       return {
         items: list.flatMap((secret) => {
-          const id = str(secret.id);
+          const id = nonEmptyText(secret.id);
           const name = id?.split("/secrets/")[1]?.split("/")[0];
           const attributes = (secret.attributes ?? {}) as Record<string, unknown>;
           // Certificate-backed secrets and disabled secrets are not readable values.
           if (!name || secret.managed === true || attributes.enabled === false) return [];
           return [item(name, iso(attributes.updated))];
         }),
-        next: str(json.nextLink),
+        next: nonEmptyText(json.nextLink),
       };
     }
     const url = new URL(`https://secretmanager.googleapis.com/v1/projects/${vault}/secrets`);
@@ -345,10 +343,10 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
     const list = Array.isArray(json.secrets) ? (json.secrets as Record<string, unknown>[]) : [];
     return {
       items: list.flatMap((secret) => {
-        const name = str(secret.name)?.split("/secrets/")[1];
+        const name = nonEmptyText(secret.name)?.split("/secrets/")[1];
         return name ? [item(name, iso(secret.createTime))] : [];
       }),
-      next: str(json.nextPageToken),
+      next: nonEmptyText(json.nextPageToken),
     };
   };
 
@@ -401,10 +399,10 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
         body: JSON.stringify({ SecretId: name }),
         aws: { region: vault, service: "secretsmanager" },
       });
-      const text = str(json.SecretString);
+      const text = nonEmptyText(json.SecretString);
       if (text !== undefined) return text;
       // A binary secret stays base64, as AWS returns it: decoding could corrupt it.
-      const binary = str(json.SecretBinary);
+      const binary = nonEmptyText(json.SecretBinary);
       if (binary !== undefined) return binary;
       throw new VaultProviderError(
         "provider_not_found",
@@ -435,7 +433,7 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
       ),
       headers: {},
     });
-    const data = str((json.payload as Record<string, unknown> | undefined)?.data);
+    const data = nonEmptyText((json.payload as Record<string, unknown> | undefined)?.data);
     if (data === undefined) {
       throw new VaultProviderError(
         "provider_not_found",

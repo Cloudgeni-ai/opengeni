@@ -21,6 +21,7 @@ import {
   nestedPostgresMessage,
   nestedPostgresSqlState,
 } from "./persistence-errors";
+import { isoTimestamp } from "./column-values";
 
 export type TaskNoteAttemptClaims = {
   accountId: string;
@@ -198,10 +199,6 @@ type TaskNoteReplacementRow = {
   replayed: boolean;
 };
 
-function iso(value: Date | string): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
-
 function noteFromRow(row: TaskNoteRow) {
   return TaskNote.parse({
     id: row.note_id,
@@ -210,10 +207,10 @@ function noteFromRow(row: TaskNoteRow) {
     text: row.note_text,
     status: row.status,
     version: row.version,
-    expiresAt: iso(row.expires_at),
-    createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
-    archivedAt: row.archived_at === null ? null : iso(row.archived_at),
+    expiresAt: isoTimestamp(row.expires_at),
+    createdAt: isoTimestamp(row.created_at),
+    updatedAt: isoTimestamp(row.updated_at),
+    archivedAt: row.archived_at === null ? null : isoTimestamp(row.archived_at),
     provenance: {
       actorKind: row.actor_kind,
       sourceSessionId: row.source_session_id,

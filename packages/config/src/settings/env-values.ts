@@ -220,7 +220,3 @@ export function namingSetting<T>(variable: string, parse: () => T): T {
     throw new Error(`${variable} is not valid: ${errorMessage(error)}`, { cause: error });
   }
 }
-
-export function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}

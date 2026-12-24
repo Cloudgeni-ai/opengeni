@@ -40,6 +40,7 @@ import {
   reserveSubscriptionCoreCodexOperationRequest,
   settleSubscriptionCoreCodexOperationRequest,
 } from "./subscription-core-codex-requests";
+import { errorUsagePayload } from "./codex-token-resolver";
 
 export { SubscriptionCoreCodexOperationUnavailableError } from "./subscription-core-codex-errors";
 export {
@@ -321,19 +322,6 @@ export async function listSubscriptionCoreCodexOperationCandidates(
 /** ChatGPT Free has no voice: its realtime calls are refused. */
 export function subscriptionCoreCodexPlanHasVoice(planType: string | null): boolean {
   return codexPlanKey(planType) !== "free";
-}
-
-function errorUsagePayload(reason?: "needs_relogin"): CodexUsagePayload {
-  return {
-    status: "error",
-    planType: null,
-    fiveHour: null,
-    weekly: null,
-    limitReached: false,
-    fetchedAt: new Date().toISOString(),
-    rateLimitResetCredits: null,
-    ...(reason ? { reason } : {}),
-  };
 }
 
 /**

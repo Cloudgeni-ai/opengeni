@@ -35,7 +35,6 @@ import {
 import type { ComposerFields } from "./fields";
 import {
   LEFT_DRAFT_SAVE_WAIT_MS,
-  delay,
   isPageDraftWrite,
   leftDraftSaves,
   saveLeftDraft,
@@ -43,9 +42,8 @@ import {
 import {
   type StoredOptimisticSendOperation,
   type StoredPendingComposerOperation,
-  pendingComposerStorage,
 } from "./operation-memory";
-import { asError, resolveSendExtras } from "./send-input";
+import { resolveSendExtras } from "./send-input";
 import type { ComposerSettings } from "./settings";
 import {
   cloneAnnotations,
@@ -57,6 +55,9 @@ import {
   updatePendingComposerShadow,
 } from "./stored-operations";
 import type { UseComposerOptions } from "./types";
+import { delay } from "@opengeni/contracts/values";
+import { normalizeError } from "../../lib/error-message";
+import { browserSessionStorage } from "../../lib/browser-storage";
 
 /** Loading the saved draft, following changes from elsewhere and applying them to the text. */
 export function useDraftLoading({
@@ -171,9 +172,9 @@ export function useDraftLoading({
   // that swaps storage per signed-in account (React Native) can install the
   // next account's before this mount's last request settles; nothing this
   // mount still writes may land in that account's storage.
-  const [storageOwner] = useState(pendingComposerStorage);
+  const [storageOwner] = useState(browserSessionStorage);
   const ownsStorage = useCallback(
-    (): boolean => pendingComposerStorage() === storageOwner,
+    (): boolean => browserSessionStorage() === storageOwner,
     [storageOwner],
   );
   const confirmContext = useCallback(
@@ -788,7 +789,7 @@ export function useDraftLoading({
           targetKeyRef.current === targetKey &&
           readTicket === draftReadGeneration.current
         ) {
-          const problem = asError(cause);
+          const problem = normalizeError(cause);
           const timedOut = problem.name === "TimeoutError";
           const retried =
             timedOut ||

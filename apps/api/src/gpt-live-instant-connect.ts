@@ -3,6 +3,7 @@ import type { Observability } from "@opengeni/observability";
 import { z } from "zod";
 import { CodexRealtimeBrokerError } from "./codex-realtime";
 import type { GptLiveEndpointProfile } from "./gpt-live";
+import { hexDigest } from "./digests";
 
 /**
  * OpenAI Instant Connect for GPT-Live (guides/voice-webrtc#use-instant-connect).
@@ -91,16 +92,12 @@ export type InstantConnectBinding = {
   url: string;
 };
 
-export function sha256Hex(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
-}
-
 /**
  * A stable fingerprint of a session configuration: the same instructions,
  * conversation, voice and timing settings give the same value.
  */
 export function gptLiveSessionFingerprint(session: Record<string, unknown>): string {
-  return sha256Hex(stableJson(session));
+  return hexDigest(stableJson(session));
 }
 
 function stableJson(value: unknown): string {
@@ -292,7 +289,7 @@ export async function prepareInstantConnectTicket(input: {
   signal?: AbortSignal | undefined;
   fetch?: typeof fetch;
 }): Promise<{ ticket: string; expiresAt: Date }> {
-  const offer = sha256Hex(input.sdp);
+  const offer = hexDigest(input.sdp);
   const previous = input.ticket ? input.codec.open(input.ticket) : null;
   if (input.ticket && (!previous || previous.offer !== offer)) {
     throw new CodexRealtimeBrokerError(
@@ -346,7 +343,7 @@ export async function redeemInstantConnectTicket(input: {
   if (
     !ticket ||
     ticket.expiresAt - input.now <= INSTANT_CONNECT_MIN_REMAINING_MS ||
-    ticket.offer !== sha256Hex(input.sdp) ||
+    ticket.offer !== hexDigest(input.sdp) ||
     ticket.dataChannelId !== (input.dataChannelId ?? null)
   ) {
     return null;

@@ -7,13 +7,14 @@ import {
   organizationApiIntegrationDefinition,
   organizationConnectorLogin,
 } from "../organization-connectors";
-import { objectValue, storedRevision, stringArray, stringValue } from "./stored-revision";
+import { storedRevision, stringArray } from "./stored-revision";
 import {
   type ApiIntegrationRuntime,
   ORGANIZATION_API_INTEGRATION_INSTANCE_KEY,
   type OrganizationApiCredentialPlacement,
   type StoredApiIntegrationRevision,
 } from "./types";
+import { recordOrEmpty, nonEmptyText } from "@opengeni/contracts/values";
 
 /**
  * The organization's active API integrations that reach this workspace and
@@ -69,8 +70,8 @@ export function organizationApiIntegrationRuntime(
   }
   if (revision.protocol !== definition.protocol) return [];
   const login = organizationConnectorLogin(row.config);
-  const ref = objectValue(row.config.connectionRef);
-  const kind = stringValue(ref.kind);
+  const ref = recordOrEmpty(row.config.connectionRef);
+  const kind = nonEmptyText(ref.kind);
   const connectionRef: McpServerConnectionRef | null =
     login === "each_person"
       ? {
@@ -108,7 +109,7 @@ export function organizationApiIntegrationRuntime(
       baseUrl: definition.baseUrl,
       sourceUrl: definition.sourceUrl,
       providerDomain: definition.providerDomain,
-      authScheme: objectValue(definition.authScheme),
+      authScheme: recordOrEmpty(definition.authScheme),
       connectionRef,
       connectionStatus: null,
       connectionLastUsedAt: null,
@@ -139,17 +140,17 @@ export function organizationApiCredentialPlacements(
   const placements = config.placementsEncrypted;
   if (!Array.isArray(placements)) return [];
   return placements.flatMap((entry): OrganizationApiCredentialPlacement[] => {
-    const value = objectValue(entry);
+    const value = recordOrEmpty(entry);
     const carrier = value.carrier;
-    const name = stringValue(value.name);
-    const valueEncrypted = stringValue(value.valueEncrypted);
+    const name = nonEmptyText(value.name);
+    const valueEncrypted = nonEmptyText(value.valueEncrypted);
     if (
       (carrier !== "header" && carrier !== "query" && carrier !== "cookie") ||
       !name ||
       !valueEncrypted
     )
       return [];
-    const prefix = stringValue(value.prefix);
+    const prefix = nonEmptyText(value.prefix);
     return [{ carrier, name, valueEncrypted, ...(prefix ? { prefix } : {}) }];
   });
 }

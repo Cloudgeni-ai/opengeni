@@ -8,7 +8,6 @@ import {
   type ScheduledTaskRunAcceptedExecution as ScheduledTaskRunAcceptedExecutionType,
   type ScheduledTaskTriggerType,
   type SessionEvent,
-  stableJson,
 } from "@opengeni/contracts";
 import { and, asc, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -38,6 +37,7 @@ import { mapEvent } from "../sessions/event-rows";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
 import { mapScheduledTaskRun } from "./rows";
 import { getScheduledTask } from "./tasks";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** A terminal refusal is evidence, not accepted execution or permission to retry. */
 export async function recordScheduledTaskAdmissionFailure(

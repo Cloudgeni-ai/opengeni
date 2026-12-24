@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, delay } from "@opengeni/contracts/values";
 
 interface Args {
   baseUrl: string;
@@ -121,7 +121,7 @@ if (args.skipAgent) {
       if (["idle", "failed", "cancelled"].includes(lastStatus)) {
         break;
       }
-      await sleep(2_000);
+      await delay(2_000);
     }
     if (lastStatus !== "idle") {
       throw new Error(`session ${sessionId} ended with status ${lastStatus}`);
@@ -226,7 +226,7 @@ if (args.skipAgent) {
             runSessionId = run.sessionId;
             break;
           }
-          await sleep(1_000);
+          await delay(1_000);
         }
         if (!runSessionId) {
           throw new Error(`scheduled task ${taskId} did not dispatch a session`);
@@ -238,7 +238,7 @@ if (args.skipAgent) {
           if (["idle", "failed", "cancelled"].includes(status)) {
             break;
           }
-          await sleep(2_000);
+          await delay(2_000);
         }
         if (status !== "idle") {
           throw new Error(`scheduled task session ${runSessionId} ended with status ${status}`);
@@ -362,7 +362,7 @@ async function waitForTerminalSessionStatus(
     if (["idle", "failed", "cancelled"].includes(status)) {
       break;
     }
-    await sleep(2_000);
+    await delay(2_000);
   }
   return status;
 }
@@ -713,8 +713,4 @@ function recordField(value: any, key: string): Record<string, string> {
 
 function skipped(id: string, detail: string): CheckResult {
   return { id, status: "skipped", detail };
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

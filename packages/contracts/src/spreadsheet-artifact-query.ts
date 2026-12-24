@@ -1,4 +1,9 @@
-import { spreadsheetSheetId, type EditableArtifactStableId } from "./spreadsheet-artifact-commands";
+import {
+  spreadsheetSheetId,
+  type EditableArtifactStableId,
+  ownArrayElement,
+  plainRecord,
+} from "./spreadsheet-artifact-commands";
 import { fnv1a64 } from "./editable-artifact-binary";
 import {
   canonicalSpreadsheetDateFromMilliseconds,
@@ -9,6 +14,7 @@ import {
   SPREADSHEET_DEFAULT_COLUMN_WIDTH,
   SPREADSHEET_MAX_DIMENSION_PIXELS,
 } from "./spreadsheet-artifact-commands";
+import { compareCodeUnits, equalBytes } from "./values";
 
 /** Canonical private kernel query/projection ABI shared by browser and native bindings. */
 export const SPREADSHEET_ARTIFACT_QUERY_VERSION = 1 as const;
@@ -182,7 +188,7 @@ export function encodeSpreadsheetMetadataKernelQuery(
 export function encodeSpreadsheetArtifactKernelQuery(
   input: SpreadsheetArtifactKernelQuery,
 ): Uint8Array {
-  const envelope = exactRecord(input, "spreadsheet kernel query");
+  const envelope = plainRecord(input, "spreadsheet kernel query");
   exactKeys(envelope, ["kind", "query"], "spreadsheet kernel query");
   if (envelope.kind === "viewport") {
     return encodeSpreadsheetViewportKernelQuery(envelope.query as SpreadsheetArtifactViewportQuery);
@@ -313,7 +319,7 @@ export function encodeSpreadsheetArtifactKernelProjection(
   input: SpreadsheetArtifactKernelProjection,
   maximumBytes = SPREADSHEET_ARTIFACT_PROJECTION_MAX_BYTES,
 ): Uint8Array {
-  const envelope = exactRecord(input, "spreadsheet kernel projection");
+  const envelope = plainRecord(input, "spreadsheet kernel projection");
   exactKeys(envelope, ["kind", "projection"], "spreadsheet kernel projection");
   if (envelope.kind === "viewport") {
     return encodeSpreadsheetViewportKernelProjection(
@@ -673,7 +679,7 @@ function decodeMetadataPayload(frame: ProjectionFrame): SpreadsheetArtifactMetad
 }
 
 function normalizeViewportQuery(input: unknown): SpreadsheetArtifactViewportQuery {
-  const query = exactRecord(input, "spreadsheet viewport query");
+  const query = plainRecord(input, "spreadsheet viewport query");
   exactKeys(
     query,
     ["columnCount", "maxBytes", "maxCells", "rowCount", "sheetId", "startColumn", "startRow"],
@@ -702,7 +708,7 @@ function normalizeViewportQuery(input: unknown): SpreadsheetArtifactViewportQuer
 }
 
 function normalizeMetadataQuery(input: unknown): SpreadsheetArtifactMetadataQuery {
-  const query = exactRecord(input, "spreadsheet metadata query");
+  const query = plainRecord(input, "spreadsheet metadata query");
   exactKeys(query, ["maxBytes", "maxSheets"], "spreadsheet metadata query");
   const maxSheets = positiveUint32(query.maxSheets, "metadata maxSheets");
   const maxBytes = positiveUint32(query.maxBytes, "metadata maxBytes");
@@ -713,7 +719,7 @@ function normalizeMetadataQuery(input: unknown): SpreadsheetArtifactMetadataQuer
 }
 
 function normalizeViewportProjection(input: unknown): SpreadsheetArtifactViewportProjection {
-  const projection = exactRecord(input, "spreadsheet viewport projection");
+  const projection = plainRecord(input, "spreadsheet viewport projection");
   exactKeys(
     projection,
     [
@@ -780,14 +786,14 @@ function normalizeViewportProjection(input: unknown): SpreadsheetArtifactViewpor
 }
 
 function normalizeMetadataProjection(input: unknown): SpreadsheetArtifactMetadataProjection {
-  const projection = exactRecord(input, "spreadsheet metadata projection");
+  const projection = plainRecord(input, "spreadsheet metadata projection");
   exactKeys(
     projection,
     ["modeledFeatures", "revision", "sheets"],
     "spreadsheet metadata projection",
   );
   const revision = uint64(projection.revision, "metadata revision");
-  const features = exactRecord(projection.modeledFeatures, "metadata modeledFeatures");
+  const features = plainRecord(projection.modeledFeatures, "metadata modeledFeatures");
   exactKeys(features, ["dimensions", "hidden", "merges"], "metadata modeledFeatures");
   if (
     typeof features.dimensions !== "boolean" ||
@@ -805,7 +811,7 @@ function normalizeMetadataProjection(input: unknown): SpreadsheetArtifactMetadat
   const sheets: SpreadsheetArtifactSheetMetadata[] = [];
   let generationPresence: boolean | null = null;
   for (let index = 0; index < projection.sheets.length; index += 1) {
-    const value = exactRecord(
+    const value = plainRecord(
       ownArrayElement(projection.sheets, index, "metadata sheets"),
       "metadata sheet",
     );
@@ -952,7 +958,7 @@ function validateDimensionExtent(
 }
 
 function normalizeProjectedCell(input: unknown): SpreadsheetArtifactProjectedCell {
-  const cell = exactRecord(input, "projected cell");
+  const cell = plainRecord(input, "projected cell");
   exactKeys(cell, ["column", "formula", "row", "value"], "projected cell");
   const row = uint32(cell.row, "projected cell row");
   const column = uint32(cell.column, "projected cell column");
@@ -977,7 +983,7 @@ function normalizeProjectedCell(input: unknown): SpreadsheetArtifactProjectedCel
 }
 
 function normalizeProjectedValue(input: unknown): SpreadsheetArtifactProjectedCellValue {
-  const value = exactRecord(input, "projected cell value");
+  const value = plainRecord(input, "projected cell value");
   if (value.kind === "empty") {
     exactKeys(value, ["kind"], "empty projected cell value");
     return EMPTY_VALUE;
@@ -1029,7 +1035,7 @@ function normalizeFormulaError(input: unknown): SpreadsheetArtifactFormulaError 
   if (typeof input === "string" && FORMULA_ERROR_TAGS.has(input)) {
     return input as Exclude<SpreadsheetArtifactFormulaError, { custom: string }>;
   }
-  const error = exactRecord(input, "custom formula error");
+  const error = plainRecord(input, "custom formula error");
   exactKeys(error, ["custom"], "custom formula error");
   const custom = requireString(error.custom, "custom formula error");
   boundedUtf8(custom, SPREADSHEET_ARTIFACT_PROJECTION_MAX_STRING_BYTES, "custom formula error");
@@ -1037,7 +1043,7 @@ function normalizeFormulaError(input: unknown): SpreadsheetArtifactFormulaError 
 }
 
 function normalizeUsedBounds(input: unknown): SpreadsheetArtifactUsedBounds {
-  const bounds = exactRecord(input, "metadata used bounds");
+  const bounds = plainRecord(input, "metadata used bounds");
   exactKeys(bounds, ["endColumn", "endRow", "startColumn", "startRow"], "metadata used bounds");
   const startRow = uint32(bounds.startRow, "used bounds startRow");
   const startColumn = uint32(bounds.startColumn, "used bounds startColumn");
@@ -1126,18 +1132,6 @@ function uint64(value: unknown, label: string): bigint {
   return value;
 }
 
-function exactRecord(value: unknown, label: string): Record<string, unknown> {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    Array.isArray(value) ||
-    Object.getPrototypeOf(value) !== Object.prototype
-  ) {
-    throw new TypeError(`${label} must be a plain record`);
-  }
-  return value as Record<string, unknown>;
-}
-
 function exactKeys(
   value: Record<string, unknown>,
   expected: readonly string[],
@@ -1158,15 +1152,6 @@ function exactKeys(
   }
 }
 
-function ownArrayElement(value: readonly unknown[], index: number, label: string): unknown {
-  if (!Object.hasOwn(value, index)) throw new TypeError(`${label} must be dense`);
-  return value[index];
-}
-
-function compareCodeUnits(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
 function boundedUtf8(value: string, maximum: number, label: string): Uint8Array {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
@@ -1183,10 +1168,6 @@ function boundedUtf8(value: string, maximum: number, label: string): Uint8Array 
   const bytes = textEncoder.encode(value);
   if (bytes.byteLength > maximum) throw new RangeError(`${label} exceeds its byte limit`);
   return bytes;
-}
-
-function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);
 }
 
 function queryError(message: string): TypeError {

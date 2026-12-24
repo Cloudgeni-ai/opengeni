@@ -15,7 +15,7 @@ import {
 } from "@opengeni/contracts/session-usage-limit-refusal";
 import type { HTTPException } from "hono/http-exception";
 import { SlackBotOperationConflictError } from "../slack-bot/api";
-import { record } from "./text";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 /**
  * The thread line when a task stops at its usage limit: the amounts when the
@@ -42,7 +42,7 @@ export function slackSessionUsageLimitRefusal(
 ): ParsedSessionUsageLimitReachedRefusal | null {
   return (
     parseSessionUsageLimitReachedRefusal(error.cause) ??
-    parseSessionUsageLimitReachedRefusal(record(error.cause)?.error) ??
+    parseSessionUsageLimitReachedRefusal(recordOrNull(error.cause)?.error) ??
     parseSessionUsageLimitReachedRefusal(error)
   );
 }

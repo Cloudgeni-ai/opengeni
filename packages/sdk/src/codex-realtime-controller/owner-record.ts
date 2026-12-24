@@ -4,7 +4,7 @@ import {
 } from "../codex-realtime-v3";
 import type { SessionRealtimeInboundEntry, SessionRealtimeModel } from "../types";
 import type { CreateCodexRealtimeControllerOptions } from "./types";
-import { recordValue, stringValue } from "./values";
+import { recordOrNull, nonEmptyTextOrNull } from "@opengeni/contracts/values";
 
 export const OWNER_RECORD_VERSION = 1;
 
@@ -119,15 +119,15 @@ export function readOwnerRecord(
     return null;
   }
   try {
-    const parsed = recordValue(JSON.parse(raw));
+    const parsed = recordOrNull(JSON.parse(raw));
     const delegationReplay = readOwnerDelegationReplay(parsed?.delegationReplay);
     if (
       parsed?.version !== OWNER_RECORD_VERSION ||
       parsed.workspaceId !== scope.workspaceId ||
       parsed.sessionId !== scope.sessionId ||
-      !stringValue(parsed.operationId) ||
-      !stringValue(parsed.browserInstanceId) ||
-      !stringValue(parsed.ownerKey) ||
+      !nonEmptyTextOrNull(parsed.operationId) ||
+      !nonEmptyTextOrNull(parsed.browserInstanceId) ||
+      !nonEmptyTextOrNull(parsed.ownerKey) ||
       String(parsed.ownerKey).length < 32 ||
       delegationReplay === null
     ) {
@@ -152,7 +152,7 @@ function readUndelegatedTranscript(value: unknown): CodexRealtimeV3TranscriptEnt
     return undefined;
   const entries: CodexRealtimeV3TranscriptEntry[] = [];
   for (const candidate of value) {
-    const record = recordValue(candidate);
+    const record = recordOrNull(candidate);
     if (
       !record ||
       (record.role !== "user" && record.role !== "assistant") ||
@@ -171,7 +171,7 @@ function readUndelegatedTranscript(value: unknown): CodexRealtimeV3TranscriptEnt
 
 function readOwnerDelegationReplay(value: unknown): OwnerDelegationReplay | undefined | null {
   if (value === undefined) return undefined;
-  const record = recordValue(value);
+  const record = recordOrNull(value);
   if (
     record?.version !== OWNER_DELEGATION_REPLAY_VERSION ||
     !Array.isArray(record.acceptedDelegationItemIds) ||
@@ -223,7 +223,7 @@ function readOwnerDelegationReplay(value: unknown): OwnerDelegationReplay | unde
 }
 
 function readSessionRealtimeInboundEntry(value: unknown): SessionRealtimeInboundEntry | null {
-  const record = recordValue(value);
+  const record = recordOrNull(value);
   if (
     !record ||
     Object.keys(record).some((key) => !SESSION_REALTIME_INBOUND_ENTRY_KEYS.has(key)) ||
@@ -235,7 +235,7 @@ function readSessionRealtimeInboundEntry(value: unknown): SessionRealtimeInbound
     !optionalNullableBoundedString(record.providerEventId, 1_024) ||
     !optionalNullableBoundedString(record.delegationItemId, 1_024) ||
     !optionalNullableBoundedString(record.text, 131_072) ||
-    (record.payload !== undefined && recordValue(record.payload) === null) ||
+    (record.payload !== undefined && recordOrNull(record.payload) === null) ||
     !optionalModelContext(record.modelContext)
   ) {
     return null;

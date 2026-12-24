@@ -86,6 +86,7 @@ import {
   authorizeOrganizationIntegrationAdministration,
 } from "./routes/organization-integration-policy";
 import { ORGANIZATION_ID } from "./http/oauth-paths";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    MCP auto-connect (docs/mcp-surfaces.md, "Auto-connect").
@@ -179,12 +180,6 @@ async function fetchJson(
   };
 }
 
-function objectBody(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 /**
  * The issuer's discovery documents, tried in the usual order: OpenID
  * Connect discovery, then RFC 8414 (path-appended, then path-inserted).
@@ -212,7 +207,7 @@ async function discoverJwksUri(deps: ApiRouteDeps, issuer: string): Promise<stri
     } catch {
       continue;
     }
-    const document = objectBody(result.body);
+    const document = recordOrNull(result.body);
     if (!document) continue;
     if (document.issuer !== issuer) {
       mismatched = true;
@@ -238,12 +233,12 @@ async function fetchKeys(deps: ApiRouteDeps, jwksUri: string): Promise<JSONWebKe
   } catch {
     throw new IssuerKeysUnavailableError("Couldn't reach the issuer's key set");
   }
-  const document = objectBody(result.body);
+  const document = recordOrNull(result.body);
   const keys = document && Array.isArray(document.keys) ? document.keys : null;
   if (!keys) throw new IssuerKeysUnavailableError("The issuer's key set couldn't be read");
   const usable = keys.filter(
     (key): key is JSONWebKeySet["keys"][number] =>
-      !!objectBody(key) &&
+      !!recordOrNull(key) &&
       ((key as { kty?: unknown }).kty === "EC" || (key as { kty?: unknown }).kty === "RSA") &&
       (key as { use?: unknown }).use !== "enc",
   );
@@ -337,7 +332,7 @@ export async function resolveMcpOAuthClient(
   if (stored && needsRedirect && Date.now() - fetchedAt < KEYS_REFETCH_MIN_MS) return stored;
   let document: Record<string, unknown> | null;
   try {
-    document = objectBody((await fetchJson(deps, clientId, "Client metadata document")).body);
+    document = recordOrNull((await fetchJson(deps, clientId, "Client metadata document")).body);
   } catch {
     return stored;
   }

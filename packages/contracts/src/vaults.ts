@@ -11,6 +11,7 @@ import { defineSchema } from "./define-schema";
  */
 import { z } from "zod";
 import { GeneratePasswordSpec } from "./secret-generator";
+import { nameKey } from "./values";
 
 export const VaultOwnerKind = /* @__PURE__ */ defineSchema(() =>
   z.enum(["user", "workspace", "organization", "task"]),
@@ -202,21 +203,17 @@ export const VAULT_FIELD_NAME_SYNONYMS: Readonly<
   ssh_key: {},
 };
 
-function fieldNameKey(name: string): string {
-  return name.normalize("NFC").trim().toLowerCase();
-}
-
 /**
  * The standard field a field name stands for in an item of this type, as
  * Opengeni names it ("cvv" is a card's "security code"), or null for a
  * custom field.
  */
 export function standardVaultFieldName(type: VaultItemType, name: string): string | null {
-  const key = fieldNameKey(name);
-  const standard = VAULT_ITEM_TYPE_FIELDS[type].find((field) => fieldNameKey(field.name) === key);
+  const key = nameKey(name);
+  const standard = VAULT_ITEM_TYPE_FIELDS[type].find((field) => nameKey(field.name) === key);
   if (standard) return standard.name;
   for (const [canonical, synonyms] of Object.entries(VAULT_FIELD_NAME_SYNONYMS[type] ?? {})) {
-    if (synonyms.some((synonym) => fieldNameKey(synonym) === key)) return canonical;
+    if (synonyms.some((synonym) => nameKey(synonym) === key)) return canonical;
   }
   return null;
 }
@@ -227,13 +224,13 @@ export function standardVaultFieldName(type: VaultItemType, name: string): strin
  * nothing. Used only when the exact name finds no field.
  */
 export function vaultFieldNameAlternatives(name: string): string[] {
-  const key = fieldNameKey(name);
+  const key = nameKey(name);
   const out = new Set<string>();
   for (const table of Object.values(VAULT_FIELD_NAME_SYNONYMS)) {
     for (const [canonical, synonyms] of Object.entries(table ?? {})) {
       const group = [canonical, ...synonyms];
-      if (!group.some((entry) => fieldNameKey(entry) === key)) continue;
-      for (const entry of group) if (fieldNameKey(entry) !== key) out.add(entry);
+      if (!group.some((entry) => nameKey(entry) === key)) continue;
+      for (const entry of group) if (nameKey(entry) !== key) out.add(entry);
     }
   }
   return [...out];

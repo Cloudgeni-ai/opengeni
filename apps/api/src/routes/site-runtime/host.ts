@@ -43,7 +43,6 @@ import {
   meterSiteRuntime,
   requireServedSiteRuntimeHost,
   resolveSiteRuntimeViewer,
-  sha256Text,
   siteClientAddressPrincipal,
 } from "../../site-publishing/runtime";
 import {
@@ -59,8 +58,9 @@ import {
   signedInSiteViewerKind,
 } from "../../site-publishing/viewer";
 import { runAppServerRoute } from "../app-server";
-import { type RuntimeRequest, invalid, parseJson, publishedViewer } from "./requests";
+import { type RuntimeRequest, parseJson, publishedViewer, invalidSiteRequest } from "./requests";
 import type { SiteViewerAccess } from "./viewer-access";
+import { hexDigest } from "../../digests";
 
 /**
  * `/v1/site-runtime/*`: the API a Site gateway calls for one published Site
@@ -127,7 +127,7 @@ export function createSiteHostHandlers(deps: ApiRouteDeps, access: SiteViewerAcc
   ): Promise<Response> => {
     const apex = request.domain.toLowerCase();
     if (request.fields.host.toLowerCase().replace(/\.$/u, "") !== apex)
-      throw invalid("App server calls are signed for the Sites domain");
+      throw invalidSiteRequest("App server calls are signed for the Sites domain");
     const token = request.context.req.header(APP_SERVER_RUN_TOKEN_HEADER) ?? "";
     return request.context.json(
       await runAppServerRoute(() =>
@@ -149,7 +149,7 @@ export function createSiteHostHandlers(deps: ApiRouteDeps, access: SiteViewerAcc
     const asked = request.url.searchParams.get("host");
     const normalize = (host: string) => host.trim().toLowerCase().replace(/\.$/u, "");
     if (asked !== null && normalize(asked) !== normalize(request.fields.host))
-      throw invalid("host must be the signed app host");
+      throw invalidSiteRequest("host must be the signed app host");
     const found = await findSiteRuntimeHost(deps, request.domain, request.fields.host);
     if (!found)
       throw sitePublishingError(404, "not_found", "site_not_found", "This app does not exist");
@@ -300,7 +300,7 @@ export function createSiteSignInHandlers(deps: ApiRouteDeps) {
       );
     const code = await consumeSiteAuthCode(deps.db, host.scope, {
       siteId: host.site.id,
-      codeHash: sha256Text(input.code),
+      codeHash: hexDigest(input.code),
       hostname: host.hostname,
     });
     if (!code) throw refused();
@@ -329,7 +329,7 @@ export function createSiteSignInHandlers(deps: ApiRouteDeps) {
     const sessionToken = randomBytes(32).toString("base64url");
     const session = await createSiteViewerSession(deps.db, host.scope, {
       siteId: host.site.id,
-      tokenHash: sha256Text(sessionToken),
+      tokenHash: hexDigest(sessionToken),
       subjectId: code.subjectId,
       kind,
       email: code.email,
@@ -360,7 +360,7 @@ export function createSiteSignInHandlers(deps: ApiRouteDeps) {
     const revoked = request.fields.session
       ? await revokeSiteViewerSession(deps.db, host.scope, {
           siteId: host.site.id,
-          tokenHash: sha256Text(request.fields.session),
+          tokenHash: hexDigest(request.fields.session),
         })
       : false;
     return request.context.json({ revoked });
@@ -409,7 +409,7 @@ export function createSiteReportHandlers(deps: ApiRouteDeps) {
   const platformRequests = async (request: RuntimeRequest): Promise<Response> => {
     const apex = request.domain.toLowerCase();
     if (request.fields.host.toLowerCase().replace(/\.$/u, "") !== apex)
-      throw invalid("Platform reports are signed for the Sites domain");
+      throw invalidSiteRequest("Platform reports are signed for the Sites domain");
     const input = parseJson(request.body, SitePlatformRequestReport);
     const perHost = new Map<string, number>();
     for (const entry of input.hosts) {
@@ -450,7 +450,7 @@ export function createSiteReportHandlers(deps: ApiRouteDeps) {
   const platformTimings = async (request: RuntimeRequest): Promise<Response> => {
     const apex = request.domain.toLowerCase();
     if (request.fields.host.toLowerCase().replace(/\.$/u, "") !== apex)
-      throw invalid("Platform reports are signed for the Sites domain");
+      throw invalidSiteRequest("Platform reports are signed for the Sites domain");
     const input = parseJson(request.body, SitePlatformTimingReport);
     const recorded = deps.observability
       ? recordSiteTimingReport(
@@ -475,7 +475,7 @@ export function createSiteReportHandlers(deps: ApiRouteDeps) {
     const input = parseJson(request.body, SiteAbuseReportRequest);
     const address = siteClientAddressPrincipal(request.fields);
     const reporter = request.fields.session
-      ? `session:${sha256Text(request.fields.session).slice(0, 32)}`
+      ? `session:${hexDigest(request.fields.session).slice(0, 32)}`
       : request.fields.visitor
         ? `guest:${request.fields.visitor.slice(0, 128)}`
         : address;

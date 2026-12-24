@@ -10,6 +10,7 @@ import { ListRow, ListRowSkeleton, RowList } from "@opengeni/react/ui/list-row";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Section } from "@opengeni/react/ui/section";
 import { BillingLoadFailure } from "./billing-load-failure";
+import { asError } from "@opengeni/contracts/values";
 
 const PAGE_SIZE = 10;
 
@@ -229,8 +230,4 @@ function formatReceiptDate(value: string): string {
   return Number.isNaN(date.getTime())
     ? value
     : date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-}
-
-function asError(value: unknown): Error {
-  return value instanceof Error ? value : new Error(String(value));
 }

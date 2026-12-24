@@ -34,7 +34,6 @@ import {
   updateAccount,
   updateGateway,
   useModels,
-  wait,
   type AllowedTarget,
   type CodexAccount,
   type DetailTarget,
@@ -42,6 +41,7 @@ import {
   type ModelChoice,
   type Scope,
 } from "./state";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Every form the Models page opens. Connect is a full page (ConnectPage, shown
@@ -265,7 +265,7 @@ export function ConnectPage({
           setUseError("Choose whether new work should use this account.");
           return false;
         }
-        await wait(900);
+        await delay(900);
         const account: CodexAccount = {
           id: `acct-${newName!.split("@")[0]}`,
           name: newName!,
@@ -465,7 +465,7 @@ function KeyDialog({
         setError(`This key looks too short. Copy the whole key from ${gateway.name}.`);
         return false;
       }
-      await wait(1000);
+      await delay(1000);
       if (!trimmed.startsWith(rules.prefix)) {
         throw new Error(
           `${gateway.name} didn't accept this key. Keys from ${gateway.name} start with ${rules.prefix}.`,
@@ -556,7 +556,7 @@ function AddModelDialog({
           setError(`${value} is already on this key.`);
           return false;
         }
-        await wait(700);
+        await delay(700);
         setData((current) =>
           updateGateway(current, scope, id, { customModels: [...gateway.customModels, value] }),
         );
@@ -622,7 +622,7 @@ function RenameDialog({ scope, id, onClose }: { scope: Scope; id: string; onClos
           setError(`Another account here is already called ${value}.`);
           return false;
         }
-        await wait(600);
+        await delay(600);
         setData((current) => updateAccount(current, scope, id, { name: value }));
         toast.success("Name saved");
       }}
@@ -664,7 +664,7 @@ function RedeemDialog({ scope, id, onClose }: { scope: Scope; id: string; onClos
       pendingLabel="Redeeming…"
       initialFocus="cancel"
       onSubmit={async () => {
-        await wait(900);
+        await delay(900);
         setData((current) =>
           updateAccount(current, scope, id, (value) => ({
             resets: value.resets.slice(1),
@@ -780,7 +780,7 @@ function DisconnectDialog({ target, onClose }: { target: DetailTarget; onClose: 
       confirmLabel="Disconnect"
       pendingLabel="Disconnecting…"
       onConfirm={async () => {
-        await wait(900);
+        await delay(900);
         setData((current) =>
           target.kind === "codex"
             ? removeAccount(current, target.scope, target.id)
@@ -837,7 +837,7 @@ function TurnOffCodexDialog({ onClose }: { onClose: () => void }) {
       confirmLabel="Turn off Codex"
       pendingLabel="Turning off…"
       onConfirm={async () => {
-        await wait(700);
+        await delay(700);
         turnOff();
         toast.success(`Codex is off in ${currentWorkspace.name}`);
       }}
@@ -927,7 +927,7 @@ export function AllowedModelsForm({
         return false;
       }
     }
-    await wait(800);
+    await delay(800);
     form.save(mode === "all" ? "all" : selected);
     toast.success(workspace ? "Allowed models saved" : "Models saved");
   };

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import {
   parseSiteHostname,
@@ -66,6 +65,7 @@ import {
   type SiteRuntimeViewer,
 } from "./viewer";
 import { errorMessage } from "@opengeni/contracts/values";
+import { hexDigest } from "../digests";
 
 /**
  * Site-runtime: the narrow API a Site gateway calls for one published Site
@@ -119,10 +119,6 @@ export async function requireServedSiteRuntimeHost(
   return { ...found, versionId: site.currentVersionId };
 }
 
-export function sha256Text(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
-}
-
 /**
  * Who is viewing: a live site-session of this Site whose person the Site
  * still admits (membership and invitations are re-read every call), else an
@@ -154,7 +150,7 @@ export async function resolveSiteRuntimeViewer(
   if (fields.session) {
     const session = await findSiteViewerSession(deps.db, scope, {
       siteId: site.id,
-      tokenHash: sha256Text(fields.session),
+      tokenHash: hexDigest(fields.session),
       idleSeconds: deps.settings.sitesViewerSessionIdleSeconds,
     });
     if (session) {

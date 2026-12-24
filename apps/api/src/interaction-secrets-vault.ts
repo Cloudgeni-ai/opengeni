@@ -16,7 +16,6 @@ import {
   PASSKEY_FIELD_NAMES,
   type SecretPrincipal,
   type SecretResolver,
-  secretNameKey,
 } from "@opengeni/contracts";
 import { createSecretResolver, createVaultService, type VaultService } from "@opengeni/core";
 import {
@@ -43,7 +42,7 @@ import type {
   InteractionPasskeyStore,
   InteractionSecretsPort,
 } from "./interaction-secrets";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, nameKey } from "@opengeni/contracts/values";
 
 const CAPABILITY_CACHE_MS = 30_000;
 const CAPABILITY_CACHE_LIMIT = 512;
@@ -53,7 +52,7 @@ const PROVIDER_PASSKEY_READS_PER_LEASE = 32;
 
 type PasskeyFieldName = (typeof PASSKEY_FIELD_NAMES)[number];
 
-const PASSKEY_FIELD_KEYS: ReadonlySet<string> = new Set(PASSKEY_FIELD_NAMES.map(secretNameKey));
+const PASSKEY_FIELD_KEYS: ReadonlySet<string> = new Set(PASSKEY_FIELD_NAMES.map(nameKey));
 
 /** Why a leased item's passkey was not loaded into the browser. */
 export type PasskeyLeaseSkipReason =

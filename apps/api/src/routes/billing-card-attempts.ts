@@ -10,7 +10,7 @@ import {
   trustedRequestSourceRateLimitKey,
   UNKNOWN_REQUEST_SOURCE_ADDRESS,
 } from "../http/request-source";
-import { stripeId } from "./billing-stripe";
+import { stripeId } from "../billing-receipts";
 
 /**
  * Card verification must not tell someone whether a stolen card works

@@ -12,7 +12,6 @@ import {
   type SystemUpdateClassification,
   type XaiProviderAccountAuthoritySnapshotV1,
   isChildLifecycleSystemUpdateKind,
-  stableJson,
 } from "@opengeni/contracts";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
@@ -57,6 +56,7 @@ import {
   internalUpdateEventMember,
 } from "./system-update-batches";
 import { isPassiveCommandNotice } from "./work-peek";
+import { stableJson } from "@opengeni/contracts/values";
 
 /**
  * This session's pending machine input, less each idle child result its model

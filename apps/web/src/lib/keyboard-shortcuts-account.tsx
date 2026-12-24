@@ -25,6 +25,7 @@ import {
   type CustomShortcuts,
 } from "@opengeni/react/app/lib/custom-shortcuts-context";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { errorStatus } from "@opengeni/contracts/values";
 
 export type KeyboardShortcutsClient = {
   getKeyboardShortcuts(): Promise<KeyboardShortcutsResponse>;
@@ -68,11 +69,6 @@ function writeCopy(key: string, copy: Copy) {
   try {
     localStorage.setItem(key, JSON.stringify(copy));
   } catch {}
-}
-
-function errorStatus(error: unknown): number | null {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === "number" ? status : null;
 }
 
 export function KeyboardShortcutsAccount({

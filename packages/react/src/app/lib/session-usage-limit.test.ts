@@ -6,7 +6,6 @@ import {
   USAGE_LIMIT_AMOUNT_REQUIRED,
   classifySessionUsageLimitSaveError,
   goalPausedAtUsageLimit,
-  isOutcomeUnknown,
   isSessionUsageLimitRefreshEvent,
   lineageHasRunningSession,
   parseSessionUsageLimitDraft,
@@ -16,6 +15,7 @@ import {
   usageLimitRefusalFromState,
 } from "./session-usage-limit";
 import type { SessionEvent } from "../types";
+import { isOutcomeUnknownError } from "@opengeni/contracts/values";
 
 const rootSessionId = "2f1c6a52-6b1e-4f43-9d55-1c0c2f7e8a10";
 
@@ -128,8 +128,8 @@ describe("save errors", () => {
 
   test("a lost response is unknown, not a failure: saving again is safe", () => {
     const lost = Object.assign(new Error("Failed to fetch"), { outcomeUnknown: true });
-    expect(isOutcomeUnknown(lost)).toBe(true);
-    expect(isOutcomeUnknown(new Error("x"))).toBe(false);
+    expect(isOutcomeUnknownError(lost)).toBe(true);
+    expect(isOutcomeUnknownError(new Error("x"))).toBe(false);
     expect(classifySessionUsageLimitSaveError(lost)).toEqual({
       kind: "unknown",
       message: "Couldn't confirm the save. Save again to check; it won't be applied twice.",

@@ -1,4 +1,3 @@
-import { stableJson } from "@opengeni/contracts";
 import type { SessionRealtimeModel } from "@opengeni/sdk";
 import { FILE_ONLY_MESSAGE_TEXT } from "../../../hooks/use-composer/send-input";
 import { newSessionDraftConflictRevision } from "../../../hooks/use-new-session-draft";
@@ -36,6 +35,7 @@ import {
 } from "./new-chat-draft";
 import type { NewChatReadiness } from "./new-chat-readiness";
 import type { NewChatResources } from "./new-chat-resources";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** Creating the chat and sending its first message. */
 export function useNewChatSubmit({

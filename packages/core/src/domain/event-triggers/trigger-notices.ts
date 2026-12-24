@@ -6,7 +6,7 @@ import {
 import type { Database, EventTriggerNotice } from "@opengeni/db";
 import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, clip } from "@opengeni/contracts/values";
 
 /**
  * Tell an automation's owner, once per episode, that its trigger stopped
@@ -50,10 +50,6 @@ export function blockedRetryAt(
   const failingFor = failingSince ? now.getTime() - failingSince.getTime() : 0;
   const wait = Math.min(BLOCKED_RETRY_MAX_MS, Math.max(BLOCKED_RETRY_MIN_MS, failingFor));
   return new Date(now.getTime() + wait);
-}
-
-function clip(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
 
 export async function postTriggerNotices(

@@ -23,6 +23,7 @@ import {
   githubMentionSays,
   waitsForGitHubMention,
 } from "./agent-trigger-model";
+import { lowerFirst } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    One trigger, whatever it was saved or suggested as.
@@ -125,10 +126,6 @@ function listWords(values: readonly string[]): string {
   if (values.length <= 1) return values[0] ?? "";
   if (values.length === 2) return `${values[0]} or ${values[1]}`;
   return `${values[0]} or ${values.length - 1} more`;
-}
-
-function lowerFirst(text: string): string {
-  return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
 /** What one event trigger listens for, with its repository and label. */

@@ -50,6 +50,7 @@ import {
 } from "@opengeni/db/account-denial";
 import { HTTPException } from "hono/http-exception";
 import type { ApiRouteDeps } from "../dependencies";
+import { startOfUtcMonth } from "@opengeni/contracts/values";
 
 export type LimitDependencies = Pick<ApiRouteDeps, "db" | "settings">;
 
@@ -615,9 +616,4 @@ export async function requireMonthlyAgentRunLimit(
   const decision = await checkMonthlyAgentRuns(deps, limits, input.workspaceId, input.quantity);
   if (!decision.allowed)
     throw new HTTPException(429, { message: decision.message, cause: decision });
-}
-
-function startOfUtcMonth(): Date {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }

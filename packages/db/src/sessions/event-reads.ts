@@ -2,7 +2,6 @@ import {
   type SessionEvent,
   type WorkspaceControlEvent,
   boundWorkspaceControlEvent,
-  workspaceControlUtf8Bytes,
 } from "@opengeni/contracts";
 import { and, asc, desc, eq, gt, sql } from "drizzle-orm";
 import * as schema from "../schema";
@@ -21,6 +20,7 @@ import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock
 import { mutateSessionControlInTransaction } from "../session-control/session-mutation";
 import { normalizeEventLimit, normalizeEventSequence } from "./event-pages";
 import { mapEvent } from "./event-rows";
+import { utf8ByteLength } from "@opengeni/contracts/values";
 
 export async function getSessionEvent(
   db: Database,
@@ -186,10 +186,8 @@ function mapWorkspaceControlEvent(
       // Untouched bounded rows from before migration 0068 intentionally retain
       // null metadata. Their delivered bytes are the exact original facts.
       reasonOriginalBytes:
-        row.reason === null
-          ? null
-          : (row.reasonOriginalBytes ?? workspaceControlUtf8Bytes(row.reason)),
-      actorOriginalBytes: row.actorOriginalBytes ?? workspaceControlUtf8Bytes(row.actor),
+        row.reason === null ? null : (row.reasonOriginalBytes ?? utf8ByteLength(row.reason)),
+      actorOriginalBytes: row.actorOriginalBytes ?? utf8ByteLength(row.actor),
     },
   );
 }

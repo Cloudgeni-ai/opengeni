@@ -10,7 +10,6 @@ import { MAX_DATA_VALIDATION_ADDRESSES, inspectXml } from "./inspect-xml";
 import {
   compareOpaqueContentTypes,
   compareOpaqueRelationships,
-  compareStrings,
   opaqueFeatureForPart,
   partDisposition,
 } from "./loss-preservation";
@@ -31,6 +30,7 @@ import type {
   LegacyCommentRecord,
   WorkbookSheetBinding,
 } from "./xml-inspection";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 export async function preflightXlsx(
   bytes: Uint8Array,
@@ -334,12 +334,12 @@ export async function preflightXlsx(
   );
   return {
     opaqueContent: {
-      parts: [...opaqueParts].sort(compareStrings),
+      parts: [...opaqueParts].sort(compareCodeUnits),
       relationships: opaqueRelationships.sort(compareOpaqueRelationships),
       contentTypes: contentTypes
         .filter((contentType) => opaqueParts.has(contentType.partName))
         .sort(compareOpaqueContentTypes),
-      features: [...opaqueFeatures].sort(compareStrings),
+      features: [...opaqueFeatures].sort(compareCodeUnits),
     },
     comments: importedComments,
   };

@@ -46,7 +46,6 @@ import {
   modelChoices,
   resetsLabel,
   sameTarget,
-  wait,
   useModels,
   type CodexAccount,
   type DetailTarget,
@@ -55,6 +54,7 @@ import {
   type Rotation,
   type Scope,
 } from "./state";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    Settings > Models, for a workspace and for the organization, built from the
@@ -421,7 +421,7 @@ function PageBody({ children }: { children: ReactNode }) {
             disabled={retrying}
             onClick={async () => {
               setRetrying(true);
-              await wait(900);
+              await delay(900);
               setRetrying(false);
               setScenario({ load: "ready" });
             }}
@@ -622,7 +622,7 @@ function CodexSettings() {
           onChange={async (value) => {
             setData((current) => ({ ...current, rotation: value }));
             setPending("rotation");
-            await wait(700);
+            await delay(700);
             setPending(null);
             toast.success(
               value === "spread"

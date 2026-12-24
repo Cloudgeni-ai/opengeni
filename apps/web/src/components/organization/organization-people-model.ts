@@ -74,11 +74,6 @@ export function workspaceRoleLabel(
   return roles.find((option) => option.id === role)?.label ?? "Member";
 }
 
-export function withArticle(label: string): string {
-  const lower = label.toLowerCase();
-  return `${/^[aeiou]/.test(lower) ? "an" : "a"} ${lower}`;
-}
-
 /** A member's email address to show, or null when the account has none. */
 export function memberEmail(member: { email?: string | null }): string | null {
   return accountContactEmail(member.email);

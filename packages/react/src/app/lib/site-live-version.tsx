@@ -7,6 +7,7 @@ import type {
 } from "@opengeni/sdk";
 import type { OpenGeniSiteDataChange } from "@opengeni/sdk/site";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { errorStatus } from "@opengeni/contracts/values";
 
 /** How soon an open Site view first checks for versions published elsewhere. */
 export const SITE_VERSION_POLL_MS = 5_000;
@@ -73,11 +74,6 @@ function signature(detail: WorkspaceArtifactDetailResponse): string {
     detail.versions.map((version) => version.id),
     detail.events.map((event) => event.id),
   ]);
-}
-
-function errorStatus(error: unknown): number | null {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === "number" ? status : null;
 }
 
 /**

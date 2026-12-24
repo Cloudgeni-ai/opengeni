@@ -42,7 +42,8 @@ import {
   sessionEventProjectionSelect,
   sessionEventTransferBytes,
 } from "./event-projection";
-import { mapProjectedEvent, utf8JsonBytes } from "./event-rows";
+import { mapProjectedEvent } from "./event-rows";
+import { jsonBytes } from "../digests";
 
 export type ListSessionEventsOptions = {
   after?: number;
@@ -734,7 +735,7 @@ export async function listSessionEventPage(
         const event = mapProjectedEvent(row);
         if (row.payloadReadBounded === true) fullPayloadsExact = false;
         if (toolOutputPreview && isToolOutputPreviewEvent(event)) fullPayloadsExact = false;
-        const eventBytes = utf8JsonBytes(event);
+        const eventBytes = jsonBytes(event);
         const separatorBytes = events.length === 0 ? 0 : 1;
         if (bytes + separatorBytes + eventBytes > maxBytes) {
           if (events.length === 0) {

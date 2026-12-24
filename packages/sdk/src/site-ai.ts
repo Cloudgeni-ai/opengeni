@@ -1,7 +1,8 @@
 import type { OpenGeniClient } from "./client";
-import { ChatTurnFold, asRecord, type ChatTurnTerminal } from "./chat/fold";
+import { ChatTurnFold, type ChatTurnTerminal } from "./chat/fold";
 import { sessionEventStreamCoveredThrough } from "./stream";
 import type { CreateSessionRequest, Session, SessionEvent } from "./types";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 /** App-authored input, unchanged: no built-in tasks, prompt templates or UI. */
 export type OpenGeniSiteAiRequest = Pick<
@@ -292,7 +293,7 @@ function isWait(event: SessionEvent): boolean {
     event.type === "session.requiresAction" ||
     event.type === "session.humanInput.requested" ||
     (event.type === "session.status.changed" &&
-      asRecord(event.payload).status === "requires_action")
+      recordOrEmpty(event.payload).status === "requires_action")
   );
 }
 

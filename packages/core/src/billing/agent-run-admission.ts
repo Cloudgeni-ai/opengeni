@@ -27,6 +27,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import { isAccountDenied } from "@opengeni/db/account-denial";
+import { startOfUtcMonth } from "@opengeni/contracts/values";
 
 export type AgentRunAdmissionDenial =
   /** The organization is denied after a review: no agent work until reversed. */
@@ -184,9 +185,4 @@ export async function agentRunAdmissionDenial(
     }
   }
   return null;
-}
-
-function startOfUtcMonth(): Date {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }

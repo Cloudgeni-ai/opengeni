@@ -21,9 +21,9 @@ import {
   useComposerController,
 } from "./composer/context";
 import type { ChatComposerController } from "./composer/controller";
-import { mergeRefs } from "./composer/input";
 import { ComposerAnnouncements } from "./composer/status";
 import { TooltipProvider } from "./tooltip";
+import { mergeRefs } from "../lib/refs";
 
 export { OPEN_WORKSTREAM_CONTROL_EVENT } from "../workstream-control-event";
 export type { ResponsiveBasis } from "../lib/composer-responsive-context";

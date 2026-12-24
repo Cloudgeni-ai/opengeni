@@ -26,6 +26,7 @@ import { withAlpha } from "./primitives";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { LabelText } from "./label-text";
 import { touchTargetSlop, MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP } from "./touch-target";
+import { urlHostLabel } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    An agent's `opengeni-ui` answer on the phone, from the same model as the
@@ -499,7 +500,7 @@ function OptionCard({
               textDecorationLine: "underline",
             }}
           >
-            {hostLabel(item.url)}
+            {urlHostLabel(item.url)}
           </Text>
           <Icon scaleWithText name="arrow-up-right" size={12} color={c["fg-muted"]} />
         </Pressable>
@@ -533,14 +534,6 @@ function OptionCard({
       {body}
     </Pressable>
   );
-}
-
-function hostLabel(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
 }
 
 function Chart({

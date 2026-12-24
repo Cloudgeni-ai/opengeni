@@ -8,7 +8,7 @@ import {
 } from "@openai/agents/sandbox";
 import type { Settings } from "@opengeni/config";
 import { normalizeResourceMountPath } from "@opengeni/contracts";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, shellQuote } from "@opengeni/contracts/values";
 import { posix as posixPath } from "node:path";
 import { sandboxCommandExitCode, sandboxCommandOutput } from "../sandbox/command-result";
 import { withSandboxOperationPurpose } from "../sandbox/operation-purpose";
@@ -19,7 +19,6 @@ import {
   assertSandboxCommandSucceeded,
   runSandboxLifecycleCommand,
 } from "./lifecycle-hooks";
-import { shellQuote } from "./shell-quote";
 
 export type SandboxFileDownload = {
   fileId: string;

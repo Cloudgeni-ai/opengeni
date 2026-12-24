@@ -1,4 +1,5 @@
 import { agentToolCallOutcome, agentToolMetricFamily } from "@opengeni/observability";
+import { recordOrNull, finiteNumberOrNull, nonEmptyTextOrNull } from "@opengeni/contracts/values";
 
 /**
  * Where the wall time of one finished logical turn went, rebuilt from the
@@ -200,23 +201,9 @@ type Interval = {
   exclusive: number;
 };
 
-function finite(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
 function nonNegative(value: unknown): number | null {
-  const number = finite(value);
+  const number = finiteNumberOrNull(value);
   return number !== null && number >= 0 ? number : null;
-}
-
-function text(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function iso(ms: number): string {
@@ -233,7 +220,7 @@ function round(value: number): number {
  */
 function invokedToolName(payload: Record<string, unknown>): string | null {
   const args = payload.arguments;
-  const fromObject = text(record(args)?.name);
+  const fromObject = nonEmptyTextOrNull(recordOrNull(args)?.name);
   if (fromObject) return fromObject;
   if (typeof args === "string") {
     const match = /"name"\s*:\s*"([^"]{1,255})"/.exec(args);
@@ -308,7 +295,7 @@ type ModelRequest = {
 };
 
 function serverTiming(payload: Record<string, unknown>) {
-  const server = record(record(record(payload.transport)?.timing)?.server);
+  const server = recordOrNull(recordOrNull(recordOrNull(payload.transport)?.timing)?.server);
   if (!server) return null;
   const inference = nonNegative(server.engineWallMs);
   const pre = nonNegative(server.responsesPreInferenceMs);
@@ -332,11 +319,11 @@ function modelRequests(
   for (const event of events) {
     if (event.type !== "agent.model.request") continue;
     const payload = event.payload;
-    const phase = text(payload.phase) ?? "";
-    const requestId = text(payload.requestId);
-    const scope = `${event.attemptId ?? ""}|${text(payload.dispatchId) ?? ""}`;
+    const phase = nonEmptyTextOrNull(payload.phase) ?? "";
+    const requestId = nonEmptyTextOrNull(payload.requestId);
+    const scope = `${event.attemptId ?? ""}|${nonEmptyTextOrNull(payload.dispatchId) ?? ""}`;
     const key = requestId
-      ? `${scope}|${requestId}|${finite(payload.transportAttempt) ?? ""}`
+      ? `${scope}|${requestId}|${finiteNumberOrNull(payload.transportAttempt) ?? ""}`
       : `${scope}|`;
     const at = event.occurredAt.getTime();
     if (phase === "started") {
@@ -361,8 +348,9 @@ function modelRequests(
       end: at,
       terminal: true,
       phase,
-      provider: text(payload.provider) ?? text(started?.payload.provider),
-      model: text(payload.model) ?? text(started?.payload.model),
+      provider:
+        nonEmptyTextOrNull(payload.provider) ?? nonEmptyTextOrNull(started?.payload.provider),
+      model: nonEmptyTextOrNull(payload.model) ?? nonEmptyTextOrNull(started?.payload.model),
       requestId,
       dispatchDelayMs: nonNegative(payload.dispatchDelayMs) ?? 0,
       server: phase === "completed" ? serverTiming(payload) : null,
@@ -380,9 +368,9 @@ function modelRequests(
       end: Math.max(started.start, fallbackEnd(attemptId)),
       terminal: false,
       phase: "incomplete",
-      provider: text(started.payload.provider),
-      model: text(started.payload.model),
-      requestId: text(started.payload.requestId),
+      provider: nonEmptyTextOrNull(started.payload.provider),
+      model: nonEmptyTextOrNull(started.payload.model),
+      requestId: nonEmptyTextOrNull(started.payload.requestId),
       dispatchDelayMs: 0,
       server: null,
       usage: null,
@@ -528,12 +516,12 @@ export function computeTurnTimingProfile(input: {
       );
     if (match) {
       match.usage = event.payload;
-      match.usageTiming = record(event.payload.timing);
+      match.usageTiming = recordOrNull(event.payload.timing);
       continue;
     }
     // A model call with no request audit (an auxiliary call): its usage
     // timing still says when it ran.
-    const timing = record(event.payload.timing);
+    const timing = recordOrNull(event.payload.timing);
     const duration = nonNegative(timing?.durationMs);
     if (duration === null) continue;
     requests.push({
@@ -543,8 +531,8 @@ export function computeTurnTimingProfile(input: {
       end: at,
       terminal: true,
       phase: "completed",
-      provider: text(event.payload.provider),
-      model: text(event.payload.model),
+      provider: nonEmptyTextOrNull(event.payload.provider),
+      model: nonEmptyTextOrNull(event.payload.model),
       requestId: null,
       dispatchDelayMs: 0,
       server: null,
@@ -553,15 +541,15 @@ export function computeTurnTimingProfile(input: {
     });
   }
   for (const request of requests) {
-    const usageProvider = text(request.usage?.provider) ?? request.provider;
+    const usageProvider = nonEmptyTextOrNull(request.usage?.provider) ?? request.provider;
     if (usageProvider && (request.usage?.purpose ?? "main") === "main") {
       providerCounts.set(usageProvider, (providerCounts.get(usageProvider) ?? 0) + 1);
     }
     const { weights, split } = modelWeights(request);
     const preDispatch = nonNegative(request.usageTiming?.preDispatchMs);
     const ttft = nonNegative(request.usageTiming?.timeToFirstTokenMs);
-    const model = text(request.usage?.model) ?? request.model;
-    const purpose = text(request.usage?.purpose);
+    const model = nonEmptyTextOrNull(request.usage?.model) ?? request.model;
+    const purpose = nonEmptyTextOrNull(request.usage?.purpose);
     const modelStep = step("model", request.start, request.end, {
       category:
         request.phase === "completed"
@@ -607,7 +595,7 @@ export function computeTurnTimingProfile(input: {
   >();
   for (const event of events) {
     if (event.type !== "agent.toolCall.created" && event.type !== "agent.toolCall.output") continue;
-    const id = text(event.payload.id);
+    const id = nonEmptyTextOrNull(event.payload.id);
     if (!id) continue;
     const key = `${event.attemptId ?? ""}|${id}`;
     const existing = calls.get(key);
@@ -621,9 +609,9 @@ export function computeTurnTimingProfile(input: {
   let toolCalls = 0;
   for (const call of calls.values()) {
     const createdPayload = call.first.payload;
-    const rawName = text(createdPayload.name) ?? "tool";
+    const rawName = nonEmptyTextOrNull(createdPayload.name) ?? "tool";
     const start = call.first.occurredAt.getTime();
-    const callId = text(createdPayload.id) ?? undefined;
+    const callId = nonEmptyTextOrNull(createdPayload.id) ?? undefined;
     const attemptId = call.first.attemptId ?? undefined;
     if (rawName === HOSTED_WEB_SEARCH) {
       const end = (call.output ?? call.last).occurredAt.getTime();
@@ -645,7 +633,10 @@ export function computeTurnTimingProfile(input: {
     toolCalls += 1;
     const invoked = rawName === "tool_invoke" ? invokedToolName(createdPayload) : null;
     const name = invoked ?? rawName;
-    const family = turnTimingToolFamily(invoked ? null : text(createdPayload.toolFamily), name);
+    const family = turnTimingToolFamily(
+      invoked ? null : nonEmptyTextOrNull(createdPayload.toolFamily),
+      name,
+    );
     const category = turnTimingToolCategory(family, name);
     const end = call.output ? call.output.occurredAt.getTime() : fallbackEnd(call.first.attemptId);
     const output = call.output?.payload;
@@ -671,7 +662,7 @@ export function computeTurnTimingProfile(input: {
   const openSandbox = new Map<string, TurnTimingEvent>();
   const closeSandbox = (started: TurnTimingEvent, end: number, outcome: string) => {
     const start = started.occurredAt.getTime();
-    const name = text(started.payload.name) ?? "sandbox";
+    const name = nonEmptyTextOrNull(started.payload.name) ?? "sandbox";
     add(
       start,
       end,
@@ -688,7 +679,7 @@ export function computeTurnTimingProfile(input: {
   };
   for (const event of events) {
     if (!event.type.startsWith("sandbox.operation.")) continue;
-    const key = `${event.attemptId ?? ""}|${text(event.payload.name) ?? ""}`;
+    const key = `${event.attemptId ?? ""}|${nonEmptyTextOrNull(event.payload.name) ?? ""}`;
     if (event.type === "sandbox.operation.started") {
       if (!openSandbox.has(key)) openSandbox.set(key, event);
       continue;
@@ -711,7 +702,7 @@ export function computeTurnTimingProfile(input: {
   const openCompaction = new Map<string, TurnTimingEvent>();
   const closeCompaction = (started: TurnTimingEvent, end: number, outcome: string) => {
     const start = started.occurredAt.getTime();
-    const trigger = text(started.payload.trigger);
+    const trigger = nonEmptyTextOrNull(started.payload.trigger);
     add(
       start,
       end,
@@ -796,7 +787,7 @@ export function computeTurnTimingProfile(input: {
   for (const event of events) {
     if (event.type !== "turn.startup.phase.completed") continue;
     const duration = nonNegative(event.payload.durationMs);
-    const name = text(event.payload.phase);
+    const name = nonEmptyTextOrNull(event.payload.phase);
     if (duration === null || !name) continue;
     const end = event.occurredAt.getTime();
     steps.push(

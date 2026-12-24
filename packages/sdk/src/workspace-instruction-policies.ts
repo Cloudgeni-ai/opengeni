@@ -14,10 +14,6 @@ export type WorkspaceInstructionPolicyDraftProvenanceSource = Exclude<
 >;
 export type WorkspaceInstructionPolicyActivationType = "activate" | "rollback";
 
-export function normalizeWorkspaceInstructionPolicyRoleKey(value: string): string {
-  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, "-").replace(/-+/g, "-");
-}
-
 export type WorkspaceInstructionPolicyTarget = {
   kind: WorkspaceInstructionPolicyKind;
   scope: WorkspaceInstructionPolicyScope;

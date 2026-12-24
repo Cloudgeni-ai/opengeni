@@ -27,6 +27,7 @@ import {
   isReservedVaultFieldName,
   isValidSecretName,
 } from "./vaults";
+import { nameKey } from "./values";
 
 export const VAULT_PROVIDER_WIRE_VERSION = "opengeni.vault.v1" as const;
 
@@ -158,11 +159,6 @@ function uniqueBy<T>(values: readonly T[], key: (value: T) => string): boolean {
   return true;
 }
 
-/** Case-insensitive name identity used for field-name uniqueness. */
-export function vaultProviderWireNameKey(name: string): string {
-  return name.normalize("NFC").trim().toLowerCase();
-}
-
 /**
  * The trusted native caller. Opengeni fills it from the authorized registry,
  * never from model or body-supplied arguments.
@@ -237,7 +233,7 @@ export const VaultProviderWireWriteItem = /* @__PURE__ */ defineSchema(() =>
       (item) =>
         uniqueBy(
           item.fields.filter((field) => !field.remove),
-          (field) => vaultProviderWireNameKey(field.name),
+          (field) => nameKey(field.name),
         ) &&
         uniqueBy(
           item.fields.filter((field) => field.externalFieldId !== undefined),
@@ -378,7 +374,7 @@ export const VaultProviderWireItemMeta = /* @__PURE__ */ defineSchema(() =>
         .refine(
           (fields) =>
             uniqueBy(fields, (field) => field.externalFieldId) &&
-            uniqueBy(fields, (field) => vaultProviderWireNameKey(field.name)),
+            uniqueBy(fields, (field) => nameKey(field.name)),
           "duplicate fields",
         ),
       version: Version.nullable(),

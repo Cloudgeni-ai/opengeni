@@ -28,6 +28,7 @@
  * It is self-contained so a sparse checkout of `scripts/` can run it.
  */
 import { appendFileSync } from "node:fs";
+import { errorMessage } from "@opengeni/contracts/values";
 
 export const PUBLICATION_WORKFLOW = "publish-packages.yml";
 export const PACKAGE_RELEASE_ENVIRONMENT = "package-release";
@@ -178,14 +179,10 @@ export async function cancelSupersededRuns(
       cancelled.push(run.id);
       log(`Cancelled ${label}: superseded before it started publishing`);
     } catch (error) {
-      log(`::warning::Could not supersede ${label}: ${errorText(error)}`);
+      log(`::warning::Could not supersede ${label}: ${errorMessage(error)}`);
     }
   }
   return cancelled;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** A small GitHub REST client: retries reads on network errors, 5xx and 429. */
@@ -243,7 +240,7 @@ export async function runMode(
     try {
       await cancelSupersededRuns(api, current, log);
     } catch (error) {
-      log(`::warning::Could not list publications waiting for approval: ${errorText(error)}`);
+      log(`::warning::Could not list publications waiting for approval: ${errorMessage(error)}`);
     }
     return 0;
   }
@@ -257,11 +254,11 @@ export async function runMode(
   } catch (error) {
     if (mode === "recheck") {
       log(
-        `::error::Could not confirm that no newer publication supersedes this run, so nothing was published: ${errorText(error)}`,
+        `::error::Could not confirm that no newer publication supersedes this run, so nothing was published: ${errorMessage(error)}`,
       );
       return 1;
     }
-    log(`::warning::Could not check for a newer publication: ${errorText(error)}`);
+    log(`::warning::Could not check for a newer publication: ${errorMessage(error)}`);
     output("superseded", "false");
     return 0;
   }

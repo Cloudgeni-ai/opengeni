@@ -5,19 +5,15 @@ import {
   APP_NOTIFY_WINDOW_SECONDS,
   APP_NOTIFY_WORKSPACE_SENDS_PER_WINDOW,
   AppNotifyRequest,
-  type AccessGrant,
   type AppNotifyResponse,
 } from "@opengeni/contracts";
 import { siteViewerForGrant, type ApiRouteDeps } from "@opengeni/core";
 import {
   getMemberNotificationsAllowed,
   getSiteDataSite,
-  getWorkspaceGrant,
   insertAppNotification,
   listWorkspaceMembers,
   SiteDataError,
-  subjectHasLiveWorkspaceAuthorityInScope,
-  withWorkspaceSubjectRls,
   type SiteDataSite,
 } from "@opengeni/db";
 import { personLabel, resolveMember } from "../mcp/notification-tools";
@@ -27,6 +23,7 @@ import {
   type SiteDataAuthority,
   type SiteDataSurface,
 } from "../site-data/service";
+import { liveMemberGrant } from "../site-tool-data";
 
 /**
  * Notifications from apps (`site.notify`, docs/site-runtime-api.md). An app
@@ -84,20 +81,6 @@ async function senderOf(
   return { scope, site, subjectId: viewer.subjectId };
 }
 
-/** The sender's own live workspace grant: null for anyone who isn't a member now. */
-async function memberGrant(
-  deps: ApiRouteDeps,
-  scope: Sender["scope"],
-  subjectId: string,
-): Promise<AccessGrant | null> {
-  return await withWorkspaceSubjectRls(deps.db, scope.workspaceId, subjectId, async (tx) => {
-    if (!(await subjectHasLiveWorkspaceAuthorityInScope(tx, { ...scope, subjectId }))) return null;
-    return await getWorkspaceGrant(tx, subjectId, scope.workspaceId, {
-      principalKind: "human_session",
-    });
-  });
-}
-
 /** Whether a person can open the app: everyone in the workspace for a shared app, else its owner. */
 function canOpen(site: SiteDataSite, subjectId: string): boolean {
   return site.visibility === "workspace_shared" || site.ownerSubjectId === subjectId;
@@ -128,7 +111,7 @@ export async function notifyFromApp(
   const sender = await senderOf(deps, authority, siteId, surface);
   const { scope, site } = sender;
   if (site.status !== "active") throw forbidden("This app is archived", "app_archived");
-  const grant = await memberGrant(deps, scope, sender.subjectId);
+  const grant = await liveMemberGrant(deps, scope, sender.subjectId);
   if (!grant) throw forbidden(MEMBERS_ONLY, "members_only");
 
   let audience: "people" | "workspace" = "people";

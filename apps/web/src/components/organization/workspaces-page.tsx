@@ -67,7 +67,6 @@ import {
   memberEmail,
   memberEmailDetail,
   memberName,
-  withArticle,
   workspaceMemberName,
   workspaceRoleLabel,
   workspaceRoleOptions,
@@ -77,6 +76,7 @@ import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import type { ReturnTo } from "@opengeni/react/app/lib/return-to";
 import { listSearchKey, useListSearch } from "@opengeni/react/app/lib/list-search";
 import { useWorkspacePages } from "./workspace-pages";
+import { withArticle } from "../../lib/with-article";
 
 /* ----------------------------------------------------------------------------
    Organization settings > Workspaces: every shared workspace, who is in it

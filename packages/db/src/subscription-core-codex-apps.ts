@@ -41,6 +41,7 @@ import {
   reserveSubscriptionCoreCodexAppsRequest,
   settleSubscriptionCoreCodexAppsRequest,
 } from "./subscription-core-codex-requests";
+import { isRlsRefusal } from "./subscription-core/operations";
 
 /** The designated core connection is no longer usable for Apps. */
 export class SubscriptionCoreCodexAppsUnavailableError extends CodexAppsCredentialUnavailable {
@@ -133,12 +134,6 @@ export type DesignateSubscriptionCoreCodexAppsResult =
   | { kind: "not_found" }
   | { kind: "forbidden" }
   | { kind: "unavailable" };
-
-function isRlsRefusal(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  const causeCode = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
-  return code === "42501" || causeCode === "42501";
-}
 
 async function withAppsAdministration<T>(
   db: Database,

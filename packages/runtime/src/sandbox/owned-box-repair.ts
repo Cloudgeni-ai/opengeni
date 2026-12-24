@@ -19,6 +19,8 @@
  * computer, whose clock and DNS are theirs; ogtool names the cause there.
  */
 
+import { shellQuote } from "@opengeni/contracts/values";
+
 /** How far the box clock may drift from the worker's before it is set. */
 export const OWNED_BOX_MAX_CLOCK_DRIFT_SECONDS = 300;
 
@@ -37,10 +39,6 @@ export type OwnedBoxRepairCommandOptions = {
   resolvConfPath?: string;
   kernelCmdlinePath?: string;
 };
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
 
 /** A plain host name, so it can be passed to the resolver safely. */
 function lookupHost(host: string | null): string {

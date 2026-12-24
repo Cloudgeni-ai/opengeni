@@ -6,7 +6,7 @@ import type { McpElicitationApprovalRequest } from "../mcp-elicitation";
 import { GeneratePasswordSpec } from "../secret-generator";
 import { SkillReviewReference, skillReviewHumanInput } from "../skills";
 import { SECRET_SAVE_TO, VaultFieldName, VaultName } from "../vaults";
-import { stableJson } from "./resource-merging";
+import { stableJson } from "../values";
 
 // Generic, host-neutral structured human input. One model tool call creates one
 // request containing one or more questions; the durable response resumes that

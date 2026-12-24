@@ -1,4 +1,5 @@
 import type { isSpecType as SdkIsSpecType } from "@modelcontextprotocol/client";
+import { isRecord } from "@opengeni/contracts/values";
 
 type ToolCheck = Pick<typeof SdkIsSpecType, "Tool">;
 /** What a list has shown before this page; absent once it has a valid tool. */
@@ -31,28 +32,28 @@ export class McpToolListRepair {
 
   /** Notes an outbound `tools/list` request, whose result is then checked. */
   sent(message: unknown): void {
-    if (!isObject(message) || message.method !== "tools/list" || message.id === undefined) return;
-    const params = isObject(message.params) ? message.params : {};
+    if (!isRecord(message) || message.method !== "tools/list" || message.id === undefined) return;
+    const params = isRecord(message.params) ? message.params : {};
     let soFar: NothingValidYet | undefined = {};
     if (typeof params.cursor === "string") {
       soFar = this.nothingValidYet.get(params.cursor);
       this.nothingValidYet.delete(params.cursor);
     }
     this.pending.set(message.id, {
-      modern: isObject(params._meta) && Object.hasOwn(params._meta, PROTOCOL_VERSION_META_KEY),
+      modern: isRecord(params._meta) && Object.hasOwn(params._meta, PROTOCOL_VERSION_META_KEY),
       soFar,
     });
   }
 
   /** Repairs the result of a noted request in place, before the SDK reads it. */
   received(message: unknown): void {
-    if (this.pending.size === 0 || !isObject(message)) return;
+    if (this.pending.size === 0 || !isRecord(message)) return;
     if (!("result" in message) && !("error" in message)) return;
     const request = this.pending.get(message.id);
     if (!request) return;
     this.pending.delete(message.id);
     const result = message.result;
-    if (!isObject(result) || !Array.isArray(result.tools)) return;
+    if (!isRecord(result) || !Array.isArray(result.tools)) return;
     let withoutOutputSchema = 0;
     const kept: unknown[] = [];
     let { soFar } = request;
@@ -61,7 +62,7 @@ export class McpToolListRepair {
         kept.push(tool);
         continue;
       }
-      if (isObject(tool)) {
+      if (isRecord(tool)) {
         const { outputSchema: _malformed, ...rest } = tool;
         if (this.accepts(rest, request.modern)) {
           withoutOutputSchema += 1;
@@ -96,7 +97,7 @@ export class McpToolListRepair {
    * the SDK swallows that error and waits until the request times out. */
   private accepts(tool: unknown, modern: boolean): boolean {
     try {
-      return isObject(tool) && this.matches(tool, modern);
+      return isRecord(tool) && this.matches(tool, modern);
     } catch {
       return false;
     }
@@ -127,9 +128,5 @@ export class McpToolListRepair {
 }
 
 function isLooseSchema(value: unknown): value is Record<string, unknown> {
-  return isObject(value) && (value.$schema === undefined || typeof value.$schema === "string");
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  return isRecord(value) && (value.$schema === undefined || typeof value.$schema === "string");
 }

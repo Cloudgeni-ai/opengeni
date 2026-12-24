@@ -17,7 +17,7 @@ import { getManagedSession, type ApiRouteDeps } from "@opengeni/core";
 import { nestedPostgresSqlState } from "@opengeni/db";
 import { sql } from "drizzle-orm";
 import type { Context, Hono } from "hono";
-import { recordAdminStepUp } from "../auth/admin-step-up";
+import { recordAdminStepUp, rows } from "../auth/admin-step-up";
 import { runManagedAuthProvider } from "../auth/managed-auth-attempt-context";
 import { managedAuthSessionCookieHeaders } from "../auth/managed-auth-session-adapter";
 import {
@@ -90,11 +90,6 @@ function passkeyRefusal(error: unknown): Response {
     );
   }
   throw error;
-}
-
-async function rows<T>(deps: ApiRouteDeps, query: ReturnType<typeof sql>): Promise<T[]> {
-  const result = await deps.db.execute(query);
-  return (Array.isArray(result) ? result : (result as { rows: T[] }).rows) as T[];
 }
 
 /** One shared, cross-replica fixed window per client address and purpose. */

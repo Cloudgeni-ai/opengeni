@@ -15,12 +15,9 @@ import {
   type WorkspaceUsageResponse,
 } from "@opengeni/sdk/usage-allowances";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { asError } from "@opengeni/contracts/values";
 
 export type Loaded<T> = { value: T | null; error: Error | null; loading: boolean };
-
-function asError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
-}
 
 export function isForbidden(error: unknown): boolean {
   return error instanceof OpenGeniApiError && (error.status === 403 || error.status === 404);

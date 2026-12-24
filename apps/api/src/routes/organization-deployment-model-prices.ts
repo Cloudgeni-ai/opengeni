@@ -19,12 +19,15 @@ import {
 } from "@opengeni/db";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { z } from "zod";
 
 import { requireOrganizationCodexHuman } from "./codex/authority";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parseRequestBody } from "../http/request-body";
-import { acceptedListPrice, listPriceSettings } from "./organization-model-providers";
+import {
+  acceptedListPrice,
+  listPriceSettings,
+  parseOrganizationId,
+} from "./organization-model-providers";
 
 // What the organization's usage of a model the deployment itself configures
 // costs, when the deployment gives it no price. A self-hosted deployment that
@@ -39,14 +42,6 @@ import { acceptedListPrice, listPriceSettings } from "./organization-model-provi
 // A deployment that bills Opengeni credits (Stripe billing, the managed
 // service) prices the models it runs itself, so it offers none of this: its
 // unpriced models are its own business, not an organization's.
-
-const OrganizationId = z.string().uuid();
-
-function parseOrganizationId(value: string): string {
-  const parsed = OrganizationId.safeParse(value);
-  if (!parsed.success) throw new HTTPException(404, { message: "organization not found" });
-  return parsed.data;
-}
 
 function requireDeploymentModelPricing(deps: ApiRouteDeps): void {
   if (deps.settings.billingMode === "stripe")

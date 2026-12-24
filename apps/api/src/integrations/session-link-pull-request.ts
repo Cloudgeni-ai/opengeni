@@ -15,6 +15,7 @@ import {
   summarizeGitHubReviews,
   workspaceGitHubReader,
 } from "./session-link-status";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 /**
  * A linked pull request in full, for the chat's PR panel: its header facts,
@@ -132,12 +133,6 @@ function allowFresh(caller: string | undefined): boolean {
   return true;
 }
 
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
 function text(value: unknown, max = 500): string | null {
   return typeof value === "string" && value.length > 0 ? value.slice(0, max) : null;
 }
@@ -147,13 +142,13 @@ function count(value: unknown): number {
 }
 
 function person(value: unknown): SessionPullRequestPerson | null {
-  const user = record(value);
+  const user = recordOrEmpty(value);
   const login = text(user.login, 100);
   return login ? { login, avatarUrl: text(user.avatar_url, 500) } : null;
 }
 
 function list(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value) ? value.map(record) : [];
+  return Array.isArray(value) ? value.map(recordOrEmpty) : [];
 }
 
 const BINARY_PATH =
@@ -266,8 +261,8 @@ export async function readGitHubPullRequestDetail(
   ref: { owner: string; repo: string; number: number },
 ): Promise<SessionPullRequestDetail> {
   const base = `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}`;
-  const pull = record(await read(`${base}/pulls/${ref.number}`));
-  const headSha = text(record(pull.head).sha, 80);
+  const pull = recordOrEmpty(await read(`${base}/pulls/${ref.number}`));
+  const headSha = text(recordOrEmpty(pull.head).sha, 80);
   const optional = (path: string) => read(path).catch(() => null);
   const [files, commits, issueComments, reviews, runs, combined] = await Promise.all([
     optional(`${base}/pulls/${ref.number}/files?per_page=${PER_PAGE}`),
@@ -285,8 +280,8 @@ export async function readGitHubPullRequestDetail(
       : pull.draft === true
         ? "draft"
         : "open";
-  const checkRuns = list(record(runs).check_runs);
-  const statuses = list(record(combined).statuses);
+  const checkRuns = list(recordOrEmpty(runs).check_runs);
+  const statuses = list(recordOrEmpty(combined).statuses);
   const reviewList = list(reviews);
   const comments: SessionPullRequestComment[] = [
     ...list(issueComments).map((comment): SessionPullRequestComment => ({
@@ -324,8 +319,8 @@ export async function readGitHubPullRequestDetail(
     title: text(pull.title, 300) ?? `#${ref.number}`,
     state,
     author: person(pull.user),
-    base: text(record(pull.base).ref, 255) ?? "",
-    head: text(record(pull.head).ref, 255) ?? "",
+    base: text(recordOrEmpty(pull.base).ref, 255) ?? "",
+    head: text(recordOrEmpty(pull.head).ref, 255) ?? "",
     createdAt: text(pull.created_at, 40),
     mergedAt: text(pull.merged_at, 40),
     body: text(pull.body, BODY_MAX),
@@ -337,7 +332,7 @@ export async function readGitHubPullRequestDetail(
     mergeable: typeof pull.mergeable === "boolean" ? pull.mergeable : null,
     checks:
       runs || combined
-        ? summarizeGitHubChecks(checkRuns, record(combined).state, statuses.length)
+        ? summarizeGitHubChecks(checkRuns, recordOrEmpty(combined).state, statuses.length)
         : null,
     review: Array.isArray(reviews)
       ? summarizeGitHubReviews(
@@ -348,12 +343,12 @@ export async function readGitHubPullRequestDetail(
     files: fileList,
     filesTruncated: changedFiles > fileList.length,
     commits: list(commits).map((commit) => {
-      const detail = record(commit.commit);
+      const detail = recordOrEmpty(commit.commit);
       return {
         sha: text(commit.sha, 80) ?? "",
         message: text(detail.message, 2000) ?? "",
-        author: person(commit.author)?.login ?? text(record(detail.author).name, 100),
-        date: text(record(detail.author).date, 40),
+        author: person(commit.author)?.login ?? text(recordOrEmpty(detail.author).name, 100),
+        date: text(recordOrEmpty(detail.author).date, 40),
       };
     }),
     comments,

@@ -14,6 +14,7 @@ import {
   getGitHubAppInstallationRepository,
   githubAppMissingSettings,
 } from "@opengeni/github";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 /**
  * Live status for a chat's Linked items. A GitHub pull request or issue is
@@ -115,12 +116,6 @@ export function summarizeGitHubReviews(
   return requestedReviewers > 0 ? "review_required" : "none";
 }
 
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
 function title(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim().slice(0, 200) : null;
 }
@@ -131,7 +126,7 @@ export async function readGitHubPullRequestStatus(
   ref: { owner: string; repo: string; number: number },
 ): Promise<SessionLinkLiveStatus> {
   const base = `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}`;
-  const pull = record(await read(`${base}/pulls/${ref.number}`));
+  const pull = recordOrEmpty(await read(`${base}/pulls/${ref.number}`));
   const merged = pull.merged === true || typeof pull.merged_at === "string";
   const state = merged
     ? "merged"
@@ -140,7 +135,10 @@ export async function readGitHubPullRequestStatus(
       : pull.draft === true
         ? "draft"
         : "open";
-  const sha = typeof record(pull.head).sha === "string" ? (record(pull.head).sha as string) : null;
+  const sha =
+    typeof recordOrEmpty(pull.head).sha === "string"
+      ? (recordOrEmpty(pull.head).sha as string)
+      : null;
   let checks: SessionLinkLiveStatus["checks"] = null;
   let review: SessionLinkLiveStatus["review"] = null;
   if (state === "open" || state === "draft") {
@@ -150,13 +148,13 @@ export async function readGitHubPullRequestStatus(
       read(`${base}/pulls/${ref.number}/reviews?per_page=100`).catch(() => null),
     ]);
     if (runs || combined) {
-      const checkRuns = Array.isArray(record(runs).check_runs)
-        ? (record(runs).check_runs as Record<string, unknown>[])
+      const checkRuns = Array.isArray(recordOrEmpty(runs).check_runs)
+        ? (recordOrEmpty(runs).check_runs as Record<string, unknown>[])
         : [];
-      const statuses = Array.isArray(record(combined).statuses)
-        ? (record(combined).statuses as unknown[]).length
+      const statuses = Array.isArray(recordOrEmpty(combined).statuses)
+        ? (recordOrEmpty(combined).statuses as unknown[]).length
         : 0;
-      checks = summarizeGitHubChecks(checkRuns, record(combined).state, statuses);
+      checks = summarizeGitHubChecks(checkRuns, recordOrEmpty(combined).state, statuses);
     }
     if (Array.isArray(reviews)) {
       const requested = Array.isArray(pull.requested_reviewers)
@@ -173,7 +171,7 @@ export async function readGitHubIssueStatus(
   read: GitHubRead,
   ref: { owner: string; repo: string; number: number },
 ): Promise<SessionLinkLiveStatus> {
-  const issue = record(
+  const issue = recordOrEmpty(
     await read(
       `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues/${ref.number}`,
     ),

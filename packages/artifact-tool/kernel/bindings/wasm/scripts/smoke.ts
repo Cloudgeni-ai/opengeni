@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { encodeArtifactReplicaNamespace } from "../../../../src/runtime";
+import { checksum } from "../../../../src/checksum";
 
 const outputDirectory = resolve(Bun.argv[2] ?? "");
 if (!Bun.argv[2]) {
@@ -206,15 +207,6 @@ function encodeMetadataQuery(maxSheets: number, maxBytes: number): Uint8Array {
   view.setUint32(24, 0, true);
   view.setBigUint64(28, checksum(envelope.subarray(0, 28)), true);
   return envelope;
-}
-
-function checksum(bytes: Uint8Array): bigint {
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of bytes) {
-    hash ^= BigInt(byte);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-  }
-  return hash;
 }
 
 function assertBytes(label: string, value: unknown): asserts value is Uint8Array {

@@ -241,14 +241,6 @@ export function serializedModality(value: unknown, label: string): "document" | 
   return value;
 }
 
-export function equalByteArrays(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.byteLength !== right.byteLength) return false;
-  for (let index = 0; index < left.byteLength; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
-}
-
 export function assertSerializedColumnsAbsent(row: CommittedTransactionRow): void {
   if (
     row.commit_protocol_version !== null ||
@@ -328,12 +320,6 @@ export function iso(value: Date | string, label: string): string {
 
 export function json(value: unknown): string {
   return JSON.stringify(value);
-}
-
-export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 export function assertExactKeys(

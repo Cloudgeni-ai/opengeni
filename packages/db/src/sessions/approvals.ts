@@ -35,12 +35,11 @@ import {
   pendingApprovalRound,
 } from "./approval-decisions";
 import { enqueueChildRequiresActionResolvedOutboxTx, sessionIdsWithParentTx } from "./child-outbox";
-import { mapEvent } from "./event-rows";
+import { mapEvent, sessionEventPayloadRecord } from "./event-rows";
 import {
   type UpdateSessionMcpServerCredentialsInput,
   applySessionResponseMcpCredentialUpdatesInTransaction,
 } from "./mcp-servers";
-import { sessionEventPayloadRecord } from "./turn-metadata";
 import { isTerminalSessionTurnStatus } from "./turn-settlement";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
 

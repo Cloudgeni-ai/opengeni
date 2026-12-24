@@ -4,11 +4,7 @@
 //   bun run db:inventory-tenancy --organization-id <uuid>
 import { dbSearchPath, getSettings } from "@opengeni/config";
 import { createDb, inventoryOrganizationTenancy, type DbClient } from "@opengeni/db";
-
-function argument(name: string): string | null {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? (process.argv[index + 1] ?? null) : null;
-}
+import { argument } from "./lib/arguments";
 
 async function main(): Promise<void> {
   const organizationId = argument("--organization-id");

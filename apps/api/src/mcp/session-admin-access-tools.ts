@@ -42,6 +42,7 @@ import {
   withOtherWorkspaceContentFlow,
   type OtherWorkspaceContentFlow,
 } from "./workspace-content-flow";
+import { failure } from "../organization-mcp/results";
 
 /**
  * How a session reaches the app's actions: the same actions as the
@@ -62,10 +63,6 @@ export type SessionAdminAccessDispatch = {
 
 function text(value: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
-}
-
-function failure(message: string): CallToolResult {
-  return { content: [{ type: "text", text: message }], isError: true };
 }
 
 // Fixed texts, whatever the session's access: what the model reads never

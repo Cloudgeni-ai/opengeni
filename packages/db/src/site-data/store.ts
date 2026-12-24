@@ -1,4 +1,3 @@
-import { stableJson } from "@opengeni/contracts";
 import { type SQL, sql } from "drizzle-orm";
 import { type AppRecordChange, recordAppRecordChangesInTransaction } from "../app-activity-events";
 import { type Database, rawRows, withRlsContext } from "../database";
@@ -13,7 +12,6 @@ import {
   SITE_DATA_MAX_SORT_KEYS,
   SITE_DATA_RECORD_OVERHEAD_BYTES,
   type SiteDataReach,
-  isPlainJsonObject,
   parseSiteDataPath,
   readSiteDataPath,
   siteDataGuestMayCreate,
@@ -53,7 +51,7 @@ import {
   toFile,
   toRecord,
 } from "./rows";
-import { type SiteDataChangeFact, sameJson, siteDataActorKind } from "./support";
+import { type SiteDataChangeFact, siteDataActorKind } from "./support";
 import {
   SITE_DATA_CHANGES_KEPT,
   SITE_DATA_CHANGE_RECORD_IDS,
@@ -77,6 +75,7 @@ import {
   type SiteDataWriteSummary,
   pathLiteral,
 } from "./types";
+import { isRecord, sameJson, stableJson } from "@opengeni/contracts/values";
 
 export function publicSiteDataFile(file: SiteDataStoredFile): SiteDataFile {
   const { objectKey: _objectKey, ...rest } = file;
@@ -1170,7 +1169,7 @@ export function createPostgresSiteDataStore(
         const results: SiteDataWriteResultItem[] = [];
 
         const prepare = (collection: SiteDataCollection, data: unknown, index: number) => {
-          if (!isPlainJsonObject(data))
+          if (!isRecord(data))
             throw validationError("Record data must be a JSON object", { index });
           const size = recordBytes(data);
           if (size > options.limits.maxRecordBytes)
@@ -1399,7 +1398,7 @@ export function createPostgresSiteDataStore(
               const row = await targetFor(collection, refOf(op, index), index);
               if (!row) throw new SiteDataError("not_found", "Record not found", { index });
               checkVersion(row, op.expectedVersion, index);
-              if (!isPlainJsonObject(op.data))
+              if (!isRecord(op.data))
                 throw validationError("Patch data must be a JSON object", { index });
               const record = await replaceRecord(
                 collection,

@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { insertConsoleAuditEvent } from "../console";
 import { type Database, rawRows, withRlsContext } from "../database";
 import type { OrgAgentActor } from "./errors";
+import { isoFromColumn } from "../column-values";
 
 /**
  * Makes organization agent rows visible for the rest of the current
@@ -79,16 +80,6 @@ export async function audit(
   });
 }
 
-export function iso(value: unknown): string {
-  return (value instanceof Date ? value : new Date(String(value))).toISOString();
-}
-
 export function isoOrNull(value: unknown): string | null {
-  return value === null || value === undefined ? null : iso(value);
-}
-
-export function num(value: unknown): number {
-  if (value === null || value === undefined) return 0;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return value === null || value === undefined ? null : isoFromColumn(value);
 }

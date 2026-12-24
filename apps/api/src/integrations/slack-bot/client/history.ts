@@ -9,7 +9,6 @@ import {
   boundedInt,
   slackArray,
   slackHistoryRateLimited,
-  slackRecord,
 } from "../api";
 import { projectMessage } from "../messages";
 import { projectSearchChannel, projectSearchFile, projectSearchMessage } from "../projections";
@@ -21,6 +20,7 @@ import {
 } from "../reaction-context";
 import { SlackBotFiles } from "./files";
 import { MAX_HISTORY_PAGE, MAX_THREAD_PAGE, responseCursor } from "./transport";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 /** Slack caps `assistant.search.context` at 20 results per request. */
 const MAX_SEARCH_PAGE = 20;
@@ -245,7 +245,7 @@ export class SlackBotHistory extends SlackBotFiles {
         ...(input.cursor ? { cursor: input.cursor } : {}),
         limit: String(boundedInt(input.limit, MAX_SEARCH_PAGE, MAX_SEARCH_PAGE)),
       });
-      const results = slackRecord(payload.results);
+      const results = recordOrNull(payload.results);
       return {
         messages: slackArray(results?.messages)
           .map(projectSearchMessage)

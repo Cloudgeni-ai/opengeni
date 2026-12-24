@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import type { Database } from "./database";
 import * as schema from "./schema";
 import { humanTurnSenderLabel } from "./turn-initiator";
+import { nonBlankStringOrNull } from "@opengeni/contracts/values";
 
 /**
  * Approving a call that runs on someone's own (Only me) connection is that
@@ -53,10 +54,6 @@ function records(value: unknown): Record<string, unknown>[] {
     : [];
 }
 
-function ownerText(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value : null;
-}
-
 /**
  * The owner of `connectionId` when the turn uses it as someone's personal
  * account; null for a shared (workspace) connection. Reads the turn's frozen
@@ -70,12 +67,12 @@ export function personalConnectionOwnerForTurn(input: {
 }): string | null {
   for (const binding of records(input.mcpAccountBindings)) {
     if (binding.connectionId !== input.connectionId) continue;
-    const owner = ownerText(binding.ownerSubjectId);
+    const owner = nonBlankStringOrNull(binding.ownerSubjectId);
     if (binding.subjectScope === "subject" && owner) return owner;
   }
   for (const delegation of records(input.personalConnectionDelegations)) {
     if (delegation.connectionId !== input.connectionId) continue;
-    const owner = ownerText(delegation.ownerSubjectId);
+    const owner = nonBlankStringOrNull(delegation.ownerSubjectId);
     if (owner) return owner;
   }
   return null;

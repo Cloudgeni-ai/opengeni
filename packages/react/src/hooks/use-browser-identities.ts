@@ -15,6 +15,7 @@ import {
   useEmbeddedBrowserInteraction,
 } from "../session-context";
 import { useInteractionInvalidation } from "./use-interaction-invalidation";
+import { timestamp } from "../lib/interaction-sessions";
 
 export type UseBrowserIdentitiesOptions = EmbeddedBrowserInteractionClientOverride<ChatClient> & {
   enabled?: boolean | undefined;
@@ -238,11 +239,6 @@ function sortIdentities(identities: readonly BrowserIdentity[]): BrowserIdentity
     (left, right) =>
       timestamp(right.updatedAt) - timestamp(left.updatedAt) || left.name.localeCompare(right.name),
   );
-}
-
-function timestamp(value: string): number {
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function mergeIdentity(

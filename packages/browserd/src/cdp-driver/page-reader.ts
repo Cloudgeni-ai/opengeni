@@ -11,7 +11,7 @@ import {
   INTERACTION_PROTOCOL_VERSION,
   type InteractionSemanticNodeValue,
 } from "@opengeni/contracts";
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, delay } from "@opengeni/contracts/values";
 import { InteractionControllerError, InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { CdpCommandTimeoutError, CdpProtocolError, CdpResponseRefusedError } from "../cdp";
 import {
@@ -35,7 +35,6 @@ import {
   FRAME_CAPTURE_FAILURE_LIMIT,
   SCREENSHOT_CAPTURE_TIMEOUT_MS,
   UNANSWERED_PROBE_TIMEOUT_MS,
-  delay,
   finiteScale,
 } from "./limits";
 import { withScrollPanels } from "./locators";

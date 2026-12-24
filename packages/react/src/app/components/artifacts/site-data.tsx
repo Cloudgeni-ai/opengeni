@@ -27,8 +27,8 @@ import { RelativeTime } from "../../../ui/relative-time";
 import { SettingRow, SettingRowGroup } from "../../../ui/setting-row";
 import { Switch } from "../../../ui/switch";
 import { UsageMeter } from "../../../ui/usage-meter";
-import { formatBytes } from "../../lib/format";
 import { userErrorText } from "../../../ui/api-error";
+import { formatBytes } from "../../../lib/format";
 
 export type SiteDataClient = Pick<
   ChatClient<OpenGeniBrowserClient>,

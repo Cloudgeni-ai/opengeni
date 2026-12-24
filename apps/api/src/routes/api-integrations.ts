@@ -831,7 +831,7 @@ async function requireVisibleConnection(
   return connection;
 }
 
-function connectionDescriptor(
+export function connectionDescriptor(
   connection: ConnectionMetadataWithVerification | null,
 ): ApiIntegrationConnectionDescriptor | null {
   return connection

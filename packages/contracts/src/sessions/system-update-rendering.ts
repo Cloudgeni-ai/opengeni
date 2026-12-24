@@ -6,12 +6,12 @@ import {
   formatModelContextTimestamp,
   renderSessionGoalContext,
 } from "./model-context";
-import { stableJson } from "./resource-merging";
 import {
   type SessionSystemUpdate,
   type SessionSystemUpdateKind,
   SessionSystemUpdatePayload,
 } from "./system-updates";
+import { stableJson } from "../values";
 
 type RenderableSessionSystemUpdate = Pick<
   SessionSystemUpdate,

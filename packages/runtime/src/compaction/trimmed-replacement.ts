@@ -11,7 +11,7 @@ import {
   TRIMMED_CONTEXT_NOTICE,
   TRIMMED_CONTEXT_TOOL_CALLS_LEAD,
 } from "./constants";
-import { type CompactionItem, isCompactionSummary, itemRole, itemType, messageText } from "./items";
+import { type CompactionItem, isCompactionSummary, itemRole, messageText } from "./items";
 import {
   type CompactionReplacement,
   type CompactionTurnContext,
@@ -20,6 +20,7 @@ import {
 } from "./replacement";
 import { truncateMiddleByEstimatedTokens } from "./summary";
 import { estimateTokens } from "./token-estimates";
+import { historyItemType } from "../history-item-type";
 
 /**
  * The same rebuild as {@link buildCompactionReplacement}, for when the chat's
@@ -76,7 +77,7 @@ export function buildTrimmedContextCheckpointItem(
       if (turns?.itemTurnIds[index] !== activeTurnId) return;
       const tool = toolCallName(item);
       if (tool) toolCalls.set(tool, (toolCalls.get(tool) ?? 0) + 1);
-      if (itemType(item) === "message" && itemRole(item) === "assistant") {
+      if (historyItemType(item) === "message" && itemRole(item) === "assistant") {
         const text = messageText(item).trim();
         if (text) latestMessage = text;
       }
@@ -138,7 +139,7 @@ function latestEarlierSummaryBody(items: readonly CompactionItem[]): string | nu
 
 /** The tool a model-generated call item invoked, for the trimmed checkpoint's tally. */
 function toolCallName(item: CompactionItem): string | null {
-  const type = itemType(item);
+  const type = historyItemType(item);
   if (!type || !type.endsWith("_call") || type === "context_compaction") return null;
   const name = (item as { name?: unknown }).name;
   if (typeof name === "string" && name.trim()) return name.trim().slice(0, 80);

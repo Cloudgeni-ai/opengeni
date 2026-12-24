@@ -1,4 +1,4 @@
-import { isRecord } from "@opengeni/contracts/values";
+import { isRecord, delay } from "@opengeni/contracts/values";
 import {
   CdpCommandTimeoutError,
   CdpProtocolError,
@@ -29,7 +29,7 @@ import {
   boundedChildWindow,
 } from "./accessibility-bounds";
 import { BrowserAttachments } from "./attachments";
-import { delay, flattenFrameTree } from "./limits";
+import { flattenFrameTree } from "./limits";
 import { PAGE_FACTS_EXPRESSION } from "./page-facts";
 import type { MainFrame, TargetState } from "./types";
 

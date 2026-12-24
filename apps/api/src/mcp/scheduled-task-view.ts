@@ -6,6 +6,8 @@ import type {
   ToolRef,
 } from "@opengeni/contracts";
 import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
+import { prettyJsonBytes, utf8Prefix } from "./session-view";
+import { jsonBytes } from "../digests";
 
 export const SCHEDULED_TASK_MCP_MAX_BYTES = 64 * 1024;
 /** Event triggers keep their conditions in a summary while they fit this. */
@@ -127,20 +129,6 @@ const DETAIL_BUDGETS: readonly DetailBudget[] = [
   },
 ];
 
-function utf8Prefix(value: string, maxBytes: number): string {
-  let index = 0;
-  let bytes = 0;
-  while (index < value.length) {
-    const codePoint = value.codePointAt(index)!;
-    const character = String.fromCodePoint(codePoint);
-    const characterBytes = Buffer.byteLength(character, "utf8");
-    if (bytes + characterBytes > maxBytes) break;
-    bytes += characterBytes;
-    index += character.length;
-  }
-  return value.slice(0, index);
-}
-
 export function projectScheduledTaskUtf8(value: string, maxBytes: number): Utf8Projection {
   const byteLimit = Math.max(0, Math.floor(maxBytes));
   const originalBytes = Buffer.byteLength(value, "utf8");
@@ -253,10 +241,6 @@ export function projectScheduledTaskSchedule(
   }
 }
 
-function jsonBytes(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value), "utf8");
-}
-
 /**
  * An automation's event triggers and run policy. Conditions and MCP arguments
  * give way to their counts when they would not fit.
@@ -298,21 +282,17 @@ function scheduledTaskEventsMcp(events: ScheduledTaskEvents) {
   };
 }
 
-function mcpJsonBytes(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value, null, 2), "utf8");
-}
-
 function settleMeasuredBytes(
   value: unknown,
   read: () => number,
   write: (bytes: number) => void,
 ): number {
   for (let attempt = 0; attempt < 16; attempt += 1) {
-    const bytes = mcpJsonBytes(value);
+    const bytes = prettyJsonBytes(value);
     if (bytes === read()) return bytes;
     write(bytes);
   }
-  return mcpJsonBytes(value);
+  return prettyJsonBytes(value);
 }
 
 function resourceIdentity(

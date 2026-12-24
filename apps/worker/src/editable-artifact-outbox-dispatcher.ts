@@ -29,6 +29,7 @@ import {
   settleReadinessCheck,
   type ReadinessCheckResult,
 } from "./readiness-checks";
+import { describeRole } from "./editable-artifact-environment";
 
 export const EDITABLE_ARTIFACT_OUTBOX_DISPATCHER_DATABASE_ROLE =
   "opengeni_artifact_outbox_dispatcher";
@@ -270,10 +271,6 @@ export async function assertDedicatedOutboxDispatcherDatabaseRole(db: Database):
 }
 
 const MAX_REPORTED_RELATIONS = 5;
-
-function describeRole(value: unknown): string {
-  return typeof value === "string" && value.length > 0 ? value : "unknown";
-}
 
 function textArray(value: unknown): string[] | null {
   // Anything other than a decoded text[] fails closed as "could not be verified".

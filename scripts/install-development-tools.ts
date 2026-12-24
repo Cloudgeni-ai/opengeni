@@ -1,5 +1,4 @@
 /** Opt-in native developer tools only; never installs artifact runtimes or OS packages. */
-import { createHash } from "node:crypto";
 import {
   chmod,
   link,
@@ -16,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import garageProvenance from "./install-development-tools.garage-provenance.json";
+import { hexDigest } from "./lib/digests";
 
 // `bun run dev` and `dev:tools` load this before `bun install`, so it may use
 // only built-ins and relative imports (scripts/check-development-bootstrap.ts).
@@ -121,13 +121,9 @@ export function assetFor(tool: ToolName, target: Target): Asset {
   };
 }
 
-export function sha256(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 /** Never extract paths to disk. Accept only bounded, ordinary ustar files/directories. */
 export function extractBinary(archive: Uint8Array, asset: Asset): Buffer {
-  if (sha256(archive) !== asset.sha256)
+  if (hexDigest(archive) !== asset.sha256)
     throw new Error(`${asset.tool}: SHA-256 mismatch; nothing installed.`);
   if (asset.format === "binary") return Buffer.from(archive);
   const tar = gunzipSync(archive, { maxOutputLength: MAX_EXPANDED });
@@ -287,7 +283,7 @@ export async function installBinary(
       !existing.isFile() ||
       existing.isSymbolicLink() ||
       !(existing.mode & 0o111) ||
-      sha256(await readFile(destination)) !== sha256(binary)
+      hexDigest(await readFile(destination)) !== hexDigest(binary)
     )
       throw new Error(
         `Existing tool differs; preserving ${destination}. Move it manually before retrying.`,

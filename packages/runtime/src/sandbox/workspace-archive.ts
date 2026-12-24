@@ -38,6 +38,8 @@ import {
 } from "./workspace-tar-stream";
 import { WorkspaceArchiveIntegrityError } from "./workspace-archive-integrity";
 import type { WorkspaceContentManifest } from "./workspace-content-manifest";
+import { compareCodeUnits } from "@opengeni/contracts/values";
+import { hexDigest } from "../digests";
 
 export {
   WORKSPACE_ARCHIVE_DESCRIPTOR_VERSION,
@@ -350,10 +352,6 @@ export type WorkspaceArchiveCaptureOptions = {
   signal?: AbortSignal;
 };
 
-function sha256(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 /**
  * Decode canonical padded base64 in one pass. Workspace archives reach
  * hundreds of MB, so the decoded bytes are returned as a view over the
@@ -382,7 +380,7 @@ export function describeNativeSnapshotArchive(
 ): NativeSnapshotDescriptor | null {
   const native = decodeNativeSnapshotRef(bytes);
   if (!native) return null;
-  const archiveSha256 = sha256(bytes);
+  const archiveSha256 = hexDigest(bytes);
   return {
     version: WORKSPACE_ARCHIVE_DESCRIPTOR_VERSION,
     kind: "provider_snapshot",
@@ -451,7 +449,7 @@ function verifyDecodedWorkspaceArchive(
   base64: string,
   descriptor: WorkspaceArchiveDescriptor,
 ): VerifiedWorkspaceArchive {
-  const actualHash = sha256(bytes);
+  const actualHash = hexDigest(bytes);
   if (bytes.length !== descriptor.archiveBytes || actualHash !== descriptor.archiveSha256) {
     throw new WorkspaceArchiveIntegrityError(
       "archive_hash_mismatch",
@@ -522,7 +520,7 @@ export async function inlineWorkspaceArchiveForRestore(
       `workspace archive object ${ref.key} is missing`,
     );
   }
-  const actualHash = sha256(object.bytes);
+  const actualHash = hexDigest(object.bytes);
   if (object.bytes.length !== ref.bytes || actualHash !== ref.sha256) {
     throw new WorkspaceArchiveIntegrityError(
       "archive_hash_mismatch",
@@ -891,18 +889,12 @@ function appendFingerprintFrame(
   hash.update("\0");
 }
 
-function stableLogicalPathCompare(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
 function fingerprintSdkLocalProjection(
   directoryInput: readonly string[],
   fileInput: readonly SdkLocalArchiveFile[],
 ): WorkspaceTreeFingerprint {
-  const directories = [...directoryInput].sort(stableLogicalPathCompare);
-  const files = [...fileInput].sort((left, right) =>
-    stableLogicalPathCompare(left.path, right.path),
-  );
+  const directories = [...directoryInput].sort(compareCodeUnits);
+  const files = [...fileInput].sort((left, right) => compareCodeUnits(left.path, right.path));
   const paths = new Set<string>();
   const hash = createHash("sha256");
   appendFingerprintFrame(hash, "projection", SDK_LOCAL_ARCHIVE_PROJECTION);
@@ -1529,7 +1521,7 @@ async function captureVerifiedWorkspaceArchiveWithManifestExclusions(
       { retryable: true },
     );
   }
-  const archiveSha256 = sha256(bytes);
+  const archiveSha256 = hexDigest(bytes);
   const descriptor: TarWorkspaceArchiveDescriptor = {
     version: 1,
     revision: `wa1:${String(capturedAtMs).padStart(13, "0")}:${archiveSha256}`,

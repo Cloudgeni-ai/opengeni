@@ -22,6 +22,8 @@ import {
   sendWithCredential,
   type NangoUsageRecorder,
 } from "./nango-transport";
+import { canonicalUrl } from "./gmail-rest-mcp/errors";
+import { retryAfterMilliseconds } from "./retry-after";
 
 /**
  * Connection identity of Google's hosted Calendar MCP. As with Gmail, this URL
@@ -1024,7 +1026,7 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
         providerErrorMessage(response.status, payload),
         response.status,
         providerReason(payload),
-        retryAfter(response.headers.get("retry-after")),
+        retryAfterMilliseconds(response.headers.get("retry-after")),
       );
     }
     return payload as T;
@@ -1649,14 +1651,6 @@ function safeReason(reason: string): string {
   return PROVIDER_REASONS.has(reason) ? reason : "unavailable";
 }
 
-function retryAfter(value: string | null): number | undefined {
-  if (!value) return undefined;
-  const milliseconds = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
-  return Number.isFinite(milliseconds) && milliseconds >= 0
-    ? Math.min(milliseconds, 86_400_000)
-    : undefined;
-}
-
 function providerErrorMessage(status: number, payload: unknown): string {
   const reason = providerReason(payload);
   const explanation =
@@ -1697,17 +1691,6 @@ function safeErrorMessage(error: unknown): string {
 function safeTransportMessage(error: unknown): string {
   if (error instanceof DOMException && error.name === "TimeoutError") return "request timed out";
   return "provider transport failed";
-}
-
-function canonicalUrl(value: string): string | null {
-  try {
-    const url = new URL(value);
-    url.hash = "";
-    url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
-    return url.toString();
-  } catch {
-    return null;
-  }
 }
 
 function safeIdentity(value: string): string {

@@ -6,6 +6,8 @@ import {
   SPREADSHEET_KERNEL_COMMAND_VERSION,
   SPREADSHEET_KERNEL_SNAPSHOT_VERSION,
 } from "@opengeni/contracts/editable-artifact-versions";
+import { ArtifactRuntimeError, incompatible, invalid } from "./runtime-errors";
+import { defaultImporter } from "./runtime-importer";
 
 /**
  * Exact artifact-kernel distribution and runtime boundary.
@@ -237,24 +239,6 @@ export type ArtifactKernelCapabilities = {
 };
 
 export type ArtifactRuntimeModuleImporter = (specifier: string) => unknown | Promise<unknown>;
-
-export type ArtifactRuntimeErrorCode =
-  | "ARTIFACT_RUNTIME_INCOMPATIBLE"
-  | "ARTIFACT_RUNTIME_INTEGRITY"
-  | "ARTIFACT_RUNTIME_MANIFEST_INVALID"
-  | "ARTIFACT_RUNTIME_PROJECTION_PARITY"
-  | "ARTIFACT_RUNTIME_UNAVAILABLE"
-  | "ARTIFACT_RUNTIME_UNSUPPORTED_TARGET";
-
-export class ArtifactRuntimeError extends Error {
-  readonly code: ArtifactRuntimeErrorCode;
-
-  constructor(code: ArtifactRuntimeErrorCode, message: string, options?: ErrorOptions) {
-    super(`[${code}] ${message}`, options);
-    this.name = "ArtifactRuntimeError";
-    this.code = code;
-  }
-}
 
 export function resolveArtifactRuntimeTarget(input: {
   readonly platform: string;
@@ -661,7 +645,7 @@ export function locateArtifactRuntimeDependencies(
 
 export async function loadArtifactKernelRuntime(
   dependencies: ArtifactRuntimeKernelDependencies,
-  importer: ArtifactRuntimeModuleImporter = defaultModuleImporter,
+  importer: ArtifactRuntimeModuleImporter = defaultImporter,
 ): Promise<ArtifactKernelRuntime> {
   let imported: unknown;
   try {
@@ -1122,10 +1106,6 @@ function descriptor<
   };
 }
 
-function defaultModuleImporter(specifier: string): Promise<unknown> {
-  return import(/* @vite-ignore */ specifier);
-}
-
 function validateRawBinding(value: unknown): RawArtifactKernelBinding {
   const binding = bindingRecord(value, "artifact kernel binding");
   for (const name of [
@@ -1461,10 +1441,5 @@ function bytes(value: unknown, name: string): Uint8Array {
   return value;
 }
 
-function invalid(message: string): never {
-  throw new ArtifactRuntimeError("ARTIFACT_RUNTIME_MANIFEST_INVALID", message);
-}
-
-function incompatible(message: string): never {
-  throw new ArtifactRuntimeError("ARTIFACT_RUNTIME_INCOMPATIBLE", message);
-}
+export { ArtifactRuntimeError };
+export type { ArtifactRuntimeErrorCode } from "./runtime-errors";

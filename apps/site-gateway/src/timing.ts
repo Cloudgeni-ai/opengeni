@@ -25,6 +25,7 @@ import type { GatewayConfig, WaitUntil } from "./env";
 import { applySecurityHeaders, jsonError } from "./headers";
 import { signedApiRequest } from "./signing";
 import { isSameOriginRequest, type SiteContext } from "./site-context";
+import { delay } from "@opengeni/contracts/values";
 
 /** Samples kept per series until the next report. */
 export const TIMING_SAMPLES_PER_SERIES = 100;
@@ -176,8 +177,4 @@ export async function handleTimingBeacon(site: SiteContext): Promise<Response> {
     status: 204,
     headers: applySecurityHeaders(new Headers({ "Cache-Control": "no-store" }), security),
   });
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

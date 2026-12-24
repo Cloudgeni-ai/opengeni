@@ -54,7 +54,6 @@ import {
   settingsWithModelProviderCredentials,
 } from "@opengeni/core";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
-import { currentActivityContext } from "../streaming";
 import { subscriptionTurnLeaseHolderId } from "./subscription-lease";
 import type {
   TurnActivityServices as ActivityServices,
@@ -119,6 +118,7 @@ import type {
 } from "./turn-context";
 import type { TurnEventPublisher } from "./model-usage/events";
 import { createTurnEventPublisher } from "./turn-event-lane";
+import { currentActivityContext } from "../activity-context";
 
 export type ClaimTurnDeps = {
   /** Optional read-only hint; run owns its promise even if admission later exits. */

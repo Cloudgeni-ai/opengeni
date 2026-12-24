@@ -14,7 +14,6 @@ import {
   agentConfigAddedFirstPartyMcpTools,
   resolveAgentConfigUpdate,
   resolveWorkspaceSessionToolDefaults,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   type Database,
@@ -47,6 +46,7 @@ import {
   sessionToolPolicyCeiling,
   toolPolicyAuditSnapshot,
 } from "./tool-policy";
+import { stableJson } from "@opengeni/contracts/values";
 
 /**
  * Replace a running session's agent configuration (`PUT .../agent`). Omitted

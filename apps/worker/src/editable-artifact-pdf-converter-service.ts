@@ -17,6 +17,7 @@ import {
   createLibreOfficePdfConverter,
   libreOfficePdfConversionAvailable,
   type LibreOfficePdfConverterOptions,
+  sleepOrAbort,
 } from "./editable-artifact-pdf-converter";
 import { UnsafeDatabaseRolePostureError } from "./readiness-checks";
 
@@ -92,7 +93,7 @@ export function startEditableArtifactPdfConverter(
           origin: "worker",
           outcome: "retry",
         });
-        if (!(await sleep(STARTUP_RETRY_MS, abort.signal))) return;
+        if (!(await sleepOrAbort(STARTUP_RETRY_MS, abort.signal))) return;
       }
     }
     const objects = createObjectStorageBoundedPorts(objectStorage, {
@@ -157,19 +158,4 @@ function reportUnavailable(observability: Observability, errorCode: string): voi
     "PDF export is offered but this control worker cannot convert; PDF exports wait for a worker that can",
     { errorCode, origin: "worker" },
   );
-}
-
-async function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted) return false;
-  return await new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(true);
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }

@@ -19,7 +19,7 @@ import { parseComputerConnectLink } from "@opengeni/sdk/app-links";
 
 import type { DesktopAppConfig } from "./config";
 import { LOCAL_ORIGIN, localPageUrl } from "./local-pages";
-import { routeNewWindow, routePopupNavigation } from "./popup-routing";
+import { routeNewWindow, routePopupNavigation, sameOrigin } from "./popup-routing";
 import { CrashReloads, MainFrameLoad } from "./reachability";
 import { systemAudioUsable } from "./system-audio";
 import { grantsPermissionCheck, grantsPermissionRequest } from "./web-permissions";
@@ -78,14 +78,6 @@ export function openExternalSafely(url: string): void {
     }
   } catch {
     // Not a URL.
-  }
-}
-
-function sameOrigin(url: string, baseUrl: string): boolean {
-  try {
-    return new URL(url).origin === new URL(baseUrl).origin;
-  } catch {
-    return false;
   }
 }
 

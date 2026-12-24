@@ -116,7 +116,7 @@ async function invoicesByPayment(
   return byPayment;
 }
 
-function stripeId(value: string | { id: string } | null | undefined): string | null {
+export function stripeId(value: string | { id: string } | null | undefined): string | null {
   if (!value) return null;
   return typeof value === "string" ? value : value.id;
 }

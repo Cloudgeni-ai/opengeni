@@ -3,6 +3,7 @@ import type {
   ComputerFrameWebSocket,
   ComputerFrameWebSocketFactory,
 } from "@opengeni/react/interaction";
+import { bytesToHexText } from "@opengeni/contracts/values";
 
 type ResolveDemoTarget = (computerSessionId: string, targetId: string) => ComputerTarget | null;
 
@@ -71,7 +72,7 @@ class DemoComputerWebSocket extends EventTarget {
           width: 1_280,
           height: 720,
           capturedAt: new Date().toISOString(),
-          sha256: hex(new Uint8Array(digest)),
+          sha256: bytesToHexText(new Uint8Array(digest)),
         }),
       );
       const message = new Uint8Array(4 + metadata.byteLength + image.byteLength);
@@ -167,8 +168,4 @@ function roundRect(
 ): void {
   context.beginPath();
   context.roundRect(x, y, width, height, radius);
-}
-
-function hex(bytes: Uint8Array): string {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

@@ -10,6 +10,7 @@ import {
 
 import type { Database } from "./database";
 import { rawRows, withRlsContext } from "./database";
+import { pgCode } from "./github-webhook-intake";
 
 /**
  * Nango-backed integrations (migration 1406, docs/nango.md).
@@ -20,16 +21,6 @@ import { rawRows, withRlsContext } from "./database";
  * so a flip reaches new catalog reads and the next turn attempt without a
  * release, never a tool call already in flight.
  */
-
-function pgCode(error: unknown): string | undefined {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
-    const code = (current as { code?: unknown }).code;
-    if (typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code)) return code;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return undefined;
-}
 
 /** Newest revision per integration key; empty before migration 1406 is applied. */
 export async function readIntegrationBackendSettings(

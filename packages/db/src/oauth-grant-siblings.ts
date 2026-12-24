@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { rawRows } from "./database";
+import { nonBlankString } from "@opengeni/contracts/values";
 
 /**
  * A provider that ends a whole OAuth grant (one provider account and one
@@ -47,16 +48,12 @@ export const OAUTH_GRANT_FAMILIES: readonly OAuthGrantFamily[] = Object.freeze([
   GOOGLE_OAUTH_GRANT_FAMILY,
 ]);
 
-function textValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value : undefined;
-}
-
 /** The shared-grant family of a stored credential's token endpoint, if any. */
 export function oauthGrantFamilyForTokenEndpoint(
   tokenEndpoint: unknown,
   families: readonly OAuthGrantFamily[] = OAUTH_GRANT_FAMILIES,
 ): OAuthGrantFamily | undefined {
-  const text = textValue(tokenEndpoint);
+  const text = nonBlankString(tokenEndpoint);
   if (!text) return undefined;
   let origin: string;
   try {

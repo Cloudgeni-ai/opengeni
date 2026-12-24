@@ -13,7 +13,6 @@ import {
   PersonalGitHubReadError,
   type PersonalGitHubRead,
 } from "../personal-github-reader";
-import { sha256Hex } from "./delivery-intake";
 import type {
   EventSourceFeedAdapter,
   EventSourceFeedReadContext,
@@ -24,6 +23,8 @@ import { eventMatchesTrigger } from "./matching";
 import { McpEventSourceUnavailableError } from "./mcp-event-source-client";
 import { boundEvent, type NormalizedEventInput } from "./normalize";
 import { EventSourceBlockedError, eventStatusReason } from "./status-reason";
+import { recordOrNull } from "@opengeni/contracts/values";
+import { hexDigest } from "../../digests";
 
 /**
  * "GitHub (your connection)": merges and releases read with one person's own
@@ -88,15 +89,9 @@ export async function createGitHubPersonalEventSource(input: {
 
 type Json = Record<string, unknown>;
 
-function object(value: unknown): Json | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Json)
-    : null;
-}
-
 function equalsValue(conditions: unknown[], field: string): string | number | null {
   for (const raw of conditions) {
-    const condition = object(raw);
+    const condition = recordOrNull(raw);
     if (condition?.field !== field || condition.op !== "equals") continue;
     const value = condition.value;
     if (typeof value === "string" || typeof value === "number") return value;
@@ -207,14 +202,14 @@ export async function githubPersonalReadEvents(
       const read = await readerFor(target.repository);
       // A repository the person no longer allows Opengeni to use isn't read.
       if (!read) return;
-      const pr = object(
+      const pr = recordOrNull(
         await unlessGone(() => read(`/repos/${target.repository}/pulls/${target.number}`)),
       );
       const closedAt = time(pr?.closed_at);
       if (!pr || pr.state !== "closed" || !closedAt || happenedBefore(closedAt, target.since)) {
         return;
       }
-      const repository = object(object(pr.base)?.repo);
+      const repository = recordOrNull(recordOrNull(pr.base)?.repo);
       const sender = pr.merged === true ? (pr.merged_by ?? pr.user) : pr.user;
       const key = `pr:${String(repository?.full_name ?? target.repository).toLowerCase()}#${target.number}:${closedAt.toISOString()}`;
       found.push({
@@ -236,7 +231,7 @@ export async function githubPersonalReadEvents(
       const listed = await unlessGone(() =>
         read(`/repos/${target.repository}/releases?per_page=${RELEASES_PER_READ}`),
       );
-      for (const release of (Array.isArray(listed) ? listed : []).map(object)) {
+      for (const release of (Array.isArray(listed) ? listed : []).map(recordOrNull)) {
         const publishedAt = time(release?.published_at);
         if (
           !release ||
@@ -320,10 +315,10 @@ async function readGitHubPersonalFeed(
       delivery: {
         status: "accepted",
         reason: null,
-        dedupeKey: `github_personal:${sha256Hex(new TextEncoder().encode(key))}`,
+        dedupeKey: `github_personal:${hexDigest(new TextEncoder().encode(key))}`,
         body,
         bodyBytes: body.byteLength,
-        bodySha256: sha256Hex(body),
+        bodySha256: hexDigest(body),
         headers: {},
         events: [boundEvent(event, now)],
         match: eventMatchesTrigger,

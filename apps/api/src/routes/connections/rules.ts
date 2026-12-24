@@ -21,7 +21,6 @@ import {
   OPPER_CREDENTIAL_OPERATION_ID_METADATA_KEY,
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_DIGEST_METADATA_KEY,
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_ID_METADATA_KEY,
-  stableJson,
 } from "@opengeni/contracts";
 import {
   ATLASSIAN_PROVIDER_DOMAIN,
@@ -54,6 +53,7 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { createHmac } from "node:crypto";
+import { stableJson } from "@opengeni/contracts/values";
 
 /** State and helpers that several of the route groups below share. */
 export function createConnectionRouteHelpers(deps: ApiRouteDeps) {

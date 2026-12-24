@@ -2,7 +2,7 @@ import { McpElicitationApprovalRequest } from "@opengeni/contracts";
 import { and, asc, desc, eq, gt, lte, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withWorkspaceRls } from "../database";
-import { sessionEventPayloadRecord } from "./turn-metadata";
+import { sessionEventPayloadRecord } from "./event-rows";
 
 /** One approval's identity for one question round; rounds only for MCP questions. */
 export function approvalDecisionKey(approvalId: string | null, round: number | undefined): string {

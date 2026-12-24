@@ -1,7 +1,5 @@
 import {
   IncidentTelemetryPreflight,
-  secretNameKey,
-  stableJson,
   type FirstPartyMcpToolName,
   type Permission,
   type ResourceRef,
@@ -10,6 +8,7 @@ import {
 } from "@opengeni/contracts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { nameKey, stableJson } from "@opengeni/contracts/values";
 
 export type IncidentTelemetryPreflightBlockReason =
   | "incident_preflight_metadata_missing"
@@ -155,16 +154,14 @@ export function evaluateIncidentTelemetryPreflight(
     return blocked("incident_responder_under_capable");
   }
 
-  const vaultsByName = new Map(
-    input.responder.vaults.map((vault) => [secretNameKey(vault.name), vault]),
-  );
-  if (preflight.requiredVaultNames.some((name) => !vaultsByName.has(secretNameKey(name)))) {
+  const vaultsByName = new Map(input.responder.vaults.map((vault) => [nameKey(vault.name), vault]));
+  if (preflight.requiredVaultNames.some((name) => !vaultsByName.has(nameKey(name)))) {
     return blocked("incident_responder_under_capable");
   }
   const reachableItemNames = new Set(
-    input.responder.vaults.flatMap((vault) => vault.items.map((item) => secretNameKey(item.name))),
+    input.responder.vaults.flatMap((vault) => vault.items.map((item) => nameKey(item.name))),
   );
-  if (preflight.requiredSecretNames.some((name) => !reachableItemNames.has(secretNameKey(name)))) {
+  if (preflight.requiredSecretNames.some((name) => !reachableItemNames.has(nameKey(name)))) {
     return blocked("incident_responder_under_capable");
   }
 
@@ -176,9 +173,9 @@ export function evaluateIncidentTelemetryPreflight(
     return blocked("incident_responder_under_capable");
   }
   if (route.kind === "vault") {
-    const selected = vaultsByName.get(secretNameKey(route.vaultName));
-    const names = new Set(selected?.items.map((item) => secretNameKey(item.name)) ?? []);
-    if (!selected || route.secretNames.some((name) => !names.has(secretNameKey(name)))) {
+    const selected = vaultsByName.get(nameKey(route.vaultName));
+    const names = new Set(selected?.items.map((item) => nameKey(item.name)) ?? []);
+    if (!selected || route.secretNames.some((name) => !names.has(nameKey(name)))) {
       return blocked("incident_responder_under_capable");
     }
   }

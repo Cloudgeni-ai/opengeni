@@ -9,11 +9,11 @@ import {
   WorkspaceRealtimeVoicePatch,
   WorkspaceSessionDefaults,
 } from "@opengeni/contracts";
-import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import { eq } from "drizzle-orm";
 
-import { type Database, setSubjectRlsContext, withRlsContext, readInRlsContext } from "./database";
+import { type Database, readInRlsContext } from "./database";
 import * as schema from "./schema";
+import { withOrganizationProviderAdministrator } from "./organization-model-providers";
 
 type Row = typeof schema.organizationModelDefaults.$inferSelect;
 
@@ -87,33 +87,11 @@ export async function getOrganizationModelDefaults(
   );
 }
 
-/** Reads in an organization owner's or admin's scope; anyone else is refused. */
-async function withOrganizationAdministrator<T>(
-  db: Database,
-  input: { organizationId: string; actorSubjectId: string },
-  use: (scopedDb: Database) => Promise<T>,
-): Promise<T> {
-  return await withRlsContext(
-    db,
-    { accountId: input.organizationId, workspaceId: null },
-    async (scopedDb) => {
-      await setSubjectRlsContext(scopedDb, input.actorSubjectId);
-      // Raises 42501 unless the actor is an active owner or admin.
-      await assertOrganizationAdministrationAuthority(
-        scopedDb,
-        input.organizationId,
-        input.actorSubjectId,
-      );
-      return await use(scopedDb);
-    },
-  );
-}
-
 export async function getOrganizationModelDefaultsForAdministrator(
   db: Database,
   input: { organizationId: string; actorSubjectId: string },
 ): Promise<OrganizationModelDefaults> {
-  return await withOrganizationAdministrator(db, input, async (scopedDb) =>
+  return await withOrganizationProviderAdministrator(db, input, async (scopedDb) =>
     mapRow(await readRow(scopedDb, input.organizationId)),
   );
 }
@@ -170,7 +148,7 @@ export async function updateOrganizationModelDefaults(
     input.patch.realtimeDefaultModel === undefined
       ? undefined
       : SessionRealtimeModel.nullable().parse(input.patch.realtimeDefaultModel);
-  return await withOrganizationAdministrator(db, input, async (scopedDb) => {
+  return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
     await scopedDb
       .insert(schema.organizationModelDefaults)
       .values({ accountId: input.organizationId, updatedBySubjectId: input.actorSubjectId })

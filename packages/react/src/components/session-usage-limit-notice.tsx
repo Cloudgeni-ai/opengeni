@@ -15,6 +15,7 @@ import {
   type SessionUsageLimitSummary,
 } from "../usage/session-usage-limit";
 import { useOpenGeniText } from "../messages/runtime";
+import { readDismissed } from "./usage-limit-dismissal";
 
 export type SessionUsageLimitNoticeProps = {
   /** The task's usage-limit projection (`GET .../usage-limit` or `session.usageLimit`). */
@@ -49,15 +50,6 @@ export type SessionUsageLimitNoticeProps = {
   labels?: Partial<SessionUsageLimitLabels> | undefined;
   className?: string | undefined;
 };
-
-function readDismissed(key: string | null): boolean {
-  if (!key || typeof sessionStorage === "undefined") return false;
-  try {
-    return sessionStorage.getItem(key) === "1";
-  } catch {
-    return false;
-  }
-}
 
 /**
  * The calm composer line for a task's usage limit: a dismissible note near

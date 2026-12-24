@@ -41,7 +41,7 @@ import {
   turnCompletedReply,
   type SessionSystemUpdateKind,
 } from "@opengeni/contracts";
-import { SESSION_EVENT_MCP_MAX_BYTES, capPayloadValue } from "./session-view";
+import { SESSION_EVENT_MCP_MAX_BYTES, capPayloadValue, prettyJsonBytes } from "./session-view";
 
 export const SESSION_WAIT_MAX_TARGETS = 16;
 export const SESSION_WAIT_MAX_SECONDS = 50;
@@ -597,10 +597,6 @@ export function summarizeSessionWaitEvent(
       compact.result === compact.text ||
       JSON.stringify(summary.result) === JSON.stringify(compact.result));
   return summary;
-}
-
-function prettyJsonBytes(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value, null, 2), "utf8");
 }
 
 function measure(result: SessionWaitResult): SessionWaitResult {

@@ -25,16 +25,13 @@ import {
   SUBSCRIPTION_CORE_XAI,
   type SubscriptionCoreXaiTokens,
 } from "./subscription-core-xai-adapter";
+import { nullableTimestampDate } from "./column-values";
 
 export type SubscriptionCoreXaiScope = "workspace" | "user" | "organization";
 
 /** The legacy SuperGrok account shape the SuperGrok routes render. */
 export type XaiSubscriptionAccountMetadata =
   import("./subscription-core/account-projection").SubscriptionCorePoolAccount;
-
-function date(value: Date | string | null | undefined): Date | null {
-  return value === null || value === undefined ? null : new Date(value);
-}
 
 function epoch(value: number | null | undefined): Date | null {
   return value === null || value === undefined ? null : new Date(value);
@@ -66,10 +63,10 @@ export function projectSubscriptionCoreXaiAccount(
     allocatorEnabled,
     version: 0,
     allocatorVersion: Number(row.allocator_version),
-    allocatorUpdatedAt: date(row.updated_at),
-    expiresAt: date(row.expires_at),
-    lastRefreshAt: date(row.last_refresh_at),
-    signedInAt: date(row.signed_in_at),
+    allocatorUpdatedAt: nullableTimestampDate(row.updated_at),
+    expiresAt: nullableTimestampDate(row.expires_at),
+    lastRefreshAt: nullableTimestampDate(row.last_refresh_at),
+    signedInAt: nullableTimestampDate(row.signed_in_at),
     lastError: row.last_error,
     quotaUsedPercent: window?.usedPercent ?? null,
     quotaResetAt: epoch(window?.resetsAt),

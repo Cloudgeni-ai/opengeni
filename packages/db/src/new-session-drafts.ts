@@ -9,7 +9,6 @@ import {
   type ResourceRef,
   type ToolRef,
 } from "@opengeni/contracts";
-import { stableJson } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import { membershipOutsidePersonalWorkspace } from "./personal-workspace-membership";
 import { notifyActorDraftChanged } from "./session-list-notifications";
@@ -19,6 +18,7 @@ import {
   accountIdInRlsScope,
   subjectHasLiveWorkspaceAuthorityInScope,
 } from "./workspace-authority";
+import { stableJson } from "@opengeni/contracts/values";
 
 export type NewSessionDraftRow = typeof schema.newSessionDrafts.$inferSelect;
 

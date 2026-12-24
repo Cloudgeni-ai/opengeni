@@ -40,6 +40,7 @@ import {
   type McpOAuthMetadataFetchResult,
 } from "@opengeni/network";
 import { listOwnConnectionMetadata, turnOnOwnLoginHere } from "./own-connection-metadata";
+import { stringList } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    MCP auto-connect, outbound: an organization connector whose members are
@@ -208,8 +209,8 @@ export async function probeMcpAutoConnectSupport(input: {
   const as = discovery.authorizationServerMetadata;
   // An ID-JAG's audience is the issuer exactly as the server spells it.
   const issuer = typeof as.raw.issuer === "string" && as.raw.issuer ? as.raw.issuer : as.issuer;
-  const grantTypes = stringArray(as.raw.grant_types_supported);
-  const profiles = stringArray(as.raw.authorization_grant_profiles_supported);
+  const grantTypes = stringList(as.raw.grant_types_supported);
+  const profiles = stringList(as.raw.authorization_grant_profiles_supported);
   if (!grantTypes.includes(JWT_BEARER_GRANT_TYPE) && !profiles.includes(ID_JAG_GRANT_PROFILE))
     return unsupported("This app doesn't support auto-connect yet", issuer);
   return {
@@ -642,10 +643,4 @@ async function request(
 
 function localTest(settings: Settings): boolean {
   return settings.environment === "local" || settings.environment === "test";
-}
-
-function stringArray(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((entry): entry is string => typeof entry === "string")
-    : [];
 }

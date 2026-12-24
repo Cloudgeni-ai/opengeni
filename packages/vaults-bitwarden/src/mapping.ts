@@ -49,6 +49,7 @@ import {
   decryptBytes,
   type SymmetricKey,
 } from "./crypto";
+import { nameKey } from "@opengeni/contracts/values";
 
 export type Json = Record<string, unknown>;
 
@@ -71,7 +72,7 @@ export function json(value: unknown): Json | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null;
 }
 
-function list(value: unknown): Json[] {
+export function list(value: unknown): Json[] {
   return Array.isArray(value)
     ? value.map(json).filter((entry): entry is Json => entry !== null)
     : [];
@@ -169,10 +170,6 @@ function builtIns(type: unknown): BuiltIn[] {
     default:
       return [];
   }
-}
-
-function nameKey(name: string): string {
-  return name.normalize("NFC").trim().toLowerCase();
 }
 
 /** The name without the numbers that tell same-named fields apart. */

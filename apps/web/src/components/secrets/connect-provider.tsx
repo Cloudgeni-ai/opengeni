@@ -5,7 +5,6 @@ import {
   type VaultProviderCredentials,
 } from "@opengeni/sdk";
 import type { VaultSummary } from "@opengeni/react";
-import { ArrowUpRightIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { DetailPage, DetailPageHeader } from "@opengeni/react/ui/detail-page";
@@ -19,7 +18,6 @@ import { apiErrorFacts, userErrorText } from "@opengeni/react/ui/api-error";
 import { FinishConnectingNotice } from "./provider-connections";
 import { ProviderTile } from "./provider-marks";
 import {
-  causeOf,
   ConnectedPage,
   initialOwner,
   OwnerChoice,
@@ -41,6 +39,9 @@ import {
   type VaultConnection,
   type VaultProviderId,
 } from "./vault-providers";
+import { capitalized } from "@opengeni/contracts/values";
+import { ExternalLink } from "../developer/shared";
+import { causeOf } from "../../lib/error-cause";
 
 /* ----------------------------------------------------------------------------
    Connect a password manager.
@@ -137,20 +138,6 @@ const BITWARDEN_SERVERS: { value: string; label: string }[] = [
   { value: "https://vault.bitwarden.eu", label: "bitwarden.eu" },
   { value: BITWARDEN_SELF_HOSTED, label: "Self-hosted or Vaultwarden" },
 ];
-
-function DocsLink({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="inline-flex items-center gap-0.5 rounded-sm font-medium og-link outline-none focus-visible:ring-2 focus-visible:ring-brand/55"
-    >
-      {children}
-      <ArrowUpRightIcon aria-hidden="true" className="size-3.5" />
-    </a>
-  );
-}
 
 type FieldErrors = {
   stores?: string;
@@ -251,7 +238,7 @@ function CredentialFields({
             <>
               In Proton Pass, create a personal access token with access to the vaults you want.
               Tokens always expire: replace it here before it does.{" "}
-              <DocsLink href={DOCS.protonpass!}>How to create one</DocsLink>
+              <ExternalLink href={DOCS.protonpass!}>How to create one</ExternalLink>
             </>
           }
           error={errors.secret}
@@ -268,7 +255,7 @@ function CredentialFields({
               <>
                 In Keeper Secrets Manager, add a device to your application and paste its one-time
                 access token. It works once; if connecting fails, add another device.{" "}
-                <DocsLink href={DOCS.keeper!}>How to get one</DocsLink>
+                <ExternalLink href={DOCS.keeper!}>How to get one</ExternalLink>
               </>
             }
             error={errors.secret}
@@ -339,7 +326,7 @@ function CredentialFields({
             hint={
               <>
                 In the Bitwarden web vault, open Settings, Security, Keys and choose View API key.{" "}
-                <DocsLink href={DOCS.bitwarden!}>Where to find it</DocsLink>
+                <ExternalLink href={DOCS.bitwarden!}>Where to find it</ExternalLink>
               </>
             }
             error={errors.clientId}
@@ -576,10 +563,6 @@ function routeCredentialError(
     default:
       return { fields: {}, form: vaultErrorText(error, undefined, name) };
   }
-}
-
-function capitalized(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**

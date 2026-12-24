@@ -6,7 +6,6 @@ import { corrupt, errorCode } from "./errors";
 import {
   assertExactKeys,
   canonicalIsoString,
-  isPlainRecord,
   iso,
   safeInteger,
   validateBoolean,
@@ -21,6 +20,7 @@ import type {
   PersistedEditableArtifactLiveTicketActor,
   PersistedEditableArtifactLiveTicketRecord,
 } from "./types";
+import { isPlainRecord } from "@opengeni/contracts/values";
 
 /**
  * Shared PostgreSQL implementation of the live ticket atomic-take port.

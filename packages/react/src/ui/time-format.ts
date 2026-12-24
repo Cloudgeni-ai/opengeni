@@ -9,6 +9,7 @@ import {
   type OpenGeniMessageKey,
   type OpenGeniText,
 } from "../messages/runtime";
+import { pad } from "../lib/two-digits";
 
 export type RelativeTimeFormat = "relative" | "absolute" | "date";
 
@@ -138,10 +139,6 @@ function calendarDays(from: WallClock, to: WallClock): number {
 
 export function toDate(input: DateInput): Date {
   return input instanceof Date ? input : new Date(input);
-}
-
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
 }
 
 function clockTime(wall: WallClock): string {

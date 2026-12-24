@@ -15,6 +15,7 @@ import { userErrorText } from "../../../ui/api-error";
 import type { AuthNeededItem } from "../../../timeline";
 import { useAppContext } from "../../app-context";
 import { continueAfterCapabilitySetup } from "./attach-session-capability";
+import { counted } from "@opengeni/contracts/values";
 
 const PREFIX = "plugin:marketplace/";
 
@@ -30,10 +31,6 @@ type Loaded =
   | { state: "missing" }
   | { state: "ready"; item: PluginDiscoveryItem; installed: boolean };
 
-function count(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
-}
-
 /**
  * "By Sentry · 2 Skills · 1 MCP server": who made it and what installing it
  * adds, by the install flow's rule.
@@ -45,8 +42,8 @@ export function pluginSubtitle(item: PluginDiscoveryItem): string {
   ).length;
   return [
     item.author?.name ? `By ${item.author.name}` : "",
-    skills ? count(skills, "Skill", "Skills") : "",
-    servers ? count(servers, "MCP server", "MCP servers") : "",
+    skills ? counted(skills, "Skill", "Skills") : "",
+    servers ? counted(servers, "MCP server", "MCP servers") : "",
   ]
     .filter(Boolean)
     .join(" · ");

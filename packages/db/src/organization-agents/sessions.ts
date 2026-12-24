@@ -13,7 +13,8 @@ import {
   readConsoleEndUsers,
 } from "../console";
 import { type Database, rawRows, withAccountRls, withoutSessionRlsActor } from "../database";
-import { iso, num } from "./scope";
+import { setWorkspaceRlsContext } from "../database/rls-context";
+import { isoFromColumn, finiteNumberOrZero } from "../column-values";
 
 // ---------------------------------------------------------------------------
 // Chats of an agent (Console reads)
@@ -32,10 +33,6 @@ async function sessionReadScope<T>(
   );
 }
 
-async function scopeWorkspace(tx: Database, workspaceId: string | null): Promise<void> {
-  await tx.execute(sql`select set_config('opengeni.workspace_id', ${workspaceId ?? ""}, true)`);
-}
-
 /** Root chats running another version that a publish with `moveRunningChats` would move. */
 export async function countOrgAgentMovableChats(
   db: Database,
@@ -44,7 +41,7 @@ export async function countOrgAgentMovableChats(
   let count = 0;
   await sessionReadScope(db, input.accountId, async (tx) => {
     for (const workspaceId of input.workspaceIds.slice(0, CONSOLE_MAX_WORKSPACE_READS)) {
-      await scopeWorkspace(tx, workspaceId);
+      await setWorkspaceRlsContext(tx, workspaceId);
       const [row] = await rawRows<{ count: string }>(
         tx,
         sql`select count(*)::text as count from sessions s
@@ -55,7 +52,7 @@ export async function countOrgAgentMovableChats(
             and s.content_archive_state is null
             and s.status not in ('failed', 'cancelled')`,
       );
-      count += num(row?.count);
+      count += finiteNumberOrZero(row?.count);
     }
   });
   return count;
@@ -157,7 +154,7 @@ export async function listOrgAgentSessions(
   return await sessionReadScope(db, input.accountId, async (tx) => {
     const candidates: AgentSessionRow[] = [];
     for (const workspaceId of input.workspaceIds.slice(0, CONSOLE_MAX_WORKSPACE_READS)) {
-      await scopeWorkspace(tx, workspaceId);
+      await setWorkspaceRlsContext(tx, workspaceId);
       candidates.push(
         ...(await rawRows<AgentSessionRow>(
           tx,
@@ -199,15 +196,15 @@ export async function listOrgAgentSessions(
       else byWorkspace.set(row.workspace_id, [row.id]);
     }
     for (const [workspaceId, ids] of byWorkspace) {
-      await scopeWorkspace(tx, workspaceId);
+      await setWorkspaceRlsContext(tx, workspaceId);
       for (const row of await rawRows<{ id: string; spend: string }>(
         tx,
         consoleSessionSpendSql(input.accountId, workspaceId, ids),
       )) {
-        spend.set(row.id, Math.max(0, num(row.spend)));
+        spend.set(row.id, Math.max(0, finiteNumberOrZero(row.spend)));
       }
     }
-    await scopeWorkspace(tx, null);
+    await setWorkspaceRlsContext(tx, null);
     const endUsers = await readConsoleEndUsers(
       tx,
       input.accountId,
@@ -234,8 +231,8 @@ export async function listOrgAgentSessions(
               }
             : null,
           costMicros: spend.get(row.id) ?? 0,
-          createdAt: iso(row.created_at),
-          updatedAt: iso(row.updated_at),
+          createdAt: isoFromColumn(row.created_at),
+          updatedAt: isoFromColumn(row.updated_at),
         };
       }),
       nextCursor:
@@ -260,7 +257,7 @@ export async function orgAgentUsage(
   const byVersion = new Map<number, { sessions: number; costMicros: number }>();
   await sessionReadScope(db, input.accountId, async (tx) => {
     for (const workspaceId of input.workspaceIds.slice(0, CONSOLE_MAX_WORKSPACE_READS)) {
-      await scopeWorkspace(tx, workspaceId);
+      await setWorkspaceRlsContext(tx, workspaceId);
       const rows = await rawRows<{ id: string; agent_version: number }>(
         tx,
         sql`select s.id::text as id, s.agent_version from sessions s
@@ -281,7 +278,7 @@ export async function orgAgentUsage(
               rows.map((row) => row.id),
             ),
           )
-        ).map((row) => [row.id, num(row.spend)]),
+        ).map((row) => [row.id, finiteNumberOrZero(row.spend)]),
       );
       for (const row of rows) {
         const entry = byVersion.get(row.agent_version) ?? { sessions: 0, costMicros: 0 };

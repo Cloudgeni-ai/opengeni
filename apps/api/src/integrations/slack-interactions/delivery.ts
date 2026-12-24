@@ -61,12 +61,12 @@ import {
   SLACK_INTERACTION_BOT_SUBJECT_ID,
   boundedOutput,
   boundedString,
-  record,
   safePayloadText,
   slackChannelIsDirectMessage,
   slackMessageWorkspaceLabel,
   slackRequesterMention,
 } from "./text";
+import { recordOrNull } from "@opengeni/contracts/values";
 
 const MAX_PROGRESS_MESSAGES = 3;
 
@@ -131,7 +131,7 @@ function slackGoalPausedText(
   mention: string,
 ): string | null {
   if (!interaction.sessionId) return null;
-  const reason = boundedString(record(event.payload)?.reason, 64);
+  const reason = boundedString(recordOrNull(event.payload)?.reason, 64);
   const headline = reason ? SLACK_GOAL_PAUSED_HEADLINES.get(reason) : undefined;
   if (!headline) return null;
   const link = slackSessionUrl(deps, interaction.workspaceId, interaction.sessionId);

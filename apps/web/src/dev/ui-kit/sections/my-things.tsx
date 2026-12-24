@@ -8,6 +8,7 @@ import type {
 import { MyThings, type MyThingsClient } from "@opengeni/react/app/components/my-things";
 
 import { KitSection, StateCell, StatesGrid } from "../kit";
+import { delay } from "@opengeni/contracts/values";
 
 /* ----------------------------------------------------------------------------
    My things: every one of your own logins, plans and machines, rendered by the
@@ -104,40 +105,36 @@ const GMAIL_ACCOUNT = {
 
 type Fixture = "ready" | "loading" | "error" | "empty" | "fails";
 
-function wait(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function useFixtureClient(fixture: Fixture): MyThingsClient {
   return useMemo(() => {
     const client: MyThingsClient = {
       listOwnResources: async () => {
         if (fixture === "loading") return await new Promise<never>(() => {});
-        await wait(300);
+        await delay(300);
         if (fixture === "error") throw new Error("The service didn't answer. Try again.");
         return { resources: fixture === "empty" ? [] : RESOURCES };
       },
       listCapabilities: async () => ({ items: [CATALOG_ITEM], installations: [] }),
       listOwnConnectionAccounts: async () => [GMAIL_ACCOUNT],
       getOwnResourceReach: async (_workspaceId, resource) => {
-        await wait(300);
+        await delay(300);
         const found = RESOURCES.find((each) => each.resourceId === resource.resourceId);
         return { ...resource, workspaces: found?.workspaces ?? [] };
       },
       setOwnResourceReach: async (workspaceId, request) => {
-        await wait(600);
+        await delay(600);
         if (fixture === "fails")
           throw new Error("You can't add your own things in this workspace anymore.");
         const row = RESOURCES[0]!.workspaces.find((each) => each.workspaceId === workspaceId);
         return { workspace: { ...row!, on: request.on } };
       },
       deleteConnection: async () => {
-        await wait(600);
+        await delay(600);
         if (fixture === "fails") throw new Error("That login couldn't be removed. Try again.");
         return { ok: true } as never;
       },
       disconnectPersonalGitHub: async () => {
-        await wait(600);
+        await delay(600);
         return { ok: true } as never;
       },
     };

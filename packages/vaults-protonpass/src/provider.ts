@@ -29,7 +29,6 @@ import {
 import { decodeProtonPasskey } from "./passkeys";
 import {
   encodeItemTypeMarker,
-  nameKey,
   parseCardExpiry,
   restrictToOperations,
   safeSecretName,
@@ -50,6 +49,7 @@ import {
   VaultListOutput,
 } from "./schema";
 import { type ProtonCliOptions, type ProtonCommand, ProtonCliSession, parseJson } from "./session";
+import { nameKey } from "@opengeni/contracts/values";
 
 export const PROTON_PASS_VALUE_CACHE_MS = VAULT_LIMITS.providerValueCacheMs;
 /** Agent tokens cannot list with secrets, so each item is viewed; bound that fan-out. */

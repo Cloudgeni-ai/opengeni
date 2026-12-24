@@ -1,5 +1,6 @@
 import { forgetAllComposerOperations } from "./hooks/use-composer/operation-memory";
 import { forgetAllHumanInputDrafts } from "./human-input-draft-store";
+import { browserSessionStorage } from "./lib/browser-storage";
 
 /**
  * Session-storage entries that hold nobody's content and must outlive a
@@ -20,21 +21,15 @@ function opengeniKey(key: string): boolean {
   return key.startsWith("opengeni.") || key.startsWith("opengeni:");
 }
 
-function sessionStore(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Forget what this tab kept for the person who just signed out (CASA 6.6.1):
  * unsent answers and messages, in memory and in session storage, and every
  * other Opengeni session-storage entry except the few that hold nobody's
  * content. Never throws.
  */
-export function forgetSignedOutBrowserData(storage: Storage | null = sessionStore()): void {
+export function forgetSignedOutBrowserData(
+  storage: Storage | null = browserSessionStorage(),
+): void {
   forgetAllHumanInputDrafts();
   forgetAllComposerOperations();
   if (!storage) return;

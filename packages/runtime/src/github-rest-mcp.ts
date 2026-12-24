@@ -74,7 +74,6 @@ import {
 import {
   type GitHubProviderResult,
   headersRecord,
-  objectRecord,
   optionalOutputString,
   optionalQuery,
   outputInteger,
@@ -98,6 +97,7 @@ import {
   readLogWindow,
   readRangedLogWindow,
 } from "./github-rest-mcp/workflow-logs";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 // The built-in GitHub tools' names live in contracts so the agent page can
 // list them for Can use; they are re-exported here unchanged.
@@ -329,7 +329,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
           {
             state: optionalEnum(args.state, "state", ["open", "closed", "all"]) ?? "open",
           },
-          (value) => objectRecord(value).pull_request === undefined,
+          (value) => recordOrEmpty(value).pull_request === undefined,
         );
       case "issue_get":
         return await this.get(
@@ -553,7 +553,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
         throw new GitHubRestProviderError("GitHub returned an invalid list response");
       }
       for (const repository of last.payload) {
-        const owner = objectRecord(objectRecord(repository).owner);
+        const owner = recordOrEmpty(recordOrEmpty(repository).owner);
         const login = optionalOutputString(owner.login, 128);
         if (owner.type !== "Organization" || !login) continue;
         organizations.set(login.toLowerCase(), { id: outputInteger(owner.id), login });
@@ -588,7 +588,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
       { method: "GET" },
       true,
     );
-    const ownerRow = objectRecord(ownerResult.payload);
+    const ownerRow = recordOrEmpty(ownerResult.payload);
     const login = optionalOutputString(ownerRow.login, 39) ?? owner;
     const organization = ownerRow.type === "Organization";
     let url: URL;
@@ -613,7 +613,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
     url.searchParams.set("per_page", limit);
     url.searchParams.set("page", page);
     const result = await this.request(toolName, null, url, { method: "GET" }, true);
-    const items = filter ? objectRecord(result.payload).items : result.payload;
+    const items = filter ? recordOrEmpty(result.payload).items : result.payload;
     if (!Array.isArray(items))
       throw new GitHubRestProviderError("GitHub returned an invalid list response");
     return resultEnvelope(
@@ -622,7 +622,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
         repositories: items.map(projectListedRepository),
         page: Number(page),
         hasMore: items.length === Number(limit),
-        ...(filter ? { totalCount: outputInteger(objectRecord(result.payload).total_count) } : {}),
+        ...(filter ? { totalCount: outputInteger(recordOrEmpty(result.payload).total_count) } : {}),
       },
       result,
     );
@@ -661,7 +661,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
         { method: "GET" },
         true,
       );
-      const sha = optionalOutputString(objectRecord(objectRecord(pull.payload).head).sha, 40);
+      const sha = optionalOutputString(recordOrEmpty(recordOrEmpty(pull.payload).head).sha, 40);
       if (!sha) throw new GitHubRestProviderError("GitHub returned an invalid pull request");
       if (headSha && headSha !== sha.toLowerCase()) {
         throw new GitHubRestInputError("headSha is not the pull request's head commit");
@@ -679,7 +679,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
       { method: "GET" },
       true,
     );
-    const payload = objectRecord(result.payload);
+    const payload = recordOrEmpty(result.payload);
     if (!Array.isArray(payload.workflow_runs))
       throw new GitHubRestProviderError("GitHub returned an invalid list response");
     return resultEnvelope(
@@ -718,7 +718,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
       { method: "GET" },
       true,
     );
-    const jobsPayload = objectRecord(jobs.payload);
+    const jobsPayload = recordOrEmpty(jobs.payload);
     const jobList = Array.isArray(jobsPayload.jobs) ? jobsPayload.jobs : [];
     return resultEnvelope(
       {
@@ -932,8 +932,8 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
       { method: "GET" },
       true,
     );
-    const checkPayload = objectRecord(checks.payload);
-    const statusPayload = objectRecord(statuses.payload);
+    const checkPayload = recordOrEmpty(checks.payload);
+    const statusPayload = recordOrEmpty(statuses.payload);
     const checkRuns = Array.isArray(checkPayload.check_runs)
       ? checkPayload.check_runs.slice(0, 50).map(projectCheckRun)
       : [];
@@ -963,7 +963,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
     );
     url.searchParams.set("page", String(optionalPositiveInteger(args.page, "page", 10) ?? 1));
     const result = await this.request("code_search", repository, url, { method: "GET" }, true);
-    const payload = objectRecord(result.payload);
+    const payload = recordOrEmpty(result.payload);
     const items = Array.isArray(payload.items)
       ? payload.items.slice(0, 20).map(projectCodeSearch)
       : [];

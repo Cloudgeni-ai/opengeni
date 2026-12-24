@@ -41,12 +41,12 @@ import {
   type SlackAgentUpdateRecipientRecord,
 } from "@opengeni/db";
 
-import { escapeSlackMrkdwn } from "./slack-app-home";
 import { createOpenGeniSlackBotInteractionClient } from "./slack-bot/create-client";
 import { SlackBotProviderError } from "./slack-bot/api";
 import { type OpenGeniSlackBotClient } from "./slack-bot/client";
 import { type SlackMessageBlock } from "./slack-bot/messages";
 import { deterministicUuid } from "../deterministic-uuid";
+import { recordOrNull, escapeXmlText } from "@opengeni/contracts/values";
 
 export const SLACK_AGENT_UPDATE_HOME_ACTION_ID = "opengeni.updates.home";
 export const SLACK_AGENT_UPDATE_MUTE_ACTION_ID = "opengeni.updates.mute";
@@ -82,7 +82,7 @@ export function slackAgentUpdateHomeUrl(input: { slackTeamId: string; appId: str
 }
 
 function agentNames(agents: readonly SlackAgentUpdateAgent[]): string {
-  const named = agents.slice(0, NAMED_AGENTS).map((agent) => `*${escapeSlackMrkdwn(agent.name)}*`);
+  const named = agents.slice(0, NAMED_AGENTS).map((agent) => `*${escapeXmlText(agent.name)}*`);
   const more = agents.length - named.length;
   if (more > 0) return `${named.join(", ")} and ${more} more`;
   if (named.length === 2) return `${named[0]} and ${named[1]}`;
@@ -112,7 +112,7 @@ export function buildSlackAgentUpdateMessage(input: {
   const first = agents[0];
   if (!first) throw new Error("an update message names at least one agent");
   const mention = input.botUserId ? `<@${input.botUserId}>` : "@Opengeni";
-  const call = slackAgentCallText(escapeSlackMrkdwn(first.name), mention);
+  const call = slackAgentCallText(escapeXmlText(first.name), mention);
   const single = agents.length === 1;
   const lines: string[] = [];
   let text: string;
@@ -120,7 +120,7 @@ export function buildSlackAgentUpdateMessage(input: {
     lines.push("Welcome to Opengeni in Slack.");
     lines.push(
       single
-        ? `You can ask *${escapeSlackMrkdwn(first.name)}*: ${escapeSlackMrkdwn(slackAgentDescriptionSentence(first.description))}`
+        ? `You can ask *${escapeXmlText(first.name)}*: ${escapeXmlText(slackAgentDescriptionSentence(first.description))}`
         : `Agents you can ask: ${agentNames(agents)}.`,
     );
     lines.push(`${single ? "Ask it" : "Try one"} with ${call}`);
@@ -128,7 +128,7 @@ export function buildSlackAgentUpdateMessage(input: {
   } else if (input.kind === "update") {
     lines.push(
       single
-        ? `New agent you can ask: *${escapeSlackMrkdwn(first.name)}*. ${escapeSlackMrkdwn(slackAgentDescriptionSentence(first.description))}`
+        ? `New agent you can ask: *${escapeXmlText(first.name)}*. ${escapeXmlText(slackAgentDescriptionSentence(first.description))}`
         : `New agents you can ask: ${agentNames(agents)}.`,
     );
     lines.push(`${single ? "Ask it" : "Try one"} with ${call}`);
@@ -136,7 +136,7 @@ export function buildSlackAgentUpdateMessage(input: {
   } else {
     lines.push(
       single
-        ? `*${escapeSlackMrkdwn(first.name)}* is here when you need it. ${escapeSlackMrkdwn(slackAgentDescriptionSentence(first.description))}`
+        ? `*${escapeXmlText(first.name)}* is here when you need it. ${escapeXmlText(slackAgentDescriptionSentence(first.description))}`
         : `Agents you can ask in Slack: ${agentNames(agents)}.`,
     );
     lines.push(`${single ? "Ask it" : "Try one"} with ${call}`);
@@ -878,22 +878,16 @@ export function startSlackAgentUpdatePump(
 // Buttons
 // ---------------------------------------------------------------------------
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function boundedId(value: unknown, max: number): string {
   return typeof value === "string" && value.length > 0 && value.length <= max ? value : "";
 }
 
 /** Whether a Slack block action is one of the update-message buttons. */
 export function isSlackAgentUpdateAction(payload: unknown): boolean {
-  const envelope = record(payload);
+  const envelope = recordOrNull(payload);
   if (envelope?.type !== "block_actions" || !Array.isArray(envelope.actions)) return false;
   if (envelope.actions.length !== 1) return false;
-  const actionId = boundedId(record(envelope.actions[0])?.action_id, 255);
+  const actionId = boundedId(recordOrNull(envelope.actions[0])?.action_id, 255);
   return (
     actionId === SLACK_AGENT_UPDATE_HOME_ACTION_ID ||
     actionId === SLACK_AGENT_UPDATE_MUTE_ACTION_ID ||
@@ -910,15 +904,15 @@ function messageParts(message: Record<string, unknown> | null): {
   let text = "";
   let homeUrl: string | null = null;
   for (const value of blocks) {
-    const block = record(value);
+    const block = recordOrNull(value);
     if (!block) continue;
     if (block.type === "section" && !text) {
-      const raw = record(block.text)?.text;
+      const raw = recordOrNull(block.text)?.text;
       if (typeof raw === "string") text = raw.slice(0, 2_000);
     }
     if (block.type === "actions" && Array.isArray(block.elements)) {
       for (const element of block.elements) {
-        const button = record(element);
+        const button = recordOrNull(element);
         if (
           button?.action_id === SLACK_AGENT_UPDATE_HOME_ACTION_ID &&
           typeof button.url === "string" &&
@@ -944,14 +938,14 @@ export async function handleSlackAgentUpdateAction(
   deps: ApiRouteDeps,
   payload: unknown,
 ): Promise<{ ok: true }> {
-  const envelope = record(payload);
-  const action = record(Array.isArray(envelope?.actions) ? envelope.actions[0] : null);
+  const envelope = recordOrNull(payload);
+  const action = recordOrNull(Array.isArray(envelope?.actions) ? envelope.actions[0] : null);
   const actionId = boundedId(action?.action_id, 255);
   if (actionId === SLACK_AGENT_UPDATE_HOME_ACTION_ID) return { ok: true };
-  const teamId = boundedId(record(envelope?.team)?.id, 64);
-  const userId = boundedId(record(envelope?.user)?.id, 64);
-  const channelId = boundedId(record(envelope?.channel)?.id, 64);
-  const message = record(envelope?.message);
+  const teamId = boundedId(recordOrNull(envelope?.team)?.id, 64);
+  const userId = boundedId(recordOrNull(envelope?.user)?.id, 64);
+  const channelId = boundedId(recordOrNull(envelope?.channel)?.id, 64);
+  const message = recordOrNull(envelope?.message);
   const messageTs = boundedId(message?.ts, 64);
   const actionTs = boundedId(action?.action_ts, 64);
   const value = boundedId(action?.value, 64) || "update";

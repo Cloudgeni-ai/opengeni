@@ -34,7 +34,3 @@ export function decodeUtf8(bytes: Uint8Array, description: string, partName?: st
     );
   }
 }
-
-export function compareStrings(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}

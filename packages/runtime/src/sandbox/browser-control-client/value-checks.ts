@@ -3,13 +3,6 @@ import { posix as posixPath } from "node:path";
 import { MAX_REQUEST_TIMEOUT_MS, SHA256_PATTERN, TOKEN_PATTERN } from "./constants";
 import { BrowserControlProtocolError } from "./errors";
 
-export function isUuidString(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
-  );
-}
-
 export function sha256(value: unknown, label: string): string {
   if (typeof value !== "string" || !SHA256_PATTERN.test(value)) {
     throw new BrowserControlProtocolError(`${label} is invalid`);

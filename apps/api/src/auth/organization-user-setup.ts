@@ -1,6 +1,6 @@
 import type { Settings } from "@opengeni/config";
 import type { ManagedEmailTransport } from "@opengeni/core";
-import { sha256Hex } from "@opengeni/contracts/values";
+import { sha256Hex, capitalized, bytesToHexText } from "@opengeni/contracts/values";
 
 const encoder = new TextEncoder();
 export type OrganizationUserSetupEmailTokenTransport = "fragment" | "query";
@@ -134,12 +134,12 @@ export function renderOrganizationUserSetupEmail(input: OrganizationUserSetupEma
   html: string;
 } {
   const greeting = input.recipientName ? `Hi ${input.recipientName},` : "Hello,";
-  const role = titleCase(input.organizationRole);
+  const role = capitalized(input.organizationRole);
   const workspaceSummary =
     input.sharedWorkspaceAccess.length === 0
       ? "No shared workspaces are assigned yet."
       : `Shared workspace access:\n${input.sharedWorkspaceAccess
-          .map((workspace) => `- ${workspace.workspaceName}: ${titleCase(workspace.role)}`)
+          .map((workspace) => `- ${workspace.workspaceName}: ${capitalized(workspace.role)}`)
           .join("\n")}`;
   const workspaceHtml =
     input.sharedWorkspaceAccess.length === 0
@@ -147,7 +147,7 @@ export function renderOrganizationUserSetupEmail(input: OrganizationUserSetupEma
       : `<p>Shared workspace access:</p><ul>${input.sharedWorkspaceAccess
           .map(
             (workspace) =>
-              `<li>${escapeHtml(workspace.workspaceName)}: ${escapeHtml(titleCase(workspace.role))}</li>`,
+              `<li>${escapeHtml(workspace.workspaceName)}: ${escapeHtml(capitalized(workspace.role))}</li>`,
           )
           .join("")}</ul>`;
   return {
@@ -285,7 +285,7 @@ export async function organizationUserSetupRequestFingerprint(
       }),
     ),
   );
-  return hex(new Uint8Array(signature));
+  return bytesToHexText(new Uint8Array(signature));
 }
 
 export async function selfServiceOrganizationSetupRequestFingerprint(input: {
@@ -317,18 +317,10 @@ function requiredPublicBaseUrl(settings: Settings): string {
   return settings.publicBaseUrl;
 }
 
-function hex(bytes: Uint8Array): string {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 function base64Url(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-}
-
-function titleCase(value: string): string {
-  return `${value.slice(0, 1).toUpperCase()}${value.slice(1)}`;
 }
 
 function escapeHtml(value: string): string {

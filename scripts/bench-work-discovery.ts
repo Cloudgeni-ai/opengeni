@@ -18,6 +18,8 @@ import {
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
 import postgres from "postgres";
+import { stringArgument, integerArgument } from "./lib/arguments";
+import { overLimit, distribution, samples } from "./lib/bench";
 
 type EvalFixture = {
   schemaVersion: 1;
@@ -532,11 +534,11 @@ try {
     },
   };
   const thresholdFailures = [
-    ...check(metrics.textMs.p95, thresholds.p95Ms, "text discovery p95"),
-    ...check(metrics.exactSubjectMs.p95, thresholds.p95Ms, "exact subject p95"),
-    ...check(metrics.browseMs.p95, thresholds.p95Ms, "browse p95"),
-    ...check(metrics.responseBytes.text, thresholds.responseBytes, "text response bytes"),
-    ...check(
+    ...overLimit(metrics.textMs.p95, thresholds.p95Ms, "text discovery p95"),
+    ...overLimit(metrics.exactSubjectMs.p95, thresholds.p95Ms, "exact subject p95"),
+    ...overLimit(metrics.browseMs.p95, thresholds.p95Ms, "browse p95"),
+    ...overLimit(metrics.responseBytes.text, thresholds.responseBytes, "text response bytes"),
+    ...overLimit(
       metrics.responseBytes.exactSubject,
       thresholds.responseBytes,
       "exact-subject response bytes",
@@ -615,47 +617,6 @@ async function explain(
       parameters,
     );
   });
-}
-
-async function samples(count: number, run: () => Promise<unknown>): Promise<number[]> {
-  const values: number[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const started = performance.now();
-    await run();
-    values.push(performance.now() - started);
-  }
-  return values;
-}
-
-function distribution(values: number[]) {
-  const ordered = [...values].sort((left, right) => left - right);
-  const percentile = (value: number) =>
-    ordered[Math.min(ordered.length - 1, Math.ceil(value * ordered.length) - 1)]!;
-  return {
-    samples: ordered.length,
-    min: ordered[0]!,
-    p50: percentile(0.5),
-    p95: percentile(0.95),
-    p99: percentile(0.99),
-    max: ordered.at(-1)!,
-  };
-}
-
-function check(actual: number, maximum: number, label: string): string[] {
-  return actual <= maximum ? [] : [`${label}: ${actual.toFixed(2)} > ${maximum.toFixed(2)}`];
-}
-
-function stringArgument(name: string): string | undefined {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-}
-
-function integerArgument(name: string, fallback: number): number {
-  const value = stringArgument(name);
-  if (value === undefined) return fallback;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isSafeInteger(parsed)) throw new Error(`${name} must be an integer`);
-  return parsed;
 }
 
 function numberEnvironment(name: string, fallback: number): number {

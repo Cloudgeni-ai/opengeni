@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,8 @@ import {
   SHELL_TOOLS_VERSIONS,
   type ShellToolName,
 } from "./shell-tools-manifest";
+import { shellQuote } from "@opengeni/contracts/values";
+import { hexDigest } from "../digests";
 
 /**
  * rg and jq for managed sandboxes, shipped with the worker release beside the
@@ -65,14 +67,6 @@ export function managedShellToolsAssetName(arch: ManagedShellToolsArch): string 
   return `linux-${arch}.tar.gz`;
 }
 
-function quote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
-function sha256(bytes: Uint8Array | string): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 /**
  * The per-command PATH line: append the directory once, after everything the
  * box already has. A missing directory costs nothing; the shell skips it.
@@ -80,7 +74,7 @@ function sha256(bytes: Uint8Array | string): string {
 export function managedShellToolsPathEnvironment(
   directory = MANAGED_SHELL_TOOLS_DIRECTORY,
 ): string {
-  return `case ":$PATH:" in *:${quote(directory)}:*) ;; *) export PATH="$PATH":${quote(directory)} ;; esac`;
+  return `case ":$PATH:" in *:${shellQuote(directory)}:*) ;; *) export PATH="$PATH":${shellQuote(directory)} ;; esac`;
 }
 
 // ---- Bundle format ---------------------------------------------------------
@@ -131,8 +125,8 @@ export function buildManagedShellToolsBundle(files: {
   const bytes = new Uint8Array(gzipSync(tar, { level: 9 }));
   return {
     bytes,
-    sha256: sha256(bytes),
-    binarySha256: { rg: sha256(files.rg), jq: sha256(files.jq) },
+    sha256: hexDigest(bytes),
+    binarySha256: { rg: hexDigest(files.rg), jq: hexDigest(files.jq) },
   };
 }
 
@@ -147,7 +141,7 @@ export function managedShellToolsFromDirectory(directory: string): ManagedShellT
   const read = (arch: ManagedShellToolsArch, tool: ShellToolName) => {
     const target = MANAGED_SHELL_TOOLS_TARGETS[arch];
     const bytes = readFileSync(join(directory, target, tool));
-    if (sha256(bytes) !== SHELL_TOOLS_TARGETS[target][tool].binarySha256) {
+    if (hexDigest(bytes) !== SHELL_TOOLS_TARGETS[target][tool].binarySha256) {
       throw new Error(`Shell tool ${tool} for ${target} does not match the pinned checksum`);
     }
     return bytes;
@@ -187,7 +181,7 @@ export function loadManagedShellTools(): Promise<ManagedShellTools | null> {
             arch,
             {
               bytes,
-              sha256: sha256(bytes),
+              sha256: hexDigest(bytes),
               binarySha256: { rg: target.rg.binarySha256, jq: target.jq.binarySha256 },
             },
           ];
@@ -228,10 +222,10 @@ export type ManagedShellToolsInstallResult =
 function archSelection(tools: ManagedShellTools, download?: ManagedShellToolsDownload): string {
   const branch = (arch: ManagedShellToolsArch) => {
     return [
-      `want=${quote(tools[arch].sha256)}`,
-      `rg_sum=${quote(tools[arch].binarySha256.rg)}`,
-      `jq_sum=${quote(tools[arch].binarySha256.jq)}`,
-      `url=${quote(download?.[arch] ?? "")}`,
+      `want=${shellQuote(tools[arch].sha256)}`,
+      `rg_sum=${shellQuote(tools[arch].binarySha256.rg)}`,
+      `jq_sum=${shellQuote(tools[arch].binarySha256.jq)}`,
+      `url=${shellQuote(download?.[arch] ?? "")}`,
     ].join("; ");
   };
   return [
@@ -304,8 +298,8 @@ function preamble(
   download?: ManagedShellToolsDownload,
 ): string {
   return [
-    `dir=${quote(directory)}`,
-    `root=${quote(posix.dirname(directory))}`,
+    `dir=${shellQuote(directory)}`,
+    `root=${shellQuote(posix.dirname(directory))}`,
     archSelection(tools, download),
     `if [ "$(cat "$dir/${MARKER}" 2>/dev/null)" = "$want" ] && [ -x "$dir/rg" ] && [ -x "$dir/jq" ]; then echo '${RESULT_PREFIX} present'; exit 0; fi`,
     installFunctions(),
@@ -361,10 +355,10 @@ export function managedShellToolsStagedInstallCommand(
   return [
     "(",
     preamble(tools, directory),
-    `[ "$arch" = ${quote(arch)} ] || exit 1`,
+    `[ "$arch" = ${shellQuote(arch)} ] || exit 1`,
     'decoded="$(mktemp "${TMPDIR:-/tmp}/opengeni-shell-tools.XXXXXX")" || exit 1',
     "trap 'rm -f -- \"$decoded\"' EXIT",
-    `staged=${quote(stagedFile)}`,
+    `staged=${shellQuote(stagedFile)}`,
     'if base64 -d < "$staged" > "$decoded" 2>/dev/null || openssl base64 -d -A -in "$staged" -out "$decoded" 2>/dev/null; then',
     `  install_bundle "$decoded" && { echo '${RESULT_PREFIX} installed'; exit 0; }`,
     "fi",

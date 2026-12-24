@@ -21,7 +21,8 @@ import {
   STREAM_ROLE_CLIENT,
 } from "../lib/relay-wire";
 import { usePageLiveActivity } from "./internal";
-import { errorMessage } from "@opengeni/contracts/values";
+import { isPlacementGenerationLossError } from "../lib/interaction-errors";
+import { relayDatagram } from "./relay-datagram";
 
 export type BrowserFrameConnectionState =
   | "idle"
@@ -530,13 +531,6 @@ export function useBrowserFrameStream(
   return { ...result, reconnect };
 }
 
-function relayDatagram(tag: number, body: Uint8Array): ArrayBuffer {
-  const message = new Uint8Array(body.length + 1);
-  message[0] = tag;
-  message.set(body, 1);
-  return message.buffer as ArrayBuffer;
-}
-
 async function messageBytes(value: unknown): Promise<Uint8Array> {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
   if (ArrayBuffer.isView(value)) {
@@ -569,9 +563,4 @@ function attachFailureKind(cause: unknown): BrowserFrameStreamFailureKind {
 function failureReference(cause: unknown): string | null {
   const reference = (cause as { correlationId?: unknown } | null)?.correlationId;
   return typeof reference === "string" && reference ? reference : null;
-}
-
-function isPlacementGenerationLossError(cause: unknown): boolean {
-  const message = errorMessage(cause);
-  return /placement instance changed|controller authority changed/i.test(message);
 }

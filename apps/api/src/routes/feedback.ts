@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   CreateFeedbackRequest,
   FEEDBACK_SCREENSHOT_MAX_BYTES,
@@ -26,6 +25,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { parseRequestBody, parseRequestQuery } from "../http/request-body";
 import { userContentResponseHeaders } from "../http/user-content";
+import { hexDigest } from "../digests";
 
 /** The image really is the type it claims: JPEG and PNG signatures. */
 function matchesSignature(bytes: Uint8Array, contentType: string): boolean {
@@ -33,10 +33,6 @@ function matchesSignature(bytes: Uint8Array, contentType: string): boolean {
     return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
   const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   return bytes.length > png.length && png.every((byte, index) => bytes[index] === byte);
-}
-
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
 }
 
 /**
@@ -64,7 +60,7 @@ async function storeScreenshots(
   });
   const stored: StoredFeedbackScreenshot[] = [];
   for (const { bytes, contentType, index } of decoded) {
-    const sha256 = sha256Hex(bytes);
+    const sha256 = hexDigest(bytes);
     const objectKey = feedbackScreenshotObjectKey({ ...input, index, sha256 });
     await storage.putObjectIfAbsent({ key: objectKey, contentType, body: bytes, sha256 });
     stored.push({ index, contentType, sizeBytes: bytes.byteLength, sha256, objectKey });

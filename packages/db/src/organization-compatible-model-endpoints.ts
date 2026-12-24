@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 import {
   COMPATIBLE_MODEL_NO_API_KEY,
@@ -18,6 +17,7 @@ import {
   type ConnectedModelListPricing,
 } from "./organization-model-providers";
 import * as schema from "./schema";
+import { jsonDigest } from "./digests";
 
 // An organization's own OpenAI-compatible endpoints: organization model
 // accounts like its OpenAI or Azure OpenAI key, stored in the same tables
@@ -84,10 +84,6 @@ type ConnectionRow = typeof schema.organizationModelProviderConnections.$inferSe
 type ModelRow = typeof schema.organizationModelProviderCustomModels.$inferSelect;
 const connections = schema.organizationModelProviderConnections;
 const models = schema.organizationModelProviderCustomModels;
-
-function digest(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
 
 function reasoningColumns(reasoning: CompatibleModelReasoning | null) {
   return {
@@ -283,7 +279,7 @@ export async function createOrganizationCompatibleEndpoint(
   const authHeader =
     input.authHeader && input.authHeader !== "authorization_bearer" ? input.authHeader : null;
   const apiVersion = input.apiVersion?.trim() || null;
-  const requestHash = digest({
+  const requestHash = jsonDigest({
     operation: "create",
     credentialDigest: input.credentialDigest,
     baseUrl: input.baseUrl,
@@ -386,7 +382,7 @@ async function changeEndpoint(
     | { operation: "replace_key"; credentialEncrypted: string; credentialDigest: string }
     | { operation: "revoke" },
 ): Promise<OrganizationCompatibleEndpoint> {
-  const requestHash = digest({
+  const requestHash = jsonDigest({
     operation: change.operation,
     connectionId: input.connectionId,
     expectedVersion: input.expectedVersion,
@@ -525,7 +521,7 @@ export async function createOrganizationCompatibleEndpointModel(
     operationId: string;
   },
 ): Promise<OrganizationCompatibleEndpointModel> {
-  const requestHash = digest({
+  const requestHash = jsonDigest({
     connectionId: input.connectionId,
     upstreamModelId: input.upstreamModelId,
     label: input.label ?? null,
@@ -685,7 +681,7 @@ export async function retireOrganizationCompatibleEndpointModel(
     operationId: string;
   },
 ): Promise<OrganizationCompatibleEndpointModel> {
-  const requestHash = digest({
+  const requestHash = jsonDigest({
     connectionId: input.connectionId,
     customModelId: input.customModelId,
     expectedVersion: input.expectedVersion,

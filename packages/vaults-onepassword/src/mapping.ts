@@ -3,7 +3,6 @@ import {
   decodeItemTypeMarker,
   encodeItemTypeMarker,
   isItemTypeMarkerName,
-  nameKey,
   providerUsernameHint,
   uniqueName,
   VAULT_TYPE_MARKER_FIELD,
@@ -18,6 +17,7 @@ import {
 } from "./contract";
 import type { SdkItem, SdkItemCreateParams, SdkItemField, SdkWebsite } from "./sdk";
 import type { SdkFileCreateParams } from "./sdk";
+import { nameKey } from "@opengeni/contracts/values";
 
 /** External field ids that do not name an SDK `fields[]` entry. */
 export const NOTES_FIELD_ID = "@notes";

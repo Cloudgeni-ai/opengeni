@@ -1,4 +1,5 @@
 import type { Context, MiddlewareHandler } from "hono";
+import { isRecord } from "@opengeni/contracts/values";
 
 /**
  * The Opengeni credits a turn or chat completion charged are the product's
@@ -51,10 +52,6 @@ export function hidesCreditUsage(c: Context, grant: CreditUsageGrant): boolean {
  */
 export function noteCreditUsageAudience(c: Context, grant: CreditUsageGrant): void {
   if (hidesCreditUsage(c, grant)) hiddenFrom.add(c.req.raw);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isTurnUsage(value: unknown): boolean {

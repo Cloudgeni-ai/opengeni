@@ -48,6 +48,7 @@ import {
   CREDENTIAL_PROFILE_VARS_VARIABLE,
   type CredentialEnvironment,
 } from "./credential-profile-delivery";
+import { utf8Bytes } from "../digests";
 
 /** Total bytes of secret env values delivered to one command (D15). */
 export const SECRET_ENV_TOTAL_MAX_BYTES = 262_144;
@@ -181,10 +182,6 @@ function unescapedText(tokens: readonly SecretTextToken[]): string {
     .join("");
 }
 
-function utf8Length(value: string): number {
-  return Buffer.byteLength(value, "utf8");
-}
-
 const SECRETFILE_HINT =
   "pass it as a file with {{secretfile:…}} instead, which writes the value to a private file and splices its path";
 
@@ -212,7 +209,7 @@ function assertDeliverableText(values: readonly ResolvedSecretValue[]): void {
       });
       continue;
     }
-    const length = utf8Length(material.value);
+    const length = utf8Bytes(material.value);
     total += length;
     if (length > SECRET_ENV_VALUE_MAX_BYTES) {
       failures.push({

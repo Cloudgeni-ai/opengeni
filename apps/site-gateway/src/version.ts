@@ -77,7 +77,7 @@ export async function siteFrameEtag(siteId: string, versionId: string): Promise<
   return `"${(await sha256Hex(`${fingerprint}:${siteId}:${versionId}`)).slice(0, 32)}"`;
 }
 
-function etagMatches(header: string | null, etag: string): boolean {
+export function etagMatches(header: string | null, etag: string): boolean {
   if (!header) return false;
   return header
     .split(",")
