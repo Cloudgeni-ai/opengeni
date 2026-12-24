@@ -933,7 +933,11 @@ test("a refused edit keeps an Only me its owner chose while the edit was being s
 
 test("undoing a refused edit restores everything the edit changed", async () => {
   const f = await fixture();
-  const created = await f.create(f.owner.headers, { visibility: "private", status: "paused" });
+  const created = await f.create(f.owner.headers, {
+    visibility: "private",
+    status: "paused",
+    overlapPolicy: "buffer_one",
+  });
   const { id } = (await created.json()) as { id: string };
   const chat = await createSession(db.db, {
     accountId: f.accountId,
