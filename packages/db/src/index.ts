@@ -127,7 +127,11 @@ export {
   sessionHasToolRouterHistory,
   sessionsWithToolRouterHistory,
 } from "./session-tool-router-history";
-export { effectiveSessionPolicyQuery } from "./session-execution-policy";
+export {
+  effectiveSessionPolicyQuery,
+  readEffectiveSessionPolicies,
+  recentSessionPolicyQuery,
+} from "./session-execution-policy";
 export {
   resolveConnectorActionPolicy,
   connectorActionPolicyDecision,
