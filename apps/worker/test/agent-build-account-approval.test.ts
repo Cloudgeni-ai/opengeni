@@ -2,15 +2,17 @@ import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { Settings } from "@opengeni/config";
 import * as db from "@opengeni/db";
+import type { OpenSuffixPendingToolCall } from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../src/activities/agent-turn/agent-build";
 import { plainAgentBuildReads } from "./fixtures/early-answers";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
+import { resultItemForOpenSuffixMember } from "../src/activities/open-suffix-resume";
 import {
   buildOpenGeniAgent,
   type ConnectorActionPolicyHooks,
+  extractOpenSuffixFromRunState,
   prepareAgentTools,
-  restoreInterruptedRunState,
   runAgentStream,
 } from "@opengeni/runtime";
 import { ScriptedModel, functionCall } from "@opengeni/testing/scripted-model";
@@ -25,7 +27,7 @@ async function buildWorkerAgent(
   prepared: Awaited<ReturnType<typeof prepareAgentTools>>,
   hooks: ConnectorActionPolicyHooks,
   model: ScriptedModel,
-  approvedToolCallId?: string,
+  approvedCall?: OpenSuffixPendingToolCall,
 ) {
   const context = createTurnContext({ settings: modelRunSettings, cancellationRequestedAt: null });
   context.eventing.preparedTools = prepared;
@@ -43,6 +45,7 @@ async function buildWorkerAgent(
       governance: input.governance,
       layout: input.layout,
     })),
+    spyOn(db, "listTurnOpenSuffixToolCalls").mockResolvedValue(approvedCall ? [approvedCall] : []),
   ];
   const builtSettings: Settings[] = [];
   try {
@@ -92,10 +95,10 @@ async function buildWorkerAgent(
       preparationIndependentToolNames: [],
       groupBoxBackend: "none",
       postToolPreparationStartedAt: performance.now(),
-      trigger: (approvedToolCallId
+      trigger: (approvedCall
         ? {
             type: "user.approvalDecision",
-            payload: { decision: "approve", approvalId: approvedToolCallId },
+            payload: { decision: "approve", approvalId: approvedCall.callId },
           }
         : { type: "user.message", payload: {} }) as BuildTurnAgentDeps["trigger"],
     };
@@ -209,17 +212,20 @@ test.each(["approve", "reject", "legacy approve", "legacy reject"] as const)(
       expect(mcp.calls).toHaveLength(0);
       expect(result.interruptions).toHaveLength(1);
       expect(otherMcp.calls).toHaveLength(0);
-      // Rebuild both the gateway and agent: no in-memory approval Set survives.
-      // A legacy call was stored before readable names, under the tool's
-      // former digest name: restoring it still binds the same account's tool.
-      const serialized = decision.startsWith("legacy")
-        ? result.state.toString().replaceAll(
-            currentName(),
-            createHash("sha256")
+      // The pause stores the open call. A call stored before readable names
+      // carries the tool's former digest name: it still runs the same
+      // account's tool.
+      const [member] = extractOpenSuffixFromRunState(result.state);
+      if (!member) throw new Error("missing open call");
+      const callItem = decision.startsWith("legacy")
+        ? {
+            ...member.callItem,
+            name: createHash("sha256")
               .update(JSON.stringify([serverId, "search_documents"]))
               .digest("hex"),
-          )
-        : result.state.toString();
+          }
+        : member.callItem;
+      // Rebuild both the gateway and agent: no in-memory approval Set survives.
       await prepared.close();
       prepared = await prepare();
       await expect(
@@ -229,25 +235,37 @@ test.each(["approve", "reject", "legacy approve", "legacy reject"] as const)(
           subjectId: "worker:mcp-model",
         }),
       ).rejects.toMatchObject({ code: "approval_required" });
+      const row: OpenSuffixPendingToolCall = {
+        callId,
+        callType: member.callType,
+        callItem,
+        interruptionKind: "approval",
+        tiedReasoningItems: member.reasoningItems,
+        resultItem: null,
+        modelToolOutputTruncationTokens: null,
+      };
       const resumedAgent = await buildWorkerAgent(
         settings,
         routed.mcpServers,
         prepared,
         hooks,
         new ScriptedModel("done"),
-        approve ? callId : undefined,
+        approve ? row : undefined,
       );
-      const restored = await restoreInterruptedRunState(resumedAgent, serialized);
-      const [interruption] = restored.getInterruptions();
-      if (!interruption) throw new Error("missing approval");
-      if (approve) restored.approve(interruption);
-      else restored.reject(interruption);
-      const resumed = await runAgentStream(resumedAgent, restored, settings);
-      for await (const _event of resumed.toStream()) {
-        /* consume terminal result */
-      }
-      await resumed.completed;
-      expect(resumed.interruptions).toHaveLength(0);
+      const outcome = await resultItemForOpenSuffixMember({
+        agent: resumedAgent,
+        row,
+        trigger: {
+          type: "user.approvalDecision",
+          payload: { approvalId: callId, decision: approve ? "approve" : "reject" },
+        },
+        humanInputResume: null,
+        recordStart: async () => ({ accepted: true, started: true }),
+      });
+      if (!("resultItem" in outcome)) throw new Error("expected a finished call");
+      expect(JSON.stringify(outcome.resultItem)).toContain(
+        approve ? "example" : "This proposed tool call was not executed.",
+      );
       expect(mcp.calls).toEqual(
         approve ? [{ tool: "search_documents", args: { query: "example" } }] : [],
       );

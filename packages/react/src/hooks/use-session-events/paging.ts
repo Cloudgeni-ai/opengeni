@@ -582,14 +582,22 @@ export function useEventPaging({
       loadingTargetRef.current = true;
       setLoadingTarget(true);
       let published = false;
+      // A cancelled jump lets go at once, also of a request that never
+      // answers, and the view it left goes on.
+      const cancelled = new Promise<never>((_, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
       try {
         const around = (filter: HistoryFilter | undefined) =>
-          Promise.all([
-            loadPreviousPage(client, workspaceId, sessionId, sequence + 1, {
-              pageSize: 128,
-              filter,
-            }),
-            loadNextPage(client, workspaceId, sessionId, sequence, { pageSize: 128, filter }),
+          Promise.race([
+            cancelled,
+            Promise.all([
+              loadPreviousPage(client, workspaceId, sessionId, sequence + 1, {
+                pageSize: 128,
+                filter,
+              }),
+              loadNextPage(client, workspaceId, sessionId, sequence, { pageSize: 128, filter }),
+            ]),
           ]);
         let [before, following] = await around(historyFilter);
         // A step target (for example a Find match in a tool output) is read

@@ -14,7 +14,7 @@ import {
   type ResolvedSessionAuthorization,
   requireAccessGrant,
 } from "@opengeni/core";
-import { getFilesForSubject } from "@opengeni/db";
+import { getFilesForSubject, recordBrowserSignIn } from "@opengeni/db";
 import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -26,7 +26,11 @@ import {
   InteractionRouteStages,
   reportInteractionRouteStages,
 } from "../../interaction-route-stages";
-import { resolveInteractionSecretValues, syncBrowserPasskeys } from "../../interaction-secrets";
+import {
+  resolveInteractionSecretValues,
+  syncBrowserPasskeys,
+  usesSecretValues,
+} from "../../interaction-secrets";
 import { withBrowserClosingNotice } from "../../sandbox/agent-update";
 import type { ActiveBrowserControllers } from "./active-controllers";
 import { agentBrowserClosingNotice } from "./errors";
@@ -80,6 +84,13 @@ export function registerBrowserActionRoutes(
             "browser.action",
             async ({ sessionClient, binding, record, sourceAuthorization }) => {
               stages.mark("placement");
+              // A saved login used here keeps the browser from its clean-up.
+              const signedIn = async () =>
+                await recordBrowserSignIn(deps.db, {
+                  accountId: grant.accountId,
+                  workspaceId,
+                  browserSessionId,
+                });
               const passkeySync = (refresh: boolean) =>
                 syncBrowserPasskeys({
                   port: interactionSecrets,
@@ -88,6 +99,7 @@ export function registerBrowserActionRoutes(
                   controllerGeneration: binding.controllerGeneration,
                   client: sessionClient,
                   refresh,
+                  onUsed: signedIn,
                   log: (event, fields) => console.warn(event, { browserSessionId, ...fields }),
                 });
               // Before the action this browser takes over the principal's passkeys.
@@ -197,6 +209,7 @@ export function registerBrowserActionRoutes(
                   record.session.placement,
                 ),
               });
+              if (usesSecretValues(secretValues)) await signedIn();
               stages.mark("secrets");
               try {
                 const [receipt, notice] = await Promise.all([

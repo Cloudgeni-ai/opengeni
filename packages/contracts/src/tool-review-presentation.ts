@@ -293,49 +293,11 @@ export function toolReviewFields(
   if (!args) return { fields: [], moreFields: 0 };
   const entries = Object.entries(args);
   if (context?.email) {
-    const email = toolReviewFields(context.email);
+    const email = emailReviewFields(context.email);
     const original = toolReviewFields(args, { ...context, email: undefined });
-    const html = differingHtmlMessage(context.email);
     const fields = [
-      ...email.fields
-        .filter(
-          (field) =>
-            field.path !== "/contentSha256" &&
-            (field.path !== "/htmlBody" || html !== undefined) &&
-            field.preview !== "",
-        )
-        .map((field) => ({
-          ...field,
-          label: field.path === "/textBody" ? "Message" : field.label,
-          path: `/$email${field.path}`,
-          ...(field.path === "/attachments"
-            ? {
-                preview: context
-                  .email!.attachments.map((attachment) => attachment.name)
-                  .join(", ")
-                  .slice(0, 240),
-              }
-            : {}),
-          ...(field.path === "/htmlBody" && html
-            ? { label: "HTML message", preview: html.preview, truncated: html.truncated }
-            : {}),
-        })),
-      ...original.fields.filter(
-        (field) =>
-          ![
-            "/raw",
-            "/expectedContentSha256",
-            "/from",
-            "/to",
-            "/cc",
-            "/bcc",
-            "/subject",
-            "/body",
-            "/textBody",
-            "/htmlBody",
-            "/attachments",
-          ].includes(field.path),
-      ),
+      ...email,
+      ...original.fields.filter((field) => !EMAIL_ARGUMENT_PATHS.has(field.path)),
     ];
     return {
       fields: fields.slice(0, 16),
@@ -578,7 +540,12 @@ function linkTarget(raw: string): string | undefined {
  * However long the message, a person never approves a link they can't see.
  * `spaceCells` also keeps the words of side-by-side table cells apart.
  */
-function plainText(content: string, contentType: unknown, spaceCells = false): ApiReading {
+function plainText(
+  content: string,
+  contentType: unknown,
+  spaceCells = false,
+  limit = API_TEXT_PREVIEW,
+): ApiReading {
   if (typeof contentType !== "string" || contentType.toLowerCase() !== "html")
     return { text: content };
   const html = content.slice(0, HTML_READ_LIMIT);
@@ -673,7 +640,7 @@ function plainText(content: string, contentType: unknown, spaceCells = false): A
       return "\n".repeat(Math.min(2, lines));
     })
     .trim();
-  const preview = bound(text, API_TEXT_PREVIEW);
+  const preview = bound(text, limit);
   // Every target in the whole message, in order, including any the reader missed.
   const targets = new Set<string>();
   for (const match of content.matchAll(HTML_ANY_TARGET)) {
@@ -787,7 +754,7 @@ function differingHtmlMessage(email: {
   htmlBody: string;
 }): { preview: string; truncated: boolean } | undefined {
   if (!email.htmlBody.trim()) return undefined;
-  const reading = plainText(email.htmlBody, "html", true);
+  const reading = plainText(email.htmlBody, "html", true, EMAIL_TEXT_PREVIEW);
   const words = (value: string) => value.replace(INVISIBLE, "").replace(/\s+/g, " ").trim();
   const sameWords =
     email.htmlBody.length <= HTML_READ_LIMIT &&
@@ -802,6 +769,92 @@ function differingHtmlMessage(email: {
       : text,
     truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,
   };
+}
+
+type ReviewEmail = NonNullable<ToolReviewContext["email"]>;
+
+/** Enough for almost any email whole: its text is what a person approves. */
+const EMAIL_TEXT_PREVIEW = 20_000;
+/** Everyone who gets the email, not only the first few. */
+const EMAIL_HEADER_PREVIEW = 4000;
+/**
+ * The call's own arguments the prepared email already shows, and ids that mean
+ * nothing to a person (which draft, which message is answered). Details lists them.
+ */
+const EMAIL_ARGUMENT_PATHS = new Set([
+  "/raw",
+  "/expectedContentSha256",
+  "/from",
+  "/to",
+  "/cc",
+  "/bcc",
+  "/subject",
+  "/body",
+  "/textBody",
+  "/htmlBody",
+  "/attachments",
+  "/draftId",
+  "/replyToMessageId",
+]);
+
+/** "248 KB", as a mail program shows an attachment's size. */
+function fileSizeText(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} KB`;
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
+
+/**
+ * An email's card, in the order a mail program shows one. The order is given
+ * here and never read from the saved object: the database keeps its keys sorted
+ * by length, which would put Cc before To. A part the email doesn't have is
+ * left out.
+ */
+function emailReviewFields(email: ReviewEmail): ToolActionReview["fields"] {
+  const html = differingHtmlMessage(email);
+  const answered = email.inReplyTo;
+  const field = (key: string, label: string, text: string, limit = EMAIL_HEADER_PREVIEW) =>
+    text.trim() === ""
+      ? []
+      : [
+          {
+            path: `/$email/${key}`,
+            ...(key === "inReplyTo" ? {} : { key }),
+            label,
+            preview: bound(text, limit),
+            truncated: text.length > limit,
+          },
+        ];
+  return [
+    ...field("from", "From", email.from),
+    ...field("to", "To", email.to),
+    ...field("cc", "Cc", email.cc),
+    ...field("bcc", "Bcc", email.bcc),
+    ...field("subject", "Subject", email.subject),
+    ...field(
+      "inReplyTo",
+      "In reply to",
+      answered ? [answered.from, answered.subject].filter((part) => part.trim()).join(" · ") : "",
+    ),
+    ...field("textBody", "Message", email.textBody, EMAIL_TEXT_PREVIEW),
+    ...(html
+      ? [
+          {
+            path: "/$email/htmlBody",
+            key: "htmlBody",
+            // Without a plain text part the HTML is simply the message.
+            label: email.textBody.trim() ? "HTML message" : "Message",
+            preview: html.preview,
+            truncated: html.truncated,
+          },
+        ]
+      : []),
+    ...field(
+      "attachments",
+      "Attachments",
+      email.attachments.map(({ name, bytes }) => `${name} (${fileSizeText(bytes)})`).join("\n"),
+    ).map((entry) => ({ ...entry, count: email.attachments.length })),
+  ];
 }
 
 /** Whether a preview shows a whole link target, not just the start of a longer address. */

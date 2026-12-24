@@ -36,6 +36,7 @@ import {
   userErrorText,
   userErrorTextWithoutReference,
 } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { apiKeyStatus } from "@/lib/api-key-status";
 import { permissionLabel } from "@/lib/api-key-presets";
 import {
@@ -336,7 +337,7 @@ export function OrganizationApiKeysSection(props: OrganizationApiKeysSectionProp
         variant="block"
         title="Couldn't load organization API keys."
         announce
-        action={<RowButton onClick={() => void refreshApiKeys()}>Try again</RowButton>}
+        action={<RetryButton onRetry={() => refreshApiKeys()} />}
         {...apiErrorDetails(apiKeysError)}
       >
         {userErrorTextWithoutReference(apiKeysError)}
@@ -372,7 +373,7 @@ export function OrganizationApiKeysSection(props: OrganizationApiKeysSectionProp
             variant="inline"
             title="Couldn't refresh organization API keys."
             announce
-            action={<RowButton onClick={() => void refreshApiKeys()}>Try again</RowButton>}
+            action={<RetryButton onRetry={() => refreshApiKeys()} />}
             {...apiErrorDetails(apiKeysError)}
           >
             {userErrorTextWithoutReference(apiKeysError)}

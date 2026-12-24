@@ -49,6 +49,7 @@ import {
 } from "@opengeni/react/composer-messages";
 import { Icon } from "./icon";
 import { withAlpha } from "./primitives";
+import { useAnswerNotUsedAlert } from "../answer-not-used-alert";
 import type { OpenGeniNativeSessionController } from "../use-native-session";
 import type { NativeFileAttachmentsResult } from "../attachments";
 import {
@@ -489,6 +490,7 @@ function SessionScreenBody({
   // Known without a layout, so the composer makes the card's room at once.
   const approvalsShown = approvals.length > 0 && approvalsDecidable(status);
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
+  useAnswerNotUsedAlert(humanInput);
   const busy =
     composer.sending || composer.pausing || composer.resuming || composer.stopping === true;
   // A Stop waiting for confirmation has nothing left to ask once the work

@@ -174,6 +174,27 @@ test("a reopened chat keeps the failure origin from the detail read", () => {
   expect(failedSessionCopy(summary, false, false, true).unavailableModel).toBe(true);
 });
 
+test("a file the chat can no longer read leads with what to do, from the feed or a reopened chat", () => {
+  const error =
+    'A file in this message is no longer available to this chat. If it is set to "Only me", share it with the workspace and send the message again.';
+  const payload = { error, code: "file_unavailable", retryable: false };
+  for (const summary of [
+    summarizeSessionFailure([failureEvent(payload)], "failed"),
+    summarizeSessionFailure([], "failed", {
+      eventId: "00000000-0000-4000-8000-000000000001",
+      sequence: 4,
+      turnId: null,
+      occurredAt: "2026-12-22T00:00:00.000Z",
+      payload,
+    }),
+  ]) {
+    expect(failedSessionCopy(summary, false, false, true)).toEqual({
+      reason: error,
+      unavailableModel: false,
+    });
+  }
+});
+
 test("a coded monthly limit reads as a sentence; the recorded limit stays behind Details", () => {
   for (const [code, error, headline] of [
     [

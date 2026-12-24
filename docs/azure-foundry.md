@@ -100,10 +100,15 @@ OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES=contoso-ai,contoso-a
 
 Saving a connection that uses the identity for any other resource is refused,
 and an existing connection to a resource no longer listed stops working (it
-never falls back to another credential). Unset, any resource the identity can
-reach is allowed. Set the list on every install that serves more than one
-organization: without it, any organization admin can type any resource name
-and spend against every resource the identity holds a role on.
+never falls back to another credential). To allow every resource the identity
+can reach, set `*`: any organization admin can then type any resource name and
+spend against every resource the identity holds a role on.
+
+The API and workers refuse to start while the identity is on and this setting
+is missing, unless `OPENGENI_PRODUCT_ACCESS_MODE=local` (one organization,
+where unset means `*`). When upgrading an install that never set it, set the
+resource names before you upgrade. Releases before this check refuse `*`, so
+set `*` together with the new release and remove it if you go back.
 
 If the managed identity endpoint answers that the identity does not exist
 (a wrong `AZURE_CLIENT_ID`, or a host without that identity), saving fails with
@@ -117,6 +122,13 @@ can reach the instance metadata endpoint (`169.254.169.254`) can get tokens
 for every role the VM's identity holds. Docker and local sandboxes run agent
 commands on the same host, so block the metadata endpoint on **every**
 network attached to sandbox containers before you turn on managed identity.
+Opengeni checks this: while it signs in with `managed_identity`, it tries the
+endpoint from inside every Docker sandbox after its networks are attached and
+before any agent command, and refuses the sandbox if it answers. The error
+names the rule to add; nothing else about the install stops working. A rule
+that rejects answers the check at once, one that drops adds two seconds to
+each new sandbox.
+
 Sandbox containers start on Docker's default bridge (`docker0`), and
 `OPENGENI_DOCKER_NETWORK` attaches them to one more network (`bun run dev`
 sets it to the Compose project's network). A rule in Docker's `DOCKER-USER`
@@ -124,7 +136,7 @@ chain for a host whose sandboxes use only the default bridge:
 
 ```bash
 # Single-bridge example: covers docker0 only.
-sudo iptables -I DOCKER-USER -i docker0 -d 169.254.169.254 -j DROP
+sudo iptables -I DOCKER-USER -i docker0 -d 169.254.169.254 -j REJECT
 ```
 
 Add the same rule for the bridge interface of each other network sandboxes
@@ -134,8 +146,8 @@ the sandboxes, or the rule that blocks the sandboxes blocks them too. Make
 the rules persistent the way your distribution saves iptables rules, and
 check them from inside a sandbox started with the deployment's real
 configuration: `curl -s -m 5 -H Metadata:true
-"http://169.254.169.254/metadata/instance?api-version=2021-02-01"` should time
-out. The resource allowlist above limits what organizations can configure; it
+"http://169.254.169.254/metadata/instance?api-version=2021-02-01"` should
+fail. The resource allowlist above limits what organizations can configure; it
 does not keep sandbox code away from the host's identity. With the
 `local` sandbox backend, commands run as host processes and cannot be fenced
 this way, so use Docker or a remote sandbox backend (such as Modal) on a host

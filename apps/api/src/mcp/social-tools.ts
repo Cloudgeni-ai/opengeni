@@ -15,6 +15,7 @@ import {
   socialSearchLive,
   socialThreadLive,
 } from "../integrations/social-api";
+import { isStorableDate } from "../http/common";
 import type { PolicyMcpServer } from "./policy-server";
 import type { McpServerOptions } from "./server-options";
 import { ToolArgumentError } from "./tool-refusal";
@@ -215,8 +216,9 @@ export function registerSocialConnectionTools(
             throw new ToolArgumentError(`Unknown social connection IDs: ${missing.join(", ")}`);
           }
         }
+        // Without a connection no posts are read, so any valid date will do.
         const sinceDate = since
-          ? parseMcpDate(since, "since")
+          ? parseMcpDate(since, "since", { stored: connections.length > 0 })
           : new Date(Date.now() - (windowHours ?? 24) * 60 * 60 * 1000);
         const posts =
           connections.length > 0
@@ -626,10 +628,13 @@ function boundedMcpLimit(limit: number | undefined): number {
   return Math.min(500, Math.max(1, Math.floor(limit)));
 }
 
-function parseMcpDate(raw: string, label: string): Date {
+function parseMcpDate(raw: string, label: string, options = { stored: true }): Date {
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) {
     throw new ToolArgumentError(`${label} must be an ISO date-time`);
+  }
+  if (options.stored && !isStorableDate(date)) {
+    throw new ToolArgumentError(`${label} must be an ISO date-time in the years 0001 to 9999`);
   }
   return date;
 }

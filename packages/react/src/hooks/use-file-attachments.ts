@@ -58,11 +58,12 @@ export type FileAttachment = {
   /** Object-URL for an inline preview; minted for `image/*` files only. */
   previewUrl?: string | undefined;
   /**
-   * Stable failure code for UI behavior that must not parse error copy. Both
-   * codes mark failures that Retry can't fix: `audience_unconfirmed` is a kept
-   * paste whose chat audience couldn't be confirmed.
+   * Stable failure code for UI behavior that must not parse error copy. They
+   * all mark failures that Retry can't fix: `audience_unconfirmed` is a kept
+   * paste whose chat audience couldn't be confirmed, `empty_file` a file with
+   * nothing in it, which is never uploaded.
    */
-  errorCode?: "secure_context_required" | "audience_unconfirmed" | undefined;
+  errorCode?: "secure_context_required" | "audience_unconfirmed" | "empty_file" | undefined;
   error?: string | undefined;
   /** Original diagnostic failure; presentation copy is kept separately in `error`. */
   errorCause?: unknown;
@@ -617,6 +618,21 @@ export function useFileAttachments(
     ) => {
       for (const file of files) {
         const id = createAttachmentId();
+        if (file.size === 0) {
+          setAttachments((current) => [
+            ...current,
+            {
+              id,
+              name: file.name || "file",
+              contentType: file.type || "application/octet-stream",
+              sizeBytes: 0,
+              status: "failed",
+              errorCode: "empty_file",
+              error: t("composerMessages.emptyFile"),
+            },
+          ]);
+          continue;
+        }
         sources.current.set(id, file);
         if (addOptions?.pastedText) {
           pastedTexts.current.set(id, addOptions.pastedText);
@@ -642,7 +658,7 @@ export function useFileAttachments(
         else failPasteUploads([id]);
       }
     },
-    [failPasteUploads, startUpload],
+    [failPasteUploads, startUpload, t],
   );
   const addFiles = useCallback(
     (files: Iterable<File>, addOptions?: { pastedText?: { lines: number } }) =>

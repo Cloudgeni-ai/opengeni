@@ -21,6 +21,7 @@ import {
   workingCopyRecoveryError,
 } from "./browser-resume";
 import { derivedOperationId } from "./computer-batches";
+import { isRemovedUnusedBrowserError } from "./gone-targets";
 import { agentBrowserTarget, projectBrowserObservation } from "./page-view";
 import {
   type ChatMoveRecord,
@@ -272,7 +273,16 @@ export async function openBrowser(
           : {}),
       }
     : {};
-  if (session.lifecycle !== "active") return { session, targets: [], ...chosenProfile };
+  if (session.lifecycle !== "active") {
+    if (session.lifecycle === "ended" && value.browserSessionId) {
+      // Only the server knows that this browser was removed for having gone
+      // unused; any other ended browser reads as before.
+      await transport.listBrowserTargets(workspaceId, session.id).catch((error: unknown) => {
+        if (isRemovedUnusedBrowserError(error)) throw error;
+      });
+    }
+    return { session, targets: [], ...chosenProfile };
+  }
   let targets: z.infer<typeof BrowserTargetListResponse>["targets"];
   try {
     targets =

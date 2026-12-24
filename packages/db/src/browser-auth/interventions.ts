@@ -577,6 +577,22 @@ export async function resolveInteractionInterventionInTransaction(
   if (!row) {
     throw new InteractionResourceConflictError("Intervention response lost its fence");
   }
+  // Answering for a browser is using it: it is never removed as unused.
+  if (
+    !expired &&
+    row.resourceKind === "browser_session" &&
+    !input.actorSubjectId.startsWith("worker:")
+  ) {
+    await scopedDb
+      .update(schema.browserSessions)
+      .set({ personLastUsedAt: sql`now()` })
+      .where(
+        and(
+          eq(schema.browserSessions.workspaceId, input.workspaceId),
+          eq(schema.browserSessions.id, row.resourceId),
+        ),
+      );
+  }
   await settleLinkedAuthRun(scopedDb, {
     workspaceId: input.workspaceId,
     authRunId: row.authRunId,

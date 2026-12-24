@@ -86,6 +86,10 @@
       "types": "./src/connection-account-label.ts",
       "default": "./src/connection-account-label.ts"
     },
+    "./external-member-defaults": {
+      "types": "./src/external-member-defaults.ts",
+      "default": "./src/external-member-defaults.ts"
+    },
     "./personal-integration-setup": {
       "types": "./src/personal-integration-setup.ts",
       "default": "./src/personal-integration-setup.ts"

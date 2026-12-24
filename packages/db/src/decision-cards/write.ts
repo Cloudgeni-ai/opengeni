@@ -1,4 +1,9 @@
-import type { DecisionCardAnswerKind, DecisionCardDraft } from "@opengeni/contracts";
+import type {
+  DecisionCardAnswerKind,
+  DecisionCardDraft,
+  DecisionCardPriority,
+  DecisionCardPriorityReason,
+} from "@opengeni/contracts";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
 import { lockTurnAttemptAdmissionFenceTx } from "../session-attempt-fence";
@@ -13,7 +18,12 @@ import {
   DecisionCardConflictError,
   DecisionCardNotFoundError,
 } from "./errors";
-import { choosePlace, type DecisionCardPlacement, lockDecisionStacks } from "./order";
+import {
+  decisionCardAlerts as alertsPhones,
+  defaultDecisionCardPriority,
+  lockDecisionStacks,
+} from "./order";
+import type { DecisionCardRow } from "./read";
 
 // Every write of a decision card, on the caller's transaction: posting shares
 // it with the chat event, answering with the message that carries the answer.
@@ -120,28 +130,34 @@ export type PostDecisionCardInput = DecisionCardScope & {
   /** Who may answer. Each of them can see the chat (checked by the caller). */
   deciders: readonly string[];
   /**
-   * Where it goes in one decider's stack. In the others, and when omitted, a
-   * new card goes to the bottom, a card that returns to the top, any other stays.
+   * What waiting costs them. When omitted, an updated card keeps what it had and
+   * a new one gets what its kind starts with. A decider who chose the card's
+   * priority themselves keeps theirs.
    */
-  placement?: { subjectId: string; place: DecisionCardPlacement } | undefined;
+  priority?: DecisionCardPriority | undefined;
   /** The revision an update replaces; null posts a new card. */
   replaces: number | null;
-  /** Per decider, the waiting cards in their stack they can't open: none of them is "first". */
-  hidden?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  /** How the card stood when the update read it. One settled since is not replaced unseen. */
+  replacesState?: DecisionCardRow["state"] | undefined;
   eventSequence: number;
   now?: Date;
 };
 
+/** An answered card shows as with its agent until the turn that read the answer ends. */
+const storedState = (state: DecisionCardRow["state"]) =>
+  state === "with_agent" || state === "done" ? "answered" : state;
+
 /**
  * Post a card, or update the one with the same key. An updated card waits for
- * the person again, with its earlier answers kept. A decision that lands
- * first in a decider's stack alerts their phones, once per revision; `alerted`
- * says whose phones have that alert on its way.
+ * the person again, with its earlier answers kept. A new or returning decision,
+ * or one whose priority rose, alerts a decider's phones when its priority calls
+ * for it (`decisionCardAlerts`), once per revision; `alerted` says whose phones
+ * have that alert on its way.
  */
 export async function postDecisionCardInTransaction(
   tx: Database,
   input: PostDecisionCardInput,
-): Promise<{ revision: number; first: string[]; alerted: string[] }> {
+): Promise<{ revision: number; alerted: string[] }> {
   const now = input.now ?? new Date();
   const deciders = [...new Set(input.deciders)].sort();
   const { kind, title, decideBy, ...content } = input.draft;
@@ -157,11 +173,35 @@ export async function postDecisionCardInTransaction(
   if (input.replaces !== null && previous?.revision !== input.replaces) {
     throw new DecisionCardConflictError("changed", input.cardId);
   }
+  // Settling a card keeps its revision.
+  if (previous && input.replacesState && previous.state !== storedState(input.replacesState)) {
+    throw new DecisionCardConflictError("changed", input.cardId);
+  }
   const revision = (previous?.revision ?? 0) + 1;
+  const priority =
+    input.priority ??
+    (previous?.kind === kind ? previous.priority : defaultDecisionCardPriority(kind));
+  // What other agents agreed with a person holds while the card waits, until
+  // its own agent gives it another number.
+  const agreed =
+    previous?.state === "waiting" && previous.kind === kind && priority === previous.priority;
+  const priorityReasons = Object.fromEntries(
+    Object.entries(agreed ? previous.priorityReasons : {}).filter(([subjectId]) =>
+      deciders.includes(subjectId),
+    ),
+  );
   if (previous) {
     await tx
       .update(decisionCards)
-      .set({ ...values, revision, state: "waiting", answerId: null, settledAt: null })
+      .set({
+        ...values,
+        priority,
+        priorityReasons,
+        revision,
+        state: "waiting",
+        answerId: null,
+        settledAt: null,
+      })
       .where(cardIs(input, input.cardId));
     const asked = await lockStacksOf(tx, input, [input.cardId], deciders);
     const gone = asked.filter((subjectId) => !deciders.includes(subjectId));
@@ -176,26 +216,37 @@ export async function postDecisionCardInTransaction(
         );
     }
   } else {
-    await tx.insert(decisionCards).values({
-      ...values,
-      id: input.cardId,
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      cardKey: input.key,
-      createdAt: now,
-    });
+    const inserted = await tx
+      .insert(decisionCards)
+      .values({
+        ...values,
+        priority,
+        id: input.cardId,
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        cardKey: input.key,
+        createdAt: now,
+      })
+      .onConflictDoNothing({
+        target: [decisionCards.workspaceId, decisionCards.sessionId, decisionCards.cardKey],
+      })
+      .returning({ id: decisionCards.id });
+    // A call at the same moment posted this key first.
+    if (inserted.length === 0) throw new DecisionCardConflictError("changed", input.cardId);
     await lockDecisionStacks(tx, input.accountId, deciders);
   }
-  const first: string[] = [];
   for (const subjectId of deciders) {
-    const stack = { accountId: input.accountId, subjectId };
     const [standing] = await tx
       .select()
       .from(decisionCardPlaces)
       .where(and(placesOf(input, input.cardId), eq(decisionCardPlaces.subjectId, subjectId)));
-    const asked = input.placement?.subjectId === subjectId ? input.placement.place : undefined;
-    const stays = standing?.open === true && standing.kind === kind && asked === undefined;
+    const theirs =
+      standing && (standing.priorityByPerson || priorityReasons[subjectId])
+        ? standing.priority
+        : priority;
+    // It waited already and is no more pressing than before.
+    const stays = standing?.open === true && standing.kind === kind && theirs <= standing.priority;
     const away = standing?.awayUntil && standing.awayUntil > now ? standing.awayUntil : null;
     if (stays) {
       // An alert that hasn't reached a phone yet says what the card says now.
@@ -214,22 +265,16 @@ export async function postDecisionCardInTransaction(
     }
     // Only the person brings back what they put away; it alerts them then.
     if (away) await alertReturn(tx, input, { ...input, title, content }, subjectId, away);
-    if (stays) {
-      // Its text changed: the person's open apps read it again.
-      await tx
-        .update(decisionCardPlaces)
-        .set({ updatedAt: now })
-        .where(and(placesOf(input, input.cardId), eq(decisionCardPlaces.subjectId, subjectId)));
-      continue;
-    }
-    const chosen = await choosePlace(tx, stack, {
-      cardId: input.cardId,
+    const row = {
       kind,
-      placement: asked ?? (standing ? "top" : "bottom"),
-      hidden: input.hidden?.get(subjectId),
-      now,
-    });
-    const row = { kind, open: true, place: chosen.place, awayUntil: away, updatedAt: now };
+      open: true,
+      priority: theirs,
+      decideBy: values.decideBy,
+      createdAt: previous?.createdAt ?? now,
+      awayUntil: away,
+      // Changed even when only its text did: the person's open apps read it again.
+      updatedAt: now,
+    };
     await tx
       .insert(decisionCardPlaces)
       .values({
@@ -247,9 +292,7 @@ export async function postDecisionCardInTransaction(
         ],
         set: row,
       });
-    if (!chosen.first || away) continue;
-    first.push(subjectId);
-    if (kind !== "decision") continue;
+    if (stays || away || !alertsPhones(kind, theirs)) continue;
     await tx
       .insert(decisionCardAlerts)
       .values({
@@ -266,7 +309,7 @@ export async function postDecisionCardInTransaction(
       })
       .onConflictDoNothing();
   }
-  return { revision, first, alerted: await syncPushes(tx, [input.cardId]) };
+  return { revision, alerted: await syncPushes(tx, [input.cardId]) };
 }
 
 const alertBody = (content: { ifYouWait?: unknown }): string =>
@@ -437,14 +480,17 @@ export async function reopenDecisionCardForRemovedTurn(
     .where(placesOf(input, answer.cardId));
 }
 
-/** Put a waiting card away until a time, bring it back, or move it, in one decider's stack. */
+/**
+ * One decider's own handling of a waiting card: put it away until a time, bring
+ * it back, or choose its priority, which the agent then no longer changes.
+ */
 export async function updateDecisionCardPlaceInTransaction(
   tx: Database,
   input: DecisionCardScope & {
     cardId: string;
     subjectId: string;
     awayUntil?: Date | null | undefined;
-    placement?: DecisionCardPlacement | undefined;
+    priority?: DecisionCardPriority | undefined;
     now?: Date;
   },
 ): Promise<void> {
@@ -452,7 +498,6 @@ export async function updateDecisionCardPlaceInTransaction(
   const card = await lockCard(tx, input, input.cardId);
   if (!card) throw new DecisionCardNotFoundError();
   if (card.state !== "waiting") throw new DecisionCardConflictError(card.state, input.cardId);
-  const stack = { accountId: input.accountId, subjectId: input.subjectId };
   await lockDecisionStacks(tx, input.accountId, [input.subjectId]);
   const mine = and(
     placesOf(input, input.cardId),
@@ -461,18 +506,23 @@ export async function updateDecisionCardPlaceInTransaction(
   );
   const [standing] = await tx.select().from(decisionCardPlaces).where(mine);
   if (!standing) throw new DecisionCardNotFoundError();
-  const place = input.placement
-    ? (
-        await choosePlace(tx, stack, {
-          cardId: input.cardId,
-          kind: standing.kind,
-          placement: input.placement,
-          now,
-        })
-      ).place
-    : standing.place;
   const awayUntil = input.awayUntil === undefined ? standing.awayUntil : input.awayUntil;
-  await tx.update(decisionCardPlaces).set({ place, awayUntil, updatedAt: now }).where(mine);
+  await tx
+    .update(decisionCardPlaces)
+    .set({
+      awayUntil,
+      ...(input.priority ? { priority: input.priority, priorityByPerson: true } : {}),
+      updatedAt: now,
+    })
+    .where(mine);
+  if (input.priority) {
+    await setPriorityReasons(
+      tx,
+      input,
+      input.cardId,
+      without(card.priorityReasons, input.subjectId),
+    );
+  }
   if (input.awayUntil === undefined) return;
   await dropAlerts(tx, input, input.cardId, [input.subjectId]);
   if (awayUntil && awayUntil > now) {
@@ -489,6 +539,84 @@ export async function updateDecisionCardPlace(
   await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, (tx) =>
     updateDecisionCardPlaceInTransaction(tx, input),
   );
+}
+
+type PriorityReasons = Record<string, DecisionCardPriorityReason>;
+
+const without = (reasons: PriorityReasons, subjectId: string): PriorityReasons =>
+  Object.fromEntries(Object.entries(reasons).filter(([each]) => each !== subjectId));
+
+async function setPriorityReasons(
+  tx: Database,
+  scope: DecisionCardScope,
+  cardId: string,
+  priorityReasons: PriorityReasons,
+): Promise<void> {
+  await tx.update(decisionCards).set({ priorityReasons }).where(cardIs(scope, cardId));
+}
+
+/**
+ * Another chat's agent changes a waiting card's priority for the person it works
+ * for: in their stack only, with the reason they see. Their own choice stays.
+ * It alerts nobody.
+ */
+export async function setDecisionCardPriorityForPersonInTransaction(
+  tx: Database,
+  input: DecisionCardScope & {
+    cardId: string;
+    subjectId: string;
+    priority: DecisionCardPriority;
+    reason: DecisionCardPriorityReason;
+    now?: Date;
+  },
+): Promise<void> {
+  const card = await lockCard(tx, input, input.cardId);
+  if (!card) throw new DecisionCardNotFoundError();
+  if (card.state !== "waiting") throw new DecisionCardConflictError(card.state, input.cardId);
+  await lockDecisionStacks(tx, input.accountId, [input.subjectId]);
+  const changed = await tx
+    .update(decisionCardPlaces)
+    .set({ priority: input.priority, updatedAt: input.now ?? new Date() })
+    .where(
+      and(
+        placesOf(input, input.cardId),
+        eq(decisionCardPlaces.subjectId, input.subjectId),
+        eq(decisionCardPlaces.priorityByPerson, false),
+      ),
+    )
+    .returning({ cardId: decisionCardPlaces.cardId });
+  if (changed.length === 0) return;
+  await setPriorityReasons(tx, input, input.cardId, {
+    ...card.priorityReasons,
+    [input.subjectId]: input.reason,
+  });
+}
+
+/**
+ * The card's own agent gives a waiting card another priority, in the stack of
+ * everyone it asks who has not chosen one themselves. It alerts nobody: only
+ * what a card says does.
+ */
+export async function setDecisionCardPriorityInTransaction(
+  tx: Database,
+  input: DecisionCardScope & { cardId: string; priority: DecisionCardPriority; now?: Date },
+): Promise<void> {
+  const now = input.now ?? new Date();
+  const { priority } = input;
+  const card = await lockCard(tx, input, input.cardId);
+  if (!card) throw new DecisionCardNotFoundError();
+  if (card.state !== "waiting") throw new DecisionCardConflictError(card.state, input.cardId);
+  // Repeating its own number doesn't undo what another agent agreed with them.
+  if (card.priority === priority) return;
+  await tx
+    .update(decisionCards)
+    .set({ priority, priorityReasons: {} })
+    .where(cardIs(input, input.cardId));
+  await lockStacksOf(tx, input, [input.cardId]);
+  await tx
+    .update(decisionCardPlaces)
+    .set({ priority, updatedAt: now })
+    .where(and(placesOf(input, input.cardId), eq(decisionCardPlaces.priorityByPerson, false)));
 }
 
 /**

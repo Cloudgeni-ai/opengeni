@@ -137,11 +137,11 @@ No rows means there is nothing to do. Otherwise, by `status`:
 - `revoked`: no command reaches these chats. Don't give the owner `BYPASSRLS`;
   report the result to the maintainers.
 
-## Deletion after the retention period (2124, 2125)
+## Deletion after the retention period (2124, 2125, 2171)
 
-Both migrations are rolling and need no configuration. `2124` builds an index
-concurrently; `2125` replaces the retention routines. The previous release can
-run the sweep on the new schema.
+The migrations are rolling and need no configuration. `2124` builds an index
+concurrently; `2125` and `2171` replace the retention routines. The previous
+release can run the sweep on the new schema.
 
 Before 2125, `bun run db:sweep-organization-retention` could report a deletion
 as completed and leave rows and stored files behind, mainly when the database
@@ -167,6 +167,12 @@ select member.account_id, member.id as membership_id, workspace.id as personal_w
        and (files.private_owner_subject_ids is null
          or files.private_owner_subject_ids <@ array[member.subject_id])
      having count(*) > 0
+     union all
+     select 'onlyMeFilesElsewhere', count(*) from files
+     where files.account_id = member.account_id
+       and files.workspace_id is distinct from workspace.id
+       and files.private_owner_subject_ids = array[member.subject_id]
+     having count(*) > 0
    ) counted) as left_behind
 from organization_user_retention_deletions deletion
 join organization_memberships member
@@ -182,7 +188,11 @@ where deletion.state = 'completed';
 rollback;
 ```
 
-`left_behind` is empty when no rows are left. For stored files, list these
+`left_behind` is empty when no rows are left. A deletion completed before 2171
+left `knowledge`, `skills`, `instructions` and `learningSettings`: what only the
+member could read, which nobody else can open. `onlyMeFilesElsewhere` are the
+member's Only me files outside their Personal workspace. Later deletions keep
+only those that a chat or something else still uses. For stored files, list these
 prefixes in the configured bucket for each `personal_workspace_id`; all of them
 should be empty:
 
@@ -242,9 +252,12 @@ the API and both workers must reach Azure's instance metadata endpoint
 (`169.254.169.254`); sandboxes must not, because a process that reaches it gets
 tokens for every role the host's identity holds. Block it on every network
 attached to Docker sandbox containers (verify from a sandbox) or use a remote
-sandbox backend, keep the identity's roles minimal,
-and on an install serving more than one organization set
-`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES`
+sandbox backend, and keep the identity's roles minimal. A Docker sandbox that
+can reach the endpoint is refused with the firewall rule to add. With
+`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true`, whichever identity it
+uses, the API and workers start only when
+`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` names the
+resources or is `*`, except in local access mode
 ([Sign in without keys](azure-foundry.md#sign-in-without-keys-managed-identity)).
 
 ## Organization instructions (2077)
@@ -369,10 +382,38 @@ it. `session_events_meaningful_attention_idx` is the 0503 attention index that
 only API processes older than 0527 probed. Each `DROP INDEX` takes its table's
 exclusive lock briefly, under the migrator's 5 s lock timeout.
 
-The other `updated_at` indexes on `sessions` grow when sessions are deleted in
-bulk and their empty pages are only reused, never returned. If
-`pg_stat_user_indexes` shows them far larger than the table needs, rebuild them
-with `REINDEX INDEX CONCURRENTLY`; it takes no exclusive lock.
+The other `updated_at` indexes on `sessions` went with 2210 to 2212 (below).
+
+## Session updates in place (2145 and 2209 to 2212)
+
+A turn updates its `sessions` row many times. PostgreSQL can write such an
+update beside the old version of the row and leave every index alone (a HOT
+update), but only if no index contains a column that changed and the page has
+room. Three indexes contained `updated_at` or `activity_xid`, which change with
+every update that counts as activity, so each of those updates wrote to every
+index of the table. Lists take their order from `session_event_cursors` (1878),
+so nothing reads the three in order any more.
+
+- 2145 sets the table's fill factor to 75: pages written from now on keep a
+  quarter free for updates. Full pages change only as their rows are updated,
+  so the share of HOT updates in `pg_stat_user_tables` rises over days on an
+  installation with a long history. Do not run `VACUUM FULL` for it; that
+  blocks the table.
+- 2209 builds `sessions_workspace_creator_idx`, which finds the chats somebody
+  created, the one use that was left.
+- 2210 to 2212 drop `sessions_workspace_activity_xid_idx`,
+  `sessions_workspace_creator_updated_id_idx` and
+  `sessions_workspace_updated_id_idx`, each on its own and without blocking
+  reads or writes.
+
+All five are rolling. Like every concurrent index migration, the last four wait
+for transactions that are already open, so a long backup or a forgotten open
+transaction delays the migrator, not the traffic. The rollout waits too if they
+run before it, which they do when a later migration in the same release has to
+run before the rollout. The previous release's queries work with either set of
+indexes. An index that `pg_stat_user_indexes` still shows as used is not always
+read by a query: the planner looks up the smallest and largest `workspace_id`
+through one of the indexes that start with it.
 
 ## Removing content masking (1259)
 
@@ -1256,7 +1297,34 @@ replicas in the load balancer while Postgres answers. Watch the API pool for tha
 saturation instead: `opengeni_database_pool_transaction_admission_seconds{pool="api"}`
 is how long an API transaction waited for a runtime connection, and
 `opengeni_database_pool_transactions_waiting{pool="api"}` is how many are
-waiting now, which keeps reporting a pool that admits nothing at all.
+waiting now. `/metrics` reads the automation counts through the same pool, so
+once that read has to queue too, the scrape itself times out.
+
+A readiness connection can also stop answering without closing, when a firewall
+drops its flow or a proxy freezes. The API and the workers replace it: the
+probe that times out fails, and the next one checks Postgres on a new
+connection. The first replacement is immediate. Later ones are at least 30
+seconds apart, doubling to 5 minutes until the stuck check passes, so a slow
+Postgres is not given ever more connections and queries. A pod has one
+readiness connection, and for a few seconds around a replacement up to three
+(the old one, its cancel request and the new one).
+
+The API's runtime connections may have died the same way. After a replacement
+an API pod is therefore ready again only once its runtime pool has started a
+transaction or answered `select 1`, or once the replaced connection answers
+after all. Until then a probe may ask it again after 8 seconds, then after twice
+as long each time; after one answer it asks nothing more. The pod keeps the
+replaced connection until then, so it can have up to four. A pod whose runtime
+pool is full and entirely silent stays out of the load balancer, unless the
+replaced readiness connection ends first, and needs a restart if it stays
+silent: liveness doesn't check Postgres, so nothing restarts it.
+
+One answer is enough, so a pod comes back if some runtime connections still work
+or the pool has room to open a new one. Requests that reach a silent connection
+hang. If the working connections can't carry the load, requests queue while the
+pod stays ready: `opengeni_database_pool_transactions_waiting{pool="api"}`
+climbs, then the pod's `/metrics` scrapes time out. Restart a pod that stays
+ready like that.
 
 After the machine reboots, every service starts at once, and the API and
 workers listen only once Postgres, NATS and Temporal answer. The chart gives
@@ -1727,7 +1795,7 @@ and a turn worker, steady state):
 | Item | Measured |
 | --- | --- |
 | Orchestrator work per turn | About 17 statements, 6.4 KB of WAL and 175 shared blocks per turn, including the message's signal and the NOTIFY hint statements; no `Lock:object` waits (hints are sent after commit). The application's own turn statements (events, messages) come on top. |
-| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 3, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds and the API's readiness connection (open from its first readiness probe); one more per API process where the GitHub App's webhooks reach event sources (its webhook processor). Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers 10 per pool), so size for the maxima plus one LISTEN connection per worker and API process, one readiness connection and up to 5 GitHub webhook connections per API process, and the Postgres engine's own pool of at most 10 per control worker and 3 per turn worker. |
+| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 3, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds and the API's readiness connection (open from its first readiness probe); one more per API process where the GitHub App's webhooks reach event sources (its webhook processor). Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers `OPENGENI_WORKER_DATABASE_POOL_MAX`, default 10), so size for the maxima plus one LISTEN connection per worker and API process, one readiness connection and up to 5 GitHub webhook connections per API process, and the Postgres engine's own pool of at most 10 per control worker and 3 per turn worker. |
 | Database connections per process, default (Temporal) mode | API 4, control worker 10, turn worker 4 (with the Postgres drain engine started by the marker: API 4, control 7, turn 5), counting the API's readiness connection; one more per API process where the GitHub App's webhooks reach event sources. |
 | Parked and idle sessions | Cost nothing: no lease, no renewal and no read until their timer is due or a signal arrives. |
 | Autovacuum | Default settings kept up at 500 active sessions: `orchestrator_sessions` was vacuumed about every 2 minutes and each `orchestrator_turn_dispatches` vacuum touched about 1.3% of its pages. No per-table overrides are needed at that scale. |
@@ -1756,10 +1824,19 @@ When upgrading an existing database that is usually the older release's job; on
 a fresh install it is usually the newer one. Run the failed one again: it
 continues where it stopped and rebuilds an index left invalid.
 
+`db:provision-roles` takes the same lock, because two overlapping permission
+changes can fail with `tuple concurrently updated`. It waits the same way and
+prints `[provision-roles] Waiting for another upgrade of this database to
+finish.` Releases without this message do not take the lock. If an upgrade or
+role provisioning fails while one of them provisions roles, run the failed one
+again.
+
 Point `OPENGENI_MIGRATIONS_DATABASE_URL` directly at PostgreSQL, not at a
 transaction-mode pooler such as PgBouncer. Such a pooler can move the upgrade to
 a server session without the lock, which stops it, and can keep the lock on a
-pooled session after the upgrade has ended.
+pooled session after the upgrade has ended. `db:provision-roles` also needs a
+direct connection, whichever setting it uses: `OPENGENI_MIGRATIONS_DATABASE_URL`,
+`OPENGENI_DATABASE_ADMIN_URL` or `OPENGENI_DATABASE_URL`.
 
 If the upgrade fails with `CONNECTION_ENDED` or `CONNECTION_CLOSED`, it lost its
 database connection. Check the database, then run the upgrade again.
@@ -1783,6 +1860,8 @@ Ending another role's session may need a database administrator.
 
 On managed PostgreSQL where only a provider administrator can install pgvector,
 install it in the target database's `public` schema before the first migration.
+An installation with a [schema of its own](embedding.md#persistence) needs it in
+that schema instead, without the setting below.
 Set `OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR=true` for the migration Job (or
 `MigrationRuntimeOptions.preinstalledVector` for a programmatic invocation).
 The runner verifies the extension-owned `public.vector` type and omits only the
@@ -2031,8 +2110,10 @@ over all pods. A transaction that finds none free waits, which
 `opengeni_database_pooler_clients_waiting` and
 `opengeni_database_pooler_wait_seconds_total` show. A client that has waited 3 s
 gets one of a small reserve, an eighth of `poolSize` on top of it: some
-transactions need a second connection before they end, and without a reserve
-they could block each other when they hold the whole pool. During a rollout the
+transactions need a second connection before they end, and the reserve lets them
+finish when they hold the whole pool. When they hold the reserve as well (108 at
+the same moment by default), they wait for each other until PgBouncer ends the
+waiting ones after 2 minutes. During a rollout the
 old and the new pooler both hold connections, so `max_connections` needs room
 for twice `poolSize` and its reserve, plus the direct connections (Temporal
 alone holds about 45). Without it the new pooler gets none and transactions fail
@@ -2053,14 +2134,38 @@ beside PgBouncer reads the same files, finds the password PostgreSQL accepts
 and hands it to PgBouncer. Clients whose login is refused meanwhile switch and
 retry as they do on a direct connection.
 
-**Restarts.** On a planned restart or rollout the next pod serves first. The
-old one then closes its clients' connections between transactions, starts no
-further ones and lets those that run finish, within
-`terminationGracePeriodSeconds`. A transaction that had not begun opens again
-elsewhere; one still running when that time is up fails. If the pod is lost
-instead, the transactions it carried fail, as when PostgreSQL closes a
-connection, and clients reconnect to its replacement. Until it runs, no pooled
-transaction can start.
+**Restarts.** A stopping pod first waits until another one serves, then closes
+its clients' connections between transactions, starts no further ones and lets
+those that run finish. A transaction that had not begun opens again elsewhere,
+unless it has already waited more than 5 seconds for a connection (a full pool):
+then it fails with `CONNECTION_CLOSED`.
+A single statement outside a transaction can meet the closing connection and
+fail with `CONNECTION_CLOSED`: 2 of about 5,460 did in one measured rollout.
+Nobody can tell whether such a statement ran, so it is not repeated.
+
+- **Rollout:** the next pod is ready before the old one stops.
+- **Eviction** (a node drain or upgrade): the replacement starts only when the
+  old pod has been told to stop. Until it serves, the old pod keeps serving, new
+  connections included, for up to `terminationGracePeriodSeconds` minus 30 s (60 s
+  by default). If scheduling, pulling the images and starting take longer, no
+  pooled transaction can start from then until the replacement serves. Raise the
+  setting, or run two pods.
+- **Lost pod or node:** the transactions it carried fail, as when PostgreSQL
+  closes a connection. With one pod, no pooled transaction can start until its
+  replacement runs.
+
+The last 30 s of `terminationGracePeriodSeconds` are for the move itself: closing
+idle clients takes up to 10 s, and the pooler gets its final stop signal 10 s
+before the end. So when the replacement serves only at the end of the wait, a
+transaction still running after the clients have moved has about 5 to 10 s left.
+One that runs longer fails.
+
+**Two pods.** `pgbouncer.replicas=2` keeps one pooler serving through an eviction
+and the loss of a node. Each has its own pool: up to twice `poolSize` and its
+reserve in normal running, and three times during a rollout. With the default
+`poolSize` of 96 that is 216 and 324 connections instead of 108 and 216. Clients
+spread over the pods by chance, so half the `poolSize` each is only enough when
+the peak is well below it.
 
 **TLS.** The pooler uses the `sslmode` of `OPENGENI_DATABASE_URL` towards
 PostgreSQL. For `verify-ca` and `verify-full`, name a Secret with the CA in
@@ -4603,8 +4708,18 @@ config-only upgrade keeps the chain, and a `helm upgrade` to an older image
 keeps the newer build's assets. `helm rollback` does not render again: it
 re-applies the earlier revision's stored manifest, including that revision's
 chain, so tabs already on the newer build lose its assets and rely on the
-reload described below. When asset continuity matters, prefer `helm upgrade`
-with the older tag over `helm rollback`.
+reload described below.
+
+Still roll back with `helm rollback`, not with a `helm upgrade` to the older
+tag. The chart's database job is a `post-install,pre-upgrade` hook, so
+`helm rollback` doesn't run it, while the upgrade runs the older release's
+migrations and role provisioning against the newer database. That can leave
+both releases failing their startup permission checks. A deployment tool that
+applies the older tag as an upgrade does the same. `helm rollback` doesn't
+undo database changes either: use it only to return to the release just
+before, and only when the notes for the newer release don't rule it out.
+Otherwise fix forward or restore the backup from before the upgrade
+([self-hosting guide](self-hosting.md#roll-back)).
 
 Offline renders (`helm template`, client dry runs) cannot look up, so they
 carry nothing and render the web Deployment exactly as before unless
@@ -4856,8 +4971,8 @@ Budget PostgreSQL connections across processes, not just current activity:
 each API has a runtime pool (`OPENGENI_API_DATABASE_POOL_MAX`, default 32), a
 separate managed-auth pool (maximum 10), one readiness connection and up to 5
 connections that keep and record GitHub App webhook deliveries in the
-background; each worker has the default runtime pool (10) plus one readiness
-connection. Web and relay do not open SQL pools.
+background; each worker has a runtime pool (`OPENGENI_WORKER_DATABASE_POOL_MAX`,
+default 10) plus one readiness connection. Web and relay do not open SQL pools.
 Include each deployment's independent surge, old terminating pods that are
 still draining, Temporal's per-service default and visibility pools, one-shot
 migration/provisioning jobs, catalog import (default pool 10), and operator
@@ -4931,6 +5046,16 @@ pool keeps its own fixed settings.
   30% less PostgreSQL CPU. Raise it only if the server has the memory above to
   spare during a rollout. An expiring connection finishes its current query or
   transaction first.
+- `OPENGENI_WORKER_DATABASE_POOL_MAX` (default 10) is the size of each worker
+  process's pool, control and turn. Few connections kept for long cost less
+  than many replaced often: each one serves more work, so its plans are made
+  once and used more. In a load test of 20 chats on two turn workers, 4
+  connections per worker, 8 per API pod, an idle timeout of 600 seconds and a
+  lifetime of 3600 used 8% less CPU per model call on the whole host than the
+  defaults (10, 32, 30 and 600), and PostgreSQL held 3.2 GB of private memory
+  instead of 6.1. Do not go below 4 on turn workers: one turn's claim reads on
+  four connections at once. A pool that is too small makes transactions wait,
+  which `opengeni_database_pool_transaction_admission_seconds` shows.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.
@@ -4938,21 +5063,19 @@ pool keeps its own fixed settings.
   0 on the control worker) keeps at least that many worker connections open
   between turns by pinging idle ones before the idle timeout. It is a floor,
   not extra connections: connections in use count toward it, so each worker
-  pool holds max(its peak concurrent use, the floor), never more than the pool
-  maximum of 10. With an idle timeout of 0 or 1 second there is nothing to
+  pool holds max(its peak concurrent use, the floor), never more than
+  `OPENGENI_WORKER_DATABASE_POOL_MAX`. With an idle timeout of 0 or 1 second there is nothing to
   ping ahead of, so only the first ping runs. A new backend plans every
   statement against a cold catalog cache, which made a session read about ten
   times slower (61 ms instead of 5 ms locally) and turns usually arrive less
   often than the idle timeout. The lifetime still recycles these connections.
-  The default is the number of connections one turn's claim uses at once:
-  after the claim commits, its reads start together on seven connections, and
-  a Codex subscription turn's entitlement read takes an eighth. A read that
+  The default covers one turn's claim with room for turns that start together:
+  after the claim commits, its reads start together on four connections, and
+  a Codex subscription turn's entitlement read takes a fifth. A read that
   finds no idle connection waits for a new one before its first statement (TLS
-  and login, 50 to 100 ms in production), and with a floor of 4 the reads that
-  waited included the one the turn's `turn.started` depends on. Each turn
-  worker therefore holds 8 idle backends between turns instead of 4; count
-  their memory as above. A lower value saves that memory and gives the wait
-  back.
+  and login, 50 to 100 ms in production). Each turn worker therefore holds 8
+  idle backends between turns; count their memory as above. A lower value saves
+  that memory and gives the wait back.
   `opengeni_database_pool_connections_opened_total`,
   `opengeni_database_pool_connection_open_seconds` and
   `opengeni_database_pool_transaction_admission_seconds` show how often the
@@ -6007,6 +6130,21 @@ screen-control consent. Input from a socket that a reconnect replaced is
 dropped. Roll out the API before, or together with, the relay: a relay that
 enforces `mode` drops keystrokes from terminal tokens an older API minted as
 `view` until the viewer refreshes its token.
+
+### Connection lifetime on the relay
+
+The relay ends a connection when its token expires, unless the token was renewed
+on the open connection. This covers every agent, and every viewer whose token says
+its client renews. An agent presents each replaced credential, and a current web
+client renews about halfway to the expiry through the API, which runs the same
+access check as opening a stream. Any rollout order works. An agent without
+in-connection renewal is disconnected after expiry and connects again. A machine's
+renewal can wait behind output that a slow viewer holds up, so the relay first reads
+what the machine sent earlier: it ends the connection once the machine's socket has had
+nothing to read for a second, and at the latest five minutes after the expiry. A viewer
+whose client or API predates renewal keeps its connection beyond the expiry.
+`opengeni_relay_expired_disconnects_total` counts the connections that ended this
+way.
 
 ### Runtime-secret keys
 

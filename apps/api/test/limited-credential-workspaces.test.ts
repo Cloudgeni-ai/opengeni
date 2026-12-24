@@ -76,6 +76,7 @@ beforeAll(async () => {
       publicBaseUrl: origin,
       sandboxBackend: "none",
       onePasswordFakeTokens: true,
+      mcpOauthEnabled: true,
       orgAgentsAccountIds: ["*"],
     }),
     db: client.db,
@@ -199,6 +200,7 @@ function agent(
       webhooks: "webhookId",
       members: "membershipId",
       "api-keys": "apiKeyId",
+      "mcp-trusted-issuers": "trustedIssuerId",
     };
     const pathParameters: Record<string, string> = {};
     const pattern = path
@@ -270,6 +272,44 @@ const provider = (
 });
 
 describe("credentials limited to selected workspaces", () => {
+  test("only a credential for every workspace changes who the organization trusts to sign people in", async () => {
+    const issuers = `${base()}/mcp-trusted-issuers`;
+    const issuer = (workspaceScope: OrganizationWorkspaceScope) => ({
+      name: "Identity",
+      provider: "other",
+      issuer: `https://${crypto.randomUUID()}.example.test`,
+      jwksUri: "https://identity.example.test/jwks",
+      access: { preset: "custom", permissions: ["workspace:read"], workspaceScope },
+    });
+    const kept = await signedIn("POST", issuers, issuer(selected(inside)));
+    expect(kept.status, JSON.stringify(kept.body)).toBe(201);
+    const one = `${issuers}/${kept.body.id}`;
+    for (const limited of [await personalKey(selected(inside)), agent(selected(inside))]) {
+      for (const [method, path, body] of [
+        ["POST", issuers, issuer({ kind: "all" })],
+        // Even here it signs in as any member, not only the credential's person.
+        ["POST", issuers, issuer(selected(inside))],
+        ["PATCH", one, { jwksUri: "https://elsewhere.example.test/jwks" }],
+        ["DELETE", one, undefined],
+        ["POST", `${base()}/identity/rotate`, undefined],
+      ] as const)
+        expect(outcome(await limited(method, path, body)), `${method} ${path}`).toEqual(LIMITED);
+      expect((await limited("GET", issuers)).body.trustedIssuers).toEqual([kept.body]);
+    }
+    for (const everywhere of [
+      await personalKey({ kind: "all" }),
+      agent({ kind: "all" }),
+      agent(selected(inside), { inChat: true }),
+      signedIn,
+    ]) {
+      const made = await everywhere("POST", issuers, issuer({ kind: "all" }));
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      const path = `${issuers}/${made.body.id}`;
+      expect((await everywhere("PATCH", path, { status: "disabled" })).status).toBe(200);
+      expect((await everywhere("DELETE", path)).status).toBe(204);
+    }
+  }, 120_000);
+
   test("a vault connection changes only when every vault it links stays in its workspaces", async () => {
     const limited = await personalKey(selected(inside));
     const at = `/v1/workspaces/${inside}`;

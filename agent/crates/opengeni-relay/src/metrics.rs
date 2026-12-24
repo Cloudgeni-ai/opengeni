@@ -43,6 +43,7 @@ struct Inner {
     buffer_drops: AtomicU64,
     /// Connections ended because they took nothing while terminal data waited.
     stalled_disconnects: AtomicU64,
+    expired_disconnects: AtomicU64,
     /// Messages dropped because the sender's token does not authorize them
     /// (input on a view token, a foreign `channel_id`, an unknown mode).
     unauthorized_drops: AtomicU64,
@@ -100,6 +101,12 @@ impl RelayMetrics {
     pub(crate) fn record_stalled_disconnect(&self) {
         self.inner
             .stalled_disconnects
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_expired_disconnect(&self) {
+        self.inner
+            .expired_disconnects
             .fetch_add(1, Ordering::Relaxed);
     }
 
@@ -233,6 +240,13 @@ impl RelayMetrics {
             "Connections ended because they took nothing while terminal data waited.",
             "counter",
             u(&i.stalled_disconnects),
+        );
+        line(
+            &mut out,
+            "opengeni_relay_expired_disconnects_total",
+            "Connections ended because their token expired without a renewal.",
+            "counter",
+            u(&i.expired_disconnects),
         );
         line(
             &mut out,

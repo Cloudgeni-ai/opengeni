@@ -17,6 +17,7 @@ import {
   type FirstPartyMcpToolName,
   type Permission,
   type ResolvedAgentConfig,
+  type SessionTurnSource,
   type ToolRef,
 } from "@opengeni/contracts";
 import {
@@ -35,12 +36,17 @@ const SESSION_TITLE_DESCRIPTION =
  * first message and, on a later turn, that turn's message too, so a session
  * that opened with only a greeting gets its title once a request arrives.
  * A turn whose message holds the first message (the first turn) adds
- * nothing.
+ * nothing. Neither does a turn that a session update or a goal started: its
+ * prompt is Opengeni's own sentence, which no title may describe.
  */
-export function sessionTitlePromptFor(initialMessage: string, turnPrompt: string): string {
+export function sessionTitlePromptFor(
+  initialMessage: string,
+  turn: { source: SessionTurnSource; prompt: string },
+): string {
+  if (turn.source === "system" || turn.source === "goal") return initialMessage;
   const opener = initialMessage.trim();
-  const latest = turnPrompt.trim();
-  if (!opener) return turnPrompt;
+  const latest = turn.prompt.trim();
+  if (!opener) return turn.prompt;
   if (!latest || latest.includes(opener)) return initialMessage;
   return `${opener}\n\n${latest}`;
 }

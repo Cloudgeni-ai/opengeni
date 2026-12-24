@@ -148,7 +148,12 @@ describe("organization retention operator", () => {
       ],
     });
     expect(await run(raised("another_constraint", "a row's own data"))).toMatchObject({
-      failed: [{ reasonCode: "operator_execution_failed" }],
+      failed: [
+        {
+          reasonCode: "operator_execution_failed",
+          detail: "database constraint: another_constraint",
+        },
+      ],
     });
     expect(
       JSON.stringify(await run(raised("another_constraint", "a row's own data"))),
