@@ -1434,9 +1434,15 @@ describe("writes", () => {
       { type: "url", label: "website", value: [extra], required: true },
     );
     const before = raw();
-    const error = await errorOf(save([], { websites: [docs, site, extra] }));
-    expect(error.code).toBe("provider_conflict");
-    expect(raw()).toBe(before);
+    // The second order would be kept only in part.
+    for (const websites of [
+      [docs, site, extra],
+      [extra, site, docs],
+    ]) {
+      const error = await errorOf(save([], { websites }));
+      expect(error.code).toBe("provider_conflict");
+      expect(raw()).toBe(before);
+    }
     // A website field the new list still holds keeps its other properties.
     const added = "https://added.example.test";
     await save([], { websites: [site, docs, extra, added] });
@@ -1446,6 +1452,9 @@ describe("writes", () => {
       value: [extra],
       required: true,
     });
+    // An order Keeper does keep is saved.
+    await save([], { websites: [extra, docs, site, added] });
+    expect((await listed()).websites).toEqual([extra, docs, site, added]);
     // A URL this save gives the website field stays, also when "docs" has it.
     await save([{ from: "website", value: docs }], { websites: [docs] });
     expect(data().fields.find((entry) => entry.type === "url")!.value).toEqual([docs]);

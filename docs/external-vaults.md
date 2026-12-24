@@ -396,8 +396,9 @@ anything is written. With `provider_conflict`:
 - Every URL field of a Keeper record is one of its websites. Taking a website
   off the list is refused when a URL field with a name of its own holds it;
   change or remove that field instead. Keeper lists websites in the order of
-  the record's fields, so a save that would leave the list as it was is
-  refused too.
+  the record's fields, so a new order it would not keep is refused too. When
+  the save also adds or removes a website, the list can come back in another
+  order.
 - `opengeni.type` is reserved (see [Item types](#item-types)).
 
 With `vault_operation_unsupported`, and `details.operation` naming the part:

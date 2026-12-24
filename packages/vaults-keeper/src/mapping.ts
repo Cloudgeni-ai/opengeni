@@ -1114,7 +1114,10 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
       before,
       gaveField: (entry, url) => renamed.has(entry) || !(urlsBefore.get(entry) ?? []).includes(url),
     });
-    if (JSON.stringify(mapRecord(record).meta.websites.map(listed)) === JSON.stringify(before)) {
+    const after = JSON.stringify(mapRecord(record).meta.websites.map(listed));
+    const wanted = websites.map(listed);
+    const reordered = JSON.stringify([...wanted].sort()) === JSON.stringify([...before].sort());
+    if (after === JSON.stringify(before) || (reordered && after !== JSON.stringify(wanted))) {
       throw new VaultProviderError(
         "provider_conflict",
         "Keeper lists websites in the order of the record's fields, so this order can't be saved and nothing was saved; leave the websites as they were",

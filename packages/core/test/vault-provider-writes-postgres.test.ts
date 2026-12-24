@@ -895,6 +895,13 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       // Several changes to one field reach the provider as the last one.
       written.length = 0;
       const fieldId = left.fields.find(({ name }) => name === "pin")!.id;
+      // The first change's kind still holds, so "pin" is no longer the primary.
+      const retyped = [
+        { fieldId, name: "pin", kind: "text", value: "2" },
+        { fieldId, name: "pin", value: "3" },
+      ];
+      expect(await refusal(update({ fields: retyped, primaryFieldName: "pin" }))).toEqual(primary);
+      expect(written).toEqual([]);
       const sent = async (...fields: object[]) => {
         await update({ fields: fields.map((field) => ({ fieldId, ...field })) });
         return written.splice(0)[0]!.fields.map(({ externalFieldId: _, ...field }) => field);

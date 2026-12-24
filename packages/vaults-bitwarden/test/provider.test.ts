@@ -1428,7 +1428,7 @@ describe("Bitwarden adapter beyond the contract", () => {
     const fake = await FakeBitwarden.create();
     const { provider } = await connect(fake);
     const bytes = (text: string) => new TextEncoder().encode(text);
-    type Change = { from: string; to?: string };
+    type Change = { from: string; to?: string } | { add: string; kind: "text" | "file" };
     const save = async (label: string, attachment: string, changes: Change[]) => {
       const id = fake.addCipher(fake.login("Files", { username: "u" }));
       const cipher = fake.ciphers.get(id)!;
@@ -1453,7 +1453,14 @@ describe("Bitwarden adapter beyond the contract", () => {
           name: "Files",
           type: "login",
           websites: [],
-          fields: changes.map(({ from, to }) => {
+          fields: changes.map((change) => {
+            if ("add" in change) {
+              const { add: name, kind } = change;
+              return kind === "file"
+                ? { kind, name, file: { name, bytes: bytes("new") } }
+                : { kind, name, value: "new" };
+            }
+            const { from, to } = change;
             const field = fields.find((candidate) => candidate.name === from)!;
             const { externalFieldId, kind } = field;
             if (to === undefined) {
@@ -1496,6 +1503,12 @@ describe("Bitwarden adapter beyond the contract", () => {
       await save("a", "f1", [
         { from: "a", to: "z" },
         { from: "f1", to: "z" },
+      ]),
+    ).toMatchObject({ code: "provider_conflict", same: true });
+    expect(
+      await save("a", "f1", [
+        { add: "n", kind: "text" },
+        { add: "n", kind: "file" },
       ]),
     ).toMatchObject({ code: "provider_conflict", same: true });
   });
