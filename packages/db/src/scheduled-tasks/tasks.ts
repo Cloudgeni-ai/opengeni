@@ -41,6 +41,7 @@ import {
   scheduledTaskCreatorSessionPolicyForInsert,
   setScheduledTaskAuthorityRlsContext,
 } from "./authority";
+import { settleAutomationEventInboxNotices } from "../event-triggers/inbox-notices";
 import { mapScheduledTask } from "./rows";
 import type { TemporalScheduleCleanupClaim } from "./temporal-cleanups";
 
@@ -824,6 +825,7 @@ export async function deleteScheduledTask(
               isNull(schema.scheduledTasks.deletedAt),
             ),
           );
+        await settleAutomationEventInboxNotices(tx, taskId);
         // The delete is a write like any other: its entry gets a new id (a
         // new generation), so a sync of the state before it can't settle,
         // park or defer it, and it is due now, so the pump settles the

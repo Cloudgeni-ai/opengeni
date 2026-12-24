@@ -28,7 +28,9 @@ import {
   queueEarliestDueInMs,
   recordEventOccurrenceStartFailure,
   sessionListChangesFor,
+  syncAutomationEventInboxNotice,
   wakeWorkspaceEventSourceFeeds,
+  type AutomationEventNoticeKind,
   type Database,
   type EventChainLimitNotice,
   type EventOccurrenceToStart,
@@ -129,13 +131,15 @@ export function eventChainLimitNoticePayload(
  */
 export function eventOwnerOnlyNoticePayload(
   notice: EventOwnerOnlyNotice,
+  /** How the notice names the chat it is about; the inbox isn't in it. */
+  chat: "this chat" | "the chat it runs in" = "this chat",
 ): SessionNotificationPostedPayload {
   const events = notice.withheldEvents === 1 ? "An event" : `${notice.withheldEvents} events`;
   return SessionNotificationPostedPayload.parse({
     key: eventOwnerOnlyNoticeKey(notice.taskId),
     title: "Automation skipped its owner's private events",
     subtitle: clip(notice.taskName.trim() || "Automation", NOTIFICATION_SUBTITLE_MAX_CHARS),
-    body: `${events} only the automation's owner may see, such as an Only me meeting or chat, would have run in this chat, which is shared with the workspace, so it didn't run for them. To include such events, make this chat Only me, share them with the workspace, or run the automation in a new chat each time. Its run history shows the skipped run.`,
+    body: `${events} only the automation's owner may see, such as an Only me meeting or chat, would have run in ${chat}, which is shared with the workspace, so it didn't run for them. To include such events, make ${chat === "this chat" ? chat : "that chat"} Only me, share them with the workspace, or run the automation in a new chat each time. Its run history shows the skipped run.`,
     urgency: "normal",
     replaced: false,
     origin: platformNotificationOrigin("automation_owner_only", {
@@ -150,10 +154,14 @@ async function postNotice(
   deps: EventTriggerDispatchDependencies,
   workspaceId: string,
   notice: { taskId: string; sessionId: string },
+  kind: AutomationEventNoticeKind,
   payload: SessionNotificationPostedPayload,
   failure: string,
+  inbox: { title: string; body: string } = payload,
 ): Promise<void> {
   try {
+    const target = { taskId: notice.taskId, sessionId: notice.sessionId, kind };
+    if (await syncAutomationEventInboxNotice(deps.db, workspaceId, target, inbox)) return;
     await appendAndPublishEvents(deps.db, deps.bus, workspaceId, notice.sessionId, [
       { type: "session.notification.posted", payload },
     ] as Parameters<typeof appendAndPublishEvents>[4]);
@@ -189,6 +197,7 @@ export async function dispatchDueEventTriggers(
           deps,
           due.workspaceId,
           dispatch.throttleNotice,
+          "throttle",
           eventThrottleNoticePayload(dispatch.throttleNotice),
           "Automation throttle notice was not posted",
         );
@@ -198,6 +207,7 @@ export async function dispatchDueEventTriggers(
           deps,
           due.workspaceId,
           dispatch.chainLimitNotice,
+          "chain-limit",
           eventChainLimitNoticePayload(dispatch.chainLimitNotice),
           "Automation chain limit notice was not posted",
         );
@@ -207,8 +217,10 @@ export async function dispatchDueEventTriggers(
           deps,
           due.workspaceId,
           dispatch.ownerOnlyNotice,
+          "owner-only",
           eventOwnerOnlyNoticePayload(dispatch.ownerOnlyNotice),
           "Automation private-event notice was not posted",
+          eventOwnerOnlyNoticePayload(dispatch.ownerOnlyNotice, "the chat it runs in"),
         );
       }
       for (const occurrence of dispatch.start) {

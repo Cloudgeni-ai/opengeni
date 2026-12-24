@@ -41,9 +41,10 @@ Rules:
    paused itself is posted only in an Only me chat of the one person who sees
    the schedule; otherwise its owner is told alone, in the inbox. One already
    in another chat is withdrawn when the schedule is made Only me, or at its
-   next review when its chat is. Notices
-   about a schedule's event triggers don't follow this yet: they go to the
-   chat it runs in, or its latest run's.
+   next review when its chat is. A notice about its event triggers follows the
+   same rule when it is posted (migration 2206; until 2207 grants the routine,
+   it still goes to the chat). One already in a chat stays there until the
+   trigger works again.
 3. An Only me schedule runs as its owner. Each run rechecks that the owner is
    still an active member who can create Only me chats, exactly like the
    existing personal-knowledge schedule path, and the run's chat is created

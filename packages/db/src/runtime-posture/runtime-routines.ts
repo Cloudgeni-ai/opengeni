@@ -84,7 +84,8 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * archives in the quarantine ledger, the workspaces with rows due, claiming
  * and settling a deletion, pruning tombstones and the ledger summary (2036),
  * and the control worker's check of allowance balances against the credit
- * ledger, which returns totals and the workspaces that are wrong (2148). Each is
+ * ledger, which returns totals and the workspaces that are wrong (2148), and
+ * an automation's inbox notice about its event triggers (2206). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
@@ -157,6 +158,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "prune_sandbox_archive_retirements_v1(bigint, integer)",
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "sync_automation_event_inbox_notice_v1(uuid, text, text, text)",
 ] as const;
 
 /**
@@ -234,6 +236,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted, a card alerts no phone.
  * 2148 withholds the allowance balance check; until it is granted, balances
  * are not compared with the ledger and the worker exports none of its gauges.
+ * 2206 withholds the inbox notice about an automation's event triggers; until
+ * it is granted, the notice goes to the automation's chat.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -253,6 +257,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_due_event_trigger_tasks_v2(integer)",
   "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "sync_automation_event_inbox_notice_v1(uuid, text, text, text)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -512,6 +517,10 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "sync_scheduled_task_blocker_inbox_notice_v1(uuid)": [
     "scheduled_tasks",
     "scheduled_task_blocker_reviews",
+    "opengeni_private.inbox_items",
+  ],
+  "sync_automation_event_inbox_notice_v1(uuid, text, text, text)": [
+    "scheduled_tasks",
     "opengeni_private.inbox_items",
   ],
   "request_setup_connection_v1(uuid, uuid, text, text, text, text)": [
