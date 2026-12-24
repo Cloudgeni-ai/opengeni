@@ -264,6 +264,8 @@ async function resolveStoredTranscriptBounds(
       where marker.workspace_id = ${workspaceId}
         and marker.session_id = ${sessionId}
         and marker.turn_id is null
+        -- A tool exchange is never a clear: skipped before its JSON is read.
+        and marker.tool_call_id is null
         -- Equal as JSON values, whatever the stored text's whitespace, key
         -- order or escapes. Top-level json ->> reads the same value as
         -- jsonb ->> (the last of duplicate keys), so a row whose content is

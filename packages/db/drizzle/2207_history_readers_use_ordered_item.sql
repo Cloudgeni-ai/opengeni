@@ -16,7 +16,6 @@
 -- * The provider-artifact CHECK reads item_ordered ->> 'type'. For a top-level
 --   key json and jsonb ->> give the same text, also the last of duplicate keys.
 --   It stays NOT VALID under the same name.
-SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
 DO $fork_copies_ordered_item$

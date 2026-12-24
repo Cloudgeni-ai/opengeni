@@ -67,7 +67,6 @@ export async function readSessionHistoryToolIdentities(
     order by history.position desc
   `,
   );
-  // The synchronized JSONB mirror has the same field values as item_ordered.
   // Decode only these fields with the original row's codec, then use the same
   // identity precedence/type checks as the full-history reader. jsonb_to_record
   // extracts them in one pass rather than detoasting a large output per field.

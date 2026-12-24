@@ -1225,9 +1225,12 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
         },
       ],
       [second.turnId, 5, { type: "message", role: "user", content: "Second question" }],
+      // Between the wait call and its own result: the result of another call,
+      // and an item of another kind that carries the wait call's ID.
+      [second.turnId, 6, { type: "function_call", callId: "other-1", name: "t", arguments: "{}" }],
       [
         second.turnId,
-        6,
+        7,
         {
           type: "function_call",
           callId: "wait-1",
@@ -1235,10 +1238,12 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
           arguments: JSON.stringify({ reply: replyText }),
         },
       ],
-      [second.turnId, 7, { type: "function_call_result", callId: "wait-1", output: "resumed" }],
-      [third.turnId, 8, { type: "message", role: "user", content: "Third question" }],
-      [third.turnId, 9, { type: "function_call", call_id: "open-1", name: "t", arguments: "{}" }],
-      [third.turnId, 10, { type: "message", role: "assistant", content: "Mid-call answer" }],
+      [second.turnId, 8, { type: "function_call_result", callId: "other-1", output: "ok" }],
+      [second.turnId, 9, { type: "computer_call_result", callId: "wait-1", output: "x" }],
+      [second.turnId, 10, { type: "function_call_result", callId: "wait-1", output: "resumed" }],
+      [third.turnId, 11, { type: "message", role: "user", content: "Third question" }],
+      [third.turnId, 12, { type: "function_call", call_id: "open-1", name: "t", arguments: "{}" }],
+      [third.turnId, 13, { type: "message", role: "assistant", content: "Mid-call answer" }],
     ];
     for (const [turnId, position, item] of history) {
       await shared.admin`insert into session_history_items (
@@ -1286,7 +1291,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     const unfinished = events[5]![0];
     const withMirror = [];
     for (const eventId of forkable) withMirror.push(await forkAt(eventId));
-    expect(withMirror.map((fork) => fork.count)).toEqual([2, 5, 6, 8, 9]);
+    expect(withMirror.map((fork) => fork.count)).toEqual([2, 5, 6, 11, 12]);
     await expect(forkAt(unfinished)).rejects.toThrow("Session tenancy request is invalid");
 
     // Clear the jsonb mirror (what a later release stops writing) and fork again.

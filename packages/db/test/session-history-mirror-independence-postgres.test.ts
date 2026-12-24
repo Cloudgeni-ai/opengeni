@@ -273,7 +273,7 @@ describe("model history readers", () => {
         if (path.includes("node_modules")) continue;
         const source = await readFile(`${root}${path}`, "utf8");
         if (!source.includes("session_history_items")) continue;
-        if (mirrorReads(source, "\\s*(?:->|@>|#>|::|`)").length > 0) reading.push(path);
+        if (mirrorReads(source, "\\s*(?:->|@>|#>|::|`|as\\b)").length > 0) reading.push(path);
       }
     }
     expect(reading).toEqual([]);
@@ -333,4 +333,75 @@ describe("model history readers", () => {
       expect(JSON.stringify(items.at(-1))).toContain("AFTER");
     });
   }
+
+  async function insertStored(
+    fixture: Awaited<ReturnType<typeof sessionFixture>>,
+    stored: string[],
+  ) {
+    for (const [position, text] of stored.entries()) {
+      await shared.admin`insert into session_history_items
+        (account_id, workspace_id, session_id, turn_id, position, item_ordered)
+        values (${fixture.accountId}, ${fixture.workspaceId}, ${fixture.sessionId}, null,
+          ${position}, ${text}::text::json)`;
+    }
+  }
+
+  test("the stored transcript starts at the latest of several clears", async () => {
+    const fixture = await sessionFixture();
+    const said = (content: string) => JSON.stringify({ type: "message", role: "user", content });
+    await insertStored(fixture, [
+      said("FIRST"),
+      marker,
+      said("SECOND"),
+      marker,
+      // A tool result whose output quotes the marker is not a clear.
+      JSON.stringify({ type: "function_call", callId: "c1", name: "t", arguments: "{}" }),
+      JSON.stringify({
+        type: "function_call_result",
+        callId: "c1",
+        content: "[context cleared]",
+        output: "[context cleared]",
+      }),
+      said("THIRD"),
+    ]);
+    const { items } = await readActiveSessionHistory(
+      client.db,
+      fixture.workspaceId,
+      fixture.sessionId,
+      { rows: "stored_transcript" },
+    );
+    expect(items).toHaveLength(4);
+    expect(JSON.stringify(items)).not.toMatch(/FIRST|SECOND/);
+    expect(JSON.stringify(items.at(-1))).toContain("THIRD");
+  });
+
+  test("only reasoning and compaction rows can be marked as rejected provider data", async () => {
+    const fixture = await sessionFixture();
+    await insertStored(fixture, [
+      JSON.stringify({ type: "message", role: "user", content: "hello" }),
+      JSON.stringify({ type: "reasoning", id: "rs_1", content: [] }),
+      JSON.stringify({ type: "compaction", id: "cmp_1" }),
+    ]);
+    const invalidate = async (position: number) => {
+      try {
+        // Only the check is under test: the attempt it names does not exist.
+        await shared.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx`update session_history_items
+            set provider_artifact_invalidated_at = now(),
+              provider_artifact_invalidation_reason = 'encrypted_content_rejected',
+              provider_artifact_invalidated_by_attempt_id = ${crypto.randomUUID()}
+            where session_id = ${fixture.sessionId} and position = ${position}`;
+        });
+        return "accepted";
+      } catch (error) {
+        return (error as { constraint_name?: string }).constraint_name;
+      }
+    };
+    expect([await invalidate(0), await invalidate(1), await invalidate(2)]).toEqual([
+      "session_history_items_provider_artifact_invalidation_shape_chk",
+      "accepted",
+      "accepted",
+    ]);
+  });
 });
