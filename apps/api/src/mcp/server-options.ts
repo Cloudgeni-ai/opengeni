@@ -50,4 +50,9 @@ export type McpServerOptions = {
    * create gives its agent; absent, such powers are refused.
    */
   organizationAuthority?: AccessGrantAuthorization | undefined;
+  /**
+   * Trusted: told which connected account a tool that picks its own (Fiken, X,
+   * Reddit) is about to use, before anything is sent with it. Throwing refuses.
+   */
+  onAccountUse?: ((account: string) => void) | undefined;
 };

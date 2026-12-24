@@ -515,7 +515,7 @@ export function buildOpenGeniMcpServer(
   if (options.slackBotAvailable !== false)
     registerSlackBotTools(server, deps, grant, sessionId, json);
 
-  registerFikenTools(server, deps, grant, sessionId, json);
+  registerFikenTools(server, deps, grant, sessionId, json, options.onAccountUse);
 
   // Orchestration, secret, and GitHub status tools are permission-gated
   // at registration: a grant without the permission does not see the tool.

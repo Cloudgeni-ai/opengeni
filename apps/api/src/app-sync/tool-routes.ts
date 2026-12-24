@@ -24,6 +24,11 @@ import {
 
 // --- calling the tool ------------------------------------------------------------
 
+const accountChanged = () =>
+  invalid(
+    "The connected account changed or was disconnected while the sync was running, so the sync stopped. The next run uses the account connected then.",
+  );
+
 /** The ordinary workspace tool gateway, as the person: their catalog, approvals and blocks. */
 export const callAppSyncToolThroughGateway: AppSyncToolCaller = async ({
   deps,
@@ -32,7 +37,17 @@ export const callAppSyncToolThroughGateway: AppSyncToolCaller = async ({
   arguments: args,
   account,
 }) => {
-  const prepared = await prepareWorkspaceToolGatewayForGrant(deps, grant, [identity]);
+  let refused = false;
+  const prepared = await prepareWorkspaceToolGatewayForGrant(deps, grant, [identity], {
+    onAccountUse: (current) => {
+      if (!account) return;
+      if (account.usedInTool !== undefined && account.usedInTool !== current) {
+        refused = true;
+        throw accountChanged();
+      }
+      account.usedInTool = current;
+    },
+  });
   try {
     if (account) {
       const connected = prepared.connectedAccount?.(identity.serverId);
@@ -40,10 +55,7 @@ export const callAppSyncToolThroughGateway: AppSyncToolCaller = async ({
         ? `${connected.connectionId}:${connected.connectionAuthorityGeneration ?? ""}`
         : null;
       // Pages of two accounts must not become one result.
-      if (account.used !== undefined && account.used !== current)
-        throw invalid(
-          "The connected account changed or was disconnected while the sync was running, so the sync stopped. The next run uses the account connected then.",
-        );
+      if (account.used !== undefined && account.used !== current) throw accountChanged();
       account.used = current;
     }
     const response = await callWorkspaceToolGateway(
@@ -52,6 +64,8 @@ export const callAppSyncToolThroughGateway: AppSyncToolCaller = async ({
       { catalogDigest: prepared.toolGatewayCatalog.digest, identity, arguments: args },
       deps.db,
     );
+    // The tool turned the refusal into its own error result.
+    if (refused) throw accountChanged();
     return response.result;
   } finally {
     await prepared.close().catch(() => undefined);

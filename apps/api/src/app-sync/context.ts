@@ -53,8 +53,11 @@ export type AppSyncToolCaller = (input: {
   account?: AppSyncRunAccount;
 }) => Promise<ToolGatewayResult>;
 
-/** The account a run's first tool call used; unset before that call. */
-export type AppSyncRunAccount = { used?: string | null };
+/**
+ * The account a run's first tool call used; unset before that call.
+ * `usedInTool` is the one a built-in tool picked itself (Fiken, X, Reddit).
+ */
+export type AppSyncRunAccount = { used?: string | null; usedInTool?: string };
 
 export const forbidden = (message: string) => new SiteDataError("forbidden", message);
 

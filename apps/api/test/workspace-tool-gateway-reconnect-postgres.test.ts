@@ -4,6 +4,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { Settings } from "@opengeni/config";
 import {
+  FIKEN_CREDENTIAL_LABEL,
+  FIKEN_CREDENTIAL_ROLE,
+  FIKEN_PROVIDER_DOMAIN,
+} from "@opengeni/contracts";
+import {
   accessGrantAuthorizationFromContext,
   mcpAccountRouteId,
   type ApiRouteDeps,
@@ -20,6 +25,7 @@ import {
   ensureManagedAccessForUser,
   updateConnection,
   updateConnectorToolPermissionPolicies,
+  upsertSocialOAuthConnection,
   type DbClient,
 } from "@opengeni/db";
 import { sessionMcpApprovalConnectionId } from "@opengeni/runtime/workspace-tool-gateway";
@@ -473,6 +479,138 @@ describe("a reconnect between two pages of an app's data sync", () => {
           await deleteWorkspace(db, grant.workspaceId);
         }
       }, 60_000);
+});
+
+// Fiken, X and Reddit tools run on Opengeni's own server and pick the account
+// themselves, so the server says nothing about whose data a page holds.
+describe("a built-in tool's account changes between two pages of an app's data sync", () => {
+  const syncFixture = async (toolName: string, extraDeps: object) => {
+    const db = client!.db;
+    const key = randomBytes(32);
+    const userId = `sync-built-in-${crypto.randomUUID()}`;
+    const access = await ensureManagedAccessForUser(db, {
+      userId,
+      email: `${userId}@example.test`,
+      name: "Person",
+    });
+    const grant = access.workspaceGrants[0]!;
+    const url = "https://api.opengeni.test/mcp";
+    const settings = testSettings({
+      environmentsEncryptionKey: key.toString("base64"),
+      mcpServers: [{ id: "opengeni", url, cacheToolsList: false }],
+    }) as Settings;
+    return {
+      db,
+      grant,
+      encrypt: (value: unknown) => encryptEnvironmentValue(key, JSON.stringify(value)),
+      page: async (account: AppSyncRunAccount, args: Record<string, unknown>) =>
+        await callAppSyncToolThroughGateway({
+          deps: { db, settings, ...extraDeps } as unknown as ApiRouteDeps,
+          grant,
+          identity: { serverId: "opengeni", toolName },
+          arguments: args,
+          account,
+        }),
+    };
+  };
+
+  for (const change of ["another connection", "another API key", "nothing"] as const)
+    test(`Fiken, ${change}`, async () => {
+      if (!client) return;
+      const sent: string[] = [];
+      const { db, grant, encrypt, page } = await syncFixture("fiken_contacts_list", {
+        fikenFetch: async (_input: unknown, init?: RequestInit) => {
+          sent.push(new Headers(init?.headers).get("authorization") ?? "none");
+          return Response.json([{ contactId: 1, name: "Contact" }]);
+        },
+      });
+      const credential = (token: string) =>
+        encrypt({ headers: { authorization: `Bearer ${token}` } });
+      const connect = async (token: string) =>
+        await createConnection(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          subjectId: null,
+          providerDomain: FIKEN_PROVIDER_DOMAIN,
+          kind: "api_key",
+          credentialEncrypted: credential(token),
+          metadata: {
+            credentialRole: FIKEN_CREDENTIAL_ROLE,
+            credentialLabel: FIKEN_CREDENTIAL_LABEL,
+            companies: [{ slug: "demo-as", name: "Demo AS", organizationNumber: "999999999" }],
+            defaultCompanySlug: "demo-as",
+            verifiedAt: new Date().toISOString(),
+          },
+          createdBySubjectId: grant.subjectId,
+        });
+      try {
+        const first = await connect("first");
+        // The connection is named except where a new one is to take its place.
+        const args = change === "another connection" ? {} : { connectionId: first.id };
+        const run: AppSyncRunAccount = {};
+        expect((await page(run, args)).isError).not.toBe(true);
+        if (change === "another connection") await connect("second");
+        if (change === "another API key")
+          await updateConnection(db, {
+            workspaceId: grant.workspaceId,
+            connectionId: first.id,
+            visibleToSubjectId: grant.subjectId,
+            credentialEncrypted: credential("second"),
+            updatedBySubjectId: grant.subjectId,
+          });
+        if (change === "nothing") {
+          expect((await page(run, args)).isError).not.toBe(true);
+          expect(sent).toEqual(["Bearer first", "Bearer first"]);
+          return;
+        }
+        await expect(page(run, args)).rejects.toThrow("The connected account changed");
+        expect(sent).toEqual(["Bearer first"]);
+        // The next run uses the new account.
+        expect((await page({}, args)).isError).not.toBe(true);
+        expect(sent).toEqual(["Bearer first", "Bearer second"]);
+      } finally {
+        await deleteWorkspace(db, grant.workspaceId);
+      }
+    }, 60_000);
+
+  for (const reconnect of ["another account", "the same account"] as const)
+    test(`X, ${reconnect}`, async () => {
+      if (!client) return;
+      const sent: string[] = [];
+      const { db, grant, encrypt, page } = await syncFixture("social_mentions_live", {
+        providerFetch: async (_url: string, init: RequestInit) => {
+          sent.push(new Headers(init.headers).get("authorization") ?? "none");
+          return Response.json({ data: [{ id: "1", text: "Hello", author_id: "u" }] });
+        },
+      });
+      const connect = async (account: string, token: string) =>
+        await upsertSocialOAuthConnection(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          subjectId: grant.subjectId,
+          provider: "x",
+          accountHandle: account,
+          externalAccountId: `id-${account}`,
+          scopes: ["tweet.read"],
+          credentialEncrypted: encrypt({ provider: "x", accessToken: token, tokenType: "Bearer" }),
+        });
+      try {
+        const args = { connectionId: (await connect("first", "first")).id };
+        const run: AppSyncRunAccount = {};
+        expect((await page(run, args)).isError).not.toBe(true);
+        await connect(reconnect === "the same account" ? "first" : "second", "second");
+        if (reconnect === "the same account") {
+          expect((await page(run, args)).isError).not.toBe(true);
+        } else {
+          await expect(page(run, args)).rejects.toThrow("The connected account changed");
+          expect(sent).toEqual(["Bearer first"]);
+          expect((await page({}, args)).isError).not.toBe(true);
+        }
+        expect(sent).toEqual(["Bearer first", "Bearer second"]);
+      } finally {
+        await deleteWorkspace(db, grant.workspaceId);
+      }
+    }, 60_000);
 });
 
 // ChatGPT's connected apps keep one server id, whichever account the workspace

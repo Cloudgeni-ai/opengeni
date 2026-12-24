@@ -338,6 +338,8 @@ export type WorkspaceToolGatewayPreparationOptions = {
    * listing. A misspelled name therefore answers "tool not found".
    */
   calledToolNames?: readonly string[];
+  /** Trusted: see `McpServerOptions.onAccountUse`. */
+  onAccountUse?: (account: string) => void;
   /** Trusted transport callback, never a request-body field. */
   reauthorize?: () => Promise<void>;
   /**
@@ -715,6 +717,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
                 slackBotAvailable,
                 nangoReplacedSocialProviders: nangoReplacedSocialProviders(nangoBackends),
                 organizationAuthority,
+                onAccountUse: options.onAccountUse,
               }),
             ),
           ),

@@ -7,6 +7,9 @@ import {
   listSocialConnections,
   listSocialPosts,
   loadSocialConnectionCredential,
+  encryptEnvironmentValue,
+  updateSocialConnectionCredential,
+  upsertSocialOAuthConnection,
   beginConnectAttempt,
   getConnectAttempt,
   type DbClient,
@@ -420,6 +423,82 @@ describe("social connector end-to-end flow", () => {
     );
     expect(stored).toMatchObject({ accessToken: "x-access-2", refreshToken: "x-refresh-2" });
   });
+
+  // A token refresh is a slow provider call. Whatever the person does to the
+  // connection meanwhile stays as they left it.
+  for (const meanwhile of ["another account", "disconnect"] as const)
+    for (const answer of ["refreshed", "rejected"] as const)
+      test(`x: ${meanwhile} during a token refresh that is ${answer} stays in place`, async () => {
+        if (!available) return;
+        const workspace = await freshWorkspace();
+        const key = environmentsEncryptionKeyBytes(settings)!;
+        const store = async (account: string, expiresAt: Date) =>
+          await upsertSocialOAuthConnection(client.db, {
+            ...workspace,
+            subjectId: "operator",
+            provider: "x",
+            accountHandle: account,
+            externalAccountId: `id-${account}`,
+            scopes: ["tweet.read"],
+            credentialEncrypted: encryptEnvironmentValue(
+              key,
+              JSON.stringify({
+                provider: "x",
+                accessToken: `${account}-access`,
+                refreshToken: `${account}-refresh`,
+                tokenType: "Bearer",
+                expiresAt: expiresAt.toISOString(),
+              }),
+            ),
+          });
+        const connection = await store("first", new Date(Date.now() - 1_000));
+        const ref = {
+          workspaceId: workspace.workspaceId,
+          connectionId: connection.id,
+          subjectId: "operator",
+        };
+        const providerFetch: SocialProviderFetch = async () => {
+          if (meanwhile === "another account")
+            // Already due for a refresh too, so it cannot stand in for the first.
+            expect((await store("second", new Date(Date.now() - 1_000))).id).toBe(connection.id);
+          else
+            await updateSocialConnectionCredential(client.db, {
+              ...ref,
+              credentialEncrypted: null,
+              status: "disabled",
+            });
+          return answer === "refreshed"
+            ? Response.json({
+                access_token: "first-access-2",
+                refresh_token: "first-refresh-2",
+                token_type: "bearer",
+                expires_in: 7200,
+              })
+            : Response.json({ error: "invalid_grant" }, { status: 400 });
+        };
+        const refresh = freshSocialAccessToken({ db: client.db, settings, providerFetch }, ref);
+        if (answer === "refreshed") {
+          const used = await refresh;
+          expect(used.bundle.accessToken).toBe("first-access-2");
+          expect(used.connection.accountHandle).toBe("first");
+        } else await expect(refresh).rejects.toThrow("token refresh was rejected");
+
+        const after = await loadSocialConnectionCredential(
+          client.db,
+          ref.workspaceId,
+          ref.connectionId,
+          ref.subjectId,
+        );
+        if (meanwhile === "disconnect") {
+          expect(after!.connection.status).toBe("disabled");
+          expect(after!.credentialEncrypted).toBeNull();
+          return;
+        }
+        expect(after!.connection).toMatchObject({ status: "connected", accountHandle: "second" });
+        expect(JSON.parse(decryptEnvironmentValue(key, after!.credentialEncrypted!))).toMatchObject(
+          { accessToken: "second-access", refreshToken: "second-refresh" },
+        );
+      });
 
   test("x: search, mentions, and reply run the full loop", async () => {
     if (!available) return;

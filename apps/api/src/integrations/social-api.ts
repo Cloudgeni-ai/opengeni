@@ -33,6 +33,8 @@ type SocialApiDeps = {
   observability?: Observability | undefined;
   // Test-only provider seam; production leaves it unset and uses pinnedFetch.
   providerFetch?: SocialProviderFetch | undefined;
+  /** See `McpServerOptions.onAccountUse`. */
+  onAccountUse?: ((account: string) => void) | undefined;
 };
 
 type ConnectionRef = { workspaceId: string; connectionId: string; subjectId?: string | null };
