@@ -75,7 +75,7 @@ const TEMPLATE = /^(dynamic)?template(model|data|variables)$/;
 /** Microsoft Graph's "chats_createmessages": posts at once, unlike "me_createmessages", which saves a draft. */
 const POSTS_TO_CHAT = /(^| )(chats|channels)( .*)? create(messages|replies)$/;
 /** Microsoft Graph's sharing of a file: "drives_…_createlink", "drives_…_invite". */
-const SHARES_FILE = /(^| )drives .*(createlink|create link|invite)$/;
+const SHARES_FILE = /(^| )drives? .*(createlink|create link|invite)$/;
 const PERSON_NOUN =
   "(members?|memberships?|collaborators?|permissions?|invites?|invitations?|guests?|attendees?|participants?|shares?|(shared|sharing) links?)";
 const GIVES = "(add|create|insert|grant|give|send)";
@@ -86,7 +86,10 @@ const INVOLVES_PERSON = new RegExp(
     `${GIVES}( .*)? ${PERSON_NOUN}(?! (sets?|fields?|types?|templates?|roles?)( |$))`,
     `${PERSON_NOUN} ${GIVES}`,
     "(add|grant|give)( .*)? access( to .*)?$",
-    "(add|assign)( .*)? (users?|people|person)( .*)? to",
+    "(add|assign)( .*)? (users?|people|person)(?! stor(y|ies))( .*)? to",
+    "(add|enroll) users?$",
+    "assign( .*)? to users?",
+    "set( .*)? permissions?",
   ]
     .map((part) => `(^| )${part}( |$)`)
     .join("|"),
@@ -100,13 +103,13 @@ const KEEPS_PERSON_OUT = new RegExp(
 const withoutTakingBack = (phrase: string) =>
   phrase
     .replace(KEEPS_PERSON_OUT, (match, _start, gives) => (gives ? match : " "))
-    .replace(/(^| )market shares?( |$)/g, " ")
+    .replace(/(^| )(market shares?|shares? (class(es)?|prices?))( |$)/g, " ")
     .replace(/ +/g, " ")
     .trim();
 
 const CHANGE_VERB =
-  "(update|patch|delete|cancel|move|reschedule|modify|edit|change|remove|(tentatively)?accept|decline|respond|rsvp)";
-const EVENT_NOUN = "(events?|meetings?|appointments?)";
+  "(update|patch|(permanent)?delete|cancel|move|reschedule|postpone|modify|edit|change|remove|(tentatively)?accept|decline|respond|rsvp)";
+const EVENT_NOUN = "(events?|meetings?|appointments?|bookings?|calendar (entry|entries|items?))";
 /** "update event", "events patch", "updateevents", "add attendees to event": works on an event that may have guests. */
 const CHANGES_EVENT = new RegExp(
   [
@@ -119,28 +122,45 @@ const CHANGES_EVENT = new RegExp(
     .map((part) => `(^| )${part}( |$)`)
     .join("|"),
 );
-/** "update event type", "get event changes", "delete meeting notes": no calendar event is changed. */
+const READS = /(^| )(get|list|read|search|find|fetch|export|track|log|capture|replay)( |$)/;
+/** "update event type", "delete meeting notes": no calendar event is changed. */
 const NO_EVENT_CHANGE =
-  /(^| )(get|list|read|search|find)( |$)|(^| )(event|meeting)s? (types?|definitions?|schemas?|subscriptions?|triggers?|logs?|rules?|sources?|handlers?|streams?|bus|webhooks?|templates?|propert(y|ies)|notes?|summar(y|ies)|transcripts?|recordings?)( |$)/;
+  /(^| )(event|meeting)s? (types?|definitions?|schemas?|subscriptions?|triggers?|logs?|rules?|sources?|handlers?|listeners?|hubs?|streams?|bus|webhooks?|templates?|tags?|propert(y|ies)|notes?|agendas?|transcripts?|recordings?)( |$)|(^| )meetings? summar(y|ies)( |$)/;
 
 /** The tool that calls any reviewed operation by its path: only the path says what it does. */
 const GENERIC_CHANGE = /(^|[^a-z])call_change_operation$/;
 
+/** Generic operations whose body may name people: "calendarpermissions", "members", "messagerules". */
+const BODY_NAMES_PEOPLE =
+  /(^| )([a-z]*(event|calendar|meeting|permission|member|owner|messagerule)s?|invite|invitations?|createlink|createchats)( |$)/;
+
 /**
- * The name to read a call by. A generic call is worded like the named tool for
- * the same operation: POST /chats/1/messages is "chats createmessages".
+ * What a call does, read from its tool's name. A generic call is worded like
+ * the named tool for the same operation: POST /chats/1/messages is "chats
+ * createmessages". Null when its path is missing, cut off or can't be read.
  */
-function actionName(review: ToolActionReview): string {
+function actionReach(review: ToolActionReview): ToolReach | null {
   const name = review.toolName ?? "";
-  if (!GENERIC_CHANGE.test(name)) return name;
-  const value = (path: string) =>
-    review.fields.find((field) => field.path === path)?.preview.trim() ?? "";
-  const segments = value("/path").split(/[/?]/).filter(Boolean);
-  const method = value("/method").toLowerCase();
+  if (!GENERIC_CHANGE.test(name)) return toolReach(name);
+  const field = (path: string) => review.fields.find((entry) => entry.path === path);
+  const path = field("/path");
+  const method = field("/method")?.preview.trim().toLowerCase();
+  if (!path || path.truncated || path.protected || !method) return null;
+  let segments: string[];
+  try {
+    // The server decodes each segment before it matches the operation.
+    segments = path.preview
+      .trim()
+      .split("/")
+      .filter(Boolean)
+      .map((segment) => decodeURIComponent(segment).toLowerCase());
+  } catch {
+    return null;
+  }
   const verb = method === "post" ? "create" : method === "delete" ? "delete" : "update";
   // DELETE /me/events/1 ends in an ID; its collection comes before it.
   const last = segments.at(method === "post" ? -1 : -2) ?? "";
-  return [...segments, `${verb}${last.toLowerCase()}`].join("_");
+  return toolReach([...segments, `${verb}${last}`].join("_"), true);
 }
 
 type ToolReach = {
@@ -149,13 +169,18 @@ type ToolReach = {
   shares: boolean;
   involvesPerson: boolean;
   changesEvent: boolean;
+  /** Works on an event without changing it: reads, tracks or logs it. */
+  readsEvent: boolean;
+  answersInvite: boolean;
+  /** A generic call whose body may name people. */
+  bodyNamesPeople: boolean;
   postsReply: boolean;
   replies: boolean;
   repliesToAll: boolean;
 };
 
 /** Whether a tool sends something to someone or invites them, read from its own name. */
-function toolReach(toolName: string): ToolReach {
+function toolReach(toolName: string, generic = false): ToolReach {
   const words = toolName
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
@@ -164,6 +189,8 @@ function toolReach(toolName: string): ToolReach {
   const has = (pattern: RegExp) => words.some((word) => pattern.test(word));
   const message = has(/^(g?mail|e?mail|message|draft|invit(e|ation)|sms|dm|whatsapp)s?$/);
   const phrase = words.join(" ");
+  // "find and update event" does more than read.
+  const readsEvent = READS.test(phrase) && !has(/^(and|or)$/);
   const send = has(/^(re)?send$/) && !TAKES_BACK.test(phrase);
   const answers = send || has(/^and$/) || !KEEPS_ANSWER.test(phrase);
   const repliesToAll = answers && (has(/^replyall$/) || /(^| )reply all( |$)/.test(phrase));
@@ -171,7 +198,7 @@ function toolReach(toolName: string): ToolReach {
   return {
     sends:
       replies ||
-      has(/^sendmail$/) ||
+      has(/^send(mail|activitynotification)$/) ||
       POSTS_TO_CHAT.test(phrase) ||
       (answers && message && has(/^forward$/)) ||
       (has(/^(message|sms|dm|notification)s?$/) &&
@@ -183,7 +210,12 @@ function toolReach(toolName: string): ToolReach {
     invites: has(/^(invite|event|meeting|calendar)s?$/),
     shares: has(/^(permission|share|sharing|collaborator)s?$/) || SHARES_FILE.test(phrase),
     involvesPerson: SHARES_FILE.test(phrase) || INVOLVES_PERSON.test(withoutTakingBack(phrase)),
-    changesEvent: CHANGES_EVENT.test(phrase) && !NO_EVENT_CHANGE.test(phrase),
+    // A path has IDs in it, which may look like any word.
+    changesEvent:
+      CHANGES_EVENT.test(phrase) && (generic || !(readsEvent || NO_EVENT_CHANGE.test(phrase))),
+    readsEvent,
+    answersInvite: has(/^((tentatively)?accept|decline|respond|rsvp)$/),
+    bodyNamesPeople: generic && BODY_NAMES_PEOPLE.test(phrase),
     postsReply: /(^| )post reply( |$)/.test(phrase),
     replies,
     repliesToAll,
@@ -258,7 +290,8 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
       !within(field, OTHER_PEOPLE_FIELD));
   const email = fields.some((field) => field.path.startsWith("/$email/"));
   const target = fields.some((field) => field.path.startsWith("/$target/"));
-  const reach = toolReach(actionName(review));
+  const known = actionReach(review);
+  const reach = known ?? toolReach("");
   // A prepared email and stated target facts already say who the action reaches.
   const sends = reach.sends && !email && !target;
   // An empty value names nobody and hides nobody.
@@ -298,7 +331,14 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
       !/^(me|primary|default)$|@/i.test(field.preview.trim()));
   const channel = fields.some(isChannel);
   const people = fields.some((field) => namesPeople(field) && !empty(field));
-  let complete = unread.length === 0;
+  let complete =
+    unread.length === 0 &&
+    known !== null &&
+    !(
+      reach.bodyNamesPeople &&
+      !email &&
+      fields.some((field) => field.path.startsWith("/body") && unreadable(field))
+    );
   const facts = fields.flatMap((field): ToolReviewReachFact[] => {
     const key = name(field);
     const text = { path: field.path, label: field.label, values: [field.preview], people: false };
@@ -362,10 +402,15 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
   const emailsGuests = event
     ? fields.some((field) => field.path === GUEST_EMAILS && !NOBODY.test(field.preview.trim()))
     : !target &&
-      (reach.changesEvent || fields.some((field) => name(field) === "eventid" && reach.invites)) &&
+      (reach.changesEvent ||
+        (reach.invites &&
+          !reach.readsEvent &&
+          fields.some((field) => name(field) === "eventid"))) &&
       !fields.some(
         (field) =>
-          /^(sendupdates|notificationlevel|sendresponse|sendnotifications)$/.test(name(field)) &&
+          (/^(sendupdates|notificationlevel|sendnotifications)$/.test(name(field)) ||
+            // Cancelling tells the guests whatever the call says.
+            (reach.answersInvite && name(field) === "sendresponse")) &&
           (field.booleanValue === false || NOBODY.test(field.preview.trim())),
       );
   const namesGuests = fields.some(
@@ -469,8 +514,10 @@ export function approvableUnseen(review: ToolActionReview): boolean {
   // Its guests see the change in their calendar, emailed or not.
   if (review.fields.some((field) => field.path === GUEST_EMAILS)) return false;
   // The person may be named only by an ID, which says nothing to a reader.
-  const reach = toolReach(actionName(review));
-  if (reach.involvesPerson) return false;
+  const reach = actionReach(review);
+  if (!reach || reach.involvesPerson) return false;
+  if (reach.bodyNamesPeople && review.fields.some((field) => field.path.startsWith("/body")))
+    return false;
   // Nothing says whether the event it changes has guests.
   if (reach.changesEvent && !review.fields.some(isEventRow)) return false;
   const { facts, complete } = toolReviewReach(review);

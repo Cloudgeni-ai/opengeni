@@ -231,17 +231,81 @@ test("a change that says it notifies nobody is complete in its row, but not appr
   }
 });
 
-test("a generic call that sends is read by its path", () => {
-  for (const path of [
-    "/me/messages/AAMk1/send",
-    "/me/messages/AAMk1/replyAll",
-    "/chats/1/messages",
-  ]) {
-    const review = saved("call_change_operation", { method: "POST", path, body: {} });
+test("a generic call is held back when its path or body may reach someone it doesn't show", () => {
+  const generic = (method: string, path: string, body?: object) =>
+    saved("call_change_operation", { method, path, ...(body ? { body } : {}) });
+  const id = `AAMk${"x".repeat(150)}`;
+  const person = { emailAddress: { address: "kari@example.com" } };
+  for (const [method, path, body] of [
+    ["POST", "/me/messages/AAMk1/send"],
+    ["POST", "/me/messages/AAMk1/replyAll", {}],
+    ["POST", "/chats/1/messages", { body: { content: "Hi" } }],
+    ["POST", "/me/events", { subject: "Lunch", attendees: [person] }],
+    ["POST", "/me/events/m1/forward", { ToRecipients: [person] }],
+    ["POST", "/me/calendar/calendarPermissions", { ...person, role: "read" }],
+    ["POST", "/drives/d/items/i/permissions", { grantedToV2: { user: { id: "U1" } } }],
+    ["PATCH", "/drives/d/items/i/permissions/1", { roles: ["write"] }],
+    ["POST", "/drives/d/items/i/invite", { recipients: [person], roles: ["read"] }],
+    ["POST", "/teams/t/members", { roles: ["owner"], user: { id: "U1" } }],
+    ["POST", "/me/mailFolders/inbox/messageRules", { actions: { forwardTo: [person] } }],
+    // The review cuts a long path before the action it ends in.
+    ["POST", `/me/mailFolders/${id}/messages/${id}/send`],
+    ["POST", `/me/calendars/${id}/events/${id}/cancel`],
+    // The server decodes the path before it calls it.
+    ["POST", "/me/events/m1/%63ancel"],
+    ["PATCH", "/me/%65vents/m1", { subject: "New" }],
+    ["POST", "/me/%73endMail", { message: { toRecipients: [person] } }],
+    ["POST", "/me/events/%/cancel"],
+    // An ID that reads like a word.
+    ["DELETE", "/me/events/get"],
+    ["POST", "/me/events/log-1/cancel"],
+    ["POST", "/me/events/m1/permanentDelete"],
+  ] as [string, string, object?][]) {
+    const review = generic(method, path, body);
+    expect([path, toolReviewReach(review).complete, approvableUnseen(review)]).toEqual([
+      path,
+      false,
+      false,
+    ]);
+  }
+  for (const [method, path, body] of [
+    ["POST", "/me/mailFolders", { displayName: "Receipts" }],
+    ["POST", "/me/messages/AAMk1/move", { destinationId: "archive" }],
+    ["PATCH", "/me/messages/AAMk1", { isRead: true }],
+    ["DELETE", "/me/messages/AAMk1"],
+    ["POST", "/me/messages/AAMk1/createReply", {}],
+    ["POST", "/me/messages/AAMk1/createReplyAll", {}],
+    ["POST", "/me/messages/AAMk1/createForward", { toRecipients: [person] }],
+    ["POST", "/me/messages/AAMk1/attachments/createUploadSession", { AttachmentItem: { size: 1 } }],
+  ] as [string, string, object?][]) {
+    const review = generic(method, path, body);
+    expect([path, toolReviewReach(review).complete]).toEqual([path, true]);
+  }
+});
+
+test("a generic call that shares or adds a member by ID is never approved unseen", () => {
+  for (const [path, body] of [
+    ["/me/drive/items/i/createLink", { type: "view", scope: "anonymous" }],
+    ["/teams/t/members", { userId: "U1" }],
+    ["/groups/g/members/$ref", { "@odata.id": "https://graph.microsoft.com/v1.0/users/U1" }],
+  ] as const) {
+    const review = saved("call_change_operation", { method: "POST", path, body });
     expect([path, approvableUnseen(review)]).toEqual([path, false]);
   }
-  const folder = { method: "POST", path: "/me/mailFolders", body: { displayName: "Receipts" } };
-  expect(approvableUnseen(saved("call_change_operation", folder))).toBe(true);
+});
+
+test("reading an event is not a change to it, and cancelling one always tells its guests", () => {
+  for (const toolName of ["get_event", "list_event_attendees", "track_event", "log_event"])
+    expect([toolName, toolReviewReach(saved(toolName, { eventId: "e1" })).complete]).toEqual([
+      toolName,
+      true,
+    ]);
+  for (const [toolName, args] of [
+    ["manage_event", { action: "delete", event_id: "e1" }],
+    ["find_and_update_event", { id: "e1" }],
+    ["me_events_event_cancel", { body: { SendResponse: false } }],
+  ] as const)
+    expect([toolName, toolReviewReach(saved(toolName, args)).complete]).toEqual([toolName, false]);
 });
 
 test("invites and shares are recognised by any usual name, and look-alikes are not", () => {
@@ -254,6 +318,13 @@ test("invites and shares are recognised by any usual name, and look-alikes are n
     "create_shared_link",
     "invite_member_and_list_members",
     "add_remove_members",
+    "assign_role_to_user",
+    "set_file_permissions",
+    "enroll_user",
+    "cancel_booking",
+    "postpone_meeting",
+    "update_event_summary",
+    "delete_calendar_item",
   ];
   const free = [
     "update_market_share",
@@ -265,6 +336,10 @@ test("invites and shares are recognised by any usual name, and look-alikes are n
     "create_access_token",
     "create_or_update_file",
     "update_event_type",
+    "delete_event_hub",
+    "edit_meeting_agenda",
+    "update_share_price",
+    "add_user_story_to_sprint",
     "delete_meeting_notes",
   ];
   const unseen = (toolName: string) => approvableUnseen(saved(toolName, { id: "1" }));
