@@ -1013,6 +1013,7 @@ async function build(
   blame: string[] = [],
   aheadOfBisection?: true,
   stackedOn?: Batch,
+  restarted?: true,
 ) {
   const { gh } = ctx;
   const base = await gh.mainSha();
@@ -1099,6 +1100,7 @@ async function build(
       pending,
       ...(blame.length ? { blame } : {}),
       ...(aheadOfBisection ? { aheadOfBisection } : {}),
+      ...(restarted ? { restarted } : {}),
       ...stacked,
     };
     const tip = await gh.createCommit(built.at(-1)!.tree, [head], renderManifest(manifest));
@@ -1136,6 +1138,7 @@ async function act(ctx: Context, action: Action) {
         action.blame,
         action.aheadOfBisection,
         action.stackedOn,
+        action.restarted,
       );
     case "hold":
       await noteVersionHold(ctx, action);

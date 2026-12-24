@@ -197,6 +197,13 @@ export interface Manifest {
    */
   aheadOfBisection?: true;
   /**
+   * The rest of a batch cancelled because one of its PRs changed, built again
+   * at once, ahead of a waiting CI change or priority PR. When it is cancelled
+   * that way too, those get their turn first, so a batch that keeps losing
+   * PRs cannot hold them back.
+   */
+  restarted?: true;
+  /**
    * Built on batch `id`'s candidate while that batch was still testing. The
    * first `count` members are that batch's own, which land with it: this
    * batch lands only the members after them, and only once main is exactly
@@ -278,6 +285,7 @@ export type Action =
       pending: number[][];
       blame?: string[];
       aheadOfBisection?: true;
+      restarted?: true;
       /** Build it on this running batch's candidate instead of on main. */
       stackedOn?: Batch;
     }
@@ -396,9 +404,11 @@ export function readyAt(pull: QueuedPull): number {
  * later can hold a bisection back. Then ready PRs in queue order.
  * CI and batcher changes run alone; while a failed batch is being split, the
  * oldest one outside its halves takes turns with them when no priority PR
- * waits. A priority PR already in a failed batch's
- * halves keeps its place there: building every priority PR again would retest
- * the batch that just failed, unsplit, on every pass.
+ * waits. The rest of an ordinary batch cancelled because one of its PRs
+ * changed is no bisection: `decide` builds it first, once (`halvesFirst`).
+ * A priority PR already in a failed batch's halves keeps its place there:
+ * building every priority PR again would retest the batch that just failed,
+ * unsplit, on every pass.
  */
 export function nextBatch(
   pulls: QueuedPull[],
@@ -669,6 +679,8 @@ export function decide(observation: Observation, settings: Settings = DEFAULT_SE
   // A finished priority batch or Version PR that went ahead of a bisection
   // hands the next turn to the bisection.
   let halvesFirst = false;
+  // The PRs of an ordinary batch cancelled because one of them changed.
+  let restart: Set<number> | null = null;
   const byNumber = new Map(pulls.map((p) => [p.number, p]));
 
   for (const pull of pulls)
@@ -801,6 +813,15 @@ export function decide(observation: Observation, settings: Settings = DEFAULT_SE
           : {}),
       });
       dropStacked(`the batch it was built on, \`${manifest.id}\`, was cancelled`);
+      // Nothing failed, so there is no bisection to take turns with: the rest
+      // is built again at once. Only once in a row, though: a CI change or
+      // priority PR waiting behind a batch restarted already goes next.
+      const bisecting =
+        wentAhead || manifest.pending.length > 0 || (manifest.blame?.length ?? 0) > 0;
+      if (changed !== undefined && !bisecting && !manifest.restarted) {
+        restart = new Set(numbers);
+        halvesFirst = true;
+      }
     } else {
       const result = verdict(batch, now, settings);
       if (result.kind === "running") return ahead(batch);
@@ -899,7 +920,9 @@ export function decide(observation: Observation, settings: Settings = DEFAULT_SE
     blame,
     halvesFirst,
   );
-  if (next) actions.push(next);
+  if (next?.kind === "build" && next.members.some((p) => restart?.has(p.number)))
+    actions.push({ ...next, restarted: true });
+  else if (next) actions.push(next);
   return actions;
 }
 
@@ -936,6 +959,7 @@ export function parseManifest(message: string): Manifest | null {
       (value.blame !== undefined &&
         (!Array.isArray(value.blame) || value.blame.some((job) => typeof job !== "string"))) ||
       (value.aheadOfBisection !== undefined && value.aheadOfBisection !== true) ||
+      (value.restarted !== undefined && value.restarted !== true) ||
       (value.stackedOn !== undefined &&
         (typeof value.stackedOn !== "object" ||
           value.stackedOn === null ||
