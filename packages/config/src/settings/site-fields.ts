@@ -22,6 +22,7 @@ export const siteFields = {
     .string()
     .url()
     .refine((value) => {
+      if (!URL.canParse(value)) return false;
       const url = new URL(value);
       if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
         return false;

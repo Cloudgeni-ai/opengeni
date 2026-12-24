@@ -13,7 +13,7 @@ import type {
   ModelPreparationMeasurement,
   ModelTransportDispatchClock,
 } from "../model-preparation-diagnostics";
-import type { ModelCallLifecycle } from "../model-request-capture";
+import type { ModelCallLifecycle } from "../model-call-lifecycle";
 import type { ModelRouteFallback } from "../model-route-fallback";
 import type { NormalizedRuntimeEvent } from "../run-events";
 import type { RunCredentialSessionReady } from "../sandbox";

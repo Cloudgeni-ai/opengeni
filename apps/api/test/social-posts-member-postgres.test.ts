@@ -1,11 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Permission } from "@opengeni/contracts";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { AccessGrant, Permission } from "@opengeni/contracts";
 import { signDelegatedAccessToken } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { createDb, createSocialConnection, type DbClient } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { registerSocialRoutes } from "../src/routes/social";
 
 // Recording a social post (real PostgreSQL): a member records posts on their
@@ -44,7 +47,12 @@ async function bearer(
   return `Bearer ${token}`;
 }
 
-async function post(auth: string, workspace: Workspace, connectionId: string) {
+async function post(
+  auth: string,
+  workspace: Workspace,
+  connectionId: string,
+  publishedAt = new Date().toISOString(),
+) {
   const response = await app.request(
     `http://x/v1/workspaces/${workspace.workspaceId}/social/posts`,
     {
@@ -53,7 +61,7 @@ async function post(auth: string, workspace: Workspace, connectionId: string) {
       body: JSON.stringify({
         connectionId,
         text: "Shipped today",
-        publishedAt: new Date().toISOString(),
+        publishedAt,
       }),
     },
   );
@@ -123,6 +131,105 @@ describe("recording social posts", () => {
     expect(refused.status).toBe(403);
     expect(refused.text).toContain("Only a workspace admin");
     expect((await post(admin, workspace, team.id)).status).toBe(201);
+  }, 120_000);
+
+  test("a date outside the years PostgreSQL reads is refused, not a server error", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("social posts dates");
+    const alice = await bearer(workspace, "user:alice", [
+      "workspace:read",
+      "sessions:create",
+      "connections:read",
+      "connections:write",
+    ] as Permission[]);
+    const own = await createSocialConnection(client.db, {
+      ...workspace,
+      subjectId: "user:alice",
+      provider: "x",
+      accountHandle: `alice-${crypto.randomUUID()}`,
+      status: "active",
+    });
+    expect((await post(alice, workspace, own.id)).status).toBe(201);
+
+    const list = async (since: string) => {
+      const response = await app.request(
+        `http://x/v1/workspaces/${workspace.workspaceId}/social/posts?since=${encodeURIComponent(since)}`,
+        { headers: { authorization: alice } },
+      );
+      return { status: response.status, text: await response.text() };
+    };
+    // The first and last instants PostgreSQL reads keep working.
+    const first = await list("0001-01-01T00:00:00.000Z");
+    expect(first.status, first.text).toBe(200);
+    expect(JSON.parse(first.text)).toHaveLength(1);
+    const last = await list("9999-12-31T23:59:59.999Z");
+    expect(last.status, last.text).toBe(200);
+    expect(JSON.parse(last.text)).toHaveLength(0);
+    for (const since of [
+      "0000-12-31T23:59:59.999Z",
+      "-000001-01-01T00:00:00.000Z",
+      "+010000-01-01T00:00:00.000Z",
+    ]) {
+      const refused = await list(since);
+      expect(refused.status, `${since}: ${refused.text}`).toBe(422);
+      expect(refused.text).toContain("since must be");
+    }
+
+    // Recording a post with such a date.
+    const recorded = await post(alice, workspace, own.id, "0000-06-01T00:00:00.000Z");
+    expect(recorded.status, recorded.text).toBe(422);
+    expect(recorded.text).toContain("publishedAt must be");
+  }, 120_000);
+
+  test("the daily analysis tool refuses such a date only when it reads posts", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("social analysis dates");
+    const analysis = async (since: string) => {
+      const server = buildOpenGeniMcpServer(
+        {
+          db: client.db,
+          settings: testSettings({ databaseUrl: shared!.appUrl, sandboxBackend: "none" }),
+          objectStorage: null,
+        } as unknown as ApiRouteDeps,
+        {
+          ...workspace,
+          subjectId: "user:alice",
+          permissions: ["workspace:read", "connections:read"],
+          metadata: { firstPartyMcpTools: ["social_daily_analysis_context"] },
+        } as AccessGrant,
+      );
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const mcp = new Client({ name: "social-dates-test", version: "1" });
+      await server.connect(serverTransport);
+      await mcp.connect(clientTransport);
+      try {
+        const result = await mcp.callTool({
+          name: "social_daily_analysis_context",
+          arguments: { since },
+        });
+        return { failed: result.isError === true, text: JSON.stringify(result.content) };
+      } finally {
+        await Promise.all([mcp.close(), server.close()]);
+      }
+    };
+    const yearZero = "0000-06-01T00:00:00.000Z";
+    // No account is connected, so no posts are read.
+    const empty = await analysis(yearZero);
+    expect(empty.failed, empty.text).toBe(false);
+    expect((await analysis("not a date")).text).toContain("since must be an ISO date-time");
+
+    await createSocialConnection(client.db, {
+      ...workspace,
+      subjectId: "user:alice",
+      provider: "x",
+      accountHandle: `alice-${crypto.randomUUID()}`,
+      status: "connected",
+    });
+    const refused = await analysis(yearZero);
+    expect(refused.failed, refused.text).toBe(true);
+    expect(refused.text).toContain("in the years 0001 to 9999");
+    const read = await analysis("2020-01-01T00:00:00.000Z");
+    expect(read.failed, read.text).toBe(false);
   }, 120_000);
 
   test("connecting the same account twice is a conflict, not a server error", async () => {

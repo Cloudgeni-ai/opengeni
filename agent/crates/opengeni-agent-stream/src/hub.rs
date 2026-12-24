@@ -560,7 +560,16 @@ fn spawn_desktop_pump(
                 }
                 Err(e) if e.retryable() => {
                     tracing::warn!(error = %e, "desktop relay channel dropped; reconnecting");
-                    if channel.reconnect(backoff.next_delay()).await.is_err() {
+                    let reconnected = loop {
+                        match channel.reconnect(backoff.next_delay()).await {
+                            Err(error) if error.retryable() => {
+                                tracing::warn!(%error, "desktop relay reconnect failed");
+                            }
+                            settled => break settled,
+                        }
+                    };
+                    if let Err(error) = reconnected {
+                        tracing::error!(%error, "desktop relay reconnect refused");
                         break;
                     }
                     backoff.reset();

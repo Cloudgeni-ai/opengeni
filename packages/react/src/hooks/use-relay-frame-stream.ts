@@ -103,6 +103,12 @@ export function useRelayFrameStream(
   const transport = capability?.transport ?? null;
   const url = capability?.url ?? null;
   const token = capability?.token ?? null;
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  // The token the connection effect last used or presented.
+  const usedTokenRef = useRef<string | null>(null);
+  // Continue the open connection on the latest token; false when there is none.
+  const renewRef = useRef<(() => boolean) | null>(null);
 
   // The factory is read via a ref so swapping it never re-opens the socket (it is
   // not a connect-effect dependency), symmetric with the noVNC `rfbFactory`.
@@ -110,6 +116,7 @@ export function useRelayFrameStream(
   factoryRef.current = webSocketFactory;
 
   useEffect(() => {
+    usedTokenRef.current = tokenRef.current;
     // SSR / no DOM: stay idle and show the placeholder.
     if (typeof window === "undefined") return;
     // This hook OWNS the surface ONLY for the frame transport; anything else (or
@@ -231,11 +238,12 @@ export function useRelayFrameStream(
     }
     ws.binaryType = "arraybuffer";
 
-    const onOpen = () => {
-      if (disposed) return;
+    // The first message of the connection, and its renewal while it is open.
+    const presentToken = () => {
+      usedTokenRef.current = tokenRef.current;
       const body = encodeStreamOpen({
         channel,
-        token: token ?? "",
+        token: tokenRef.current ?? "",
         role: STREAM_ROLE_CLIENT,
         resumeFromSeq: "0",
       });
@@ -244,6 +252,16 @@ export function useRelayFrameStream(
       } catch {
         // Socket already closing; the close/error handler surfaces it.
       }
+    };
+    const onOpen = () => {
+      if (!disposed) presentToken();
+    };
+    let ended = false;
+    renewRef.current = () => {
+      if (ended) return false;
+      // Until the relay has answered, `acked` below presents the latest token.
+      if (acked) presentToken();
+      return true;
     };
 
     const onMessage = (ev: { data?: unknown }) => {
@@ -262,6 +280,7 @@ export function useRelayFrameStream(
           return;
         }
         if (!ack.accepted) {
+          ended = true;
           setError(
             new Error(
               ack.error?.message
@@ -279,6 +298,7 @@ export function useRelayFrameStream(
         }
         // Accepted — stay "connecting" until the first frame paints.
         acked = true;
+        if (usedTokenRef.current !== tokenRef.current) presentToken();
       } else if (tag === TAG_FRAME) {
         let fr: ReturnType<typeof decodeStreamFrame>;
         try {
@@ -295,12 +315,14 @@ export function useRelayFrameStream(
 
     const onError = () => {
       if (disposed) return;
+      ended = true;
       setError((prev) => prev ?? new Error("desktop stream connection error"));
       setBoth("error");
     };
 
     const onClose = () => {
       if (disposed) return;
+      ended = true;
       setError(
         (prev) =>
           prev ??
@@ -316,6 +338,7 @@ export function useRelayFrameStream(
 
     return () => {
       disposed = true;
+      renewRef.current = null;
       pending = null;
       ws.removeEventListener("open", onOpen);
       ws.removeEventListener("message", onMessage);
@@ -328,11 +351,17 @@ export function useRelayFrameStream(
       }
       canvas.remove();
     };
-    // ONLY a real transport change reopens: a fresh url (rotation), a new token,
-    // the transport flipping, or a manual reconnect (`nonce`). The factory is read
-    // via a ref and must never re-open the socket.
+    // ONLY a real transport change reopens: a fresh url (rotation), the transport
+    // flipping, or a reconnect (`nonce`). A new token is presented on the open socket
+    // by the next effect. The factory is read via a ref and must never re-open it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, token, transport, nonce]);
+  }, [url, transport, nonce]);
+
+  useEffect(() => {
+    if (transport !== "relay-frames" || !url || usedTokenRef.current === token) return;
+    // A stream that ended opens again on the new token.
+    if (!renewRef.current?.()) setNonce((n) => n + 1);
+  }, [url, token, transport]);
 
   return { state, error, reconnect };
 }

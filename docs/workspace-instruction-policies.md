@@ -84,16 +84,9 @@ A changed boundary returns
 source version for the same target with different content or confidence
 returns `WORKSPACE_INSTRUCTION_POLICY_ONBOARDING_PROPOSAL_CONFLICT`.
 
-A *different baseline* is deliberately not a conflict. One knowledge proposal
-may own more than one inactive instruction-policy proposal, at most one per
-baseline activation version. This exists for a single case: the head moved
-after a human already confirmed a rule, and `remember_confirm` rebaselines onto
-the current head rather than discarding their answer. The successor reuses the
-exact immutable source facts, so the human's confirmation - which is bound to
-the knowledge proposal ID, not the instruction-policy proposal - still
-describes precisely what activates. Activation resolves the live head first and
-selects the proposal bound to it; when no candidate matches, the stale boundary
-is raised so the confirm path can rebaseline again.
+A *different baseline* is deliberately not a conflict: one source may own more
+than one inactive instruction-policy proposal, at most one per baseline
+activation version.
 
 Empty and oversized content use the typed `..._EMPTY` and `..._OVERSIZED`
 responses. Exact operation replay returns the original proposal; changed input
@@ -108,28 +101,13 @@ revision has the same tenant, target, actor, content fingerprint, and exact
 `onboarding` provenance. Proposal creation never writes a head or activation
 event, and there is intentionally no proposal activation endpoint.
 
-## Knowledge-backed inactive proposals
+## Drafts from old Knowledge proposals
 
-The governed Company Brain write adapter reuses the same immutable proposal and
-inactive-revision lifecycle for workspace-scoped Knowledge evidence. It requires
-an exact `knowledge_change_proposals` row, exact supporting claim/evidence,
-explicit target, and caller-supplied active-head revision/version baseline. Its
-draft records `knowledge_proposal` provenance with the Knowledge proposal UUID
-as source ID; the proposal source version is the exact content hash.
-
-Because it inherits that lifecycle, it also inherits the per-baseline proposal
-identity described above: one Knowledge proposal may own more than one inactive
-instruction-policy proposal, at most one per baseline activation version, which
-is what lets `remember_confirm` rebaseline a human's confirmation onto a head
-that moved underneath it.
-
-Migration `0255_company_brain_governed_write_proposals.sql` extends the existing
-database validator to require that the Knowledge proposal has workspace scope,
-the same workspace, `instruction_policy` target kind, exact normalized target
-key, `proposed` status, and the same content hash as the inactive draft. The
-original onboarding branch remains unchanged. This adapter has no API route and
-cannot write a head or activation event; activation and rollback remain in the
-existing authenticated human lifecycle.
+Revisions with `knowledge_proposal` provenance come from the first Knowledge
+store, which made inactive drafts from its own proposals. Existing drafts,
+activations and their history stay readable, and an automatic activation can
+still be undone. Since migration 2152 the database accepts new proposals only
+with `onboarding` provenance.
 
 ## Activation, conflicts, and rollback
 

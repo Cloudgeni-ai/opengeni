@@ -83,7 +83,10 @@ pub struct RelayConfig {
     pub rate_bytes_per_sec: u64,
 
     /// How long a half-open channel (one side connected, awaiting its peer) is held
-    /// before it is reaped (seconds). Bounds the relay's transient state.
+    /// before it is reaped (seconds). Bounds the relay's transient state. A desktop
+    /// nobody has watched for this long is closed on its machine too. The default is
+    /// a viewer token's lifetime, so a viewer that lost its connection finds the
+    /// stream again for as long as its token could open it.
     #[arg(long, env = "OPENGENI_RELAY_PAIR_TIMEOUT_SECS", default_value_t = 120)]
     pub pair_timeout_secs: u64,
 }

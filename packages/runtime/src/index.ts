@@ -309,8 +309,8 @@ export {
   type RuntimeSkillIndexEntry,
   type SessionSkillActivation,
 } from "./runtime-skills";
-export { beforeModelRequest as awaitModelCallAdmission } from "./model-request-capture";
-export type { UnsuccessfulModelResponse } from "./model-request-capture";
+export { beforeModelRequest as awaitModelCallAdmission } from "./model-call-lifecycle";
+export type { UnsuccessfulModelResponse } from "./model-call-lifecycle";
 export {
   classifyModelStreamIdleTimeoutError,
   MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE,

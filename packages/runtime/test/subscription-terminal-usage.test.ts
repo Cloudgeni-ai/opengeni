@@ -5,7 +5,7 @@ import OpenAI from "openai";
 import {
   type UnsuccessfulModelResponse,
   withModelCallLifecycle,
-} from "../src/model-request-capture";
+} from "../src/model-call-lifecycle";
 import { OpenGeniResponsesModel } from "../src/model-provider-routing";
 import { modelResponseUsageFromResponse } from "../src/run-events";
 

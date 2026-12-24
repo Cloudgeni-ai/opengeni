@@ -24,6 +24,7 @@ import {
   type ConnectorReadCall,
   type ToolReviewReader,
   connectorActionBlockedMessage,
+  markConnectorActionUncertain,
 } from "./connector-action-hooks";
 import {
   connectorActionBindingsByIdentity,
@@ -294,15 +295,38 @@ function connectorActionGatewayLifecycle(input: {
         },
         complete: async (settlement) => {
           if (!requestId) return;
-          if (modelInvocation?.mcpInput?.requested) {
-            await input.connectorActionPolicy!.complete({ requestId, outcome: "input_required" });
+          const asking = modelInvocation?.mcpInput;
+          if (asking?.requested) {
+            try {
+              await input.connectorActionPolicy!.complete({ requestId, outcome: "input_required" });
+            } catch (cause) {
+              // No later call could deliver the answer, so nobody is asked.
+              delete asking.requested;
+              const unsaved = new ConnectorActionExecutionError(
+                "The tool asked the person a question, but the question could not be saved, so they were not asked.",
+                "uncertain",
+                { cause },
+              );
+              markConnectorActionUncertain(unsaved);
+              throw unsaved;
+            }
             return;
           }
+          // The action was sent, so the caller gets what the provider answered
+          // even when the ledger cannot save it: an error about the save would
+          // tell the agent to send again. The host reports the failed save.
+          const save = async (outcome: "completed" | "not_executed" | "uncertain") => {
+            try {
+              await input.connectorActionPolicy!.complete({ requestId: requestId!, outcome });
+              return true;
+            } catch {
+              return false;
+            }
+          };
           if (settlement.outcome === "failed") {
-            await input.connectorActionPolicy!.complete({
-              requestId,
-              outcome: connectorActionOutcome(settlement.error),
-            });
+            const outcome = connectorActionOutcome(settlement.error);
+            const saved = await save(outcome);
+            if (!saved && outcome === "uncertain") markConnectorActionUncertain(settlement.error);
             return;
           }
           // A provider-declared error is not evidence that no side effect occurred.
@@ -317,10 +341,7 @@ function connectorActionGatewayLifecycle(input: {
             settlement.result.isError === true
               ? "uncertain"
               : null);
-          await input.connectorActionPolicy!.complete({
-            requestId,
-            outcome: returnedOutcome ?? "completed",
-          });
+          await save(returnedOutcome ?? "completed");
         },
       };
     },

@@ -15,22 +15,15 @@ import {
   readActiveSandbox,
   setSessionLastInputTokensForTurnAttempt,
   withSessionRlsActorContext,
-  withSharedReads,
 } from "@opengeni/db";
-import {
-  sandboxOperationMetricObserver,
-  turnExecutionTelemetryKey,
-  withMcpTelemetry,
-  withTraceContext,
-} from "@opengeni/observability";
+import { sandboxOperationMetricObserver, turnExecutionTelemetryKey } from "@opengeni/observability";
 import {
   awaitModelCallAdmission,
   bindAgentGitCredentialSession,
   warmCodexResponsesWebSocket,
   warmOpenAIResponsesWebSocket,
-  withInferenceResidency,
 } from "@opengeni/runtime";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createModelCheckpointMemoryCollector } from "../../model-checkpoint-memory-collector";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import {
@@ -47,10 +40,10 @@ import { lazyProvisionEnabled } from "../../sandbox-routing/enablement";
 import { routingEnabled } from "../../sandbox-routing/wrap-turn-box";
 import { gitTokensMintedByOpengeni } from "../../standalone-git-credentials";
 import { createTurnEndGoalStep } from "../goals";
-import { shareSessionLiveEvents, type SessionLiveEvents } from "../session-live-events";
+import type { SessionLiveEvents } from "../session-live-events";
 import { currentActivityContext } from "../streaming";
 import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
-import { runningTurnChecks } from "../running-turn-checks";
+import { runSegment } from "./segment";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import { turnPersonWhoLeft } from "../host-credential-identity";
 import type {
@@ -76,7 +69,6 @@ import { assertTurnModelConnection, prepareCoreCodexTurnEntitlements } from "./c
 import { providerRequestIdPrefix } from "./codex-core-requests";
 import { prepareCompaction, runPostAgentCompaction } from "./compaction-prep";
 import { createTurnCredentialLeases } from "./credential-leases";
-import { safeErrorDiagnostic } from "./errors/diagnostics";
 import { assertProviderOverloadRecoveryActive } from "./errors/provider-recovery";
 import { sandboxRouteTransitionCode } from "./errors/sandbox-failures";
 import { settleTurnFailure } from "./failure-settlement/settle";
@@ -139,13 +131,18 @@ export const TURN_CLAIM_STALL_MS = 10 * 60_000;
 
 /** Lifecycle orchestrator: claim → capacity → governance → sandbox → tools → stream. */
 export function createRunAgentTurnActivity(services: () => Promise<ActivityServices>) {
-  const modelCheckpointMemoryCollector = createModelCheckpointMemoryCollector();
+  const heapAfterCollection = { bytes: 0 };
+  const modelCheckpointMemoryCollector = createModelCheckpointMemoryCollector({
+    heapAfterCollection,
+  });
   // The session workflow's goal step, run at a turn's end (finalization).
   const turnEndGoalStep = createTurnEndGoalStep(services);
   // Keep a distinct cooldown for terminal collection. A collection at the
   // final model checkpoint happens while the activity still owns its complete
   // turn graph and must not suppress collection after that graph is released.
-  const turnCompletionMemoryCollector = createModelCheckpointMemoryCollector();
+  const turnCompletionMemoryCollector = createModelCheckpointMemoryCollector({
+    heapAfterCollection,
+  });
   const runAgentTurn = async (
     input: RunAgentTurnInput,
     resolvedServices: ActivityServices,
@@ -1750,7 +1747,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               runSettings,
               turnTools,
               generateSessionTitleInParallel,
-              sessionTitlePrompt: sessionTitlePromptFor(session.initialMessage, turn.prompt),
+              sessionTitlePrompt: sessionTitlePromptFor(session.initialMessage, turn),
               sessionTitleInstructions: session.agent?.titleInstructions,
               compactSummarizer,
               settleDeferredSteerAfterCompaction,
@@ -1872,109 +1869,10 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     try {
       const resolvedServices = await services();
       clearTimeout(startupStall);
-      return await runWithServices(input, resolvedServices, heartbeat, servicesStartedAt);
+      return await runSegment(input, resolvedServices, heartbeat, servicesStartedAt, runAgentTurn);
     } finally {
       clearTimeout(startupStall);
       heartbeat.close();
     }
   };
-
-  async function runWithServices(
-    input: RunAgentTurnInput,
-    resolvedServices: ActivityServices,
-    heartbeat: TurnHeartbeat,
-    servicesStartedAt: number,
-  ): Promise<RunAgentTurnResult> {
-    const servicesDurationSeconds = (performance.now() - servicesStartedAt) / 1_000;
-    const liveEvents = shareSessionLiveEvents(
-      resolvedServices.bus,
-      input.workspaceId,
-      input.sessionId,
-    );
-    // Until this subscribes, and if it cannot, the turn keeps the fast rate.
-    void heartbeat.listen(liveEvents, input.attemptId).catch((error: unknown) => {
-      resolvedServices.observability.warn("turn heartbeat has no live events", {
-        sessionId: input.sessionId,
-        ...safeErrorDiagnostic(error),
-      });
-    });
-    heartbeat.checkWith(
-      runningTurnChecks(resolvedServices.db, resolvedServices.observability),
-      input,
-    );
-    const correlationId = turnExecutionTelemetryKey(
-      input.workspaceId,
-      input.sessionId,
-      input.attemptId,
-    );
-    const span = resolvedServices.observability.startSpan(
-      "worker.run_agent_segment",
-      {
-        "opengeni.trigger_kind": input.trigger.kind,
-        correlationId,
-      },
-      {
-        parent: null,
-        ...(sampleSegmentDatabaseSpans(input.attemptId)
-          ? { childSpanLimit: SEGMENT_DATABASE_CHILD_SPAN_LIMIT }
-          : {}),
-      },
-    );
-    try {
-      return await withMcpTelemetry(resolvedServices.observability, correlationId, () =>
-        withTraceContext(span, () => {
-          try {
-            recordTurnStartupPhase(resolvedServices.observability, {
-              phase: "services_initialization",
-              provider: "unresolved",
-              backend: "unresolved",
-              outcome: "completed",
-              durationSeconds: servicesDurationSeconds,
-            });
-          } catch {
-            // Service initialization telemetry never gates a claimed attempt.
-          }
-          try {
-            resolvedServices.observability.info("worker execution started", { correlationId });
-          } catch {
-            // Correlation diagnostics never affect execution or admission.
-          }
-          // EU-only inference: model requests are refused until the claim
-          // binds this context to the turn's settings.
-          // Its reads of a few rows share transactions (see shared-reads.ts).
-          return withInferenceResidency(null, () =>
-            withSharedReads(() =>
-              runAgentTurn(
-                input,
-                resolvedServices,
-                span,
-                servicesDurationSeconds * 1_000,
-                heartbeat,
-                liveEvents,
-              ),
-            ),
-          );
-        }),
-      );
-    } catch (error) {
-      span.end({ error });
-      throw error;
-    } finally {
-      span.end();
-    }
-  }
-}
-
-/**
- * Child (database) spans for a deterministic sample of segments: the same
- * statement names the API's request spans export, so heavy queries map to the
- * worker code path that ran them. Only exported when OTLP is configured.
- */
-const SEGMENT_DATABASE_SPAN_SAMPLE_PERCENT = 5;
-
-const SEGMENT_DATABASE_CHILD_SPAN_LIMIT = 2_048;
-
-export function sampleSegmentDatabaseSpans(attemptId: string): boolean {
-  const bucket = createHash("sha256").update(attemptId).digest().readUInt16BE(0) % 100;
-  return bucket < SEGMENT_DATABASE_SPAN_SAMPLE_PERCENT;
 }

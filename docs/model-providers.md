@@ -781,7 +781,8 @@ so the Azure connection has an `authMethod`:
   lends one identity to every organization that selects it, so operators
   enable it only where that is intended, and
   `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` (a
-  comma-separated list of resource names) limits the resources it may serve:
+  comma-separated list of resource names, or `*` for every resource; required
+  at startup except in local access mode) limits the resources it may serve:
   saving a connection for another resource is a 422, and the runtime refuses
   an unlisted resource at use time, so removing a name takes effect on the
   next request. Startup fails if it is enabled without an identity (with the

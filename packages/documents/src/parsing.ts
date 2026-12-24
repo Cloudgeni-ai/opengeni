@@ -4,6 +4,7 @@ import {
   DEFAULT_DOCUMENT_CHUNK_SIZE,
   DEFAULT_DOCUMENT_PARSER,
 } from "./limits";
+import { decodeDocumentText } from "./text-decoding";
 import type { DocumentChunk, ParsedDocument } from "./types";
 
 export type DocumentParser = {
@@ -21,7 +22,7 @@ export class LiteParseDocumentParser implements DocumentParser {
 
   async parse(bytes: Uint8Array, file: FileAsset): Promise<ParsedDocument> {
     const text = isTextLike(file)
-      ? Buffer.from(bytes).toString("utf8")
+      ? decodeDocumentText(bytes, file.contentType)
       : await this.parseWithLiteParse(bytes);
     if (!text.trim()) {
       throw new Error(`Parsed document is empty: ${file.filename}`);
@@ -40,9 +41,15 @@ export class LiteParseDocumentParser implements DocumentParser {
     return await this.enqueueParse(async () => {
       const { LiteParse } = await import("@llamaindex/liteparse");
       const parser = new LiteParse({ ocrEnabled: true, numWorkers: 1, quiet: true });
-      const result = await parser.parse(Buffer.from(bytes));
-      const text = typeof result?.text === "string" ? result.text : "";
-      return text;
+      try {
+        const result = await parser.parse(Buffer.from(bytes));
+        return typeof result?.text === "string" ? result.text : "";
+      } catch (error) {
+        // Source code and configuration often arrive without a text type.
+        const plain = unsupportedFormat(error) ? plainText(bytes) : null;
+        if (plain === null) throw error;
+        return plain;
+      }
     });
   }
 
@@ -117,6 +124,19 @@ export function chunkText(
   }
   if (current) chunks.push(current);
   return chunks.map((chunk) => chunk.trim()).filter(Boolean);
+}
+
+function unsupportedFormat(error: unknown): boolean {
+  return error instanceof Error && error.message.includes("unsupported file format");
+}
+
+function plainText(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
 }
 
 function isTextLike(file: FileAsset): boolean {

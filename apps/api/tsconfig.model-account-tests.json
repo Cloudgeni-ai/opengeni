@@ -1,4 +1,0 @@
-{
-  "extends": "./tsconfig.json",
-  "include": ["test/model-account-choice-routes-postgres.test.ts"]
-}

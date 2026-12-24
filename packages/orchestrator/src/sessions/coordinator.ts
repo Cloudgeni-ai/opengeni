@@ -46,6 +46,7 @@ import {
   lostTurnActivityFailure,
 } from "../failure-codec";
 import type { OrchestratorNamedActivity } from "../activity-context";
+import { answerWithin, NoDatabaseAnswerError, settleWithin } from "./deadline";
 import type {
   AttachedTurn,
   SessionLoopHost,
@@ -297,6 +298,8 @@ export class PostgresSessionCoordinator {
   private started = false;
   private stopping = false;
   private lastError: { atMs: number; message: string } | null = null;
+  /** The last claim got no answer: unready until one answers again. */
+  private claimUnanswered: string | null = null;
   /**
    * The database clock minus this process's clock, from the last session row
    * read (claims and renewals return the database's now()). Loop time and
@@ -359,8 +362,8 @@ export class PostgresSessionCoordinator {
   }
 
   /**
-   * Readiness: started, not stopping, and no recent process-wide failure
-   * (claims, renewals, sweeps, the wake outbox). One session's failed run or
+   * Readiness: started, not stopping, no claim left unanswered, and no
+   * recent process-wide failure (claims, renewals, sweeps, the wake outbox). One session's failed run or
    * loop is logged and counted (`session_failed`) but does not make the
    * whole control worker unready.
    */
@@ -368,7 +371,7 @@ export class PostgresSessionCoordinator {
     const recentError =
       this.lastError && Date.now() - this.lastError.atMs < this.options.leaseMs
         ? this.lastError.message
-        : undefined;
+        : (this.claimUnanswered ?? undefined);
     return {
       ok: this.started && !this.stopping && recentError === undefined,
       activeLoops: this.loops.size,
@@ -619,15 +622,24 @@ export class PostgresSessionCoordinator {
           // Local lease deadlines use the monotonic clock.
           const requestedAtMs = performance.now();
           this.lastClaimAtMs = requestedAtMs;
-          const { rows, nextDueInMs } = await claimDueOrchestratorSessionsAndNext(this.db, {
-            taskQueue: this.taskQueue,
-            owner: this.owner,
-            leaseMs: this.options.leaseMs,
-            limit,
-            takeoverExpired,
-            // Past the next (jittered, at most 1.2x) poll: later ones are seen by it.
-            lookaheadMs: 2 * this.options.claimPollMs,
-          });
+          // Without a deadline, one lost reply would end all claims of this
+          // process. After a lease the answer is useless.
+          const { rows, nextDueInMs } = await answerWithin(
+            claimDueOrchestratorSessionsAndNext(this.db, {
+              taskQueue: this.taskQueue,
+              owner: this.owner,
+              leaseMs: this.options.leaseMs,
+              limit,
+              takeoverExpired,
+              // Past the next (jittered, at most 1.2x) poll: later ones are seen by it.
+              lookaheadMs: 2 * this.options.claimPollMs,
+            }),
+            this.options.leaseMs,
+            (late) => {
+              for (const row of late.rows) void this.abandonClaim(row);
+            },
+          );
+          this.claimUnanswered = null;
           this.dbHealthy();
           if (fromWake) {
             this.wakeClaimGapMs =
@@ -646,6 +658,8 @@ export class PostgresSessionCoordinator {
         } while (this.claimAgain && !this.stopping);
       } catch (error) {
         this.dbFailed("Postgres orchestrator claim failed", error, "claim_error");
+        if (error instanceof NoDatabaseAnswerError)
+          this.claimUnanswered = this.lastError?.message ?? error.message;
       } finally {
         this.claiming = null;
       }
@@ -695,18 +709,25 @@ export class PostgresSessionCoordinator {
     };
   }
 
+  /** Give a claimed session back without running it. */
+  private async abandonClaim(row: OrchestratorSessionRow, delayMs?: number): Promise<void> {
+    await abandonOrchestratorSessionLease(this.db, {
+      sessionId: row.sessionId,
+      epoch: row.epoch,
+      owner: this.owner,
+      ...(delayMs ? { delayMs } : {}),
+    }).catch(() => undefined);
+  }
+
   private async startLoop(
     row: OrchestratorSessionRow & { takeover?: boolean },
     leaseValidUntilMs: number,
   ): Promise<void> {
     this.observeDbClock(row);
+    // The claim pass waits for these calls, so they end with the lease.
+    const leaseLeftMs = () => Math.max(0, leaseValidUntilMs - performance.now());
     const abandon = (delayMs?: number) =>
-      abandonOrchestratorSessionLease(this.db, {
-        sessionId: row.sessionId,
-        epoch: row.epoch,
-        owner: this.owner,
-        ...(delayMs ? { delayMs } : {}),
-      }).catch(() => undefined);
+      settleWithin(this.abandonClaim(row, delayMs), leaseLeftMs());
     if (this.stopping) {
       await abandon();
       return;
@@ -723,7 +744,10 @@ export class PostgresSessionCoordinator {
     let attached: AttachedTurn | undefined;
     let attachedSettledAtMs: number | null = null;
     try {
-      const pending = await findUnprocessedOrchestratorTurnDispatch(this.db, row.sessionId);
+      const pending = await answerWithin(
+        findUnprocessedOrchestratorTurnDispatch(this.db, row.sessionId),
+        leaseLeftMs(),
+      );
       if (pending) {
         attached = attachedTurn(pending);
         attachedSettledAtMs = pending.finishedAtMs;
@@ -982,11 +1006,15 @@ export class PostgresSessionCoordinator {
       // Rows another transaction holds are skipped (busy), not waited on:
       // they keep their old database lease and local deadline and are
       // retried shortly; a loop that never gets through stops at its deadline.
-      const { renewed, busy } = await renewOrchestratorSessionLeases(this.db, {
-        owner: this.owner,
-        leaseMs: this.options.leaseMs,
-        sessions: loops.map((loop) => ({ sessionId: loop.sessionId, epoch: loop.epoch })),
-      });
+      // No answer for half a lease counts as failed, in time to retry.
+      const { renewed, busy } = await answerWithin(
+        renewOrchestratorSessionLeases(this.db, {
+          owner: this.owner,
+          leaseMs: this.options.leaseMs,
+          sessions: loops.map((loop) => ({ sessionId: loop.sessionId, epoch: loop.epoch })),
+        }),
+        Math.floor(this.options.leaseMs / 2),
+      );
       this.dbHealthy();
       const held = new Map(renewed.map((row) => [row.sessionId, row]));
       const skipped = new Set(busy);

@@ -130,7 +130,8 @@ export function createFileRecordingChunkStore(input: {
     async listRecordings() {
       const recordings: StoredRecording[] = [];
       for (const name of await fs.list(root)) {
-        const recording = await getRecording(name);
+        // One that can't be read now must not hold back the others.
+        const recording = await getRecording(name).catch(() => null);
         if (recording) recordings.push(recording);
       }
       return recordings;
@@ -167,10 +168,9 @@ export function createFileRecordingChunkStore(input: {
       }
     },
     async recover(options = {}) {
-      for (const recordingId of await fs.list(root)) {
-        if (options.skip?.(recordingId)) continue;
+      const recoverOne = async (recordingId: string) => {
         const recording = await getRecording(recordingId);
-        if (!recording) continue;
+        if (!recording) return;
         const folder = directory(recordingId);
         for (const name of await fs.list(folder)) {
           const part = PART.exec(name);
@@ -203,7 +203,14 @@ export function createFileRecordingChunkStore(input: {
           // updatedAt stays: resuming takes it as the time capture ended.
           await putRecording({ ...recording, chunkCounts: counts });
         }
+      };
+      const failures: unknown[] = [];
+      for (const recordingId of await fs.list(root)) {
+        if (options.skip?.(recordingId)) continue;
+        await recoverOne(recordingId).catch((error: unknown) => failures.push(error));
       }
+      // Reported once every other recording is saved.
+      if (failures.length > 0) throw failures[0];
     },
   };
 }

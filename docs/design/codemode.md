@@ -43,6 +43,13 @@ use:
 - `POST /v1/workspaces/:workspaceId/codemode/calls`
 - `GET /v1/workspaces/:workspaceId/codemode/calls/:operationId`
 
+The catalog holds every tool's schemas, often megabytes. A client that knows
+which tools it wants names them, `catalog?tool=docs.search`, repeated for more.
+The answer then has only the entries those names match, at any level of name
+resolution, with the whole catalog's digest, so every name resolves or fails as
+in the whole catalog. A name that matches nothing, or a tool's former name,
+gets the whole catalog.
+
 Every request revalidates the signed account/workspace/session/turn/attempt/
 generation tuple, the canonical session-authorization seam, the currently
 running attempt, and the catalog digest. Ordinary workspace or session bearers

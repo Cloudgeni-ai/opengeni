@@ -8,7 +8,7 @@ export function choiceRowClass(checked: boolean, clickable: boolean): string {
     "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-og-accent/40",
     clickable && "cursor-pointer",
     checked
-      ? "border-og-fg/70 bg-og-fg/[0.035] shadow-[inset_0_0_0_1px_var(--color-og-fg)]"
+      ? "border-og-fg/70 bg-og-fg/[0.035] shadow-[inset_0_0_0_1px_var(--og-color-fg)]"
       : "border-og-border hover:border-og-border-strong hover:bg-og-hover",
   );
 }

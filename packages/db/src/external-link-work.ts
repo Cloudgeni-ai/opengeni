@@ -1,5 +1,5 @@
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
-import { sql } from "drizzle-orm";
+import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { stableJson, type ScheduledTask } from "@opengeni/contracts";
 import { ExternalLinkWorkSnapshot } from "@opengeni/contracts/external-identities";
 import {
@@ -106,6 +106,26 @@ export async function getExternalLinkTurnAuthorizationInTransaction(
 ) {
   const snapshot = await getExternalLinkTurnSnapshotInTransaction(tx, scope, turnId);
   return authorizeExternalLinkTurnSnapshot(tx, snapshot);
+}
+
+/** A turn's frozen link snapshot as a column of a query that reads the turn, for
+ * `authorizeSelectedExternalLinkTurn`. Null for an ordinary turn. */
+export function externalLinkTurnSnapshotColumn(turn: {
+  accountId: SQLWrapper;
+  workspaceId: SQLWrapper;
+  id: SQLWrapper;
+}): SQL<unknown> {
+  return sql<unknown>`(select link.canonical_snapshot from external_link_turn_authorities link
+    where link.account_id = ${turn.accountId} and link.workspace_id = ${turn.workspaceId}
+      and link.turn_id = ${turn.id})`;
+}
+
+/** The live recheck of a snapshot read with `externalLinkTurnSnapshotColumn`. */
+export async function authorizeSelectedExternalLinkTurn(tx: Database, snapshot: unknown) {
+  return await authorizeExternalLinkTurnSnapshot(
+    tx,
+    snapshot === null ? null : ExternalLinkWorkSnapshot.parse(snapshot),
+  );
 }
 
 /** Whether a turn's frozen link snapshot is still live, read now. For a caller

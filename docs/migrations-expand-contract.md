@@ -393,6 +393,11 @@ and 1499 grants them; 1499 ships in the release after the one that contains 1487
 grants them; 2081 merges only once the pinned previous release and
 production contain 2036 (2050, which replaces the observing definer in place,
 keeps it withheld and shipped before).
+2174 created the list of agents' unused browsers withheld, with the same
+caller check: until a later migration grants it, the browser clean-up removes
+nothing, also where it is turned on. That migration must first mark every
+browser created before it as a person's, because processes of the release before
+2174 did not record a person's use while 2174 rolled out.
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 
@@ -490,9 +495,10 @@ steps (drain, roles, image pinning) in `docs/deployment.md` or a note under
 
 `RETIRING_FEATURE_TABLES` in `packages/db/src/runtime-posture.ts` is the explicit
 release-N inventory for the removed Variable Sets, subscription pools, first
-automation API, PR Review and resumable-transcription features, and for
+automation API, PR Review and resumable-transcription features, for
 migration 2011's GitHub webhook delivery state (`github_webhook_delivery_states`,
-replaced by 2023). (The agents
+replaced by 2023), and for the first Knowledge store (`scopedKnowledge`, unread
+since 2152). (The agents
 legacy drop removed `bot_templates` and `slack_agents`, and with them their
 `agentsLegacy` entry.) Readiness permits
 those tables to be absent but retains their exact ownership, grants and RLS

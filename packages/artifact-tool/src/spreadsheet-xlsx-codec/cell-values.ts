@@ -13,8 +13,17 @@ export function formulaResultForExcel(
   return value;
 }
 
+/** Characters a plain XML text node loses, and text that already reads as an escape. */
+// eslint-disable-next-line no-control-regex
+const ESCAPED_CELL_TEXT = /[\u0000-\u0008\u000b-\u001f\u007f\ufffe\uffff]|_(?=x[0-9A-Fa-f]{4}_)/g;
+
+/** Writes text the way Excel does: `_xHHHH_` for characters XML cannot carry. */
 export function exportCellValue(value: CellValue): ExcelJS.CellValue {
-  return value;
+  if (typeof value !== "string") return value;
+  return value.replace(
+    ESCAPED_CELL_TEXT,
+    (character) => `_x${character.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}_`,
+  );
 }
 
 export function normalizeFormula(formula: string): string {
