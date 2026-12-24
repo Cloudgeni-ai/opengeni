@@ -37,7 +37,7 @@ import {
   projectNativePresentation,
 } from "./materializer-presentation";
 import { NativeSpreadsheetSession } from "./native";
-import { SpreadsheetXlsxCodec } from "./spreadsheet-xlsx-codec";
+import { importExportedXlsx, SpreadsheetXlsxCodec } from "./spreadsheet-xlsx-codec";
 import { Workbook, type SerializedWorkbook } from "./spreadsheet";
 import { serializeCellValue } from "./spreadsheet/cell-values";
 import { loadConfiguredArtifactKernelRuntime } from "./runtime-development";
@@ -401,9 +401,7 @@ async function semanticHashForOutput(
 ): Promise<string> {
   switch (format) {
     case "xlsx":
-      return semanticHashForWorkbook(
-        await SpreadsheetXlsxCodec.importXlsx(output, { unsupportedContent: "error" }),
-      );
+      return semanticHashForWorkbook(await importExportedXlsx(output));
     case "docx":
       return await docxSemanticHash(output);
     case "pptx":

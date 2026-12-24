@@ -40,6 +40,17 @@ export const DEFAULT_XLSX_IMPORT_LIMITS: SpreadsheetXlsxImportLimits = Object.fr
   imagePixels: 67_108_864,
 });
 
+/**
+ * For reading back a file our own exporter wrote. It names more attributes per
+ * row than most source files do, so an imported sheet at the limit above needs
+ * more room on the way out. Uploaded files never get these limits.
+ */
+export const EXPORTED_XLSX_LIMITS: SpreadsheetXlsxImportLimits = Object.freeze({
+  ...DEFAULT_XLSX_IMPORT_LIMITS,
+  xmlAttributesPerPart: 2_000_000,
+  xmlAttributes: 2_000_000,
+});
+
 export function validateImportOptions(options: SpreadsheetXlsxImportOptions): void {
   assertPlainDataRecord(options, new Set(["unsupportedContent", "limits"]), "XLSX import options");
   if (
