@@ -363,9 +363,9 @@ describe("tool search", () => {
     expect(offered()).toEqual([[], ["first", "also"], ["second"]]);
   });
 
-  test("may replace a tool that another search found", async () => {
+  test("may replace a tool that an earlier search of the same response found", async () => {
     const { agent, model, offered } = agentThatSearches(
-      [[search("s1")], [search("s2")], [functionCall("found", {}, "c1")]],
+      [[search("s1"), search("s2")], [functionCall("found", {}, "c1")]],
       (n) => [testTool("found", () => `ran number ${n}`)],
     );
 
