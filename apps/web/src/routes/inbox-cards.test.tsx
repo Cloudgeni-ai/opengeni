@@ -149,6 +149,12 @@ const button = (label: string) =>
       (each.getAttribute("aria-label") ?? each.textContent?.trim()) === label,
   );
 
+/** Opens the answer; shows the words begun on the card, if any. */
+const writeButton = () =>
+  [...document.querySelectorAll<HTMLButtonElement>("[data-write]")].find(
+    (each) => !each.closest("[inert]"),
+  )!;
+
 const key = (name: string, target: EventTarget = document.body, held: KeyboardEventInit = {}) =>
   actRun(() => {
     target.dispatchEvent(
@@ -451,7 +457,7 @@ test("a card says which choice is suggested, and one that suggests none waits fo
 test("writing an answer never presses a key of the stack; Enter sends it and Esc keeps it", async () => {
   const view = await open();
   try {
-    await actRun(() => button("Say what you want")!.click());
+    await actRun(() => writeButton().click());
     expect(document.activeElement).toBe(input());
     await write("Wait until Monday");
     for (const name of ["ArrowRight", "l", "u", "j", "1"]) await key(name, input());
@@ -460,7 +466,7 @@ test("writing an answer never presses a key of the stack; Enter sends it and Esc
     expect(document.querySelector("textarea")).toBeNull();
     // The keyboard stays on the card.
     expect(document.activeElement?.getAttribute("data-mode")).toBe("current");
-    await actRun(() => button("Say what you want")!.click());
+    await actRun(() => writeButton().click());
     expect(input().value).toBe("Wait until Monday");
     await key("Enter", input());
     expect(current()).toBe(USAGE);
@@ -492,7 +498,7 @@ test("a key counts once, by itself, and only for the stack", async () => {
     await key("ArrowRight", document.body, { repeat: true });
     expect(current()).toBe(USAGE);
     // A "u" in an answer is a letter, also while the last answer can be undone.
-    await actRun(() => button("Say what you want")!.click());
+    await actRun(() => writeButton().click());
     await key("u", input());
     expect(current()).toBe(USAGE);
     expect(button("Undo")).toBeDefined();
@@ -520,7 +526,7 @@ test("keys leave the cards alone under an open list", async () => {
 test("a panel stays with its card when the agent takes that card back", async () => {
   const view = await open();
   try {
-    await actRun(() => button("Say what you want")!.click());
+    await actRun(() => writeButton().click());
     expect(input()).not.toBeNull();
     await view.change("merge", { state: "withdrawn" });
     expect(current()).toBe(USAGE);
@@ -561,7 +567,7 @@ test("the keyboard stays where the person went when the time to undo is over", a
     await key("ArrowRight");
     await actRun(() => button("Undo")!.focus());
     // On to the next card's answer, which they are writing when Undo goes.
-    await actRun(() => button("Say what you want")!.click());
+    await actRun(() => writeButton().click());
     expect(document.activeElement).toBe(input());
     await leavePage();
     expect(button("Undo")).toBeUndefined();
@@ -574,19 +580,22 @@ test("the keyboard stays where the person went when the time to undo is over", a
 test("words that were begun are still there after Later, a button and Undo", async () => {
   const view = await open();
   const begun = async () => {
-    await actRun(() => button("Say what you want")!.click());
+    await actRun(() => writeButton().click());
     const { value } = input();
     await key("Escape", input());
     return value;
   };
   try {
-    await actRun(() => button("Say what you want")!.click());
+    await actRun(() => writeButton().click());
     await write("Not before Mon");
     await key("Escape", input());
     await key("ArrowRight");
     expect(current()).toBe(USAGE);
     expect(await begun()).toBe("");
+    expect(writeButton().textContent).toBe("Say what you want");
     await key("u");
+    // The card shows them before it is opened, so nobody writes them again.
+    expect(writeButton().textContent).toBe("Say what you want: Not before Mon");
     expect(await begun()).toBe("Not before Mon");
     await key("ArrowLeft");
     await key("u");

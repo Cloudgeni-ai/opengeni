@@ -105,12 +105,13 @@ export function DecisionCardFooter(props: DecisionCardFooterProps) {
 /** Characters of a label that fit on one line of a half-width button on a phone. */
 const HALF_FITS = 16;
 
-function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterProps) {
+function Buttons({ card, choiceId, onMove, onPanel, text, voice }: DecisionCardFooterProps) {
   const t = useOpenGeniText();
   const { wide } = useDecisionDeckHost();
   const act = useAct();
   const yes = decisionCardYes(card, choiceId, t);
   const no = decisionCardNo(card);
+  const begun = text.trim();
   // Halves while both labels fit in one; a longer one takes the room it needs.
   const long = !wide && Math.max(yes.label.length, no?.label.length ?? 0) > HALF_FITS;
   const half = cn(act, "grow", long ? "basis-auto" : "basis-[calc(50%-5px)]");
@@ -150,11 +151,20 @@ function Buttons({ card, choiceId, onMove, onPanel, voice }: DecisionCardFooterP
             data-write
             onClick={() => onPanel("write")}
             className={cn(
-              "min-w-0 flex-1 cursor-text truncate rounded-full pr-2 pl-[18px] text-left text-[15px] leading-5 text-og-fg-muted",
+              "min-w-0 flex-1 cursor-text truncate rounded-full pr-2 pl-[18px] text-left text-[15px] leading-5",
+              begun ? "text-og-fg" : "text-og-fg-muted",
               wide ? "min-h-11" : "min-h-12",
             )}
           >
-            {t("decisionCards.sayWhatYouWant")}
+            {/* Words begun and not sent stay in sight, so nobody thinks they are gone. */}
+            {begun ? (
+              <>
+                <span className="sr-only">{t("decisionCards.sayWhatYouWant")}: </span>
+                {begun}
+              </>
+            ) : (
+              t("decisionCards.sayWhatYouWant")
+            )}
           </button>
           {voice ? (
             <button

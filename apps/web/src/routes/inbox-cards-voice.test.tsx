@@ -66,6 +66,16 @@ const press = async (label: string) => {
   await actRun(() => button(label)!.click());
 };
 
+/** Opens the answer, also while its button shows the words begun on the card. */
+const openWords = async () => {
+  const opener = () =>
+    [...document.querySelectorAll<HTMLButtonElement>("[data-write]")].find(
+      (each) => !each.closest("[inert]"),
+    );
+  await until(() => opener() !== undefined);
+  await actRun(() => opener()!.click());
+};
+
 const key = (name: string, target: EventTarget = document.body) =>
   actRun(() => {
     target.dispatchEvent(
@@ -161,7 +171,7 @@ test("a spoken answer goes out with its recording, also after Undo", async () =>
     await press("Undo");
     await until(() => current() === MERGE);
     expect(view.answers).toEqual([]);
-    await press("Say what you want");
+    await openWords();
     expect(input().value).toBe("hello voice");
     await key("Enter", input());
     await leavePage();
@@ -208,7 +218,7 @@ test("spoken words left on a card keep their recording through Later and Undo", 
     await press("Undo");
     await key("ArrowRight");
     await press("Undo");
-    await press("Say what you want");
+    await openWords();
     expect(input().value).toBe("hello voice");
     await key("Enter", input());
     await leavePage();
@@ -231,7 +241,7 @@ test("words spoken to a card the agent changed meanwhile stay on it, unsent", as
     await pass(400);
     expect(view.answers).toEqual([]);
     // Read again and sent, they answer the card as it is now.
-    if (!input()) await press("Say what you want");
+    if (!input()) await openWords();
     expect(input().value).toBe("hello voice");
     await key("Enter", input());
     await leavePage();
@@ -285,7 +295,7 @@ test("a recording whose words were erased doesn't go along with other words", as
     await press("Send");
     await until(() => current() !== MERGE);
     await press("Undo");
-    await press("Say what you want");
+    await openWords();
     expect(input().value).toBe("hello voice");
     await write("");
     await write("Not before Monday");
