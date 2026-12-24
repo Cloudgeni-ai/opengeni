@@ -270,7 +270,14 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         fail("unsupported", "Phones record the microphone; there is nothing else to record.");
         return;
       }
-      emit({ state: "starting", error: null, upload: null, elapsedMilliseconds: 0 });
+      emit({
+        state: "starting",
+        // Discarding while this one starts must not reach the previous recording.
+        recordingId: null,
+        error: null,
+        upload: null,
+        elapsedMilliseconds: 0,
+      });
       await ending;
       ending = null;
       // The failed capture's last write may have reported its own error.
@@ -455,7 +462,7 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       // A failed capture has ended already, and another recorder may have started
       // since or be opening the microphone right now: that one goes on.
       const active = native.activeRecordingId();
-      if (active === recordingId || (!active && !ended))
+      if ((active && active === recordingId) || (!active && !ended))
         await native.cancel().catch(() => undefined);
       await writes;
       if (recordingId) await uploader.discard(recordingId);

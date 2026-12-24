@@ -13,8 +13,8 @@ import {
   unsentMeetingPhotos,
 } from "@opengeni/react-native/recordings";
 
-/** What an account still has only on this phone. */
-type Unsent = { recordings: number; photos: number };
+/** What an account still has only on this phone; `photos` is null when they can't be counted. */
+type Unsent = { recordings: number; photos: number | null };
 
 function question({ recordings, photos }: Unsent): [title: string, message: string] {
   if (photos === 0) {
@@ -23,6 +23,12 @@ function question({ recordings, photos }: Unsent): [title: string, message: stri
       recordings === 1
         ? "A recording on this device hasn't finished uploading. Signing out now deletes it."
         : "Recordings on this device haven't finished uploading. Signing out now deletes them.",
+    ];
+  }
+  if (photos === null && recordings === 0) {
+    return [
+      "Photos may not have been uploaded",
+      "Meeting photos on this device can't be checked right now. Signing out now deletes any that haven't been uploaded.",
     ];
   }
   if (recordings === 0) {
@@ -59,12 +65,12 @@ export function askAboutUnsent(unsent: Unsent): Promise<SignOutRecordingsChoice>
   });
 }
 
-function photosOf(accountId: string): number {
+function photosOf(accountId: string): number | null {
   try {
     return unsentMeetingPhotos(accountId);
   } catch {
-    // The folder can't be read; signing out goes on, as for recordings.
-    return 0;
+    // The folder can't be read right now, so there may be some.
+    return null;
   }
 }
 

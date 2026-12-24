@@ -599,6 +599,20 @@ describe("native recorder", () => {
     expect(await store.getRecording(RECORDING)).toBeNull();
   });
 
+  test("discarding while the next recording starts keeps the previous one", async () => {
+    const { store } = await storeIn();
+    const fake = fakeNative((id) => store.directory(id));
+    const recorder = recorderWith(fake, store);
+    await recorder.start();
+    await fake.writeChunk();
+    fake.emitError({ recordingId: RECORDING, code: "capture_failed", message: "No input" });
+    const starting = recorder.start();
+    await recorder.discard();
+    expect(await store.getRecording(RECORDING)).not.toBeNull();
+    await starting;
+    await recorder.discard();
+  });
+
   test("a capture that fails while it resumes stays failed", async () => {
     const { store } = await storeIn();
     const fake = fakeNative((id) => store.directory(id));

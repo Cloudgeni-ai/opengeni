@@ -573,7 +573,12 @@ describe("signing out while the list can't be saved", () => {
 
   test("an account that only lost its credential is still listed, to sign in again", () => {
     const ann = signIn(open(), "ann");
-    rmSync(join(directory, "credentials", `${ann.id}.bin`));
+    const credential = join(directory, "credentials", `${ann.id}.bin`);
+    // Older versions could leave an empty file when the power went out.
+    writeFileSync(credential, "");
+    expect(ids(open())).toEqual([ann.id]);
+    expect(open().token(ann.id)).toBeNull();
+    rmSync(credential);
     expect(ids(open())).toEqual([ann.id]);
   });
 });

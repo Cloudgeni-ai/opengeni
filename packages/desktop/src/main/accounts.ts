@@ -291,9 +291,9 @@ export class AccountStore {
       try {
         this.writeSignIns();
       } catch (caught) {
-        // The list still has the account. An empty credential says it was removed.
+        // The list still has the account, so a note next to its credential says it was removed.
         try {
-          writeFileSync(this.tokenPath(id), "", { mode: 0o600 });
+          writeFileSync(this.removedPath(id), "", { mode: 0o600 });
         } catch {
           // Then it is listed again after a restart, without its credential.
         }
@@ -321,6 +321,10 @@ export class AccountStore {
   private tokenPath(id: string): string {
     if (!/^[A-Za-z0-9-]{1,64}$/u.test(id)) throw new Error("Invalid account id");
     return join(this.directory, TOKENS_DIR, `${id}.bin`);
+  }
+
+  private removedPath(id: string): string {
+    return this.tokenPath(id).replace(/\.bin$/u, ".removed");
   }
 
   /** The accounts in one of the store's files; null when it is missing or can't be read. */
@@ -389,7 +393,7 @@ export class AccountStore {
   /** Removed while the list couldn't be saved (see `remove`). */
   private wasRemoved(id: string): boolean {
     try {
-      return statSync(this.tokenPath(id)).size === 0;
+      return existsSync(this.removedPath(id));
     } catch {
       return false;
     }
@@ -442,9 +446,9 @@ export class AccountStore {
     this.backUp();
     for (const id of this.removed) {
       try {
-        rmSync(this.tokenPath(id), { force: true });
+        rmSync(this.removedPath(id), { force: true });
       } catch {
-        // An empty file is left behind.
+        // The note is left behind; nothing lists the account any more.
       }
     }
     this.removed.clear();

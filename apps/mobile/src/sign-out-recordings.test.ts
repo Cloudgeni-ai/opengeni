@@ -82,10 +82,24 @@ test("recordings alone keep their question", async () => {
   expect(alerts.map((alert) => alert.title)).toEqual(["Recordings are still uploading"]);
 });
 
-test("nothing is asked when the account itself is deleted, or its photos can't be read", async () => {
+test("photos that can't be counted are asked about too", async () => {
+  photos = -1;
+  expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(false);
+  answer = "Discard and sign out";
+  expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(true);
+  await record("rec");
+  expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(true);
+  expect(alerts.map((alert) => alert.title)).toEqual([
+    "Photos may not have been uploaded",
+    "Photos may not have been uploaded",
+    "Recordings and photos haven't been uploaded",
+  ]);
+});
+
+test("nothing is asked when the account itself is deleted", async () => {
   photos = 1;
   expect(await prepareAccountRecordingsForSignOut("work", false)).toBe(true);
   photos = -1;
-  expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(true);
+  expect(await prepareAccountRecordingsForSignOut("work", false)).toBe(true);
   expect(alerts).toEqual([]);
 });

@@ -264,3 +264,154 @@ describe("a recording that can't stop cleanly", () => {
     expect(recorder.snapshot.error).toBeNull();
   });
 });
+
+/** Waits of five seconds and more pass at once. */
+function shortenWaits() {
+  const real = globalThis.setTimeout;
+  replace(globalThis, "setTimeout", ((work: () => void, milliseconds?: number) =>
+    real(work, (milliseconds ?? 0) >= 5_000 ? 30 : milliseconds)) as typeof setTimeout);
+}
+
+describe("a recording this device can't save", () => {
+  test("ends, lets the microphone go and uploads what was saved", async () => {
+    let full = false;
+    const saved: RecordingChunk[] = [];
+    const finished: string[] = [];
+    const { uploader, discarded } = fakeUploader({
+      addChunk: async (chunk: RecordingChunk) => {
+        if (full) throw new Error("The storage is full");
+        saved.push(chunk);
+      },
+      finish: async (recordingId: string) => {
+        finished.push(recordingId);
+        return { recordingId, failed: null } as unknown as RecordingUploadStatus;
+      },
+    });
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    const recordingId = recorder.snapshot.recordingId!;
+    FakeMediaRecorder.instances[0]!.slice();
+    await tick();
+    full = true;
+    FakeMediaRecorder.instances[0]!.slice();
+    await tick(5);
+    // There is room again before the last chunk: saving it would leave a gap.
+    full = false;
+    await tick(40);
+    expect(recorder.snapshot).toMatchObject({
+      state: "failed",
+      recordingId,
+      error: { code: "capture_failed", message: "The storage is full" },
+    });
+    expect(FakeMediaRecorder.instances[0]!.state).toBe("inactive");
+    expect(opened[0]!.stopped).toBe(true);
+    expect(saved.map((chunk) => chunk.chunkNumber)).toEqual([0]);
+    expect(finished).toEqual([recordingId]);
+    expect(discarded).toEqual([]);
+
+    await recorder.start();
+    expect(recorder.snapshot).toMatchObject({ state: "recording", error: null });
+    await recorder.stop();
+  });
+
+  test("lets the microphone go when saving never ends, and finishes it if it does", async () => {
+    shortenWaits();
+    let saved!: () => void;
+    const slow = new Promise<void>((done) => (saved = done));
+    const finished: string[] = [];
+    const { uploader, discarded } = fakeUploader({
+      addChunk: () => slow,
+      finish: async (recordingId: string) => {
+        finished.push(recordingId);
+        return { recordingId, failed: null } as unknown as RecordingUploadStatus;
+      },
+    });
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    const recordingId = recorder.snapshot.recordingId!;
+    await recorder.stop();
+    expect(recorder.snapshot).toMatchObject({
+      state: "failed",
+      error: { code: "capture_failed" },
+    });
+    expect(opened[0]!.stopped).toBe(true);
+    // Finished only with everything it captured.
+    expect(finished).toEqual([]);
+    saved();
+    await tick();
+    expect(finished).toEqual([recordingId]);
+    expect(discarded).toEqual([]);
+  });
+
+  test("doesn't start when storing it never ends, and keeps nothing if it does", async () => {
+    shortenWaits();
+    let stored!: () => void;
+    const slow = new Promise<void>((done) => (stored = done));
+    const { uploader, discarded } = fakeUploader({ begin: () => slow });
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    expect(recorder.snapshot).toMatchObject({
+      state: "failed",
+      recordingId: null,
+      error: { code: "capture_failed" },
+    });
+    expect(opened[0]!.stopped).toBe(true);
+    expect(discarded).toEqual([]);
+    stored();
+    await tick();
+    expect(discarded).toHaveLength(1);
+  });
+});
+
+describe("a recorder used again", () => {
+  test("an old stop leaves the next recording alone", async () => {
+    shortenWaits();
+    const { uploader } = fakeUploader();
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    FakeMediaRecorder.instances[0]!.stopping = "silent";
+    const stopping = recorder.stop();
+    await recorder.discard();
+    await recorder.start();
+    const recordingId = recorder.snapshot.recordingId;
+    expect(await stopping).toBeNull();
+    expect(recorder.snapshot).toMatchObject({ state: "recording", recordingId });
+    expect(opened.map((track) => track.stopped)).toEqual([true, false]);
+    await recorder.stop();
+  });
+
+  test("an old stop still uploading leaves the next recording alone", async () => {
+    let uploaded!: () => void;
+    const slow = new Promise<void>((done) => (uploaded = done));
+    const { uploader } = fakeUploader({
+      finish: async (recordingId: string) => {
+        await slow;
+        return { recordingId, failed: null } as unknown as RecordingUploadStatus;
+      },
+    });
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    const stopping = recorder.stop();
+    await tick(40);
+    await recorder.discard();
+    await recorder.start();
+    uploaded();
+    await stopping;
+    expect(recorder.snapshot.state).toBe("recording");
+    await recorder.discard();
+  });
+
+  test("discarding while the next one starts keeps the previous recording", async () => {
+    const { uploader, discarded } = fakeUploader();
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    await recorder.stop();
+    holdPrompt = true;
+    const starting = recorder.start();
+    await tick();
+    await recorder.discard();
+    answerPrompt!();
+    await starting;
+    expect(discarded).toEqual([]);
+  });
+});
