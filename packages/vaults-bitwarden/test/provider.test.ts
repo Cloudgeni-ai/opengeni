@@ -930,6 +930,58 @@ describe("Bitwarden adapter beyond the contract", () => {
     }
   });
 
+  test("a built-in field added again keeps its place whatever kind is sent", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    for (const label of [null, "Username", "notes"]) {
+      const id = fake.addCipher({
+        ...fake.login("Door", { username: "me", password: "old" }),
+        notes: encryptString("old note", fake.userKey),
+        fields:
+          label === null
+            ? []
+            : [
+                {
+                  name: encryptString(label, fake.userKey),
+                  value: encryptString("own", fake.userKey),
+                  type: 0,
+                  linkedId: null,
+                },
+              ],
+      });
+      const listed = async () =>
+        (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+          (item) => item.externalItemId === id,
+        )!.fields;
+      const before = await listed();
+      for (const [externalFieldId, kind, sent] of [
+        ["login.username", "concealed"],
+        ["login.password", "text"],
+        ["notes", "concealed"],
+        // The mirror can know it by another number than this read.
+        ["notes", "concealed", "notes (3)"],
+      ] as const) {
+        const own = before.find((field) => field.externalFieldId === externalFieldId)!;
+        const name = sent ?? own.name;
+        await provider.writeItem(context(), PERSONAL_VAULT_ID, {
+          externalItemId: id,
+          name: "Door",
+          type: "login",
+          websites: [],
+          fields: [
+            { name, kind, value: `new ${name}` },
+            { externalFieldId, name, kind: own.kind, remove: true },
+          ],
+        });
+        expect(await listed()).toEqual(before);
+        const [stored] = await provider.readFields(context(), PERSONAL_VAULT_ID, id, [
+          externalFieldId,
+        ]);
+        expect(JSON.stringify(stored!.material)).toContain(`new ${name}`);
+      }
+    }
+  });
+
   test("the last of several changes to one field decides its name and value", async () => {
     const fake = await FakeBitwarden.create();
     const { provider } = await connect(fake);

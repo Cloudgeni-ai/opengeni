@@ -836,10 +836,24 @@ export function updateRequest(
     if (freed !== undefined) names.delete(nameKey(freed));
   };
 
-  // New fields go last, when every name this write frees is free.
+  // The built-in fields and notes this write removes, by the names given for
+  // them. A new field of that name goes back in the same place, whatever its kind.
+  const freedPlaces = new Map<string, (value: string) => void>();
+  const removedNames = new Set(
+    write.fields
+      .filter((field) => field.externalFieldId !== undefined && field.remove)
+      .map((field) => nameKey(field.name)),
+  );
+  type Change = ProviderWriteItem["fields"][number];
+  const isAdded = (field: Change) => field.externalFieldId === undefined;
+  const returns = (field: Change) => removedNames.has(nameKey(field.name));
+
+  // New fields go last, when every name this write frees is free; those that
+  // take back such a name go before the others.
   const changes = [
-    ...write.fields.filter((field) => field.externalFieldId !== undefined),
-    ...write.fields.filter((field) => field.externalFieldId === undefined),
+    ...write.fields.filter((field) => !isAdded(field)),
+    ...write.fields.filter((field) => isAdded(field) && returns(field)),
+    ...write.fields.filter((field) => isAdded(field) && !returns(field)),
   ];
   for (const field of changes) {
     const id = field.externalFieldId;
@@ -847,6 +861,13 @@ export function updateRequest(
     if (field.kind === "file" || id?.startsWith(ATTACHMENT_FIELD_PREFIX)) continue;
     if (id === undefined) {
       const wanted = nameKey(field.name);
+      const refill = freedPlaces.get(wanted);
+      if (refill) {
+        freedPlaces.delete(wanted);
+        names.add(wanted);
+        refill(field.value ?? "");
+        continue;
+      }
       if (names.has(wanted)) {
         throw new WriteRefused(
           "provider_conflict",
@@ -898,6 +919,7 @@ export function updateRequest(
       if (field.remove) {
         setSlot(slot, null);
         freeName(id);
+        freedPlaces.set(nameKey(field.name), (value) => setSlot(slot, value));
       } else if (field.value !== undefined) setSlot(slot, field.value);
       continue;
     }
@@ -905,6 +927,9 @@ export function updateRequest(
       if (field.remove) {
         notes = null;
         freeName(id);
+        freedPlaces.set(nameKey(field.name), (value) => {
+          notes = encryptString(value, key);
+        });
       } else if (field.value !== undefined) notes = encryptString(field.value, key);
       continue;
     }

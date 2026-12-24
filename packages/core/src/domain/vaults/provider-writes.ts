@@ -267,7 +267,10 @@ function planFieldWrites(
         { field: input.name, vaultId: vault.id },
       );
     }
-    const kind: VaultFieldKind = input.kind ?? current?.kind ?? defaultKind(type, input.name);
+    // A new field under a name this save frees keeps the kind that name had.
+    const freedKind = !creating && named && named.kind !== "file" ? named.kind : undefined;
+    const kind: VaultFieldKind =
+      input.kind ?? current?.kind ?? freedKind ?? defaultKind(type, input.name);
     const base: ProviderWriteField = {
       ...(current?.providerFieldRef ? { externalFieldId: current.providerFieldRef } : {}),
       // A removal names the field as the mirror does, whatever the caller sent.

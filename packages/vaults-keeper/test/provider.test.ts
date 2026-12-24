@@ -1030,6 +1030,31 @@ describe("writes", () => {
     ]);
   });
 
+  test("record notes added again under their mirrored number go back in place", async () => {
+    const { fake, provider, rw, login } = await world();
+    fake.records.get(login)!.data.notes = "old note";
+    const listed = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === login,
+    )!;
+    const { externalFieldId } = listed.fields.find((field) => field.name === "notes")!;
+    // The mirror still calls them "notes (2)": a custom field "notes" was deleted.
+    await provider.writeItem(ctx(), rw, {
+      externalItemId: login,
+      name: "Test Login",
+      type: "login",
+      websites: listed.websites,
+      fields: [
+        { externalFieldId, name: "notes (2)", kind: "text", remove: true },
+        { name: "Notes (2)", kind: "concealed", value: "new note" },
+      ],
+    });
+    expect(fake.records.get(login)!.data.notes).toBe("new note");
+    const after = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === login,
+    )!;
+    expect(after.fields).toEqual(listed.fields);
+  });
+
   test("removing one field twice leaves the fields after it", async () => {
     const { fake, provider, rw, login } = await world();
     const custom = fake.records.get(login)!.data.custom as Array<Record<string, unknown>>;

@@ -778,6 +778,11 @@ function setEntryValue(
   entry.value = [field.kind === "totp" ? totpValue(field, title) : textValue(field)];
 }
 
+/** A custom field that is one entry of its own; removing it removes the entry. */
+function isWholeCustomEntry(source: MappedSource): boolean {
+  return source.kind === "field" && source.list === "custom" && !source.prop;
+}
+
 /**
  * Applies a field patch to a fetched record in place. Untouched fields are
  * preserved; custom fields can be removed, standard fields are emptied.
@@ -811,9 +816,20 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   ];
   for (const field of changes) {
     const standard = standardVaultFieldName(item.type, field.name);
+    const reused = field.externalFieldId ? undefined : removedAs.get(nameKey(field.name));
+    // A removed standard field or notes keep their place, so a new field with
+    // the name the mirror gave them goes back there.
+    const refilled =
+      reused === undefined || changedById.get(reused) !== true
+        ? undefined
+        : mapped.find(
+            (candidate) =>
+              candidate.externalFieldId === reused && !isWholeCustomEntry(candidate.source),
+          );
     const target = field.externalFieldId
       ? mapped.find((candidate) => candidate.externalFieldId === field.externalFieldId)
-      : (mapped.find((candidate) => nameKey(candidate.name) === nameKey(field.name)) ??
+      : (refilled ??
+        mapped.find((candidate) => nameKey(candidate.name) === nameKey(field.name)) ??
         (standard
           ? mapped.find((candidate) => nameKey(candidate.name) === nameKey(standard))
           : undefined));
@@ -823,7 +839,6 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
         `The Keeper record has no field ${field.externalFieldId}`,
       );
     }
-    const reused = field.externalFieldId ? undefined : removedAs.get(nameKey(field.name));
     if (reused !== undefined && reused !== target?.externalFieldId) {
       throw new VaultProviderError(
         "provider_conflict",
@@ -839,8 +854,7 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
     if (source.kind === "file") unavailable("Keeper files cannot be changed from here");
     // Removing a custom field takes its whole entry, so nothing can go in it.
     const emptied =
-      changedById.get(target.externalFieldId) === true &&
-      !(source.kind === "field" && source.list === "custom" && !source.prop);
+      changedById.get(target.externalFieldId) === true && !isWholeCustomEntry(source);
     if (
       !field.externalFieldId &&
       !emptied &&

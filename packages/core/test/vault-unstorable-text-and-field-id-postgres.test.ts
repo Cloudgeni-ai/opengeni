@@ -387,5 +387,24 @@ test.each(["opengeni", "host"])(
         { name: "a", value: "new" },
       ]),
     ).toEqual({ values: untouched, code: "vault_name_conflict" });
+
+    // In a connected vault a field removed and added again keeps its kind when none is sent.
+    if (source === "host") {
+      const item = await service.createItem(actor, grant.workspaceId, vault.id, {
+        name: "Kinds",
+        type: "login",
+        websites: [],
+        fields: [{ name: "site", kind: "text", value: "old" }],
+      } as Parameters<typeof service.createItem>[3]);
+      const saved = await service.updateItem(actor, grant.workspaceId, item.id, {
+        expectedGeneration: item.generation,
+        fields: [
+          { fieldId: item.fields[0]!.id, name: "site", remove: true },
+          { name: "site", value: "new" },
+        ],
+      });
+      expect(saved.fields.map(({ name, kind }) => [name, kind])).toEqual([["site", "text"]]);
+      expect(await read(resolver, "Team/Kinds/site")).toBe("new");
+    }
   },
 );
