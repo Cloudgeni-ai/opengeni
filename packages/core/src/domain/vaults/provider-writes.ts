@@ -27,6 +27,7 @@ import {
   type VaultProviderContext,
   type VaultProviderRegistry,
 } from "@opengeni/vaults";
+import { matchFieldChanges } from "./field-changes";
 import {
   intersectProviderOperations,
   providerOperationsForMode,
@@ -235,10 +236,10 @@ function planFieldWrites(
   fields: readonly ProviderFieldChange[],
   existing: readonly VaultFieldRow[],
 ): PlannedField[] {
-  return fields.map((input) => {
+  return matchFieldChanges(fields, existing).map(({ input, current: matched }) => {
     const named = existing.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
     const byId = !creating && input.fieldId !== undefined;
-    const current = byId ? existing.find((field) => field.id === input.fieldId) : named;
+    const current = byId && matched?.id !== input.fieldId ? undefined : matched;
     // An id names the field to change; its name never picks another one.
     if (byId && !current) {
       throw new VaultError(

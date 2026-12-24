@@ -85,6 +85,7 @@ import {
   type VaultDbContext,
   type VaultFieldCiphertext,
   type VaultFieldWrite,
+  type VaultFieldRow,
   type VaultItemRow,
   type VaultItemWrite,
   type VaultRow,
@@ -102,6 +103,7 @@ import {
   vaultItemReferences,
   type VaultCallerAuthority,
 } from "./mapping";
+import { matchFieldChanges } from "./field-changes";
 import { vaultErrorCodeForProvider } from "./provider-registry";
 import { noteSecretReferencesSavedSinceItemCreated } from "./saved-references";
 import {
@@ -364,17 +366,11 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
   /** Encrypt one field input into the routine's write shape. */
   async function fieldWrite(
     input: FieldSource,
-    existing: VaultItemRow | null,
+    current: VaultFieldRow | undefined,
     type: VaultItemType,
     resolveReference: (raw: string) => Promise<string>,
     generated: string[],
   ): Promise<VaultFieldWrite> {
-    // The id decides; a field that merely has the name is another one.
-    const current =
-      (input.fieldId !== undefined
-        ? existing?.fields.find((field) => field.id === input.fieldId)
-        : undefined) ??
-      existing?.fields.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
     const name = current?.name ?? input.name;
     const write: VaultFieldWrite = { name };
     if (current) write.fieldId = current.id;
@@ -516,8 +512,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       const type = req.type ?? existing?.type ?? "login";
       const fields = await prepareTypedFields(type, req.fields, resolveReference, generated);
       write.fields = [];
-      for (const field of fields) {
-        write.fields.push(await fieldWrite(field, existing, type, resolveReference, generated));
+      for (const { input, current } of matchFieldChanges(fields, existing?.fields ?? [])) {
+        write.fields.push(await fieldWrite(input, current, type, resolveReference, generated));
       }
     }
     return write;

@@ -826,6 +826,54 @@ describe("Bitwarden adapter beyond the contract", () => {
     }
   });
 
+  test("a name freed in the same write is saved for the new field or refused, never lost", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    const id = fake.addCipher({
+      ...fake.login("Door", { password: "login-pw" }),
+      fields: [
+        {
+          name: encryptString("pin", fake.userKey),
+          value: encryptString("old", fake.userKey),
+          type: 1,
+          linkedId: null,
+        },
+      ],
+    });
+    const listed = (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+      (item) => item.externalItemId === id,
+    )!;
+    const { externalFieldId } = listed.fields.find((field) => field.name === "pin")!;
+    const before = structuredClone(fake.ciphers.get(id)!);
+    const write = (freed: { name: string; renamed?: true; remove?: true; value?: string }) =>
+      provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name: "Door",
+        type: "login",
+        websites: [],
+        fields: [
+          { externalFieldId, kind: "concealed", ...freed },
+          { name: "pin", kind: "concealed", value: "new" },
+        ],
+      });
+    await expect(write({ name: "pin", remove: true })).rejects.toMatchObject({
+      code: "provider_conflict",
+    });
+    expect(fake.ciphers.get(id)!).toEqual(before);
+    await write({ name: "code", renamed: true, value: "kept" });
+    expect(
+      fake.ciphers
+        .get(id)!
+        .fields.map((field: { name: string; value: string }) => [
+          decryptString(field.name, fake.userKey),
+          decryptString(field.value, fake.userKey),
+        ]),
+    ).toEqual([
+      ["code", "kept"],
+      ["pin", "new"],
+    ]);
+  });
+
   test("a rename the caller made only in the number goes through", async () => {
     const fake = await FakeBitwarden.create();
     const custom = (name: string) => ({

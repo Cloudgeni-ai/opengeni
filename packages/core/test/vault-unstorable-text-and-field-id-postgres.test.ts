@@ -15,6 +15,10 @@ import { createFakeVaultProvider } from "@opengeni/vaults/testing/fake-provider"
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { createSecretResolver, createVaultService } from "../src/domain/vaults";
 import { syncLinkedProviderVault } from "../src/domain/vaults/provider-sync";
+import {
+  observeProviderItemVersion,
+  writeProviderVaultItemOutcome,
+} from "../src/domain/vaults/provider-writes";
 
 setDefaultTimeout(180_000);
 
@@ -139,6 +143,27 @@ test("one item with text PostgreSQL cannot store does not stop the vault's sync"
     failures: [{ code: "not_found" }],
   });
 
+  // Its stand-in is found again in a fresh listing and after a save.
+  const deps = { db, context, encryptionKey: null, providers, resolveReference: async () => "" };
+  const [odd] = await shared!.admin<{ ref: string }[]>`
+    select provider_item_ref as ref from vault_items
+    where vault_id = ${vault.id} and name = 'Odd id'`;
+  expect(
+    await observeProviderItemVersion(deps, { vault, providerItemRef: odd!.ref }),
+  ).toMatchObject({ listed: true });
+  const writeItem = host.writeItem!.bind(host);
+  host.writeItem = async (...args) => ({
+    ...(await writeItem(...args)),
+    externalItemId: `id${half}`,
+  });
+  expect(
+    await writeProviderVaultItemOutcome(deps, {
+      vault,
+      existing: null,
+      change: { name: "Saved", type: "login", fields: [{ name: "password", value: "v" }] },
+    }),
+  ).toMatchObject({ status: "listed" });
+
   // A provider's error text is recorded even with half an emoji in it.
   host.listItems = async () => {
     throw new VaultProviderError("provider_auth_invalid", `refused ${half}`);
@@ -211,3 +236,128 @@ test("a hosted field changed by id is that field, whichever one has the given na
   await update([{ fieldId: id.b!, name: "B", remove: true }]);
   expect(item.fields.map((field) => field.id)).toEqual([id.a!]);
 });
+
+test.each(["opengeni", "host"])(
+  "a name freed in the same save is a new field (%s)",
+  async (source) => {
+    if (!client) return;
+    const db = client.db;
+    const { grant, context, principal } = await person(db);
+    const encryptionKey = new Uint8Array(32).fill(7);
+    const host = createFakeVaultProvider({ vaults: [{ externalVaultId: "host", name: "Host" }] });
+    const providers = createVaultProviderRegistry({ host: async () => host });
+    const service = createVaultService({ db, encryptionKey, providers });
+    const resolver = createSecretResolver({ db, encryptionKey, providers }, principal, {
+      capabilityEnabled: true,
+    });
+    const vault =
+      source === "opengeni"
+        ? await createVault(db, context, { name: "Team", ownerKind: "workspace" })
+        : await linkProviderVault(db, context, {
+            ownerKind: "workspace",
+            name: "Team",
+            source: "host",
+            providerVaultRef: "host",
+            mode: "read_write",
+          });
+    if (source === "host")
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+    const actor = { grant, viaApiKey: false } as Parameters<typeof service.updateItem>[0];
+    type Change = NonNullable<Parameters<typeof service.updateItem>[3]["fields"]>;
+    let count = 0;
+    /** Saves the changes to a fresh item with fields a and b; its values by name. */
+    const save = async (changes: (id: { a: string; b: string }) => Change) => {
+      const name = `Door ${(count += 1)}`;
+      const item = await service.createItem(actor, grant.workspaceId, vault.id, {
+        name,
+        type: "login",
+        websites: [],
+        fields: [
+          { name: "a", kind: "concealed", value: "old-a" },
+          { name: "b", kind: "concealed", value: "old-b" },
+        ],
+      } as Parameters<typeof service.createItem>[3]);
+      const id = (field: string) => item.fields.find((each) => each.name === field)!.id;
+      const ids = { a: id("a"), b: id("b") };
+      let failure: unknown;
+      const saved = await service
+        .updateItem(actor, grant.workspaceId, item.id, {
+          expectedGeneration: item.generation,
+          fields: changes(ids),
+        })
+        .catch(async (error) => {
+          failure = error;
+          return await service.getItem(actor, grant.workspaceId, item.id);
+        });
+      const values: Record<string, string> = {};
+      for (const field of saved.fields)
+        values[field.name] = await read(resolver, `Team/${name}/${field.name}`);
+      return { values, code: (failure as { code?: string } | undefined)?.code };
+    };
+
+    // Renamed and removed fields free their name, whichever change comes first.
+    const orders = (one: Change[number], two: Change[number]) => [
+      [one, two],
+      [two, one],
+    ];
+    for (const flip of [0, 1]) {
+      expect(
+        await save(
+          ({ a }) =>
+            orders({ fieldId: a, name: "c", value: "moved" }, { name: "A", value: "new" })[flip]!,
+        ),
+      ).toEqual({ values: { A: "new", b: "old-b", c: "moved" }, code: undefined });
+      expect(
+        await save(
+          ({ b }) =>
+            orders({ fieldId: b, name: "b", remove: true }, { name: "b", value: "new" })[flip]!,
+        ),
+      ).toEqual({ values: { a: "old-a", b: "new" }, code: undefined });
+    }
+    expect(
+      await save(() => [
+        { name: "b", remove: true },
+        { name: "b", value: "new" },
+      ]),
+    ).toEqual({ values: { a: "old-a", b: "new" }, code: undefined });
+
+    // As before: a removed field's name can go to another one, and two changes
+    // of one field both reach it.
+    if (source === "opengeni") {
+      expect(
+        await save(({ a }) => [
+          { name: "b", remove: true },
+          { fieldId: a, name: "b", value: "moved" },
+        ]),
+      ).toEqual({ values: { b: "moved" }, code: undefined });
+    }
+    expect(
+      await save(({ a }) => [
+        { fieldId: a, name: "a", value: "first" },
+        { name: "a", value: "last" },
+      ]),
+    ).toEqual({ values: { a: "last", b: "old-b" }, code: undefined });
+
+    // Changes that contradict each other are refused with nothing changed.
+    const untouched = { a: "old-a", b: "old-b" };
+    expect(
+      await save(({ a }) => [
+        { fieldId: a, name: "c", value: "moved" },
+        { name: "a", remove: true },
+      ]),
+    ).toEqual({ values: untouched, code: "vault_field_not_found" });
+    expect(
+      await save(({ b }) => [
+        { fieldId: b, name: "b", remove: true },
+        { fieldId: b, name: "b", value: "lost" },
+      ]),
+    ).toEqual({ values: untouched, code: "vault_field_not_found" });
+    expect(
+      await save(({ a, b }) => [
+        { fieldId: a, name: "c", value: "moved" },
+        { fieldId: b, name: "a", value: "moved-b" },
+        { name: "a", value: "new" },
+      ]),
+    ).toEqual({ values: untouched, code: "vault_name_conflict" });
+  },
+);

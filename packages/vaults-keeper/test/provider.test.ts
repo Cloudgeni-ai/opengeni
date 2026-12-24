@@ -881,6 +881,28 @@ describe("writes", () => {
     expect(fake.records.size).toBe(count);
   });
 
+  test("a name freed in the same write is refused with nothing saved, never lost", async () => {
+    const { fake, provider, rw, login } = await world();
+    const before = structuredClone(fake.records.get(login)!.data);
+    const password = { externalFieldId: "f:password", kind: "concealed" } as const;
+    for (const freed of [
+      { ...password, name: "password", remove: true },
+      { ...password, name: "old password", renamed: true, value: "kept" },
+    ] as const) {
+      const error = await errorOf(
+        provider.writeItem(ctx(), rw, {
+          externalItemId: login,
+          name: "Test Login",
+          type: "login",
+          websites: [],
+          fields: [freed, { name: "password", kind: "concealed", value: "new" }],
+        }),
+      );
+      expect(error.code).toBe("provider_conflict");
+      expect(fake.records.get(login)!.data).toEqual(before);
+    }
+  });
+
   test("updates by field patch with revision checks", async () => {
     const { fake, provider, rw, login } = await world();
     const before = (await provider.listItems(ctx(), rw)).find(

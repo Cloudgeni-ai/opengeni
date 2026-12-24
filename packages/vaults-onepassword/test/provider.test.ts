@@ -516,6 +516,20 @@ describe("1Password adapter", () => {
       ]);
     });
 
+    test("a name freed in the same write is saved for the new field or refused, never lost", async () => {
+      const { stored, write } = setup();
+      const added = { name: "pin", kind: "concealed", value: "new" } as const;
+      await expect(
+        write([
+          { externalFieldId: "fb", name: "code", renamed: true, kind: "concealed", value: "b2" },
+          added,
+        ]),
+      ).rejects.toMatchObject({ code: "provider_conflict" });
+      expect(stored().fields.map(({ id, value }) => [id, value])).toEqual([["fb", "b"]]);
+      await write([{ externalFieldId: "fb", name: "pin", kind: "concealed", remove: true }, added]);
+      expect(stored().fields.map(({ title, value }) => [title, value])).toEqual([["pin", "new"]]);
+    });
+
     test("an id the item no longer has is not found, also when the name is listed", async () => {
       const { stored, write } = setup();
       for (const field of [

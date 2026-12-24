@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { isReservedVaultFieldName, isValidSecretName } from "@opengeni/contracts";
 import {
   cutText,
   generateSshKeyPair,
+  safeFieldName,
   safeSecretName,
   sameSshKeyDetail,
   storableText,
@@ -12,6 +14,30 @@ const EMOJI = "\u{1f600}";
 const HALF = "\ud83d";
 
 describe("names from provider text", () => {
+  test("any provider name becomes a valid secret name", () => {
+    for (const raw of [
+      "",
+      "  ",
+      "Team/Prod {key}#1",
+      "a\u0000b\u0085c",
+      "id:42",
+      "x".repeat(300),
+    ]) {
+      expect(isValidSecretName(safeSecretName(raw, "item"))).toBe(true);
+    }
+    expect(isReservedVaultFieldName(safeFieldName("OTP", "field"))).toBe(false);
+  });
+
+  test("names stay unique case-insensitively and within the length limit", () => {
+    const taken = new Set<string>();
+    const names = ["Deploy", "deploy", "x".repeat(120), "X".repeat(120)].map((name) =>
+      uniqueName(name, taken),
+    );
+    expect(names.slice(0, 2)).toEqual(["Deploy", "deploy (2)"]);
+    expect(names.every(isValidSecretName)).toBe(true);
+    expect(taken.size).toBe(4);
+  });
+
   test("a cut never leaves half an emoji and otherwise equals slice", () => {
     expect(cutText(`${"x".repeat(119)}${EMOJI}`, 120)).toBe("x".repeat(119));
     expect(cutText(`${"x".repeat(118)}${EMOJI}y`, 120)).toBe(`${"x".repeat(118)}${EMOJI}`);
