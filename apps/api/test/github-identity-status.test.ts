@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 
 import {
-  GITHUB_IDENTITIES_GUIDANCE,
+  githubIdentitiesGuidance,
   githubSettingsUrl,
   personalGitHubConsoleBaseUrl,
   personalGitHubIdentityStatus,
@@ -220,10 +220,11 @@ describe("personal GitHub identity status for the agent", () => {
   });
 
   test("guidance maps each request to one identity", () => {
-    expect(GITHUB_IDENTITIES_GUIDANCE).toContain("'Connect my GitHub'");
-    expect(GITHUB_IDENTITIES_GUIDANCE).toContain("means personal");
-    expect(GITHUB_IDENTITIES_GUIDANCE).toContain("'install the GitHub app'");
-    expect(GITHUB_IDENTITIES_GUIDANCE).toContain("means the app");
+    const guidance = githubIdentitiesGuidance(false);
+    expect(guidance).toContain("'Connect my GitHub'");
+    expect(guidance).toContain("means personal");
+    expect(guidance).toContain("'install the GitHub app'");
+    expect(guidance).toContain("means the app");
   });
 });
 

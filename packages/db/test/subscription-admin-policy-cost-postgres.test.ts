@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 
 import { sql } from "drizzle-orm";
+import type { ReservedSql } from "postgres";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { createDb, ensureManagedAccessForUser, type DbClient } from "../src";
 import { rawRows, withWorkspaceSubjectRls } from "../src/database";
@@ -11,6 +12,8 @@ import { encryptEnvironmentValue } from "../src/environment-crypto";
 // and turn-scoped runtime capability rows no longer accumulate.
 // Migration 0838: rows left by backends that have exited are reclaimed too.
 // Migration 0847: admin authorization reads no longer mint capabilities.
+// Migration 2204: about one grant in 256 reclaims the rows of all finished
+// transactions, and the other grants read none of them.
 
 setDefaultTimeout(180_000);
 const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -29,6 +32,17 @@ afterAll(async () => {
   await client?.close();
   await shared?.release();
 }, 180_000);
+
+/** One grant in 256 reclaims, by chance: none among so many happens once in millions of runs. */
+const grantsThatReclaim = 4_000;
+
+/** Grants capabilities in one statement; the trigger runs for each of them. */
+async function grant(on: ReservedSql, accountId: string, count = grantsThatReclaim) {
+  await on`insert into opengeni_private.subscription_runtime_capabilities
+      (backend_pid, transaction_id, capability_kind, account_id, connection_id)
+    select pg_backend_pid(), pg_current_xact_id(), 'lifecycle', ${accountId}::uuid, gen_random_uuid()
+    from generate_series(1, ${count})`;
+}
 
 type Org = { accountId: string; ownerSubjectId: string; workspaceIds: string[] };
 
@@ -171,21 +185,22 @@ describe.skipIf(!realDb)("subscription admin policies", () => {
         (backend_pid, transaction_id, capability_kind, account_id)
         values (${backend!.pid}, '3'::xid8, 'lifecycle', ${accountId}::uuid),
           (${backend!.pid + 1_000_000}, ${unfinished}::xid8, 'lifecycle', ${accountId}::uuid)`;
-      // A later transaction of the same backend grants a new capability.
-      const [granted] = await reserved<{ transaction: string }[]>`
-        insert into opengeni_private.subscription_runtime_capabilities
-          (backend_pid, transaction_id, capability_kind, account_id)
-        values (pg_backend_pid(), pg_current_xact_id(), 'lifecycle', ${accountId}::uuid)
-        returning transaction_id::text as transaction`;
-      const rows = await reserved<{ pid: number; transaction: string }[]>`
-        select backend_pid as pid, transaction_id::text as transaction
+      // A later transaction of the same backend grants new capabilities.
+      await reserved`begin isolation level read committed`;
+      await grant(reserved, accountId);
+      const rows = await reserved<{ transaction: string; count: number }[]>`
+        select transaction_id::text as transaction, count(*)::int as count
         from opengeni_private.subscription_runtime_capabilities
-        where account_id = ${accountId}::uuid order by backend_pid`;
+        where account_id = ${accountId}::uuid group by 1 order by 2`;
+      const [granted] = await reserved<{ transaction: string }[]>`
+        select pg_current_xact_id()::text as transaction`;
+      await reserved`commit`;
       expect([...rows]).toEqual([
-        { pid: backend!.pid, transaction: granted!.transaction },
-        { pid: backend!.pid + 1_000_000, transaction: unfinished },
+        { transaction: unfinished, count: 1 },
+        { transaction: granted!.transaction, count: grantsThatReclaim },
       ]);
     } finally {
+      await reserved`rollback`.catch(() => undefined);
       await shared!.admin`delete from opengeni_private.subscription_runtime_capabilities
         where account_id = ${accountId}::uuid`;
       reserved.release();
@@ -194,9 +209,7 @@ describe.skipIf(!realDb)("subscription admin policies", () => {
 
   test("a grant reclaims rows of exited backends but never a running transaction's grant", async () => {
     const accountId = crypto.randomUUID();
-    // The sweep walks the primary key from the lowest backend PID, and no
-    // backend ever has PID 1, so this row is the first finished one it meets.
-    const exitedPid = 1;
+    const exitedPid = 1; // No backend ever has it.
     const holder = await shared!.admin.reserve();
     const granter = await shared!.admin.reserve();
     try {
@@ -214,9 +227,7 @@ describe.skipIf(!realDb)("subscription admin policies", () => {
 
       // A grant in another backend's READ COMMITTED transaction.
       await granter`begin isolation level read committed`;
-      await granter`insert into opengeni_private.subscription_runtime_capabilities
-        (backend_pid, transaction_id, capability_kind, account_id)
-        values (pg_backend_pid(), pg_current_xact_id(), 'lifecycle', ${accountId}::uuid)`;
+      await grant(granter, accountId);
       await granter`commit`;
 
       // Read from the running transaction, the only one that sees its grant.
@@ -252,9 +263,7 @@ describe.skipIf(!realDb)("subscription admin policies", () => {
       // Removing a row another grant removed concurrently would raise a
       // serialization failure here, so such a transaction reclaims nothing.
       await granter`begin isolation level repeatable read`;
-      await granter`insert into opengeni_private.subscription_runtime_capabilities
-        (backend_pid, transaction_id, capability_kind, account_id)
-        values (pg_backend_pid(), pg_current_xact_id(), 'lifecycle', ${accountId}::uuid)`;
+      await grant(granter, accountId);
       const [left] = await granter<{ count: number }[]>`
         select count(*)::int as count from opengeni_private.subscription_runtime_capabilities
         where account_id = ${accountId}::uuid and transaction_id in ('3'::xid8, '4'::xid8)`;
@@ -280,9 +289,7 @@ describe.skipIf(!realDb)("subscription admin policies", () => {
         values (${backend!.pid}, '3'::xid8, 'lifecycle', ${accountId}::uuid)`;
       // Another backend's grant reclaims it and keeps its transaction open.
       await sweeper`begin isolation level read committed`;
-      await sweeper`insert into opengeni_private.subscription_runtime_capabilities
-        (backend_pid, transaction_id, capability_kind, account_id)
-        values (pg_backend_pid(), pg_current_xact_id(), 'lifecycle', ${accountId}::uuid)`;
+      await grant(sweeper, accountId);
       const [claimed] = await shared!.admin<{ locked: boolean }[]>`
         select exists (
           select 1 from opengeni_private.subscription_runtime_capabilities
@@ -292,12 +299,10 @@ describe.skipIf(!realDb)("subscription admin policies", () => {
       expect(claimed!.locked).toBe(true);
 
       // The owner's next grants finish at once under either isolation level.
-      await owner`set statement_timeout = '3s'`;
+      await owner`set statement_timeout = '30s'`;
       for (const isolation of ["read committed", "repeatable read"] as const) {
         await owner.unsafe(`begin isolation level ${isolation}`);
-        await owner`insert into opengeni_private.subscription_runtime_capabilities
-          (backend_pid, transaction_id, capability_kind, account_id)
-          values (pg_backend_pid(), pg_current_xact_id(), 'lifecycle', ${accountId}::uuid)`;
+        await grant(owner, accountId);
         await owner`commit`;
       }
       await sweeper`commit`;
@@ -309,6 +314,38 @@ describe.skipIf(!realDb)("subscription admin policies", () => {
         where account_id = ${accountId}::uuid`;
       owner.release();
       sweeper.release();
+    }
+  });
+
+  test("a grant reads no dead rows while an open transaction keeps them", async () => {
+    const accountId = crypto.randomUUID();
+    const holder = await shared!.admin.reserve();
+    const granter = await shared!.admin.reserve();
+    try {
+      // As a dump does: a snapshot that no row removed from now on may leave.
+      await holder`begin isolation level repeatable read`;
+      await holder`select 1 from pg_class limit 1`;
+      await grant(granter, accountId, 5_000);
+      await granter`delete from opengeni_private.subscription_runtime_capabilities
+        where account_id = ${accountId}::uuid`;
+
+      const blocks: number[] = [];
+      for (let index = 0; index < 21; index += 1) {
+        const [row] = await granter<{ "QUERY PLAN": [{ Plan: Record<string, number> }] }[]>`
+          explain (analyze, buffers, format json)
+          insert into opengeni_private.subscription_runtime_capabilities
+            (backend_pid, transaction_id, capability_kind, account_id)
+          values (pg_backend_pid(), pg_current_xact_id(), 'lifecycle', ${accountId}::uuid)`;
+        blocks.push(row!["QUERY PLAN"][0].Plan["Shared Hit Blocks"]!);
+      }
+      // The median, since any one of them may be the one that reclaims.
+      expect(blocks.sort((a, b) => a - b)[10]).toBeLessThan(40);
+    } finally {
+      await holder`rollback`.catch(() => undefined);
+      await shared!.admin`delete from opengeni_private.subscription_runtime_capabilities
+        where account_id = ${accountId}::uuid`;
+      holder.release();
+      granter.release();
     }
   });
 });

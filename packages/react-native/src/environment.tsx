@@ -362,6 +362,10 @@ export interface OpenGeniReactNativeProviderProps {
   toolRows?: ToolRows | undefined;
 }
 
+// How long to wait before reading saved data again after a failure, doubling each time.
+const HYDRATE_RETRY_MIN_MS = 1_000;
+const HYDRATE_RETRY_MAX_MS = 30_000;
+
 export function OpenGeniReactNativeProvider({
   adapters,
   children,
@@ -373,14 +377,38 @@ export function OpenGeniReactNativeProvider({
 
   useEffect(() => {
     let mounted = true;
+    let loading = false;
+    let loaded = false;
+    let delay = HYDRATE_RETRY_MIN_MS;
+    let retry: ReturnType<typeof setTimeout> | null = null;
     setHydrated(false);
-    void adapters.persistence.hydrate().then(() => {
-      if (!mounted) return;
-      setHydrated(true);
+    // A failed read is tried again rather than opening with empty storage:
+    // the first write would replace what is saved.
+    const load = async () => {
+      if (loading || loaded) return;
+      if (retry) clearTimeout(retry);
+      retry = null;
+      loading = true;
+      try {
+        await adapters.persistence.hydrate();
+        loaded = true;
+        if (mounted) setHydrated(true);
+      } catch {
+        if (!mounted) return;
+        retry = setTimeout(() => void load(), delay);
+        delay = Math.min(delay * 2, HYDRATE_RETRY_MAX_MS);
+      } finally {
+        loading = false;
+      }
+    };
+    void load();
+    const unsubscribe = adapters.lifecycle.subscribe((state) => {
+      setActive(state === "active");
+      if (state === "active") void load();
     });
-    const unsubscribe = adapters.lifecycle.subscribe((state) => setActive(state === "active"));
     return () => {
       mounted = false;
+      if (retry) clearTimeout(retry);
       unsubscribe();
     };
   }, [adapters]);

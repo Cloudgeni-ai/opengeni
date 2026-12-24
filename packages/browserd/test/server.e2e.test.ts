@@ -15,8 +15,8 @@ import {
   BrowserControlServer,
   BrowserSupervisor,
   decodeBrowserFrameMessage,
-  decodeBrowserFrameMetadataHeader,
 } from "../src";
+import { decodeBrowserFrameMetadataHeader } from "./frame-metadata-header";
 
 const e2e = process.env.OPENGENI_BROWSERD_E2E === "1" ? test : test.skip;
 

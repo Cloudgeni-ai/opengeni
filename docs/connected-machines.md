@@ -2339,8 +2339,20 @@ page shows **Where it works** under **Who can use it?**: every workspace the
 owner belongs to in the organization, with a switch for each. Turning it on
 in a workspace is the owner's standing `always` `connected_machine.use` grant
 there, for private and shared chats; turning it off revokes it, including in
-the Personal workspace. Other people's messages never run on it. The list and
-switches use the same own-resources reach routes as personal logins (see
+the Personal workspace. Off also ends what single chats there were allowed
+(migration 2168): a "this chat" permission, an unused or running "once", and a
+turn its owner had moved onto the machine. Work under way loses the machine at
+its next step, and the agent is told that it is turned off here. The switch
+first says how many chats use the machine and how many are working on it.
+Turning it on again gives no chat its own permission back, while allowing one
+chat after "off" is a new permission and works. Until then the owner's next
+message in such a chat waits, with **Allow for this chat**. Messages already
+waiting there run, in order, once the chat is allowed or the machine is turned
+on again. A permission for a private chat still counts after its owner shares
+the chat; making a shared chat private ends it. If the machine is removed, the
+chat no longer has one, and a message that waited for it starts without it.
+Other people's messages never run on it. The list and switches use the same
+own-resources reach routes as personal logins (see
 `docs/remote-mcp-credentials.md`).
 
 ### Zero-click token (fleet / headless)

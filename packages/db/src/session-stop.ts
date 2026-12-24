@@ -267,10 +267,12 @@ export async function stopSessionWorkstreamInTransaction(
      */
     expectOnlyReply?: boolean;
     /**
-     * Leave the "waiting for capacity" notices of the stopped turns open: a
-     * newer scheduled run takes the wait over (`withdrawReplacedRunWaitNotice`).
+     * A newer scheduled run takes over from the stopped turns. Their "waiting
+     * for capacity" notices stay open for it (`withdrawReplacedRunWaitNotice`),
+     * and their `turn.cancelled` isn't marked as the running turn's end, which
+     * an API from before PR 9402 would announce as a stop in Slack.
      */
-    keepCapacityWaitNotice?: boolean;
+    replacedByNewerRun?: boolean;
     /** Request-scoped callers bound the control prefix wait. */
     controlLockTimeoutMs?: number;
   },
@@ -697,12 +699,12 @@ export async function stopSessionWorkstreamInTransaction(
         type: "turn.cancelled",
         turnId: turn.id,
         turnGeneration: turn.executionGeneration,
-        ...association,
+        ...(input.replacedByNewerRun ? {} : association),
         payload: { reason: SESSION_STOPPED_REASON, operationId: reserved.receipt.id },
         occurredAt: now,
       });
       // A stopped reply that waited for capacity will not be answered later.
-      const waitNotice = input.keepCapacityWaitNotice
+      const waitNotice = input.replacedByNewerRun
         ? null
         : capacityWaitNoticeWithdrawal(turn.metadata);
       if (waitNotice) {

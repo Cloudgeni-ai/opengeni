@@ -97,21 +97,6 @@ export type CoreTurnPlacementProvider = {
   isAttemptFenced: (error: unknown) => boolean;
 };
 
-/**
- * Whether an error (or a cause up to eight deep) is a core source disconnect
- * of any provider: every provider's `sourceDisconnectedError` carries the
- * shared code `subscription_core_source_disconnected`.
- */
-export function isCoreSourceDisconnectedError(error: unknown): boolean {
-  let current = error;
-  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
-    if ((current as { code?: unknown }).code === "subscription_core_source_disconnected")
-      return true;
-    current = current.cause;
-  }
-  return false;
-}
-
 const CORE_SOURCE_LIFECYCLE_CODES = new Set([
   "subscription_core_source_disconnected",
   "subscription_core_source_unavailable",
