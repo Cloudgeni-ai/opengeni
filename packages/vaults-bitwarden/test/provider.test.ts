@@ -1083,6 +1083,152 @@ describe("Bitwarden adapter beyond the contract", () => {
     }
   });
 
+  test("a freed name that differs from its label is refused while a same-label field moves up", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    type Fields = Parameters<typeof provider.writeItem>[2]["fields"];
+    const save = async (labels: string[], build: (id: (name: string) => string) => Fields) => {
+      const id = fake.addCipher({
+        ...fake.login("Door", {}),
+        fields: labels.map((label, index) => ({
+          name: encryptString(label, fake.userKey),
+          value: encryptString(`V${index}`, fake.userKey),
+          type: 1,
+          linkedId: null,
+        })),
+      });
+      const list = async () =>
+        (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+          (item) => item.externalItemId === id,
+        )!.fields;
+      const before = await list();
+      const stored = JSON.stringify(fake.ciphers.get(id)!.fields);
+      const fields = build((name) => before.find((field) => field.name === name)!.externalFieldId);
+      const result = await provider
+        .writeItem(context(), PERSONAL_VAULT_ID, {
+          externalItemId: id,
+          name: "Door",
+          type: "login",
+          websites: [],
+          fields,
+        })
+        .then(
+          () => "saved",
+          (error: { code?: string }) => error.code,
+        );
+      if (result !== "saved") {
+        expect(JSON.stringify(fake.ciphers.get(id)!.fields)).toBe(stored);
+        return result;
+      }
+      const after = await list();
+      const values = await provider.readFields(
+        context(),
+        PERSONAL_VAULT_ID,
+        id,
+        after.map((field) => field.externalFieldId),
+      );
+      return Object.fromEntries(
+        after.map((field) => [
+          field.name,
+          (
+            values.find((value) => value.externalFieldId === field.externalFieldId)!.material as {
+              value: string;
+            }
+          ).value,
+        ]),
+      );
+    };
+    const add = (name: string) => ({ name, kind: "concealed" as const, value: "new" });
+    const remove = (externalFieldId: string, name: string) => ({
+      externalFieldId,
+      name,
+      kind: "concealed" as const,
+      remove: true as const,
+    });
+    const rename = (externalFieldId: string, name: string) => ({
+      externalFieldId,
+      name,
+      renamed: true as const,
+      kind: "concealed" as const,
+    });
+
+    for (const [labels, freed, reused] of [
+      [["pin", "pin", "pin"], "pin (2)", "pin (2)"],
+      [["a/b", "a/b"], "a-b", "a-b"],
+      [["pin", "pin"], "pin", "Pin"],
+    ] as Array<[string[], string, string]>) {
+      expect(await save(labels, (id) => [remove(id(freed), freed), add(reused)])).toBe(
+        "provider_conflict",
+      );
+      expect(await save(labels, (id) => [rename(id(freed), "door"), add(reused)])).toBe(
+        "provider_conflict",
+      );
+      expect(
+        await save([...labels, "code"], (id) => [
+          remove(id(freed), freed),
+          rename(id("code"), reused),
+        ]),
+      ).toBe("provider_conflict");
+    }
+    expect(await save(["pin", "pin"], (id) => [rename(id("pin"), "Pin")])).toBe(
+      "provider_conflict",
+    );
+    // The mirror's own number for the removed field counts as well.
+    expect(await save(["a/b", "a/b"], (id) => [remove(id("a-b"), "a-b (3)"), add("a-b (3)")])).toBe(
+      "provider_conflict",
+    );
+
+    // Nothing moves up into the last one's place, and a new name is not reused.
+    expect(
+      await save(["pin", "pin"], (id) => [remove(id("pin (2)"), "pin (2)"), add("pin (2)")]),
+    ).toEqual({ pin: "V0", "pin (2)": "new" });
+    expect(await save(["pin", "pin"], (id) => [remove(id("pin"), "pin"), add("door")])).toEqual({
+      pin: "V1",
+      door: "new",
+    });
+    expect(
+      await save(["pin", "pin", "pin"], (id) => [
+        remove(id("pin"), "pin"),
+        { externalFieldId: id("pin (2)"), name: "pin (2)", kind: "concealed", value: "new" },
+      ]),
+    ).toEqual({ pin: "new", "pin (2)": "V2" });
+  });
+
+  test("a field can't be renamed to the reserved item type name", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    const id = fake.addCipher({
+      ...fake.login("Door", {}),
+      fields: [
+        {
+          name: encryptString("code", fake.userKey),
+          value: encryptString("C", fake.userKey),
+          type: 0,
+          linkedId: null,
+        },
+      ],
+    });
+    const stored = JSON.stringify(fake.ciphers.get(id));
+    const [item] = await provider.listItems(context(), PERSONAL_VAULT_ID);
+    await expect(
+      provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name: "Door",
+        type: "login",
+        websites: [],
+        fields: [
+          {
+            externalFieldId: item!.fields[0]!.externalFieldId,
+            name: "opengeni.type",
+            renamed: true,
+            kind: "text",
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "provider_conflict" });
+    expect(JSON.stringify(fake.ciphers.get(id))).toBe(stored);
+  });
+
   test("a label held only by a blank or linked field, which is not listed, can be used", async () => {
     const fake = await FakeBitwarden.create();
     const { provider } = await connect(fake);

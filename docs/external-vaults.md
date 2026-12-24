@@ -363,7 +363,8 @@ In hosted and connected vaults, when a save renames a field by id or removes
 it, that field's old name means a new field in the same save, in any order.
 Where a provider cannot do that in one save, or a field would be renamed to a
 name the save also adds, the save is refused and nothing changes. Bitwarden
-also refuses it while another custom field of the item has the same label.
+also refuses it when another listed custom field with the same label would take
+the old field's place.
 
 PostgreSQL cannot store the NUL character or half of an emoji. Where a
 provider sends one, the mirrored name, website or passkey user name shows `�`

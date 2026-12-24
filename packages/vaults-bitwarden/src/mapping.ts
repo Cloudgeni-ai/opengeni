@@ -924,6 +924,9 @@ export function updateRequest(
     // An earlier change of this write may have renamed the field already.
     const renames = field.renamed || nameStem(field.name) !== nameStem(target.name);
     const given = renames ? field.name : target.name;
+    if (renames && isItemTypeMarkerName(given)) {
+      throw new WriteRefused("provider_conflict", `"${given}" is reserved for the item type`);
+    }
     names.delete(nameKey(givenNames.get(id) ?? target.name));
     if (names.has(nameKey(given))) {
       throw new WriteRefused("provider_conflict", `The item already has a field named "${given}"`);
@@ -948,6 +951,41 @@ export function updateRequest(
       throw new WriteRefused(
         "provider_conflict",
         `The item has another field labelled "${label}" in Bitwarden; use another name`,
+      );
+    }
+  });
+
+  // A field that keeps its label takes the id of an earlier one that loses it.
+  // When this write gives that one's name to another field, a reference to the
+  // name would read the field that moved up.
+  const given = new Set(
+    write.fields
+      .filter((field) => field.externalFieldId === undefined)
+      .map((field) => nameKey(field.name)),
+  );
+  for (const [id, newName] of givenNames) {
+    const { index, name: label } = custom.get(id)!;
+    if (labels[index] !== label) given.add(nameKey(newName));
+  }
+  const seen = new Map<string, number>();
+  labels.forEach((label, index) => {
+    if (removed.has(index)) return;
+    const occurrence = seen.get(label) ?? 0;
+    seen.set(label, occurrence + 1);
+    const own = before[index];
+    const id = customFieldId(label, occurrence);
+    if (!own || own.name !== label || own.id === id || !byId.has(own.id)) return;
+    // The mirror can know the removed field by another number than this read.
+    const reused = [
+      byId.get(id)?.name,
+      ...write.fields
+        .filter((field) => field.externalFieldId === id && field.remove)
+        .map((field) => field.name),
+    ].find((old) => old !== undefined && given.has(nameKey(old)));
+    if (reused !== undefined) {
+      throw new WriteRefused(
+        "provider_conflict",
+        `The item has another field labelled "${label}" in Bitwarden, so "${reused}" can't be used again in the same save; use another name`,
       );
     }
   });
