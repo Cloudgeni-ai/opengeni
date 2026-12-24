@@ -201,7 +201,7 @@ export async function refreshOAuthConnectionCredential(
       method: "POST",
       headers,
       body: requestBody,
-      signal: AbortSignal.timeout(CONNECTION_REFRESH_TIMEOUT_MS),
+      signal: refreshRequestSignal(transportOptions.signal),
     },
     settings,
     {
@@ -609,6 +609,14 @@ export type ConnectionCredentialForBroker = {
 export type RefreshTransportOptions = {
   fetchImpl?: FetchLike;
   dnsLookup?: DnsLookup;
+  /** The refresh lease's deadline: nothing is sent, and no answer awaited, after it. */
+  signal?: AbortSignal;
 };
+
+/** One token request's own timeout, cut short by the refresh lease's deadline. */
+export function refreshRequestSignal(deadline: AbortSignal | undefined): AbortSignal {
+  const timeout = AbortSignal.timeout(CONNECTION_REFRESH_TIMEOUT_MS);
+  return deadline ? AbortSignal.any([timeout, deadline]) : timeout;
+}
 
 export const CONNECTION_REFRESH_TIMEOUT_MS = 10_000;

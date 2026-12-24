@@ -262,6 +262,8 @@ export class IdJagExchangeError extends Error {
 export type IdJagTransportOptions = {
   fetchImpl?: FetchLike;
   dnsLookup?: DnsLookup;
+  /** Nothing is sent, and no answer awaited, after it. */
+  signal?: AbortSignal;
   /** Tests only: answers for any host, without the public-address pinning. */
   testFetch?: typeof fetch;
 };
@@ -299,7 +301,10 @@ export async function exchangeIdJag(
     body,
     // The token endpoint answers itself; a redirect is a refusal.
     redirect: "manual",
-    signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
+    signal: AbortSignal.any([
+      AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
+      ...(transport.signal ? [transport.signal] : []),
+    ]),
   };
   try {
     response = transport.testFetch
@@ -334,7 +339,9 @@ export async function exchangeIdJag(
   if (!response.ok || !accessToken) {
     const code = typeof payload.error === "string" ? payload.error.slice(0, 64) : null;
     throw new IdJagExchangeError(
-      response.ok ? 400 : response.status,
+      // A success without a token or an error code is an answer cut short,
+      // not a refusal.
+      response.ok ? (code ? 400 : 0) : response.status,
       code,
       idJagRefusalMessage(response.status, code),
     );
