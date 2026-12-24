@@ -797,7 +797,10 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   data.custom = Array.isArray(data.custom) ? data.custom : [];
   const title = item.name;
   const marker = markerForPatch(data, item);
-  const mapped = mapRecord(record).fields;
+  const { fields: mapped, meta } = mapRecord(record);
+  const websitesBefore = meta.websites;
+  const websites = item.websites.filter((url) => url.trim().length > 0);
+  const websitesChanged = JSON.stringify(websites) !== JSON.stringify(websitesBefore);
   const removals = new Set<number>();
   const filled = new Set<string>();
   // Per field this write names by its id: whether its last change removes it.
@@ -885,13 +888,24 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
       continue;
     }
     setEntryValue(entry, source, field, title);
+    // The website list and a website field are the same places in Keeper. A
+    // new list wins, so it must hold the field's new value too.
+    if (entry.type === "url" && websitesChanged) {
+      const value = textValue(field);
+      if (value.trim() && !websites.includes(value)) {
+        throw new VaultProviderError(
+          "provider_conflict",
+          `The save changes both the item's websites and "${target.name}"; change only one of them`,
+        );
+      }
+    }
   }
   for (const index of [...removals].sort((a, b) => b - a)) data.custom.splice(index, 1);
   setMarker(data, marker);
   data.title = title;
-  const websites = item.websites.filter((url) => url.trim().length > 0);
   const current = mapRecord(record).meta.websites;
-  if (JSON.stringify(websites) !== JSON.stringify(current)) {
+  // An unchanged list leaves the website fields as this write set them.
+  if (websitesChanged && JSON.stringify(websites) !== JSON.stringify(current)) {
     const standard = data.fields.find((entry) => entry.type === "url");
     data.custom = data.custom.filter(
       (entry) => !(entry.type === "url" && entry.label === "website"),

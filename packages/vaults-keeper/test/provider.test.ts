@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   createProviderCallBudget,
   VaultProviderError,
+  type ProviderWriteItem,
   type VaultProviderContext,
 } from "@opengeni/vaults";
 import { bootstrapKeeperConfiguration, bootstrapKeeperVaultProvider } from "../src/bootstrap";
@@ -1079,6 +1080,58 @@ describe("writes", () => {
     );
     expect(labels).not.toContain("one");
     expect(labels).toContain("two");
+  });
+
+  test("a change to the website field is saved", async () => {
+    const { provider, rw } = await world();
+    const [old, next] = ["https://old.example.test", "https://new.example.test"];
+    const id = { externalFieldId: "f:url" };
+    const website = { name: "website", kind: "text" as const };
+    const save = async (
+      start: string[],
+      fields: ProviderWriteItem["fields"],
+      websites: string[] = start,
+    ) => {
+      const item = { name: "Site", type: "login" as const };
+      const { externalItemId } = await provider.writeItem(ctx(), rw, {
+        ...item,
+        websites: start,
+        fields: [],
+      });
+      const read = async () =>
+        (await provider.listItems(ctx(), rw)).find(
+          (candidate) => candidate.externalItemId === externalItemId,
+        )!.websites;
+      const error = await provider
+        .writeItem(ctx(), rw, { ...item, externalItemId, websites, fields })
+        .then(
+          () => null,
+          (cause: { code?: string }) => cause.code,
+        );
+      return { error, websites: await read() };
+    };
+    const change = { ...id, ...website, value: next };
+    const removal = { ...id, ...website, remove: true as const };
+    const added = { ...website, value: next };
+    const saved = { error: null, websites: [next] };
+    expect(await save([old], [change])).toEqual(saved);
+    expect(await save([old], [removal, added])).toEqual(saved);
+    expect(await save([old], [added, removal])).toEqual(saved);
+    expect(await save([], [added])).toEqual(saved);
+    expect(await save([old], [removal])).toEqual({ error: null, websites: [] });
+    // Other websites stay, and a new list still wins.
+    const other = "https://other.example.test";
+    expect(await save([old, other], [change])).toEqual({ error: null, websites: [next, other] });
+    expect(await save([old], [], [other])).toEqual({ error: null, websites: [other] });
+    expect(await save([old], [removal], [other])).toEqual({ error: null, websites: [other] });
+    expect(await save([old], [change], [next, other])).toEqual({
+      error: null,
+      websites: [next, other],
+    });
+    expect(await save([old], [change], [other])).toEqual({
+      error: "provider_conflict",
+      websites: [old],
+    });
   });
 
   test("two new fields never share one emptied field", async () => {

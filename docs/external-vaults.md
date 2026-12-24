@@ -367,6 +367,10 @@ adds, the save is refused and nothing changes. Bitwarden also refuses it when
 another listed custom field with the same label would take the old field's
 place.
 
+A built-in place keeps its own kind. Removing a username or notes and adding
+the same name back as `concealed` or `totp` puts the value back in the
+username or notes, which are readable `text`. Give a secret a name of its own.
+
 PostgreSQL cannot store the NUL character or half of an emoji. Where a
 provider sends one, the mirrored name, website or passkey user name shows `�`
 instead, and names are never cut through an emoji. An item or field whose
