@@ -296,6 +296,7 @@ export {
   countLatestTurnsWithMessagePrefix,
   countSessionHistoryItems,
 } from "./history";
+export { keepSessionHistoryItemsInTransaction } from "./history-with-commit";
 export {
   HumanInputResponseValidationError,
   getSessionHumanInputRequest,

@@ -1,4 +1,3 @@
-import { canonicalizePersistedHistoryItem } from "@opengeni/codex";
 import {
   MODEL_ATTACHMENT_CONVERTED_IMAGE_FORMATS,
   MODEL_ATTACHMENT_CONVERTED_IMAGE_FORMATS_FIELD,
@@ -13,23 +12,28 @@ import {
   renderUserMessageContentForModel,
 } from "@opengeni/contracts";
 import { and, desc, eq, gt, inArray, lt, ne, or, sql } from "drizzle-orm";
-import { isDeepStrictEqual } from "node:util";
 import * as schema from "../schema";
 import type { ActiveSessionHistoryFootprint } from "../active-session-history";
 import { type Database, retryRlsPersistence, withWorkspaceRls, readInWorkspace } from "../database";
-import { jsonbNodeCountSql, jsonbPropertyCountSql } from "../jsonb-shape-counts";
-import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
+import { fromPostgresLosslessJson } from "../lossless-json";
 import {
   type TurnAttemptEventFenceResult,
   lockTurnAttemptWriteFenceTx,
 } from "../session-attempt-fence";
-import { type LaterAnswers, sent } from "../sent-together";
+import { sent } from "../sent-together";
 import { liveSessionHistoryItem } from "../session-history-live";
 import { stopHoldSequenceTx } from "../session-input-hold";
 import {
   type SessionRealtimeContinuityEntry,
   listSessionRealtimeContinuityEntriesInTransaction,
 } from "../session-realtime-context";
+import {
+  assertHistoryItemsStored,
+  insertedHistoryFootprint,
+  insertedHistoryItem,
+  insertHistoryItems,
+  type StoredHistoryItem,
+} from "./history-rows";
 import {
   assertPendingToolCallCheckpointScope,
   clearDurablePendingSessionToolCallsInTransaction,
@@ -141,8 +145,6 @@ export async function appendSessionHistoryItemsInTransaction(
   tx: Database,
   input: Omit<Parameters<typeof appendSessionHistoryItems>[1], "onAppendedFootprint">,
   allowed: Extract<TurnAttemptEventFenceResult, { allowed: true }>,
-  /** Without it, every answer is read before this returns. */
-  later?: LaterAnswers,
 ): Promise<ActiveSessionHistoryFootprint> {
   assertPendingToolCallCheckpointScope(
     {
@@ -152,53 +154,20 @@ export async function appendSessionHistoryItemsInTransaction(
     },
     allowed,
   );
+  const insert = input.items.length === 0 ? undefined : insertHistoryItems(tx, input);
   const inserting =
-    input.items.length === 0
-      ? undefined
-      : sent(
-          tx
-            .insert(schema.sessionHistoryItems)
-            .values(
-              withLosslessContentWriteVersion(
-                input.items.map((entry) => ({
-                  accountId: input.accountId,
-                  workspaceId: input.workspaceId,
-                  sessionId: input.sessionId,
-                  turnId: input.turnId,
-                  position: entry.position,
-                  // This is the canonical model-memory boundary. The pending-call
-                  // ledger and audit event may retain their separate raw/preview
-                  // forms, but conversation truth is always the bounded Codex form
-                  // without Responses output-only fields such as `status`.
-                  item: canonicalizePersistedHistoryItem(
-                    entry.item,
-                    input.modelToolOutputTruncationTokens,
-                  ),
-                })),
-                "item",
-                "itemCodecVersion",
-              ),
-            )
-            .onConflictDoNothing({
-              target: [
-                schema.sessionHistoryItems.workspaceId,
-                schema.sessionHistoryItems.sessionId,
-                schema.sessionHistoryItems.position,
-              ],
-            })
-            .returning({
-              position: schema.sessionHistoryItems.position,
-              turnId: schema.sessionHistoryItems.turnId,
-              item: schema.sessionHistoryItems.item,
-              itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
-              // Measured exactly as the active-history guard measures:
-              // bytes of the ordered JSON text, shape of the jsonb projection
-              // the insert trigger maintains.
-              jsonBytes: sql<string>`octet_length(${schema.sessionHistoryItems.item}::text)`,
-              jsonNodes: jsonbNodeCountSql(sql`session_history_items.item`),
-              jsonProperties: jsonbPropertyCountSql(sql`session_history_items.item`),
-            }),
-        );
+    insert &&
+    sent(
+      insert
+        .onConflictDoNothing({
+          target: [
+            schema.sessionHistoryItems.workspaceId,
+            schema.sessionHistoryItems.sessionId,
+            schema.sessionHistoryItems.position,
+          ],
+        })
+        .returning(insertedHistoryItem),
+    );
   const completed = input.completedToolCallIds?.length
     ? {
         accountId: input.accountId,
@@ -213,23 +182,7 @@ export async function appendSessionHistoryItemsInTransaction(
   // Sent behind the insert, so they see its rows.
   const completedReads = completed && sendDurablePendingSessionToolCallReads(tx, completed);
   const inserted = (await inserting) ?? [];
-  // Rows skipped by ON CONFLICT were already stored, so only fresh inserts
-  // add to the active footprint.
-  const appendedFootprint = inserted.reduce<ActiveSessionHistoryFootprint>(
-    (total, row) => ({
-      jsonBytes: total.jsonBytes + Number(row.jsonBytes) + 1,
-      rows: total.rows + 1,
-      jsonNodes: total.jsonNodes + Number(row.jsonNodes),
-      jsonProperties: total.jsonProperties + Number(row.jsonProperties),
-    }),
-    { jsonBytes: 0, rows: 0, jsonNodes: 0, jsonProperties: 0 },
-  );
-  const saved = inserted.map(({ position, turnId, item, itemCodecVersion }) => ({
-    position,
-    turnId,
-    item,
-    itemCodecVersion,
-  }));
+  const saved: StoredHistoryItem[] = [...inserted];
   // A position conflict is idempotent only when the exact conversation
   // item is already there. Never acknowledge a different item as saved.
   // Fresh inserts already return their durable representation. Re-reading
@@ -257,30 +210,13 @@ export async function appendSessionHistoryItemsInTransaction(
           ),
         )),
     );
-  const byPosition = new Map(saved.map((row) => [row.position, row]));
-  for (const entry of input.items) {
-    const row = byPosition.get(entry.position);
-    if (
-      !row ||
-      row.turnId !== input.turnId ||
-      !isDeepStrictEqual(
-        fromPostgresLosslessJson(row.item, row.itemCodecVersion),
-        canonicalizePersistedHistoryItem(entry.item, input.modelToolOutputTruncationTokens),
-      )
-    ) {
-      throw new Error(`Conversation history persistence conflict at position ${entry.position}`);
-    }
-  }
+  assertHistoryItemsStored(input, saved);
   if (completed) {
-    await clearDurablePendingSessionToolCallsInTransaction(
-      tx,
-      completed,
-      allowed,
-      completedReads,
-      later,
-    );
+    await clearDurablePendingSessionToolCallsInTransaction(tx, completed, allowed, completedReads);
   }
-  return appendedFootprint;
+  // Rows skipped by ON CONFLICT were already stored, so only fresh inserts
+  // add to the active footprint.
+  return insertedHistoryFootprint(inserted);
 }
 
 export async function getSessionHistoryItems(

@@ -93,7 +93,7 @@ export async function registerPendingSessionToolCallInTransaction(
   tx: Database,
   input: PendingSessionToolCallInput,
   fence: Extract<TurnAttemptEventFenceResult, { allowed: true }>,
-  /** Without it, the answer is read before this returns. */
+  /** Without `assumed`, the answer is read before this returns. */
   later?: LaterAnswers,
 ): Promise<{
   accepted: boolean;
@@ -102,73 +102,71 @@ export async function registerPendingSessionToolCallInTransaction(
 }> {
   assertPendingToolCallCheckpointScope(input, fence);
   const calls = schema.sessionPendingToolCalls;
-  const isNew = sql<boolean>`(xmax = 0)`;
-  const registering = sent(
-    tx
-      .insert(calls)
-      .values(
-        withLosslessContentWriteVersion(
-          {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            executionGeneration: input.executionGeneration,
-            attemptId: input.attemptId,
-            callId: input.callId,
-            callType: input.callType,
-            callItem: input.callItem,
-            modelToolOutputTruncationTokens: input.modelToolOutputTruncationTokens ?? null,
-          },
-          "callItem",
-          "callItemCodecVersion",
-        ),
-      )
-      // A duplicate locks and returns the stored receipt. All it may add is an
-      // output policy the receipt does not have yet.
-      .onConflictDoUpdate({
-        target: [calls.workspaceId, calls.turnId, calls.callId],
-        set: {
-          modelToolOutputTruncationTokens: sql`coalesce(${calls.modelToolOutputTruncationTokens}, excluded.model_tool_output_truncation_tokens)`,
-        },
-      })
-      .returning({
-        isNew,
-        accountId: calls.accountId,
-        sessionId: calls.sessionId,
-        callType: calls.callType,
-        // Only a duplicate is compared.
-        callItem: sql<unknown>`case when xmax = 0 then null else ${calls.callItem} end`,
-        callItemCodecVersion: calls.callItemCodecVersion,
-        modelToolOutputTruncationTokens: calls.modelToolOutputTruncationTokens,
-      }),
+  const registering = tx.insert(calls).values(
+    withLosslessContentWriteVersion(
+      {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        executionGeneration: input.executionGeneration,
+        attemptId: input.attemptId,
+        callId: input.callId,
+        callType: input.callType,
+        callItem: input.callItem,
+        modelToolOutputTruncationTokens: input.modelToolOutputTruncationTokens ?? null,
+      },
+      "callItem",
+      "callItemCodecVersion",
+    ),
   );
-  const accepting = registering.then(([stored]) => {
-    if (stored?.isNew) return true;
-    if (
-      !stored ||
-      stored.accountId !== input.accountId ||
-      stored.sessionId !== input.sessionId ||
-      stored.callType !== input.callType ||
-      !pendingToolCallItemsEqual(
-        fromPostgresLosslessJson(stored.callItem, stored.callItemCodecVersion),
-        input.callItem,
-      )
-    ) {
-      // A duplicate acknowledges only this exact call. It neither
-      // replaces the originating attempt nor authorizes effect replay.
-      throw new Error("Pending tool receipt conflicts with the registered call");
-    }
-    assertPendingToolOutputPolicyMatches(
-      stored.modelToolOutputTruncationTokens,
-      input.modelToolOutputTruncationTokens,
-      input.callId,
-    );
-    return false;
-  });
-  if (!later) return { accepted: true, registered: await accepting };
-  later.checked(accepting);
-  return { accepted: true };
+  if (later?.assumed) {
+    // A call is almost always new. The unique (turn, call) identity refuses a
+    // duplicate, and the repeat compares it below.
+    later.assumed(sent(registering));
+    return { accepted: true };
+  }
+  const isNew = sql<boolean>`(xmax = 0)`;
+  const [stored] = await registering
+    // A duplicate locks and returns the stored receipt. All it may add is an
+    // output policy the receipt does not have yet.
+    .onConflictDoUpdate({
+      target: [calls.workspaceId, calls.turnId, calls.callId],
+      set: {
+        modelToolOutputTruncationTokens: sql`coalesce(${calls.modelToolOutputTruncationTokens}, excluded.model_tool_output_truncation_tokens)`,
+      },
+    })
+    .returning({
+      isNew,
+      accountId: calls.accountId,
+      sessionId: calls.sessionId,
+      callType: calls.callType,
+      // Only a duplicate is compared.
+      callItem: sql<unknown>`case when xmax = 0 then null else ${calls.callItem} end`,
+      callItemCodecVersion: calls.callItemCodecVersion,
+      modelToolOutputTruncationTokens: calls.modelToolOutputTruncationTokens,
+    });
+  if (stored?.isNew) return { accepted: true, registered: true };
+  if (
+    !stored ||
+    stored.accountId !== input.accountId ||
+    stored.sessionId !== input.sessionId ||
+    stored.callType !== input.callType ||
+    !pendingToolCallItemsEqual(
+      fromPostgresLosslessJson(stored.callItem, stored.callItemCodecVersion),
+      input.callItem,
+    )
+  ) {
+    // A duplicate acknowledges only this exact call. It neither
+    // replaces the originating attempt nor authorizes effect replay.
+    throw new Error("Pending tool receipt conflicts with the registered call");
+  }
+  assertPendingToolOutputPolicyMatches(
+    stored.modelToolOutputTruncationTokens,
+    input.modelToolOutputTruncationTokens,
+    input.callId,
+  );
+  return { accepted: true, registered: false };
 }
 
 export function assertPendingToolCallCheckpointScope(
@@ -739,20 +737,14 @@ export async function clearDurablePendingSessionToolCallsInTransaction(
   },
   fence: Extract<TurnAttemptEventFenceResult, { allowed: true }>,
   reads = input.callIds.length > 0 ? sendDurablePendingSessionToolCallReads(tx, input) : undefined,
-  /** Without it, the answers are read before this returns. */
-  later?: LaterAnswers,
 ): Promise<{ accepted: boolean; cleared: number }> {
   assertPendingToolCallCheckpointScope(input, fence);
   if (!reads) return { accepted: true, cleared: 0 };
   const durableIds = durableToolCallPairIds(await reads.pending, await reads.identities);
   if (durableIds.length > 0) {
-    const clearing = sent(
-      tx
-        .delete(schema.sessionPendingToolCalls)
-        .where(inArray(schema.sessionPendingToolCalls.id, durableIds)),
-    );
-    if (later) later.unchecked(clearing);
-    else await clearing;
+    await tx
+      .delete(schema.sessionPendingToolCalls)
+      .where(inArray(schema.sessionPendingToolCalls.id, durableIds));
   }
   return { accepted: true, cleared: durableIds.length };
 }

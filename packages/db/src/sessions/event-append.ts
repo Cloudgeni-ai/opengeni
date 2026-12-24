@@ -37,6 +37,8 @@ import { proveTenant, throwTenantRefusal } from "../database/tenant-proof";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import {
   type IdempotentPersistenceTransactionOptions,
+  isRetryablePersistenceSqlState,
+  isSchemaChangePersistenceSqlState,
   nestedPostgresSqlState,
   runIdempotentPersistenceTransaction,
 } from "../persistence-errors";
@@ -556,6 +558,35 @@ async function runSessionEventAppendPhase<T>(
   }
 }
 
+/** The first of these statements that PostgreSQL refused for its own sake. */
+async function firstRefusal(
+  answers: ReadonlyArray<{ answer: Promise<unknown>; assumed: boolean }>,
+): Promise<{ failure: unknown; assumed: boolean } | undefined> {
+  for (const { answer, assumed } of answers) {
+    try {
+      await answer;
+    } catch (failure) {
+      if (nestedPostgresSqlState(failure) !== IN_FAILED_TRANSACTION) return { failure, assumed };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * PostgreSQL answered with a refusal that the same transaction would meet
+ * again. A lost connection (class 08, which a pooler may report too) is no
+ * answer: the transaction may have been committed.
+ */
+function refusedForGood(failure: unknown): boolean {
+  const sqlState = nestedPostgresSqlState(failure);
+  return (
+    sqlState !== null &&
+    !sqlState.startsWith("08") &&
+    !isRetryablePersistenceSqlState(sqlState) &&
+    !isSchemaChangePersistenceSqlState(sqlState)
+  );
+}
+
 type AttemptAppendResult = {
   events: SessionEvent[];
   accepted: boolean;
@@ -570,9 +601,11 @@ type AttemptAppendResult = {
  * facts may remain durable after ownership loss. A callback returning false
  * must leave state unchanged; throwing rolls back both mutation and projection.
  *
- * The fence leaves together with BEGIN. Without a mutation the events leave
- * together with COMMIT, so such an append waits on the database twice; whether
- * they were stored is read afterwards, before this resolves.
+ * The fence leaves together with BEGIN, and the events together with COMMIT, so
+ * an append waits on the database twice; whether they were stored is read
+ * afterwards, before this resolves. A mutation keeps it at two waits if it
+ * assumes the usual case (`LaterAnswers.assumed`). In any other case PostgreSQL
+ * refuses, and the transaction runs once more, asking before it writes.
  */
 export async function mutateAndAppendSessionEventsForTurnAttempt(
   db: Database,
@@ -608,6 +641,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
     maxAttempts: 3,
     correlationId: crypto.randomUUID(),
   };
+  let mayAssume = true;
   const persist = async (semanticActivity: boolean) => {
     const startedAt = performance.now();
     const fenceInput = {
@@ -624,7 +658,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
       rowProjection: typeof mutate === "function" ? ("full" as const) : ("event" as const),
     };
     try {
-      const result = await runIdempotentPersistenceTransaction(persistence, async () => {
+      const appendOnce = async (): Promise<AttemptAppendResult> => {
         let sentFence: SentTurnAttemptWriteFence | undefined;
         let asked:
           | {
@@ -634,10 +668,12 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
           | undefined;
         const readUsage = (from: Database) => sent(currentUsageEvents(from, scope, usageKeys));
         // Every answer the transaction does not wait for, in the order sent.
-        let answers: Array<{ answer: Promise<unknown>; checked: boolean }> = [];
+        let answers: Array<{ answer: Promise<unknown>; assumed: boolean }> = [];
         const later: LaterAnswers = {
-          checked: (answer) => void answers.push({ answer: sent(answer), checked: true }),
-          unchecked: (answer) => void answers.push({ answer: sent(answer), checked: false }),
+          unchecked: (answer) => void answers.push({ answer: sent(answer), assumed: false }),
+          ...(mayAssume && {
+            assumed: (answer) => void answers.push({ answer: sent(answer), assumed: true }),
+          }),
         };
         let storing: Promise<AttemptAppendResult> | undefined;
         let proving: Promise<void> | undefined;
@@ -843,7 +879,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
               },
             ),
           );
-          answers.push({ answer: inserting, checked: false });
+          later.unchecked(inserting);
           // As they will be stored, read without the storage encoding.
           const written = rows.map((row) => ({ ...row, payloadCodecVersion: null }));
           await project?.(tx, fence, written.map(mapEvent), later);
@@ -970,7 +1006,6 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
             workspaceId,
             async (tx) => {
               const read = await appendTogether(tx);
-              for (const { answer, checked } of answers) if (checked) await answer;
               // A mutation ran here: prove after it that it left the tenant alone.
               proving =
                 mutation && semanticActivity
@@ -1012,15 +1047,21 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
         } catch (error) {
           await throwTenantRefusal(proving);
           // A statement nobody waited for is what a later one failed for.
-          if (nestedPostgresSqlState(error) === IN_FAILED_TRANSACTION) {
-            for (const { answer } of answers) {
-              await answer.catch((failure: unknown) => {
-                if (nestedPostgresSqlState(failure) !== IN_FAILED_TRANSACTION) throw failure;
-              });
-            }
+          const cause = await firstRefusal(answers);
+          if (cause?.assumed && refusedForGood(cause.failure)) {
+            // Not the usual case, and nothing is stored.
+            mayAssume = false;
+            return await appendOnce();
           }
+          if (cause && nestedPostgresSqlState(error) === IN_FAILED_TRANSACTION) throw cause.failure;
           throw error;
         }
+      };
+      const result = await runIdempotentPersistenceTransaction(persistence, (attempt) => {
+        // The last try asks first, so that a part which may fail alone (the
+        // history of a tool's result) no longer takes the rest with it.
+        if (attempt === persistence.maxAttempts) mayAssume = false;
+        return appendOnce();
       });
       observeSessionEventAppendPhase(observer, {
         ...phaseInput,

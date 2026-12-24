@@ -3,7 +3,7 @@ import {
   activeSessionHistoryCompactionPressure,
   addActiveSessionHistoryFootprint,
   appendSessionHistoryItems,
-  appendSessionHistoryItemsInTransaction,
+  keepSessionHistoryItemsInTransaction,
   toolResultCallId,
   upsertSandboxSessionEnvelope,
   type ActiveSessionHistoryFootprint,
@@ -295,38 +295,34 @@ export class TurnHistorySink {
               ...(completedToolCallIds.length ? { completedToolCallIds } : {}),
             };
             let delta: ActiveSessionHistoryFootprint | null = null;
-            let historyFailure: unknown;
+            // Of the transaction's last try: the one that committed.
+            const kept: { added?: Promise<ActiveSessionHistoryFootprint> } = {};
             let appended: boolean;
             if (options.persist) {
               persistenceAttempted = true;
               appended = await options.persist(async (tx, fence, later) => {
-                delta = null;
-                historyFailure = undefined;
                 if (!fence.allowed)
                   throw new TurnAttemptFencedError(
                     "turn execution generation was fenced while saving conversation history",
                   );
-                try {
-                  // The already-incurred result/usage must survive a history
-                  // SQL failure, exactly as the formerly separate commits did.
-                  delta =
-                    input.items.length || input.completedToolCallIds?.length
-                      ? await tx.transaction((historyTx) =>
-                          appendSessionHistoryItemsInTransaction(historyTx, input, fence, later),
-                        )
-                      : { jsonBytes: 0, rows: 0, jsonNodes: 0, jsonProperties: 0 };
-                } catch (error) {
-                  historyFailure = error;
-                }
+                // The already-incurred result/usage must survive a history
+                // SQL failure, exactly as the formerly separate commits did.
+                if (!input.items.length && !input.completedToolCallIds?.length) return true;
+                ({ added: kept.added } = await keepSessionHistoryItemsInTransaction(
+                  tx,
+                  input,
+                  fence,
+                  later,
+                ));
                 return true;
               });
+              if (appended) delta = (await kept.added) ?? null;
             } else {
               appended = await appendSessionHistoryItems(this.deps.db, {
                 ...input,
                 onAppendedFootprint: this.recordAppendedFootprint,
               });
             }
-            if (appended && historyFailure) throw historyFailure;
             if (options.persist && !appended) checkpointAccepted = false;
             else if (delta) this.recordAppendedFootprint(delta);
             if (!appended && !options.persist) {
