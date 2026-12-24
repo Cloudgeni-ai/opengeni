@@ -6,8 +6,8 @@ import { findInCauseChain, hasErrorCodeInCauseChain } from "./error-causes";
 /**
  * Failure codes that mean the response stream broke (ended without its
  * terminal event, or went silent after it began) rather than a provider
- * answer. Each provider classifies them as terminal on their own; with this
- * attempt's own settled request as the only obstacle they are recovered.
+ * answer. Most are terminal on their own; with this attempt's own settled
+ * request as the only obstacle they are recovered.
  */
 const INTERRUPTED_RESPONSE_CODES = new Set([
   "invalid_sse_terminal",

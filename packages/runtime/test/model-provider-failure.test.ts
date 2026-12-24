@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { APIConnectionError, APIError } from "openai";
 import {
   AnthropicRequestError,
+  AnthropicStreamInterruptedError,
+  IncompleteModelResponseError,
   ResponsesStreamingTerminalError,
   classifyMcpTransportTimeout,
   classifyModelProviderFailure,
@@ -126,6 +128,18 @@ describe("model provider failure classes", () => {
         ),
       ),
     ).toMatchObject({ failureClass: "connection_lost", evidence: "fetch_message" });
+    // A stream that closed before its final event: a proxy often turns a
+    // dropped connection into a clean close.
+    for (const ended of [
+      new IncompleteModelResponseError(),
+      new AnthropicStreamInterruptedError("Claude stream ended without message_stop"),
+    ]) {
+      for (const error of [ended, new Error("wrapped", { cause: ended })]) {
+        const failure = classifyModelProviderFailure(error);
+        expect(failure).toMatchObject({ failureClass: "connection_lost" });
+        expect(isTransientModelProviderFailure(failure)).toBe(true);
+      }
+    }
     // Bun's codes for a stream or connection the provider ended over HTTP/2.
     for (const code of ["HTTP2StreamReset", "HTTP2RefusedStream", "HTTP2GoAway"]) {
       const lost = coded(`${code} fetching "https://models.example.test/v1/messages"`, code);
