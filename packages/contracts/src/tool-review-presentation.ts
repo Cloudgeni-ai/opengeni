@@ -318,7 +318,11 @@ export function toolReviewFields(
       ...original.fields.filter(
         (field) =>
           // A `body` that is an object also holds the call's own message.
-          (field.path === "/body" && plainObject(body)) || !EMAIL_ARGUMENT_PATHS.has(field.path),
+          (field.path === "/body" && plainObject(body)) ||
+          (!EMAIL_ARGUMENT_PATHS.has(field.path) &&
+            // A review saved before the prepared email named it still shows the call's own.
+            (!["/replyTo", "/body/message/replyTo"].includes(field.path) ||
+              !context.email?.replyTo?.trim())),
       ),
     ];
     return {
@@ -829,7 +833,6 @@ const EMAIL_ARGUMENT_PATHS = new Set([
   "/to",
   "/cc",
   "/bcc",
-  "/replyTo",
   "/subject",
   "/body",
   "/textBody",
@@ -841,7 +844,6 @@ const EMAIL_ARGUMENT_PATHS = new Set([
   "/body/message/toRecipients",
   "/body/message/ccRecipients",
   "/body/message/bccRecipients",
-  "/body/message/replyTo",
   "/body/message/subject",
 ]);
 
