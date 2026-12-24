@@ -15,6 +15,7 @@ import {
   reopenDecisionCardForRemovedTurn,
   requestSessionArchive,
   setDecisionCardPriorityInTransaction,
+  takeBackDecisionCardAnswerInTransaction,
   settleDueDecisionCard,
   unarchiveSession,
   updateDecisionCardPlace,
@@ -335,6 +336,109 @@ describe("an answer", () => {
     expect((await read(cardId)).state).toBe("waiting");
     expect(await settleDueDecisionCard(client.db, due(session.id, cardId))).not.toBeNull();
     expect((await read(cardId)).state).toBe("assumed");
+  });
+});
+
+describe("taking back what an agent answered for someone", () => {
+  /** An answer to the card, by an agent for Ada unless `change` says otherwise. */
+  async function answered(at: Date | null, change: Record<string, unknown> = {}) {
+    const cards = await setup();
+    const session = await cards.chat();
+    const { cardId } = await cards.ask(session.id, "Which box?", at);
+    const answerId = crypto.randomUUID();
+    const settle = async (over: Record<string, unknown> = {}) =>
+      void (await cards.settle(cardId, {
+        answerId,
+        agentSessionId: session.id,
+        ...change,
+        ...over,
+      }));
+    const takeBack = async (over: Record<string, unknown> = {}) =>
+      await cards.asAda((tx) =>
+        takeBackDecisionCardAnswerInTransaction(tx, {
+          ...cards.scope,
+          cardId,
+          answerId,
+          subjectId: cards.ada,
+          ...over,
+        }),
+      );
+    return { ...cards, session, cardId, answerId, settle, takeBack };
+  }
+
+  test("the card waits again, and the answer stays on it, marked", async () => {
+    const { cardId, answerId, settle, takeBack, read, openFor, alerts } = await answered(null);
+    await settle();
+    expect(await openFor()).toEqual([]);
+    expect(await takeBack()).not.toBeNull();
+    const card = await read(cardId);
+    expect(card).toMatchObject({ state: "waiting", revision: 1 });
+    expect(card.answers).toEqual([
+      expect.objectContaining({ id: answerId, takenBackAt: expect.any(String) }),
+    ]);
+    expect(await openFor()).toEqual([cardId]);
+    expect(await alerts(cardId)).toEqual([]);
+    // Again changes nothing, and the person can answer it themselves.
+    expect(await takeBack()).toBeNull();
+    await settle({ answerId: crypto.randomUUID(), agentSessionId: null, answer: "no" });
+    expect((await read(cardId)).answers.map((each) => each.takenBackAt === null)).toEqual([
+      false,
+      true,
+    ]);
+    // What they answered since stands, however late the first one is taken back.
+    expect(await takeBack()).toBeNull();
+    expect(await openFor()).toEqual([]);
+  });
+
+  test("only their own, only an agent's, and only while it is the card's answer", async () => {
+    const theirs = await answered(null);
+    await theirs.settle();
+    await expect(theirs.takeBack({ subjectId: theirs.bea })).rejects.toThrow("not found");
+    await expect(theirs.takeBack({ answerId: crypto.randomUUID() })).rejects.toThrow("not found");
+    await theirs.post(theirs.session.id, "Which box?", {
+      cardId: theirs.cardId,
+      replaces: 1,
+      draft: draft("Which box?", { changed: "The large one is sold out" }),
+    });
+    await expect(theirs.takeBack()).rejects.toThrow("changed this card");
+    const own = await answered(null, { agentSessionId: null });
+    await own.settle();
+    await expect(own.takeBack()).rejects.toThrow("not found");
+    expect(await own.openFor()).toEqual([]);
+  });
+
+  test("after the card's time it waits without one; before, it keeps it", async () => {
+    const late = await answered(minutes(5));
+    await late.settle();
+    await late.passes(late.cardId);
+    await late.takeBack();
+    const card = await late.read(late.cardId);
+    expect(card.state).toBe("waiting");
+    expect(card.content.assume).toEqual({ pick: "The small box" });
+    const due = late.due(late.session.id, late.cardId);
+    expect(await settleDueDecisionCard(client.db, due)).toBeNull();
+    const early = await answered(minutes(5));
+    await early.settle();
+    await early.takeBack();
+    expect((await early.read(early.cardId)).content.assume).toMatchObject({
+      at: expect.any(String),
+    });
+    await early.passes(early.cardId);
+    const now = early.due(early.session.id, early.cardId);
+    expect(await settleDueDecisionCard(client.db, now)).not.toBeNull();
+  });
+
+  test("after the agent had gone on, the card is back at what it chose", async () => {
+    const { session, cardId, settle, takeBack, passes, due, read, openFor } = await answered(
+      minutes(5),
+    );
+    await passes(cardId);
+    await settleDueDecisionCard(client.db, due(session.id, cardId));
+    const { assumed } = await read(cardId);
+    await settle({ answer: "words", said: "The large one" });
+    await takeBack();
+    expect(await read(cardId)).toMatchObject({ state: "assumed", assumed });
+    expect(await openFor()).toEqual([]);
   });
 });
 

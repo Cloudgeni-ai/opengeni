@@ -110,6 +110,10 @@ export function NoticeLine(props: {
 }) {
   const t = useOpenGeniText();
   const [taking, setTaking] = useState<"no" | "now" | "failed">("no");
+  const forYou = props.notice.kind === "answered_for_you";
+  // The person didn't answer it, and another card is on screen by now. On the
+  // narrowest phones the answer needs both lines.
+  const title = forYou && taking !== "failed" ? props.notice.card.title : "";
   const words =
     taking === "failed"
       ? t("decisionCards.couldnTTakeBack")
@@ -118,17 +122,26 @@ export function NoticeLine(props: {
   useEffect(() => {
     // Long enough to read; a refused answer stays until it is put away.
     if (props.notice.kind === "refused" || taking !== "no") return;
-    const timer = setTimeout(onClose, 3_200 + words.length * 45);
+    const timer = setTimeout(onClose, 3_200 + (title.length + words.length) * 45);
     return () => clearTimeout(timer);
-  }, [onClose, props.notice.kind, taking, words]);
+  }, [onClose, props.notice.kind, taking, title, words]);
   const takeBack = () => {
     setTaking("now");
     props.onTakeBack(props.notice.card).catch(() => setTaking("failed"));
   };
   return (
     <div className={LINE}>
-      <p className="line-clamp-2 min-w-0 flex-1 break-words">{words}</p>
-      {props.notice.kind === "answered_for_you" ? (
+      {title ? (
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[12px] leading-4 text-og-fg-muted max-[349px]:hidden">
+            {title}
+          </p>
+          <p className="line-clamp-1 break-words max-[349px]:line-clamp-2">{words}</p>
+        </div>
+      ) : (
+        <p className="line-clamp-2 min-w-0 flex-1 break-words">{words}</p>
+      )}
+      {forYou ? (
         <button
           type="button"
           disabled={taking === "now"}

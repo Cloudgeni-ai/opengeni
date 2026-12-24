@@ -105,10 +105,12 @@ function sample(over: Sample): DecisionCard {
   };
 }
 
+const READER = "Ingrid Solberg";
+
 const answered = (said: string, over: Partial<DecisionCard["answers"][number]> = {}) => ({
   id: `answer-${++sequence}`,
   revision: 1,
-  by: { subjectId: DECISION_CARDS_FIXTURE_SUBJECT, label: "Ingrid Solberg" },
+  by: { subjectId: DECISION_CARDS_FIXTURE_SUBJECT, label: READER },
   agentSessionId: null,
   answer: "words" as const,
   choiceId: null,
@@ -652,7 +654,13 @@ export function createDecisionCardsFixture(options: {
   scenario?: DecisionCardsFixtureScenario | undefined;
   /** Addresses of the two sample pictures, by file id. */
   pictures: Readonly<Record<string, string>>;
+  /** Who reads the stack; {@link DECISION_CARDS_FIXTURE_SUBJECT} when absent. */
+  subjectId?: string | undefined;
 }): DecisionCardsFixture {
+  const reader = {
+    subjectId: options.subjectId ?? DECISION_CARDS_FIXTURE_SUBJECT,
+    label: READER,
+  };
   const scenario = options.scenario ?? "stack";
   let online = scenario !== "offline";
   let cards =
@@ -677,6 +685,12 @@ export function createDecisionCardsFixture(options: {
                     : requests[scenario]
                       ? [requests[scenario](), ...samples().slice(0, 1)]
                       : samples();
+  cards = cards.map((card) => ({
+    ...card,
+    answers: card.answers.map((answer) =>
+      answer.by.subjectId === DECISION_CARDS_FIXTURE_SUBJECT ? { ...answer, by: reader } : answer,
+    ),
+  }));
   let firstRead = true;
   let failures = scenario === "error" ? 1 : 0;
   const answers: AnswerDecisionCardRequest[] = [];
@@ -839,6 +853,7 @@ export function createDecisionCardsFixture(options: {
           ...card.answers,
           answered(said, {
             id: request.answerId,
+            by: reader,
             revision: card.revision,
             answer: request.answer,
             choiceId: request.choiceId ?? null,
@@ -894,6 +909,7 @@ export function createDecisionCardsFixture(options: {
     answerForThem: (id) => {
       const card = cards.find((each) => each.id === id)!;
       const given = answered(card.yesLabel, {
+        by: reader,
         answer: "yes",
         revision: card.revision,
         agentSessionId: "chat-planner",

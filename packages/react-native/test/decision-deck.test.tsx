@@ -1209,7 +1209,7 @@ describe("questions and approvals in the stack on a phone", () => {
     fixture.answerForThem("merge");
     await actRun(() => void store.refresh());
     await flush(300);
-    expect(text()).toContain("Answered for you: Merge");
+    expect(text()).toContain(`${MERGE}\nAnswered for you: Merge`);
     expect(announced).toContain("Answered for you: Merge");
     fixture.setOnline(false);
     await tap("Take back");

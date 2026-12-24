@@ -370,11 +370,25 @@ a turn in a chat with waiting cards, the agent is told which they are (key and
 title only, at most five, after everything already sent to the model, and once for
 the same cards; `waiting-cards-line.ts` in the worker). A card's own answer doesn't
 count as such a message, and an FYI, another person's card and one posted after the
-message are not named. It records the answer with their own
-words (`answer`, `theirWords`), and the card shows "Answered for you" with the quote and Take back. Take back makes
-the card wait again and tells the agent. No model reads replies to find questions:
-the tool text says that a decision belongs on a card, with a short mention in
-the reply.
+message are not named. It records the answer with their own words (`answer`,
+`theirWords`). The card then stands under "Answered for you", with the quote and
+Take back. No model reads replies to find questions: the tool text says that a
+decision belongs on a card, with a short mention in the reply.
+
+**Take back** (`POST …/decision-cards/{cardId}/answers/{answerId}/take-back`) is for
+the person the agent answered for, and only for an answer an agent gave. In one
+transaction the card waits for them again where it stood, and its own chat gets a
+message that says to stop, undo what it can and tell them what it can't. The answer
+stays on the card with `takenBackAt`, and `list` shows agents `theyTookBack`, so none
+records it again.
+
+- When the agent had gone on without an answer first, the card is back at what it
+  chose, and the person can change that.
+- When the time in `assume.at` passed meanwhile, the card waits without a time. The
+  agent has just been told to stop, so nothing goes on by itself.
+- The card alerts no phone: the person is looking at it.
+- Doing it again changes nothing. A card that has moved on since is refused with a
+  409 and the card as it is now.
 
 ### Order, alerts and the count
 

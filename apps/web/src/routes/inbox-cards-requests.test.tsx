@@ -333,7 +333,7 @@ test("an answer given while they read the card is told, with a way to take it ba
     await store.refresh();
   });
   const told = "Answered for you: Merge";
-  await until(() => document.body.textContent!.includes(told));
+  await until(() => document.body.textContent!.includes(`${MERGE}${told}`));
   setOnline(false);
   await press("Take back");
   // It says that it didn't work, and can be tried again.

@@ -557,22 +557,21 @@ export async function reopenDecisionCardForRemovedTurn(
     await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
     return;
   }
-  await reopenAnswered(tx, card, now);
+  await reopenAnswered(tx, card, { now, overdue: false });
   await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
 }
 
 /**
  * An answered card without its answer: it waits where it stood, or is back at
- * what the agent had gone on with. It alerts nobody. When the time its agent
- * named has passed meanwhile, it waits without one instead of closing at once.
+ * what the agent had gone on with. It alerts nobody. An overdue one waits
+ * without the time its agent named, instead of closing at once.
  */
 async function reopenAnswered(
   tx: Database,
   card: typeof decisionCards.$inferSelect,
-  now: Date,
+  { now, overdue }: { now: Date; overdue: boolean },
 ): Promise<void> {
   const { assumed } = card;
-  const overdue = !assumed && card.assumeAt !== null && card.assumeAt <= now;
   const { assume } = card.content as { assume?: DecisionCardDraft["assume"] };
   await tx
     .update(decisionCards)
@@ -624,7 +623,9 @@ export async function takeBackDecisionCardAnswerInTransaction(
       input.cardId,
     );
   }
-  await reopenAnswered(tx, card, now);
+  // Its agent was just told to stop, so it doesn't go on at a time that has passed.
+  const overdue = !card.assumed && card.assumeAt !== null && card.assumeAt <= now;
+  await reopenAnswered(tx, card, { now, overdue });
   await tx
     .update(decisionCardAnswers)
     .set({ takenBackAt: now })

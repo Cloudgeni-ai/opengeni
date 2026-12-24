@@ -148,6 +148,9 @@ export function UndoBar(props: {
   );
 }
 
+/** From this screen width "Copy my words" and an answer fit beside another button. */
+const BESIDE_FROM = 350;
+
 const LINE_HEIGHT = 48;
 const LINE_GAP = 8;
 
@@ -188,6 +191,12 @@ export function NoticeLine(props: {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const [taking, setTaking] = useState<"no" | "now" | "failed">("no");
+  const forYou = props.notice.kind === "answered_for_you";
+  // The person didn't answer it, and another card is on screen by now. On the
+  // narrowest phones the answer needs both lines.
+  const { width } = useWindowDimensions();
+  const title =
+    forYou && taking !== "failed" && width >= BESIDE_FROM ? props.notice.card.title : "";
   const words =
     taking === "failed"
       ? t("decisionCards.couldnTTakeBack")
@@ -196,29 +205,44 @@ export function NoticeLine(props: {
   useEffect(() => {
     // Long enough to read; a refused answer stays until it is put away.
     if (props.notice.kind === "refused" || taking !== "no") return;
-    const timer = setTimeout(onClose, 3_200 + words.length * 45);
+    const timer = setTimeout(onClose, 3_200 + (title.length + words.length) * 45);
     return () => clearTimeout(timer);
-  }, [onClose, props.notice.kind, taking, words]);
+  }, [onClose, props.notice.kind, taking, title, words]);
   const takeBack = () => {
     setTaking("now");
     props.onTakeBack(props.notice.card).catch(() => setTaking("failed"));
   };
   return (
     <View style={{ ...lineStyle(theme), paddingLeft: 12 }}>
-      <Text
-        numberOfLines={2}
-        maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
-        style={{
-          ...fontStyle(theme),
-          flex: 1,
-          fontSize: 14,
-          lineHeight: 19,
-          color: theme.colors.fg,
-        }}
-      >
-        {words}
-      </Text>
-      {props.notice.kind === "answered_for_you" ? (
+      <View style={{ flex: 1 }}>
+        {title ? (
+          <Text
+            numberOfLines={1}
+            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+            style={{
+              ...fontStyle(theme),
+              fontSize: 12,
+              lineHeight: 16,
+              color: theme.colors["fg-muted"],
+            }}
+          >
+            {title}
+          </Text>
+        ) : null}
+        <Text
+          numberOfLines={title ? 1 : 2}
+          maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+          style={{
+            ...fontStyle(theme),
+            fontSize: 14,
+            lineHeight: 19,
+            color: theme.colors.fg,
+          }}
+        >
+          {words}
+        </Text>
+      </View>
+      {forYou ? (
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ disabled: taking === "now" }}
@@ -275,9 +299,6 @@ export function LostLine(props: { lost: DecisionCardLost; onClose: () => void })
     </View>
   );
 }
-
-/** From this screen width "Copy my words" fits on half a line. */
-const BESIDE_FROM = 350;
 
 /** How long "Copied" stands on the button. */
 const COPIED_MS = 1_600;
