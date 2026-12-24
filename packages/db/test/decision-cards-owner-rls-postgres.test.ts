@@ -97,7 +97,7 @@ describe("row security also binds the tables' owner", () => {
   test("a private chat's card, answer and alert are its owner's alone", async () => {
     const { scope, ada, bea, chat, post, settle } = await decisionCardFixture(app.db, owned!.admin);
     const session = await chat("user_private");
-    await post(session.id, "waiting");
+    await post(session.id, "waiting", { priority: 4 });
     const answered = await post(session.id, "answered");
     await settle(answered.cardId);
     for (const { db } of [app, owner]) {
@@ -131,7 +131,7 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    const { cardId, alerted } = await post(session.id, "Ship 2.4 now?");
+    const { cardId, alerted } = await post(session.id, "Ship 2.4 now?", { priority: 4 });
     expect(alerted).toEqual([]);
     expect(await pushes(cardId)).toEqual([]);
     await owned!.admin.unsafe(`grant execute on function ${SYNC} to opengeni_app`);
@@ -141,7 +141,7 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { scope, bea, chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat("user_private");
-    const { cardId } = await post(session.id, "private");
+    const { cardId } = await post(session.id, "private", { priority: 4 });
     await withWorkspaceSubjectRls(app.db, scope.workspaceId, bea, (tx) =>
       rawRows(tx, sql`select opengeni_private.sync_decision_card_pushes_v1(${cardId}::uuid)`),
     );
@@ -152,7 +152,7 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat("user_private");
-    const { cardId } = await post(session.id, "Ship 2.4 now?");
+    const { cardId } = await post(session.id, "Ship 2.4 now?", { priority: 4 });
     expect(await pushes(cardId)).toEqual([
       expect.objectContaining({
         rule: "needs_input",
@@ -170,12 +170,11 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { scope, bea, chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    const asksBoth = await post(session.id, "both", { deciders: [ada, bea] });
+    const asksBoth = await post(session.id, "both", { deciders: [ada, bea], priority: 4 });
     // Bea has no phone set up.
     expect(asksBoth).toMatchObject({ alerted: [ada] });
-    expect(new Set(asksBoth.first)).toEqual(new Set([ada, bea]));
-    // Below the first card it alerts nobody.
-    expect((await post(session.id, "below")).alerted).toEqual([]);
+    // One that can wait alerts nobody.
+    expect((await post(session.id, "waits", { priority: 3 })).alerted).toEqual([]);
     // One that returns later isn't on its way now.
     await updateDecisionCardPlace(app.db, {
       ...scope,
@@ -195,7 +194,7 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    const { cardId, revision } = await post(session.id, "Ship 2.3 now?");
+    const { cardId, revision } = await post(session.id, "Ship 2.3 now?", { priority: 4 });
     const corrected = await post(session.id, "Ship 2.3 now?", {
       cardId,
       replaces: revision,
@@ -216,7 +215,7 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { bea, chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    const { cardId, revision } = await post(session.id, "Who decides?");
+    const { cardId, revision } = await post(session.id, "Who decides?", { priority: 4 });
     await post(session.id, "Who decides?", { cardId, replaces: revision, deciders: [bea] });
     expect(await pushes(cardId)).toEqual([]);
   });
@@ -227,10 +226,13 @@ describe("the phone alert", () => {
       ada,
     });
     const session = await chat();
-    const answered = await post(session.id, "answered");
+    const answered = await post(session.id, "answered", { priority: 4 });
     await settle(answered.cardId);
     expect(await pushes(answered.cardId)).toEqual([]);
-    const away = await post(session.id, "away", { draft: decisionCardDraft("away") });
+    const away = await post(session.id, "away", {
+      draft: decisionCardDraft("away"),
+      priority: 4,
+    });
     await updateDecisionCardPlace(db, {
       ...scope,
       cardId: away.cardId,
