@@ -41,6 +41,7 @@ const SIGNED_OUT_ROUTES = [
   "open",
   "lab",
   "lab-call",
+  "lab-cards",
   "lab-meeting",
   "lab-app-review",
 ];

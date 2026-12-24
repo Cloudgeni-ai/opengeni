@@ -4,8 +4,9 @@ Owner doc for the person's one stack of things that need them: how agents post
 cards, how a person answers them, and how the order is kept. The code is the
 authority: `packages/contracts/src/notifications/decision-cards.ts`,
 `packages/db/src/decision-cards/`, `packages/core/src/domain/decision-cards.ts`,
-`apps/api/src/mcp/decision-card-tool.ts` and
-`apps/api/src/routes/decision-cards.ts`.
+`apps/api/src/mcp/decision-card-tool.ts`,
+`apps/api/src/routes/decision-cards.ts` and
+`packages/react/src/decision-cards-model.ts`.
 
 A workspace turns cards on with the `decisionCardsEnabled` setting. It is off
 by default; while it is off, no agent has the tool and nobody has a stack.
@@ -170,6 +171,55 @@ The database routine that queues these alerts is installed without permission to
 run it, because the release before it would not start next to one that can run.
 Phones are alerted once a later release grants it; until then cards wait in the
 stack without a phone alert.
+
+## On the person's screens
+
+`packages/react/src/decision-cards-model.ts` holds what every screen agrees on:
+the stack store, what an answer says, how far a swipe goes and the words for
+dates. Screens only draw it.
+
+- An answer is held for five seconds so it can be undone, then sent. It is kept
+  on the device until the server has it, so losing the connection or closing
+  the app loses nothing; an id the device made keeps it from counting twice.
+- Someone else's answer, or a card the agent changed, replaces what was on
+  screen and says so. The store binds an answer, a pick and spoken words to the
+  version of the card the person had in front of them, and sends none of them
+  for another; what they wrote or said stays on the card, unsent.
+- Words written on a card go along with whatever button answers it, and the line
+  with Undo says both. A person who has written "only after the backup" and
+  presses yes must not have said yes without it.
+- Until then they belong to the card and stay on the device until the person
+  erases them or the card is finished: also when the app is closed, the card is
+  put away, or somebody else answered it. Signing out of the phone
+  app says how many cards have any, and deletes them.
+- The stack is read with the inbox. Where nobody has cards on, a timer asks only
+  every five minutes, and a hint that something changed asks at once.
+- What isn't a card yet (tool approvals, questions, notifications) stays one tap
+  away and says so above the cards.
+
+The phone app's Inbox is the stack where cards are on
+(`packages/react-native/src/decision-cards/`, `apps/mobile/app/inbox.tsx`). A
+swipe right gives the card's suggested answer and left its refusal; the drag
+runs on the UI thread. `react-native-gesture-handler` is a peer dependency of
+that entry point alone. `opengeni://lab-cards` shows the stack over fixture
+data, without a server.
+
+The web Inbox is the same stack
+(`packages/react/src/app/components/decision-cards/`,
+`apps/web/src/routes/inbox.tsx`), with the list beside the cards where there is
+room. It takes keys as well, but none while the person is writing or a dialog
+is open. A finger can swipe, a mouse can't, so text can be selected. The
+sidebar's Inbox count and the desktop app's Dock count are the decisions that
+wait plus what isn't a card yet. The desktop app notifies on the same terms as
+a phone; a click on the notification opens the card. The ui-kit's "Decision
+cards" page shows every state over fixture data.
+
+A chat says in its own timeline what its agent asked and what the person
+answered (`packages/react/src/timeline/projection/decision-cards.ts`), on web and
+phone. The line opens the card while it still waits for the person reading it.
+
+Two settings: a workspace admin turns cards on under the workspace's General
+settings, and each person picks who keeps their order under Preferences.
 
 ## The agent's tool
 

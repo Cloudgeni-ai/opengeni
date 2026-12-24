@@ -790,6 +790,17 @@ function VoiceWaveform({
   );
 }
 
+/** What went wrong with a dictation, in words: `code` is `useVoiceInput`'s error. */
+export function voiceInputErrorText(
+  t: OpenGeniText,
+  code: string,
+  showPurchasePrompts: boolean,
+): string {
+  return code === "insufficient_credits" && !showPurchasePrompts
+    ? t("composerTranscriptionControl.voiceInputNoCreditsRecordingSaved")
+    : transcriptionErrorMessage(code, defaultMessages(t));
+}
+
 function transcriptionErrorMessage(code: string, messages: ComposerTranscriptionMessages): string {
   switch (code) {
     case "insufficient_credits":
