@@ -34,6 +34,12 @@ import { type GenericSearchMarker, type SearchDecision, isFunctionTool } from ".
 import { shortToolName } from "./names";
 import { LazyToolPreparation } from "./preparation";
 
+/** The integration a connected account belongs to. */
+const accountOwner = (account: ConnectedToolAccount): IntegrationOwner => ({
+  name: account.connector,
+  ...(account.providerDomain ? { providerDomain: account.providerDomain } : {}),
+});
+
 /** Integrations and accounts a search names, and the Connect card that offers one. @internal */
 export abstract class LazyToolIntegrations extends LazyToolPreparation {
   /** Where skipped and failed discovery cards are recorded; absent records nothing. */
@@ -366,8 +372,12 @@ export abstract class LazyToolIntegrations extends LazyToolPreparation {
         bounded && bounded !== signal ? await untilAborted(lookup, bounded) : await lookup;
       // Named among every match, so an installed sibling still shows that
       // its vendor domain is shared, then without the strong matches' own.
+      // An integration with a connected account in this turn is connected,
+      // also when nothing matched strongly: the same tools of two accounts
+      // tie, so neither ever does.
+      const connected = [...(this.connectedAccounts?.().values() ?? [])].map(accountOwner);
       const notOwned = (integration: ConnectableIntegration) =>
-        !owners.some((owner) => ownsIntegration(owner, integration));
+        ![...owners, ...connected].some((owner) => ownsIntegration(owner, integration));
       const anyNamed = connectableIntegrationsNamedIn(query, matches, besideStrongMatches).filter(
         notOwned,
       );
@@ -429,11 +439,7 @@ export abstract class LazyToolIntegrations extends LazyToolPreparation {
     if (!kind || GENERIC_CATALOG_CATEGORIES.has(kind)) return false;
     for (const account of this.connectedAccounts?.().values() ?? []) {
       if (account.kind !== kind) continue;
-      const owner: IntegrationOwner = {
-        name: account.connector,
-        ...(account.providerDomain ? { providerDomain: account.providerDomain } : {}),
-      };
-      if (!ownsIntegration(owner, integration)) return true;
+      if (!ownsIntegration(accountOwner(account), integration)) return true;
     }
     return false;
   }
