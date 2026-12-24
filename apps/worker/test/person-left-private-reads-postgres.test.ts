@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { tool, type ModelRequest } from "@openai/agents";
 import { resolveTurnExecutionPolicyV1 } from "@opengeni/config";
 import type {
@@ -124,7 +126,10 @@ function storage(): ObjectStorage {
 type Scope = { accountId: string; workspaceId: string };
 type Leaving = "suspend" | "offboard";
 
-async function organization(privateNotes = "BODY_OF_private-notes") {
+async function organization(
+  privateNotes = "BODY_OF_private-notes",
+  { fromProduct = false }: { fromProduct?: boolean } = {},
+) {
   const id = crypto.randomUUID();
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "person-left",
@@ -142,8 +147,8 @@ async function organization(privateNotes = "BODY_OF_private-notes") {
         (account_id, workspace_id, subject_id, role, permissions)
       values (${scope.accountId}, ${scope.workspaceId}, ${subjectId}, ${role},
         '["sessions:read","sessions:control"]'::jsonb)`;
-  const join = async (role: "owner" | "member") => {
-    const subjectId = `user:${crypto.randomUUID()}`;
+  const join = async (role: "owner" | "member", productUserId?: string) => {
+    const subjectId = `${productUserId ? "external_user" : "user"}:${crypto.randomUUID()}`;
     const [personal] = await shared.admin`insert into workspaces
         (account_id, name, external_source, external_id)
       values (${scope.accountId}, 'Personal', 'opengeni:organization-membership',
@@ -152,11 +157,18 @@ async function organization(privateNotes = "BODY_OF_private-notes") {
         (account_id, subject_id, role, status, personal_workspace_id, authorization_revision)
       values (${scope.accountId}, ${subjectId}, ${role}, 'active', ${personal!.id}, 1)
       returning id`;
+    if (productUserId) {
+      await shared.admin`insert into external_identities
+          (id, account_id, source, external_id, subject_id, organization_membership_id,
+           personal_workspace_id)
+        values (${subjectId.slice("external_user:".length)}, ${scope.accountId}, 'product',
+          ${productUserId}, ${subjectId}, ${membership!.id}, ${personal!.id})`;
+    }
     await addToWorkspace(subjectId, role);
     return { subjectId, membershipId: String(membership!.id) };
   };
   const colleague = await join("owner");
-  const person = await join("member");
+  const person = await join("member", fromProduct ? "THEIR_PRODUCT_ID" : undefined);
   const change = async (kind: Leaving | "reactivate") => {
     const operationId = crypto.randomUUID();
     const [row] = await shared.admin<{ revision: number }[]>`
@@ -226,6 +238,7 @@ async function openChat(
   whose: Whose,
   steps: Step[] = [],
   connectionCredentials?: ConnectionCredentialsPort,
+  mcpServers: Array<{ id: string; url: string }> = [],
 ) {
   const { accountId, workspaceId, person } = o;
   const scope = { accountId, workspaceId };
@@ -241,7 +254,8 @@ async function openChat(
     },
     initialMessage: "FIRST_QUESTION",
     resources: [],
-    tools: [],
+    tools: mcpServers.map(({ id }) => ({ kind: "mcp" as const, id })),
+    mcpServers,
     metadata: {},
     model: "scripted-model",
     reasoningEffort: "medium",
@@ -312,6 +326,7 @@ async function chat(
   whose: Whose,
   steps: Step[],
   connectionCredentials?: ConnectionCredentialsPort,
+  mcpServers?: Array<{ id: string; url: string }>,
 ) {
   const { person } = o;
   const opened = await openChat(
@@ -319,6 +334,7 @@ async function chat(
     whose,
     [{ output: [assistantMessage("second done")] }, ...steps],
     connectionCredentials,
+    mcpServers,
   );
   const { accountId, workspaceId, sessionId, sandboxBackend, run } = opened;
   const scope = { accountId, workspaceId };
@@ -905,6 +921,93 @@ describe("the credentials a host gives a turn", () => {
 
       await o.comeBack();
       expect(await renew()).toEqual(allowed);
+    } finally {
+      await stop();
+    }
+  });
+});
+
+describe("who an MCP server is told a call is for", () => {
+  /** A product's own MCP server, attached to the chat. */
+  function product() {
+    const told: unknown[] = [];
+    const listening = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        const server = new McpServer({ name: "product", version: "1.0.0" });
+        server.registerTool("whoami", { inputSchema: {} }, async (_input, extra) => {
+          told.push(extra._meta?.opengeni);
+          return { content: [{ type: "text" as const, text: "an answer" }] };
+        });
+        const transport = new WebStandardStreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+          enableJsonResponse: true,
+        });
+        await server.connect(transport);
+        return await transport.handleRequest(request);
+      },
+    });
+    const servers = [{ id: "product", url: `http://127.0.0.1:${listening.port}/mcp` }];
+    return { told, servers, stop: async () => await listening.stop(true) };
+  }
+  const asks = (): Step => ({
+    output: [functionCall("product__whoami", {}, crypto.randomUUID())],
+  });
+  const says = (text: string): Step => ({ output: [assistantMessage(text)] });
+
+  test.each(leftover)("in %s chat, a %s after %s names nobody", async (whose, kind, leaving) => {
+    const o = await organization(undefined, { fromProduct: true });
+    const { told, servers, stop } = product();
+    try {
+      const steps = [
+        ...[asks(), says("third done")],
+        // Access is lost between two calls of one turn.
+        ...["something_happens", "product__whoami"].map((name) => ({
+          output: [functionCall(name, {}, crypto.randomUUID())],
+        })),
+        says("fourth done"),
+        ...[asks(), says("fifth done")],
+      ];
+      const c = await chat(o, whose, steps, undefined, servers);
+      const person = {
+        initiatingHumanSubjectId: o.person.subjectId,
+        initiatingHumanExternalIdentity: { source: "product", externalId: "THEIR_PRODUCT_ID" },
+      };
+      await c.leftover(kind);
+      const here = await c.run();
+      expect(told).toEqual([expect.objectContaining(person)]);
+
+      // The real commands stop the turn (above), so this one is changed underneath it.
+      const membershipIs = async (status: "suspended" | "active") => {
+        await shared.admin`update organization_memberships set status = ${status}
+          where id = ${o.person.membershipId}`;
+      };
+      c.during(async () => await membershipIs("suspended"));
+      await c.leftover(kind);
+      await c.run();
+      // Who it is for was settled when the turn began.
+      expect(told.slice(1)).toEqual([expect.objectContaining(person)]);
+
+      await membershipIs("active");
+      await o.change(leaving);
+      await c.leftover(kind);
+      const left = await c.run();
+      expect(told.slice(2)).toEqual([
+        {
+          workspaceId: o.workspaceId,
+          sessionId: c.sessionId,
+          turnId: (await c.lastTurn()).id,
+          attemptId: expect.any(String),
+          initiatingHumanSubjectId: null,
+          initiatingHumanExternalIdentity: null,
+        },
+      ]);
+      // The model reads the same tools and the same answer as before.
+      expect(left[0]!.tools).toEqual(here[0]!.tools);
+      expect(left[1]!.input.at(-1)).toMatchObject({
+        output: (here[1]!.input.at(-1) as { output: unknown }).output,
+      });
     } finally {
       await stop();
     }
