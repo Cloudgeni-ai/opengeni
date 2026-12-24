@@ -38,6 +38,8 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "questions",
   "secret",
   "approval",
+  // Two in a row, for a press that comes twice.
+  "approvals",
   "access",
   "paused",
   "assumed",
@@ -506,6 +508,19 @@ const assumed = (): DecisionCard =>
     state: "assumed",
   });
 
+const secondApproval = (): DecisionCard =>
+  requestCard(
+    {
+      id: "approval-2",
+      workspaceId: "fixture-home",
+      sessionTitle: "Offer for the cabin",
+      sessionAvatar: { kind: "icon", icon: "mail", hue: 150 },
+      title: "Send email to ida.berg@example.org",
+      body: "Gmail",
+    },
+    "approval",
+  );
+
 function everything(): DecisionCard[] {
   const known = new Map(samples().map((card) => [card.id, card]));
   const at = (id: string, over: Partial<DecisionCard>) => ({ ...known.get(id)!, ...over });
@@ -622,9 +637,11 @@ export function createDecisionCardsFixture(options: {
               ? everything()
               : scenario === "assumed"
                 ? [...samples().slice(0, 1), assumed()]
-                : requests[scenario]
-                  ? [requests[scenario](), ...samples().slice(0, 1)]
-                  : samples();
+                : scenario === "approvals"
+                  ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
+                  : requests[scenario]
+                    ? [requests[scenario](), ...samples().slice(0, 1)]
+                    : samples();
   let firstRead = true;
   let failures = scenario === "error" ? 1 : 0;
   const answers: AnswerDecisionCardRequest[] = [];

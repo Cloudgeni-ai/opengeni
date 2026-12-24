@@ -2,16 +2,18 @@
 // undo it, what became of a card while they were looking, and what came.
 import {
   DECISION_CARD_UNDO_MS,
+  decisionCardLostWords,
   decisionCardMoveWords,
   decisionCardNoticeWords,
   decisionCardPriority,
+  type DecisionCardLost,
   type DecisionCardNotice,
   type UnsentDecisionCardMove,
 } from "@opengeni/react/decision-cards-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard } from "@opengeni/sdk";
-import { useEffect, useRef, type ReactNode } from "react";
-import { Pressable, Text, View, type ViewStyle } from "react-native";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import Animated, {
   createAnimatedComponent,
   Easing,
@@ -23,6 +25,11 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import Svg, { Circle } from "react-native-svg";
+import {
+  DecisionActions,
+  DecisionButton,
+  DecisionCard as NoticeCard,
+} from "../timeline/decision-card";
 import { Icon } from "../timeline/icon";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 
@@ -196,6 +203,130 @@ export function NoticeLine(props: { notice: DecisionCardNotice; onClose: () => v
   );
 }
 
+/**
+ * The same as {@link LostAnswer} in a line, while the person writes on that
+ * very card: their words are in the field.
+ */
+export function LostLine(props: { lost: DecisionCardLost; onClose: () => void }) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const words = {
+    ...fontStyle(theme),
+    flex: 1,
+    fontSize: 14,
+    lineHeight: 19,
+    color: theme.colors.fg,
+  };
+  return (
+    <View style={{ ...lineStyle(theme), paddingLeft: 12 }}>
+      <Text numberOfLines={2} maxFontSizeMultiplier={BAR_MAX_FONT_SCALE} style={words}>
+        <Text style={fontStyle(theme, 500)}>{t("decisionCards.lostTitle")}.</Text>{" "}
+        {decisionCardLostWords(props.lost, t).instead}
+      </Text>
+      <Close onClose={props.onClose} />
+    </View>
+  );
+}
+
+/** How long "Copied" stands on the button. */
+const COPIED_MS = 1_600;
+
+/**
+ * An answer that didn't count: what it was about, what the person gave, what
+ * happened instead, and their own words to copy. It looks as the notice about
+ * a person's own version of an email, and stays until they put it away.
+ */
+export function LostAnswer(props: {
+  lost: DecisionCardLost;
+  onDismiss: () => void;
+  /** Puts text on the clipboard; without it there is nothing to copy with. */
+  onCopy?: ((text: string) => void) | undefined;
+}) {
+  const { lost, onCopy, onDismiss } = props;
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const { did, instead, words } = decisionCardLostWords(lost, t);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const line = { ...fontStyle(theme), fontSize: 14, lineHeight: 20, color: c.fg };
+  return (
+    <NoticeCard settled accessibilityLabel={t("decisionCards.lostTitle")}>
+      <View style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 14 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Icon name="message-circle-x" size={14} color={c["fg-muted"]} />
+          <Text
+            numberOfLines={1}
+            style={{
+              ...fontStyle(theme, 500),
+              flex: 1,
+              fontSize: 12,
+              lineHeight: 20,
+              color: c["fg-muted"],
+            }}
+          >
+            {lost.asked.title}
+          </Text>
+        </View>
+        <Text
+          accessibilityRole="header"
+          style={{
+            ...fontStyle(theme, 600),
+            marginTop: 2,
+            fontSize: 16,
+            lineHeight: 22,
+            color: c.fg,
+          }}
+        >
+          {t("decisionCards.lostTitle")}
+        </Text>
+        <Text style={{ ...line, marginTop: 4 }}>{instead}</Text>
+        {did ? (
+          <Text style={{ ...line, marginTop: 4, color: c["fg-muted"] }}>
+            {t("decisionCards.youWhat", { what: did })}
+          </Text>
+        ) : null}
+        {words ? (
+          <ScrollView
+            style={{
+              flexGrow: 0,
+              maxHeight: 84,
+              marginTop: 8,
+              paddingLeft: 12,
+              borderLeftWidth: 2,
+              borderLeftColor: c["border-strong"],
+            }}
+          >
+            <Text selectable style={line}>
+              {words}
+            </Text>
+          </ScrollView>
+        ) : null}
+        <DecisionActions
+          pair
+          style={{ marginTop: 12 }}
+          primary={<DecisionButton label={t("decisionCards.dismiss")} onPress={onDismiss} />}
+          secondary={
+            words && onCopy ? (
+              <DecisionButton
+                label={t(copied ? "copyButton.copied" : "decisionCards.copyWords")}
+                onPress={() => {
+                  onCopy(words);
+                  setCopied(true);
+                }}
+              />
+            ) : undefined
+          }
+        />
+      </View>
+    </NoticeCard>
+  );
+}
+
 /** Something pressing that came while the person read another card. It stays until it is seen or closed. */
 export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClose: () => void }) {
   const t = useOpenGeniText();
@@ -252,11 +383,13 @@ export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClos
 }
 
 /** Opens and closes without a jump; the card's buttons stay where they are. */
-export function LineSlot({ children }: { children: ReactNode }) {
+export function LineSlot({ children, tall = false }: { children: ReactNode; tall?: boolean }) {
   const kept = useRef<ReactNode>(null);
   const on = Boolean(children);
   if (on) kept.current = children;
   const open = useSharedValue(on ? 1 : 0);
+  /** How high what stands in it is: a line, or as much as it needs. */
+  const high = useSharedValue(tall ? 0 : LINE_HEIGHT + LINE_GAP);
   useEffect(() => {
     open.value = withTiming(on ? 1 : 0, {
       duration: 220,
@@ -264,7 +397,7 @@ export function LineSlot({ children }: { children: ReactNode }) {
     });
   }, [on, open]);
   const slot = useAnimatedStyle(() => ({
-    height: open.value * (LINE_HEIGHT + LINE_GAP),
+    height: open.value * high.value,
     opacity: open.value,
   }));
   return (
@@ -274,7 +407,18 @@ export function LineSlot({ children }: { children: ReactNode }) {
       pointerEvents={on ? "auto" : "none"}
       style={[{ overflow: "hidden" }, slot]}
     >
-      {kept.current}
+      {tall ? (
+        <View
+          onLayout={({ nativeEvent: { layout } }) => {
+            high.value = layout.height;
+          }}
+          style={{ position: "absolute", top: 0, right: 0, left: 0, paddingBottom: LINE_GAP }}
+        >
+          {kept.current}
+        </View>
+      ) : (
+        kept.current
+      )}
     </Animated.View>
   );
 }

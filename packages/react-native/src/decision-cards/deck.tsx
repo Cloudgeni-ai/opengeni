@@ -9,6 +9,7 @@ import {
 } from "@opengeni/react/decision-card-open-request";
 import {
   decisionCardChoice,
+  decisionCardLostWords,
   decisionCardMoveWords,
   decisionCardNo,
   decisionCardNoticeWords,
@@ -61,10 +62,17 @@ import { BottomSheet, BottomSheetScrollView } from "../timeline/sheet";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 import type { NativeVoiceInput } from "../voice-input";
 import { DecisionCardHostProvider, type DecisionCardHost, type DecisionDeckHost } from "./body";
-import { DecisionCardView, leaveDuration, useCalm, type CardMode, type SwipeSide } from "./card";
+import {
+  DecisionCardView,
+  leaveDuration,
+  useCalm,
+  useKeyboardUp,
+  type CardMode,
+  type SwipeSide,
+} from "./card";
 import { DecisionCardFooter, type DecisionCardPanel, type DecisionCardVoice } from "./footer";
 import { DecisionCardList } from "./list";
-import { LineSlot, NewsLine, NoticeLine, UndoBar } from "./notice";
+import { LineSlot, LostAnswer, LostLine, NewsLine, NoticeLine, UndoBar } from "./notice";
 import { PickSheet } from "./pick-sheet";
 import { useDecisionStack } from "./stack";
 
@@ -91,6 +99,8 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
   keyboardBottomOffset?: number | undefined;
   /** Whether this is the screen in front: only then Android's Back closes a panel. */
   focused?: boolean | undefined;
+  /** Puts text on the clipboard: their own words, when an answer didn't count. */
+  onCopy?: ((text: string) => void) | undefined;
   /** Haptics: a swipe is far enough to answer, a card was answered, or picked. */
   onFeedback?: ((event: "ready" | "answered" | "undone" | "picked") => void) | undefined;
 };
@@ -308,6 +318,22 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     }, 900);
     return () => clearTimeout(timer);
   }, [currentId]);
+  // While they write there is no room for all of it: then only what happened to
+  // this card is told, in a line.
+  const roomy = !useKeyboardUp() && panel === "none";
+  const lost = roomy ? stack.lost[0] : undefined;
+  const lostHere = roomy
+    ? undefined
+    : stack.lost.filter((each) => each.cardId === currentId).at(-1);
+  const lostToTell = lost ?? lostHere;
+  useEffect(() => {
+    if (!lostToTell) return;
+    AccessibilityInfo.announceForAccessibility(
+      `${t("decisionCards.lostTitle")}. ${decisionCardLostWords(lostToTell, t).instead}`,
+    );
+    // Once for each answer.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [lostToTell?.id]);
   const { notice } = stack;
   useEffect(() => {
     if (notice) {
@@ -516,7 +542,13 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         </View>
         {props.above}
         <LineSlot>
-          {news ? (
+          {lostHere ? (
+            <LostLine
+              key={lostHere.id}
+              lost={lostHere}
+              onClose={() => store.dismissLost(lostHere.id)}
+            />
+          ) : news ? (
             <NewsLine
               key={news.id}
               card={news}
@@ -525,6 +557,17 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             />
           ) : notice ? (
             <NoticeLine key={notice.key} notice={notice} onClose={store.dismissNotice} />
+          ) : null}
+        </LineSlot>
+        {/* It takes its room from the card's text: the buttons stay where they are. */}
+        <LineSlot tall>
+          {lost ? (
+            <LostAnswer
+              key={lost.id}
+              lost={lost}
+              onCopy={props.onCopy}
+              onDismiss={() => store.dismissLost(lost.id)}
+            />
           ) : null}
         </LineSlot>
         <View style={{ flex: 1 }}>

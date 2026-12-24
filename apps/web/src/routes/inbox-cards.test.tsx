@@ -2,9 +2,11 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { ReactNode } from "react";
 import type { InboxItem } from "@opengeni/sdk";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
+import { pressCardsAtOnce } from "../../../../packages/react/test/decision-cards-in-place";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
 registerDom();
+pressCardsAtOnce();
 const { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");
@@ -702,7 +704,9 @@ test("a swipe answers the card the finger took hold of, not what became of it", 
     await view.change("merge", { yesLabel: "Merge without the test" });
     await point("pointerup", 350);
     expect(current()).toBe(MERGE);
-    expect(view.container.textContent).toContain("This card changed");
+    expect(document.querySelector("[data-lost-answer]")?.textContent).toContain(
+      "The agent changed the card first. It waits for you again.You: Merge",
+    );
     await leavePage();
     expect(view.sent()).toBe(0);
     // It is back in place, and answers as it is now.

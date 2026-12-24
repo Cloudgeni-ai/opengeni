@@ -25,6 +25,7 @@ import { StatusBar } from "expo-status-bar";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { copyText } from "@/clipboard";
 import { AppThemeProvider } from "@/theme";
 
 /** The two sample pictures, by file id. */
@@ -101,6 +102,7 @@ function CardsLabBody({ params }: { params: Params }) {
         markdownFor={() => markdown}
         onOpenChat={() => undefined}
         workspaceName={workspaceName}
+        onCopy={(text) => void copyText(text)}
         useVoice={params.voice === "on" ? useSpokenSample : useNoVoice}
         moreWaiting={params.more === "1"}
         keyboardBottomOffset={insets.bottom}

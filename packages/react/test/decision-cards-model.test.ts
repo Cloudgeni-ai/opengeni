@@ -1377,7 +1377,13 @@ describe("questions and approvals in the stack", () => {
       },
       t,
     );
-    const lost = { id: "x", asked: card("q"), move, instead: { kind: "expired" } } as const;
+    const lost = {
+      id: "x",
+      cardId: "q",
+      asked: card("q"),
+      move,
+      instead: { kind: "expired" },
+    } as const;
     expect(decisionCardLostWords(lost, t)).toMatchObject({
       did: "On Monday",
       words: `or Tuesday\n\n${long}`,

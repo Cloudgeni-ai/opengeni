@@ -48,7 +48,7 @@ import { DecisionCardFooter, type DecisionCardPanel } from "./footer";
 import { DecisionDeckHostProvider } from "./host";
 import { createInPlace } from "./in-place";
 import { DecisionCardList } from "./list";
-import { LineSlot, LostAnswer, NewsLine, NoticeLine, UndoBar } from "./notice";
+import { LineSlot, LostAnswer, LostLine, NewsLine, NoticeLine, UndoBar } from "./notice";
 import { useDecisionCardVoice } from "./voice";
 
 export type DecisionDeckProps = {
@@ -407,9 +407,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
     }),
     [mixed, store, subjectId, wide, workspaceName],
   );
-  // While they write on a small screen there is no room for both.
-  const lost = wide || panel === "none" ? stack.lost[0] : undefined;
-  const told = news ? (
+  // While they write on a small screen there is no room for all of it: then only
+  // what happened to this card is told, in a line.
+  const roomy = wide || panel === "none";
+  const lost = roomy ? stack.lost[0] : undefined;
+  const lostHere = roomy
+    ? undefined
+    : stack.lost.filter((each) => each.cardId === currentId).at(-1);
+  const told = lostHere ? (
+    <LostLine key={lostHere.id} lost={lostHere} onClose={() => store.dismissLost(lostHere.id)} />
+  ) : news ? (
     <NewsLine key={news.id} card={news} onShow={() => show(news.id)} onClose={store.heard} />
   ) : notice ? (
     <NoticeLine key={notice.key} notice={notice} onClose={store.dismissNotice} />

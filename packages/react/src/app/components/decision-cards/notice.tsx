@@ -120,6 +120,20 @@ export function NoticeLine(props: { notice: DecisionCardNotice; onClose: () => v
   );
 }
 
+/** The same as {@link LostAnswer} in a line, while the person writes on that very card: their words are in the field. */
+export function LostLine(props: { lost: DecisionCardLost; onClose: () => void }) {
+  const t = useOpenGeniText();
+  return (
+    <div className={LINE} data-lost-answer={props.lost.id}>
+      <p className="line-clamp-2 min-w-0 flex-1 break-words">
+        <span className="font-medium">{t("decisionCards.lostTitle")}.</span>{" "}
+        {decisionCardLostWords(props.lost, t).instead}
+      </p>
+      <Close onClose={props.onClose} />
+    </div>
+  );
+}
+
 /** Something pressing that came while the person read another card. It stays until it is seen or closed. */
 export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClose: () => void }) {
   const t = useOpenGeniText();

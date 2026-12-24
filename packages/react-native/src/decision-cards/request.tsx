@@ -17,6 +17,7 @@ import { ApprovalStrip } from "../timeline/decisions";
 import { HumanInputCard, type QuestionDrafts } from "../timeline/decisions/question-card";
 import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 import { DecisionCardText, DecisionCardTitle, useDecisionCardHost } from "./body";
+import { InPlace } from "./in-place";
 
 /** More forms than a person has begun at once; the oldest is forgotten. */
 const KEPT_MAX = 20;
@@ -50,11 +51,13 @@ export type DecisionCardRequestProps = {
   attempt: number;
   /** The card shows something else where the request's own buttons are. */
   hidesActions: boolean;
+  /** The card has just come up, and takes no press yet. */
+  early: boolean;
 };
 
 /** A question or an approval, as its own chat asks it. */
 export function DecisionCardRequest(props: DecisionCardRequestProps) {
-  const { card, hidesActions, onMove } = props;
+  const { card, early, hidesActions, onMove } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -76,7 +79,7 @@ export function DecisionCardRequest(props: DecisionCardRequestProps) {
   }, []);
   if (request?.state === "open" && !over) {
     return (
-      <DecisionFrameProvider hidesActions={hidesActions} onPressed={onPressed}>
+      <DecisionFrameProvider early={early} hidesActions={hidesActions} onPressed={onPressed}>
         <Open
           key={props.attempt}
           card={card}
@@ -93,17 +96,13 @@ export function DecisionCardRequest(props: DecisionCardRequestProps) {
     <ScrollView
       style={{ flex: 1 }}
       alwaysBounceVertical={false}
-      contentContainerStyle={{
-        alignItems: "flex-start",
-        gap: 14,
-        paddingHorizontal: 20,
-        paddingTop: 14,
-        paddingBottom: 20,
-      }}
+      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 20 }}
     >
-      <DecisionCardTitle>{card.title}</DecisionCardTitle>
-      <DecisionCardText card={card} />
-      {children}
+      <InPlace style={{ alignItems: "flex-start", gap: 14 }}>
+        <DecisionCardTitle>{card.title}</DecisionCardTitle>
+        <DecisionCardText card={card} />
+        {children}
+      </InPlace>
     </ScrollView>
   );
   switch (state) {

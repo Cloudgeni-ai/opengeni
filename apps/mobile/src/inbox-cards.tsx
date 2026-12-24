@@ -25,6 +25,8 @@ import { useAppInbox } from "@/inbox-store";
 import { openChatLink } from "@/open-chat-link";
 import { useComposerVoice } from "@/voice";
 
+const onCopy = (text: string) => void copyText(text);
+
 type MarkdownRenderer = ReturnType<typeof createWebMarkdownRenderer>;
 
 const FEEDBACK = {
@@ -92,6 +94,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
         workspaceName={workspaceName}
         onOpenChat={onOpenChat}
         useVoice={useComposerVoice}
+        onCopy={onCopy}
         leading={<ChatsMenuButton />}
         above={<MoreInInbox />}
         moreWaiting={moreWaiting}

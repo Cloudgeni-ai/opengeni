@@ -3,9 +3,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
 import type { DecisionCardsFixtureScenario } from "@opengeni/react/testing/decision-cards";
+import { pressCardsAtOnce } from "../../../../packages/react/test/decision-cards-in-place";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
 registerDom();
+pressCardsAtOnce();
 const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");

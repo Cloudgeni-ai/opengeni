@@ -142,6 +142,7 @@ export type DecisionCardInstead =
 export type DecisionCardLost = {
   /** Of the move. */
   id: string;
+  cardId: string;
   asked: DecisionCardAsked;
   move: DecisionCardMove;
   instead: DecisionCardInstead;
@@ -900,7 +901,7 @@ export class DecisionStackStore {
         this.notice = { key: ++this.noticeKey, card: known, kind: "changed" };
       } else {
         const id = crypto.randomUUID();
-        this.lose({ id, move, asked: askedBy(card) }, { kind: "changed" });
+        this.lose({ id, cardId: card.id, move, asked: askedBy(card) }, { kind: "changed" });
       }
       this.changed();
       return false;
@@ -1139,7 +1140,7 @@ export class DecisionStackStore {
         const last = card?.answers.at(-1);
         // The same answer from another device of theirs counts.
         if (instead.kind !== "answered" || !instead.mine || !last || !sameAnswer(last, move)) {
-          this.lose({ id, move, asked: unsent.asked }, instead);
+          this.lose({ id, cardId: unsent.cardId, move, asked: unsent.asked }, instead);
           // What they wrote is still there when they look at the card again.
           if (move.text) this.setDraft(unsent.cardId, move.text);
         }
@@ -1227,10 +1228,10 @@ export class DecisionStackStore {
 
   /** This answer didn't count: the person hears what they gave, and what happened instead. */
   private lose(
-    { id, asked, move }: Pick<UnsentDecisionCardMove, "id" | "asked" | "move">,
+    { id, cardId, asked, move }: Pick<UnsentDecisionCardMove, "id" | "cardId" | "asked" | "move">,
     instead: DecisionCardInstead,
   ): void {
-    const entry = { id, asked, move, instead };
+    const entry = { id, cardId, asked, move, instead };
     this.keepLost((lost) => [...lost.filter((each) => each.id !== id), entry].slice(-LOST_MAX));
     // It says more than the line about the same card.
     this.notice = null;
