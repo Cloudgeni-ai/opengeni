@@ -1,7 +1,7 @@
 import { type OwnerMigratedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MANAGED_BROWSER_SESSION_CAPABILITIES } from "@opengeni/db";
 
-export async function seedBrowserDeadlineCheckpoint(owned: OwnerMigratedTestDatabase, options: { checkpoint?: boolean; rotation?: string } = {}) {
+export async function seedBrowserDeadlineCheckpoint(owned: Pick<OwnerMigratedTestDatabase, "admin">, options: { checkpoint?: boolean; rotation?: string } = {}) {
   const accountId = crypto.randomUUID();
   const workspaceId = crypto.randomUUID();
   const sandboxGroupId = crypto.randomUUID();
