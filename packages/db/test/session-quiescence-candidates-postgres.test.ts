@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import type postgres from "postgres";
 import {
   bootstrapWorkspace,
@@ -466,6 +467,59 @@ test("the receipt gate reads each protected row set once", async () => {
     processes: references("sandbox_retained_processes"),
   }).toEqual({ attempts: 2, interruptions: 1, admissions: 2, processes: 2 });
 });
+
+test("the receipt gate looks up only its candidates in a long session under every plan", async () => {
+  const ctx = await fixture(1200);
+  // The newest attempt completed and nothing is pending, so the answer is no and
+  // the query has to go through everything it reads. Most sessions have few
+  // attempts, which is what a generic plan expects of this one too.
+  await shared.admin`alter table session_turn_attempts alter column session_id set (n_distinct = -1)`;
+  await shared.admin`analyze session_turn_attempts`;
+  try {
+    const query = new PgDialect().sqlToQuery(
+      sessionMayHaveClosedAttemptAwaitingQuiescenceSql(ctx.scope),
+    );
+    for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
+      await withWorkspaceSubjectRls(
+        client.db,
+        ctx.grant.workspaceId,
+        ctx.grant.subjectId,
+        async (db) => {
+          await db.execute(sql.raw(`set local plan_cache_mode = ${mode}`));
+          await db.execute(sql.raw(`prepare receipt_gate as ${query.sql}`));
+          try {
+            const result = await db.execute(
+              sql.raw(`explain (analyze, buffers, format json)
+                execute receipt_gate(${query.params.map(sqlParameterLiteral).join(", ")})`),
+            );
+            const root = (result[0]!["QUERY PLAN"] as { Plan: PlanNode }[])[0]!.Plan;
+            const attemptReads = nodes(root).filter(
+              (node) => node["Relation Name"] === "session_turn_attempts",
+            );
+            // The newest attempt once, and each candidate by its id.
+            expect({ mode, reads: attemptReads.length }).toEqual({ mode, reads: 2 });
+            for (const node of attemptReads) {
+              const rows =
+                Number(node["Actual Loops"]) *
+                (Number(node["Actual Rows"]) + Number(node["Rows Removed by Filter"] ?? 0));
+              expect({ mode, alias: node.Alias, few: rows <= 3 }).toEqual({
+                mode,
+                alias: node.Alias,
+                few: true,
+              });
+              expect(Number(node["Actual Loops"])).toBeLessThanOrEqual(3);
+            }
+          } finally {
+            await db.execute(sql.raw("deallocate receipt_gate"));
+          }
+        },
+      );
+    }
+  } finally {
+    await shared.admin`alter table session_turn_attempts alter column session_id reset (n_distinct)`;
+    await shared.admin`analyze session_turn_attempts`;
+  }
+}, 180_000);
 
 test("the real work peek evaluates writer subqueries only for candidates in a long idle session", async () => {
   const ctx = await fixture(1200);

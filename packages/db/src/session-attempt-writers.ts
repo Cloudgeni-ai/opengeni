@@ -293,6 +293,12 @@ export function sessionMayAwaitQuiescenceSql(scope: SessionAttemptScope): SQL {
  * here: the writers, the newest attempt, and the closed, unquiesced attempts
  * among the candidates, tagged with the source that named them. Keep the three
  * sources in step with the two fragments above.
+ *
+ * `offset 0` keeps the order: name the few candidates, then look each one up by
+ * its id. A cached generic plan does not know how many attempts this session
+ * has. As a plain join it started from every closed attempt of the session and
+ * ran the candidate list once for each, so a long chat read its whole history
+ * several times on every call.
  */
 export function sessionMayHaveClosedAttemptAwaitingQuiescenceSql(scope: SessionAttemptScope): SQL {
   return sql`
@@ -318,11 +324,16 @@ export function sessionMayHaveClosedAttemptAwaitingQuiescenceSql(scope: SessionA
         union all
         select newest.id, 'newest', newest.outcome::text from newest
       ) candidate
-      join session_turn_attempts closed_attempt on closed_attempt.id = candidate.id
-      where closed_attempt.workspace_id = ${scope.workspaceId}
-        and closed_attempt.session_id = ${scope.sessionId}
-        and closed_attempt.state = 'closed'
-        and closed_attempt.quiesced_at is null
+      cross join lateral (
+        select 1
+        from session_turn_attempts closed_attempt
+        where closed_attempt.id = candidate.id
+          and closed_attempt.workspace_id = ${scope.workspaceId}
+          and closed_attempt.session_id = ${scope.sessionId}
+          and closed_attempt.state = 'closed'
+          and closed_attempt.quiesced_at is null
+        offset 0
+      ) closed_attempt
     )
     select exists (select 1 from closed_candidate) and (
       exists (select 1 from writer)
