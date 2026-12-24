@@ -10,7 +10,7 @@ import { rawRows, withRlsContext, type Database } from "./database";
  * snapshot named stay until the session is archived, which on long attempts is
  * most of what `session_content_blobs` holds. The snapshots of a long
  * session's earlier attempts, which no reader chooses, go first (migration
- * 2220). Collection of blobs is lossless: a blob
+ * 2146). Collection of blobs is lossless: a blob
  * goes only when no snapshot or tool catalog of its session names it, it is
  * older than ten minutes, and the session's content lock is free (writers and
  * snapshot readers hold it shared; see `lockSessionContentShared`). Candidates

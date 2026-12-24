@@ -126,7 +126,7 @@ export async function persistModelContextSnapshot(
 
 /**
  * How many of a chat's most recently captured snapshots the latest is chosen
- * from. The session content collector deletes the others (migration 2220), so
+ * from. The session content collector deletes the others (migration 2146), so
  * a larger number needs a migration first.
  */
 const LATEST_SNAPSHOT_CANDIDATES = 16;

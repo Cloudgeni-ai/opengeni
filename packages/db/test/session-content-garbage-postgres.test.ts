@@ -2121,7 +2121,7 @@ describe("session content garbage under the content lock", () => {
     } finally {
       for (const file of [
         "2134_session_content_collection_bounded_delete.sql",
-        "2220_keep_recent_model_context_snapshots.sql",
+        "2146_keep_recent_model_context_snapshots.sql",
       ]) {
         await shared.admin.unsafe(await read(file)).simple();
       }

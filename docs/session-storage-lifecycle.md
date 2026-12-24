@@ -232,7 +232,7 @@ are older than ten minutes, and records how far the session is collected in
 `opengeni_private.session_content_collections` once a call deletes fewer than
 `limit` rows.
 
-A session keeps one snapshot per attempt, and before migration 2220 those of
+A session keeps one snapshot per attempt, and before migration 2146 those of
 its earlier attempts stayed until it was archived. The one place that shows a
 snapshot, `GET .../sessions/:sessionId/model-context`, chooses the latest from
 the 16 most recently captured (`getLatestSessionModelContext`) and never reads

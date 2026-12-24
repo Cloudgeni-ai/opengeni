@@ -113,7 +113,7 @@ BEGIN
 $step$);
   definition := pg_catalog.replace(definition, never_collected, $step$
       WHERE collection.session_id IS NULL
-        -- The collector deletes the snapshots no reader chooses (2220).
+        -- The collector deletes the snapshots no reader chooses (2146).
         OR changed.held >= 32
 $step$);
   EXECUTE definition;
