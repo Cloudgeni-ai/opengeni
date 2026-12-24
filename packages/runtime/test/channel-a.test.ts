@@ -37,6 +37,7 @@ import {
   ChannelAFileSystemRouteChangedError,
   ChannelANotFoundError,
   ChannelAConflictError,
+  ChannelAUnsupportedError,
   ChannelAValidationError,
   ChannelASymlinkPathError,
   ChannelAUnavailableError,
@@ -4523,6 +4524,90 @@ describe("P4.4 SandboxChannelAService — Git (real local box)", () => {
     ]) {
       await expect(read()).rejects.toThrow(ChannelAValidationError);
     }
+  });
+
+  test("git show compares a commit with its parent, and a first commit with nothing", async () => {
+    for (const objectFormat of ["sha1", "sha256"]) {
+      const { session } = await makeBox();
+      const svc = new SandboxChannelAService({ session });
+      const run = (command: string) =>
+        svc.terminalExec({ command, cwd: "", timeoutMs: 20000, emitStream: false });
+      await run(
+        [
+          `git init -q --object-format=${objectFormat}`,
+          "git config user.email t@t.io",
+          "git config user.name t",
+          "git config commit.gpgsign false",
+          "git config tag.gpgsign false",
+          "printf 'one\\ntwo\\n' > file.txt",
+          "printf 'other\\n' > other.txt",
+          "git add .",
+          // A body line that looks like a header must not count as a parent.
+          "git commit -q -m baseline -m 'parent of everything'",
+          "git tag -a first -m first",
+          "printf 'one\\nchanged\\n' > file.txt",
+          "git commit -q -am second",
+        ].join(" && "),
+      );
+      const show = (ref: string) =>
+        svc.gitShow({ path: "", ref, encoding: "utf8", maxBytesPerFile: 512 * 1024 });
+
+      // By revision and through an annotated tag.
+      for (const ref of ["HEAD~1", "first"]) {
+        const first = await show(ref);
+        expect(first.commit?.subject).toBe("baseline");
+        expect(first.commit?.parents).toEqual([]);
+        expect(
+          first.files.map(({ path, status, additions, deletions }) => ({
+            path,
+            status,
+            additions,
+            deletions,
+          })),
+        ).toEqual([
+          { path: "file.txt", status: "added", additions: 2, deletions: 0 },
+          { path: "other.txt", status: "added", additions: 1, deletions: 0 },
+        ]);
+      }
+
+      const second = await show("HEAD");
+      expect(second.commit?.subject).toBe("second");
+      expect(second.files).toHaveLength(1);
+      expect(second.files[0]).toMatchObject({
+        path: "file.txt",
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+      });
+    }
+  });
+
+  test("git show says when a shallow clone lacks the commit's parent", async () => {
+    const { svc } = await makeRepoWithStagedChange();
+    await svc.terminalExec({
+      command:
+        'git commit -q -m second && git clone -q --depth 1 "file://$PWD" shallow && git -C shallow rev-parse --is-shallow-repository',
+      cwd: "",
+      timeoutMs: 20000,
+      emitStream: false,
+    });
+    const log = await svc.gitLog({
+      path: "shallow",
+      ref: "HEAD",
+      maxCount: 10,
+      skip: 0,
+      pathspec: [],
+    });
+    expect(log.commits.map((commit) => commit.subject)).toEqual(["second"]);
+    // Never the whole repository as added by that commit.
+    const shown = svc.gitShow({
+      path: "shallow",
+      ref: "HEAD",
+      encoding: "utf8",
+      maxBytesPerFile: 512 * 1024,
+    });
+    await expect(shown).rejects.toThrow(ChannelAUnsupportedError);
+    await expect(shown).rejects.toThrow("git fetch --unshallow");
   });
 
   test("git log returns the commit chain", async () => {
