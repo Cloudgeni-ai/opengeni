@@ -12,6 +12,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use bytes::Bytes;
+use compute_control::e2b::lifecycle::State;
 use compute_control::e2b::{self, Front, Settings, Template};
 use compute_control::store::{MemoryStore, Store as _};
 use compute_guest::{ENVD_PORT, GATEWAY_PORT, gateway as guest_gateway};
@@ -238,6 +239,15 @@ impl Door {
 
     /// A front door with `settings`, but a quick sweeper and short pauses.
     async fn start_with(fleet: &Fleet, settings: Settings) -> Self {
+        let door = Self::start_without_sweeper(fleet, settings).await;
+        tokio::spawn(e2b::ops::sweep(Arc::clone(&door.front)));
+        door
+    }
+
+    /// A front door with `settings` and short pauses whose sweeper never
+    /// runs, for tests that do its work themselves: a running one may join
+    /// a pause under way, and its save may land after the pause is answered.
+    async fn start_without_sweeper(fleet: &Fleet, settings: Settings) -> Self {
         let settings = Settings {
             pause_within: Duration::from_secs(5),
             sweep_every: Duration::from_millis(100),
@@ -251,7 +261,6 @@ impl Door {
         let address = listener.local_addr().unwrap();
         let router = e2b::router(Arc::clone(&front));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        tokio::spawn(e2b::ops::sweep(Arc::clone(&front)));
         Self {
             address,
             front,
@@ -1234,7 +1243,9 @@ async fn a_request_whose_connect_outlasts_a_pause_leaves_it_paused() {
 /// sandbox.
 #[tokio::test]
 async fn pause_work_from_before_a_resume_leaves_the_sandbox_running() {
-    let (fleet, _host, levels, _seen, door) = fleet_with_guest().await;
+    let fleet = Fleet::start().await;
+    let (_host, levels) = host(&fleet, &Arc::new(Seen::default())).await;
+    let door = Door::start_without_sweeper(&fleet, Settings::default()).await;
     let sandbox = door
         .create(json!({"templateID": "base", "autoPause": true}))
         .await;
@@ -1276,7 +1287,9 @@ async fn pause_work_from_before_a_resume_leaves_the_sandbox_running() {
 /// ones kept saved are left alone.
 #[tokio::test]
 async fn paused_sandboxes_found_awake_are_paused_again() {
-    let (fleet, _host, levels, _seen, door) = fleet_with_guest().await;
+    let fleet = Fleet::start().await;
+    let (_host, levels) = host(&fleet, &Arc::new(Seen::default())).await;
+    let door = Door::start_without_sweeper(&fleet, Settings::default()).await;
     let saves = |levels: &Arc<Mutex<Levels>>| {
         let levels = levels.lock().unwrap();
         levels
@@ -1300,21 +1313,36 @@ async fn paused_sandboxes_found_awake_are_paused_again() {
     for id in &ids[..2] {
         levels.lock().unwrap().at.insert(*id, LevelName::Running);
     }
+    let states = async || {
+        let mut states = Vec::new();
+        for id in &ids {
+            let row = fleet.store.lifecycle(*id).await.unwrap().unwrap();
+            states.push(row.record.state);
+        }
+        states
+    };
+    // A check finds those two, and only them.
+    e2b::ops::check_paused(&door.front).await;
+    assert_eq!(
+        states().await,
+        [State::Pausing, State::Pausing, State::Paused]
+    );
+    e2b::ops::sweep_round(&door.front).await;
     until(
         Duration::from_secs(10),
         "the awake ones are paused again",
-        async || {
-            let levels = levels.lock().unwrap();
-            ids.iter().all(|id| levels.at[id] == LevelName::Saved)
-        },
+        async || states().await == [State::Paused; 3],
     )
     .await;
-    // Over several more checks, nothing else is saved again.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Over several more checks, nothing is paused again.
+    for _ in 0..3 {
+        e2b::ops::check_paused(&door.front).await;
+        assert_eq!(states().await, [State::Paused; 3]);
+    }
     assert_eq!(saves(&levels), before + 2);
+    let levels = levels.lock().unwrap();
     for id in &ids {
-        let row = fleet.store.lifecycle(*id).await.unwrap().unwrap();
-        assert_eq!(row.record.state, e2b::lifecycle::State::Paused);
+        assert_eq!(levels.at[id], LevelName::Saved);
     }
 }
 
