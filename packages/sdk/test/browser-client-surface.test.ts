@@ -302,6 +302,10 @@ const workspacePageMethods = ["listWorkspacesPage"];
 // product decision). Remove the entry when a browser consumer lands.
 const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
 
+// Cards are ordered by priority now, so the web has no setting for who keeps the
+// order. The deprecated methods stay for SDK consumers.
+const retiredDecisionCardMethods = ["getDecisionCardSettings", "setDecisionCardSettings"];
+
 // SDK callers read one agent's usage; the web's agent page no longer shows its
 // cost (Insights > Usage groups by Agent through its own usage source).
 const agentUsageMethods = ["getWorkspaceInsightsUsage"];
@@ -400,6 +404,7 @@ describe("browser client runtime surface", () => {
         ...retiredDeadWebComponentMethods,
         ...workspacePageMethods,
         ...pendingAttentionCountMethods,
+        ...retiredDecisionCardMethods,
         ...agentUsageMethods,
         ...organizationInstructionHistoryMethods,
       ].sort(),

@@ -1754,11 +1754,8 @@ function insteadWords(instead: DecisionCardInstead, t: OpenGeniText): string {
     case "answered": {
       const { agent, by, given, mine } = instead;
       if ("decision" in given) {
-        return t(
-          given.decision === "approve"
-            ? "decisionCards.lostApproved"
-            : "decisionCards.lostDeclined",
-        );
+        if (given.decision === "reject") return t("decisionCards.lostDeclined");
+        return t(given.edited ? "decisionCards.lostApprovedEdited" : "decisionCards.lostApproved");
       }
       const said = "said" in given ? saidWords(given, t) : requestAnsweredWords(given, t);
       if (mine) return t("decisionCards.lostYouAnswered", { said });

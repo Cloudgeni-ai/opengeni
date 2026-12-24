@@ -1197,6 +1197,24 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(button("Dismiss")).toBeUndefined();
   });
 
+  test("a teammate's own version was approved first: the agent's doesn't count as sent", async () => {
+    await open("email-edited-elsewhere");
+    await flush(600);
+    await tap(APPROVE);
+    await flush(7_000);
+    expect(text()).toContain("Your answer wasn't used");
+    expect(text()).toContain("Another version of it was approved first.");
+    expect(fixture.chatAnswers).toEqual([]);
+  });
+
+  test("a teammate's own version was approved first: the person's doesn't count either", async () => {
+    await sendChanged("email-edited-elsewhere");
+    await flush(7_000);
+    expect(text()).toContain("Your version of this email wasn't sent");
+    expect(text()).toContain("Another version was approved first.");
+    expect(text()).not.toContain("Your answer wasn't used");
+  });
+
   test("the agent changed the email first: it waits again and offers the person's version", async () => {
     await sendChanged("email-changed");
     await flush(7_000);
