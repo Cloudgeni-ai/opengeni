@@ -1651,11 +1651,12 @@ export function decisionCardLostWords(
   /** What they wrote themselves, for them to copy. */
   words: string;
 } {
-  const words = wordsOf(move);
+  const typed = move.kind === "question" ? move.typed : undefined;
+  const words = typed?.words ?? wordsOf(move);
   // Their own words stand by themselves, below what they pressed.
   const button =
     move.kind === "answer" && move.answer !== "words" ? { ...move, text: undefined } : move;
-  const did = decisionCardMoveWords(asked, button, t);
+  const did = typed ? typed.picked : decisionCardMoveWords(asked, button, t);
   return { did: did === words ? "" : did, instead: insteadWords(instead, t), words };
 }
 

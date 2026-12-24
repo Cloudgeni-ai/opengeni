@@ -23,6 +23,7 @@ import {
   decisionCardChoice,
   decisionCardEarlierWords,
   decisionCardLastWords,
+  decisionCardLostWords,
   decisionCardMonth,
   decisionCardMoveWords,
   decisionCardNoticeWords,
@@ -211,6 +212,12 @@ const pass = async (ms: number) => {
 };
 const ids = (cards: readonly DecisionCard[]) => cards.map((each) => each.id);
 const yes = { kind: "answer", answer: "yes" } as const;
+/** Every answer that didn't count: its card, what was pressed, what happened instead, and their words. */
+const lostIn = (store: DecisionStackStore) =>
+  store.getSnapshot().lost.map((each) => {
+    const { did, instead, words } = decisionCardLostWords(each, t);
+    return [each.asked.title, did, instead, words];
+  });
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -366,9 +373,18 @@ describe("a card the agent changed while the person was at it", () => {
       { kind: "answer", answer: "words", text: "Yes, go ahead" },
     ] as const) {
       expect(store.move(seen, move)).toBe(false);
-      expect(store.getSnapshot().notice?.kind).toBe("changed");
       expect(store.getSnapshot().current).toMatchObject({ id: "a", revision: 2 });
     }
+    // Putting it away lost nothing; each answer is told with what it was.
+    expect(lostIn(store)).toEqual([
+      ["Question a?", "Yes", "The agent changed the card first. It waits for you again.", ""],
+      [
+        "Question a?",
+        "",
+        "The agent changed the card first. It waits for you again.",
+        "Yes, go ahead",
+      ],
+    ]);
     expect(store.draft("a")).toBe("Yes, go ahead");
     await pass(60_000);
     expect(api.answers).toEqual([]);
@@ -772,34 +788,96 @@ test("where nobody has cards on, a timer asks every five minutes and a hint at o
 describe("an answer that doesn't count", () => {
   const conflict = (reason: string, now: DecisionCard) =>
     new OpenGeniApiError(409, JSON.stringify({ reason, card: now }));
+  const given = (
+    by: DecisionCardAnswer["by"],
+    over: Partial<DecisionCardAnswer> = {},
+  ): DecisionCardAnswer => ({
+    id: "other",
+    revision: 1,
+    by,
+    agentSessionId: null,
+    answer: "yes",
+    choiceId: null,
+    said: "Yes",
+    createdAt: "2026-01-05T08:30:00.000Z",
+    ...over,
+  });
 
   test("someone answered first: the person sees whose answer counts", async () => {
     const api = server([card("a"), card("b")]);
     const store = await open(api);
     store.move(store.getSnapshot().current!, yes);
-    const answered = api.set("a", {
-      state: "with_agent",
-      answers: [
-        {
-          id: "other",
-          revision: 1,
-          by: { subjectId: "kari", label: "Kari" },
-          agentSessionId: null,
-          answer: "no",
-          choiceId: null,
-          said: "Not yet",
-          createdAt: "2026-01-05T08:30:00.000Z",
-        },
-      ],
-    });
+    const kari = { subjectId: "kari", label: "Kari" };
+    const answers = [given(kari, { answer: "no", said: "Not yet" })];
+    const answered = api.set("a", { state: "with_agent", answers });
     api.failures = [conflict("answered", answered)];
     await pass(DECISION_CARD_UNDO_MS);
-    expect(store.getSnapshot().notice).toMatchObject({
-      kind: "answered",
-      by: "Kari",
-      said: "Not yet",
-    });
+    expect(lostIn(store)).toEqual([
+      ["Question a?", "Yes", "Kari answered it first: “Not yet”", ""],
+    ]);
+    expect(store.getSnapshot().notice).toBeNull();
     expect(ids(store.getSnapshot().waiting)).toEqual(["b"]);
+    // Until the person has seen it, whatever else is read or answered.
+    await store.refresh();
+    store.move(store.getSnapshot().current!, yes);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(store)).toHaveLength(1);
+    store.dismissLost(store.getSnapshot().lost[0]!.id);
+    expect(lostIn(store)).toEqual([]);
+  });
+
+  test("read again before the refusal arrives, it is still told", async () => {
+    const api = server([card("a"), card("b")]);
+    const store = await open(api);
+    store.move(store.getSnapshot().current!, { kind: "answer", answer: "no" });
+    api.set("a", { state: "with_agent", answers: [given({ subjectId: "kari", label: "Kari" })] });
+    await store.refresh();
+    expect(store.getSnapshot().notice).toBeNull();
+    api.failures = [conflict("answered", api.cards[0]!)];
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(store)).toEqual([["Question a?", "No", "Kari answered it first: “Yes”", ""]]);
+  });
+
+  test("the words of a lost answer survive a restart, until they are put away", async () => {
+    const api = server([card("a"), card("b")]);
+    const storage = memory();
+    const store = await open(api, storage);
+    store.move(store.getSnapshot().current!, { ...yes, text: "Only after the backup" });
+    api.failures = [new OpenGeniApiError(404, "{}")];
+    api.cards = api.cards.slice(1);
+    await pass(DECISION_CARD_UNDO_MS);
+    store.stop();
+    const again = await open(api, storage);
+    expect(lostIn(again)).toEqual([
+      ["Question a?", "Yes", "The agent no longer needed it.", "Only after the backup"],
+    ]);
+    again.dismissLost(again.getSnapshot().lost[0]!.id);
+    expect(unsentIn(storage)).toBeNull();
+    expect(lostIn(await open(api, storage))).toEqual([]);
+  });
+
+  test("the same answer from another device counts, a different one is told", async () => {
+    const outcome = async (theirs: Partial<DecisionCardAnswer>, text?: string) => {
+      const api = server([card("a")]);
+      const store = await open(api);
+      store.move(store.getSnapshot().current!, { ...yes, ...(text ? { text } : {}) });
+      const answers = [given({ subjectId: "me", label: "Me" }, theirs)];
+      api.failures = [conflict("answered", api.set("a", { state: "with_agent", answers }))];
+      await pass(DECISION_CARD_UNDO_MS);
+      return lostIn(store).map((each) => each[2]);
+    };
+    expect(await outcome({})).toEqual([]);
+    expect(await outcome({ said: "Yes\n\nGently" }, "Gently")).toEqual([]);
+    // Without the condition it isn't the same answer.
+    expect(await outcome({}, "Gently")).toEqual([
+      "You had already answered it on another device: “Yes”",
+    ]);
+    expect(await outcome({ answer: "no", said: "No" })).toEqual([
+      "You had already answered it on another device: “No”",
+    ]);
+    expect(await outcome({ agentSessionId: "chat" })).toEqual([
+      "An agent answered it for you first: “Yes”",
+    ]);
   });
 
   test("the card changed: it waits again and keeps what was written", async () => {
@@ -808,7 +886,9 @@ describe("an answer that doesn't count", () => {
     store.move(store.getSnapshot().current!, { kind: "answer", answer: "words", text: "Go" });
     api.failures = [conflict("changed", api.set("a", { revision: 2, title: "New question?" }))];
     await pass(DECISION_CARD_UNDO_MS);
-    expect(store.getSnapshot().notice?.kind).toBe("changed");
+    expect(lostIn(store)).toEqual([
+      ["Question a?", "", "The agent changed the card first. It waits for you again.", "Go"],
+    ]);
     expect(store.getSnapshot().current).toMatchObject({ id: "a", revision: 2 });
     expect(store.draft("a")).toBe("Go");
   });
@@ -1192,7 +1272,10 @@ describe("questions and approvals in the stack", () => {
     expect(unsentIn(storage)).not.toContain("Send");
     await pass(DECISION_CARD_UNDO_MS);
     // It waits again and says so; nothing tries it later on its own.
-    expect(store.getSnapshot().notice?.kind).toBe("not_sent");
+    expect(lostIn(store)).toEqual([
+      ["Question mail?", "Send", "It didn't get through. The card waits for you again.", ""],
+    ]);
+    expect(unsentIn(storage)).not.toContain("Send");
     expect(ids(store.getSnapshot().waiting)).toEqual(["mail", "c"]);
     await pass(60_000);
     expect(api.decisions).toHaveLength(1);
@@ -1238,9 +1321,91 @@ describe("questions and approvals in the stack", () => {
       "bea",
     );
     await pass(DECISION_CARD_UNDO_MS);
-    const { notice } = store.getSnapshot();
-    expect(decisionCardNoticeWords(notice!, t)).toBe("Already answered: Now");
+    expect(store.getSnapshot().notice).toBeNull();
+    expect(lostIn(store)).toEqual([
+      ["Question ask?", "On Monday", "Someone answered it first: “Now”", ""],
+    ]);
     expect(ids(store.getSnapshot().settled)).toEqual([]);
+  });
+
+  test("answered offline and too late: the words come back, also after a restart", async () => {
+    const api = mixed();
+    const storage = memory();
+    const store = await open(api, storage);
+    api.failures = [new TypeError("offline")];
+    const words: SubmitHumanInputResponseRequest = {
+      outcome: "answered",
+      answers: [{ questionId: "when", values: [], other: "After the holiday" }],
+    };
+    store.move(store.getSnapshot().current!, answer(api, words));
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(store.getSnapshot().lost).toEqual([]);
+    store.stop();
+    // The agent went on, and the list no longer has the question.
+    api.questions.set("q-ask", question("q-ask", { status: "expired" }));
+    api.leaves("q-ask");
+    api.failures = [new OpenGeniApiError(409, "{}")];
+    const again = await open(api, storage);
+    await pass(60_000);
+    expect(lostIn(again)).toEqual([
+      ["Question ask?", "", "Its time ran out first, so the agent went on.", "After the holiday"],
+    ]);
+    expect(api.responses).toHaveLength(2);
+    again.stop();
+    expect(lostIn(await open(api, storage))).toHaveLength(1);
+  });
+
+  test("a form's own words are told in full, apart from what was picked", () => {
+    const [when] = question("q").questions;
+    const asked = question("q", {
+      questions: [
+        when!,
+        { ...when!, id: "why", kind: "text", options: [], allowOther: false },
+        { ...when!, id: "key", kind: "secret", options: [], allowOther: false },
+      ] as SessionHumanInputRequest["questions"],
+    });
+    const long = "Because the crew is away. ".repeat(30).trim();
+    const move = questionMove(
+      asked,
+      {
+        outcome: "answered",
+        answers: [
+          { questionId: "when", values: ["monday"], other: "or Tuesday" },
+          { questionId: "why", values: [long] },
+          { questionId: "key", values: [] },
+        ],
+      },
+      t,
+    );
+    const lost = { id: "x", asked: card("q"), move, instead: { kind: "expired" } } as const;
+    expect(decisionCardLostWords(lost, t)).toMatchObject({
+      did: "On Monday",
+      words: `or Tuesday\n\n${long}`,
+    });
+  });
+
+  test("two answers from the person: Earlier shows the one the agent got", async () => {
+    const api = mixed();
+    const store = await open(api);
+    store.move(store.getSnapshot().current!, answer(api));
+    const other = { outcome: "answered", answers: [{ questionId: "when", values: ["now"] }] };
+    api.settleQuestion("q-ask", other as HumanInputResponse, "me");
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(store)).toEqual([
+      ["Question ask?", "On Monday", "You had already answered it on another device: “Now”", ""],
+    ]);
+    const { settled } = store.getSnapshot();
+    expect(
+      settled.map((each) => decisionCardLastWords(each, store.getSnapshot(), "me", t)),
+    ).toEqual(["You: Now"]);
+    // The same answer from both is nothing to hear about.
+    const same = mixed();
+    const second = await open(same);
+    second.move(second.getSnapshot().current!, answer(same));
+    same.settleQuestion("q-ask", monday as HumanInputResponse, "me");
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(second)).toEqual([]);
+    expect(ids(second.getSnapshot().settled)).toEqual(["ask"]);
   });
 
   test("the one on screen leaves: its chat says why, unless the person did it", async () => {
@@ -1282,9 +1447,7 @@ describe("questions and approvals in the stack", () => {
     other.reviews.set("call-mail", "approved");
     other.leaves("call-mail");
     await pass(DECISION_CARD_UNDO_MS);
-    expect(decisionCardNoticeWords(late.getSnapshot().notice!, t)).toBe(
-      "Already answered: Approved",
-    );
+    expect(lostIn(late)).toEqual([["Question mail?", "Don't send", "It was approved first.", ""]]);
   });
 
   test("what an answer says, and which way its card leaves", () => {

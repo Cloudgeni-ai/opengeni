@@ -179,10 +179,7 @@ export function LostAnswer(props: { lost: DecisionCardLost; onDismiss: () => voi
         <span className="truncate font-medium">{lost.asked.title}</span>
       </p>
       <h2 className="mt-0.5 text-[16px] leading-[22px] font-semibold">{title}</h2>
-      <p role="alert" className="mt-1 text-[14px] leading-5 break-words">
-        <span className="sr-only">{title}. </span>
-        {instead}
-      </p>
+      <p className="mt-1 text-[14px] leading-5 break-words">{instead}</p>
       {did ? (
         <p className="mt-1 text-[14px] leading-5 break-words text-og-fg-muted">
           {t("decisionCards.youWhat", { what: did })}
