@@ -1141,6 +1141,45 @@ describe("child lifecycle notices", () => {
     expect(pending.map((update) => update.kind)).toEqual(["child_requires_action_resolved"]);
   });
 
+  test("an answer also settles a notice whose questions were cut away to fit", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    const { requestId } = await freezeChild(grant, child);
+    const boundary = {
+      childSessionId: child.session.id,
+      turnId: child.turn.id,
+      turnGeneration: child.turn.executionGeneration,
+    };
+    const notice = await deliver((await outbox(grant, childRequiresActionDedupeKey(boundary)))!);
+    if (notice.reason !== "added") throw new Error("notice not added");
+    const cut = await shared.admin`
+      update session_system_updates
+      set payload = payload || '{"requests": [], "truncated": true}'::jsonb
+      where id = ${notice.update.id} returning id`;
+    expect(cut).toHaveLength(1);
+
+    await acceptSessionHumanInputResponse(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      requestId,
+      response: {
+        outcome: "answered",
+        answers: [{ questionId: "environment", values: ["staging"] }],
+      },
+      respondedBy: `agent_attempt:${parent.attemptId}`,
+    });
+    const key = childRequiresActionResolvedDedupeKey({ ...boundary, requestId, approvalId: null });
+    await deliver((await outbox(grant, key))!);
+    const pending = await listOutstandingSessionSystemUpdates(
+      client.db,
+      grant.workspaceId,
+      parent.session.id,
+    );
+    expect(pending.map((update) => update.kind)).toEqual(["child_requires_action_resolved"]);
+  });
+
   test("a question goes past a parent that can't act to the nearest ancestor that can, and its resolution follows", async () => {
     const grant = await workspace();
     const root = await startSession(grant, { goal: true, message: "coordinate" });
@@ -3178,6 +3217,96 @@ describe("a sub-agent's question goes to the agent that started it first", () =>
     ]);
     expect(await held(child.session.id)).toEqual([false]);
     expect(await inboxQuestions(child.session.id)).toEqual(["open"]);
+  });
+
+  test("a question left open when its sub-agent paused again is announced again, and reaches the person when its agent leaves it", async () => {
+    const grant = await workspace("user:");
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    const openRequestId = crypto.randomUUID();
+    const { requestId } = await freezeChild(grant, child, { parallelRequestId: openRequestId });
+    const notice = async (turnGeneration: number) =>
+      await outbox(
+        grant,
+        childRequiresActionDedupeKey({
+          childSessionId: child.session.id,
+          turnId: child.turn.id,
+          turnGeneration,
+        }),
+      );
+    const nextParentTurn = async (): Promise<Started> => {
+      const attemptId = crypto.randomUUID();
+      const claim = await claimSessionWorkForAttempt(client.db, grant.workspaceId, {
+        sessionId: parent.session.id,
+        workflowId: `session-${parent.session.id}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId,
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "next" },
+      });
+      if (claim.action !== "claimed") throw new Error("parent turn not claimed");
+      return { session: parent.session, turn: claim.turn, attemptId };
+    };
+    const answer = async (id: string, respondedBy: string) =>
+      await acceptSessionHumanInputResponse(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        sessionId: child.session.id,
+        requestId: id,
+        response: {
+          outcome: "answered",
+          answers: [{ questionId: "environment", values: ["staging"] }],
+        },
+        respondedBy,
+        clientEventId: crypto.randomUUID(),
+      });
+
+    const first = await deliver((await notice(child.turn.executionGeneration))!);
+    if (first.reason !== "added") throw new Error("notice not added");
+    await settleIdle(grant, parent);
+    const answering = await nextParentTurn();
+    const answered = await answer(requestId, `agent_attempt:${answering.attemptId}`);
+    if (answered.action !== "accepted") throw new Error(`first answer: ${answered.action}`);
+
+    // The sub-agent resumes with that answer and pauses on the other question,
+    // which the resume does not list.
+    const attemptId = crypto.randomUUID();
+    const resumed = await claimSessionWorkForAttempt(client.db, grant.workspaceId, {
+      sessionId: child.session.id,
+      workflowId: `session-${child.session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "approval", triggerEventId: answered.event.id },
+    });
+    if (resumed.action !== "claimed") throw new Error("sub-agent turn not claimed");
+    const paused = await applySessionTurnSettlement(client.db, grant.workspaceId, {
+      sessionId: child.session.id,
+      turnId: resumed.turn.id,
+      triggerEventId: resumed.turn.triggerEventId,
+      attemptId,
+      turnStatus: "requires_action",
+      sessionStatus: "requires_action",
+      activeTurnId: resumed.turn.id,
+      runState: { serializedRunState: "{}", pendingApprovals: [] },
+      events: [{ type: "session.status.changed", payload: { status: "requires_action" } }],
+    });
+    expect(paused.action).toBe("settled");
+
+    // The agent hears about this pause too, and still has the question first.
+    await settleIdle(grant, answering);
+    const again = await notice(resumed.turn.executionGeneration);
+    expect(JSON.stringify(again?.payload)).toContain(openRequestId);
+    expect(await inboxQuestions(child.session.id)).toEqual([]);
+    const second = await deliver(again!);
+    if (second.reason !== "added") throw new Error("second notice not added");
+    const leaving = await nextParentTurn();
+    expect(await inboxQuestions(child.session.id)).toEqual([]);
+
+    await settleIdle(grant, leaving);
+    expect(await inboxQuestions(child.session.id)).toEqual(["open"]);
+    expect(await attention(grant, parent.session.id)).toBe(1);
+    expect(await answer(openRequestId, grant.subjectId)).toMatchObject({ action: "accepted" });
   });
 
   test("a question only a person can answer, or an approval, reaches the person at once", async () => {

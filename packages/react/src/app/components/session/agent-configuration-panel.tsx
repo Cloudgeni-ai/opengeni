@@ -14,6 +14,7 @@ import {
   AGENT_IDENTITY_MAX_CHARACTERS,
   legacyEffectiveAgentCapabilities,
   resolveWorkspaceAgentDefaults,
+  resolveWorkspaceSessionArchiveIdleDays,
 } from "@opengeni/contracts";
 import { PencilIcon } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
@@ -31,7 +32,7 @@ import { Disclosure } from "../../../ui/disclosure";
 import { Field, TextArea } from "../../../ui/field";
 import { Notice } from "../../../ui/notice";
 import { RelativeTime } from "../../../ui/relative-time";
-import { KeepActiveSetting, sessionReadOnlyArchive } from "./session-retention";
+import { NeverArchiveSetting, sessionReadOnlyArchive } from "./session-retention";
 import { UnattendedSetting } from "./session-unattended-setting";
 import { SessionUsageLimitSection } from "./session-usage-limit-section";
 import { useAppContext } from "../../app-context";
@@ -400,9 +401,12 @@ export function AgentConfigurationPanel(props: {
               ) : null}
               {context.clientConfig.sessionArchive && !sessionReadOnlyArchive(session) ? (
                 <PanelSection id={`${sectionId}-storage`} title="Storage">
-                  <KeepActiveSetting
+                  <NeverArchiveSetting
                     session={session}
-                    idleDays={context.clientConfig.sessionArchive.idleDays}
+                    idleDays={resolveWorkspaceSessionArchiveIdleDays(
+                      context.workspaces.find((item) => item.id === session.workspaceId)?.settings,
+                      context.clientConfig.sessionArchive,
+                    )}
                     onSaved={props.onReloadSession}
                   />
                 </PanelSection>

@@ -106,8 +106,9 @@ The chart accepts native Kubernetes volume and volume-mount lists at:
 | API | `api.extraVolumes` | `api.extraVolumeMounts` |
 | Control and turn workers | `worker.extraVolumes` | `worker.extraVolumeMounts` |
 | Optional OTEL collector | `observability.collector.extraVolumes` | `observability.collector.extraVolumeMounts` |
+| In-cluster PostgreSQL | `postgres.extraVolumes` | `postgres.extraVolumeMounts` |
 
-All six default to `[]`. Entries are appended, not substituted for built-in
+All eight default to `[]`. Entries are appended, not substituted for built-in
 volumes. The collector keeps its `config` volume mounted at `/conf`. Worker
 entries apply to **both** worker roles. Collector entries take effect only when
 `observability.collector.enabled=true`. No other workloads inherit these lists.
@@ -139,6 +140,33 @@ or shadow their mount paths. Values
 are emitted as YAML, not evaluated as Helm templates. Secret rotation and any
 required process reload/restart remain the operator's responsibility; external
 Secret contents do not enter the chart's rollout checksum.
+
+### A second disk for PostgreSQL
+
+The in-cluster PostgreSQL can keep a tablespace, for example its largest
+indexes, on a disk other than its data volume:
+
+```yaml
+postgres:
+  extraVolumes:
+    - name: fast-disk
+      hostPath:
+        path: /mnt/fast-disk/postgres
+        type: Directory
+  extraVolumeMounts:
+    - name: fast-disk
+      mountPath: /mnt/fast-disk/postgres
+```
+
+Create the directory on the mounted disk, owned by the image's `postgres` user
+(uid 999) with mode 0700. `type: Directory` then keeps the pod waiting while the
+disk isn't mounted, instead of starting on an empty folder. `DirectoryOrCreate`
+would create that folder, so don't use it here. Both the server and the
+major-version upgrade step get the mount.
+
+Once a tablespace is in use, PostgreSQL needs the volume at every start: keep it
+in the values, and don't roll back to a release without it. `pg_restore` needs
+`--no-tablespaces` on a server that doesn't have the tablespace.
 
 Render and test locally with Helm on `PATH`:
 

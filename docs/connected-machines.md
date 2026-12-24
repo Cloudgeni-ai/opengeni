@@ -1549,6 +1549,12 @@ including heartbeat frames and undecoded UTF-8 prefixes. A quiet command can
 therefore drain successive retained batches without restarting from frame zero
 merely because a batch contains no printable stdout or stderr. Failed output
 persistence or a stalled frame frontier still prevents settlement.
+The runner retains every frame of a running command, its heartbeats included,
+so a read from frame zero costs more the longer the command has run. The
+control worker therefore keeps each running command's verified frontier in
+memory between passes (`OpReadCheckpoints`), by exact runner process and
+operation, and only after that read's output was stored. A pass without one
+(a new process, a failed read, a dropped checkpoint) reads from frame zero.
 Stalled or repeated frame frontiers defer recovery; they never license a success result.
 Adoption takes the canonical workspace-control and exact turn-attempt fence, so
 it has a total order with Steer, Pause, terminal Cancel, and session deletion.

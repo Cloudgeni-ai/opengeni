@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Rig, RigChange, RigVersion, SandboxBackend } from "@opengeni/contracts";
 import { errorMessage } from "@opengeni/contracts/values";
 import {
@@ -5,6 +6,7 @@ import {
   classifyRigVerificationOutcome,
   promoteSetupAppendChange,
   recordRigAuditEvent,
+  rigChangeVerificationAttemptOf,
   rigProviderImageBuildRequestId,
   rigProviderImageBuildSupported,
   rigProviderImageContentHash,
@@ -13,6 +15,8 @@ import {
 } from "@opengeni/core";
 import {
   type Database,
+  type RigVerificationRunIdentity,
+  RigVerificationSupersededError,
   beginRigChangeVerificationAttempt,
   getRig,
   getRigChange,
@@ -21,6 +25,7 @@ import {
 } from "@opengeni/db";
 import type { TurnSandboxCommandSession } from "@opengeni/runtime/sandbox";
 import type { ControlActivityServices } from "../types";
+import { currentActivityContext } from "../streaming";
 import {
   rigPlatformChecksForSettings,
   runCommand,
@@ -252,17 +257,51 @@ export function createRigVerificationActivities(services: () => Promise<ControlA
       withRigVerificationActivityLifecycle(async (lifecycle) => {
         const { settings, db, observability } = await services();
         throwIfAborted(lifecycle.signal);
-        const { rig, baseVersion, change } = await loadChangeTarget(
-          db,
-          input.workspaceId,
-          input.changeId,
-        );
+        const target = await loadChangeTarget(db, input.workspaceId, input.changeId);
+        const { rig, baseVersion } = target;
         const grant = systemGrant(rig);
         const startedAt = new Date().toISOString();
-        await beginRigChangeVerificationAttempt(db, input.workspaceId, change.id, {
-          startedAt,
-          allowAlreadyVerifying: true,
-        });
+        // From here on the change accepts results from this run only. A worker
+        // declared lost keeps running, and by the time it reports, its change
+        // may have been settled and verified again.
+        const runId = randomUUID();
+        const run = currentActivityContext()?.info;
+        const runAttempt = run?.workflowExecution
+          ? rigChangeVerificationAttemptOf(target.change.id, run.workflowExecution.workflowId)
+          : null;
+        const discardLateResult = async (attempt: number | null): Promise<RigChange> => {
+          observability.warn("late sandbox environment verification result was discarded", {
+            workspaceId: input.workspaceId,
+            changeId: target.change.id,
+            attempt,
+          });
+          if (lifecycle.signal.aborted) throw abortReason(lifecycle.signal);
+          return (await getRigChange(db, input.workspaceId, target.change.id)) ?? target.change;
+        };
+        throwIfAborted(lifecycle.signal);
+        let change: RigChange;
+        try {
+          change = await beginRigChangeVerificationAttempt(
+            db,
+            input.workspaceId,
+            target.change.id,
+            {
+              startedAt,
+              allowAlreadyVerifying: true,
+              runId,
+              ...(run && runAttempt !== null
+                ? { runAttempt, runScheduledAtMs: run.currentAttemptScheduledTimestampMs }
+                : {}),
+            },
+          );
+        } catch (error) {
+          if (!(error instanceof RigVerificationSupersededError)) throw error;
+          return await discardLateResult(runAttempt);
+        }
+        const expectedRun: RigVerificationRunIdentity = {
+          attempt: Number(change.verification?.attempt),
+          runId,
+        };
         await recordRigAuditEvent(db, {
           grant,
           action: "rig.verification.started",
@@ -331,6 +370,7 @@ export function createRigVerificationActivities(services: () => Promise<ControlA
                   const updated = await updateRigChangeStatus(db, input.workspaceId, change.id, {
                     status: "rejected",
                     verification,
+                    expectedRun,
                   });
                   await recordRigAuditEvent(db, {
                     grant,
@@ -402,11 +442,15 @@ export function createRigVerificationActivities(services: () => Promise<ControlA
                 await updateRigChangeStatus(db, input.workspaceId, change.id, {
                   status: "verifying",
                   verification,
+                  expectedRun,
                 });
-                const { change: merged } = await promoteSetupAppendChange({ db }, grant, rig, {
-                  ...change,
-                  verification,
-                });
+                const { change: merged } = await promoteSetupAppendChange(
+                  { db },
+                  grant,
+                  rig,
+                  { ...change, verification },
+                  expectedRun,
+                );
                 await recordRigAuditEvent(db, {
                   grant,
                   action: "rig.verification.passed",
@@ -418,6 +462,7 @@ export function createRigVerificationActivities(services: () => Promise<ControlA
               const updated = await updateRigChangeStatus(db, input.workspaceId, change.id, {
                 status: classified.status,
                 verification,
+                expectedRun,
               });
               await recordRigAuditEvent(db, {
                 grant,
@@ -440,10 +485,18 @@ export function createRigVerificationActivities(services: () => Promise<ControlA
           verification.finishedAt = new Date().toISOString();
           verification.passed = false;
           verification.error = errorMessage(error);
-          const updated = await updateRigChangeStatus(db, input.workspaceId, change.id, {
-            status: "failed",
-            verification,
-          });
+          let updated: RigChange;
+          try {
+            if (error instanceof RigVerificationSupersededError) throw error;
+            updated = await updateRigChangeStatus(db, input.workspaceId, change.id, {
+              status: "failed",
+              verification,
+              expectedRun,
+            });
+          } catch (writeError) {
+            if (!(writeError instanceof RigVerificationSupersededError)) throw writeError;
+            return await discardLateResult(expectedRun.attempt);
+          }
           await recordRigAuditEvent(db, {
             grant,
             action: "rig.verification.failed",
