@@ -47055,7 +47055,9 @@
     },
     "@opengeni/react/approval-review-model": {
       "accessAlreadyAllowed": "value",
+      "accessNeededWording": "value",
       "APP_ACTION_TOOL_NAME": "value",
+      "approvalAccessMissing": "value",
       "ApprovalAccessNeeded": "type",
       "approvalAnswerLabels": "value",
       "approvalArgumentsText": "value",
