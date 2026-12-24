@@ -52,6 +52,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     databasePreparedStatements: optional("OPENGENI_DATABASE_PREPARED_STATEMENTS"),
     databasePoolIdleTimeoutSeconds: optional("OPENGENI_DATABASE_POOL_IDLE_TIMEOUT_SECONDS"),
     databasePoolMaxLifetimeSeconds: optional("OPENGENI_DATABASE_POOL_MAX_LIFETIME_SECONDS"),
+    workerDatabasePoolMax: optional("OPENGENI_WORKER_DATABASE_POOL_MAX"),
     workerDatabaseWarmConnections: optional("OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS"),
     scheduledTaskStartSpacingMs: optional("OPENGENI_SCHEDULED_TASK_START_SPACING_MS"),
     scheduledTaskStartMaxDelayMs: optional("OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS"),

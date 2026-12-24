@@ -59,6 +59,7 @@ export function createSharedActivityServices(
           ...(searchPath ? { searchPath } : {}),
           rlsStrategy: settings.rlsStrategy,
           ...databasePoolOptions(settings),
+          max: settings.workerDatabasePoolMax,
           // Runtime login only: the files rotate this URL's password in place.
           ...databasePasswordFileOptions(settings),
           onCredentialEvent: observeDatabaseCredentialEvents("worker-activities", observability),
