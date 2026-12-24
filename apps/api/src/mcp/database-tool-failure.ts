@@ -25,8 +25,14 @@ import {
   isSdkToolArgumentRejectionMessage,
   isToolRefusal,
   markToolRefusal,
+  type ToolRefusal,
   toolRefusalResult,
 } from "./tool-refusal";
+import { accountForUndeclaredArguments } from "./undeclared-arguments";
+
+/** Where a server logs failed calls and, when the host has metrics, counts undeclared arguments. */
+export type FirstPartyServerSink = Pick<Observability, "error"> &
+  Partial<Pick<Observability, "incrementCounter">>;
 
 type ToolFailure = { code: string; message: string; retryable: boolean; sqlState?: string };
 
@@ -130,9 +136,9 @@ const QUERY_ECHO = /Failed query/u;
 /**
  * Whether the message the MCP SDK would put in the error result is a raw
  * database error. The SDK returns a thrown error's message verbatim, and a
- * Drizzle failure's message is the query plus every parameter, which can hold
- * the caller's own content. Errors that wrap a database failure under their
- * own message keep that message.
+ * Drizzle failure's message is the query and, without this repository's patch,
+ * every parameter, which can hold the caller's own content. Errors that wrap
+ * a database failure under their own message keep that message.
  */
 function echoesDatabaseError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
@@ -215,15 +221,23 @@ export function databaseToolFailureResult(toolName: string, error: unknown) {
  * own input-schema refusals) carries the refusal mark in `_meta`, so the
  * worker records the call as `rejected`. The result's content and `isError`
  * are exactly what the SDK would return.
+ *
+ * Arguments a tool does not have never disappear unseen: see
+ * {@link accountForUndeclaredArguments}.
  */
 export class FirstPartyMcpServer extends McpServer {
   private listsPublishedSchemas = false;
 
   constructor(
     serverInfo: Implementation,
-    private readonly failureLog: Pick<Observability, "error"> | undefined,
+    private readonly failureLog: FirstPartyServerSink | undefined,
+    /** The workspace every tool here acts in. */
+    workspaceId: string,
+    /** Asked at every call, before the tool runs: why it may not, or null. */
+    private readonly callRefusal: ((toolName: string) => ToolRefusal | null) | null = null,
   ) {
     super(serverInfo);
+    accountForUndeclaredArguments(this, workspaceId, failureLog);
     const sdk = this as unknown as {
       createToolError(message: string): { _meta?: Record<string, unknown> };
       executeToolHandler(tool: unknown, args: unknown, extra: unknown): Promise<unknown>;
@@ -272,6 +286,8 @@ export class FirstPartyMcpServer extends McpServer {
       ...(config.outputSchema ? { outputSchema: sharedToolSchema(config.outputSchema) } : {}),
     };
     const registered = super.registerTool(name, shared, (async (...args: unknown[]) => {
+      const refusal = this.callRefusal?.(name);
+      if (refusal) throw refusal;
       try {
         return await handler(...args);
       } catch (error) {

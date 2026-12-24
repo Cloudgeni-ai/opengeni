@@ -41,6 +41,9 @@ export const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   "durationMs",
   "attempt",
   "attempts",
+  // Runtime database posture findings now, and before they cleared.
+  "findingCount",
+  "previousFindingCount",
   "examined",
   "registered",
   "failed",
@@ -226,6 +229,10 @@ export const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp
   ["databasePool", /^[a-z][a-z0-9-]{0,63}$/],
   ["credentialFile", /^(?:current|previous)$/],
   ["credentialFileErrorCode", /^[A-Z][A-Z0-9_]{0,31}$/],
+  // Why a process is unready or a feature is off (packages/db
+  // runtime-posture/readiness.ts): code-authored findings that name schema
+  // objects and database roles. Never row data, SQL text or connection details.
+  ["databasePostureFindings", /^[A-Za-z0-9 _$.,:;=()'"[\]/?-]{1,4096}$/],
   // Refused realtime negotiations (apps/api codex-realtime.ts): the failing
   // stage, the adapter's own code-authored failure message, identifier-shaped
   // provider error fields, and the provider call parameters with their source.
@@ -552,6 +559,7 @@ export const PUBLIC_TELEMETRY_ERROR_CODES = new Set([
   "session_workflow_wake_failed",
   "snapshot_operation_failed",
   "startup_dependency_retry",
+  "startup_dependency_waiting",
   "temporal_sdk_failure_logged",
   "tool_list_too_large",
   "tool_result_too_large",

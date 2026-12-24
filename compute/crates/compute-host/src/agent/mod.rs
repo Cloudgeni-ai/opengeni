@@ -29,7 +29,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::fleet::{Admission, Freezes, LeaseGate};
 use crate::guest_ports::{self, Activity, GuestPort, Listeners};
-use crate::layout::{Images, Paths};
+use crate::layout::{Copying, Images, Paths};
 use crate::net::Networks;
 use crate::observe::{Observer, TraceContext};
 use crate::pool::{Built, Held, Lender, Loaning, Pool, Shape, Sources, Template, Uses};
@@ -49,6 +49,7 @@ mod config;
 mod disk;
 mod disk_meter;
 mod fetch;
+mod first_files;
 mod going_down;
 mod grow;
 mod handle;
@@ -71,11 +72,11 @@ mod usage;
 mod warm;
 
 pub use config::{BusyRule, CommandAsks, GuestChecks, HostConfig, PagerConfig};
-pub use going_down::GoingDownSaves;
 use open::{open_root, open_rootfs, prepare_network};
 pub use sample::DiskGauge;
 use sample::ShareCheck;
 use steps::Running;
+pub use {going_down::GoingDownSaves, owners::Going};
 
 /// How long a starting agent waits for the previous one to let go of the
 /// state root.
@@ -181,6 +182,9 @@ pub enum HostError {
     /// A hand-off was asked of a sandbox that is awake or held awake.
     #[error("sandbox {0} is awake; it is handed off only while it sleeps")]
     Awake(Id),
+    /// A hand-off was asked only of a sandbox with nothing left to store.
+    #[error("sandbox {0} is not all in the store yet; it leaves once it is")]
+    NotStored(Id),
     /// The sandbox is being handed off and takes no wake yet.
     #[error(
         "sandbox {0} is being handed off; it takes wakes again once that is done, or once the \
@@ -255,17 +259,6 @@ impl From<Missing> for HostError {
 
 type Reply<T> = oneshot::Sender<Result<T, HostError>>;
 
-/// Copies of guest memory one save may write at most on the filesystem
-/// holding `root`: one where files share extents, otherwise two, since
-/// the merged image is then a whole new copy.
-fn save_copies(root: &std::path::Path) -> Result<u64, HostError> {
-    match crate::layout::shares_extents(root) {
-        Ok(true) => Ok(1),
-        Ok(false) => Ok(2),
-        Err(error) => Err(HostError::Io(format!("probing the state root: {error}"))),
-    }
-}
-
 /// The bytes the filesystem holding `root` allocates at a time, which
 /// sparse copies onto it are booked in; refused on a filesystem where
 /// that bounds nothing.
@@ -305,8 +298,7 @@ enum Command {
     HandOff {
         id: Id,
         owner: OwnerEpoch,
-        awake: bool,
-        keep_memory: bool,
+        going: Going,
         reply: Reply<()>,
     },
     /// The control service's rulings on the sandboxes the host listed when
@@ -371,6 +363,10 @@ enum Command {
     Keep {
         image: ImageId,
         before: Option<ImageId>,
+        reply: Reply<()>,
+    },
+    /// See [`crate::protocol::Request::Stay`].
+    Stay {
         reply: Reply<()>,
     },
     /// A named hold from the API, with an optional expiry.
@@ -449,6 +445,9 @@ enum Event<V> {
         /// ordinal taken, until removing it again deletes the rest.
         left: Option<String>,
     },
+    /// A create's disk could not be cloned, and what was made of it is
+    /// gone (see [`first_files`]).
+    Unshared(Box<first_files::Unshared>),
     /// An adopt claimed the store's copy of `record`'s sandbox, as
     /// `claimed`; its files and record are made only once its first wake
     /// is admitted with the copy's disk (see [`HostAgent::copy_claimed`]).
@@ -904,11 +903,12 @@ pub struct HostAgent<E: Engine, S: Store> {
     ready: ready::Ready<E::Vm>,
     /// Hand-offs under way (see [`owners`]).
     handing_off: owners::HandOffs,
+    /// How long a hand-off refuses wakes, and which finished lately (see
+    /// [`owners`]).
+    hand_off_terms: owners::HandOffTerms,
     /// Whether wakes are taken, or refused as the machine goes down (see
     /// [`going_down`]).
     wakes: going_down::Wakes,
-    /// [`HostConfig::hand_off_unwakeable`].
-    hand_off_unwakeable: Duration,
     /// Restarts under way, with who waits for each (see [`restart`]).
     restarting: restart::Restarts,
     /// Sandboxes whose disk is being made longer where they are: steps
@@ -931,6 +931,9 @@ pub struct HostAgent<E: Engine, S: Store> {
     /// Copies of guest memory a save may write at most: one where files
     /// share extents, otherwise also the merged image.
     save_copies: u64,
+    /// How a new sandbox's disk is made where files share extents: as a
+    /// clone, until one could not be (see [`first_files`]).
+    new_disks: Copying,
     /// The base image's length when the agent started, for when it
     /// cannot be read later; see [`HostAgent::disk_bound`].
     base_length: u64,
@@ -1025,7 +1028,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         // Huge-page profiles cannot compress, whatever the host says.
         let profile = engine.memory_profile();
         let allocation_unit = allocation_unit(&config.root)?;
-        let save_copies = save_copies(&config.root)?;
+        let save_copies = size::save_copies(&config.root)?;
+        let hand_off_terms = owners::HandOffTerms::of(&config);
         let rootfs = open_rootfs(&config, records.ownership()).await?;
         // Template VMs an earlier agent left are ended before any sandbox
         // can be given the user one of them ran as.
@@ -1059,6 +1063,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             memory_policy: config.policy.memory,
             ready: ready::Ready::new(ready),
             handing_off: HashMap::new(),
+            hand_off_terms,
             wakes: going_down::Wakes::Taken,
             restarting: HashMap::new(),
             growing: HashSet::new(),
@@ -1111,6 +1116,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             can_compress: config.can_compress && profile.compress,
             reserve_whole: profile.pages == PageSize::Huge,
             save_copies,
+            new_disks: Copying::Shared,
             allocation_unit,
             about,
             lease: config.lease,
@@ -1118,7 +1124,6 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             commands_tx: commands_tx.downgrade(),
             observer: config.observer,
             summary_every: config.summary_every,
-            hand_off_unwakeable: config.hand_off_unwakeable,
             recovering: true,
             trace: None,
         };
@@ -1327,7 +1332,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 // Renewed, the core reconsiders every sandbox, and the
                 // frozen ones the service kept are taken back as the guard
                 // thaws them.
-                () = lease_changed(lease.as_ref()) => {
+                () = LeaseGate::any_change(lease.as_ref()) => {
                     let _turn = busy::Turn::of("a lease change");
                     self.thawing();
                     self.input(Input::Tick);
@@ -1413,14 +1418,6 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         }
         self.actions = actions;
         self.tell_clocks();
-    }
-}
-
-/// Returns when `lease` may have opened or closed; never without one.
-async fn lease_changed(lease: Option<&LeaseGate>) {
-    match lease {
-        Some(lease) => lease.changed().await,
-        None => std::future::pending().await,
     }
 }
 

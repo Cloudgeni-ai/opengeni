@@ -4,6 +4,7 @@
 // PostgreSQL, like the deletion by a key that names no person.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireRestrictedRuntimeTestDatabase } from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
 import {
   claimSessionWorkForAttempt,
   createDb,
@@ -12,6 +13,8 @@ import {
   initializeSessionStartAtomically,
   type DbClient,
 } from "../src";
+import { rawRows } from "../src/database";
+import { insertStoredObjects } from "./helpers/stored-objects";
 
 type Database = NonNullable<Awaited<ReturnType<typeof acquireRestrictedRuntimeTestDatabase>>>;
 let database: Database;
@@ -172,6 +175,133 @@ for (const posture of ["bypassrls", "nobypassrls"] as const)
           expect(facts.map((row) => row.initiator)).toEqual([
             actor === "a key" ? null : { kind: "subject", subjectId: on.owner },
           ]);
+        });
+      }, 60_000);
+
+      test("records every stored file for removal, and leaves what isn't the workspace's", async () => {
+        await inOrganization(async (on, client) => {
+          await settle(on);
+          const colleague = `user:${crypto.randomUUID()}`;
+          const [other, site] = [crypto.randomUUID(), crypto.randomUUID()];
+          const files: Record<string, string> = {};
+          let objects: string[] = [];
+          let siteFile = "";
+          await database.admin`insert into workspaces (id, account_id, name)
+            values (${other}, ${on.accountId}, 'Other')`;
+          await database.admin.begin(async (tx) => {
+            await tx`set local session_replication_role = replica`;
+            await tx`update session_turns set status = 'completed' where session_id = ${on.chat}`;
+            const fixture = { account: on.accountId, member: on.owner, colleague };
+            objects = await insertStoredObjects(
+              tx,
+              { ...fixture, workspace: on.workspaceId },
+              on.chat,
+            );
+            await insertStoredObjects(tx, { ...fixture, workspace: other }, crypto.randomUUID());
+            await tx`insert into site_sql_databases
+                (account_id, workspace_id, site_id, created_by, updated_by)
+              values (${on.accountId}, ${on.workspaceId}, ${site}, 'user:a', 'user:a')`;
+            siteFile = `site-data/${crypto.randomUUID()}`;
+            await tx`insert into site_data_files (account_id, workspace_id, site_id, name,
+                content_type, size_bytes, sha256, object_key, scope, owner_principal, created_by)
+              values (${on.accountId}, ${on.workspaceId}, ${site}, 'a', 'text/plain', 0,
+                ${"0".repeat(64)}, ${siteFile}, 'shared', 'user:a', 'user:a')`;
+            const file = async (
+              label: string,
+              row: { workspace?: string; private?: boolean; chat?: string; status?: string },
+            ) => {
+              files[label] = `files/${label}/${crypto.randomUUID()}`;
+              await tx`insert into files (account_id, workspace_id, filename, safe_filename,
+                  content_type, size_bytes, bucket, object_key, owner_subject_id,
+                  private_owner_subject_ids, read_through_session_id, status)
+                values (${on.accountId}, ${row.workspace ?? on.workspaceId}, 'a', 'a', 'text/plain',
+                  1, 'files-bucket', ${files[label]}, ${colleague},
+                  ${row.private ? [colleague] : null}, ${row.chat ?? null}, ${row.status ?? "ready"})`;
+            };
+            await file("shared", {});
+            await file("unfinished", { status: "pending_upload" });
+            await file("behind a private chat", { chat: on.chat });
+            await file("private", { private: true });
+            await file("elsewhere", { workspace: other });
+            // One object that two rows name is recorded once.
+            await tx`insert into files (account_id, workspace_id, filename, safe_filename,
+                content_type, size_bytes, bucket, object_key, status)
+              values (${on.accountId}, ${on.workspaceId}, 'a', 'a', 'text/plain', 1,
+                'same-bucket', ${objects[0]!}, 'ready')`;
+          });
+
+          const before = await database.admin`select object_key from
+            opengeni_private.workspace_stored_objects_v1(${on.accountId}, ${on.workspaceId})`;
+          expect(before.map((row) => row.object_key).sort()).toEqual(
+            [...objects, siteFile, site].sort(),
+          );
+          const deleted = await remove(client, on);
+          if (deleted.status !== "deleted") throw new Error(deleted.status);
+
+          const recorded = await database.admin<
+            { kind: string; key: string; bucket: string | null; mine: boolean }[]
+          >`select kind, target_key as key, bucket, claim_id is not null as mine
+            from workspace_deletion_cleanup_outbox where account_id = ${on.accountId}`;
+          const keys = (rows: { key: string }[]) => rows.map((row) => row.key).sort();
+          const gone = [files.shared!, files.unfinished!, files["behind a private chat"]!];
+          expect(keys(recorded)).toEqual([...objects, siteFile, site, ...gone].sort());
+          expect(keys(recorded.filter((row) => row.bucket === "files-bucket"))).toEqual(
+            [...gone].sort(),
+          );
+          expect(keys(recorded.filter((row) => row.kind === "site_sql"))).toEqual([site]);
+          // The request removes what it was given; the retry pass takes the rest.
+          expect(keys(deleted.externalCleanups.map((row) => ({ key: row.targetKey })))).toEqual(
+            keys(recorded.filter((row) => row.mine)),
+          );
+          expect(recorded.filter((row) => row.mine).length).toBeLessThan(recorded.length);
+          const left = await database.admin`select object_key as key from files
+            where account_id = ${on.accountId}`;
+          expect(keys(left as unknown as { key: string }[])).toEqual(
+            [files.private!, files.elsewhere!].sort(),
+          );
+          const open = await database.admin`
+            select 1 from opengeni_private.maintenance_claim_capabilities
+            union all select 1 from opengeni_private.organization_tenancy_inventory_capabilities
+            union all select 1 from opengeni_private.google_drive_object_acl_runtime_capabilities`;
+          expect(open).toHaveLength(0);
+        });
+      }, 60_000);
+
+      test("records only the workspace it was asked for, and keeps the caller's scope", async () => {
+        await inOrganization(async (on, client) => {
+          const other = crypto.randomUUID();
+          const key = `files/${other}`;
+          await database.admin`insert into workspaces (id, account_id, name)
+            values (${other}, ${on.accountId}, 'Other')`;
+          await database.admin`insert into files (account_id, workspace_id, filename, safe_filename,
+              content_type, size_bytes, bucket, object_key, status)
+            values (${on.accountId}, ${other}, 'a', 'a', 'text/plain', 1, 'b', ${key}, 'ready')`;
+          const settings = ["account_id", "workspace_id", "subject_id", "private_file_owner"];
+          const scope = [on.accountId, other, on.owner, "scope-of-the-caller"];
+          const record = (workspaceId: string) =>
+            client.db.transaction(async (tx) => {
+              for (const [index, name] of settings.entries())
+                await tx.execute(
+                  sql`select set_config(${`opengeni.${name}`}, ${scope[index]!}, true)`,
+                );
+              await tx.execute(sql`select opengeni_private.complete_workspace_temporal_connector_cleanups(
+                ${on.accountId}::uuid, ${workspaceId}::uuid)`);
+              const now = [];
+              for (const name of settings) {
+                const [row] = await rawRows<{ value: string }>(
+                  tx as unknown as DbClient["db"],
+                  sql`select current_setting(${`opengeni.${name}`}) as value`,
+                );
+                now.push(row!.value);
+              }
+              return now;
+            });
+          await expect(record(on.workspaceId)).rejects.toThrow();
+          expect(await record(other)).toEqual(scope);
+          const recorded = await database.admin`
+            select workspace_id, target_key from workspace_deletion_cleanup_outbox
+            where account_id = ${on.accountId}`;
+          expect([...recorded]).toEqual([{ workspace_id: other, target_key: key }]);
         });
       }, 60_000);
     });

@@ -28,7 +28,6 @@ import {
   OPENAI_RESPONSES_RAW_MODEL_EVENT_SOURCE,
   RunContext,
   RunRawModelStreamEvent,
-  RunState,
   getAllMcpTools,
   getLogger,
   invalidateServerToolsCache,
@@ -51,12 +50,10 @@ import {
   getSettings,
 } from "@opengeni/config";
 import {
-  CLEARED_RUN_STATE_BLOB,
   EDITABLE_ARTIFACT_MCP_CODEMODE_PATHS,
   INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME,
   MCP_TOOL_RECOMMENDED_PERMISSION_META_KEY,
   MODEL_ATTACHMENT_REFS_FIELD,
-  OPEN_SUFFIX_RUN_STATE_BLOB,
   sessionSystemUpdateBatchHistoryItem,
   skillReviewHumanInput,
   type McpAccountRouteLabel,
@@ -72,19 +69,18 @@ import {
   azureOpenAIDefaultQuery,
   buildAgentCapabilities,
   buildOpenGeniAgent,
-  restoreInterruptedRunState,
+  extractOpenSuffixFromRunState,
+  invokePreparedAgentTool,
   withMcpToolDisplayMetadata,
   HUMAN_INPUT_AGENT_DECIDES_NOTE,
   HUMAN_INPUT_TOOL_NAME,
   buildManifest,
-  compactMcpResultCustomDataRunState,
   composeAgentInstructions,
   ConnectorActionBindingRejectedError,
   ConnectorActionExecutionError,
   configureRuntimeMetricsHooks,
   connectMcpServersInBatches,
   coreInstructions,
-  appendGitCredentialBindingInstructions,
   appendPersistentSessionSettings,
   appendSessionGoal,
   renderSessionGoalContext,
@@ -93,7 +89,6 @@ import {
   CODEMODE_PROGRAMMATIC_DIRECTIVE,
   GENESIS_TITLE_DIRECTIVE,
   hasCanonicalEditableArtifactToolSurface,
-  oneShotGenesisTitleInputFilter,
   composeRuntimeSkills,
   effectiveSkillSelectionsForAgent,
   runtimeSkillIndexForAgent,
@@ -197,6 +192,7 @@ import {
   functionCall as scriptedFunctionCall,
 } from "@opengeni/testing/scripted-model";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import type { MCPServer } from "@openai/agents";
 import {
@@ -206,6 +202,8 @@ import {
   type CodexTokenSnapshot,
 } from "@opengeni/codex";
 import { hostShellSession } from "./isolated-git-home-fixture";
+
+answerPublicDns("chatgpt.com");
 
 function capturedRepositorySetupCommand(calls: Array<Record<string, unknown>>): string {
   // Single-command programs carry the compressed program inline.
@@ -3325,7 +3323,9 @@ describe("runtime event normalization", () => {
         mcpAccountLabels: input.accountLabel
           ? new Map([[baseConfig.id, input.accountLabel]])
           : undefined,
-        deferNonEagerUntilToolDemand: input.lazyToolTransport !== undefined,
+        // An attempt that resumes an approved call prepares every server first.
+        deferNonEagerUntilToolDemand:
+          input.lazyToolTransport !== undefined && !input.approvedToolCallIds,
         resolveCredential: async () => ({
           status: "ok",
           connectionId: "connection-1",
@@ -3482,8 +3482,9 @@ describe("runtime event normalization", () => {
     });
 
     test.each([undefined, "codex_native", "generic_dispatch"] as const)(
-      "account-qualified connector Ask pauses before executing a model call (%s)",
+      "account-qualified connector Ask pauses a model call, which runs on the rebuilt agent once approved (%s)",
       async (lazyToolTransport) => {
+        const callId = "account-model-call";
         const serverId = `account-${"a".repeat(64)}`;
         const fixture = await connectorPolicyFixture({
           connectorDecision: "ask",
@@ -3492,8 +3493,15 @@ describe("runtime event normalization", () => {
         });
         try {
           const name = mcpToolWireName(serverId, "search_documents");
+          const args = { query: "example" };
           const model = new ScriptedModel([
-            { output: [scriptedFunctionCall(name, { query: "example" }, "account-model-call")] },
+            {
+              output: [
+                lazyToolTransport === "generic_dispatch"
+                  ? scriptedFunctionCall("tool_invoke", { name, arguments: args }, callId)
+                  : scriptedFunctionCall(name, args, callId),
+              ],
+            },
           ]);
           const result = await runAgentStream(
             fixture.agent.clone({ model }),
@@ -3507,8 +3515,30 @@ describe("runtime event normalization", () => {
           expect(result.interruptions).toHaveLength(1);
           expect(fixture.calls).toContain("prepare:account-model-call:example");
           expect(fixture.mcp.calls).toHaveLength(0);
-          const restored = await restoreInterruptedRunState(fixture.agent, result.state.toString());
-          expect(restored.getInterruptions()).toHaveLength(1);
+          // What the pause stores is the open call; a new attempt runs it.
+          const suffix = extractOpenSuffixFromRunState(result.state);
+          expect(suffix.map((member) => member.callId)).toEqual([callId]);
+          const { callItem } = suffix[0]!;
+          expect(callItem.name).toBe(name);
+          const resumed = await connectorPolicyFixture({
+            connectorDecision: "ask",
+            serverId,
+            lazyToolTransport,
+            approvedToolCallIds: [callId],
+          });
+          try {
+            const { output } = await invokePreparedAgentTool({
+              agent: resumed.agent,
+              toolName: String(callItem.name),
+              argumentsJson: String(callItem.arguments),
+              callId,
+            });
+            expect(JSON.stringify(output)).toContain("example");
+            expect(resumed.mcp.calls).toHaveLength(1);
+          } finally {
+            await resumed.prepared.close();
+            resumed.mcp.close();
+          }
         } finally {
           await fixture.prepared.close();
           fixture.mcp.close();
@@ -3555,18 +3585,20 @@ describe("runtime event normalization", () => {
     });
 
     test.each([undefined, "codex_native", "generic_dispatch"] as const)(
-      "former names: a live call names the current tool; pending approval binds only its own account (%s)",
+      "former names: a live call names the current tool; an approved call runs only on its own account (%s)",
       async (lazyToolTransport) => {
         const serverId = `account-${"a".repeat(64)}`;
         const fixture = await connectorPolicyFixture({
           connectorDecision: "ask",
           serverId,
           lazyToolTransport,
+          approvedToolCallIds: ["pending-call"],
         });
         const other = await connectorPolicyFixture({
           connectorDecision: "ask",
           serverId: `account-${"b".repeat(64)}`,
           lazyToolTransport,
+          approvedToolCallIds: ["pending-call"],
         });
         try {
           const current = mcpToolWireName(serverId, "search_documents");
@@ -3596,42 +3628,19 @@ describe("runtime event normalization", () => {
             );
             expect(fixture.mcp.calls).toHaveLength(0);
 
-            // A call awaiting approval when the names changed still binds to
-            // its own tool, and only on its own account.
-            const model = new ScriptedModel([
-              {
-                output: [scriptedFunctionCall(current, { query: "example" }, "pending-call")],
-              },
-            ]);
-            const result = await runAgentStream(
-              fixture.agent.clone({ model }),
-              "Search documents",
-              fixture.settings,
-            );
-            for await (const _event of result.toStream()) {
-              /* drain to approval */
-            }
-            await result.completed;
-            expect(result.interruptions).toHaveLength(1);
-            // The state an earlier release stored: every value naming the tool
-            // carries the former name.
-            const renamed = (value: unknown): unknown =>
-              value === current
-                ? former
-                : value === JSON.stringify(["bare", current])
-                  ? JSON.stringify(["bare", former])
-                  : Array.isArray(value)
-                    ? value.map(renamed)
-                    : value && typeof value === "object"
-                      ? Object.fromEntries(
-                          Object.entries(value).map(([key, entry]) => [key, renamed(entry)]),
-                        )
-                      : value;
-            const stored = JSON.stringify(renamed(JSON.parse(result.state.toString())));
-            expect(stored).toContain(former);
-            const restored = await restoreInterruptedRunState(fixture.agent, stored);
-            expect(restored.getInterruptions()).toHaveLength(1);
-            await expect(restoreInterruptedRunState(other.agent, stored)).rejects.toThrow();
+            // A call that awaited approval when the names changed runs its own
+            // tool once approved, and only on its own account.
+            const approved = {
+              toolName: former,
+              argumentsJson: JSON.stringify({ query: "example" }),
+              callId: "pending-call",
+            };
+            await expect(
+              invokePreparedAgentTool({ agent: other.agent, ...approved }),
+            ).rejects.toThrow(`Open suffix cannot invoke missing tool ${former}`);
+            const { output } = await invokePreparedAgentTool({ agent: fixture.agent, ...approved });
+            expect(JSON.stringify(output)).toContain("example");
+            expect(fixture.mcp.calls.splice(0)).toHaveLength(1);
             expect(other.mcp.calls).toHaveLength(0);
           }
         } finally {
@@ -6024,31 +6033,6 @@ describe("runtime event normalization", () => {
     );
   });
 
-  test("refuses an approval resume against a cleared sentinel with an honest error", async () => {
-    // The API refuses /clear in requires_action, so this is a defensive guard:
-    // if the approval path ever sees the cleared sentinel it must fail with a
-    // clear message, never the cryptic SDK "missing schema version" throw.
-    await expect(
-      prepareRunInput(buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []), {
-        kind: "approval",
-        serializedRunState: CLEARED_RUN_STATE_BLOB,
-        approvalId: "appr_1",
-        decision: "approve",
-      }),
-    ).rejects.toThrow(/context was cleared/i);
-  });
-
-  test("refuses an approval resume against the open-suffix sentinel", async () => {
-    await expect(
-      prepareRunInput(buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []), {
-        kind: "approval",
-        serializedRunState: OPEN_SUFFIX_RUN_STATE_BLOB,
-        approvalId: "appr_1",
-        decision: "approve",
-      }),
-    ).rejects.toThrow(/open suffix is the resume authority/i);
-  });
-
   test("sanitizes an orphaned tool output out of replayed items-mode history", async () => {
     // A session whose stored history carries an orphaned function_call_result
     // (its function_call lost to a write-path desync) must still produce a
@@ -6425,7 +6409,7 @@ describe("runtime event normalization", () => {
     );
   });
 
-  test("the missing-title directive is not persisted across model calls", async () => {
+  test("the missing-title directive stays out of the system prompt", () => {
     const agent = buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), [], {
       sessionInstructions: "Session-scoped rule.",
       missingSessionTitleHint: true,
@@ -6435,20 +6419,6 @@ describe("runtime event normalization", () => {
     expect(GENESIS_TITLE_DIRECTIVE).toContain("topic label");
     expect(GENESIS_TITLE_DIRECTIVE).toContain("not a quote or prefix");
     expect(GENESIS_TITLE_DIRECTIVE).toContain("credentials");
-
-    const filter = oneShotGenesisTitleInputFilter();
-    const first = await filter({
-      modelData: { input: [], instructions: agent.instructions as string },
-      agent,
-      context: undefined,
-    });
-    const followUp = await filter({
-      modelData: { input: [], instructions: agent.instructions as string },
-      agent,
-      context: undefined,
-    });
-    expect(staticInstructions(first.instructions)?.endsWith(GENESIS_TITLE_DIRECTIVE)).toBe(true);
-    expect(staticInstructions(followUp.instructions)).toBe(staticInstructions(agent.instructions));
   });
 
   test("the auxiliary title request is bounded, tool-less, and normalized", async () => {
@@ -6720,27 +6690,6 @@ describe("runtime event normalization", () => {
       `BASE ${CODEMODE_PROGRAMMATIC_DIRECTIVE}`,
     );
     expect(appendCodemodeInstructions("BASE", false)).toBe("BASE");
-  });
-
-  test("multi-account Git binding discovery is model-visible only for managed sandboxes", () => {
-    const bindings = [
-      {
-        credentialBindingId: "github-work",
-        provider: "github" as const,
-        token: "token-one",
-      },
-      {
-        credentialBindingId: "github-personal",
-        provider: "github" as const,
-        token: "token-two",
-      },
-    ];
-    const instructions = appendGitCredentialBindingInstructions("BASE", bindings, "modal");
-    expect(instructions).toContain("$HOME/.opengeni/git-bindings.json");
-    expect(instructions).toContain("OPENGENI_GIT_BINDING");
-    expect(instructions).not.toContain("token-one");
-    expect(appendGitCredentialBindingInstructions("BASE", bindings, "selfhosted")).toBe("BASE");
-    expect(appendGitCredentialBindingInstructions("BASE", [bindings[0]], "modal")).toBe("BASE");
   });
 
   test("never mounts object storage for a file resource", () => {
@@ -9519,103 +9468,6 @@ describe("runtime event normalization", () => {
       },
       [OPENGENI_INNER_MCP_CUSTOM_DATA_KEY]: { sparse: [null, null] },
     });
-  });
-
-  test("approval RunState compaction removes only the redundant MCP result marker", async () => {
-    const largeText = "x".repeat(1_047_000);
-    const fullResult = {
-      content: [{ type: "text" as const, text: largeText }],
-      isError: false,
-      _meta: { providerTrace: "large-trace-1" },
-    };
-    const inner: MCPServer = {
-      name: "large-inner",
-      cacheToolsList: false,
-      customDataExtractor: async () => ({ innerReceipt: "keep-me" }),
-      async connect() {},
-      async close() {},
-      async listTools() {
-        return [
-          {
-            name: "inspect",
-            inputSchema: {
-              type: "object",
-              properties: {},
-              additionalProperties: false,
-            },
-          },
-          {
-            name: "mutate",
-            inputSchema: {
-              type: "object",
-              properties: {},
-              additionalProperties: false,
-            },
-          },
-        ];
-      },
-      async callTool(toolName) {
-        return toolName === "inspect"
-          ? fullResult.content
-          : [{ type: "text" as const, text: "mutated" }];
-      },
-      async callToolResult(toolName) {
-        return toolName === "inspect"
-          ? fullResult
-          : { content: [{ type: "text" as const, text: "mutated" }] };
-      },
-      async invalidateToolsCache() {},
-    };
-    const wrapped = new PrefixedMcpServer(inner, "large");
-    const settings = testSettings({
-      sandboxBackend: "none",
-      webSearchEnabled: false,
-      mcpServers: [
-        {
-          id: "large",
-          name: "Large result",
-          url: "https://large.invalid/mcp",
-          cacheToolsList: false,
-          requireApproval: ["mutate"],
-        },
-      ],
-    });
-    const model = new ScriptedModel([
-      {
-        output: [
-          scriptedFunctionCall("large__inspect", {}, "large-inspect-call"),
-          scriptedFunctionCall("large__mutate", {}, "large-mutate-call"),
-        ],
-      },
-    ]);
-    const agent = buildOpenGeniAgent(settings, [], {
-      model,
-      hostedWebSearch: false,
-      mcpServers: [wrapped],
-    });
-
-    const result = await runAgentStream(agent, "Inspect then mutate", settings);
-    for await (const _event of result.toStream()) {
-      // Drain the completed inspect result before the approval interruption.
-    }
-    await result.completed;
-    expect(result.interruptions).toHaveLength(1);
-
-    const serialized = result.state.toString();
-    expect(serialized).toContain(OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY);
-    expect(Buffer.byteLength(serialized, "utf8")).toBeGreaterThan(3 * 1024 * 1024);
-
-    const compacted = compactMcpResultCustomDataRunState(serialized);
-    expect(compacted).not.toContain(OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY);
-    expect(compacted).toContain(OPENGENI_INNER_MCP_CUSTOM_DATA_KEY);
-    expect(compacted).toContain("keep-me");
-    // The model never saw `_meta`, so the resumable state does not carry it;
-    // the durable tool-output event keeps the exact result.
-    expect(compacted).not.toContain("large-trace-1");
-    expect(Buffer.byteLength(compacted, "utf8")).toBeLessThan(3 * 1024 * 1024);
-
-    const resumed = await RunState.fromString(agent, compacted);
-    expect(resumed.getInterruptions()).toHaveLength(1);
   });
 
   test("connects to real Streamable HTTP MCP servers with prefixes and allowed tool filtering", async () => {

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
+import { DecisionCardDraft } from "@opengeni/contracts";
 import { secretRedactionMatcherForValue } from "@opengeni/core";
 import {
   SESSION_ARCHIVE_FORMAT_VERSION,
@@ -25,6 +26,7 @@ import {
   listSessionArchiveCandidates,
   listScheduledTaskRuns,
   peekSessionWork,
+  postDecisionCardInTransaction,
   persistModelContextSnapshot,
   readSessionArchiveTranscriptEvents,
   requestSessionArchive,
@@ -33,6 +35,7 @@ import {
   toPostgresLosslessJson,
   unarchiveSession,
   withWorkspaceSessionActivityRls,
+  withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { writeCompressedJsonLines } from "@opengeni/storage";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -116,6 +119,29 @@ async function idleSession(into?: { accountId: string; workspaceId: string; subj
       ${turnId}, 1, ${shared.admin.json({ type: "message", role: "assistant", content: "Report written." })}, now(), true)`;
   await ageSession(scope);
   return scope;
+}
+
+/** A decision the chat's agent asks its person for. */
+async function postCard(scope: Awaited<ReturnType<typeof idleSession>>) {
+  const cardId = crypto.randomUUID();
+  await withWorkspaceSubjectRls(client.db, scope.workspaceId, scope.subjectId, (tx) =>
+    postDecisionCardInTransaction(tx, {
+      ...scope,
+      cardId,
+      key: "ship",
+      draft: DecisionCardDraft.parse({
+        kind: "decision",
+        title: "Ship it?",
+        body: "",
+        suggestion: { pick: "Yes" },
+        ifYouWait: "Nothing ships",
+      }),
+      deciders: [scope.subjectId],
+      replaces: null,
+      eventSequence: 1,
+    }),
+  );
+  return { cardId };
 }
 
 /**
@@ -1045,6 +1071,26 @@ describe("restoring an archived chat from long-term storage", () => {
     for (const key of keys) expect(objects.has(key)).toBe(false);
   }, 180_000);
 
+  test("a stored chat's waiting card returns to the person's stack when it is restored", async () => {
+    const scope = await idleSession();
+    const { cardId } = await postCard(scope);
+    const place = async () => {
+      const [row] = await shared.admin<{ open: boolean }[]>`
+        select open from decision_card_places where card_id = ${cardId}`;
+      return row!.open;
+    };
+    expect(await place()).toBe(true);
+    await requestSessionArchive(client.db, scope, new Date(Date.now() - 600_000));
+    const activities = inMemoryArchive(new Map());
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect((await contentState(scope.sessionId)).content_archive_state).toBe("archived");
+    expect(await place()).toBe(false);
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await place()).toBe(false);
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect(await place()).toBe(true);
+  }, 180_000);
+
   test("a scrub clears earlier recovery copies without queuing the new archive", async () => {
     const objects = new Map<string, Uint8Array>();
     const activities = inMemoryArchive(objects);
@@ -1233,6 +1279,23 @@ describe("restoring an archived chat from long-term storage", () => {
       { id: updateId, state: "pending" },
     ]);
     expect(await updateRecord()).toEqual([legacy]);
+  }, 180_000);
+
+  test("a stored chat whose text holds Unicode line separators comes back unchanged", async () => {
+    const activities = inMemoryArchive(new Map<string, Uint8Array>());
+    const scope = await idleSession();
+    await shared.admin`update session_history_items
+      set item = ${shared.admin.json({ type: "message", role: "assistant", content: "One\u2028two\u2029three" })}
+      where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId} and position = 1`;
+    const before = await restorableRows(scope);
+    expect(JSON.stringify(before.session_history_items)).toContain("One\u2028two\u2029three");
+    await activities.archiveIdleSessions();
+    expect((await contentState(scope.sessionId)).content_archive_state).toBe("archived");
+
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect((await contentState(scope.sessionId)).content_archive_state).toBeNull();
+    expect(await restorableRows(scope)).toEqual(before);
   }, 180_000);
 
   test("a stored chat and its sub-chat come back with every row they had, and stay live", async () => {

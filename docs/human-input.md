@@ -11,6 +11,10 @@ workspace settings API. Disabled workspaces omit the tool from model-visible
 tools; a stale resume or forged interruption is rejected before the worker can
 install a `requires_action` boundary. The setting defaults to enabled.
 
+A question that need not hold the turn open can be a decision card instead,
+where the workspace has them on: the agent carries on and the answer arrives as
+a message ([decision-cards.md](decision-cards.md)).
+
 ## Who gets the tool
 
 The tool is sent only where someone can answer it, so a session nobody answers
@@ -61,8 +65,8 @@ decide", in place of Skip. It settles the request as
 `{ outcome: "skipped", agentDecides: true }`, which the server accepts even
 when the request does not allow an ordinary skip. The agent's tool result then
 carries a `note` telling it to make its own best choice, continue, and say in
-one short sentence what it chose; the settled card reads "You let the agent
-decide". It is never offered, and the server refuses it, for secret questions,
+one short sentence what it chose; the settled card reads "Left to the
+agent". It is never offered, and the server refuses it, for secret questions,
 Skill reviews and secret-use approval cards; tool approvals are a separate
 surface and stay human-only.
 

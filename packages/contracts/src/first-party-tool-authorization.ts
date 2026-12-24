@@ -37,6 +37,7 @@ export const FIRST_PARTY_TOOL_AUTHORIZATION = {
   notification_withdraw: { sessionRequired: true, allOf: ["sessions:control"] },
   inbox_tidy: { sessionRequired: true, allOf: ["sessions:control"] },
   call_user: { sessionRequired: true, allOf: ["sessions:control"] },
+  decision_card: { sessionRequired: true, allOf: ["sessions:control"] },
   goal_set: { sessionRequired: true, allOf: ["goals:manage"] },
   goal_update: { sessionRequired: true, allOf: ["goals:manage"] },
   goal_progress: { sessionRequired: true, allOf: ["goals:manage"] },
@@ -192,11 +193,13 @@ export const FIRST_PARTY_TOOL_AUTHORIZATION = {
   excel_run: { sessionRequired: true, allOf: ["sessions:control"] },
   computer_lifecycle: { sessionRequired: true, allOf: ["sessions:control"] },
   secret_search: { sessionRequired: true, allOf: ["secrets:list"] },
-  secret_save: { sessionRequired: true, allOf: ["secrets:write"] },
+  // `secrets:personal` alone reaches only the acting person's own logins,
+  // checked when the tool runs.
+  secret_save: { sessionRequired: true, anyOf: ["secrets:write", "secrets:personal"] },
   // Plaintext read: registered only for a literal `secrets:read` grant.
   secret_get: { sessionRequired: true, allOf: ["secrets:read"] },
-  secret_move: { sessionRequired: true, allOf: ["secrets:write"] },
-  secret_delete: { sessionRequired: true, allOf: ["secrets:write"] },
+  secret_move: { sessionRequired: true, anyOf: ["secrets:write", "secrets:personal"] },
+  secret_delete: { sessionRequired: true, anyOf: ["secrets:write", "secrets:personal"] },
   // Credential profiles: reading names item references (secret metadata);
   // changing one also needs workspace:admin (workspace) or sessions:control
   // (session), checked when the tool runs.

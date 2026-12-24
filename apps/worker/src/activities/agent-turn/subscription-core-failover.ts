@@ -9,14 +9,20 @@
  * checkpoint the same accepted turn is recovered with a new attempt, whose
  * placement chooses again under the core rules: another eligible account, or
  * a durable wait when nothing can serve it. An explicit choice never fails
- * over: its placement waits on the chosen account. The per-turn bound counts
- * every refusal of the turn, by any account, so a turn cannot alternate
- * between failing accounts forever; the refusal that reaches the bound fails
- * the turn with typed copy and leaves the session usable.
+ * over: its placement waits on the chosen account.
+ *
+ * An account that is out of capacity, and is held back for it, never fails the
+ * turn: a long turn may meet any number of them, and once none is left its
+ * placement waits. Every other refusal since the model last answered, by any
+ * account, counts toward the turn's bound, so a turn cannot alternate between
+ * failing accounts forever; the refusal that reaches the bound fails the turn
+ * with typed copy and leaves the session usable.
  */
 import {
+  isSubscriptionCapacityRefusal,
   requestSessionTurnRecovery,
   readSubscriptionCoreTurnFailoverBudget,
+  settleSubscriptionTurnCapacityRefusal,
   SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
   type Database,
   type SubscriptionCoreTurnIdentity,
@@ -55,17 +61,39 @@ export type CoreFailoverBinding = {
  * the pre-dispatch fence (recorded by this or any other turn's refusal; the
  * turn's authority over the source is intact).
  */
-export type CoreFailoverRefusal = { kind: string; unbounded: boolean } | CoreSourceLifecycleRefusal;
+export type CoreFailoverRefusal =
+  | {
+      kind: string;
+      unbounded: boolean;
+      /** The refused model, when only it was refused. */
+      modelId?: string;
+    }
+  | CoreSourceLifecycleRefusal;
 
 /** A source state met before a request was admitted: no refusal of this turn to record or count. */
 export type CoreSourceLifecycleRefusal = "source_disconnected" | "source_unavailable";
 
 /**
- * Refusals one turn may take before it stops: at most three in-turn switches
+ * Refusals one turn may take in a row before it stops: at most three in-turn switches
  * (the contract and design require a bound but do not fix it; this is the
- * small fixed bound chosen for M3, see design 5.1.1 "PR 2a").
+ * small fixed bound chosen for M3, see design 5.1.1 "PR 2a"). The count starts
+ * afresh when the model answers, and leaves out accounts held back because
+ * they are out of capacity.
  */
 export const SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT = 4;
+
+const CAPACITY_REPEAT_MAX_MS = 60_000;
+
+/**
+ * The pause before the next attempt when the same account said again that it
+ * is out of capacity. Placement normally keeps away from it, so the first time
+ * needs none; an account whose quota still reads as available would otherwise
+ * be asked again at once. An unreadable count pauses as the second time does.
+ */
+export function capacityRepeatDelayMs(refusals: number | null): number {
+  const repeats = refusals === null ? 1 : refusals - 1;
+  return repeats < 1 ? 0 : Math.min(CAPACITY_REPEAT_MAX_MS, 1_000 * 2 ** Math.min(6, repeats - 1));
+}
 
 /**
  * The shared failover metrics, labelled by provider (Codex keeps its M3
@@ -144,17 +172,30 @@ export async function failOverCoreSubscriptionTurn(
   // A source state met before dispatch is not this turn's refusal: it records
   // no receipt and takes no refusal budget. The serving bound still applies.
   const lifecycle = typeof refusal === "string";
+  // Excused only when known to be held back: an unreadable answer counts, and
+  // still pauses the next attempt.
+  const capacity =
+    !lifecycle && isSubscriptionCapacityRefusal(refusal.kind)
+      ? await settleSubscriptionTurnCapacityRefusal(
+          db,
+          core.identity,
+          core.connectionId,
+          refusal.modelId ?? core.productModelId,
+        ).catch(() => null)
+      : undefined;
+  const outOfCapacity = capacity?.heldBack === true;
   const refusals = lifecycle
     ? null
     : await binding.countRefusals(db, core.identity).catch(() => null);
-  const servingBudget = settings.subscriptionCrossProviderFailoverEnabled
+  const bounded = settings.subscriptionCrossProviderFailoverEnabled && !outOfCapacity;
+  const servingBudget = bounded
     ? await readSubscriptionCoreTurnFailoverBudget(db, core.identity).catch(() => null)
     : null;
-  if (settings.subscriptionCrossProviderFailoverEnabled && servingBudget === null) return null;
+  if (bounded && servingBudget === null) return null;
   const disposition =
     servingBudget && servingBudget.steps >= SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT
       ? "exhausted"
-      : lifecycle || refusal.unbounded
+      : lifecycle || outOfCapacity || refusal.unbounded
         ? "failover"
         : coreFailoverDisposition(refusals, binding.refusalLimit);
   observability.incrementCounter({
@@ -194,7 +235,10 @@ export async function failOverCoreSubscriptionTurn(
         activeTurnId: null,
       }))
     ) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({
+        status: "cancelled",
+        exitReason: "failover_failure_settlement_refused",
+      });
     }
     control.turnMetricOutcome = "failed";
     control.activityStatus = "idle";
@@ -208,12 +252,15 @@ export async function failOverCoreSubscriptionTurn(
     return claimedResult({ status: "idle" });
   }
 
+  const continueDelayMs =
+    capacity === undefined ? 0 : capacityRepeatDelayMs(capacity?.repeats ?? null);
   const recovery = await requestSessionTurnRecovery(db, input.workspaceId, {
     sessionId: input.sessionId,
     turnId,
     triggerEventId: attempt.triggerEventId,
     attemptId: input.attemptId,
     reason: binding.recoveryReason,
+    ...(continueDelayMs > 0 ? { retryAfterMs: continueDelayMs } : {}),
     detail: {
       provider: binding.recoveryProvider,
       credentialId: core.connectionId,
@@ -221,14 +268,17 @@ export async function failOverCoreSubscriptionTurn(
       // The legacy detail shape counts switches: refusal n (below the
       // bound) starts switch n of at most limit - 1. The exhausted failure
       // reports the refusals themselves (refusals / maxRefusals).
-      ...(lifecycle ? {} : { failoverCount: refusals, maxFailovers: binding.refusalLimit - 1 }),
+      ...(lifecycle || outOfCapacity
+        ? {}
+        : { failoverCount: refusals, maxFailovers: binding.refusalLimit - 1 }),
+      ...(continueDelayMs > 0 ? { continueDelayMs } : {}),
     },
   });
   if (recovery.action === "stale") {
     acknowledgeLostAttemptOwnership();
     control.activityStatus = "cancelled";
     control.turnMetricOutcome = "cancelled";
-    return claimedResult({ status: "cancelled" });
+    return claimedResult({ status: "cancelled", exitReason: "failover_recovery_stale" });
   }
   acknowledgeRecoveryQuiescence();
   await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
@@ -236,5 +286,8 @@ export async function failOverCoreSubscriptionTurn(
   control.turnMetricOutcome = "recovering";
   control.turnRecoveryCause = "provider";
   control.activityError = error;
-  return claimedResult({ status: "recovering" });
+  return claimedResult({
+    status: "recovering",
+    ...(continueDelayMs > 0 ? { continueDelayMs } : {}),
+  });
 }

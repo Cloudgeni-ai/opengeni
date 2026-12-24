@@ -54,6 +54,7 @@ export {
 export {
   createEnrollment,
   getEnrollment,
+  getLiveConnectionInstance,
   getLiveEnrollmentConnection,
   updateEnrollmentOperationPolicy,
   updateOrganizationMachineReach,
@@ -100,6 +101,7 @@ export {
   listStaleComputeSandboxEnrollments,
   revokeStaleComputeSandboxEnrollment,
 } from "./sandbox-agent-links";
+export { type QuietMachineReport, recordQuietMachineReport } from "./quiet-report";
 export {
   createSandbox,
   getSandbox,

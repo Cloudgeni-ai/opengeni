@@ -33,18 +33,6 @@ jobs:
     name: Previous-binary database readiness
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    services:
-      postgres:
-        image: pgvector/pgvector:0.8.6-pg17@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f
-        env:
-          POSTGRES_PASSWORD: x
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - name: Check out exact candidate and pinned baseline history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +46,22 @@ jobs:
           bun-version-file: .bun-version
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Start PostgreSQL
+        # Not a `services:` container: those only ask Docker Hub, which sometimes
+        # refuses one runner for minutes. test-image.ts also asks a mirror.
+        env:
+          IMAGE: pgvector/pgvector:0.8.6-pg17@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f
+        run: |
+          set -euo pipefail
+          reference="$(bun packages/testing/src/test-image.ts "$IMAGE")"
+          docker run --detach --name postgres --env POSTGRES_PASSWORD=x --publish 5432:5432 "$reference"
+          # Over TCP: the image's temporary first server only listens on its socket.
+          for _ in $(seq 60); do
+            if docker exec postgres pg_isready --host 127.0.0.1 --username postgres; then exit 0; fi
+            sleep 1
+          done
+          docker logs postgres
+          exit 1
       - name: Validate baseline advancement scope
         if: ${{ github.event_name == 'pull_request' }}
         env:

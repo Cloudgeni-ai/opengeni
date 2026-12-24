@@ -32,6 +32,7 @@ use compute_host::{
 };
 use tokio::time::{Instant, sleep};
 
+use super::fleet::code;
 use super::{Delays, Lab, NEVER, id, required};
 
 /// Checkpointed every two seconds of running: long enough that a test sees
@@ -649,6 +650,44 @@ async fn a_host_whose_files_share_no_extents_takes_no_checkpoints() {
     );
     assert!(!shelf.join(sandbox.to_string()).exists());
     lab.assert_clean();
+}
+
+/// A sandbox in use on a host it is to leave is checkpointed at once, not
+/// at its next interval, so little of it is left to store when it goes.
+/// Told again, as by each wake of it, it is checkpointed for that no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_in_use_that_is_to_leave_is_checkpointed_at_once() {
+    let Some(dir) = shared_extents() else {
+        return;
+    };
+    let (one, _two) = hosts_in(&dir, Delays::default()).await;
+    let sandbox = id(12);
+    one.create(
+        sandbox,
+        SleepConfig {
+            checkpoint_every_ms: Some(3_600_000),
+            ..NEVER
+        },
+    )
+    .await;
+    one.run(sandbox, &["set kept"]).await;
+    let asked = unix_ms();
+    let refused = super::leaving::leave(&one, sandbox).await;
+    assert_eq!(code(&refused), Some(ErrorCode::Busy), "{refused:?}");
+    let copied = checkpointed_since(&one, sandbox, asked).await;
+    assert_eq!(copied.level, LevelName::Running, "it ran on");
+
+    one.run(sandbox, &["write on-disk"]).await;
+    let refused = super::leaving::leave(&one, sandbox).await;
+    assert_eq!(code(&refused), Some(ErrorCode::Busy), "{refused:?}");
+    sleep(Duration::from_secs(1)).await;
+    let again = one.current(sandbox).await;
+    assert_eq!(
+        (again.step, again.backed_up_ms),
+        (None, copied.backed_up_ms),
+        "no other checkpoint"
+    );
+    one.assert_clean();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

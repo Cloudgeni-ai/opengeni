@@ -86,6 +86,10 @@
       "types": "./src/connection-account-label.ts",
       "default": "./src/connection-account-label.ts"
     },
+    "./external-member-defaults": {
+      "types": "./src/external-member-defaults.ts",
+      "default": "./src/external-member-defaults.ts"
+    },
     "./personal-integration-setup": {
       "types": "./src/personal-integration-setup.ts",
       "default": "./src/personal-integration-setup.ts"
@@ -193,6 +197,14 @@
     "./analytics-consent-report": {
       "types": "./src/analytics-consent-report.ts",
       "default": "./src/analytics-consent-report.ts"
+    },
+    "./keyboard-shortcuts": {
+      "types": "./src/keyboard-shortcuts.ts",
+      "default": "./src/keyboard-shortcuts.ts"
+    },
+    "./keyboard-shortcut-settings": {
+      "types": "./src/keyboard-shortcut-settings.ts",
+      "default": "./src/keyboard-shortcut-settings.ts"
     },
     "./appearance": {
       "types": "./src/appearance.ts",

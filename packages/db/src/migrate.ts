@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { databaseServiceName, plainApplicationName } from "./application-name";
 import {
+  assertDatabaseUrl,
   assertSandboxBackendNotRetired,
   assertUpgradeWorkloadsSandboxBackendNotRetired,
 } from "@opengeni/config";
@@ -20,6 +21,7 @@ import {
   ORDINARY_MIGRATION_LOCK_TIMEOUT,
 } from "./migration-lock-plans";
 import { stripComments } from "./migration-sql";
+import { acquireUpgradeLock, assertUpgradeLockHeld } from "./migration-upgrade-lock";
 import {
   RELEASE_DIRECTIVE,
   migrationDeploymentMode,
@@ -93,6 +95,11 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   // app_data_audience_backfill policies (2093-2099); 2102-2108 drop them.
   "2100_app_data_audience_backfill.sql": {
     "opengeni.app_data_audience_backfill": "1",
+  },
+  // sessions' and session_event_cursors' owner-only
+  // session_project_list_key_backfill policies (2175, 2176).
+  "2177_session_event_cursors_project_list_key_backfill.sql": {
+    "opengeni.session_project_list_key_backfill": "1",
   },
 };
 /**
@@ -331,6 +338,28 @@ function isRetryableLockFailure(error: unknown): boolean {
   return typeof code === "string" && RETRYABLE_LOCK_FAILURES.has(code);
 }
 
+/**
+ * Run `work`, then undo its session settings, also after a statement error.
+ * After a lost connection there is no session to restore: another statement
+ * would make the driver open a new one, and hide the original error.
+ */
+async function withSessionSettings(
+  work: () => Promise<void>,
+  restore: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    const sessionAlive =
+      error instanceof postgres.PostgresError &&
+      error.severity !== "FATAL" &&
+      error.severity !== "PANIC";
+    if (sessionAlive) await restore();
+    throw error;
+  }
+  await restore();
+}
+
 export async function executeMigrationFile(
   sql: postgres.Sql,
   file: string,
@@ -357,7 +386,7 @@ export async function executeMigrationFile(
       select current_setting('lock_timeout') as lock_timeout,
         current_setting('statement_timeout') as statement_timeout
     `;
-    try {
+    const work = async (): Promise<void> => {
       await sql`select set_config('lock_timeout', ${batchedBackfill.lockTimeout}, false),
         set_config('statement_timeout', ${batchedBackfill.statementTimeout}, false)`;
       for (;;) {
@@ -376,12 +405,14 @@ export async function executeMigrationFile(
         });
         if (result.length === 0) break;
       }
-    } finally {
-      // These overrides belong only to this backfill. Preserve the operator's
-      // inherited deadline for later files, including concurrent index builds.
-      await sql`select set_config('statement_timeout', ${priorSettings!.statement_timeout}, false),
-        set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`;
-    }
+    };
+    // These overrides belong only to this backfill. Preserve the operator's
+    // inherited deadline for later files, including concurrent index builds.
+    await withSessionSettings(
+      work,
+      () => sql`select set_config('statement_timeout', ${priorSettings!.statement_timeout}, false),
+        set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`,
+    );
     return;
   }
   const concurrentIndex = parseConcurrentIndexMigration(file, sqlText);
@@ -462,8 +493,8 @@ export async function executeMigrationFile(
   // CONCURRENTLY is the online lock strategy. Its virtual-xid waits are part
   // of completing a valid index, not failure to acquire an exclusive DDL lock.
   // Aborting those waits rebuilds the same index on every deploy retry.
-  await sql`select set_config('lock_timeout', '0', false)`;
-  try {
+  const work = async (): Promise<void> => {
+    await sql`select set_config('lock_timeout', '0', false)`;
     // A failed build leaves an invalid index in its table's schema, which is
     // not always the current one (opengeni_private's tables).
     const [existing] = await sql<Array<{ valid: boolean; ready: boolean }>>`
@@ -483,9 +514,11 @@ export async function executeMigrationFile(
       await sql.unsafe(`DROP INDEX CONCURRENTLY ${quotedSchema}${quotedIndexName}`);
     }
     await sql.unsafe(concurrentIndex.statement);
-  } finally {
-    await sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`;
-  }
+  };
+  await withSessionSettings(
+    work,
+    () => sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`,
+  );
 }
 
 const baselineVectorStatement = "\nCREATE EXTENSION IF NOT EXISTS vector;\n";
@@ -708,6 +741,7 @@ export async function migrate(
   schema: string | undefined = process.env.OPENGENI_DB_SCHEMA?.trim() || undefined,
   runtimeOptions?: MigrationRuntimeOptions,
 ): Promise<void> {
+  assertDatabaseUrl(databaseUrl, migrationDatabaseUrlName(databaseUrl));
   const phase = parseMigrationPhase(runtimeOptions?.phase);
   const migrationsDir = runtimeOptions?.migrationsDirectory ?? SHIPPED_MIGRATIONS_DIRECTORY;
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
@@ -719,9 +753,14 @@ export async function migrate(
     (retirementPath
       ? parseInterruptedTurnRetirementManifest(JSON.parse(await readFile(retirementPath, "utf8")))
       : undefined);
-  const sql = postgres(databaseUrl, {
+  const sql: postgres.Sql = postgres(databaseUrl, {
     max: 1,
     ...databaseBootConnectOptions(databaseUrl),
+    // The upgrade lock and the session settings below live on one connection.
+    // Never replace it: not by age, and not after losing it, where the driver
+    // would otherwise carry on in a new session without them.
+    max_lifetime: null,
+    onclose: () => void sql.end({ timeout: 0 }),
     // Named but without the writer receipt: migrations set their own
     // transaction-local markers where a backfill needs one.
     connection: {
@@ -731,7 +770,7 @@ export async function migrate(
   try {
     // Serialize concurrent migrate() runs; the session-level lock is released
     // when the connection closes.
-    await sql`SELECT pg_advisory_lock(727458)`;
+    await acquireUpgradeLock(sql);
     if (schema) {
       assertIdentifier("OPENGENI_DB_SCHEMA", schema);
       await sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
@@ -809,6 +848,7 @@ export async function migrate(
       if (sqlText === undefined) {
         throw new Error(`Pending migration source was not loaded: ${file}`);
       }
+      await assertUpgradeLockHeld(sql);
       // Batched backfills and concurrent index builds are resumable, so their
       // row follows them; ordinary bodies record themselves atomically.
       await executeMigrationFile(sql, file, sqlText, {
@@ -828,8 +868,18 @@ export async function migrate(
       remaining: [...pendingMigrationSources.keys()].filter((file) => !selected.has(file)),
     });
   } finally {
-    await sql.end();
+    // Bounded: a connection that stopped answering never finishes its query.
+    await sql.end({ timeout: 5 });
   }
+}
+
+/** The setting a migration URL came from; a host passes its own admin connection. */
+function migrationDatabaseUrlName(databaseUrl: string): string {
+  const name =
+    process.env.OPENGENI_MIGRATIONS_DATABASE_URL === undefined
+      ? "OPENGENI_DATABASE_URL"
+      : "OPENGENI_MIGRATIONS_DATABASE_URL";
+  return process.env[name] === databaseUrl ? name : "The migration database URL";
 }
 
 /**
@@ -920,6 +970,7 @@ export async function planMigrations(
   schema: string | undefined = process.env.OPENGENI_DB_SCHEMA?.trim() || undefined,
   migrationsDir = SHIPPED_MIGRATIONS_DIRECTORY,
 ): Promise<MigrationPlan> {
+  assertDatabaseUrl(databaseUrl, migrationDatabaseUrlName(databaseUrl));
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
   const sql = postgres(databaseUrl, {
     max: 1,

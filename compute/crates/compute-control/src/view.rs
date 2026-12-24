@@ -19,7 +19,9 @@
 //! A replica that has itself read nothing for that long cannot tell which
 //! hosts renew, so it places nothing and says so ([`Unplaced::Blind`]),
 //! rather than pass over every host as silent and answer that none has
-//! room.
+//! room. Nor does that time count as a host's silence once it reads again:
+//! a store that was away took no renewal either, so each host still has
+//! the time it had left to be heard.
 //!
 //! The view numbers the names of what the hosts it holds offer sandboxes
 //! to reach, up to the 64 placement can tell apart at once. A name no host
@@ -38,6 +40,10 @@
 //! the same thing four times a second per waiting caller, and each ask
 //! writes the sandbox's row first.
 //!
+//! A place a host keeps for a sandbox leaving a draining one
+//! ([`View::kept`]) counts as taken, and a host that keeps any is not asked
+//! to take a sandbox that does not fit beside them.
+//!
 //! The view also tallies, for each host it holds, what its metrics report
 //! ([`Tally`]): how often the host registered afresh while this replica
 //! held it, which is a reboot or its lease lapsing, and
@@ -48,14 +54,16 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use compute_fleet::{
-    Capacity, ClassId, Demand, Fleet, HostEpoch, HostId, HostInfo, HostState, Offers, Placement,
-    Rng, ShapeKey, ZoneId,
+    Capacity, ClassId, Demand, Fleet, HostEpoch, HostId, HostInfo, HostState, Offers, Rng,
+    ShapeKey, ZoneId,
 };
 use compute_protocol::fleet::{Capacity as Reported, HostInfo as Described};
 use compute_protocol::host::Id;
 
-use crate::store::{HostRow, Store};
+use crate::service::now_ms;
+use crate::store::{Arriving, HostRow, Store, take};
 
+mod room;
 mod scaling;
 
 /// How often a replica reads changed host rows.
@@ -211,6 +219,8 @@ struct Inner {
     read_at: Option<Instant>,
     /// What each host refused as full since its last report that changed.
     full: HashMap<HostId, Full>,
+    /// The places each host that keeps any keeps ([`HostRow::arriving`]).
+    arriving: HashMap<HostId, Vec<Arriving>>,
 }
 
 /// An offer name some host makes.
@@ -323,7 +333,7 @@ fn intern<T: Copy>(table: &mut HashMap<String, T>, key: &str, make: impl Fn(u16)
 }
 
 /// What placement reads of a host's report.
-fn capacity(info: &Described, reported: &Reported) -> Capacity {
+pub(crate) fn capacity(info: &Described, reported: &Reported) -> Capacity {
     Capacity {
         memory_mib: info.memory_mib,
         free_memory_mib: reported.memory_free_mib,
@@ -365,6 +375,7 @@ impl View {
                 rng: Rng::new(seed),
                 read_at: None,
                 full: HashMap::new(),
+                arriving: HashMap::new(),
             }),
             silent_after,
         }
@@ -386,8 +397,19 @@ impl View {
     /// Takes in host rows as read from the store, the change rows of a
     /// read that found none included.
     pub fn apply(&self, rows: &[HostRow]) {
-        let now = Instant::now();
+        self.apply_at(rows, Instant::now());
+    }
+
+    fn apply_at(&self, rows: &[HostRow], now: Instant) {
         let mut inner = self.write();
+        // A gap in the reads says nothing about the hosts. A little of
+        // each still counts, so that reads that are always slow do not
+        // keep a silent host in placement.
+        let gap = (inner.read_at).map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+        let unread = gap.saturating_sub(self.silent_after / 10);
+        for (_, at) in inner.heard.values_mut() {
+            *at += unread;
+        }
         inner.read_at = Some(now);
         for row in rows {
             if inner
@@ -407,7 +429,7 @@ impl View {
                 huge_pages: row.info.profile == "nested",
                 offers,
             };
-            let capacity = capacity(&row.info, &row.capacity);
+            let mut capacity = capacity(&row.info, &row.capacity);
             // A report that changed could have room for what it refused.
             if inner
                 .full
@@ -415,6 +437,15 @@ impl View {
                 .is_some_and(|full| full.report != (row.epoch, row.state, capacity.clone()))
             {
                 inner.full.remove(&row.id);
+            }
+            let now_ms = now_ms();
+            take(&mut capacity, &row.arriving, now_ms);
+            let mut kept = row.arriving.clone();
+            kept.retain(|place| place.until_ms > now_ms);
+            if kept.is_empty() {
+                inner.arriving.remove(&row.id);
+            } else {
+                inner.arriving.insert(row.id, kept);
             }
             inner.fleet.upsert(row.id, info, row.state, capacity);
             // A later epoch is a fresh registration: the host rebooted, or
@@ -469,6 +500,7 @@ impl View {
             inner.hosts.remove(&host);
             inner.heard.remove(&host);
             inner.full.remove(&host);
+            inner.arriving.remove(&host);
             inner.fleet.remove(host);
             inner.give_back(host);
         }
@@ -570,7 +602,7 @@ impl View {
             .is_some_and(|known| known.state == HostState::Lost)
     }
 
-    /// Whether host `host` is draining ahead of its removal.
+    /// Whether host `host` is draining, as this replica last read.
     #[must_use]
     pub fn draining(&self, host: HostId) -> bool {
         self.read()
@@ -602,119 +634,6 @@ impl View {
     #[must_use]
     pub fn class(&self, class: &str) -> Option<ClassId> {
         self.read().classes.get(class).copied()
-    }
-
-    /// Places `demand`, reaching the offers named `reach` (its own
-    /// `reach` is not read), on a live host not in `exclude`, and heard
-    /// renewing within the view's `silent_after`, that has not just
-    /// refused it as full ([`Self::refused`]), and books it there until
-    /// the host next reports. Places nothing while this replica has read
-    /// no host rows within `silent_after` ([`Unplaced::Blind`]). The names
-    /// are numbered under the lock placement holds, as hosts' offers are.
-    ///
-    /// # Errors
-    ///
-    /// Why it placed nothing, which for a name no host it holds offers is
-    /// [`Unplaced::Unoffered`].
-    pub fn place(
-        &self,
-        demand: &Demand,
-        reach: &[String],
-        exclude: &HashSet<HostId>,
-    ) -> Result<Placement, Unplaced> {
-        let mut inner = self.write();
-        let (placement, demand) =
-            Self::choose(&mut inner, self.silent_after, demand, reach, exclude)?;
-        inner.fleet.reserve(placement, &demand);
-        Ok(placement)
-    }
-
-    /// Whether [`Self::place`] would place `demand` now, booking nothing:
-    /// what a caller waiting for room checks.
-    #[must_use]
-    pub fn has_room(&self, demand: &Demand, reach: &[String], exclude: &HashSet<HostId>) -> bool {
-        let mut inner = self.write();
-        Self::choose(&mut inner, self.silent_after, demand, reach, exclude).is_ok()
-    }
-
-    /// Where [`Self::place`] would place `demand`, and the demand with its
-    /// reach numbered.
-    fn choose(
-        inner: &mut Inner,
-        silent_after: Duration,
-        demand: &Demand,
-        reach: &[String],
-        exclude: &HashSet<HostId>,
-    ) -> Result<(Placement, Demand), Unplaced> {
-        match inner.read_at.map(|at| at.elapsed()) {
-            Some(since) if since <= silent_after => {}
-            since => return Err(Unplaced::Blind(since)),
-        }
-        let demand = Demand {
-            reach: inner.reach(reach)?,
-            ..*demand
-        };
-        let passed = Self::passed(inner, silent_after, &demand);
-        let placement = if passed.is_empty() {
-            inner.fleet.place(&demand, exclude, &mut inner.rng)
-        } else {
-            let mut exclude = exclude.clone();
-            exclude.extend(passed);
-            inner.fleet.place(&demand, &exclude, &mut inner.rng)
-        }
-        .ok_or(Unplaced::NoRoom)?;
-        Ok((placement, demand))
-    }
-
-    /// Whether a host outside `exclude` that [`Self::place`] may choose
-    /// could take `demand`, reaching `reach`, at once by what it last
-    /// reported, booking nothing. Unlike [`Self::has_room`], a host whose
-    /// memory could hold it only once it makes room does not count.
-    #[must_use]
-    pub fn has_room_now(
-        &self,
-        demand: &Demand,
-        reach: &[String],
-        exclude: &HashSet<HostId>,
-    ) -> bool {
-        let mut inner = self.write();
-        let inner = &mut *inner;
-        if inner
-            .read_at
-            .is_none_or(|at| at.elapsed() > self.silent_after)
-        {
-            return false;
-        }
-        let Ok(reach) = inner.reach(reach) else {
-            return false;
-        };
-        let demand = Demand { reach, ..*demand };
-        let mut exclude = exclude.clone();
-        exclude.extend(Self::passed(inner, self.silent_after, &demand));
-        inner.fleet.fits_now(&demand, &exclude)
-    }
-
-    /// The hosts placement passes over for `demand`: those not heard
-    /// renewing within `silent_after`, those whose total resources cannot
-    /// fit it even after relief, and those that just refused it as full.
-    fn passed(inner: &Inner, silent_after: Duration, demand: &Demand) -> Vec<HostId> {
-        let refused = Refused::Place(*demand);
-        inner
-            .heard
-            .iter()
-            .filter(|(id, (_, at))| {
-                at.elapsed() > silent_after
-                    || inner.hosts.get(id).is_some_and(|host| !host.fits(demand))
-            })
-            .map(|(host, _)| *host)
-            .chain(
-                inner
-                    .full
-                    .keys()
-                    .copied()
-                    .filter(|host| inner.refuses(*host, &refused)),
-            )
-            .collect()
     }
 
     /// Every host, by name.
@@ -904,6 +823,7 @@ mod tests {
             changed: renewals,
             leader_drained_ms: None,
             taken_back_ms: None,
+            arriving: Vec::new(),
         }
     }
 
@@ -960,6 +880,36 @@ mod tests {
                 .base,
             1
         );
+    }
+
+    /// A place a host keeps counts as taken, for a sandbox that would not
+    /// fit beside it also when no other host fits, until it lapses.
+    #[test]
+    fn a_place_kept_on_a_host_is_not_given_to_another_sandbox() {
+        let view = View::new(1, Duration::from_secs(60));
+        let mut keeps = host(1);
+        keeps.capacity.memory_free_mib = 1024;
+        let none = HashSet::new();
+        view.apply(&[keeps.clone()]);
+        assert_eq!(view.fitting(&demand(), &[], &none), Some(HostId(1)));
+        let sandbox = Id(compute_fleet::SandboxId(7));
+        keeps.arriving = vec![Arriving {
+            sandbox,
+            memory_mib: 1024,
+            cpu_millis: 1000,
+            disk_mib: 1024,
+            until_ms: now_ms() + 60_000,
+        }];
+        view.apply(&[keeps.clone()]);
+        assert_eq!(view.kept(sandbox), Some(HostId(1)));
+        assert_eq!(view.fitting(&demand(), &[], &none), None);
+        assert!(!view.has_room_now(&demand(), &[], &none));
+        assert_eq!(view.place(&demand(), &[], &none), Err(Unplaced::NoRoom));
+        keeps.arriving[0].until_ms = now_ms();
+        view.apply(&[keeps]);
+        assert_eq!(view.kept(sandbox), None);
+        assert_eq!(view.fitting(&demand(), &[], &none), Some(HostId(1)));
+        assert!(view.place(&demand(), &[], &none).is_ok());
     }
 
     #[test]
@@ -1082,18 +1032,57 @@ mod tests {
         }
     }
 
+    /// Reads `view`'s hosts, none of which renewed, every `every` from
+    /// `from` until now.
+    fn read_on(view: &View, from: Instant, every: Duration) {
+        let mut at = from;
+        while at < Instant::now() {
+            view.apply_at(&[], at);
+            at += every;
+        }
+        view.apply(&[]);
+    }
+
     #[test]
     fn a_replica_that_reads_but_hears_no_renewal_passes_the_host_over() {
-        let view = View::new(1, SILENT_AFTER);
-        view.apply_all(&[host(1)]);
-        std::thread::sleep(SILENT_AFTER + Duration::from_millis(50));
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
         // The replica reads on, but the host's count stands still: the
-        // host is silent, and nothing else has room.
-        view.apply(&[]);
-        assert_eq!(
-            view.place(&demand(), &[], &HashSet::new()),
-            Err(Unplaced::NoRoom)
-        );
+        // host is silent, and nothing else has room. So it is, later, when
+        // every read is slow.
+        for (since, every) in [(11, FOLLOW_EVERY), (50, Duration::from_secs(4))] {
+            let view = View::new(1, Duration::from_secs(10));
+            view.apply_at(&[host(1)], ago(since));
+            read_on(&view, ago(since), every);
+            assert_eq!(
+                view.place(&demand(), &[], &HashSet::new()),
+                Err(Unplaced::NoRoom),
+                "read every {every:?}"
+            );
+        }
+    }
+
+    /// While the store was away no host could renew: the first read after
+    /// it shows every count as it was, which is not a host's silence.
+    #[test]
+    fn time_a_replica_read_nothing_does_not_make_its_hosts_silent() {
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+        for away in [8, 60] {
+            let view = View::new(1, Duration::from_secs(10));
+            // Last heard three seconds before the store went away.
+            view.apply_at(&[host(1)], ago(away + 6));
+            for n in 0..12 {
+                view.apply_at(&[], ago(away + 6) + FOLLOW_EVERY * n);
+            }
+            // It came back three seconds ago, and the host is about to
+            // renew.
+            read_on(&view, ago(3), FOLLOW_EVERY);
+            assert_eq!(
+                view.place(&demand(), &[], &HashSet::new())
+                    .map(|placed| placed.host),
+                Ok(HostId(1)),
+                "away for {away} s"
+            );
+        }
     }
 
     fn names(names: &[&str]) -> Vec<String> {

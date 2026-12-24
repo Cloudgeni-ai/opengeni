@@ -18,6 +18,9 @@ import {
   isDatabaseConnectionLoss,
   SessionUsageLimitUnavailableError,
   nestedPostgresSqlState,
+  safeDatabaseErrorFacts,
+  SessionCommandIdempotencyError,
+  SessionControlConflictError,
   SessionApprovalForbiddenError,
   SessionMissingFromWorkspaceError,
   WorkspaceControlBusyError,
@@ -29,6 +32,7 @@ import {
   ConnectionAccountSelectionError,
   isAgentSetupIncompleteCause,
   MissingPermissionRefusal,
+  ScheduledTaskScheduleRejectedError,
   ScheduledTaskSyncError,
   SessionUsageLimitHttpError,
   sessionUsageLimitRefusalFromError,
@@ -194,9 +198,10 @@ export function scheduledTaskTargetAccessHttpError(error: unknown): ApiHttpError
  * A scheduled-task create or edit whose schedule the scheduler did not take.
  * Says plainly whether the change was saved: undone (nothing to reconcile;
  * retry), or not undone (outcome unknown; the saved task is reconciled).
- * A refusal for a limit or an unreachable scheduler is a retryable 503; any
- * other scheduler error keeps the 500 it always had and is not retryable,
- * since repeating the same write fails the same way. `details.code` is
+ * A refusal for a limit or an unreachable scheduler is a retryable 503. An
+ * undone schedule that can't be built as written is the caller's to change:
+ * a 422. Any other scheduler error, including its refusal of a write for
+ * another reason, is a 500. Neither is retryable, since repeating the same write fails the same way. `details.code` is
  * `scheduled_task_<reason>`. Lock or commit failures keep their own mapping.
  *
  * `existingTask` words an undone edit, pause or resume of a task that already
@@ -208,17 +213,28 @@ export function scheduledTaskSyncHttpError(
 ): ApiHttpError | null {
   if (!(error instanceof ScheduledTaskSyncError) || error.reason === "storage_error") return null;
   const busy = error.reason === "scheduler_refused" || error.reason === "scheduler_unavailable";
+  const unbuildable =
+    error.persistenceRestored &&
+    error.cause instanceof ScheduledTaskScheduleRejectedError &&
+    error.cause.scheduleUnbuildable
+      ? error.cause
+      : null;
+  const fix = !unbuildable
+    ? ""
+    : unbuildable.runYearOutOfRange
+      ? " A one-time run must fall in the years 2000 to 2100."
+      : " Check its dates, times and time zone.";
   const message = !error.persistenceRestored
     ? "The schedule could not be registered, and the change may still be saved. Check the scheduled task before retrying."
     : options.existingTask
       ? busy
         ? "The scheduler can't take this change right now, so the scheduled task was left as it was. Try again later."
-        : "The schedule could not be updated, so the scheduled task was left as it was."
+        : `The schedule could not be updated, so the scheduled task was left as it was.${fix}`
       : busy
         ? "The scheduler can't take this schedule right now, so the change was not saved. Try again later."
-        : "The schedule could not be registered, so the change was not saved.";
-  return new ApiHttpError(busy ? 503 : 500, {
-    code: busy ? "upstream_unavailable" : "internal_error",
+        : `The schedule could not be registered, so the change was not saved.${fix}`;
+  return new ApiHttpError(busy ? 503 : unbuildable ? 422 : 500, {
+    code: busy ? "upstream_unavailable" : unbuildable ? "validation_failed" : "internal_error",
     message,
     retryable: busy,
     outcomeUnknown: !error.persistenceRestored,
@@ -584,5 +600,42 @@ export function connectionAccountSelectionHttpError(error: unknown): ApiHttpErro
     retryable: false,
     outcomeUnknown: false,
     details: { code: "connection_account_selection_unavailable", ...error.diagnostic },
+  });
+}
+
+/**
+ * A session command that lost a race with another change, or reused an
+ * operation key with different input. Repeating it unchanged is refused again,
+ * so it is the caller's 409. Routes that answer these themselves are unaffected.
+ */
+export function sessionCommandConflictHttpError(error: unknown): ApiHttpError | null {
+  if (
+    !(error instanceof SessionControlConflictError) &&
+    !(error instanceof SessionCommandIdempotencyError)
+  )
+    return null;
+  return new ApiHttpError(409, {
+    code: "conflict",
+    message: error.message,
+    retryable: false,
+    outcomeUnknown: false,
+    details: { code: error.code },
+  });
+}
+
+/**
+ * Interaction operation ids are unique across workspaces, while the check for
+ * an earlier use reads only the caller's own. An id taken elsewhere therefore
+ * fails on the insert, which is the same conflict as one taken here.
+ */
+export function interactionOperationIdHttpError(error: unknown): ApiHttpError | null {
+  if (error instanceof ApiHttpError) return null;
+  if (safeDatabaseErrorFacts(error).constraint !== "interaction_resource_operations_pkey")
+    return null;
+  return new ApiHttpError(409, {
+    code: "conflict",
+    message: "Operation id is already bound to another interaction request",
+    retryable: false,
+    outcomeUnknown: false,
   });
 }

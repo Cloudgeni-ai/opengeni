@@ -737,6 +737,13 @@ Workspace connectors, deployment/third-party MCPs and local bridges never receiv
 this embedder external identity. Provider/webhook identity lookup is restricted
 to a member of the workspace or the exact turn's initiating human.
 
+Once the turn's person has lost access to the workspace, a call names nobody:
+`initiatingHumanSubjectId` and `initiatingHumanExternalIdentity` are null, as in
+a [credential request](#credential-provider-and-workspace-overrides). Who a call is for is read when
+Opengeni starts working on a turn, so a loss during a turn counts from the next
+turn, or from when the same turn is picked up again, for example after a
+question was answered.
+
 ## Default sandbox image
 
 The deployment lists images a workspace may use in

@@ -748,6 +748,9 @@ async function supersedeStaleChildLifecycleNoticesInTransaction(
           eq(schema.sessionSystemUpdates.state, "pending"),
           sql`${schema.sessionSystemUpdates.payload} ->> 'childTurnId' = ${payload.childTurnId}`,
           sql`${schema.sessionSystemUpdates.payload} ->> 'childTurnGeneration' = ${String(payload.childTurnGeneration)}`,
+          // An answer doesn't help a child that can't start (isChildAdmissionBlockedNotice).
+          sql`(jsonb_array_length(${schema.sessionSystemUpdates.payload} -> 'requests') > 0
+            or ${schema.sessionSystemUpdates.payload} ->> 'truncated' = 'true')`,
         ),
       )
       .returning({ id: schema.sessionSystemUpdates.id });

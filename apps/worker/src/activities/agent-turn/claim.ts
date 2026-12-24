@@ -75,7 +75,6 @@ import {
 import { recordRefusedUpdate } from "../../observability-metrics/refused-updates";
 import { turnLifecycleMetricsFor } from "../../observability-metrics/turn-lifecycle";
 import { createTurnCredentialLeases } from "./credential-leases";
-import { createTurnMediaArtifacts } from "./media-artifacts";
 import { readTurnExecutionPolicyV1 } from "@opengeni/contracts";
 import { turnCredentialRestriction } from "./credential-restriction";
 import { readProviderRecoveryObservation } from "./provider-recovery-metrics";
@@ -143,7 +142,6 @@ export type ClaimTurnDeps = {
   sandboxState: SandboxRuntimeState;
   eventing: EventingState;
   leases: ReturnType<typeof createTurnCredentialLeases>;
-  media: ReturnType<typeof createTurnMediaArtifacts>;
   claimedResult: ClaimedResult;
   acknowledgeLostAttemptOwnership: () => void;
 };
@@ -250,7 +248,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     sandboxState,
     eventing,
     leases,
-    media,
     claimedResult,
     acknowledgeLostAttemptOwnership,
   } = deps;
@@ -958,14 +955,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       producerId,
       producerSeq: ++producerSeq,
     }));
-    const runState = inputSettlement.runState
-      ? {
-          ...inputSettlement.runState,
-          serializedRunState: media.compactMediaRunState(
-            inputSettlement.runState.serializedRunState,
-          ),
-        }
-      : undefined;
     const result = await applySessionTurnSettlement(
       db,
       input.workspaceId,
@@ -984,7 +973,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           ? { allowanceGoalPause: inputSettlement.allowanceGoalPause }
           : {}),
         events: inputs,
-        ...(runState ? { runState } : {}),
+        ...(inputSettlement.runState ? { runState: inputSettlement.runState } : {}),
         ...(compactionRequestFailure ? { compactionRequestFailure } : {}),
         ...(dropProactiveCompactionRequest ? { dropProactiveCompactionRequest } : {}),
         ...(inputSettlement.notStartedToolCallIds?.length
@@ -1094,7 +1083,12 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({
+          status: "cancelled",
+          exitReason: "committed_answer_settlement_refused",
+        }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1129,7 +1123,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         },
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "usage_limit_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1159,7 +1155,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         allowanceGoalPause: { rationale: allowanceRefusal.message },
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "allowance_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1184,7 +1182,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "credits_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1209,7 +1209,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       },
     });
     if (recovery.action !== "recovering") {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "usage_custody_recovery_stale" }),
+      };
     }
     await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
     control.turnMetricOutcome = "recovering";
@@ -1236,7 +1238,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       activeTurnId: attempt.turnId,
     }))
   ) {
-    return { exit: claimedResult({ status: "cancelled" }) };
+    return { exit: claimedResult({ status: "cancelled", exitReason: "turn_start_refused" }) };
   }
   recordTurnStartupPhase(observability, {
     phase: "turn_start_settlement",

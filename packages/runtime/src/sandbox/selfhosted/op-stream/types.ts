@@ -1,4 +1,5 @@
 import type { ExecResponse, OpExit, OperationResourcePolicy } from "@opengeni/agent-proto";
+import type { ConnectionCurrent } from "../control-replay";
 import type { ControlRpc } from "../control-rpc";
 import type { OpStreamTransport } from "../op-transport";
 import type { SelfhostedRetryClock } from "../retry-policy";
@@ -58,7 +59,7 @@ export interface OpStreamExecClientDeps {
   /** Whether the pinned connection instance is still the agent's live one;
    * see ControlRpc. Once it is not, another agent process holds the
    * connection, and the op's outcome is unknown to this client. */
-  connectionCurrent?: () => Promise<boolean>;
+  connectionCurrent?: ConnectionCurrent;
   /** The runner serves `OpRelease` (`capabilities.op_release`; every compute
    * agent does): a durably stored op is released in one answered exchange.
    * Without it the op is released by a final ACK. */

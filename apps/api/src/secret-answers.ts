@@ -46,7 +46,7 @@ export function canSavePrivateSecretAnswer(authorization: AccessGrantAuthorizati
   const { grant } = authorization;
   return (
     isSignedInSecretAnswerer(authorization) ||
-    (hasPermission(grant.permissions, "secrets:write", grant.permissionMode) &&
+    (hasPermission(grant.permissions, "secrets:personal", grant.permissionMode) &&
       externalAttributionForAuthorization(authorization, grant)?.actingMode === "external")
   );
 }

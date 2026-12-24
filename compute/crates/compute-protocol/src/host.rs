@@ -756,8 +756,10 @@ pub enum Request {
     /// sandbox awake, unless `awake`, with [`ErrorCode::Stale`] under an
     /// earlier owner epoch than the one held, and with
     /// [`ErrorCode::NotFound`] under a later one, which this host never
-    /// held; once it is done the host no longer has the sandbox
-    /// ([`ErrorCode::NotFound`]).
+    /// held; once it is done the host no longer has the sandbox. Asked
+    /// again under the epoch it handed it off under, it answers done again,
+    /// so that whoever asks learns that the store holds its whole latest
+    /// state; one started again since answers [`ErrorCode::NotFound`].
     HandOff {
         /// Its id.
         id: Id,
@@ -779,6 +781,24 @@ pub enum Request {
         /// field ignores it, and hands an idle sandbox off as its rules say.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_memory: bool,
+        /// The host is on its way out, so the sandbox is to leave it. One
+        /// refused as in use, or for `once_stored`, is made ready to go: it
+        /// is checkpointed at once if its rules checkpoint it, and stored
+        /// with its programs as soon as it next sleeps, until it is all
+        /// stored or the host is told to [`Request::Stay`]. With `awake`, a wake
+        /// that arrives while its copy is still being stored waits for far
+        /// longer before it cancels the hand-off. A host from before this
+        /// field ignores it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        leaving: bool,
+        /// Only if nothing of it is left to store, so that whoever waits to
+        /// wake it elsewhere waits for no upload; otherwise refused at once
+        /// with [`ErrorCode::Busy`]. One the host was first told is leaving
+        /// long ago (half an hour by default) is handed off whatever is
+        /// left. A hand-off under way is joined. A host from before this
+        /// field ignores it, and stores what is left first.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        once_stored: bool,
     },
     /// Boot a sandbox afresh from its disk where it is, keeping its files:
     /// any step under way that would keep its running programs is
@@ -857,6 +877,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<ImageId>,
     },
+    /// This host is no longer on its way out: no sandbox is to leave it any
+    /// more, and each sleeps as its rules say again, whatever a hand-off
+    /// said of `leaving` before. Answered at once with [`Reply::Done`]. A
+    /// host from before this request refuses it with
+    /// [`ErrorCode::Invalid`].
+    Stay,
     /// Store a copy of a sandbox's disk as a sandbox image, from which
     /// creates may start
     /// ([ADR 22](../../docs/adr/0022-templates-saved-from-sandboxes.md)).
@@ -1087,6 +1113,18 @@ mod tests {
             Request::HandOff {
                 awake: false,
                 keep_memory: true,
+                ..
+            }
+        ));
+        let leaving: Request = serde_json::from_str(
+            r#"{"op":"hand_off","id":"0193f3c27a1b7cde8f00112233445566","owner_epoch":3,"leaving":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            leaving,
+            Request::HandOff {
+                leaving: true,
+                once_stored: false,
                 ..
             }
         ));

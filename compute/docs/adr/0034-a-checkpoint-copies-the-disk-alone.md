@@ -38,6 +38,24 @@ gigabytes the guest no longer needed.
   `FICLONE` the filesystem makes while holding the disk file's locks, which
   also hold back the VM's own writes to it, so it holds the disk as at one
   instant, as a power cut would leave it.
+- **It does not read what is still the image's** (2026-12-23). A copy read
+  all the disk had allocated to find what changed, gigabytes for a few
+  megabytes of changes, though most of a disk cloned from its image, or
+  fetched over it ([ADR 8](0008-lazy-wake-with-a-working-set.md)), still
+  lies in the image's own blocks. The step now maps the extents of the
+  clone and of the image (`FIEMAP`, on a thread of its own), and gives each
+  chunk that lies in the same blocks in both the hash the image has there.
+  An archive of a stopped disk does the same. It is safe because two files
+  that hold one block at once hold the same bytes there: both are open and
+  unwritten while they are mapped, what is only in memory is written out
+  first, and only extents the kernel calls shared, and nothing else, count
+  (not one unplaced, unwritten or encoded). The image is held only until
+  its hashes are taken, once per version of its file; one removed or
+  replaced meanwhile lends none, and the disk is read as before.
+  Writing out what a stopped guest left in memory may take seconds, so it
+  goes in pieces of 8 MiB, without the file's lock, and a wake that cancels
+  the step waits for none of it. A checkpoint's clone has nothing left to
+  write out: `FICLONE` does that to the disk first, under its locks.
 - **It never pauses the VM**, nor waits for a lazily woken VM's memory to
   arrive. The guest runs and works throughout; `compute.paused_us` is gone.
 - **A lost host's sandbox boots from that disk**, as it already did, and
@@ -58,6 +76,10 @@ gigabytes the guest no longer needed.
   longer frozen every ten minutes.
 - A lost host costs a sandbox what it did before: its programs, and what
   its files took on since the newest checkpoint was cloned.
+- A copy still reads all the disk holds in blocks of its own, whether or
+  not it changed since the last copy, in whole chunks of 256 KiB, and all
+  of a disk that shares nothing with an image: one brought back without
+  it, or on a file system that shares no extents.
 - An adopt from files of a copy that never held memory, such as an idle
   archive of a sandbox that never ran, now raises `programs_lost` too.
   Nothing durable tells it apart from a checkpoint's copy, and the alarm

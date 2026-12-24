@@ -18,6 +18,12 @@ import {
 } from "@opengeni/contracts";
 import { and, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { attachedDeviceGenerationMatches } from "./attached-browser-devices";
+import {
+  browsersOnComputer,
+  type InteractionUse,
+  lockChatToLink,
+  useBrowsersOnComputer,
+} from "./browser-sessions/use";
 import { type Database, withRlsContext } from "./database";
 import {
   advanceWorkspaceInteractionRevision,
@@ -388,6 +394,10 @@ async function controlRecordFromRows(
   const associations = await loadAssociations(db, workspaceId, [row.id]);
   const created = associations.filter((association) => association.relationship === "created");
   if (created.length !== 1) {
+    // Hidden by row security, as for a BrowserSession of someone's private chat.
+    if (associations.length === 0) {
+      throw new ComputerSessionNotFoundError("ComputerSession not found");
+    }
     throw new Error("ComputerSession must have exactly one creation association");
   }
   return {
@@ -1077,7 +1087,7 @@ export async function touchComputerSessionController(
     workspaceId: string;
     computerSessionId: string;
     controllerGeneration: string;
-  },
+  } & InteractionUse,
 ): Promise<boolean> {
   return await withRlsContext(db, input, async (scopedDb) =>
     scopedDb.transaction(async (txRaw) => {
@@ -1138,6 +1148,8 @@ export async function touchComputerSessionController(
         `);
         if (!holder[0]) return false;
       }
+      const used = browsersOnComputer(input.workspaceId, input.computerSessionId);
+      const linkChat = await lockChatToLink(tx, used, input);
       await lockComputerSession(tx, input.workspaceId, input.computerSessionId);
       const now = new Date();
       const [updated] = await tx
@@ -1152,6 +1164,9 @@ export async function touchComputerSessionController(
           ),
         )
         .returning({ id: schema.computerSessions.id });
+      if (updated && observed.placementKind === "connected_machine") {
+        await useBrowsersOnComputer(tx, used, { ...input, at: now, linkChat });
+      }
       return updated !== undefined;
     }),
   );

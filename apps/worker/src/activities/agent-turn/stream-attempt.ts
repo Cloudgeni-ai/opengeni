@@ -10,8 +10,13 @@ import { createRuntimeBatcher, nextStreamEvent } from "../streaming";
 import type { RunAgentTurnResult } from "../types";
 import { PostCompactionContinuationEmptyError } from "./errors/compaction";
 import { safeErrorDiagnostic } from "./errors/diagnostics";
-import { followsResponseUsageCommit, responseSettlementOverlaps } from "./model-call-admission";
+import {
+  followsResponseUsageCommit,
+  repeatsTerminalResponse,
+  responseSettlementOverlaps,
+} from "./model-call-admission";
 import { assertAgentStreamNotCancelled, assertSuccessfulAgentStreamCompletion } from "./quiescence";
+import { runningTurnChecks } from "../running-turn-checks";
 import { startSteerWatch } from "./steer-watch";
 import { revalidateModelCallAdmission } from "./stream-attempt/call-admission";
 import { recoverByCompacting } from "./stream-attempt/compaction";
@@ -28,7 +33,10 @@ import {
   recordStreamBootstrap,
 } from "./stream-attempt/model-stream";
 import { guardWaitReplies, settlePendingApprovals } from "./stream-attempt/open-waits";
-import { recordAggregateUsage } from "./stream-attempt/response-settlement";
+import {
+  assertServedLatencyMode,
+  recordAggregateUsage,
+} from "./stream-attempt/response-settlement";
 import {
   cancelParallelSessionTitle,
   finishParallelSessionTitle,
@@ -174,6 +182,10 @@ async function runStreamAttempt(
       // An item of the response whose usage is being prepared commits with
       // that usage. Anything else ends the response's items first.
       const sdkEvent = next.value;
+      if (modelStream.openResponseItems?.isOpen() && repeatsTerminalResponse(sdkEvent)) {
+        assertServedLatencyMode(modelStream, sdkEvent);
+        continue;
+      }
       const responseItems =
         modelStream.openResponseItems?.isOpen() && responseSettlementOverlaps(sdkEvent)
           ? modelStream.openResponseItems
@@ -277,26 +289,29 @@ export async function runTurnStreamAttempt(
 
   const resumedResult = await resumeStoredWork(run);
   if (resumedResult) return resumedResult;
-  // Preparation may have spent the last allowance on a completed summary.
-  // Neither the title sidecar nor ordinary inference may dispatch afterward.
-  await revalidateModelCallAdmission(run);
   if (
     turn.source !== "compaction" &&
     generateSessionTitleInParallel &&
     runtime.generateSessionTitle &&
     !runtimeCancellationSignal.aborted
   ) {
-    startSessionTitle(run);
+    // Preparation may have spent the last allowance on a completed summary.
+    // Neither the title sidecar nor ordinary inference may dispatch afterward:
+    // the title is admitted here, every request of the stream at model entry.
+    await revalidateModelCallAdmission(run);
+    if (!runtimeCancellationSignal.aborted) startSessionTitle(run);
   }
   try {
     if (run.yieldsToSteer) {
       run.steerWatch = await startSteerWatch({
         db,
         events: eventing.liveEvents,
+        checks: runningTurnChecks(db, observability),
         accountId: input.accountId,
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
         turnId: run.activeTurnId,
+        attemptId: input.attemptId,
         onPending: (pending) =>
           eventing.toolCancellationFenceRef.current?.setForegroundWaitYield(pending),
         onError: (error) =>

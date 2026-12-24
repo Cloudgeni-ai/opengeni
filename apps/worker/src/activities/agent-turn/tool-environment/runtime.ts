@@ -58,6 +58,7 @@ import {
   recordNangoUsageEvent,
   recordUsageEvent,
   resolveAttemptConnectorToolDecision,
+  retryDatabaseConnectionLoss,
   resolveInitiatingHuman,
   resolveSessionAppActionAuthority,
   sessionRepositoryRemoved,
@@ -127,6 +128,7 @@ import { cardRequiredEventPoster } from "../card-required-event";
 import type { ClaimTurnOk } from "../claim";
 import { codeSearchToolDefinitions, codeSearchWorkspaceFromChannel } from "../code-search";
 import { turnCredentialRestriction } from "../credential-restriction";
+import { safeErrorDiagnostic } from "../errors/diagnostics";
 import {
   type UnavailableMcpConnector,
   unavailableMcpConnectorReasonText,
@@ -728,14 +730,26 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           connectorActionIdentity,
           withAgentCanUse(agentCanUse, call),
         ),
-      complete: async ({ requestId, outcome }) =>
-        await completeConnectorActionExecution(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          requestId,
-          attemptId: input.attemptId,
-          outcome,
-        }),
+      complete: async ({ requestId, outcome }) => {
+        try {
+          await retryDatabaseConnectionLoss(() =>
+            completeConnectorActionExecution(db, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              requestId,
+              attemptId: input.attemptId,
+              outcome,
+            }),
+          );
+        } catch (error) {
+          observability.warn("Connector action outcome was not saved", {
+            requestId,
+            outcome,
+            ...safeErrorDiagnostic(error),
+          });
+          throw error;
+        }
+      },
     },
     {
       workspaceId: input.workspaceId,
@@ -1453,13 +1467,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         }),
     };
   };
+  // Who MCP servers are told a call is for: nobody once the person has left. A
+  // server can answer with that person's own data from their id alone.
+  const namedHumanSubjectId =
+    deps.privateSubject === null ? null : (turn.initiatingHumanSubjectId ?? null);
   const initiatingHuman = await waitForTurnOperation(
-    resolveInitiatingHuman(
-      db,
-      deps.connectionScope,
-      turn.initiatingHumanSubjectId ?? null,
-      turn.id,
-    ),
+    resolveInitiatingHuman(db, deps.connectionScope, namedHumanSubjectId, turn.id),
     cancellationSignal,
     undefined,
   );
@@ -1518,7 +1531,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         toolOutputSecretRedaction: secretOutputRedaction,
         subjectLabel: "Opengeni worker",
         ...(credentialSubjectId ? { credentialSubjectId } : {}),
-        initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
+        initiatingHumanSubjectId: namedHumanSubjectId,
         initiatingHumanExternalIdentity: initiatingHuman?.externalIdentity ?? null,
         sessionAttachedRemoteMcpTargets: selectedSessionRemoteMcpTargets(
           githubRestMcp.settings,
@@ -1794,5 +1807,3 @@ export function realtimeDelegationCallClockMs(metadata: unknown): number | null 
   }
   return null;
 }
-
-export type PrepareTurnToolRuntimeOk = Awaited<ReturnType<typeof prepareTurnToolRuntime>>;

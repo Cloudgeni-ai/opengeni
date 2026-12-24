@@ -89,6 +89,7 @@ import { browserSseDeliveryOptions, sseWorkspaceControlStream } from "../http/ss
 import { workspaceControlEventVisibility } from "../workspace-control-visibility";
 import { deleteWorkspaceForRequest } from "../workspace-deletion";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
+import { commandConflictResponse } from "./sessions/http-responses";
 import { registerCustomModelRoutes } from "./workspaces/custom-models";
 import { registerWorkspaceMemberRoutes } from "./workspaces/members";
 import {
@@ -623,20 +624,24 @@ function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
       { status: 400, message: "invalid workspace inference-control request" },
     );
     if (parsed.action === "resume") await requireAiProcessingConsent(c, deps);
-    return c.json(
-      await controlHumanWorkspace(
-        {
-          db: deps.db,
-          bus: deps.bus,
-          workflowClient: deps.workflowClient,
-          ...(deps.schedulePromptPostCommit
-            ? { schedulePromptPostCommit: deps.schedulePromptPostCommit }
-            : {}),
-        },
-        { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
-        parsed,
-      ),
-    );
+    try {
+      return c.json(
+        await controlHumanWorkspace(
+          {
+            db: deps.db,
+            bus: deps.bus,
+            workflowClient: deps.workflowClient,
+            ...(deps.schedulePromptPostCommit
+              ? { schedulePromptPostCommit: deps.schedulePromptPostCommit }
+              : {}),
+          },
+          { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
+          parsed,
+        ),
+      );
+    } catch (error) {
+      return commandConflictResponse(c, error);
+    }
   });
 
   app.get("/v1/workspaces/:workspaceId/control-events", async (c) => {
@@ -647,7 +652,7 @@ function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
       workspaceId,
       "workspace:read",
     );
-    const after = Math.max(0, Number.parseInt(c.req.query("after") ?? "0", 10) || 0);
+    const after = controlEventSequence(c.req.query("after"));
     const limit = boundedLimit(c.req.query("limit"));
     const fetched = await listWorkspaceControlEvents(deps.db, workspaceId, after, limit + 1);
     const countHasMore = fetched.length > limit;
@@ -678,7 +683,7 @@ function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
       workspaceId,
       "workspace:read",
     );
-    const after = Math.max(0, Number.parseInt(c.req.query("after") ?? "0", 10) || 0);
+    const after = controlEventSequence(c.req.query("after"));
     return await sseWorkspaceControlStream(
       deps.db,
       deps.bus,
@@ -786,4 +791,10 @@ function requireAccountPermission(
   ) {
     throw organizationPermissionRefusal(context, permission);
   }
+}
+
+/** A cursor past the largest sequence reads an empty page. */
+function controlEventSequence(raw: string | undefined): number {
+  const sequence = Number.parseInt(raw ?? "0", 10) || 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, sequence));
 }

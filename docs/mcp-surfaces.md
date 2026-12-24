@@ -346,7 +346,8 @@ Owners and admins manage issuers at
 issuer URL's keys before it is saved; `events` lists recent attempts with
 their refusal reason (`McpAutoConnectRefusalReason`, for example
 `no_matching_member` or `wrong_audience`) so an admin can fix a setup without
-logs. The web app shows them under Organization settings → Connected agents →
+logs. A personal key or connected agent limited to selected workspaces can read
+issuers but not change them. The web app shows them under Organization settings → Connected agents →
 Auto-connect. The routes answer `404` unless MCP OAuth and a public base URL
 are configured. Migrations `1263`, `1264` and `1265` are rolling.
 
@@ -476,8 +477,8 @@ or admin manages.
   stay with the person). Nothing of the agent's own workspace scope carries
   into the action.
 - The ordinary session tools reach chats in the granter's other workspaces
-  through the same authority. `session_get`, `session_events`, `session_wait`,
-  `session_queue_message`, `session_steer`, `session_pause` and
+  through the same authority. `sessions_list`, `session_get`, `session_events`,
+  `session_wait`, `session_queue_message`, `session_steer`, `session_pause` and
   `session_resume` take an optional `workspaceId` (from the chat's link).
   When it names another workspace, the tool runs there as the granter through
   the workspace tool gateway's invoke action (`POST
@@ -494,6 +495,32 @@ or admin manages.
   so nothing confirms a chat exists. A not-found-or-denied answer about this
   workspace's chats adds how a chat in another workspace is reached, without
   saying whether this one exists anywhere.
+
+### Arguments a tool does not have
+
+The MCP SDK drops arguments a tool's schema does not name and runs the tool
+without them. The first-party servers (`opengeni`, `files`, `docs`) account for
+them instead (`apps/api/src/mcp/undeclared-arguments.ts`):
+
+- A `workspaceId` the tool does not have, naming another workspace, is refused
+  before anything runs: `<tool> works only in this workspace and has no
+  workspaceId argument, so nothing was run.` The app action tools, which do
+  reach other workspaces, point to `pathParameters.workspaceId` instead. One
+  that names the server's own workspace asks for what the call does anyway, so
+  it is taken off silently.
+- Other dropped names, never their values, are listed in the result's `_meta`
+  under `opengeni/ignoredArguments`: at most five, each cut at 40 characters,
+  without control characters, and how many more there were. The tool's own
+  answer is unchanged.
+- A model's result ends with one more text block, `Ignored, not arguments of
+  this tool: <names>.` A Codemode call's operation stays exactly as before; the
+  sentence travels in the `x-opengeni-ignored-arguments` response header, and
+  the clients print it on standard error. Other callers (external MCP clients,
+  the HTTP tool gateway) read `_meta`.
+- A tool whose schema refuses unknown names, such as `session_create`, still
+  refuses them. A tool that accepts any argument gets them all.
+- `opengeni_mcp_undeclared_argument_calls_total{tool,outcome}` counts such
+  calls per tool, `ignored` or `refused`, never the argument names.
 
 Migrations `0692` and `0971` are rolling.
 

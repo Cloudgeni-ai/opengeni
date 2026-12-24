@@ -658,7 +658,7 @@ function CommandMenuDialog(props: {
   returnFocus: RefObject<HTMLElement | null>;
   env: ActionEnv;
   run(action: AppAction, chat?: SessionListRow | null, chord?: Chord): void;
-  chordsFor(action: AppAction): Chord[];
+  chordsFor(action: AppAction): readonly Chord[];
 }) {
   const { env, run, chordsFor, onOpenChange } = props;
   const { workspaceId, subjectId, platform, surface, workspaces } = env;

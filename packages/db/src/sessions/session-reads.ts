@@ -1,7 +1,7 @@
 import type { Session, SessionToolPolicy, ToolRef } from "@opengeni/contracts";
 import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, readInWorkspace, withWorkspaceRls } from "../database";
+import { type Database, withSessionReadRls, withWorkspaceRls } from "../database";
 import { sessionMcpServerMetadataForSessions } from "./mcp-servers";
 import {
   canonicalSessionRowsFromEventCursors,
@@ -117,7 +117,7 @@ async function readSession(
   sessionId: string,
   presentation: "full" | "model_gate",
 ): Promise<Session | null> {
-  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
+  return await withSessionReadRls(db, { workspaceId, sharedRead: true }, async (scopedDb) => {
     // The model gate returns only the model fields, so it leaves the Skill
     // folders unread; a full read takes them from the same statement.
     const sessionWhere = and(

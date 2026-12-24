@@ -22,6 +22,11 @@ export const platformServiceFields = {
   // LISTEN needs a session-pinned connection. Direct deployments reuse the
   // ordinary URL; transaction poolers supply this separate direct endpoint.
   databaseNotificationUrl: z.string().optional(),
+  // A transaction pooler in front of databaseUrl: `postgres://host:port`, with
+  // `?sslmode=require` when the pooler serves TLS. The login, password and
+  // database stay those of OPENGENI_DATABASE_URL. See
+  // settings/database-pooler.ts and docs/deployment.md ("Connection pooler").
+  databasePoolerUrl: z.string().optional(),
   // API application pool only. Managed auth owns its separate pool; readiness
   // reuses the application handle. Keep the historical default for existing
   // deployments and let operators budget this per process with replica counts.

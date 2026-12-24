@@ -9,7 +9,8 @@ import {
   widenedPromptEpochSchema,
   type PromptEpochPrefix,
 } from "../src/prompt-epoch";
-import { ModelRequestCaptureModel, withModelCallLifecycle } from "../src/model-request-capture";
+import { withModelCallLifecycle } from "../src/model-call-lifecycle";
+import { ModelRequestCaptureModel } from "../src/model-request-capture";
 import {
   preparedCompactionRequest,
   withPreparedCompactionRequest,
@@ -73,8 +74,7 @@ describe("applyPromptEpochPrefix", () => {
 
   test("a tool whose parameters changed shape is sent as it now is", () => {
     const changed = fn("search", "Search. (v2)", {
-      query: { type: "string" },
-      limit: { type: "integer" },
+      query: { type: "array", items: { type: "string" } },
     });
     const applied = applyPromptEpochPrefix(
       request("x", [fn("read_file", "Read a file. (v2)", { path: { type: "string" } }), changed]),
@@ -222,6 +222,52 @@ describe("a tool whose parameters only widen keeps the epoch's text", () => {
     );
   });
 
+  test("a new optional argument keeps the epoch's text and parameters", () => {
+    const v2 = fn("debug", "Read diagnostics, also after a time. (v2)", {
+      after: { type: "integer", description: "New." },
+      ...kinds(["console", "download"], 2),
+    });
+    expect(widenedPromptEpochSchema(v2.parameters, v1.parameters)).toBe(true);
+    // An argument the current tool no longer has is another shape.
+    expect(widenedPromptEpochSchema(v1.parameters, v2.parameters)).toBe(false);
+    const applied = applyPromptEpochPrefix(request("x", [v2]), epoch);
+    expect(JSON.stringify(applied.tools)).toBe(JSON.stringify([v1]));
+    expect(extendPromptEpochTools(epoch.tools, promptEpochPrefix(request("x", [v2])).tools)).toBe(
+      null,
+    );
+  });
+
+  test("a new property is another shape where its name was an ordinary value before", () => {
+    const text = { type: "string" };
+    const object = (extra: Record<string, unknown>, properties: Record<string, unknown>) => ({
+      type: "object",
+      ...extra,
+      properties,
+    });
+    const gains = (extra: Record<string, unknown>, before: Record<string, unknown> = { a: text }) =>
+      widenedPromptEpochSchema(
+        object(extra, { ...before, b: { type: "integer" } }),
+        object(extra, before),
+      );
+    for (const extra of [{}, { additionalProperties: false }, { additionalProperties: true }]) {
+      expect(gains(extra)).toBe(true);
+    }
+    expect(gains({ additionalProperties: false }, {})).toBe(true);
+    // Free-form objects: any name was already allowed, with any or a given type.
+    expect(gains({}, {})).toBe(false);
+    expect(gains({ additionalProperties: text })).toBe(false);
+    expect(gains({ patternProperties: { "^b": text } })).toBe(false);
+    expect(gains({ required: ["b"] })).toBe(false);
+    // Nested in a list, a new optional property still only widens.
+    const list = (items: unknown) => ({ type: "array", items });
+    expect(
+      widenedPromptEpochSchema(
+        list(object({}, { a: text, b: text })),
+        list(object({}, { a: text })),
+      ),
+    ).toBe(true);
+  });
+
   test("anything else changes the shape", () => {
     const changed = (properties: Record<string, unknown>) =>
       fn("debug", "Read diagnostics. (v2)", properties).parameters;
@@ -231,8 +277,12 @@ describe("a tool whose parameters only widen keeps the epoch's text", () => {
       changed(kinds(["console"], 2)),
       changed(kinds(["console", "download"], 1)),
       changed({ ...base, limit: { type: "integer", minimum: 2, maximum: 100 } }),
-      // A new property, a changed type or a new keyword.
-      changed({ ...base, after: { type: "integer" } }),
+      // A new required property, a renamed one, a changed type or a new keyword.
+      {
+        ...(changed({ ...base, after: { type: "integer" } }) as Record<string, unknown>),
+        required: ["after"],
+      },
+      changed({ kinds: base.kinds, max: base.limit }),
       changed({ ...base, limit: { type: "number", minimum: 1, maximum: 100 } }),
       changed({ ...base, limit: { type: "integer", minimum: 1, maximum: 100, multipleOf: 2 } }),
     ]) {
@@ -288,7 +338,7 @@ describe("a tool whose parameters only widen keeps the epoch's text", () => {
     expect(
       widenedPromptEpochSchema(
         schema({ enum: { type: "string" }, maxItems: { type: "integer" } }),
-        schema({ enum: { type: "string" } }),
+        schema({ enum: { type: "string" }, maxItems: { type: "number" } }),
       ),
     ).toBe(false);
     // Under anyOf and inside properties, an enum still widens.
@@ -401,8 +451,7 @@ describe("extendPromptEpochTools", () => {
 
   test("replaces in place a tool whose parameters changed shape", () => {
     const changed = fn("search", "Search. (v2)", {
-      query: { type: "string" },
-      limit: { type: "integer" },
+      query: { type: "array", items: { type: "string" } },
     });
     const fresh = promptEpochPrefix(request("x", [changed]));
     const extended = extendPromptEpochTools(EPOCH.tools, fresh.tools)!;

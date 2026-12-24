@@ -675,6 +675,54 @@ describe("Antigravity subscription transport", () => {
     await expect(h.call()).rejects.toThrow();
     expect(h.requests).toHaveLength(1);
   });
+  test("an over-long prompt is a typed context overflow without Google's text", async () => {
+    const message =
+      "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).";
+    const h = harness(() => Response.json({ error: { code: 400, message } }, { status: 400 }));
+    const failure = await h.call().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 400, code: "context_length_exceeded" });
+    expect(String(failure)).not.toContain("1200000");
+    expect(h.events).toEqual(["admit:1", "send", "refused:1"]);
+
+    const other = harness(() =>
+      Response.json({ error: { code: 400, message: "Private detail" } }, { status: 400 }),
+    );
+    const refused = (await other.call().catch((error: unknown) => error)) as { code?: unknown };
+    expect(refused).toMatchObject({ status: 400 });
+    expect(refused.code).not.toBe("context_length_exceeded");
+    expect(String(refused)).not.toContain("Private detail");
+  });
+  test("an overloaded service keeps its retry time and is no account refusal", async () => {
+    const h = harness(() => new Response(null, { status: 503, headers: { "retry-after": "7" } }));
+    const failure = (await h.call().catch((error: unknown) => error)) as { headers: Headers };
+    expect(failure).toMatchObject({ status: 503 });
+    expect(failure.headers.get("retry-after")).toBe("7");
+    expect(isAntigravitySubscriptionTransportError(failure)).toBe(false);
+  });
+  test("a refusal inside an accepted stream keeps its status and hides Google's text", async () => {
+    const h = harness(() =>
+      sse(answer([{ text: "partial" }], ""), {
+        error: { code: 503, message: "Private overload detail", status: "UNAVAILABLE" },
+      }),
+    );
+    const failure = await antigravitySubscriptionRequestStorage.run(h.context, async () => {
+      try {
+        const run = await h.binding.client.chat.completions.create({
+          model,
+          messages: [{ role: "user", content: "hi" }],
+          stream: true,
+        });
+        for await (const _event of run) {
+          // Drain.
+        }
+      } catch (error) {
+        return error;
+      }
+    });
+    expect(failure).toMatchObject({ status: 503 });
+    expect(String(failure)).not.toContain("Private");
+    expect(h.events).toEqual(["admit:1", "send", "unknown:1"]);
+  });
   test("network ambiguity and incomplete streams never replay", async () => {
     const h = harness(() => {
       throw new Error("offline");

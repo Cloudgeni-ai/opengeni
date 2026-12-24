@@ -69,6 +69,10 @@
       "sha256": "574176ad44c69831ee617230032d11b66e89dec36cd03cc5361c166c2d5b4314"
     },
     {
+      "path": ".github/workflows/desktop-floating-windows.yml",
+      "sha256": "4483ecbeee7e5b9ad9b27e149e928bee60df06e1211f946a7bfd5180e55fb33e"
+    },
+    {
       "path": ".github/workflows/local-startup.yml",
       "sha256": "6116a294acb71bdffef3a3c60beebe300f7bce526f2f5f5512673b57e456cdf2"
     },
@@ -102,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "c033764b8ad8156f4625152a96e34f1599ff9f019d809a869030a9b40943a9b6"
+      "sha256": "09fdfb267782c22daa7f2efcf5e4067fae2cef11ba1d23f1e6c640a5df090c83"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -186,7 +190,7 @@
     },
     {
       "path": ".github/workflows/runtime-posture-compatibility.yml",
-      "sha256": "cd469ebb6ed69b4ab63bfb0bc3741f286fe5e0030f07323ae0cbf54e145e339b"
+      "sha256": "c8b16ae747a1facf79b7bfa09a49017ab4c207b7cec7c6bed443701ec695ebfe"
     },
     {
       "path": ".github/workflows/seal-release-head.yml",
@@ -1600,6 +1604,30 @@
       "sha256": "13753204e14b60ac778c84fa19b0c08b7a529710253a322d3ef40f64119448fa"
     },
     {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Bundle the test",
+      "sha256": "e63c58a7aae98af3ceb4628cd728ae613d693a3883e5362e5931d855d6eddcec"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Install Electron",
+      "sha256": "0bc897e4c4b889a978d12765a117c16e32bf33d0d104f080b29a53cd94de4596"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Press every button, show after show (Linux)",
+      "sha256": "78e000e8bbd5392d952a639d0001eb0f3f8d85fedafa78f49357cb780ec46a16"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Press every button, show after show (Windows)",
+      "sha256": "4a492ac56d9e7d0d5961f1ca524f2ef2a2abb03739ce8049602525ac49b6d608"
+    },
+    {
       "workflow": ".github/workflows/main-approval-superseded.yml",
       "job": "superseded",
       "step": "Cancel superseded parked or not-started main CI runs",
@@ -1740,6 +1768,12 @@
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "fast",
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "35cadd7168d3251bbc6af70f4dafba6f8055ef1f4c481406f403be3173f6dcc4"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "fast",
       "step": "Fast lint gate",
       "sha256": "d5782d2936c1af91b374c32dba950ef4ccae16fa4fbcf9f1c2692e0d3d1b142a"
     },
@@ -1776,6 +1810,12 @@
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "b248a4b4f482725874124cbb7d7f844ebc44f6de704b79a9d7672e91c589e304"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "plan",
       "step": "Plan all affected files",
       "sha256": "e8660efb3e02d939e0ed980a16f9445058a77590fdbc41230865ceb332920ff9"
     },
@@ -1796,6 +1836,12 @@
       "job": "ready",
       "step": "Require all selected hosted work",
       "sha256": "e3da2c4a4651bb6bc21b40b50b2e6514a702d5e9b5e7bc50a593cfa94b40c0d5"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "shared",
+      "step": "Discard filtered history for a head that cannot fetch old contents",
+      "sha256": "a2b451c1b1cc8cb29b85baa6162ed1eb45e4295c1170d94e1dcb0ee900da0c4c"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
@@ -2912,6 +2958,12 @@
       "job": "compatibility",
       "step": "Previous release's API never reads a file read only through its chat",
       "sha256": "0e793d25502ff77b8e0d3f3d20d54d6bffd3eea32e4511be54ce12a8c0fff5b1"
+    },
+    {
+      "workflow": ".github/workflows/runtime-posture-compatibility.yml",
+      "job": "compatibility",
+      "step": "Start PostgreSQL",
+      "sha256": "cfed5977bf99125b85e8215cd4e6ddc24df1b56cfa07711b5103724fdc7b4b25"
     },
     {
       "workflow": ".github/workflows/runtime-posture-compatibility.yml",

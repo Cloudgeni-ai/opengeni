@@ -37,6 +37,9 @@ const API_CONTRACT_REVISION: &str = "2026-09-plugins-and-skills-v1";
 pub const NATIVE_CLIENT_ENV: &str = "OPENGENI_CODEMODE_NATIVE_CLIENT";
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ERROR_BYTES: usize = 64 * 1024;
+/// Tool names sent with a catalog request, so its URL stays within what
+/// proxies accept. Longer requests ask for the whole catalog.
+const MAX_CATALOG_REFERENCE_BYTES: usize = 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// A connection (TCP and TLS) that is not up by then is blocked or dropped;
 /// failing here names that instead of waiting out the whole request timeout
@@ -256,7 +259,8 @@ pub async fn run(args: CodemodeArgs) -> Result<(), CodemodeError> {
             }
         }
         CodemodeAction::Show(args) => {
-            print!("{}", client.catalog().await?.show_output(&args.tools)?);
+            let catalog = client.catalog_for(&args.tools).await?;
+            print!("{}", catalog.show_output(&args.tools)?);
         }
         CodemodeAction::Call(args) => run_call(&client, args).await?,
         CodemodeAction::Read { operation_id } => {
@@ -769,10 +773,24 @@ impl CodemodeClient {
     }
 
     async fn catalog(&self) -> Result<Catalog, CodemodeError> {
+        self.catalog_for(&[]).await
+    }
+
+    /// The catalog entries that decide what `references` name. The API leaves
+    /// out the others, or sends the whole catalog when a name matches nothing;
+    /// an API without this parameter always sends the whole one. Each name
+    /// resolves, or fails, the same way in all three.
+    async fn catalog_for(&self, references: &[String]) -> Result<Catalog, CodemodeError> {
         self.refuse_known_dead_bearer()?;
+        let mut url = self.url("catalog")?;
+        let length: usize = references.iter().map(String::len).sum();
+        if !references.is_empty() && length <= MAX_CATALOG_REFERENCE_BYTES {
+            url.query_pairs_mut()
+                .extend_pairs(references.iter().map(|reference| ("tool", reference)));
+        }
         let response = self
             .http
-            .get(self.url("catalog")?)
+            .get(url)
             .bearer_auth(&self.token)
             .send()
             .await
@@ -793,7 +811,7 @@ impl CodemodeClient {
         operation_id: String,
     ) -> Result<Value, CodemodeError> {
         let arguments = read_arguments(&args.arguments).await?;
-        let catalog = self.catalog().await?;
+        let catalog = self.catalog_for(std::slice::from_ref(&args.tool)).await?;
         let entry = catalog.resolve_for_call(&args.tool)?;
         let request = CallRequest {
             operation_id: operation_id.clone(),
@@ -844,6 +862,10 @@ impl CodemodeClient {
                     });
                 }
                 OperationState::Completed => {
+                    // Standard error, so what a script reads stays the tool's own.
+                    if let Some(note) = &next.ignored_arguments {
+                        eprintln!("[codemode] {}: {note}", request.identity.tool_name);
+                    }
                     return next.result.ok_or_else(|| {
                         CodemodeError::InvalidResponse(
                             "completed operation omitted its result".to_string(),
@@ -881,9 +903,13 @@ impl CodemodeClient {
             .send()
             .await
             .map_err(|error| transport_error(&error))?;
+        let ignored_arguments = ignored_arguments_note(response.headers());
         let submission: Submission =
             self.remember_dead_bearer(decode_json_response(response).await)?;
-        Ok(submission.operation)
+        Ok(Operation {
+            ignored_arguments,
+            ..submission.operation
+        })
     }
 
     async fn read(&self, operation_id: &str) -> Result<Operation, CodemodeError> {
@@ -896,7 +922,13 @@ impl CodemodeClient {
             .send()
             .await
             .map_err(|error| transport_error(&error))?;
-        self.remember_dead_bearer(decode_json_response(response).await)
+        let ignored_arguments = ignored_arguments_note(response.headers());
+        let operation: Operation =
+            self.remember_dead_bearer(decode_json_response(response).await)?;
+        Ok(Operation {
+            ignored_arguments,
+            ..operation
+        })
     }
 
     fn url(&self, path: &str) -> Result<Url, CodemodeError> {
@@ -1640,6 +1672,17 @@ struct Operation {
     error_code: Option<String>,
     #[serde(default)]
     error_message: Option<String>,
+    /// The API's sentence about arguments the call's tool does not have.
+    #[serde(skip)]
+    ignored_arguments: Option<String>,
+}
+
+/// Matches `CODEMODE_IGNORED_ARGUMENTS_HEADER` in packages/contracts.
+const IGNORED_ARGUMENTS_HEADER: &str = "x-opengeni-ignored-arguments";
+
+fn ignored_arguments_note(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let header = headers.get(IGNORED_ARGUMENTS_HEADER)?;
+    serde_json::from_slice(header.as_bytes()).ok()
 }
 
 impl Operation {

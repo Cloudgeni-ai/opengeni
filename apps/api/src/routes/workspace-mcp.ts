@@ -13,6 +13,7 @@ import {
   requirePermission,
   requireSessionAuthorization,
   resolveWorkspaceCatalogSettings,
+  sessionListsDecisionCards,
   stampRequestBillingOrigin,
   withSessionAuthorizationReadReuse,
 } from "@opengeni/core";
@@ -25,6 +26,7 @@ import {
   alongsideAuthorization,
   requireLiveAgentAttemptGrant,
   withAccessGrantSessionRlsContext,
+  withAgentToolSurfaceContext,
 } from "../access-grant-rls";
 import { isCodemodeGrant } from "../codemode";
 import { registeredHandlerRoutePath } from "../http/registered-route-label";
@@ -223,7 +225,7 @@ export function registerWorkspaceMcpRoute(
     // The agent-attempt context, this route check, and a tool's own entry check
     // re-read the same caller session and attempt; share those reads.
     return await withSessionAuthorizationReadReuse((reads) =>
-      withAccessGrantSessionRlsContext(routeDeps, grant, async () => {
+      withAgentToolSurfaceContext(routeDeps, grant, async (limitToTurnPerson) => {
         const boundSessionId = grant.metadata?.sessionId;
         const authorizeBoundSession = async () => {
           if (typeof boundSessionId !== "string") return;
@@ -305,6 +307,7 @@ export function registerWorkspaceMcpRoute(
           drain: serverDrainSignal(c),
           slackBotAvailable,
           setupChat,
+          decisionCards: sessionFacts !== null && sessionListsDecisionCards(sessionFacts),
           organizationAuthority: authorization,
           nangoReplacedSocialProviders: nangoReplacedSocialProviders(
             await nangoBackendsFor(routeDeps.db, routeDeps.settings),
@@ -326,6 +329,9 @@ export function registerWorkspaceMcpRoute(
               }
             : null,
         });
+        // The tools are listed as the model has always seen them; what a call
+        // may do follows the person this turn works for, as of now.
+        limitToTurnPerson();
         // Bind tool handlers' `extra.signal` to the HTTP client's connection: a
         // worker that drops the call (Steer/Pause) aborts a blocking tool here.
         // Each POST builds a fresh server; close it once the JSON response is

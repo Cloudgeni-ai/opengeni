@@ -4,6 +4,7 @@ import {
   type CompactionProviderRejection,
   CompactionProviderResponseError,
   EmptyCompactionSummaryError,
+  INCOMPLETE_CHAT_COMPLETION_CODE,
   type ProviderQuotaScope,
   compactionProviderRejection,
   describeCompactionProviderRejection,
@@ -145,6 +146,10 @@ export function isCompactionSummaryFailure(error: unknown): boolean {
 /** Transport failures that are terminal on ordinary requests only because replay could repeat effects. */
 export const REPLAY_SAFE_CHECKPOINT_TRANSPORT_CODES: ReadonlySet<string> = new Set([
   "invalid_sse_terminal",
+  "anthropic_stream_interrupted",
+  "xai_response_stream_idle_timeout",
+  "xai_stream_interrupted",
+  INCOMPLETE_CHAT_COMPLETION_CODE,
   CODEX_RESPONSE_TIMEOUT_ERROR_TYPE,
 ]);
 

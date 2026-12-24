@@ -1,8 +1,13 @@
 import type { Settings } from "@opengeni/config";
-import { agentBackgroundCommandDeps, backgroundCommandWakeSender } from "@opengeni/core";
+import {
+  agentBackgroundCommandDeps,
+  backgroundCommandWakeSender,
+  waitingConnectionInstance,
+} from "@opengeni/core";
 import {
   type EnrollmentRecord,
   getLiveEnrollmentConnection,
+  isPersonalMachineAccessRefusal,
   nestedPostgresMessage,
   nestedPostgresSqlState,
   resolvePersonalMachineConnectionForAttempt,
@@ -23,6 +28,7 @@ import {
   buildSelfhostedBackendSession,
   resolveConnectedMachineWorkspaceRoot,
 } from "@opengeni/runtime";
+import { PersonalMachineAccessRequiredError } from "../activities/agent-turn/machine-access";
 import type { RoutingWiringIds, RoutingWiringServices } from "./wiring";
 
 /** Map the deployment relay URL to the leaf's `SelfhostedRelayConfig` shape
@@ -226,12 +232,14 @@ export function machineAuthorityFailureLog(error: unknown): string {
   );
 }
 
-/** The model only sees a failed authority check as tool text, which names the
- * query but not why PostgreSQL refused it. Log the refusal before rethrowing the
- * same error unchanged; its driver error stays attached as `cause`. */
+/** The model sees a failed authority check as tool text. A refusal to use the
+ * machine says so in plain words (and that it is turned off here, when
+ * that is why); any other failure is rethrown unchanged. Either way the reason
+ * is logged and the driver error stays attached as `cause`. */
 async function resolvePersonalMachineConnectionWithDiagnostics(
   services: Pick<RoutingWiringServices, "db" | "observability">,
   input: Parameters<typeof resolvePersonalMachineConnectionForAttempt>[1],
+  machineName: string | null,
 ): Promise<EnrollmentRecord | null> {
   try {
     return await resolvePersonalMachineConnectionForAttempt(services.db, input);
@@ -247,6 +255,8 @@ async function resolvePersonalMachineConnectionWithDiagnostics(
     } catch {
       // Logging must not replace the refusal the caller is about to see.
     }
+    if (isPersonalMachineAccessRefusal(error))
+      throw new PersonalMachineAccessRequiredError(machineName, { cause: error });
     throw error;
   }
 }
@@ -270,17 +280,21 @@ export async function resolveRoutedMachineConnection(
   if (current.scope === "user") {
     const authority = ids.personalMachineAttempt;
     if (!authority) return null;
-    return await resolvePersonalMachineConnectionWithDiagnostics(services, {
-      accountId: authority.accountId,
-      workspaceId: ids.workspaceId,
-      subjectId: authority.subjectId,
-      sessionId: ids.sessionId,
-      turnId: authority.turnId,
-      attemptId: authority.attemptId,
-      executionGeneration: authority.executionGeneration,
-      enrollmentId: sandbox.enrollmentId,
-      requireActiveSandbox: true,
-    });
+    return await resolvePersonalMachineConnectionWithDiagnostics(
+      services,
+      {
+        accountId: authority.accountId,
+        workspaceId: ids.workspaceId,
+        subjectId: authority.subjectId,
+        sessionId: ids.sessionId,
+        turnId: authority.turnId,
+        attemptId: authority.attemptId,
+        executionGeneration: authority.executionGeneration,
+        enrollmentId: sandbox.enrollmentId,
+        requireActiveSandbox: true,
+      },
+      sandbox.name,
+    );
   }
   if (!ids.resourceAccountId || !ids.resourceSubjectId) return current;
   return await getLiveEnrollmentConnection(
@@ -341,17 +355,21 @@ export async function establishSelfhostedTurnSession(
         current?.scope !== "user"
           ? current
           : args.personalMachineAttempt
-            ? await resolvePersonalMachineConnectionWithDiagnostics(services, {
-                accountId: args.personalMachineAttempt.accountId,
-                workspaceId: args.workspaceId,
-                subjectId: args.personalMachineAttempt.subjectId,
-                sessionId: args.personalMachineAttempt.sessionId,
-                turnId: args.personalMachineAttempt.turnId,
-                attemptId: args.personalMachineAttempt.attemptId,
-                executionGeneration: args.personalMachineAttempt.executionGeneration,
-                enrollmentId: args.agentId,
-                requireActiveSandbox: true,
-              })
+            ? await resolvePersonalMachineConnectionWithDiagnostics(
+                services,
+                {
+                  accountId: args.personalMachineAttempt.accountId,
+                  workspaceId: args.workspaceId,
+                  subjectId: args.personalMachineAttempt.subjectId,
+                  sessionId: args.personalMachineAttempt.sessionId,
+                  turnId: args.personalMachineAttempt.turnId,
+                  attemptId: args.personalMachineAttempt.attemptId,
+                  executionGeneration: args.personalMachineAttempt.executionGeneration,
+                  enrollmentId: args.agentId,
+                  requireActiveSandbox: true,
+                },
+                null,
+              )
             : null;
       const binding = connectionBindingFor(services, enrollment);
       if (!binding) return null;
@@ -366,6 +384,11 @@ export async function establishSelfhostedTurnSession(
         workspaceRoot: resolveConnectedMachineWorkspaceRoot(binding.workspaceRoot, args.workingDir),
       };
     },
+    waitingConnectionInstance: async () =>
+      await waitingConnectionInstance(db, {
+        workspaceId: args.controlWorkspaceId ?? args.workspaceId,
+        enrollmentId: args.agentId,
+      }),
     ...agentBackgroundCommandDeps(db, bus, {
       accountId: args.accountId,
       workspaceId: args.workspaceId,

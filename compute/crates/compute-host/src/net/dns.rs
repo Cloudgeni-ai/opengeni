@@ -18,6 +18,13 @@
 //! while it sleeps at any level; a restarted agent opens them again when it
 //! checks each network.
 //!
+//! While no agent runs (a restart, an upgrade, a crash) nothing listens,
+//! and the sandbox's own firewall keeps the kernel's refusals from the
+//! guest ([`super::NetworkConfig::sandbox_rules`]): its resolver hears
+//! nothing and asks again, a second later over TCP and a few seconds later
+//! over UDP (5 s with glibc), when the next agent answers. No socket is
+//! kept for it, so none can outlive its sandbox.
+//!
 //! Queries take UDP and TCP (for answers too large for UDP), each forwarded
 //! the same way it came, trying each upstream in turn. An upstream that
 //! answers with a server failure or a refusal has the next one asked, as

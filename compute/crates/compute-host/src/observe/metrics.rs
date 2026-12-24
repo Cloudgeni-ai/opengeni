@@ -189,6 +189,8 @@ pub enum RequestKind {
     /// From the control service: have a stored image on this host ahead
     /// of creates.
     Keep,
+    /// From the control service: no sandbox is to leave this host any more.
+    Stay,
     /// From the control service: store a saved sandbox's disk as an image.
     Capture,
     /// A request that could not be read.
@@ -197,7 +199,7 @@ pub enum RequestKind {
 
 impl RequestKind {
     /// Every kind.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Create,
         Self::Remove,
         Self::Touch,
@@ -213,6 +215,7 @@ impl RequestKind {
         Self::GrowDisk,
         Self::Prepare,
         Self::Keep,
+        Self::Stay,
         Self::Capture,
         Self::Invalid,
     ];
@@ -236,6 +239,7 @@ impl RequestKind {
             Self::GrowDisk => "grow_disk",
             Self::Prepare => "prepare",
             Self::Keep => "keep",
+            Self::Stay => "stay",
             Self::Capture => "capture",
             Self::Invalid => "invalid",
         }
@@ -607,8 +611,8 @@ impl Metrics {
     /// Adds `count` bytes a finished step moved as `kind`, one of
     /// [`BYTE_KINDS`]: what it uploaded to or copied within object
     /// storage, fetched from it, or gave back to the host, and what it
-    /// wrote of a disk it fetched or left shared with the disk's image. A
-    /// kind not listed is not counted.
+    /// wrote of a disk it fetched or left shared with the disk's image, or
+    /// read of the files it stored. A kind not listed is not counted.
     pub(crate) fn step_bytes(&self, step: Step, cause: Cause, kind: &str, count: u64) {
         let Some(kind) = BYTE_KINDS.iter().position(|known| *known == kind) else {
             debug_assert!(false, "{kind} is not a listed byte kind");

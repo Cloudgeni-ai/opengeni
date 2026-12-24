@@ -14,10 +14,14 @@ import {
   type FirstPartyToolAuthorization,
   firstPartyMcpToolAliasTarget,
 } from "@opengeni/contracts";
-import { dispatchWithSessionAuthorizationReadReuse, hasPermission } from "@opengeni/core";
-import type { Observability } from "@opengeni/observability";
+import {
+  dispatchWithSessionAuthorizationReadReuse,
+  hasPermission,
+  toolPermissionWithheldFromTurnPerson,
+} from "@opengeni/core";
 import { assertDescribedToolInput } from "./contract-input";
-import { FirstPartyMcpServer } from "./database-tool-failure";
+import { FirstPartyMcpServer, type FirstPartyServerSink } from "./database-tool-failure";
+import { turnPersonToolRefusal } from "./tool-refusal";
 
 const FIRST_PARTY_MCP_TOOL_NAME_SET = new Set<string>(FIRST_PARTY_MCP_TOOL_NAMES);
 
@@ -34,11 +38,17 @@ export class PolicyMcpServer extends FirstPartyMcpServer {
     private readonly sessionId: string | null,
     private readonly selectedTools: ReadonlySet<FirstPartyMcpToolName> | null,
     private readonly appActions: { startedByPerson: boolean; fullAccess: boolean } | null = null,
-    failureLog?: Pick<Observability, "error">,
+    failureLog?: FirstPartyServerSink,
     /** A ready-made agent's guided setup chat: it lists `setupChatRequired` tools. */
     private readonly setupChat = false,
   ) {
-    super({ name: "opengeni", version: "1.0.0" }, failureLog);
+    super({ name: "opengeni", version: "1.0.0" }, failureLog, grant.workspaceId, (name) =>
+      FIRST_PARTY_MCP_TOOL_NAME_SET.has(name)
+        ? turnPersonToolRefusal(
+            toolPermissionWithheldFromTurnPerson(grant, name as FirstPartyMcpToolName),
+          )
+        : null,
+    );
     // Hidden aliases (FIRST_PARTY_MCP_TOOL_ALIASES): a call by a tool's former
     // name runs the registered tool under its current name. Lookups by name
     // resolve the alias; listing enumerates only registered names, so

@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { ensureDiffBlobs } from "./git-blobs";
 
 import {
   createWorkspaceGraph,
@@ -451,6 +452,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   "test/e2e/annotation-scroll.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/approval-press.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/text-surfaces.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
+  "test/e2e/meeting-sticky-bars.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/approval-room.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/user-message-disclosure.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/realtime-demo.browser.e2e.ts": [
@@ -1280,6 +1282,8 @@ export function parseGitNameStatus(output: string): string[] {
 }
 
 export function gitChangedFiles(base: string, head: string): string[] {
+  // Rename and copy detection reads the changed files' contents.
+  ensureDiffBlobs(process.cwd(), base, head);
   const output = execFileSync(
     "git",
     [

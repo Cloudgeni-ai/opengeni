@@ -9,6 +9,12 @@ export function boundedLimit(raw: string | undefined): number {
   return Math.min(500, Math.max(1, Math.floor(limit)));
 }
 
+/** A valid date in the years PostgreSQL reads as the API writes them (1 to 9999). */
+export function isStorableDate(date: Date): boolean {
+  const year = date.getUTCFullYear();
+  return year >= 1 && year <= 9999;
+}
+
 export async function assertSessionExists(
   db: Database,
   workspaceId: string,

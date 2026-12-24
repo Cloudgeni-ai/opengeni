@@ -14,6 +14,8 @@
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::ring::RingDepth;
+
 /// Process-wide relay metrics. Cheap to clone (an `Arc` over atomics) so every
 /// connection + the HTTP handler share one instance.
 #[derive(Clone, Default)]
@@ -37,13 +39,18 @@ struct Inner {
     reconnects: AtomicU64,
     /// Frames shed by a per-token rate limit (leaky-bucket overflow).
     rate_limit_drops: AtomicU64,
-    /// Frames dropped because a ring buffer was full (slow-peer backpressure shed).
+    /// Pictures dropped from a full send queue to make room for a newer one.
     buffer_drops: AtomicU64,
+    /// Connections ended because they took nothing while terminal data waited.
+    stalled_disconnects: AtomicU64,
+    expired_disconnects: AtomicU64,
     /// Messages dropped because the sender's token does not authorize them
     /// (input on a view token, a foreign `channel_id`, an unknown mode).
     unauthorized_drops: AtomicU64,
     /// The high-water mark of buffered frames across any single channel direction.
     buffer_high_water: AtomicU64,
+    /// The high-water mark of buffered frame data across any single channel direction.
+    buffer_high_water_bytes: AtomicU64,
     /// Currently-live channels (paired or half-open). A gauge, not a counter.
     live_channels: AtomicI64,
 }
@@ -85,8 +92,22 @@ impl RelayMetrics {
         self.inner.rate_limit_drops.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(crate) fn record_buffer_drop(&self) {
-        self.inner.buffer_drops.fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn record_buffer_drops(&self, frames: usize) {
+        self.inner
+            .buffer_drops
+            .fetch_add(frames as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_stalled_disconnect(&self) {
+        self.inner
+            .stalled_disconnects
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_expired_disconnect(&self) {
+        self.inner
+            .expired_disconnects
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn record_unauthorized_drop(&self) {
@@ -95,21 +116,14 @@ impl RelayMetrics {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Update the buffer high-water mark to `depth` if it exceeds the current max.
-    pub(crate) fn observe_buffer_depth(&self, depth: u64) {
-        // A relaxed CAS loop: monotonic max, no ordering needed across counters.
-        let mut cur = self.inner.buffer_high_water.load(Ordering::Relaxed);
-        while depth > cur {
-            match self.inner.buffer_high_water.compare_exchange_weak(
-                cur,
-                depth,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(observed) => cur = observed,
-            }
-        }
+    /// Raise the buffer high-water marks to what one ring now holds.
+    pub(crate) fn observe_buffer_depth(&self, depth: RingDepth) {
+        self.inner
+            .buffer_high_water
+            .fetch_max(depth.frames as u64, Ordering::Relaxed);
+        self.inner
+            .buffer_high_water_bytes
+            .fetch_max(depth.bytes as u64, Ordering::Relaxed);
     }
 
     pub(crate) fn channel_opened(&self) {
@@ -153,6 +167,7 @@ impl RelayMetrics {
 
     /// Render the metrics as a Prometheus-style text exposition.
     #[must_use]
+    #[allow(clippy::too_many_lines)] // One block per metric.
     pub fn render_prometheus(&self) -> String {
         use std::fmt::Write as _;
         let i = &self.inner;
@@ -215,9 +230,23 @@ impl RelayMetrics {
         line(
             &mut out,
             "opengeni_relay_buffer_drops_total",
-            "Frames dropped because a ring buffer was full.",
+            "Pictures dropped from a full send queue to make room for a newer one.",
             "counter",
             u(&i.buffer_drops),
+        );
+        line(
+            &mut out,
+            "opengeni_relay_stalled_disconnects_total",
+            "Connections ended because they took nothing while terminal data waited.",
+            "counter",
+            u(&i.stalled_disconnects),
+        );
+        line(
+            &mut out,
+            "opengeni_relay_expired_disconnects_total",
+            "Connections ended because their token expired without a renewal.",
+            "counter",
+            u(&i.expired_disconnects),
         );
         line(
             &mut out,
@@ -232,6 +261,13 @@ impl RelayMetrics {
             "Max buffered frames on any single channel direction.",
             "gauge",
             u(&i.buffer_high_water),
+        );
+        line(
+            &mut out,
+            "opengeni_relay_buffer_high_water_bytes",
+            "Max buffered frame data on any single channel direction.",
+            "gauge",
+            u(&i.buffer_high_water_bytes),
         );
         line(
             &mut out,
@@ -258,8 +294,10 @@ mod tests {
         m.record_reconnect();
         m.record_rate_limit_drop();
         m.record_unauthorized_drop();
-        m.observe_buffer_depth(7);
-        m.observe_buffer_depth(3); // does not lower the high-water
+        let depth = |frames, bytes| RingDepth { frames, bytes };
+        m.observe_buffer_depth(depth(7, 100));
+        m.observe_buffer_depth(depth(3, 900)); // each high-water rises on its own
+        m.observe_buffer_depth(depth(1, 1)); // and never falls
         m.channel_opened();
         assert_eq!(m.live_channels(), 1);
         assert_eq!(m.opens_rejected(), 1);
@@ -270,6 +308,7 @@ mod tests {
         assert!(text.contains("opengeni_relay_bytes_agent_to_viewer_total 10"));
         assert!(text.contains("opengeni_relay_unauthorized_drops_total 1"));
         assert!(text.contains("opengeni_relay_buffer_high_water 7"));
+        assert!(text.contains("opengeni_relay_buffer_high_water_bytes 900"));
         assert!(text.contains("opengeni_relay_live_channels 1"));
         m.channel_closed();
         assert_eq!(m.live_channels(), 0);

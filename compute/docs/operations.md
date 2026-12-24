@@ -99,7 +99,8 @@ for making them yourself.
    replica that has read no hosts from the database for three renewal
    intervals (10 s) cannot tell which hosts renew: it answers creates and wakes 503
    `unavailable` ("has not read its hosts from the store"), not
-   `no_capacity`.
+   `no_capacity`. Once it reads them again it places on them at once:
+   the time it read nothing does not count as a host's silence.
 2. **Its keys.** API keys are `team key` lines in a Secret
    (`computeControl.keys.existingSecret`, entry `keys`); the service
    stores their digests at every start. Make one key for Opengeni's team
@@ -438,6 +439,14 @@ installs three units:
   short the wakes it began. Files `host.env` names (such as credentials)
   and `systemctl set-environment` are not part of what is recorded: after
   changing only those, restart the agent yourself.
+
+  While the agent is away, programs in running sandboxes go on, but what
+  the agent does for them waits or ends. A name lookup waits and is
+  answered after the restart, up to 5 s later with glibc's resolver
+  ([ADR 11](adr/0011-fixed-guest-network.md)). Connections through the
+  agent (commands, terminals, file access, previews, and those a guest
+  opens to a port of its host) end and must be opened again. Connections
+  to the internet do not pass through it and go on.
 
 #### A machine going down
 
@@ -865,9 +874,17 @@ stored image names that build.
   goes with its files alone and boots there, unless it keeps its memory
   (ADR 36). The answer counts
   those `moved` and those `left` (held awake, or the host did not answer):
-  drain again until none are left. Some never let go: a desktop someone
-  keeps open, a program that never stops working. Once the sandboxes
-  that go to sleep have gone, drain with `{"awake": true}` as the body:
+  drain again until none are left, or let their wakes move them. Once a
+  drain or a wake found one in use, the host stores it as soon as it
+  sleeps, and the next wake after that moves it to another host with room;
+  until then it wakes where it is, as it does while no other host has
+  room. One woken too often to be stored is moved at a wake after half an
+  hour, which waits up to two minutes for its upload (ADR 51). `a wake
+  moved a sandbox off a draining host` in the service's log says how long
+  each was paused. A second drain of the host is refused as busy while one
+  runs. Some never let go: a desktop someone keeps open, a program that
+  never stops working. Once the sandboxes that go to sleep have gone,
+  drain with `{"awake": true}` as the body:
   each sandbox still awake then has its holds and any wake asked of it
   ended and is paused, saved and archived where it stands, memory and
   all, and carries on where its next wake places it after a pause of
@@ -884,10 +901,11 @@ stored image names that build.
   A drain also clears a sandbox its host owns but never took (an adopt
   that never landed), once no adopt can still land there.
   `POST /v1/hosts/<name>/undrain` takes the host
-  back. A drained host stays drained until then, even if it is given up
-  on meanwhile (its lease lapsed, or it was fenced) and registers again:
-  it comes back draining, so a host on its way out never takes new
-  sandboxes.
+  back and tells it that its sandboxes stay; if the log says that it could
+  not be told, undrain it again. A drained host stays drained until then,
+  even if it is given up on meanwhile (its lease lapsed, or it was fenced)
+  and registers again: it comes back draining, so a host on its way out
+  never takes new sandboxes.
 - **Resizing a sandbox.** A deployment that creates sandboxes at a new
   shape leaves older ones at theirs. `POST /v1/sandboxes/<id>/resize`
   with any of `vcpus`, `memory_mib`, `memory_request_mib`,
@@ -1662,6 +1680,13 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   whole disk. `compute.step.moved` counts the last two by kind (`written`,
   `shared`); many `missing` fetches beside many `relief` removals of kind
   `image` say the host gives up images its wakes need.
+- **What a copy reads** ([ADR 34](adr/0034-a-checkpoint-copies-the-disk-alone.md)):
+  `compute.step.moved` counts what checkpoints and archives read of the
+  host's own files, `read` to find what changed and `reread` to store
+  chunks out of sparse packs again. Chunks that still lie in the image's
+  blocks are not read, so `read` far above `uploaded` means disks that hold
+  much in blocks of their own: files written since, or a disk fetched
+  without its image (`missing` above).
 - **Find a slow sandbox** by querying `compute.step` and `compute.request`
   events for its `compute.sandbox.id`. Steps carry time per phase, bytes,
   cause and the host-side pressure the sandbox saw since its previous
@@ -1848,7 +1873,16 @@ just filesystem space, for a disk refusal.
   Its schema has versions (table `compute_schema`): each replica, as it
   starts, applies the versions it knows and the database lacks, in order,
   in one transaction under an advisory lock, so two starting replicas
-  never both migrate. A released version is never changed; a schema change
+  never both migrate. A replica with nothing to apply waits for neither
+  that lock nor a table. A version waits three seconds for each lock on a
+  table it changes, since every read and write of the table, the hosts'
+  renewals too, queues behind it meanwhile. If something holds the table
+  longer, such as a `pg_dump`, nothing is applied and the starting replica
+  exits with `the schema stays at version …`; the running ones carry on.
+  Kubernetes starts it again, less often each time, until the table is
+  free. `select pid, relation::regclass, mode from pg_locks where granted
+  and relation::regclass::text like 'compute_%'` shows what holds it.
+  A released version is never changed; a schema change
   is a new version that keeps what the previous release reads, so old
   replicas keep working beside new ones during a rollout, and a rollback
   to the previous image starts (it logs that the schema is newer than it

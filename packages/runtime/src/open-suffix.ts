@@ -6,6 +6,7 @@ import { MCP_ERROR_RESULT_MARKER, mcpResultFromCustomData } from "./mcp-result-c
 import { agentModelToolResultStoringTool } from "./model-tool-result-store";
 import { agentSecretRedactingTool } from "./tool-output-secret-redaction";
 import { agentToolResultFollowingTool } from "./tool-result-follow-up";
+import { currentNameOfStoredToolCall } from "./tools/tool-name-resolution";
 import { normalizeProtocolJsonValue } from "./protocol-json";
 import {
   extractOpenSuffixMembers,
@@ -44,46 +45,17 @@ export function protocolItemsFromGeneratedItems(generatedItems: unknown): Histor
   return items;
 }
 
-export function extractOpenSuffixFromSerializedRunState(serialized: string): OpenSuffixMember[] {
-  try {
-    const parsed = JSON.parse(serialized) as {
-      generatedItems?: unknown;
-      _generatedItems?: unknown;
-    };
-    return extractOpenSuffixMembers(
-      protocolItemsFromGeneratedItems(parsed.generatedItems ?? parsed._generatedItems),
-    );
-  } catch {
-    return [];
-  }
-}
-
+/** The open calls of a live run, which holds its own items in `_generatedItems`. */
 export function extractOpenSuffixFromRunState(state: unknown): OpenSuffixMember[] {
   if (!state || typeof state !== "object") {
     return [];
   }
-  const record = state as {
-    generatedItems?: unknown;
-    _generatedItems?: unknown;
-    history?: unknown;
-    toString?: () => string;
-  };
-  const generatedItems = record.generatedItems ?? record._generatedItems;
-  if (Array.isArray(generatedItems)) {
-    // A programmatic approval can pause with every SDK call already paired.
-    // An empty suffix is complete evidence, not a reason to serialize history.
-    return extractOpenSuffixMembers(protocolItemsFromGeneratedItems(generatedItems));
-  }
-  if (Array.isArray(record.history)) {
-    return extractOpenSuffixMembers(record.history as HistoryItem[]);
-  }
-  if (typeof record.toString === "function") {
-    const serialized = record.toString();
-    if (serialized !== "[object Object]") {
-      return extractOpenSuffixFromSerializedRunState(serialized);
-    }
-  }
-  return [];
+  const record = state as { generatedItems?: unknown; _generatedItems?: unknown };
+  // A programmatic approval can pause with every SDK call already paired: an
+  // empty suffix is complete evidence.
+  return extractOpenSuffixMembers(
+    protocolItemsFromGeneratedItems(record.generatedItems ?? record._generatedItems),
+  );
 }
 
 export function interruptionKindForCallItem(
@@ -201,8 +173,14 @@ export async function invokePreparedAgentTool(input: {
     typeof input.agent.getMcpTools === "function"
       ? await input.agent.getMcpTools(new RunContext())
       : [];
-  const mcp = mcpTools.find((tool) => tool.type === "function" && tool.name === input.toolName);
-  const listed = hosted ?? mcp;
+  const mcpTool = (name: string) =>
+    mcpTools.find((tool) => tool.type === "function" && tool.name === name);
+  let listed = hosted ?? mcpTool(input.toolName);
+  if (!listed) {
+    // The tool may have been renamed while the call awaited its approval.
+    const currentName = await currentNameOfStoredToolCall(input.agent, input.toolName);
+    if (currentName !== undefined) listed = mcpTool(currentName);
+  }
   let failed = false;
   const found =
     listed?.type === "function"

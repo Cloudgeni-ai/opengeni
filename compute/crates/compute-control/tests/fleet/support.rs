@@ -68,6 +68,17 @@ pub fn terms() -> LeaseTerms {
     terms.validate().expect("valid test terms")
 }
 
+/// Gives the service terms under which no host falls silent, for tests of
+/// something else. Under [`terms`], placement passes over a host whose
+/// renewal is 600 ms late, and a fake host renews on the thread the
+/// service and the test run on, so on a busy machine a create was refused
+/// for want of room. Hosts still renew as often as [`terms`] says.
+pub fn steady(settings: &mut Settings) {
+    settings.terms.term = Duration::from_secs(600);
+    settings.terms.renew_every = Duration::from_secs(200);
+    settings.terms.margin = settings.terms.needed_margin();
+}
+
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
@@ -444,6 +455,32 @@ impl Fleet {
         }
     }
 
+    /// Another replica of the service, over the same store and archive.
+    pub async fn replica(&self) -> Running<MemoryStore> {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        compute_control::start(
+            Arc::clone(&self.store),
+            Config {
+                api: loopback,
+                api_tls: None,
+                hosts: loopback,
+                tls: self.pki.service(),
+                identity: None,
+                archive: Some(self.objects.clone()),
+                settings: self.running.service.settings().clone(),
+                operator: "operator".into(),
+                scaling: None,
+                seed: 8,
+                e2b: None,
+                metrics: None,
+                host_metrics: None,
+                image_sources: BTreeMap::new(),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
     fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.running.api)
     }
@@ -636,6 +673,8 @@ pub enum Act {
     After(Duration),
     /// Answers this.
     Reply(Reply),
+    /// Answers this, after this long.
+    ReplyAfter(Duration, Reply),
 }
 
 /// Decides each request; [`Act::Ordinary`] for all by default.
@@ -1122,6 +1161,7 @@ pub fn op_name(request: &Request) -> &'static str {
         Request::Capture { .. } => "capture",
         Request::Restart { .. } => "restart",
         Request::GrowDisk { .. } => "grow_disk",
+        Request::Stay => "stay",
         _ => "other",
     }
 }
@@ -1286,6 +1326,10 @@ async fn answer(
     } else {
         match behaviour(&envelope) {
             Act::Reply(reply) => reply,
+            Act::ReplyAfter(wait, reply) => {
+                tokio::time::sleep(wait).await;
+                reply
+            }
             Act::Ordinary => ordinary(inner, &envelope).await,
             Act::After(wait) => {
                 tokio::time::sleep(wait).await;

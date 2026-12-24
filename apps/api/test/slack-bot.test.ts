@@ -57,6 +57,11 @@ import {
   nextSlackFilesListPage,
   resolveSlackFilesListPage,
 } from "../src/integrations/slack-bot/files";
+import {
+  runSlackFileUpload,
+  SlackFileUploadOutcomeUnknownError,
+  type SlackFileUploadState,
+} from "../src/integrations/slack-file-upload-flow";
 import { createOpenGeniSlackBotClient } from "../src/integrations/slack-bot/create-client";
 import {
   exchangeOpenGeniSlackAuthorizationCode,
@@ -147,6 +152,65 @@ describe("organization bot posting from ordinary chats", () => {
       });
     expect((await put({ enabled: true, workspaceIds: [f.target.workspaceId] })).status).toBe(200);
     expect(await availableSlackBotConnectionMetadata(client.db, f.target)).toHaveLength(1);
+    // A key limited to the bot's own workspace can't share it beyond that, or
+    // change sharing that already reaches further.
+    const limitedToken = randomUUID();
+    await createOrganizationApiKey(client.db, {
+      accountId: f.home.accountId,
+      name: "Limited administrator",
+      prefix: "test",
+      keyHash: createHash("sha256").update(limitedToken).digest("hex"),
+      permissions: [],
+      policy: {
+        preset: "custom",
+        permissions: [
+          "workspace:read",
+          "workspace:admin",
+          "capabilities:manage",
+          "connections:read",
+          "connections:write",
+          "account:admin",
+        ],
+        workspaceScope: { kind: "selected", workspaceIds: [f.home.workspaceId] },
+      },
+    });
+    const sendFilesTo = async (authorityKind: string) =>
+      (
+        await f.server.request(
+          `/v1/workspaces/${f.home.workspaceId}/connections/${f.connectionId}`,
+          {
+            method: "PATCH",
+            headers: {
+              authorization: `Bearer ${limitedToken}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              metadata: { documentDestination: { authorityKind, collectionId: null } },
+            }),
+          },
+        )
+      ).status;
+    expect(await sendFilesTo("organization")).toBe(403);
+    expect(await sendFilesTo("workspace")).toBe(200);
+    const limitedPut = async (body: unknown) => {
+      const response = await f.server.request(path, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${limitedToken}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return [response.status, /limited to/.test(await response.text())];
+    };
+    expect(await limitedPut({ enabled: false })).toEqual([403, true]);
+    expect((await put({ enabled: true, workspaceIds: [] })).status).toBe(200);
+    for (const body of [
+      { enabled: true, workspaceIds: [f.target.workspaceId] },
+      { enabled: true, workspaceIds: null },
+    ])
+      expect(await limitedPut(body)).toEqual([403, true]);
+    expect(await limitedPut({ enabled: false, workspaceIds: [] })).toEqual([200, false]);
+    // Omitted workspaces keep the chosen ones, so turning it on reaches no more.
+    expect(await limitedPut({ enabled: true })).toEqual([200, false]);
+    expect((await put({ enabled: true, workspaceIds: [f.target.workspaceId] })).status).toBe(200);
     const prepared = await prepareSlackBotPost({
       db: client.db,
       grant: f.grant,
@@ -3466,19 +3530,98 @@ describe("Opengeni Slack bot connection", () => {
       threadTimestamp: "1700000000.123456",
       fileId: allocated.fileId,
       title: "preview.png",
+      beforeSend: async () => {
+        providerCalls.push({ method: "checkpoint" });
+      },
     });
-    expect(providerCalls.map((call) => call.method)).toEqual(["allocate", "bytes", "complete"]);
+    expect(providerCalls.map((call) => call.method)).toEqual([
+      "allocate",
+      "bytes",
+      "checkpoint",
+      "complete",
+    ]);
     expect(providerCalls[0]!.params?.get("filename")).toBe("preview.png");
     expect(providerCalls[0]!.params?.get("length")).toBe(String(fixturePng().byteLength));
-    expect(providerCalls[2]!.params?.get("channel_id")).toBe("C_MEMBER");
-    expect(providerCalls[2]!.params?.get("thread_ts")).toBe("1700000000.123456");
-    expect(JSON.parse(providerCalls[2]!.params!.get("files")!)).toEqual([
+    expect(providerCalls[3]!.params?.get("channel_id")).toBe("C_MEMBER");
+    expect(providerCalls[3]!.params?.get("thread_ts")).toBe("1700000000.123456");
+    expect(JSON.parse(providerCalls[3]!.params!.get("files")!)).toEqual([
       { id: "FUPLOAD1", title: "preview.png" },
     ]);
     // API calls recheck before quota reservation and again immediately before
     // dispatch. The temporary token-free upload endpoint has only the final check.
-    const apiCalls = slack.calls.length - before + providerCalls.length - 1;
+    const apiCalls = slack.calls.length - before + 2;
     expect(authorizations).toBe(2 * apiCalls + 1);
+  });
+
+  test("an upload refused before Slack is asked to post it can be sent later", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const slack = fakeSlack();
+    const uploadUrl = "https://files.slack.com/upload/v1/fixture-upload";
+    let channelShared = false;
+    let authorized = true;
+    let interrupted = false;
+    let posts = 0;
+    const { bot } = await connectedTestBot(
+      workspace,
+      (async (request: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(request instanceof Request ? request.url : request.toString());
+        if (url.toString() === uploadUrl) return new Response("OK", { status: 200 });
+        if (url.pathname === "/api/files.getUploadURLExternal") {
+          return Response.json({ ok: true, file_id: "FUPLOAD1", upload_url: uploadUrl });
+        }
+        if (url.pathname === "/api/files.completeUploadExternal") {
+          posts += 1;
+          if (interrupted) throw new Error("fixture transport failure");
+          return Response.json({ ok: true, files: [{ id: "FUPLOAD1" }] });
+        }
+        if (url.pathname === "/api/files.info") {
+          return Response.json({ ok: true, file: { id: "FUPLOAD1" } });
+        }
+        const response = await slack.fetch(request, init);
+        if (!channelShared || url.pathname !== "/api/conversations.info") return response;
+        const body = (await response.json()) as { channel: Record<string, unknown> };
+        return Response.json({ ...body, channel: { ...body.channel, is_ext_shared: true } });
+      }) as typeof globalThis.fetch,
+      async () => authorized,
+    );
+    const state: SlackFileUploadState = { phase: "pending", slackFileId: null };
+    const run = (onUploaded?: () => void) =>
+      runSlackFileUpload({
+        state: { ...state },
+        provider: bot,
+        checkpoint: async (update) => {
+          expect(update.expectedPhase).toBe(state.phase);
+          state.phase = update.phase;
+          if (update.slackFileId) state.slackFileId = update.slackFileId;
+          if (update.phase === "uploaded") onUploaded?.();
+          return true;
+        },
+        channelId: "C_MEMBER",
+        threadTimestamp: "1700000000.123456",
+        filename: "preview.png",
+        bytes: fixturePng(),
+      });
+
+    await expect(run(() => (channelShared = true))).rejects.toThrow("slack_connect_unsupported");
+    expect({ ...state, posts }).toEqual({ phase: "uploaded", slackFileId: "FUPLOAD1", posts: 0 });
+
+    channelShared = false;
+    authorized = false;
+    await expect(run()).rejects.toThrow("no longer authorized");
+    expect({ phase: state.phase, posts }).toEqual({ phase: "uploaded", posts: 0 });
+
+    authorized = true;
+    expect(await run()).toEqual({ slackFileId: "FUPLOAD1", replayed: false });
+    expect({ phase: state.phase, posts }).toEqual({ phase: "completed", posts: 1 });
+
+    // Once Slack may have it, an unconfirmed upload is never sent again.
+    state.phase = "uploaded";
+    interrupted = true;
+    await expect(run()).rejects.toThrow();
+    interrupted = false;
+    await expect(run()).rejects.toBeInstanceOf(SlackFileUploadOutcomeUnknownError);
+    expect({ phase: state.phase, posts }).toEqual({ phase: "completing", posts: 2 });
   });
 
   test("refuses uploads from legacy bot grants before provider I/O", async () => {
