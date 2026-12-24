@@ -54,7 +54,9 @@ export function DecisionCardWho({ card }: { card: DecisionCard }) {
         </span>
       ) : null}
       {workspace ? (
-        <span className="-ml-1 max-w-[40%] shrink-0 truncate text-og-fg-muted">· {workspace}</span>
+        <span className="-ml-1 max-w-[40%] shrink-0 truncate text-og-fg-muted max-[359px]:hidden">
+          · {workspace}
+        </span>
       ) : null}
       <ChevronRightIcon
         aria-hidden="true"

@@ -40,7 +40,6 @@ const frame = (wide: boolean): DecisionFrame => {
       // In line with the card's own buttons below them.
       wide ? pad : "px-4",
     ),
-    lead: wide ? "" : "px-1",
     button: cn(
       "h-auto min-w-0 rounded-[12px] px-4 py-2 text-[15px] leading-5 whitespace-normal active:scale-[0.985] @md/decision:w-full",
       wide
@@ -61,7 +60,12 @@ export default function RequestBody(props: RequestBodyProps) {
   const { wide } = useDecisionDeckHost();
   const around = useRef<HTMLDivElement>(null);
   const more = useMoreBelow(
-    useCallback(() => around.current?.querySelector("[data-human-input-request]") ?? null, []),
+    useCallback(
+      () =>
+        around.current?.querySelector("[data-human-input-request], [data-og-tool-review]") ?? null,
+      [],
+    ),
+    around,
   );
   return (
     <DecisionFrameProvider value={useMemo(() => frame(wide), [wide])}>

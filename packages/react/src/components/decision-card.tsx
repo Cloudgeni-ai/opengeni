@@ -39,8 +39,6 @@ export type DecisionFrame = {
   pad: string;
   title: string;
   footer: string;
-  /** The line above the buttons, in line with the text. */
-  lead: string;
   button: string;
 };
 const Frame = createContext<DecisionFrame | null>(null);
@@ -109,9 +107,7 @@ export function DecisionActions({
     return (
       <div className={cn("flex min-w-0 flex-col gap-3", className)}>
         {lead ? (
-          <div className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1", frame.lead)}>
-            {lead}
-          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
         ) : null}
         <div className="flex min-w-0 gap-2.5 [&>button]:min-w-0 [&>button]:flex-1">{children}</div>
       </div>

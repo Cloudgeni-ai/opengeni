@@ -158,7 +158,7 @@ function WordsPill(
   const { wide } = useDecisionDeckHost();
   return (
     // Beside the microphone, not around it: a screen reader reaches both.
-    <div className="flex min-w-0 grow basis-[172px] items-center rounded-full bg-og-surface-2 pr-1.5 transition-colors duration-[120ms] has-[[data-write]:hover]:bg-og-surface-3">
+    <div className="flex min-w-0 grow basis-[150px] items-center rounded-full bg-og-surface-2 pr-1.5 transition-colors duration-[120ms] has-[[data-write]:hover]:bg-og-surface-3">
       <button
         type="button"
         data-write
@@ -205,7 +205,7 @@ function RequestButtons({ card, onMove, onPanel, voice }: DecisionCardFooterProp
     <Button
       type="button"
       variant="outline"
-      className={cn(act, "grow")}
+      className={cn(act, "grow basis-[140px]")}
       onClick={() => question && onMove(questionMove(question, response, t))}
     >
       {label}

@@ -2755,8 +2755,11 @@
 :where(.og-root).basis-72,:where(.og-root) .basis-72 {
     flex-basis: calc(var(--spacing) * 72);
   }
-:where(.og-root).basis-\[172px\],:where(.og-root) .basis-\[172px\] {
-    flex-basis: 172px;
+:where(.og-root).basis-\[140px\],:where(.og-root) .basis-\[140px\] {
+    flex-basis: 140px;
+  }
+:where(.og-root).basis-\[150px\],:where(.og-root) .basis-\[150px\] {
+    flex-basis: 150px;
   }
 :where(.og-root).basis-\[calc\(50\%-5px\)\],:where(.og-root) .basis-\[calc\(50\%-5px\)\] {
     flex-basis: calc(50% - 5px);
@@ -10287,6 +10290,11 @@
       display: none;
     }
   }
+:where(.og-root).max-\[359px\]\:hidden,:where(.og-root) .max-\[359px\]\:hidden {
+    @media (width < 359px) {
+      display: none;
+    }
+  }
 :where(.og-root).max-lg\:hidden,:where(.og-root) .max-lg\:hidden {
     @media (width < 64rem) {
       display: none;
@@ -11322,6 +11330,11 @@
 :where(.og-root).\@max-\[479px\]\/list\:inline,:where(.og-root) .\@max-\[479px\]\/list\:inline {
     @container list (width < 479px) {
       display: inline;
+    }
+  }
+:where(.og-root).\@max-\[320px\]\/decision\:block,:where(.og-root) .\@max-\[320px\]\/decision\:block {
+    @container decision (width < 320px) {
+      display: block;
     }
   }
 :where(.og-root).\@max-\[34rem\]\/titlebar\:hidden,:where(.og-root) .\@max-\[34rem\]\/titlebar\:hidden {

@@ -180,7 +180,6 @@ function ReviewScroller({
   titleId: string | undefined;
 }) {
   const t = useOpenGeniText();
-  const pad = useDecisionFrame()?.pad ?? decisionCardPad;
   const ref = useRef<HTMLDivElement>(null);
   const aboveRef = useRef<HTMLDivElement>(null);
   const belowRef = useRef<HTMLDivElement>(null);
@@ -248,7 +247,7 @@ function ReviewScroller({
           data-og-more={edges.below ? "" : undefined}
           className={cn(
             "flex min-w-0 shrink-0 items-center gap-1 border-t pt-2 text-og-xs leading-5 text-og-fg-muted",
-            pad,
+            decisionCardPad,
             edges.below ? "border-og-border" : "invisible border-transparent",
           )}
         >
@@ -290,11 +289,12 @@ export function ToolReviewFrame({
   bare?: boolean | undefined;
 } & Omit<HTMLAttributes<HTMLElement>, "title">) {
   const waiting = tone === "waiting";
-  const fit = useContext(ReviewFit) && !bare;
-  const stack = useContext(ApprovalStack);
-  const chrome = bare ? null : stack;
   const around = useDecisionFrame();
   const frame = bare ? null : around;
+  // A frame scrolls the whole card under its buttons, title and all.
+  const fit = useContext(ReviewFit) && !bare && !frame;
+  const stack = useContext(ApprovalStack);
+  const chrome = bare ? null : stack;
   const pad = frame?.pad ?? decisionCardPad;
   const hasFooter = Boolean(footer || chrome?.failure);
   return (
@@ -304,6 +304,7 @@ export function ToolReviewFrame({
       className={cn(
         "min-w-0 text-og-fg",
         fit && "flex min-h-0 flex-col",
+        frame && "flex flex-col",
         !bare &&
           (waiting
             ? (frame?.surface ?? decisionCardClass)
@@ -367,7 +368,7 @@ export function ToolReviewFrame({
         </h3>
       </header>
       {children && fit ? (
-        <ReviewScroller titleId={titleId} className={cn(pad, !hasFooter && "pb-4")}>
+        <ReviewScroller titleId={titleId} className={cn(decisionCardPad, !hasFooter && "pb-4")}>
           {children}
         </ReviewScroller>
       ) : children ? (
@@ -571,7 +572,7 @@ function ReviewFacts({
                 "min-w-0",
                 framed &&
                   besideLabel(field) &&
-                  "grid grid-cols-[82px_minmax(0,1fr)] items-baseline gap-3 [&>dd]:mt-0",
+                  "grid grid-cols-[82px_minmax(0,1fr)] items-baseline gap-3 @max-[320px]/decision:block [&>dd]:mt-0",
               )}
               data-og-review-field=""
             >
@@ -753,6 +754,8 @@ export function ToolActionReviewCard({
   loading?: boolean | undefined;
 }) {
   const t = useOpenGeniText();
+  // In a frame only the buttons stay in sight; the rest is read in its place.
+  const frame = useDecisionFrame() !== null && !bare;
   // The host's words for the action, its fields, the reason and the button.
   const review = useMemo(() => wordedToolActionReview(savedReview, t), [savedReview, t]);
   const titleId = useId();
@@ -790,6 +793,35 @@ export function ToolActionReviewCard({
   // action asks first, not why it can't be approved. A host's own plain reason
   // is the explanation itself.
   const reasonExplains = review.approvedBy !== "account_owner" && !review.reasonCode && !!reason;
+  const lead =
+    detailsLink || reason || loading ? (
+      <>
+        {loading ? (
+          <span
+            role="status"
+            className="inline-flex min-w-0 items-center gap-1.5 text-og-xs text-og-fg-subtle"
+          >
+            <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-og-tw-spin" />
+            {t("approvalSurface.loadingActionDetails")}
+          </span>
+        ) : null}
+        {detailsLink}
+        {reason ? (
+          // Beside a lone Decline a plain reason is what the person
+          // reads, so it is the card's body text, not a quiet aside.
+          <span
+            className={cn(
+              "min-w-0 leading-relaxed",
+              declineOnly && reasonExplains
+                ? "text-og-sm text-og-fg"
+                : "text-og-xs text-og-fg-muted",
+            )}
+          >
+            {reason}
+          </span>
+        ) : null}
+      </>
+    ) : null;
   return (
     <ToolReviewFrame
       tone={tone}
@@ -805,42 +837,7 @@ export function ToolActionReviewCard({
       data-review-status={review.status}
       footer={
         actionable ? (
-          <DecisionActions
-            pair
-            lead={
-              detailsLink || reason || loading ? (
-                <>
-                  {loading ? (
-                    <span
-                      role="status"
-                      className="inline-flex min-w-0 items-center gap-1.5 text-og-xs text-og-fg-subtle"
-                    >
-                      <LoaderCircleIcon
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 animate-og-tw-spin"
-                      />
-                      {t("approvalSurface.loadingActionDetails")}
-                    </span>
-                  ) : null}
-                  {detailsLink}
-                  {reason ? (
-                    // Beside a lone Decline a plain reason is what the person
-                    // reads, so it is the card's body text, not a quiet aside.
-                    <span
-                      className={cn(
-                        "min-w-0 leading-relaxed",
-                        declineOnly && reasonExplains
-                          ? "text-og-sm text-og-fg"
-                          : "text-og-xs text-og-fg-muted",
-                      )}
-                    >
-                      {reason}
-                    </span>
-                  ) : null}
-                </>
-              ) : null
-            }
-          >
+          <DecisionActions pair lead={frame ? undefined : lead}>
             {canReject ? (
               <DeclineButton
                 busy={busy}
@@ -903,6 +900,9 @@ export function ToolActionReviewCard({
         </p>
       ) : null}
       {!actionable && detailsLink ? <div className="mt-2">{detailsLink}</div> : null}
+      {actionable && frame && lead ? (
+        <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
+      ) : null}
     </ToolReviewFrame>
   );
 }
@@ -923,6 +923,7 @@ export function ToolActionReviewDetails({
   manageFocus?: boolean;
 }) {
   const t = useOpenGeniText();
+  const frame = useDecisionFrame();
   // An update leads with what it changes; the values sent stay one tap away.
   const changes = initialPath === "" ? (review.changes ?? []) : [];
   const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
@@ -982,13 +983,20 @@ export function ToolActionReviewDetails({
   };
   return (
     <section
-      className="og-root mx-auto w-full max-w-3xl px-4 py-5 text-og-fg sm:px-6"
+      className={
+        frame
+          ? cn(frame.surface, frame.pad, "pt-1 pb-5")
+          : "og-root mx-auto w-full max-w-3xl px-4 py-5 text-og-fg sm:px-6"
+      }
       data-og-review-details=""
     >
       <button
         type="button"
         onClick={onBack}
-        className="mb-4 inline-flex min-h-11 items-center gap-2 rounded-og-md pr-2 text-og-sm text-og-fg-muted hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
+        className={cn(
+          "inline-flex min-h-11 items-center gap-2 rounded-og-md pr-2 text-og-sm text-og-fg-muted hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
+          frame ? "mb-1" : "mb-4",
+        )}
       >
         <ArrowLeftIcon className="size-4" aria-hidden="true" />
         {t("toolActionReview.backToReview")}
@@ -997,7 +1005,10 @@ export function ToolActionReviewDetails({
         <h2
           ref={heading}
           tabIndex={-1}
-          className="m-0 min-w-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
+          className={
+            frame?.title ??
+            "m-0 min-w-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
+          }
         >
           {toolActionTitle(t, review.toolName) ?? review.title}
         </h2>
