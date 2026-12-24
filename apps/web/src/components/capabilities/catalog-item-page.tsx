@@ -1,4 +1,6 @@
+import type { ChangeConnectorAddressRequest } from "@opengeni/contracts";
 import {
+  LinkIcon,
   Loader2Icon,
   PlugIcon,
   PowerIcon,
@@ -19,6 +21,7 @@ import {
   OWNERSHIP_HELP,
   personalOnlyCapability,
 } from "@/components/capabilities/capability-copy";
+import { ChangeConnectorAddressDialog } from "@/components/connector-address-dialog";
 import { personalExtensionOrigin } from "@/components/capabilities/catalog-presentation";
 import {
   CredentialForm,
@@ -93,6 +96,28 @@ import type {
 
 const buttonClass = "rounded-[10px] pointer-coarse:h-11";
 
+/** A server someone added in this workspace, not one from a catalog, plugin or the organization. */
+function workspaceOwnedMcpServer(item: CapabilityCatalogItem, workspaceId: string): boolean {
+  return (
+    item.kind === "mcp" &&
+    item.workspaceId === workspaceId &&
+    item.source !== "built_in" &&
+    item.source !== "configured" &&
+    item.provenance !== "plugin_configured_mcp" &&
+    item.metadata.pluginInstallationId === undefined &&
+    item.metadata.organizationConnector === undefined
+  );
+}
+
+function changeAddressItem(busy: boolean, onSelect: () => void): ReactNode {
+  return (
+    <DropdownMenuItem key="change-address" disabled={busy} onSelect={onSelect}>
+      <LinkIcon />
+      Change server address
+    </DropdownMenuItem>
+  );
+}
+
 export function CatalogItemPage({
   workspaceId,
   item,
@@ -104,6 +129,8 @@ export function CatalogItemPage({
   canManageSocial,
   canManageSkills,
   canTurnOnOrOff,
+  onChangeAddress,
+  readSignIn,
   onAction,
   onConnectAccount,
   onRetryAuthInspection,
@@ -131,6 +158,10 @@ export function CatalogItemPage({
    * organization connector back on, is integration admin work (capabilities:manage).
    */
   canTurnOnOrOff: boolean;
+  /** Moves a custom server added in this workspace to another address. */
+  onChangeAddress?: ((request: ChangeConnectorAddressRequest) => Promise<void>) | undefined;
+  /** Whether a server without a connection has a saved key; read when the form opens. */
+  readSignIn?: (() => Promise<"key" | "none">) | undefined;
   onAction: (action: ConnectAction) => void;
   /** Sign-in connections run their short connect step (a popup flow) in a dialog. */
   onConnectAccount?: (() => void) | undefined;
@@ -170,6 +201,13 @@ export function CatalogItemPage({
   useEffect(() => setOwnership(defaultOwnership), [item.id, defaultOwnership]);
   const [reconnecting, setReconnecting] = useState(false);
   useEffect(() => setReconnecting(false), [item.id]);
+
+  const [changingAddress, setChangingAddress] = useState(false);
+  const movable =
+    onChangeAddress !== undefined &&
+    canTurnOnOrOff &&
+    item.endpointUrl !== null &&
+    workspaceOwnedMcpServer(item, workspaceId);
 
   const title = capabilityTitle(item);
   const description = capabilityDescription(item);
@@ -381,6 +419,7 @@ export function CatalogItemPage({
         </Button>
       );
     }
+    if (movable) menu.push(changeAddressItem(busy, () => setChangingAddress(true)));
     if (canDisconnect) {
       menu.push(
         <DropdownMenuItem
@@ -455,6 +494,7 @@ export function CatalogItemPage({
       </Button>
     );
   }
+  if (!item.enabled && movable) menu.push(changeAddressItem(busy, () => setChangingAddress(true)));
   if (!item.enabled && !organizationTurnedOff && item.kind === "mcp" && item.canRemove === true) {
     // A custom server that isn't on, for example one whose first Connect
     // failed: an admin removes what is left of it.
@@ -757,6 +797,27 @@ export function CatalogItemPage({
         />
       }
     >
+      {movable ? (
+        <ChangeConnectorAddressDialog
+          open={changingAddress}
+          onOpenChange={setChangingAddress}
+          name={title}
+          endpointUrl={item.endpointUrl!}
+          signIn={
+            !item.enabled
+              ? "none"
+              : !item.connectionRef
+                ? (readSignIn ?? "none")
+                : item.connectionRef.subjectScope === "subject"
+                  ? "personal"
+                  : item.connectionRef.kind === "oauth2"
+                    ? "shared_account"
+                    : "key"
+          }
+          headerName={plan.mode === "api_key" ? plan.fields[0]?.name : undefined}
+          onSave={onChangeAddress}
+        />
+      ) : null}
       {item.stale ? (
         <DetailSection>
           <Notice tone="muted">

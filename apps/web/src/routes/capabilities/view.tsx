@@ -50,6 +50,7 @@ import { WindowBarTitleBoundary } from "@opengeni/react/ui/window-bar-title";
 import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { PlugIcon, PlusIcon } from "lucide-react";
+import { toast } from "sonner";
 import {
   type Dispatch,
   Fragment,
@@ -367,6 +368,23 @@ export function CapabilitiesView({
         socialSetupAvailable={selectedSocialSetupAvailable}
         canManageSkills={canManageSkills}
         canTurnOnOrOff={integrationAccess.change}
+        onChangeAddress={async (request) => {
+          const moved = await client.changeConnectorAddress(workspaceId, selectedItem.id, request);
+          await refresh();
+          onRuntimeChanged();
+          toast.success(`${selectedItem.name} has moved`, {
+            description:
+              moved.signIn === "sign_in_again"
+                ? "Sign in again to use it at the new address."
+                : "Chats use the new address from their next message.",
+          });
+        }}
+        readSignIn={async () => {
+          const { installations } = await client.listCapabilities(workspaceId);
+          const names = installations.find((each) => each.capabilityId === selectedItem.id)?.config
+            .headerNames;
+          return Array.isArray(names) && names.length > 0 ? "key" : "none";
+        }}
         onAction={(action) => void handleAction(action)}
         onConnectAccount={() => setAccountConnectOpen(true)}
         onRetryAuthInspection={
