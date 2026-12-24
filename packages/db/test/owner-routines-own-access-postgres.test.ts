@@ -5,11 +5,13 @@
 // somebody else stays refused, and no access is left open afterwards.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
+import type { TransactionSql } from "postgres";
 import {
   acceptOrganizationInvitation,
   claimSessionWorkForAttempt,
   createOrganizationInvitation,
   createRig,
+  createRigVersion,
   createScheduledTask,
   createSession,
   ensureManagedAccessForUser,
@@ -40,6 +42,7 @@ import { acceptTurnPersonalResourceAttachmentInTransaction } from "../src/user-r
 import { resolveDocumentIndexAuthority } from "../src/workspaces/authority";
 import { proposeCompanyProfileForAgent } from "./helpers/company-profile-agent-routines";
 import {
+  accessesLeftOpen,
   acquireOwnerPostureDatabase,
   ownerPostures,
   underOwnerPosture,
@@ -57,17 +60,8 @@ afterAll(async () => {
   await database?.release();
 }, 180_000);
 
-// Every access is a row of its backend and transaction. One that a routine did
-// not close is still there after the commit.
 afterEach(async () => {
-  const [left] = await database.admin<{ open: string[] | null }[]>`
-    select array_agg(relname::text) as open from pg_class
-    where relnamespace = 'opengeni_private'::regnamespace and relkind = 'r'
-      and relname ~ '_capabilities$'
-      and (xpath('/row/n/text()', query_to_xml(
-        format('select count(*) as n from opengeni_private.%I', relname),
-        false, true, '')))[1]::text::int > 0`;
-  expect(left!.open).toBeNull();
+  expect(await accessesLeftOpen(database.admin)).toEqual([]);
 }, 180_000);
 
 type World = Awaited<ReturnType<typeof world>>;
@@ -323,17 +317,37 @@ describe.each([...ownerPostures])("owner routines, owner %s", (posture) => {
     under(async (client, value) => {
       const rig = await personalRig(client, value, value.owner);
       const { sessionId } = await chat(client, value, value.owner, { accept: false });
-      const start = (person: Person) =>
+      const start = (person: Person, version = rig.activeVersion!.id) =>
         forkSessionContent(client.db, {
           ...fork(value, sessionId, person, crypto.randomUUID()),
           runtimeRequest: { rigId: rig.id },
-          runtimeConfiguration: { rigId: rig.id, rigVersionId: rig.activeVersion!.id },
+          runtimeConfiguration: { rigId: rig.id, rigVersionId: version },
         });
       expect(await rigOf((await start(value.owner)).sessionId)).toEqual({
         rig: rig.id,
         version: rig.activeVersion!.id,
       });
       await expect(start(value.member)).rejects.toThrow();
+      // Only the environment's current version: a version that was replaced, or
+      // that nobody turned on, is refused to its own person too.
+      const first = rig.activeVersion!.id;
+      const second = await createRigVersion(
+        client.db,
+        value.owner.personalWorkspaceId,
+        rig.id,
+        { changelog: "second" },
+        { activate: true },
+      );
+      const draft = await createRigVersion(client.db, value.owner.personalWorkspaceId, rig.id, {
+        changelog: "third",
+      });
+      for (const version of [first, draft.id]) {
+        await expect(start(value.owner, version)).rejects.toThrow();
+      }
+      expect(await rigOf((await start(value.owner, second.id)).sessionId)).toEqual({
+        rig: rig.id,
+        version: second.id,
+      });
     }),
     180_000,
   );
@@ -431,6 +445,11 @@ describe.each([...ownerPostures])("owner routines, owner %s", (posture) => {
       expect(await home(personal, value.member)).toBeNull();
       expect(await home(organization, value.member)).toBe(expected);
       expect(await home(unlinked, value.owner)).toBeNull();
+      const removed = await connection(value.member.subjectId);
+      expect(await home(removed, value.member)).toBe(expected);
+      await admin`update organization_memberships set status = 'suspended'
+        where id = ${value.member.membershipId}`;
+      expect(await home(removed, value.member)).toBeNull();
       const elsewhere = await world(client);
       expect(
         await getProviderConnectionHomeWorkspace(
@@ -801,5 +820,43 @@ describe("organization_memberships under an owner without BYPASSRLS", () => {
         await seen(database.ownerRole, value.accountId, "delete from organization_memberships"),
       ).toBe(0);
     });
+  }, 180_000);
+});
+
+describe("migration 2165", () => {
+  const migration = new URL(
+    "../drizzle/2165_scheduled_attempt_closes_its_access.sql",
+    import.meta.url,
+  );
+  const open = (query: typeof database.admin | TransactionSql) =>
+    query`insert into opengeni_private.scheduled_personal_resource_capabilities
+      (backend_pid, transaction_id, capability_kind)
+      values (pg_backend_pid(), pg_current_xact_id(), 'attempt_match')`;
+
+  test("removes what earlier attempts left, not the access of one being claimed now", async () => {
+    const admin = database.admin;
+    const text = await Bun.file(migration).text();
+    const definition = async () =>
+      (
+        await admin<{ text: string }[]>`select pg_get_functiondef(
+          'validate_scheduled_task_attempt_personal_resources()'::regprocedure) as text`
+      )[0]!.text;
+    const before = await definition();
+    await open(admin);
+    await open(admin);
+    await admin.begin(async (claiming) => {
+      await open(claiming);
+      await admin.begin(async (tx) => {
+        await tx`select set_config('role', ${database.ownerRole}, true)`;
+        await tx.unsafe(text);
+      });
+      const left = await claiming<{ mine: boolean }[]>`
+        select backend_pid = pg_backend_pid() and transaction_id = pg_current_xact_id() as mine
+        from opengeni_private.scheduled_personal_resource_capabilities`;
+      expect([...left]).toEqual([{ mine: true }]);
+      await claiming`delete from opengeni_private.scheduled_personal_resource_capabilities`;
+    });
+    // Running the file again changes nothing else.
+    expect(await definition()).toBe(before);
   }, 180_000);
 });

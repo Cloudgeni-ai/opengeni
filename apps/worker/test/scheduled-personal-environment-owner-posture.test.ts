@@ -4,7 +4,7 @@
 // migrations 2141 and 2142 the second owner found neither whose environment it
 // was nor what the attempt had been admitted with, and refused every such
 // schedule.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
   claimSessionWorkForAttempt,
   createRig,
@@ -15,6 +15,7 @@ import {
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  accessesLeftOpen,
   acquireOwnerPostureDatabase,
   ownerPostures,
   underOwnerPosture,
@@ -32,6 +33,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await database?.release();
+}, 180_000);
+
+afterEach(async () => {
+  expect(await accessesLeftOpen(database.admin)).toEqual([]);
 }, 180_000);
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -78,8 +83,8 @@ async function fixture(client: DbClient) {
   return { accountId, workspaceId, subjectId, rig, grantId: grant!.id };
 }
 
-/** A chat in the shared workspace that already uses the environment. */
-async function chat(client: DbClient, value: Fixture) {
+/** A chat in the shared workspace, one that already uses the environment by default. */
+async function chat(client: DbClient, value: Fixture, environment = true) {
   return createSession(client.db, {
     accountId: value.accountId,
     workspaceId: value.workspaceId,
@@ -93,12 +98,11 @@ async function chat(client: DbClient, value: Fixture) {
     reasoningEffort: "medium",
     latencyMode: "standard",
     sandboxBackend: "none",
-    rigId: value.rig.id,
-    rigVersionId: value.rig.activeVersion!.id,
+    ...(environment ? { rigId: value.rig.id, rigVersionId: value.rig.activeVersion!.id } : {}),
   });
 }
 
-const schedule = (client: DbClient, value: Fixture, targetSessionId?: string) =>
+const schedule = (client: DbClient, value: Fixture, targetSessionId?: string, environment = true) =>
   createScheduledTask(client.db, {
     accountId: value.accountId,
     workspaceId: value.workspaceId,
@@ -112,7 +116,7 @@ const schedule = (client: DbClient, value: Fixture, targetSessionId?: string) =>
       : { runMode: "new_session_per_run" as const }),
     overlapPolicy: "allow_concurrent",
     agentConfig: { prompt: "use my environment", resources: [], tools: [], metadata: {} },
-    rigId: value.rig.id,
+    ...(environment ? { rigId: value.rig.id } : {}),
     metadata: {},
   });
 
@@ -152,6 +156,22 @@ const admitted = (attemptId: string) => database.admin<Record<string, unknown>[]
   select resource_kind as kind, resource_id as id, grant_id as "grantId", grant_mode as mode
   from session_attempt_personal_resource_snapshots where attempt_id = ${attemptId}`;
 
+/** The person allowed the environment for one run in this chat only. */
+const allowOnce = (value: Fixture, sessionId: string) => database.admin`
+  update organization_user_resource_grants grant_value
+  set mode = 'once', session_id = session.id, context = session.visibility,
+    authority_epoch = session.authority_epoch, updated_at = now()
+  from sessions session
+  where grant_value.id = ${value.grantId} and session.id = ${sessionId}`;
+
+async function spent(value: Fixture) {
+  const [row] = await database.admin<{ status: string; receipts: number }[]>`
+    select status, (select count(*)::int from personal_resource_once_consumption_receipts
+      where grant_id = ${value.grantId}) as receipts
+    from organization_user_resource_grants where id = ${value.grantId}`;
+  return row;
+}
+
 const under = <T>(posture: OwnerPosture, body: (client: DbClient) => Promise<T>) =>
   underOwnerPosture(database, posture, body);
 
@@ -171,16 +191,47 @@ describe.each([...ownerPostures])("a schedule with a personal environment, owner
     });
   }, 180_000);
 
+  test("runs without one, and closes every access it opened", async () => {
+    await under(posture, async (client) => {
+      const value = await fixture(client);
+      const task = await schedule(client, value, undefined, false);
+      const result = await dispatch(client, value, task.id);
+      expect(result).toMatchObject({ action: "start" });
+      const { attemptId, claimed } = await attempt(client, value, (result as any).sessionId);
+      expect(claimed.action).toBe("claimed");
+      expect([...(await admitted(attemptId))]).toEqual([]);
+      // afterEach looks for what was left open.
+    });
+  }, 180_000);
+
+  test("closes its access when the chat it should write in is gone", async () => {
+    await under(posture, async (client) => {
+      const value = await fixture(client);
+      const session = await chat(client, value);
+      const task = await schedule(client, value, session.id);
+      await database.admin`update sessions set status = 'cancelled' where id = ${session.id}`;
+      await dispatch(client, value, task.id);
+      expect([...(await runs(task.id))]).toEqual([
+        { status: "skipped", error: "session_cancelled" },
+      ]);
+      expect(await accessesLeftOpen(database.admin)).toEqual([]);
+
+      const plain = await chat(client, value, false);
+      const plainTask = await schedule(client, value, plain.id, false);
+      await database.admin`
+        update scheduled_tasks set reusable_session_id = null where id = ${plainTask.id}`;
+      await dispatch(client, value, plainTask.id);
+      expect([...(await runs(plainTask.id))]).toEqual([
+        { status: "failed", error: "scheduled_target_session_unavailable" },
+      ]);
+    });
+  }, 180_000);
+
   test("spends a one-time grant on one run and refuses the next", async () => {
     await under(posture, async (client) => {
       const value = await fixture(client);
       const session = await chat(client, value);
-      await database.admin`
-        update organization_user_resource_grants grant_value
-        set mode = 'once', session_id = ${session.id}, context = session.visibility,
-          authority_epoch = session.authority_epoch, updated_at = now()
-        from sessions session
-        where grant_value.id = ${value.grantId} and session.id = ${session.id}`;
+      await allowOnce(value, session.id);
       const task = await schedule(client, value, session.id);
       expect(await dispatch(client, value, task.id)).toMatchObject({
         action: "signal",
@@ -191,11 +242,7 @@ describe.each([...ownerPostures])("a schedule with a personal environment, owner
       expect([...(await admitted(attemptId))]).toEqual([
         { kind: "rig", id: value.rig.id, grantId: value.grantId, mode: "once" },
       ]);
-      const [spent] = await database.admin<{ status: string; receipts: number }[]>`
-        select status, (select count(*)::int from personal_resource_once_consumption_receipts
-          where grant_id = ${value.grantId}) as receipts
-        from organization_user_resource_grants where id = ${value.grantId}`;
-      expect(spent).toEqual({ status: "consumed", receipts: 1 });
+      expect(await spent(value)).toEqual({ status: "consumed", receipts: 1 });
 
       const second = await dispatch(client, value, task.id);
       expect(second).toEqual({
@@ -206,6 +253,50 @@ describe.each([...ownerPostures])("a schedule with a personal environment, owner
         { status: "dispatched", error: null },
         { status: "failed", error: "scheduled_authority_exhausted" },
       ]);
+    });
+  }, 180_000);
+
+  test("lets two attempts at one run take turns on its one-time grant", async () => {
+    await under(posture, async (client) => {
+      const value = await fixture(client);
+      const session = await chat(client, value);
+      await allowOnce(value, session.id);
+      const task = await schedule(client, value, session.id);
+      expect(await dispatch(client, value, task.id)).toMatchObject({ action: "signal" });
+
+      const results = await Promise.allSettled([
+        attempt(client, value, session.id),
+        attempt(client, value, session.id),
+      ]);
+      const claimed = results.flatMap((result) =>
+        result.status === "fulfilled" && result.value.claimed.action === "claimed"
+          ? [result.value.attemptId]
+          : [],
+      );
+      expect(claimed).toHaveLength(1);
+      expect(await spent(value)).toEqual({ status: "consumed", receipts: 1 });
+
+      // The claim locks the run itself. The routine that hands the grant to the
+      // next attempt must not rely on that: it can't lock the grant's receipt.
+      const waiting = await database.admin.begin(async (holder) => {
+        await holder`select 1 from scheduled_task_runs where task_id = ${task.id} for share`;
+        return database.admin
+          .begin(async (tx) => {
+            await tx`set local lock_timeout = '1s'`;
+            await tx`select set_config('opengeni.account_id', ${value.accountId}, true),
+              set_config('opengeni.workspace_id', ${value.workspaceId}, true),
+              set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
+            await tx`insert into session_turn_attempts
+              select (jsonb_populate_record(entry, ${tx.json({ id: crypto.randomUUID() })})).*
+              from session_turn_attempts entry where id = ${claimed[0]!}`;
+          })
+          .then(
+            () => null,
+            (error: { code: string; where: string }) => error,
+          );
+      });
+      expect(waiting?.code).toBe("55P03");
+      expect(waiting?.where).toContain("prepare_scheduled_task_attempt_once_grants()");
     });
   }, 180_000);
 });
