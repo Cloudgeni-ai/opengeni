@@ -636,6 +636,54 @@ describe("bounded PPTX import and regeneration", () => {
     }
   });
 
+  test("counts content shared by several slides for each slide that shows it", async () => {
+    const deck = Presentation.create();
+    for (let slide = 1; slide <= 20; slide += 1) deck.slides.add().notes.set(`Note ${slide}`);
+    const separate = await rewriteZipText(
+      await bytesOf(deck),
+      "ppt/notesSlides/notesSlide1.xml",
+      (xml) => {
+        expect(xml).toContain("</a:p>");
+        return xml.replace("</a:p>", `${"<a:r/>".repeat(1_000)}</a:p>`);
+      },
+    );
+    let shared = separate;
+    for (let slide = 2; slide <= 20; slide += 1) {
+      shared = await rewriteZipText(shared, `ppt/slides/_rels/slide${slide}.xml.rels`, (xml) => {
+        expect(xml).toContain(`notesSlide${slide}.xml`);
+        return xml.replace(`notesSlide${slide}.xml`, "notesSlide1.xml");
+      });
+    }
+    const limits = { xmlNodes: 15_000 };
+
+    const imported = await PresentationFile.importPptx(separate, { limits });
+    expect(imported.slides.items).toHaveLength(20);
+    await expect(PresentationFile.importPptx(shared, { limits })).rejects.toMatchObject({
+      code: "limit-exceeded",
+      message: expect.stringContaining("XML node limit"),
+    });
+    const unlimited = await PresentationFile.importPptx(shared);
+    expect(unlimited.slides.items[19]!.notes.toString()).toBe("Note 1");
+  });
+
+  test("limits the number of chart series", async () => {
+    const deck = Presentation.create();
+    deck.slides.add().charts.add("bar", {
+      name: "c",
+      position: { left: 90, top: 170, width: 700, height: 270 },
+      categories: ["Q1"],
+      series: [{ name: "S", values: [12] }],
+    });
+    const source = await rewriteZipText(await bytesOf(deck), "ppt/charts/chart1.xml", (xml) => {
+      expect(xml).toContain("<c:ser>");
+      return xml.replace("<c:ser>", `${"<c:ser/>".repeat(100_000)}<c:ser>`);
+    });
+    await expect(PresentationFile.importPptx(source)).rejects.toMatchObject({
+      code: "limit-exceeded",
+      message: expect.stringContaining("chart series limit"),
+    });
+  });
+
   test("rejects table grids beyond the model caps before allocating occupancy", async () => {
     const source = await bytesOf(mixedPresentation());
     // Replace the table with an empty grid of the declared size: a few hundred KB of XML at
