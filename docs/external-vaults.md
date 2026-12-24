@@ -358,10 +358,10 @@ does not tell them apart. Two things follow:
 When an item or field of a hosted vault is changed, a field id decides which
 field is meant, and the name is used only when no field has that id.
 
-In hosted and connected vaults, a name that a save frees, by renaming its field
-by id or by removing it, means a new field when the same save uses it again.
-Where a provider cannot do that in one save, the save is refused and nothing
-changes.
+In hosted and connected vaults, when a save renames a field by id or removes
+it, that field's old name means a new field in the same save, in any order.
+Where a provider cannot do that in one save, or a field would be renamed to a
+name the save also adds, the save is refused and nothing changes.
 
 PostgreSQL cannot store the NUL character or half of an emoji. Where a
 provider sends one, the mirrored name, website or passkey user name shows `�`

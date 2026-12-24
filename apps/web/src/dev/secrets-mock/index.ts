@@ -596,8 +596,11 @@ function routes(state: MockState): Route[] {
             .filter((field) =>
               changes.some(
                 (input) =>
-                  input.fieldId === field.id &&
-                  (input.remove || secretNameKey(input.name) !== secretNameKey(field.name)),
+                  (input.fieldId === field.id &&
+                    secretNameKey(input.name) !== secretNameKey(field.name)) ||
+                  (input.remove &&
+                    (input.fieldId === field.id ||
+                      secretNameKey(input.name) === secretNameKey(field.name))),
               ),
             )
             .map((field) => secretNameKey(field.name)),

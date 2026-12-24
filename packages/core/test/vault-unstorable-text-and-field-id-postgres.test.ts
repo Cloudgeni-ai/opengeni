@@ -313,13 +313,17 @@ test.each(["opengeni", "host"])(
             orders({ fieldId: b, name: "b", remove: true }, { name: "b", value: "new" })[flip]!,
         ),
       ).toEqual({ values: { a: "old-a", b: "new" }, code: undefined });
+      expect(
+        await save(() => orders({ name: "b", remove: true }, { name: "b", value: "new" })[flip]!),
+      ).toEqual({ values: { a: "old-a", b: "new" }, code: undefined });
+      // Two fields can't end up with one name.
+      expect(
+        await save(
+          ({ a }) =>
+            orders({ fieldId: a, name: "c", value: "moved" }, { name: "C", value: "new" })[flip]!,
+        ),
+      ).toEqual({ values: { a: "old-a", b: "old-b" }, code: "vault_name_conflict" });
     }
-    expect(
-      await save(() => [
-        { name: "b", remove: true },
-        { name: "b", value: "new" },
-      ]),
-    ).toEqual({ values: { a: "old-a", b: "new" }, code: undefined });
 
     // As before: a removed field's name can go to another one, and two changes
     // of one field both reach it.

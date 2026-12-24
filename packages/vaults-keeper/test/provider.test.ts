@@ -883,23 +883,46 @@ describe("writes", () => {
 
   test("a name freed in the same write is refused with nothing saved, never lost", async () => {
     const { fake, provider, rw, login } = await world();
-    const before = structuredClone(fake.records.get(login)!.data);
-    const password = { externalFieldId: "f:password", kind: "concealed" } as const;
-    for (const freed of [
-      { ...password, name: "password", remove: true },
-      { ...password, name: "old password", renamed: true, value: "kept" },
+    const record = fake.records.get(login)!;
+    const custom = record.data.custom as Array<Record<string, unknown>>;
+    custom.push({ type: "secret", label: "empty pin", value: [] });
+    const password = (record.data.fields as Array<{ type: string; value: unknown[] }>).find(
+      (field) => field.type === "password",
+    )!;
+    const listed = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === login,
+    )!;
+    const pin = listed.fields.find((field) => field.name === "empty pin")!.externalFieldId;
+    const held = password.value;
+    for (const [externalFieldId, name, value] of [
+      ["f:password", "password", held],
+      ["f:password", "password", []],
+      [pin, "empty pin", held],
     ] as const) {
-      const error = await errorOf(
-        provider.writeItem(ctx(), rw, {
-          externalItemId: login,
-          name: "Test Login",
-          type: "login",
-          websites: [],
-          fields: [freed, { name: "password", kind: "concealed", value: "new" }],
-        }),
-      );
-      expect(error.code).toBe("provider_conflict");
-      expect(fake.records.get(login)!.data).toEqual(before);
+      password.value = [...value];
+      const before = structuredClone(record.data);
+      for (const freed of [
+        { externalFieldId, name, kind: "concealed", remove: true },
+        { externalFieldId, name: "moved", renamed: true, kind: "concealed", value: "kept" },
+      ] as const) {
+        const added = { name, kind: "concealed", value: "new" } as const;
+        for (const fields of [
+          [freed, added],
+          [added, freed],
+        ]) {
+          const error = await errorOf(
+            provider.writeItem(ctx(), rw, {
+              externalItemId: login,
+              name: "Test Login",
+              type: "login",
+              websites: [],
+              fields,
+            }),
+          );
+          expect(error.code).toBe("provider_conflict");
+          expect(fake.records.get(login)!.data).toEqual(before);
+        }
+      }
     }
   });
 

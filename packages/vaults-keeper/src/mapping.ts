@@ -782,7 +782,8 @@ function setEntryValue(
  * Applies a field patch to a fetched record in place. Untouched fields are
  * preserved; custom fields can be removed, standard fields are emptied.
  * A field without an id is new: it fills an empty field of its name, but
- * never changes one that holds a value (that can be another mirrored field).
+ * never changes one that holds a value (that can be another mirrored field) or
+ * that this write also changes or removes by its id.
  */
 export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void {
   const data = recordData(record);
@@ -792,6 +793,7 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   const marker = markerForPatch(data, item);
   const mapped = mapRecord(record).fields;
   const removals: number[] = [];
+  const changedById = new Set(item.fields.map((field) => field.externalFieldId));
   for (const field of item.fields) {
     const standard = standardVaultFieldName(item.type, field.name);
     const target = field.externalFieldId
@@ -813,7 +815,10 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
     }
     const source = target.source;
     if (source.kind === "file") unavailable("Keeper files cannot be changed from here");
-    if (!field.externalFieldId && target.value !== "") {
+    if (
+      !field.externalFieldId &&
+      (target.value !== "" || changedById.has(target.externalFieldId))
+    ) {
       throw new VaultProviderError(
         "provider_conflict",
         `The Keeper record already has a field named "${target.name}"; sync the vault and change that field, or use another name`,
