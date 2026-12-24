@@ -415,6 +415,8 @@ fn a_checkpoint_asked_for_early_starves_no_sooner() {
     let mut rig = Rig::new(2, 5 * GIB);
     rig.at(300);
     assert_eq!(started(&ask(&mut rig)), [], "6 GiB do not fit in 5");
+    let due = rig.host.sandbox(SandboxId(2)).unwrap().checkpoint_due;
+    assert_eq!(due, Some(At::from_duration(EVERY)), "not when asked for");
     assert_eq!(late(&rig.at(1199)), []);
     assert_eq!(rig.create_room(5 * GIB), CreateRoom::Fits);
     let mut told = late(&rig.at(1200));
