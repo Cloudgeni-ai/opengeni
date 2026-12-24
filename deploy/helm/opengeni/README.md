@@ -277,9 +277,3 @@ workloads, and offline renders (`helm template`, client dry runs, Argo CD) canno
 look up, so both render exactly as before; `--dry-run=server` runs the check.
 `test/upgrade-guard.test.ts` covers fresh install, upgrade with and without the
 profile, intentional removal and offline rendering.
-
-## Bundled PostgreSQL restart on upgrade
-
-The first upgrade to a chart with the bundled PostgreSQL's startup probe
-restarts that PostgreSQL once, because its probes changed. Opengeni has a short
-database interruption while it does. An external database is not affected.

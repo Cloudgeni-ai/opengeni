@@ -1442,11 +1442,6 @@ are kept either way. Offline renders (`helm template`, Argo CD) can't look up
 and skip the check, so keep the profile in the Application's value files. See
 the [chart's upgrade guard](../deploy/helm/opengeni/README.md#upgrade-guard).
 
-The first upgrade to a chart with the bundled PostgreSQL's startup probe
-restarts that PostgreSQL once, because its probes changed. Opengeni has no
-database until it is ready again, usually a short interruption. An external
-database is not affected.
-
 Local access (`OPENGENI_PRODUCT_ACCESS_MODE=local`, the chart default) has one
 built-in person, who can start Only me chats in the Local workspace like a
 signed-in person on a managed install. Agents and delegated tokens cannot.

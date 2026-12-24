@@ -608,9 +608,8 @@ If the upgrade fails, Opengeni may be stopped, or running the old or the new
 version; `kubectl -n opengeni get pods` shows what runs. Fix the cause and run the
 command again, or [restore the backup](#restore-the-backup).
 
-An upgrade that changes the bundled PostgreSQL, as the one that adds its
-startup probe does, also restarts it. Opengeni has no database until it is
-ready again, usually a short interruption.
+An upgrade that changes the bundled PostgreSQL also restarts it. Opengeni has no
+database until it is ready again, usually a short interruption.
 
 ### Roll back
 
