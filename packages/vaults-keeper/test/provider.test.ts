@@ -1135,10 +1135,42 @@ describe("writes", () => {
     const same = { ...id, ...website, value: old };
     expect(await save([old], [same], [other])).toEqual({ error: null, websites: [other] });
     expect(await save([old], [same], [])).toEqual({ error: null, websites: [] });
+    // Only the field's last value counts.
+    expect(await save([old], [change, same], [other])).toEqual({ error: null, websites: [other] });
     expect(await save([old], [change], [other])).toEqual({
       error: "provider_conflict",
       websites: [old],
     });
+  });
+
+  test("a URL field with another label changes beside a new website list", async () => {
+    const { fake, provider, rw, login } = await world();
+    const data = fake.records.get(login)!.data;
+    type Entry = { type: string; label?: string; value: unknown[] };
+    (data.custom as Entry[]).push({
+      type: "url",
+      label: "docs",
+      value: ["https://docs.example.test"],
+    });
+    const item = (await provider.listItems(ctx(), rw)).find(
+      (candidate) => candidate.externalItemId === login,
+    )!;
+    const { externalFieldId, name, kind } = item.fields.find((field) => field.name === "docs")!;
+    await provider.writeItem(ctx(), rw, {
+      externalItemId: login,
+      name: item.name,
+      type: item.type,
+      websites: ["https://site.example.test"],
+      fields: [{ externalFieldId, name, kind, value: "https://new-docs.example.test" }],
+    });
+    const urls = [
+      ...(fake.records.get(login)!.data.fields as Entry[]),
+      ...(fake.records.get(login)!.data.custom as Entry[]),
+    ].filter((entry) => entry.type === "url");
+    expect(urls.map(({ label, value }) => [label, value])).toEqual([
+      [undefined, ["https://site.example.test"]],
+      ["docs", ["https://new-docs.example.test"]],
+    ]);
   });
 
   test("two new fields never share one emptied field", async () => {

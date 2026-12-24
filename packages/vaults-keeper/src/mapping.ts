@@ -803,6 +803,13 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   const listed = (url: string) => storableText(url).trim();
   const websitesChanged =
     JSON.stringify(websites.map(listed)) !== JSON.stringify(meta.websites.map(listed));
+  const urlsOf = (entry: KeeperFieldEntry) =>
+    (Array.isArray(entry.value) ? entry.value : [])
+      .filter((url) => typeof url === "string")
+      .map(listed);
+  const urlsBefore = new Map(
+    [...data.fields, ...data.custom].map((entry) => [entry, urlsOf(entry)]),
+  );
   const removals = new Set<number>();
   const filled = new Set<string>();
   // Per field this write names by its id: whether its last change removes it.
@@ -890,18 +897,6 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
       continue;
     }
     setEntryValue(entry, source, field, title);
-    // The website list and a website field are the same places in Keeper. A
-    // new list wins, so it must hold a changed field's new value too.
-    if (entry.type === "url" && websitesChanged) {
-      const value = listed(textValue(field));
-      const changed = value !== listed(target.value ?? "");
-      if (value && changed && !websites.some((url) => listed(url) === value)) {
-        throw new VaultProviderError(
-          "provider_conflict",
-          `The save changes both the item's websites and "${target.name}"; change only one of them`,
-        );
-      }
-    }
   }
   for (const index of [...removals].sort((a, b) => b - a)) data.custom.splice(index, 1);
   setMarker(data, marker);
@@ -910,9 +905,21 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   // An unchanged list leaves the website fields as this write set them.
   if (websitesChanged && JSON.stringify(websites) !== JSON.stringify(current)) {
     const standard = data.fields.find((entry) => entry.type === "url");
-    data.custom = data.custom.filter(
-      (entry) => !(entry.type === "url" && entry.label === "website"),
-    );
+    const isWebsite = (entry: KeeperFieldEntry) =>
+      entry.type === "url" && entry.label === "website";
+    // The new list replaces these fields, so it must hold a value this write
+    // gave one of them.
+    const kept = new Set(websites.map(listed));
+    for (const entry of [...(standard ? [standard] : []), ...data.custom.filter(isWebsite)]) {
+      const before = urlsBefore.get(entry) ?? [];
+      if (urlsOf(entry).some((url) => url && !before.includes(url) && !kept.has(url))) {
+        throw new VaultProviderError(
+          "provider_conflict",
+          "The save changes both the item's websites and a website field; change only one of them",
+        );
+      }
+    }
+    data.custom = data.custom.filter((entry) => !isWebsite(entry));
     const [first, ...rest] = websites;
     if (standard) standard.value = first ? [first] : [];
     else if (first) rest.unshift(first);
