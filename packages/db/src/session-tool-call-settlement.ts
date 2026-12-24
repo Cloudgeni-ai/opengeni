@@ -554,12 +554,8 @@ export async function closePendingSessionToolCallsInTransaction(
       });
     }
   }
-  const orderedResults = [...resolutions].sort(
-    (left, right) =>
-      (left.call.resultRecordedAt?.getTime() ?? Number.MAX_SAFE_INTEGER) -
-      (right.call.resultRecordedAt?.getTime() ?? Number.MAX_SAFE_INTEGER),
-  );
-  for (const resolution of orderedResults) {
+  // Results follow the order of the calls, as after a turn that ran to its end.
+  for (const resolution of resolutions) {
     if (
       !resolution.completeDurablePair &&
       !resolution.activeResult &&

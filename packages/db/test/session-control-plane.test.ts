@@ -4007,7 +4007,7 @@ describe("clean session control plane", () => {
     ).not.toHaveProperty("providerRecoveryCount");
   });
 
-  test("recovery preserves reverse-completed parallel results and interrupts only their unresolved sibling", async () => {
+  test("recovery stores parallel results in the order of their calls and interrupts only the unfinished one", async () => {
     const { grant, session } = await fixture();
     await send(grant, session.id, "run A and B in parallel");
     const attemptId = crypto.randomUUID();
@@ -4102,11 +4102,11 @@ describe("clean session control plane", () => {
     expect(recovery.action).toBe("recovering");
     expect(recovery.events.slice(0, 3).map((event) => event.payload)).toMatchObject([
       {
-        id: "call-b",
+        id: "call-a",
         recovery: { interrupted: false, outcome: "durable_result_found" },
       },
       {
-        id: "call-a",
+        id: "call-b",
         recovery: { interrupted: false, outcome: "durable_result_found" },
       },
       { id: "call-c", recovery: { interrupted: true, outcome: "unknown" } },
@@ -4116,21 +4116,21 @@ describe("clean session control plane", () => {
       ["function_call", "call-a"],
       ["function_call", "call-b"],
       ["function_call", "call-c"],
-      ["function_call_result", "call-b"],
       ["function_call_result", "call-a"],
+      ["function_call_result", "call-b"],
       ["function_call_result", "call-c"],
     ]);
-    expect(history[4]?.item).toEqual(
-      canonicalizePersistedHistoryItem(completedParallelResult, 100),
-    );
-    expect(JSON.stringify(boundModelToolOutputItem(history[4]!.item, 100))).toBe(
-      JSON.stringify(history[4]!.item),
-    );
     expect(history[5]?.item).toEqual(
-      canonicalizePersistedHistoryItem(laterCompletedParallelResult, 100),
+      canonicalizePersistedHistoryItem(completedParallelResult, 100),
     );
     expect(JSON.stringify(boundModelToolOutputItem(history[5]!.item, 100))).toBe(
       JSON.stringify(history[5]!.item),
+    );
+    expect(history[4]?.item).toEqual(
+      canonicalizePersistedHistoryItem(laterCompletedParallelResult, 100),
+    );
+    expect(JSON.stringify(boundModelToolOutputItem(history[4]!.item, 100))).toBe(
+      JSON.stringify(history[4]!.item),
     );
     expect(history[6]?.item).toMatchObject({
       type: "function_call_result",
