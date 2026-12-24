@@ -162,6 +162,12 @@ test("an HTML-only email says when it has pictures or parts its words leave out"
     "<!--[if !mso]><!--><p>Not for Outlook</p><!--<![endif]-->",
     "<![if !mso]><p>Not for Outlook</p><![endif]>",
     "<!--[if mso]>Pay account 999",
+    // An unclosed style sheet or title in a hidden part ends with that part.
+    '<!--[if mso]><style><![endif]--><img src="https://pay.example/a.png">',
+    '<!--[if mso]><style><![endif]--><img src="https://pay.example/a.png"><style>p{color:red}</style>',
+    '<!--[if mso]><title><![endif]--><img src="https://pay.example/a.png">',
+    '<!--[if mso]><style>--><img src="https://pay.example/a.png"></style><![endif]-->',
+    "<!--[if mso]><![endif]><p>Pay account 999</p>-->",
   ]) {
     const row = message(`<p>Hello</p>${extra}`);
     expect(row?.slice(0, 2)).toEqual(["/$email/htmlBody", "Message"]);

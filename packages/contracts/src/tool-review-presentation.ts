@@ -795,7 +795,7 @@ const HTML_CONDITION_START = /<!(?:--)?\s*\[if\b/iy;
 // "<!--[if mso]>" hides what follows from other mail apps. "<![if x]>",
 // "<!--[if x]-->" and "<!--[if x]><!-->" leave it readable to them.
 const HTML_CONDITION = /<!(--)?\s*\[if\b([^\]>]*)\]\s*(?:(-->)|>(<!-->|<!--\s*-->)?)/iy;
-const HTML_CONDITION_END = /<!(?:--)?\s*(?:<!)?\[endif\b/gi;
+const HTML_CONDITION_END = /<!(?:--)?\s*(?:<!)?\[endif\b(\]\s*--!?>)?/gi;
 // Office settings, which no mail app shows.
 const OFFICE_SETTINGS = /<xml(?:\s[^<>]*)?>(?:[^<]|<\/?[a-z]+:[^<>]*>)*<\/xml>/gi;
 
@@ -827,10 +827,13 @@ function htmlBeyondWords(html: string): boolean {
       if (
         inside.length > HTML_READ_LIMIT ||
         /\[if\b/i.test(inside) ||
+        // A hidden part is one comment: it must end where its condition does.
+        (!readable && (!end[1] || /--!?>/.test(inside))) ||
+        htmlBeyondWords(inside) ||
         plainText(inside.replace(OFFICE_SETTINGS, ""), "html").whole
       )
         return true;
-      // Pictures inside are found by reading on from here.
+      index = end.index;
       continue;
     }
     HTML_COMMENT.lastIndex = HTML_BOGUS.lastIndex = HTML_TAG.lastIndex = index;
