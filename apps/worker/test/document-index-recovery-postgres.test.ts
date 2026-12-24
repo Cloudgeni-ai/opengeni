@@ -557,6 +557,22 @@ test("a last attempt ends its own waiting document, never another request's", as
   await taken.finish();
 }, 60_000);
 
+test("a random run id from before a new request is never taken for a place in line", async () => {
+  if (skip()) return;
+  // Random ids are version 4 and have a "b" here a quarter of the time.
+  const random = "3f2a6c10-5d4e-4a7b-b123-0c9d8e7f6a5b";
+  for (const { number, expected } of [
+    { number: 2, expected: { status: "ready", error: null } },
+    { number: 4, expected: couldNotBeRead },
+  ]) {
+    const { input, status } = await queuedDocument();
+    await shared!
+      .admin`UPDATE documents SET indexing_run_id=${random} WHERE id=${input.documentId}`;
+    await attempt(documentActivities().activities, input, number);
+    expect(await status()).toEqual(expected);
+  }
+});
+
 test("a host that can't start another run lets the document wait for its turn", async () => {
   if (skip()) return;
   const taken = await bothPlacesTaken();

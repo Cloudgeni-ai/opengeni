@@ -271,14 +271,14 @@ export async function failUnfinishedDocument(
               or(isNull(runId), ownRead, sql`substr(${runId}::text, 15, 1) = '4'`),
             ),
             // Queued again after this request read it: that is a newer request.
-            // A "b" says another request, or a later run of this one, put it in
-            // line and will read it.
+            // Version 8 with a "b" says another request, or a later run of this
+            // one, put it in line and will read it. A random id is version 4.
             and(
               eq(schema.documents.status, "queued"),
               or(
                 isNull(runId),
                 ownInLine,
-                and(not(ownRead), sql`substr(${runId}::text, 20, 1) <> 'b'`),
+                and(not(ownRead), sql`${runId}::text !~ '^.{14}8.{4}b'`),
               ),
             ),
           ),

@@ -49,13 +49,18 @@ function documentIndexRunId(
 
 /**
  * Written when a round puts its document back in line. The "b" sets it apart
- * from the id of a read, so a queued document tells who will read it next.
+ * from the id of a read, so a queued document tells who will read it next. A
+ * random id can have that "b" too, but never the 8 of version 8.
  */
 function documentInLineRunId(workflowId: string): string {
   const hex = createHash("sha256")
     .update(JSON.stringify([workflowId, "in line"]))
     .digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-b${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+function isInLineRunId(runId: string | null | undefined): boolean {
+  return runId?.[14] === "8" && runId[19] === "b";
 }
 
 export function createDocumentActivities(
@@ -216,7 +221,7 @@ export function createDocumentActivities(
         // A later round, or a newer request, put it in line and will read it.
         if (
           state?.status === "queued" &&
-          state.runId?.[19] === "b" &&
+          isInLineRunId(state.runId) &&
           state.runId !== inLineRunId &&
           state.runId !== inLineForThisRound
         )
