@@ -166,14 +166,17 @@ export function projectSessionRealtimeInitialItems(
   }
   if (continuityEntries.length > 0) {
     const transcript = continuityEntries
-      .map((entry) => `${entry.role === "user" ? "USER" : "ASSISTANT"}: ${entry.text}`)
+      .map(
+        (entry) =>
+          `${entry.role === "user" ? "USER" : "ASSISTANT"}: ${indentedTranscriptText(escapedTranscriptText(entry.text))}`,
+      )
       .join("\n");
     // Developer, not user: a voice provider treats user items as speech it may
     // act on (Codex Live delegates them to the agent), so a user-role prompt
     // was replayed into the chat as if the user had said it.
     trailing.push({
       role: "developer",
-      text: REALTIME_CONTINUITY_PROMPT.replace("{{ recent_voice_transcript }}", transcript),
+      text: REALTIME_CONTINUITY_PROMPT.replace("{{ recent_voice_transcript }}", () => transcript),
     });
   }
   const selected: CodexRealtimeInitialItem[] = [];
@@ -222,8 +225,8 @@ function chatContextItem(
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     const label = `${message.role === "user" ? "USER" : "ASSISTANT"}: `;
-    const text = escapedChatText(message.text);
-    const line = `${label}${indentedChatText(text)}`;
+    const text = escapedTranscriptText(message.text);
+    const line = `${label}${indentedTranscriptText(text)}`;
     const lineBytes = utf8ByteLength(line) + (lines.length > 0 ? 1 : 0);
     if (lineBytes <= remainingBytes) {
       lines.unshift(line);
@@ -236,10 +239,10 @@ function chatContextItem(
       // cut moves earlier until the indented tail fits.
       const budget = remainingBytes - utf8ByteLength(label);
       let tailBytes = budget;
-      let tail = indentedChatText(truncateTextTail(text, tailBytes));
+      let tail = indentedTranscriptText(truncateTextTail(text, tailBytes));
       while (tail && utf8ByteLength(tail) > budget) {
         tailBytes -= utf8ByteLength(tail) - budget;
-        tail = indentedChatText(truncateTextTail(text, tailBytes));
+        tail = indentedTranscriptText(truncateTextTail(text, tailBytes));
       }
       if (tail) lines.unshift(`${label}${tail}`);
     }
@@ -255,15 +258,17 @@ function chatContextItem(
 }
 
 /**
- * Chat text that cannot pose as transcript structure: a tag closing or
- * opening the transcript is escaped, and (once indented) each of its own
+ * Chat or voice text that cannot pose as transcript structure: a tag closing or
+ * opening a transcript is escaped, and (once indented) each of its own
  * lines sits under its message's label.
  */
-function escapedChatText(text: string): string {
-  return text.replaceAll(/\r\n?/g, "\n").replaceAll(/<(\/?chat_transcript)/gi, "&lt;$1");
+function escapedTranscriptText(text: string): string {
+  return text
+    .replaceAll(/\r\n?/g, "\n")
+    .replaceAll(/<(\/?(?:chat|recent_voice)_transcript)/gi, "&lt;$1");
 }
 
-function indentedChatText(text: string): string {
+function indentedTranscriptText(text: string): string {
   return text.replaceAll("\n", "\n  ");
 }
 
