@@ -1,8 +1,10 @@
 /**
  * Source changes that a named failover test must catch. `before` must occur
  * exactly once in its file, and `testName` must start a test's title;
- * `test/subscription-failover-mutations.test.ts` checks both on every change.
+ * `test/subscription-mutations.test.ts` checks both on every change.
  */
+import type { SourceMutation } from "./source-mutation";
+
 const world = "packages/db/src/subscription-core/failover-world.ts";
 const placement = "packages/db/src/subscription-core/failover.ts";
 const eligibility = "packages/subscriptions/src/eligibility.ts";
@@ -10,20 +12,13 @@ const readiness = "packages/db/src/subscription-core/failover-readiness.ts";
 const requests = "packages/db/src/subscription-core/requests.ts";
 export const pg = "packages/db/test/subscription-core-failover-postgres.test.ts";
 export const unit = "packages/db/test/subscription-core-failover.test.ts";
-export type Mutation = {
-  id: string;
-  file: string;
-  before: string;
-  after: string;
-  testName: string;
-  unit?: boolean;
-};
-export const mutations: Mutation[] = [
+export const mutations: SourceMutation[] = [
   {
     id: "ignore-first-insert-serialization",
     file: world,
     before: "if (lockBindings)\n      await tx.execute(sql`select pg_advisory_xact_lock",
     after: "if (false)\n      await tx.execute(sql`select pg_advisory_xact_lock",
+    testFile: pg,
     testName: "D-33 first-insert serialization",
   },
   {
@@ -31,30 +26,31 @@ export const mutations: Mutation[] = [
     file: readiness,
     before: "rows[0]!.known === true",
     after: "rows[0]!.known !== true",
+    testFile: unit,
     testName: "D-46 catalog uncertainty",
-    unit: true,
   },
   {
     id: "ignore-default-off",
     file: world,
     before: 'if (request.crossProviderFailoverEnabled !== true) return { status: "home_only" };',
     after: "",
+    testFile: unit,
     testName: "D-43 disabled failover world",
-    unit: true,
   },
   {
     id: "ignore-attempt-generation",
     file: placement,
     before: "Number(row.execution_generation) === request.executionGeneration",
     after: "true",
+    testFile: unit,
     testName: "D-33 attempt-fence parity",
-    unit: true,
   },
   {
     id: "ignore-kind",
     file: readiness,
     before: "rows[0]!.connection_kind !== subscriptionCoreConnectionKind(provider)",
     after: "false",
+    testFile: pg,
     testName: "D-34 unreadable readiness",
   },
   {
@@ -62,6 +58,7 @@ export const mutations: Mutation[] = [
     file: readiness,
     before: "rows[0]!.blocked === false",
     after: "true",
+    testFile: pg,
     testName: "D-46 rolling uniqueness",
   },
   {
@@ -69,6 +66,7 @@ export const mutations: Mutation[] = [
     file: world,
     before: "(!binding?.onlyThisModel || binding.modelId === model.id)",
     after: "true",
+    testFile: pg,
     testName: "D-46 target pin filters",
   },
   {
@@ -76,6 +74,7 @@ export const mutations: Mutation[] = [
     file: world,
     before: "binding.connectionId === connection.id,",
     after: "true,",
+    testFile: pg,
     testName: "D-46 target pin filters",
   },
   {
@@ -83,6 +82,7 @@ export const mutations: Mutation[] = [
     file: world,
     before: "const frozenRows = unrestricted",
     after: "const frozenRows = true",
+    testFile: pg,
     testName: "D-42/D-51 a frozen carrier without shared capacity",
   },
   {
@@ -90,6 +90,7 @@ export const mutations: Mutation[] = [
     file: eligibility,
     before: 'connection.ownership.kind === "shared" || ownSubscriptionTurnedOn(input, connection)',
     after: "true",
+    testFile: pg,
     testName: "D-53 own subscriptions turned on here",
   },
   {
@@ -97,6 +98,7 @@ export const mutations: Mutation[] = [
     file: world,
     before: "connection.observedModelSlugs!.includes(model.upstreamModelId)",
     after: "true",
+    testFile: pg,
     testName: "D-35 per-model upstream entitlement",
   },
   {
@@ -104,6 +106,7 @@ export const mutations: Mutation[] = [
     file: placement,
     before: "serving.thisTurn &&",
     after: "false &&",
+    testFile: pg,
     testName: "D-36 current-turn serving revision",
   },
   {
@@ -111,6 +114,7 @@ export const mutations: Mutation[] = [
     file: world,
     before: "if (!previous) return home;",
     after: "return home;\n  if (!previous) return home;",
+    testFile: pg,
     testName: "D-36 continuity keeps warm fallback",
   },
   {
@@ -119,6 +123,7 @@ export const mutations: Mutation[] = [
     before:
       'return existing.live ? { kind: "lease_busy", leasedUntil: existing.leasedUntil } : null;',
     after: "return null;",
+    testFile: pg,
     testName: "D-33 older foreign lease",
   },
   {
@@ -126,6 +131,7 @@ export const mutations: Mutation[] = [
     file: placement,
     before: "return deadlines.length ? new Date(Math.min(...deadlines)) : null;",
     after: "return null;",
+    testFile: pg,
     testName: "D-41 reports earliest reset",
   },
   {
@@ -133,6 +139,7 @@ export const mutations: Mutation[] = [
     file: placement,
     before: "(seen.lastModelCallAt?.getTime() ?? 0) === decided.lastModelCallAt",
     after: "true",
+    testFile: pg,
     testName: "D-33 parity copies preserve",
   },
   {
@@ -140,6 +147,7 @@ export const mutations: Mutation[] = [
     file: world,
     before: "type = 'session.context.cleared'",
     after: "type = 'session.context.never'",
+    testFile: pg,
     testName: "D-33 parity copies preserve",
   },
   {
@@ -147,6 +155,7 @@ export const mutations: Mutation[] = [
     file: requests,
     before: "and request.provider = ${providerId} and attempt.state = 'closed'",
     after: "and attempt.state = 'closed'",
+    testFile: pg,
     testName: "D-38 unresolved source requests",
   },
   {
@@ -159,16 +168,7 @@ export const mutations: Mutation[] = [
   const anchor = "AND prior.provider = NEW.provider AND attempt.state = 'closed'";
   if (mutatedRoutine!.definition.split(anchor).length !== 2) throw new Error('SQL mutation anchor drift');
   await shared.admin.unsafe(mutatedRoutine!.definition.replace(anchor, "AND attempt.state = 'closed'"));`,
+    testFile: pg,
     testName: "D-38 unresolved source requests",
   },
 ];
-
-/** What makes a mutation test nothing, or null when it is sound. */
-export async function mutationDrift(mutation: Mutation): Promise<string | null> {
-  const found = (await Bun.file(mutation.file).text()).split(mutation.before).length - 1;
-  if (found !== 1) return `its text occurs ${found} times in ${mutation.file}`;
-  const tests = mutation.unit ? unit : pg;
-  return (await Bun.file(tests).text()).includes(`test("${mutation.testName}`)
-    ? null
-    : `no test "${mutation.testName}" in ${tests}`;
-}

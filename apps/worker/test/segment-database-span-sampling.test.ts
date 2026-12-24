@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { sampleSegmentDatabaseSpans } from "../src/activities/agent-turn/run";
+import { sampleSegmentDatabaseSpans } from "../src/activities/agent-turn/segment";
 
 describe("segment database span sampling", () => {
   test("is deterministic per attempt and samples a small share of attempts", () => {

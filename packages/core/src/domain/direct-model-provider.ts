@@ -442,19 +442,6 @@ export async function verifyOrganizationDirectModel(
   return await verifyDirectModelAccess(config.data, credential, fetchImpl, kind);
 }
 
-/** The organization Azure OpenAI form of {@link verifyOrganizationDirectModel}. */
-export async function verifyOrganizationAzureOpenAIDeployment(
-  input: { endpoint: string; deployment: string },
-  credential: DirectModelAccessCredential,
-  fetchImpl: typeof fetch = fetch,
-): Promise<void> {
-  await verifyOrganizationDirectModel(
-    { provider: "azure_openai", model: input.deployment, endpoint: input.endpoint },
-    credential,
-    fetchImpl,
-  );
-}
-
 /**
  * Sign in once as an organization Azure OpenAI connection's Microsoft Entra
  * identity, for a setup check: the organization's own app, or the

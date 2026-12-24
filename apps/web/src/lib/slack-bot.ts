@@ -49,14 +49,6 @@ export function openGeniSlackBotConnections(
   return connections.filter((connection) => openGeniSlackBotUiMetadata(connection) !== null);
 }
 
-export function activeOpenGeniSlackBotConnections(
-  connections: ConnectionMetadata[],
-): ConnectionMetadata[] {
-  return openGeniSlackBotConnections(connections).filter(
-    (connection) => connection.status === "active",
-  );
-}
-
 /** Prefer a usable install over a newer revoked row when choosing a reinstall target. */
 export function preferredOpenGeniSlackBotConnection(
   connections: ConnectionMetadata[],
@@ -65,20 +57,6 @@ export function preferredOpenGeniSlackBotConnection(
   return (
     botConnections.find((connection) => connection.status === "active") ?? botConnections[0] ?? null
   );
-}
-
-/**
- * Name for one bot install: the Slack workspace it posts into. The connection
- * uuid used to be appended here to keep two installs apart, but a uuid names
- * nothing a reader recognizes. Disambiguation belongs to
- * `openGeniSlackBotConnectionOptions`, which can see the whole candidate list
- * and add only as much as it takes.
- */
-export function openGeniSlackBotConnectionLabel(connection: ConnectionMetadata): string | null {
-  const metadata = openGeniSlackBotUiMetadata(connection);
-  return metadata
-    ? `${metadata.slackTeamName} · ${metadata.botDisplayName.replace("OpenGeni", "Opengeni")}`
-    : null;
 }
 
 export type OpenGeniSlackBotConnectionOption = {
@@ -119,8 +97,9 @@ export function openGeniSlackBotConnectionOptions(
     const metadata = openGeniSlackBotUiMetadata(connection);
     return metadata ? [{ connection, metadata }] : [];
   });
+  // Installs saved before the brand change keep their old name; show today's.
   const named = (row: (typeof rows)[number]) =>
-    `${row.metadata.slackTeamName} · ${row.metadata.botDisplayName}`;
+    `${row.metadata.slackTeamName} · ${row.metadata.botDisplayName.replace("OpenGeni", "Opengeni")}`;
   const withTeamId = (row: (typeof rows)[number]) => `${named(row)} · ${row.metadata.slackTeamId}`;
   const byName = tally(rows, named);
   const byTeamId = tally(rows, withTeamId);
@@ -136,12 +115,4 @@ export function openGeniSlackBotConnectionOptions(
       label: `${withTeamId(row)} · installed ${formatTimestamp(row.connection.createdAt)}`,
     };
   });
-}
-
-/** Reinstall the exact selected principal unless the user explicitly asks for another install. */
-export function openGeniSlackBotInstallInput(
-  reinstallTarget: ConnectionMetadata | null,
-  createNewConnection: boolean,
-): { connectionId?: string } {
-  return !createNewConnection && reinstallTarget ? { connectionId: reinstallTarget.id } : {};
 }

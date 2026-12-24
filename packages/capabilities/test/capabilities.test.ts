@@ -11,7 +11,6 @@ import {
   compileGraphqlRevision,
   compileOpenApiRevision,
   directIntegrationTransport,
-  extractMcpToolManifest,
   filterOpenApiDocumentForDefinition,
   genericPathScopeOperations,
   googleDiscoveryToOpenApi,
@@ -492,21 +491,5 @@ describe("provider adapters and MCP manifest", () => {
       id: "microsoft",
       domain: "graph.microsoft.com",
     });
-  });
-
-  test("projects malformed MCP entries out and deterministically resolves name collisions", () => {
-    expect(
-      extractMcpToolManifest({
-        tools: [
-          { name: "List Files", description: "First", inputSchema: { type: "object" } },
-          { name: "list-files", description: "Second" },
-          { name: "" },
-          null,
-        ],
-      }).tools,
-    ).toEqual([
-      expect.objectContaining({ toolId: "list_files", toolName: "List Files" }),
-      expect.objectContaining({ toolId: "list_files_2", toolName: "list-files" }),
-    ]);
   });
 });
