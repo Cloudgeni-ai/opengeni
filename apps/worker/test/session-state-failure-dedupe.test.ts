@@ -456,6 +456,7 @@ describe("failSessionAttempt child-terminal identity", () => {
 
   test("parks exact rejected admission without retry wakes or terminal input settlement", async () => {
     const block = mock(async () => ({ action: "blocked" as const, events: [] }));
+    const handOver = mock(async () => null);
     const wake = mock(async () => undefined);
     const terminal = mock(async () => ({ action: "failed" as const, events: [], turnId: null }));
     const activities = createSessionStateActivities(
@@ -467,6 +468,7 @@ describe("failSessionAttempt child-terminal identity", () => {
         blockSessionWorkBeforeAttemptClaim: block,
         enqueueSessionWorkflowWake: wake as any,
         failSessionWorkBeforeAttemptClaim: terminal,
+        handOverCurrentWaitToSteer: handOver,
         publishDurableSessionEvents: mock(async () => undefined),
       },
     );
@@ -494,6 +496,8 @@ describe("failSessionAttempt child-terminal identity", () => {
       sqlState: "42501",
       turnIds: ["turn-refused"],
     });
+    // Whatever waits for the refused turn is asked for, and here nothing does.
+    expect(handOver).toHaveBeenCalledTimes(1);
     expect(wake).not.toHaveBeenCalled();
     expect(terminal).not.toHaveBeenCalled();
   });

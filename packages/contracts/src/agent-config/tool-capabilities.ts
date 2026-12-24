@@ -65,6 +65,8 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   inbox_tidy: "notifications",
   // Ringing the person's phone for a live voice call.
   call_user: "notifications",
+  // What the agent needs the person for, in their decision stack.
+  decision_card: "notifications",
   command_wait: "sandbox",
   command_read: "sandbox",
 

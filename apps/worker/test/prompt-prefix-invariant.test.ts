@@ -74,6 +74,8 @@ import {
 import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
 import { registerSiteDataTools } from "../../api/src/mcp/site-data-tools";
 import { registerSiteSqlTools } from "../../api/src/mcp/site-sql-tools";
+import { registerScheduledTaskTools } from "../../api/src/mcp/scheduled-task-tools";
+import { registerDecisionCardTool } from "../../api/src/mcp/decision-card-tool";
 import beforeAudiencesDefinitions from "./fixtures/app-data-tools-before-audiences.json";
 
 /**
@@ -161,7 +163,7 @@ function secretDeleteDefinition(): Promise<Record<string, unknown>> {
 }
 
 /**
- * The configs the API registers its Site Data and Site SQL tools with, read
+ * The configs the API registers its Site Data, Site SQL and decision card tools with, read
  * from its own registration functions (nothing is served or called).
  */
 function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]> {
@@ -177,7 +179,58 @@ function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]>
   const deps = { settings: testSettings() } as never;
   registerSiteDataTools(server, deps, grant, async () => {}, json);
   registerSiteSqlTools(server, deps, grant, async () => {}, json);
+  registerDecisionCardTool({
+    server,
+    deps,
+    grant,
+    sessionId: "",
+    authorize: async () => {},
+    attempt: () => ({}) as never,
+    json,
+  });
   return configs;
+}
+
+/** The configs the API registers its automation tools with, as a chat's agent gets them. */
+function scheduleToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]> {
+  const configs = new Map<string, Parameters<McpServer["registerTool"]>[1]>();
+  registerScheduledTaskTools(
+    {
+      registerTool: (name: string, config: Parameters<McpServer["registerTool"]>[1]) =>
+        configs.set(name, config),
+      holdsSelectableTool: () => true,
+    } as never,
+    { settings: testSettings() } as never,
+    {} as never,
+    {} as never,
+    () => true,
+    "33333333-3333-4333-8333-333333333333",
+    (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] }),
+  );
+  return configs;
+}
+
+/** How the schedule tools describe the choice this release adds to overlapPolicy. */
+const INTERRUPT_CHOICE = "interrupt: like steer, but whoever started the busy turn";
+const SCHEDULE_TOOLS_WITH_INTERRUPT = [
+  "opengeni__scheduled_tasks_create",
+  "opengeni__scheduled_tasks_update",
+];
+
+/** An automation tool as the release before overlapPolicy interrupt listed it. */
+function beforeInterrupt<T extends { parameters?: unknown }>(tool: T): T {
+  const parameters = structuredClone(tool.parameters) as {
+    properties: { overlapPolicy: { enum: string[]; description: string } };
+  };
+  const { overlapPolicy } = parameters.properties;
+  expect(overlapPolicy.enum.at(-1)).toBe("interrupt");
+  expect(overlapPolicy.description).toContain(INTERRUPT_CHOICE);
+  overlapPolicy.enum = overlapPolicy.enum.slice(0, -1);
+  overlapPolicy.description = overlapPolicy.description.replace(
+    /interrupt: .*?instead\. (?=buffer_one)/u,
+    "",
+  );
+  return { ...tool, parameters };
 }
 
 /** A tool's definition as this release's API registers it and the model gets it. */
@@ -1528,6 +1581,102 @@ for (const wire of WIRES) {
       expect(audienceLoad).toContain("app_data_set_audience");
       expect(audienceLoad).toContain("widening to app only while the target is empty");
     }, 60_000);
+    test("automations that interrupt: a chat whose tools are listed repeats its prefix across the release", async () => {
+      // One more value for a field they have only widens the tools, so the
+      // epoch keeps sending what the release before sent.
+      const listed = { lazyToolSearch: false, firstPartyToolConfigs: scheduleToolConfigs() };
+      const [key, epoch] = await epochFor(wire, listed);
+      const stored = JSON.parse(epoch.tools) as PromptEpochTool[];
+      const earlier = stored.map((tool) =>
+        SCHEDULE_TOOLS_WITH_INTERRUPT.includes(tool.name) ? beforeInterrupt(tool) : tool,
+      );
+      // No other tool carries it.
+      expect(JSON.stringify(earlier)).not.toContain(INTERRUPT_CHOICE);
+      const chat = prefixChat(wire, {
+        ...listed,
+        epochs: new Map([[key, { ...epoch, tools: JSON.stringify(earlier) }]]),
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("tasks-list-1", "scheduled_tasks_list", '{"tasks":[]}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      for (const name of SCHEDULE_TOOLS_WITH_INTERRUPT) {
+        expect(sentTool(first!, name)).toBeDefined();
+        expect(sentTool(first!, name)).not.toContain(INTERRUPT_CHOICE);
+      }
+      // The next epoch, after compaction, lists the choice.
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      for (const name of SCHEDULE_TOOLS_WITH_INTERRUPT)
+        expect(sentTool(chat.requests.at(-1)!, name)).toContain(INTERRUPT_CHOICE);
+    }, 60_000);
+    test("automations that interrupt: with tool search, tools loaded before the release replay as loaded", async () => {
+      const configs = scheduleToolConfigs();
+      const now = (name: string) => firstPartyDefinition(name, configs.get(name)!);
+      const chat = prefixChat(wire, { firstPartyToolConfigs: configs });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-create-before", [
+        beforeInterrupt(await now("scheduled_tasks_create")),
+      ]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-update-now", [await now("scheduled_tasks_update")]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const requests = chat.requests;
+      for (let at = 1; at < requests.length; at++)
+        expect(prefixBreaks(requests[at - 1]!, requests[at]!)).toEqual([]);
+      const [first, before, loaded] = requests;
+      expect(first!.prefix.tools.join("\n")).not.toContain(INTERRUPT_CHOICE);
+      expect(before!.prefix.items.join("\n")).not.toContain(INTERRUPT_CHOICE);
+      expect(loaded!.prefix.items.slice(before!.prefix.items.length).join("\n")).toContain(
+        INTERRUPT_CHOICE,
+      );
+    }, 60_000);
+    test("decision cards: a workspace that turns them on appends one tool, and without it nothing changes", async () => {
+      const without = DEFAULT_FIRST_PARTY_MCP_TOOLS.filter((name) => name !== "decision_card");
+      const [key, epoch] = await epochFor(wire, listedAppTools(without));
+      const start = { ...listedAppTools(without), epochs: new Map([[key, epoch]]) };
+      const off = prefixChat(wire, start);
+      await off.turn(INITIAL_STATE, MESSAGE);
+      const before = off.requests[0]!;
+      expect(before.prefix.tools.map(sentToolName).join(" ")).not.toContain("decision_card");
+      const chat = prefixChat(wire, {
+        ...listedAppTools("workspace_default"),
+        epochs: new Map([[key, epoch]]),
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("card-1", "decision_card", '{"ok":true,"cardId":"c1","position":1}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(before, first!)).toEqual([
+        `tools changed at position ${before.prefix.tools.length}; added opengeni__decision_card`,
+      ]);
+      expect(first!.prefix.tools.slice(0, -1)).toEqual(before.prefix.tools);
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+    }, 60_000);
+    test("decision cards: with tool search the tool reaches a chat only when loaded, after delivered items", async () => {
+      const chat = prefixChat(wire, {
+        firstPartyToolConfigs: apiToolConfigs(),
+        firstPartyMcpTools: "workspace_default",
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(sentTool(chat.requests[0]!, "opengeni__decision_card")).toBeUndefined();
+      chat.addToolLoad("load-decision-card", [await apiToolDefinition("decision_card")]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("card-1", "decision_card", '{"ok":true,"cardId":"c1","position":1}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const requests = chat.requests;
+      for (let at = 1; at < requests.length; at++) {
+        expect(prefixBreaks(requests[at - 1]!, requests[at]!)).toEqual([]);
+        expect(requests[at]!.prefix.tools).toEqual(requests[0]!.prefix.tools);
+      }
+      expect(
+        requests[1]!.prefix.items.slice(requests[0]!.prefix.items.length).join("\n"),
+      ).toContain("decision_card");
+    }, 60_000);
     test("file transfer progress and failure results append after delivered items", async () => {
       // Each result is built from the texts the tools really send.
       const results: [string, string, string][] = [
@@ -1685,6 +1834,37 @@ for (const wire of WIRES) {
       chat.compact();
       await chat.turn(INITIAL_STATE, MESSAGE);
       expect(offersRequestKind(chat.requests.at(-1)!)).toBe(true);
+    }, 60_000);
+    test("a release that adds an optional argument to a tool keeps a live chat's listed tool until its next epoch", async () => {
+      // The previous release's browser_debug: this one's without one argument.
+      const added = "limit";
+      const [key, epoch] = await renderedEpoch(wire);
+      const tools = JSON.parse(epoch.tools) as PromptEpochTool[];
+      const at = tools.findIndex((tool) => tool.name === BROWSER_DEBUG);
+      const parameters = structuredClone(tools[at]!.parameters) as {
+        properties: Record<string, unknown>;
+        required?: string[];
+      };
+      expect(parameters.required ?? []).not.toContain(added);
+      expect(parameters.properties).toHaveProperty(added);
+      delete parameters.properties[added];
+      tools[at] = { ...tools[at]!, description: "Read what one browser tab reported.", parameters };
+      const earlier = new Map([[key, { ...epoch, tools: JSON.stringify(tools) }]]);
+      const chat = prefixChat(wire, { ...LISTED_INTERACTION_TOOLS, epochs: earlier });
+      const offersArgument = (request: CapturedRequest) =>
+        request.prefix.tools
+          .find((entry) => entry.includes(BROWSER_DEBUG))!
+          .includes(`"${added}":{`);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("call-debug-1", BROWSER_DEBUG, '{"entries":[]}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect([first!, second!].map(offersArgument)).toEqual([false, false]);
+      expect(JSON.parse(earlier.get(key)!.tools)[at]).toEqual(tools[at]);
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(offersArgument(chat.requests.at(-1)!)).toBe(true);
     }, 60_000);
     test("browser_debug loaded before its request kind replays as it was loaded", async () => {
       // With lazy tool search the definition reaches the model in history,

@@ -234,6 +234,7 @@ export async function claimSessionWorkForAttempt(
           before: earlierMessages,
           batch: queuedBatch,
           withdrawn: withdrawnMessages,
+          interruptingRunUpdateId,
         } = await selectQueuedSessionClaimBatch(tx, session);
         triedTurnIds = queuedBatch.map((turn) => turn.id);
         const queuedTurnRow = queuedBatch.at(-1);
@@ -258,6 +259,7 @@ export async function claimSessionWorkForAttempt(
           return await claimMachineInputTurn(scope, {
             earlierMessages,
             withdrawnMessages,
+            interruptingRunUpdateId,
           });
         }
         return await claimQueuedTurn(scope, {

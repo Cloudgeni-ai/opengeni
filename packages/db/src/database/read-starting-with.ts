@@ -1,4 +1,5 @@
 import { sent } from "../sent-together";
+import type { PlanFamily } from "../plan-affinity";
 import type { Database } from "./client";
 import { type RlsContext, withRlsContext, withWorkspaceRls } from "./rls-context";
 
@@ -16,11 +17,14 @@ export async function readStartingWith<First, T>(
   context: RlsContext | { accountId: null; workspaceId: string },
   first: (db: Database) => PromiseLike<First>,
   then: (db: Database, first: First) => T | Promise<T>,
+  /** For the read alone in its transaction (see plan-affinity.ts). */
+  planFamily?: PlanFamily,
 ): Promise<T> {
   let asked: Promise<First> | undefined;
   const read = async (scoped: Database) => await then(scoped, await (asked ?? sent(first(scoped))));
   const config = {
     sharedRead: true,
+    ...(planFamily ? { planFamily } : {}),
     sendFirst: (opening: Database) => {
       asked = sent(first(opening));
     },

@@ -104,6 +104,10 @@ export async function updateWorkspaceVideoGenerationPolicy(
     defaultModelId: string | null;
   },
 ): Promise<VideoGenerationPolicyValue> {
+  // No stored policy can be at a revision that has no successor.
+  if (!Number.isSafeInteger(input.expectedRevision + 1)) {
+    throw new VideoGenerationConflictError("Video generation policy changed");
+  }
   const requested = VideoGenerationPolicy.parse({
     schemaVersion: 1,
     revision: input.expectedRevision + 1,

@@ -738,15 +738,18 @@ export async function withRlsScope<T>(
   // names it and one that does not can share; one that names another account
   // than the workspace's must not, and gets its answer alone.
   const shared = scope.workspaceId ? { ...scope, accountId: null } : scope;
+  // One transaction serves many reads here, so none of them chooses how it
+  // plans; a read alone in its transaction still does.
+  const { planFamily: _family, ...sharedConfig } = transactionConfig;
   return await shareRead<T, AppliedRlsScope["context"]>({
     db,
-    scopeKey: JSON.stringify([rlsScopeValues(shared), scope.locks, transactionConfig]),
+    scopeKey: JSON.stringify([rlsScopeValues(shared), scope.locks, sharedConfig]),
     fits: (context) => scope.accountId === null || scope.accountId === context.accountId,
     read: fn,
     sendFirst: transactionConfig.sendFirst,
     open: (body, sendFirst) =>
       withOwnRlsScope(db, shared, body, {
-        ...transactionConfig,
+        ...sharedConfig,
         accessMode: "read only",
         sendFirst,
       }),

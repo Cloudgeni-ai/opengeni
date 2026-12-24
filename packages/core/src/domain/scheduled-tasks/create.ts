@@ -106,6 +106,7 @@ import {
   trimmedScheduledTaskName,
   withScheduledTaskPins,
 } from "./pins";
+import { requireScheduledTaskMaySteerAnyTurn } from "./steers-any-turn";
 import { triggerBringsRepository } from "./repository-sources";
 import { scheduledTaskTemporalScheduleId } from "./schedule-sync";
 import {
@@ -486,6 +487,22 @@ export async function createValidatedScheduledTask(input: {
     action.kind === "agent_turn" && !workspaceRun
       ? (await scheduledTaskViewerForGrant(input.db, input.grant, input.settings)).subjectId
       : null;
+  const steersAnyTurn = "steersAnyTurn" in input.payload && input.payload.steersAnyTurn === true;
+  if (steersAnyTurn)
+    await requireScheduledTaskMaySteerAnyTurn({
+      db: input.db,
+      sessionAuthorization: input.sessionAuthorization,
+      authorizationSurface: input.authorizationSurface,
+      grant: input.grant,
+      overlapPolicy: input.payload.overlapPolicy,
+      runMode: input.payload.runMode,
+      sessionId: target?.id ?? null,
+      identity: {
+        ownerSubjectId: workspaceRun ? null : (ownerSubjectId ?? input.grant.subjectId),
+        createdBySubjectId: null,
+        creatorPermissions: creatorPolicy?.firstPartyMcpPermissions ?? null,
+      },
+    });
   if (input.payload.runMode !== "existing_session")
     await assertScheduledModelServesRuns({
       db: input.db,
@@ -597,6 +614,7 @@ export async function createValidatedScheduledTask(input: {
         rigId,
         metadata: input.payload.metadata,
         ...(creatorLocked ? { creatorLocked } : {}),
+        ...(steersAnyTurn ? { steersAnyTurn } : {}),
         ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
       });
       // createScheduledTask commits the schedule's registration entry with

@@ -49,9 +49,15 @@ export function gitCredentialTokenWriterCommandLines(
     const provider = binding.provider;
     const stagedPath = stagedByBindingHash.get(hash);
     const lines = [
-      stagedPath
-        ? `write_git_binding_token_file ${shellQuote(hash)} ${shellQuote(stagedPath)}`
-        : `write_git_binding_token ${shellQuote(hash)} "\${${seedEnv}:-}"`,
+      binding.unavailable
+        ? // No credential in this turn: leave the reason for the credential
+          // helper and the CLI wrappers, after dropping an earlier turn's
+          // pass: a reason that can't be written fails the step without one.
+          // They read the reason only without a pass, so a later pass wins.
+          `token_file="$git_session_dir/${hash}-token"; rm -f "$token_file"; printf '%s\\n' ${shellQuote(binding.unavailable)} > "$token_file.tmp.$$"; mv -f "$token_file.tmp.$$" "$token_file-missing"`
+        : stagedPath
+          ? `write_git_binding_token_file ${shellQuote(hash)} ${shellQuote(stagedPath)}`
+          : `write_git_binding_token ${shellQuote(hash)} "\${${seedEnv}:-}"`,
     ];
     if (count === 1 && binding.transport?.kind !== "http_broker") {
       lines.push(`write_git_provider_token ${shellQuote(provider)} "\${${seedEnv}:-}"`);
@@ -76,16 +82,22 @@ export function gitCredentialTokenWriterCommandLines(
     // Binding tokens (and broker passes) belong to one chat: they go to the
     // chat's own directory, so chats sharing the box never overwrite them.
     ...GIT_SESSION_DIRECTORY_LINES,
-    "write_git_binding_token() {",
-    '  binding_hash="$1"',
-    '  token="$2"',
-    '  [ -n "$token" ] || return 0',
-    '  credential_dir="$git_session_dir"',
-    '  mkdir -p "$credential_dir"',
-    '  token_file="$credential_dir/$binding_hash-token"',
-    '  printf \'%s\' "$token" > "$token_file.tmp.$$"',
-    '  mv -f "$token_file.tmp.$$" "$token_file"',
-    "}",
+    // Only when a token comes by environment: the setup program has to stay
+    // small enough for one command (REPOSITORY_SETUP_SELF_INSTALL_MAX_BYTES).
+    ...(bindingWrites.some((line) => line.startsWith("write_git_binding_token "))
+      ? [
+          "write_git_binding_token() {",
+          '  binding_hash="$1"',
+          '  token="$2"',
+          '  [ -n "$token" ] || return 0',
+          '  credential_dir="$git_session_dir"',
+          '  mkdir -p "$credential_dir"',
+          '  token_file="$credential_dir/$binding_hash-token"',
+          '  printf \'%s\' "$token" > "$token_file.tmp.$$"',
+          '  mv -f "$token_file.tmp.$$" "$token_file"',
+          "}",
+        ]
+      : []),
     "write_git_binding_token_file() {",
     '  binding_hash="$1"',
     '  seed_file="$2"',

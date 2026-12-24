@@ -16,6 +16,7 @@ import {
   MEETING_SUMMARY_RECORDING_METADATA_KEY,
   MEETING_SUMMARY_SUBJECT_ID,
 } from "../recordings/meeting-summary";
+import { type PrivateSubjectId, ownPrivateSubject } from "../private-subject";
 import type { LaterAnswers } from "../sent-together";
 import type { TurnAttemptEventFenceResult } from "../session-attempt-fence";
 import {
@@ -118,10 +119,19 @@ export async function scheduledTaskMutationOwnerMatches(
 }
 
 /**
- * The person a request reads schedules as: the human caller, or the human an
- * exact agent attempt acts for. Null for keys and services, which own no
- * Only me schedules.
+ * Who a request about something with an audience comes from. `subjectId` is
+ * the person: the human caller, or the human an agent attempt acts for; what
+ * they own, may change and are limited to follows them. `privateSubject` is
+ * whose Only me things the request may read: the same person, or null once an
+ * agent goes on after they left. Both are null for keys and services, which
+ * own nothing Only me.
  */
+export type AudienceSubjects = {
+  subjectId: string | null;
+  privateSubject: PrivateSubjectId | null;
+};
+
+/** {@link AudienceSubjects} of a request, proven for an exact agent attempt. */
 export async function scheduledTaskViewerSubject(
   db: Database,
   input: {
@@ -130,13 +140,20 @@ export async function scheduledTaskViewerSubject(
     createdByContext?: TurnInitiatorContext;
     createdByActor?: AgentSessionCreationActor | null;
   },
-): Promise<string | null> {
+): Promise<AudienceSubjects> {
   return withWorkspaceRls(db, input.workspaceId, async (tx) => {
-    const actor = await frozenSessionCreatorForInsert(tx, input);
+    const actor = await frozenSessionCreatorForInsert(tx, input, { privateSubject: true });
     const subject =
       actor.initiatingHumanSubjectId ??
       (actor.initiator.kind === "subject" ? actor.initiator.subjectId : null);
-    return subject && !subject.startsWith("api_key:") ? subject : null;
+    if (!subject || subject.startsWith("api_key:"))
+      return { subjectId: null, privateSubject: null };
+    return {
+      subjectId: subject,
+      privateSubject: input.createdByActor
+        ? (actor.privateSubject ?? null)
+        : ownPrivateSubject(subject),
+    };
   });
 }
 

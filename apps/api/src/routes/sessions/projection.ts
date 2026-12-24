@@ -3,7 +3,7 @@ import {
   type ApiRouteDeps,
   hasPermission,
   resolveSessionToolPolicy,
-  scheduledTaskViewerSubjectForGrant,
+  privateSubjectForGrant,
   sessionWithEffectiveToolPolicy,
   workspaceSessionEffectiveToolsContext,
   workspaceSessionToolPolicyContext,
@@ -48,7 +48,7 @@ export async function sessionScheduleTargetsForGrant(
     return NO_SESSION_SCHEDULE_TARGETS;
   }
   return await sessionScheduleTargets(db, workspaceId, sessionIds, {
-    viewer: async () => await scheduledTaskViewerSubjectForGrant(db, grant),
+    viewer: async () => await privateSubjectForGrant(db, grant),
   });
 }
 

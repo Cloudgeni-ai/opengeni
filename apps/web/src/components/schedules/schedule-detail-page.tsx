@@ -959,7 +959,9 @@ function Setup({
         </DetailFact>
       ) : null}
       {task.runMode !== "new_session_per_run" ? (
-        <DetailFact label="If still running">{IF_STILL_RUNNING[task.overlapPolicy]}</DetailFact>
+        <DetailFact label="If still running">
+          {task.steersAnyTurn ? "Interrupt the chat" : IF_STILL_RUNNING[task.overlapPolicy]}
+        </DetailFact>
       ) : null}
       {repositories.length > 0 ? (
         <DetailFact label={repositories.length === 1 ? "Repository" : "Repositories"}>
@@ -1102,6 +1104,13 @@ function durationLabel(run: ScheduledTaskRun): string | null {
   return formatElapsedSeconds(seconds);
 }
 
+/** Why a run that should interrupt its chat waited instead; short, since a phone's row is one line. */
+const WAITED_IN_CHAT: Partial<Record<NonNullable<ScheduledTaskRun["steerOutcome"]>, string>> = {
+  waits_no_access: "Didn't interrupt: no access to the chat.",
+  waits_personal_machine: "Didn't interrupt a personal computer.",
+  waits_own_event: "Didn't interrupt: the chat's own event.",
+};
+
 function runOutcome(run: ScheduledTaskRun): string | undefined {
   const accessFailures = scheduledTaskAccessFailuresText(run.accessFailures);
   if (run.error?.trim()) {
@@ -1110,6 +1119,8 @@ function runOutcome(run: ScheduledTaskRun): string | undefined {
   }
   if (accessFailures) return accessFailures;
   if (run.status === "skipped") return "Skipped because the previous run was still working.";
+  const waited = run.steerOutcome ? WAITED_IN_CHAT[run.steerOutcome] : undefined;
+  if (waited) return waited;
   if (run.status === "queued") return "Waiting to start.";
   return undefined;
 }

@@ -557,6 +557,7 @@ export {
   absorbPendingTurnAdditions,
   hasPendingSteerAfterContextCompaction,
 } from "./turn-additions";
+export { readRunningTurnSignals, type RunningTurnSignals } from "./running-turn-signals";
 export {
   CONSUMED_CHILD_ANSWERS_METADATA_KEY,
   CODEMODE_CHILD_ANSWER_READS_METADATA_KEY,

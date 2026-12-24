@@ -89,6 +89,8 @@ const buildScheduledTaskUpdateToolInput = (events: boolean) =>
         connectionAuthorities: true,
         pinnedAccounts: true,
         pinnedAccountsRequired: true,
+        // Agents choose overlapPolicy interrupt.
+        steersAnyTurn: true,
         ...(events ? {} : { events: true as const }),
       })
       .strict(),
@@ -156,6 +158,8 @@ export function scheduledTaskUpdateChangesState(
   }
   if (update.runMode !== undefined && update.runMode !== task.runMode) return true;
   if (update.overlapPolicy !== undefined && update.overlapPolicy !== task.overlapPolicy)
+    return true;
+  if (update.steersAnyTurn !== undefined && update.steersAnyTurn !== (task.steersAnyTurn === true))
     return true;
   if (
     update.agentConfig !== undefined &&

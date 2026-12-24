@@ -7,6 +7,7 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { SandboxChannelAService, type ChannelASession } from "@opengeni/runtime/sandbox";
 import { synchronousNativeOutputFixture } from "../../runtime/test/synchronous-output-fixture";
@@ -93,6 +94,7 @@ test("API-direct synchronous and nested commands retain exact custody without fa
   }
   const leaseEpoch = committed.lease.leaseEpoch;
 
+  const bus = new MemoryEventBus();
   const stdinPolls = new Map<number, number>();
   const commandOutputs = new Map<number, ReturnType<typeof synchronousNativeOutputFixture>>();
   const outputReceipts = new Map<unknown, ReturnType<typeof synchronousNativeOutputFixture>>();
@@ -144,6 +146,12 @@ test("API-direct synchronous and nested commands retain exact custody without fa
       const command = (args as { cmd?: string }).cmd ?? "";
       if (command === "ordinary foreground") {
         return outputReceipt("started", "", null, 82);
+      }
+      if (command === "outlived by its sandbox") {
+        return outputReceipt("started", "", null, 84);
+      }
+      if (command === "after the sandbox is gone") {
+        throw Object.assign(new Error("sandbox not found"), { code: "SANDBOX_NOT_FOUND" });
       }
       // The transfer job: its launch prints the marker and becomes the job,
       // which keeps running after the launch yields.
@@ -211,7 +219,7 @@ test("API-direct synchronous and nested commands retain exact custody without fa
       backendId: "modal",
     };
     return wrapChannelABoxWithRouting(
-      { db: client!.db, settings },
+      { db: client!.db, settings, bus },
       {
         accountId: account.id,
         workspaceId: workspace.id,
@@ -438,4 +446,28 @@ test("API-direct synchronous and nested commands retain exact custody without fa
     select count(*)::int as count from session_background_commands
     where workspace_id = ${workspace.id} and session_id = ${sessionId}`;
   expect(backgroundCountAfterRecovery?.count).toBe(1);
+
+  // Losing the whole sandbox ends its running command, live as well: a wait on
+  // that command follows the event rather than the database.
+  const lostRequestId = crypto.randomUUID();
+  const lostRoute = await makeRouted(lostRequestId, `direct:${lostRequestId}`);
+  const lostSession = lostRoute.session as ChannelASession;
+  await lostSession.execCommand?.({ cmd: "outlived by its sandbox" });
+  const [lostCommand] = await shared.admin<{ id: string }[]>`
+    select id from session_background_commands
+    where workspace_id = ${workspace.id} and session_id = ${sessionId} and state = 'running'`;
+  expect(lostCommand?.id).toBeTruthy();
+  bus.published.length = 0;
+  await expect(
+    (async () => await lostSession.execCommand?.({ cmd: "after the sandbox is gone" }))(),
+  ).rejects.toThrow();
+  const live = bus.published.flat();
+  expect(live).toContainEqual(
+    expect.objectContaining({
+      type: "session.command.finished",
+      sessionId,
+      payload: expect.objectContaining({ commandId: lostCommand!.id }),
+    }),
+  );
+  expect(live.map((event) => event.type)).toContain("sandbox.box.lost");
 }, 180_000);

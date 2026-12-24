@@ -9,6 +9,7 @@ import {
   type ScheduledTaskOverlapPolicy,
   type ScheduledTaskRun,
   type ScheduledTaskRunMode,
+  ScheduledTaskRunSteerOutcome,
   type ScheduledTaskRunStatus,
   type ScheduledTaskScheduleSpec,
   type ScheduledTaskStatus,
@@ -49,6 +50,10 @@ export function mapScheduledTask(row: typeof schema.scheduledTasks.$inferSelect)
     metadata: row.metadata,
     // Projected only when set, so unlocked tasks keep their exact shape.
     ...(row.creatorLocked ? { creatorLocked: true as const } : {}),
+    // An older release may change the policy and leave the flag on.
+    ...(row.steersAnyTurn && row.overlapPolicy === "steer" && row.runMode !== "new_session_per_run"
+      ? { steersAnyTurn: true as const }
+      : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -72,6 +77,7 @@ function scheduledTaskRunDegradedAccounts(
 export function mapScheduledTaskRun(
   row: typeof schema.scheduledTaskRuns.$inferSelect,
 ): ScheduledTaskRun {
+  const steerOutcome = ScheduledTaskRunSteerOutcome.safeParse(row.steerOutcome);
   return {
     id: row.id,
     accountId: row.accountId,
@@ -100,6 +106,7 @@ export function mapScheduledTaskRun(
       row.admissionRefusal == null
         ? null
         : ScheduledTaskAdmissionRefusal.parse(row.admissionRefusal),
+    ...(steerOutcome.success ? { steerOutcome: steerOutcome.data } : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };

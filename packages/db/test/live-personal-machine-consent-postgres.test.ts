@@ -8,6 +8,7 @@ import postgres from "postgres";
 import { sql } from "drizzle-orm";
 import {
   acceptOrganizationInvitation,
+  acceptSessionHumanInputResponse,
   appendSessionEventsForTurnAttempt,
   applySessionTurnSettlement,
   armSubscriptionCoreCapacityWait,
@@ -1289,6 +1290,123 @@ describe("the owner's own machine runs their turns wherever they have it on", ()
     // The saved message itself starts, once.
     expect((await claim(f.workspaceId, session.id)).turnId).toBe(sent.turnId);
   }, 120_000);
+
+  test("the owner's Allow once gets past an answered question whose machine was taken away, in either order", async () => {
+    for (const order of ["refusal first", "steer first"] as const) {
+      const f = await fixture();
+      const session = await chatOnOwnersMachine(f);
+      await submitWithoutApproval(f, session.id, "Do it");
+      const asked = await claimTurn(f.workspaceId, session.id);
+      const request = {
+        id: crypto.randomUUID(),
+        questions: [
+          {
+            id: "environment",
+            kind: "text" as const,
+            prompt: "Which environment?",
+            allowOther: false,
+            label: null,
+            helpText: null,
+            skillReview: null,
+            options: [],
+            secret: null,
+            required: true,
+            confirm: null,
+            validation: null,
+          },
+        ],
+        allowSkip: false,
+        expiresAt: null,
+      };
+      await applySessionTurnSettlement(client.db, f.workspaceId, {
+        sessionId: session.id,
+        turnId: asked.turn.id,
+        triggerEventId: asked.turn.triggerEventId,
+        attemptId: asked.attemptId,
+        turnStatus: "requires_action",
+        sessionStatus: "requires_action",
+        activeTurnId: asked.turn.id,
+        runState: {
+          serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
+          pendingApprovals: [],
+          humanInputRequests: [{ ...request, toolCallId: "call-question" }],
+        },
+        events: [{ type: "session.humanInput.requested", payload: { request } }],
+      });
+      await shared.admin`update session_turn_attempts set quiesced_at = now()
+        where session_id = ${session.id} and quiesced_at is null`;
+      expect(
+        await acceptSessionHumanInputResponse(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          sessionId: session.id,
+          requestId: request.id,
+          response: {
+            outcome: "answered",
+            answers: [{ questionId: "environment", values: ["staging"] }],
+          },
+          respondedBy: f.owner,
+        }),
+      ).toMatchObject({ action: "accepted" });
+      const active = await shared.admin<Array<{ id: string }>>`
+        select id from organization_user_resource_grants
+        where workspace_id = ${f.workspaceId} and status = 'active'`;
+      for (const grant of active)
+        await revokeSelfUserResourceGrant(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          subjectId: f.owner,
+          grantId: grant.id,
+        });
+      const steer = async () =>
+        await submitAs(f, session.id, f.owner, "Stop that; just this once", "steer", "once");
+      if (order === "steer first") await steer();
+
+      const work = await peekSessionWork(client.db, f.workspaceId, session.id, true);
+      if (work.kind !== "approval-pending" || !work.admissionFence)
+        throw new Error("expected the accepted answer");
+      const attemptId = crypto.randomUUID();
+      const refused = await claimSessionWorkForAttempt(client.db, f.workspaceId, {
+        sessionId: session.id,
+        workflowId: `session-${session.id}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId,
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "approval", triggerEventId: work.triggerEventId },
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(isPersonalMachineAccessRefusal(refused)).toBe(true);
+      expect(
+        await blockSessionWorkBeforeAttemptClaim(client.db, f.workspaceId, {
+          accountId: f.accountId,
+          sessionId: session.id,
+          workflowId: `session-${session.id}`,
+          attemptId,
+          fence: work.admissionFence,
+          wakeRevision: work.admissionWakeRevision!,
+          reason: "personal_resource_grant_required",
+          sqlState: "42501",
+        }),
+      ).toMatchObject({ action: "blocked" });
+      // The worker offers a waiting Steer the refused wait right away.
+      const handedOver = await resolveWaitingSteer(client.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspaceId,
+        sessionId: session.id,
+        turnId: asked.turn.id,
+      });
+      expect(handedOver !== null).toBe(order === "steer first");
+      if (order === "refusal first") await steer();
+
+      const next = await claimTurn(f.workspaceId, session.id);
+      expect(next.turn.prompt).toBe("Stop that; just this once");
+      const [replaced] = await shared.admin`select status from session_turns
+        where id = ${asked.turn.id}`;
+      expect(replaced!.status).toBe("superseded");
+    }
+  }, 180_000);
 
   test("a message sent with Allow once runs on the machine, including its retry, and the next message needs approval again", async () => {
     const f = await fixture();

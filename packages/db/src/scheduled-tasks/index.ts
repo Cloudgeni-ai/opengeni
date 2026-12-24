@@ -5,6 +5,7 @@ export {
   type ScheduledTaskCreatorPolicy,
   scheduledTaskMutationOwnerMatches,
   scheduledTaskViewerSubject,
+  type AudienceSubjects,
   meetingSummarySessionScope,
   requireScheduledTaskIncidentAuthorityInTransaction,
   getScheduledTaskXaiProviderAccountAuthoritySnapshot,
@@ -35,6 +36,11 @@ export {
   settleScheduledTaskRunInTransaction,
   listScheduledTaskRuns,
 } from "./runs";
+export {
+  decideScheduledTaskRunSteerOutcomeInTransaction,
+  type ScheduledTaskSteerIdentity,
+  scheduledTaskMaySteerSession,
+} from "./steer-outcome";
 export {
   scheduledSessionIds,
   scheduledTaskHasUpcomingRun,

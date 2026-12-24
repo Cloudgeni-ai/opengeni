@@ -12,12 +12,19 @@ import {
 
 type AncestryNode = Omit<AncestryRow, "targetId" | "depth" | "cycle">;
 
-/** The rows of a `targets(id)` CTE: one statement text for any number of ids. */
+/**
+ * The rows of a `targets(id)` CTE: one statement text for any number of ids.
+ *
+ * The array is read in a subquery so that PostgreSQL estimates the same number
+ * of rows whether or not it knows the ids. Unnested directly, one id makes a
+ * plan for its values look ten times cheaper than the plan for all values, so
+ * PostgreSQL never keeps a plan and plans the whole walk again on every read.
+ */
 export function targetRows(sessionIds: string[]) {
   if (sessionIds.length === 0) {
     throw new SessionControlInvariantError("At least one target session is required");
   }
-  return sql`select unnest(${new Param(sessionIds)}::uuid[])`;
+  return sql`select unnest((select ${new Param(sessionIds)}::uuid[]))`;
 }
 
 /**

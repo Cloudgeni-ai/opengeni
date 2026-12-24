@@ -537,7 +537,13 @@ export async function sessionStartedByPerson(
 export async function sessionToolFacts(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
-): Promise<{ startedByPerson: boolean; agentSetup: { agentSetup: unknown } | null }> {
+): Promise<{
+  startedByPerson: boolean;
+  /** The chat whose agent started it; null for a top-level chat. */
+  parentSessionId: string | null;
+  workspaceSettings: unknown;
+  agentSetup: { agentSetup: unknown } | null;
+}> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
@@ -546,9 +552,11 @@ export async function sessionToolFacts(
         .select({
           createdByKind: schema.sessions.createdByKind,
           parentSessionId: schema.sessions.parentSessionId,
+          workspaceSettings: schema.workspaces.settings,
           agentSetup: sql<unknown>`${schema.sessions.metadata} -> 'agentSetup'`,
         })
         .from(schema.sessions)
+        .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.sessions.workspaceId))
         .where(
           and(
             eq(schema.sessions.id, input.sessionId),
@@ -558,6 +566,8 @@ export async function sessionToolFacts(
         .limit(1);
       return {
         startedByPerson: session?.createdByKind === "subject" && session.parentSessionId === null,
+        parentSessionId: session?.parentSessionId ?? null,
+        workspaceSettings: session?.workspaceSettings ?? null,
         agentSetup:
           session?.agentSetup !== null && session?.agentSetup !== undefined
             ? { agentSetup: session.agentSetup }

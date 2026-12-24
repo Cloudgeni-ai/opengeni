@@ -34,7 +34,11 @@ import {
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { subscriptionAuthorityCompatForCarriersInTransaction } from "../subscription-core-acceptance-authority";
 import { namedSubjectLeftWorkspace } from "../workspaces/authority";
-import { agentSteerGivenAfter, runnableAgentSteerUpdateIdTx } from "./pending-steer";
+import {
+  agentSteerGivenAfter,
+  queuedMessageGoesBeforeRun,
+  runnableMachineSteerTx,
+} from "./pending-steer";
 import { readTurnDispatchMetadata } from "./turn-metadata";
 import { whileAdmitting } from "./update-refusal";
 
@@ -638,6 +642,8 @@ export type QueuedSessionClaim = {
   withdrawn: Array<typeof schema.sessionTurns.$inferSelect>;
   /** The Agent Steer that may start a turn (`runnableAgentSteerUpdateIdTx`). */
   agentSteerId: string | null;
+  /** Without one, the automation run that interrupts the chat (`runnableMachineSteerTx`). */
+  interruptingRunUpdateId: string | null;
 };
 
 /**
@@ -778,16 +784,17 @@ async function turnsWhoseSenderLeft(
  * back a newer one that can run. Reading a message needs none of what refused
  * it, so the newer one reads it first, like any older Steer: it is in `before`.
  * Any message in `before` whose sender left is in `withdrawn` instead. With an
- * empty batch both belong to the turn that the pending Agent Steer starts. */
+ * empty batch both belong to the turn that the pending Agent Steer starts.
+ *
+ * An automation run that interrupts the chat goes ahead of ordinary queued
+ * messages, but only one at a time: a message that waited for one goes ahead of
+ * the next (`queuedMessageGoesBeforeRun`), as a turn of its own. */
 export async function selectQueuedSessionClaimBatch(
   tx: Database,
   session: typeof schema.sessions.$inferSelect,
 ): Promise<QueuedSessionClaim> {
-  const pendingAgentSteerId = await runnableAgentSteerUpdateIdTx(
-    tx,
-    session.workspaceId,
-    session.id,
-  );
+  const { agentSteerId: pendingAgentSteerId, interruptingRunUpdateId } =
+    await runnableMachineSteerTx(tx, session.workspaceId, session.id);
   const machineOwner = await sessionMachineOwnerSubject(tx, {
     accountId: session.accountId,
     workspaceId: session.workspaceId,
@@ -797,6 +804,10 @@ export async function selectQueuedSessionClaimBatch(
     machineOwner === null
       ? sql`false`
       : sql`coalesce(${waitsForMachineOwnerSql(machineOwner)}, false)`;
+  // Either goes ahead of ordinary queued messages, and a person's Steer ahead of both.
+  const onlySteers =
+    pendingAgentSteerId !== null ||
+    (interruptingRunUpdateId !== null && !(await queuedMessageGoesBeforeRun(tx, session, waits)));
   // Only fetch full prompt/authority rows for the leading Steer run (or the
   // ordinary head) and the waiting messages it can take in. A long queue of
   // later Sends must not inflate claim memory.
@@ -819,7 +830,7 @@ export async function selectQueuedSessionClaimBatch(
       from session_turns
       where workspace_id = ${session.workspaceId} and session_id = ${session.id}
         and status = 'queued' and source in ('user', 'api')
-        and (${pendingAgentSteerId === null} or metadata->>'delivery' = 'steer')
+        and (${!onlySteers} or metadata->>'delivery' = 'steer')
     ), ordered as (
       select *,
         count(*) filter (where not waits) over run as runnable,
@@ -878,7 +889,13 @@ export async function selectQueuedSessionClaimBatch(
     ...run.filter((_, index) => yields[index] && index < headIndex),
   ];
   if (claimable.length + taken.length === 0) {
-    return { before: [], batch: [], withdrawn: [], agentSteerId: pendingAgentSteerId };
+    return {
+      before: [],
+      batch: [],
+      withdrawn: [],
+      agentSteerId: pendingAgentSteerId,
+      interruptingRunUpdateId,
+    };
   }
   const locked = await lockSessionEventWriteRows(tx, {
     workspaceId: session.workspaceId,
@@ -979,5 +996,6 @@ export async function selectQueuedSessionClaimBatch(
     batch,
     withdrawn: read.filter((row) => left.has(row.id)).map((row) => row.turn),
     agentSteerId: pendingAgentSteerId,
+    interruptingRunUpdateId,
   };
 }
