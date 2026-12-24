@@ -283,10 +283,10 @@ export function createCredentialEnvironment(
           for (const entry of pending) skipped.set(entry.name, why);
           return resolved;
         }
-        const failedRaw = new Map(error.failures.map((failure) => [failure.raw, failure.code]));
+        const failedRaw = new Map(error.failures.map((failure) => [failure.raw, failure]));
         const failedKeys = new Set<string>();
         for (const entry of pending) {
-          const code = failedRaw.get(entry.reference.raw);
+          const code = failedRaw.get(entry.reference.raw)?.code;
           if (code === undefined) continue;
           const key = referenceKey(entry.reference);
           failedKeys.add(key);
@@ -298,8 +298,14 @@ export function createCredentialEnvironment(
           return resolved;
         }
         for (const entry of pending) {
-          const code = failedRaw.get(entry.reference.raw);
-          if (code !== undefined) skipped.set(entry.name, describeFailure(code));
+          const failure = failedRaw.get(entry.reference.raw);
+          if (failure === undefined) continue;
+          skipped.set(
+            entry.name,
+            failure.attemptLimit === undefined
+              ? describeFailure(failure.code)
+              : `this turn has used its ${failure.attemptLimit} password manager requests`,
+          );
         }
         pending = pending.filter((entry) => !failedKeys.has(referenceKey(entry.reference)));
       }

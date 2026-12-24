@@ -174,12 +174,10 @@ describe("fixed turn admission refusals", () => {
           chargesOpenGeniCredits: true,
           countsTowardTokenCap: true,
           initiatingHumanSubjectId: null,
-          serializedRunState: () => "state",
         }),
       );
       expect(error).toBeInstanceOf(BudgetExhaustedError);
       expect((error as BudgetExhaustedError).message).toBe("insufficient workspace credits");
-      expect((error as BudgetExhaustedError).serializedRunState).toBe("state");
       expect((error as BudgetExhaustedError).allowance).toBeNull();
     } finally {
       balance.mockRestore();

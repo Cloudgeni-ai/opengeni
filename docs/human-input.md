@@ -65,8 +65,8 @@ decide", in place of Skip. It settles the request as
 `{ outcome: "skipped", agentDecides: true }`, which the server accepts even
 when the request does not allow an ordinary skip. The agent's tool result then
 carries a `note` telling it to make its own best choice, continue, and say in
-one short sentence what it chose; the settled card reads "You let the agent
-decide". It is never offered, and the server refuses it, for secret questions,
+one short sentence what it chose; the settled card reads "Left to the
+agent". It is never offered, and the server refuses it, for secret questions,
 Skill reviews and secret-use approval cards; tool approvals are a separate
 surface and stay human-only.
 

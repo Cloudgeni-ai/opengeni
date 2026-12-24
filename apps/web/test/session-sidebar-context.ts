@@ -1379,6 +1379,7 @@ const context = {
       },
     ],
   },
+  refreshPrincipalAccess: async () => true,
   sessionChannelProjectionAuthority: new SessionChannelProjectionAuthority(),
   clientConfig: { fileUploads: { enabled: true }, auth: { mode: "none" } },
   captureWorkspaceInvocation: () => invocation,

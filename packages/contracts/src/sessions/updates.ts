@@ -248,7 +248,9 @@ export type UpdateSessionAttentionRequest = z.infer<typeof UpdateSessionAttentio
  * (`retention.archive.restoring` until done). Archive is refused (409
  * `session_archive_blocked`, blockers of kind `active_sub_chat`) while a
  * sub-chat is still in use, unless every such sub-chat is listed in
- * `confirmActiveSubChats`. Needs session control.
+ * `confirmActiveSubChats`. A chat marked keep-live refuses the same way
+ * (blockers of kind `keep_live`) unless it is listed in `confirmKeepLive`.
+ * Needs session control.
  */
 export const UpdateSessionArchiveRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -259,6 +261,16 @@ export const UpdateSessionArchiveRequest = /* @__PURE__ */ defineSchema(() =>
        * too. Only after a refusal named them; ignored when unarchiving.
        */
       confirmActiveSubChats: z.array(primitives.uuid).max(1000).optional(),
+      /**
+       * Ids of chats marked keep-live (this one or its sub-chats) that a person
+       * asked to archive. The mark stays, so a chat brought back is kept again.
+       * Ignored when unarchiving.
+       */
+      confirmKeepLive: z
+        .array(primitives.uuid)
+        .max(1000)
+        .optional()
+        .describe("Only when a person asked to archive these kept chats: their ids."),
       /** Ignored; repeating an Archive changes nothing. Kept for older clients. */
       clientEventId: z.string().min(1).max(200).optional(),
       /** Ignored; there is one kind of archive. Kept for older clients. */

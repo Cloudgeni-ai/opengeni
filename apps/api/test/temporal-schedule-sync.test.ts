@@ -34,6 +34,7 @@ import {
   createTemporalScheduleSynchronizer,
   isTemporalRefusedError,
   isTemporalUnavailableError,
+  temporalScheduleSpecFailure,
   temporalScheduleWriteFailure,
 } from "../src/temporal-schedule-sync";
 
@@ -1210,6 +1211,59 @@ test("the time zone check refuses every name the schedule can't be built with", 
   // Aliases and refused names are kept as given.
   expect(scheduledTaskTimeZoneName("Asia/Calcutta")).toBe("Asia/Calcutta");
   expect(scheduledTaskTimeZoneName("Europe/Osol")).toBe("Europe/Osol");
+});
+
+test("a one-time run in a year Temporal refuses is the schedule's fault, not a server fault", async () => {
+  // The client reports the server's "Invalid schedule spec" like this.
+  const refused = new TypeError("Year is not in range [2000-2100]");
+  const once = (runAt: string) => ({ type: "once", runAt, timeZone: "UTC" }) as const;
+  for (const runAt of [
+    "1999-12-31T23:59:59.000Z",
+    "2101-01-01T00:00:00.000Z",
+    // 2101 in UTC, which is how it is written.
+    "2100-12-31T23:30:00.000-01:00",
+    "9999-12-31T23:59:59.999Z",
+  ]) {
+    const failure = temporalScheduleSpecFailure(refused, once(runAt));
+    expect(failure, runAt).toBeInstanceOf(ScheduledTaskScheduleRejectedError);
+    expect(failure, runAt).toMatchObject({ scheduleUnbuildable: true, runYearOutOfRange: true });
+    expect(temporalScheduleWriteFailure(failure), runAt).toBe(failure);
+    // Not refused by Temporal: an unreachable one says nothing about the year.
+    const unreachable = temporalRpcFailure("create", 14);
+    expect(temporalScheduleSpecFailure(unreachable, once(runAt)), runAt).toBe(unreachable);
+  }
+  // The same error for any other schedule stays what it was.
+  for (const schedule of [
+    once("2000-01-01T00:00:00.000Z"),
+    once("2100-12-31T23:59:59.000Z"),
+    { type: "interval", everySeconds: 600 } as const,
+  ])
+    expect(temporalScheduleSpecFailure(refused, schedule)).toBe(refused);
+});
+
+test("while Temporal is unreachable, a one-time run in any year is still saved", async () => {
+  if (!available) return;
+  const created = await createdThroughTheApi();
+  const updated = await updateScheduledTask(client.db, workspace.workspaceId, created.id, {
+    schedule: { type: "once", runAt: "2150-01-01T00:00:00.000Z", timeZone: "UTC" },
+  });
+  const unreachable = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async (current) => {
+      temporalScheduleOptions(current, "scheduled-tasks", 0);
+      throw temporalScheduleSpecFailure(temporalRpcFailure("create", 14), current.schedule);
+    },
+    remove: async () => {},
+  });
+  expect(
+    await syncCreatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(unreachable),
+      task: updated,
+    }),
+  ).toMatchObject({ schedule: "pending" });
+  expect(await getScheduledTask(client.db, workspace.workspaceId, updated.id)).not.toBeNull();
 });
 
 test("a calendar schedule in a time zone the scheduler doesn't know isn't saved", async () => {

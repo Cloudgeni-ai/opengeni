@@ -37,6 +37,7 @@ import {
   type Subscription,
   type Status,
 } from "nats";
+import { connectNats } from "./connect-nats";
 import { recoveringRequest } from "./recovering-request";
 import { createClusterRouteWatch, type ClusterInfo } from "./cluster-routes";
 import { CONTROL_SIGNATURE_HEADER, type ControlRequestSigner } from "./control-signature";
@@ -666,6 +667,7 @@ export {
 // agent-simulating integration tests). This keeps `nats` an internal dependency of
 // this leaf — callers in the bun workspace reach it through @opengeni/events rather
 // than depending on `nats` directly.
+export { connectNats } from "./connect-nats";
 export { connect, nkeys, type NatsConnection } from "nats";
 
 /**
@@ -857,7 +859,7 @@ export async function createNatsEventBus(
     connectOptions.user = auth.user;
     connectOptions.pass = auth.pass;
   }
-  const nc = await (options.connect ?? connect)(withReconnectDefaults(connectOptions));
+  const nc = await connectNats(withReconnectDefaults(connectOptions), options.connect);
   const warn = options.logger?.warn ?? silentLogger.warn;
   let disconnectedSince: number | null = null;
   let closing = false;
@@ -1166,7 +1168,7 @@ export async function createResponderConnection(
   } else if (auth.kind === "token") {
     connectOptions.token = auth.token;
   }
-  const nc = await (options.connect ?? connect)(withReconnectDefaults(connectOptions));
+  const nc = await connectNats(withReconnectDefaults(connectOptions), options.connect);
   logConnectionStatus(
     nc,
     options.name ? `auth-callout:${options.name}` : "auth-callout",
@@ -1248,7 +1250,7 @@ export async function createAgentLinkNatsConnection(
     connectOptions.user = auth.user;
     connectOptions.pass = auth.pass;
   }
-  const nc = await (options.connect ?? connect)(withReconnectDefaults(connectOptions));
+  const nc = await connectNats(withReconnectDefaults(connectOptions), options.connect);
   logConnectionStatus(nc, "agent-gateway", options.logger);
   return {
     maxPayload: () => nc.info?.max_payload ?? 1024 * 1024,
