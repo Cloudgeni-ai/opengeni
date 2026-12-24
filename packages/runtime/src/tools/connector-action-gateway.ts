@@ -318,7 +318,7 @@ function connectorActionGatewayLifecycle(input: {
           }
         },
         complete: async (settlement) => {
-          if (settlement.outcome === "failed") {
+          if (settlement.outcome === "failed" && !settlement.notStarted) {
             const { error } = settlement;
             const outcome = connectorActionOutcome(error);
             if (outcome === "uncertain" && !input.saysOnlyReads && mcpCallMayHaveRun(error)) {
@@ -357,8 +357,7 @@ function connectorActionGatewayLifecycle(input: {
             const outcome = settlement.notStarted
               ? "not_executed"
               : connectorActionOutcome(settlement.error);
-            const saved = await save(outcome);
-            if (!saved && outcome === "uncertain") markConnectorActionUncertain(settlement.error);
+            await save(outcome);
             return;
           }
           // A provider-declared error is not evidence that no side effect occurred.
