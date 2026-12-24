@@ -1,8 +1,10 @@
 -- deployment-mode: rolling
--- Allowing a machine or another own resource for one chat locked the owner's
--- membership and the resource before the chat. Sending a message and starting
--- a turn lock the chat first, so the two could deadlock when they met.
--- `issue_self_user_resource_grant` now locks the workspace and the chat first.
+-- Allowing a machine or another own resource for one chat locked the resource
+-- before the chat. Sending a message and starting a turn lock the chat first,
+-- so the two could deadlock when they met. `issue_self_user_resource_grant` now
+-- locks the workspace, the owner's membership, the chat and then the resource.
+-- The membership stays before the chat, as when its owner is suspended or
+-- offboarded.
 -- Its checks, their order and errors, its signature, owner and grants are
 -- unchanged, and nothing else in the routine is.
 --
@@ -68,24 +70,14 @@ BEGIN
   END IF;
   -- 0611: every organization is session-tenancy activated.
 
-  -- The workspace, then the chat, then its owner and the resource: the order in
-  -- which sending a message and starting a turn lock them. What these two rows
-  -- say is judged below, after the owner's own checks.
+  -- The workspace, the owner's membership, the chat, then the resource. Sending
+  -- a message and starting a turn lock the chat before the resource; suspending
+  -- and offboarding the owner lock the membership before the chat. What the
+  -- workspace and the chat say is judged below, after the owner's own checks.
   PERFORM 1 FROM workspaces workspace_value
   WHERE workspace_value.id = p_workspace_id AND workspace_value.account_id = p_account_id
   FOR SHARE;
   workspace_found := FOUND;
-  IF p_session_id IS NOT NULL THEN
-    SELECT session_value.authority_epoch, session_value.visibility
-      INTO target_epoch, target_visibility
-    FROM sessions session_value
-    WHERE session_value.id = p_session_id
-      AND session_value.account_id = p_account_id
-      AND session_value.workspace_id = p_workspace_id
-      AND session_value.status <> 'cancelled'
-    FOR SHARE;
-    session_found := FOUND;
-  END IF;
 
   SELECT membership.id INTO owner_membership_id
   FROM organization_memberships membership
@@ -96,6 +88,18 @@ BEGIN
   FOR SHARE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'owner membership not found or access denied' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_session_id IS NOT NULL THEN
+    SELECT session_value.authority_epoch, session_value.visibility
+      INTO target_epoch, target_visibility
+    FROM sessions session_value
+    WHERE session_value.id = p_session_id
+      AND session_value.account_id = p_account_id
+      AND session_value.workspace_id = p_workspace_id
+      AND session_value.status <> 'cancelled'
+    FOR SHARE;
+    session_found := FOUND;
   END IF;
 
   SELECT authority.generation INTO authority_generation
