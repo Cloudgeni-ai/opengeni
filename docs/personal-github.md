@@ -435,6 +435,23 @@ boundary: the server checks every bearer's own chat and attempt. While a
 release rolls out, a box shared by chats on the old and the new worker can
 still see the old collision until the old worker's turns end.
 
+A turn that can't use the person's identity (the chat wasn't given their
+access, the connection needs reconnecting, even since before the turn, or a repository is no longer theirs
+to use) keeps running. Its binding is delivered without a bearer: the
+repositories are sent to a broker route that never exists, an earlier turn's
+bearer is removed from the chat's directory, and the reason is left in its
+place. Git and `gh` for those repositories stop with that reason, the same one
+a [Connected Machine](#git-on-connected-machines) gives, and never use the
+workspace's GitHub app instead. (Without an https broker origin Git stops on a
+host name that never resolves; `gh` and the setup notice still give the
+reason.) Setup doesn't clone or update them, says so,
+and leaves existing folders alone, including the person as their commit
+author; other repositories work as usual, also ones attached during the turn.
+Losing access during a turn replaces the bearer the same way at the next
+renewal, and getting it back restores it. A turn that starts without access gets it in a
+later turn. This is decided per credential binding, so all repositories used
+through one connection stop together.
+
 The broker permits only smart-HTTP discovery, upload-pack, and receive-pack.
 Before every upstream request it revalidates the exact accepted attempt,
 connection/grant generations, current repository selection, live GitHub user

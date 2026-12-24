@@ -5,6 +5,7 @@ import {
   resourceMountPath,
 } from "@opengeni/contracts";
 import { posix as posixPath } from "node:path";
+import { unavailableRepositories } from "../git/credential-bindings";
 import { gitCredentialHelperCommandLines } from "../git/credential-helper";
 import type {
   GitCredentialBindingSeed,
@@ -376,8 +377,8 @@ export function repositoryCloneCommand(
   stagedSeeds: StagedGitCredentialBindingSeed[] = [],
   options: {
     optionalCloneTimeoutSeconds?: number;
-    /** Staged private file holding GH_GATEWAY_KIT_SCRIPT, if any. */
-    ghGatewayKitSeed?: string | null;
+    /** Staged private file holding GH_GATEWAY_KIT_SCRIPT, if any, or the variable naming it. */
+    ghGatewayKitSeed?: string | { env: string } | null;
   } = {},
 ): string {
   // Shallow clones are network- and filesystem-bound, not CPU-bound: nine
@@ -472,21 +473,26 @@ export function repositoryCloneCommand(
     "  fi",
     "}",
   ];
+  const unavailable = unavailableRepositories(resources, bindings);
   for (const [index, resource] of resources.entries()) {
-    const mountPath = resourceMountPath(resource);
-    const optional = resource.optional === true;
-    commands.push(
-      [
-        optional ? "start_optional_repository_clone" : "start_repository_clone",
-        shellQuote(posixPath.join("/workspace", mountPath)),
-        shellQuote(resource.uri),
-        shellQuote(resource.ref),
-        shellQuote(resource.subpath ? normalizeRepositorySubpath(resource.subpath) : ""),
-        shellQuote(resource.expectedCommitSha ?? ""),
-        ...(optional ? [shellQuote(mountPath)] : []),
-        shellQuote(repositoryHasExplicitGitConnection(resource) ? "connection" : "provider"),
-      ].join(" "),
-    );
+    // Without access there is nothing to clone or update; a folder an earlier
+    // turn cloned stays as it is.
+    if (!unavailable.has(resource)) {
+      const mountPath = resourceMountPath(resource);
+      const optional = resource.optional === true;
+      commands.push(
+        [
+          optional ? "start_optional_repository_clone" : "start_repository_clone",
+          shellQuote(posixPath.join("/workspace", mountPath)),
+          shellQuote(resource.uri),
+          shellQuote(resource.ref),
+          shellQuote(resource.subpath ? normalizeRepositorySubpath(resource.subpath) : ""),
+          shellQuote(resource.expectedCommitSha ?? ""),
+          ...(optional ? [shellQuote(mountPath)] : []),
+          shellQuote(repositoryHasExplicitGitConnection(resource) ? "connection" : "provider"),
+        ].join(" "),
+      );
+    }
     if ((index + 1) % cloneConcurrency === 0 || index === resources.length - 1) {
       commands.push("wait_repository_clone_batch");
     }

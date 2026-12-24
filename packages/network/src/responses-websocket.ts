@@ -8,7 +8,10 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { FetchLike } from "./index";
+import { jsonBodySource } from "./json-body-source";
 import { holdsServerOnlyResults, replayedResponsesItem } from "./responses-replay";
+
+export { jsonBodySource, rememberJsonBodySource } from "./json-body-source";
 
 // Capture the module's bootstrap context, not a chat request. Socket I/O and
 // idle timers outlive turns and must not pin the opener's execution context.
@@ -507,6 +510,8 @@ function canonicalJson(value: unknown): string {
   const normalize = (input: unknown): unknown => {
     if (Array.isArray(input)) return input.map(normalize);
     if (input && typeof input === "object") {
+      const { toJSON } = input as { toJSON?: unknown };
+      if (typeof toJSON === "function") return normalize(toJSON.call(input));
       return Object.fromEntries(
         Object.entries(input as Record<string, unknown>)
           .filter(([, child]) => child !== undefined)
@@ -525,6 +530,14 @@ function requestShape(payload: Record<string, unknown>): string {
       Object.entries(payload).filter(([key]) => !CONTINUATION_EXCLUDED_FIELDS.has(key)),
     ),
   );
+}
+
+/** What the next request on a connection is compared by. Throws when a field has no JSON form. */
+function requestKeys(payload: Record<string, unknown>): { shape: string; input: string[] | null } {
+  return {
+    shape: requestShape(payload),
+    input: Array.isArray(payload.input) ? payload.input.map(fingerprint) : null,
+  };
 }
 
 function fingerprint(value: unknown): string {
@@ -584,9 +597,10 @@ export function continuationInput(
   chain: Pick<ResponseChain, "shape" | "input" | "output">,
   payload: Record<string, unknown>,
   input: readonly string[],
+  shape = requestShape(payload),
 ): number | null {
   if (payload.previous_response_id != null || payload.conversation != null) return null;
-  if (requestShape(payload) !== chain.shape) return null;
+  if (shape !== chain.shape) return null;
   const items = payload.input as unknown[];
   const continued = chain.input.length + chain.output.length;
   if (items.length <= continued) return null;
@@ -665,7 +679,6 @@ function eventData(data: unknown): string | null {
   return null;
 }
 
-/** Translate the WebSocket rate-limit event into the SSE endpoint's headers. */
 /**
  * The request body as text when it is a complete JSON body the socket can
  * carry (a string, bytes, or the client's replayable stream). Anything else,
@@ -684,6 +697,41 @@ async function requestBodyText(body: RequestInit["body"] | undefined): Promise<s
   return null;
 }
 
+/** A Responses request as this transport uses it. */
+type SocketRequest = {
+  /** The request's fields, or null when its body isn't a JSON object. */
+  payload: Record<string, unknown> | null;
+  /** The body's text, for HTTP. Built when asked for and never kept here. */
+  text: () => Promise<string>;
+};
+
+function jsonObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** The request as the model client's own object, when its body stream names one. */
+function sourceRequest(body: RequestInit["body"] | undefined): SocketRequest | null {
+  const payload = jsonObject(jsonBodySource(body)?.source);
+  return payload && typeof payload.toJSON !== "function"
+    ? { payload, text: async () => (await requestBodyText(body))! }
+    : null;
+}
+
+/** The request parsed from its body's text, or null when the body isn't text. */
+function textRequest(text: string | null): SocketRequest | null {
+  if (text === null) return null;
+  let payload: Record<string, unknown> | null = null;
+  try {
+    payload = jsonObject(JSON.parse(text));
+  } catch {
+    // Not JSON: HTTP sends it as it is.
+  }
+  return { payload, text: async () => text };
+}
+
+/** Translate the WebSocket rate-limit event into the SSE endpoint's headers. */
 export function metadataHeaders(event: Record<string, unknown>): Array<[string, string]> {
   const headers = event.headers;
   if (!headers || typeof headers !== "object") return [];
@@ -1069,15 +1117,16 @@ export function responsesTransport(
         /* Observation never gates dispatch. */
       }
     };
-    // The model client streams its JSON body so it can be sent again; a socket
-    // message needs the whole text, and once read the HTTP fallback sends that
-    // same text.
-    const text = await requestBodyText(body);
-    const httpInit = text === null || typeof body === "string" ? init : { ...init, body: text };
+    // A response can stream for minutes. While it does, this request keeps the
+    // model client's own object, never the body's text or a parsed copy of it.
+    let request = sourceRequest(body) ?? textRequest(await requestBodyText(body));
     const viaHttp = async (
       reason: Extract<ModelRequestTransport, { kind: "http" }>["reason"],
     ): Promise<Response> => {
       const transport = { kind: "http", reason } as const;
+      const text = await request?.text();
+      const httpInit =
+        text === undefined || typeof body === "string" ? init : { ...init, body: text };
       await turn?.fallbackWrite;
       dispatchObservation.getStore()?.(transport);
       let response: Response;
@@ -1136,20 +1185,23 @@ export function responsesTransport(
         { status: response.status, statusText: response.statusText, headers: response.headers },
       );
     };
-    if (text === null) return await viaHttp("not_eligible");
-    let payload: Record<string, unknown>;
-    try {
-      const parsed = JSON.parse(text) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-      payload = parsed as Record<string, unknown>;
-    } catch {
-      return await viaHttp("not_eligible");
-    }
-    if (payload.stream !== true) return await viaHttp("not_eligible");
+    if (request?.payload?.stream !== true) return await viaHttp("not_eligible");
 
     const target = identity(url, init?.headers);
     if (!target) return await viaHttp("not_eligible");
     if (turn?.httpOnly) return await viaHttp("turn_fallback");
+    let payload = request.payload;
+    let keys: ReturnType<typeof requestKeys>;
+    try {
+      keys = requestKeys(payload);
+    } catch {
+      // The object holds a value JSON has no form for (a bigint, a cycle). The
+      // client's encoder converts those, so read what it wrote.
+      request = textRequest(await requestBodyText(body));
+      if (!request?.payload) return await viaHttp("not_eligible");
+      payload = request.payload;
+      keys = requestKeys(payload);
+    }
     if (!prepareSlot(target)) return await viaHttp("connection_busy");
     const { key } = target;
     let handshakeMs: number | undefined;
@@ -1201,11 +1253,12 @@ export function responsesTransport(
     // it exactly; otherwise send the full request. Either way the chain is
     // consumed here and only a completed response re-establishes it.
     const fullInput = Array.isArray(payload.input) ? (payload.input as unknown[]) : null;
-    const inputKeys = fullInput?.map(fingerprint) ?? null;
     const chain = active.chain;
     active.chain = null;
     const continued =
-      chain && fullInput && inputKeys ? continuationInput(chain, payload, inputKeys) : null;
+      chain && fullInput && keys.input
+        ? continuationInput(chain, payload, keys.input, keys.shape)
+        : null;
     const transport: Extract<ModelRequestTransport, { kind: "websocket" }> = {
       kind: "websocket",
       connection: active.requests === 0 ? "new" : "reused",
@@ -1331,7 +1384,10 @@ export function responsesTransport(
             transport,
             durationMs: 0,
             inputBytes: Buffer.byteLength(encoded),
-            fullInputBytes: Buffer.byteLength(text),
+            fullInputBytes:
+              transport.input === "full"
+                ? Buffer.byteLength(encoded)
+                : Buffer.byteLength(JSON.stringify(payload)),
           });
           sentAt = performance.now();
           responseId = undefined;
@@ -1460,7 +1516,7 @@ export function responsesTransport(
                   .map(([, item]) => item);
           if (
             fullInput &&
-            inputKeys &&
+            keys.input &&
             validOutput &&
             payload.previous_response_id == null &&
             payload.conversation == null &&
@@ -1474,8 +1530,8 @@ export function responsesTransport(
             !outputItems.some(holdsServerOnlyResults)
           ) {
             active.chain = {
-              shape: requestShape(payload),
-              input: inputKeys,
+              shape: keys.shape,
+              input: keys.input,
               output: outputItems.map(modelVisibleItem),
               responseId: response.id,
             };

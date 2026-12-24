@@ -152,7 +152,8 @@ can reach tools and therefore require model-facing review.
 
 Retrying stops early when the agent process a request was sent to is replaced.
 While an attempt waits for its reply (every second, from Opengeni's own records,
-never by contacting the agent) and after each failed attempt, the requester
+never by contacting the agent; the requests of one process that wait on the same
+machine share the read) and after each failed attempt, the requester
 checks the enrollment's live connection instance (an unknown answer counts as
 unchanged), so a request a host holds for an agent that no longer holds the
 connection ends too. Once a new connection has replaced the request's (the

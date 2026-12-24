@@ -470,6 +470,7 @@ describe("Connected Machine to managed-home turn transition", () => {
           status: action === "stale" ? "cancelled" : "recovering",
           turnId: "turn-1",
           attemptId: "attempt-1",
+          ...(action === "stale" ? { exitReason: "sandbox_route_recovery_stale" } : {}),
         });
         expect(flushRuntimeBatcher).toHaveBeenCalledTimes(1);
         expect(reconcileConversationTruth).toHaveBeenCalledWith({ requireDurable: true });
