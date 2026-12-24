@@ -32,6 +32,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/browser-sessions/types.ts",
   "packages/db/src/capabilities/catalog.ts",
   "packages/db/src/capabilities/installations.ts",
+  "packages/db/src/capabilities/mcp-address.ts",
   "packages/db/src/capabilities/mcp-config.ts",
   "packages/db/src/capabilities/mcp-servers.ts",
   "packages/db/src/capabilities/organization-connectors.ts",
