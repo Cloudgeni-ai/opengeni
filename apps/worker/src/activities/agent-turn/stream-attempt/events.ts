@@ -1,6 +1,10 @@
 import type { RunStreamEvent } from "@openai/agents-core";
 import type { RetainedArtifactMetadata } from "@opengeni/contracts";
-import { type SessionEventMutation, registerPendingSessionToolCall } from "@opengeni/db";
+import {
+  type SessionEventMutation,
+  registerPendingSessionToolCall,
+  sessionEventMutationsInOrder,
+} from "@opengeni/db";
 import {
   type AgentToolMetricFamily,
   agentToolCallOutcome,
@@ -161,10 +165,7 @@ async function publishSdkEvents(
               requireDurable: true,
               completedToolCallIds: record.stableToolCallIdsToClear,
               persist: async (history) => {
-                await batcher.push(event, async (tx, fence) => {
-                  if (!(await checkpoint(tx, fence))) return false;
-                  return history(tx, fence);
-                });
+                await batcher.push(event, sessionEventMutationsInOrder([checkpoint, history]));
                 return true;
               },
             });

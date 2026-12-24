@@ -1,7 +1,7 @@
 import { isNoReplyText } from "@opengeni/contracts/no-reply";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import type { Database } from "../database";
+import { type Database, rawRows } from "../database";
 import { LOSSLESS_CONTENT_CODEC_VERSION } from "../lossless-json";
 import { mirrorSessionRealtimeContextInTransaction } from "../session-realtime-mirror";
 import { deterministicUuid } from "../deterministic-uuid";
@@ -32,6 +32,36 @@ function utf8Chunks(value: string, maximumBytes: number): string[] {
     start = end;
   }
   return chunks;
+}
+
+/**
+ * Whether anything could receive a turn's progress: the voice call that
+ * delegated it, or a voice mode of its session. Both come into being under the
+ * session lock, so a "no" read under that lock holds until it is released.
+ */
+export async function sessionRealtimeProgressAudience(
+  db: Database,
+  input: { workspaceId: string; sessionId: string; turnId: string },
+): Promise<boolean> {
+  const entries = schema.sessionRealtimeEntries;
+  const modes = schema.sessionRealtimeModes;
+  const [row] = await rawRows<{ audience: boolean }>(
+    db,
+    sql`select exists (
+        select 1 from ${entries}
+        where ${entries.workspaceId} = ${input.workspaceId}
+          and ${entries.sessionId} = ${input.sessionId}
+          and ${entries.turnId} = ${input.turnId}
+          and ${entries.direction} = 'provider_in'
+          and ${entries.kind} = 'delegation_call'
+      ) or exists (
+        select 1 from ${modes}
+        where ${modes.workspaceId} = ${input.workspaceId}
+          and ${modes.sessionId} = ${input.sessionId}
+          and ${modes.state} in ('active', 'preparing')
+      ) as audience`,
+  );
+  return row?.audience === true;
 }
 
 /**

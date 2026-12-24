@@ -511,6 +511,34 @@ export async function cancelVideoGenerationBeforeSubmit(
   });
 }
 
+/** Lock the video generations of these calls that no provider has accepted yet. */
+export function lockUnacceptedVideoGenerationsForToolCalls(
+  tx: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    toolCallIds: readonly string[];
+  },
+) {
+  return tx
+    .select()
+    .from(schema.videoGenerationOperations)
+    .where(
+      and(
+        eq(schema.videoGenerationOperations.workspaceId, input.workspaceId),
+        eq(schema.videoGenerationOperations.sessionId, input.sessionId),
+        eq(schema.videoGenerationOperations.turnId, input.turnId),
+        inArray(schema.videoGenerationOperations.toolCallId, [...new Set(input.toolCallIds)]),
+        eq(schema.videoGenerationOperations.admissionOutputState, "pending"),
+        inArray(schema.videoGenerationOperations.status, ["preparing", "prepared"]),
+        sql`${schema.videoGenerationOperations.providerRequestSentAt} is null`,
+      ),
+    )
+    .orderBy(schema.videoGenerationOperations.id)
+    .for("update");
+}
+
 /**
  * Turn-interruption half of pre-submit cancellation. It runs under the same
  * session/turn transaction that closes unresolved tool calls, so an accepted
@@ -526,25 +554,11 @@ export async function cancelUnacceptedVideoGenerationsForToolCallsInTransaction(
     reason: string;
     now: Date;
   },
+  /** The rows, when their lock was already sent for the same calls. */
+  locked?: PromiseLike<Array<typeof schema.videoGenerationOperations.$inferSelect>>,
 ): Promise<string[]> {
-  const toolCallIds = [...new Set(input.toolCallIds)];
-  if (toolCallIds.length === 0) return [];
-  const operations = await tx
-    .select()
-    .from(schema.videoGenerationOperations)
-    .where(
-      and(
-        eq(schema.videoGenerationOperations.workspaceId, input.workspaceId),
-        eq(schema.videoGenerationOperations.sessionId, input.sessionId),
-        eq(schema.videoGenerationOperations.turnId, input.turnId),
-        inArray(schema.videoGenerationOperations.toolCallId, toolCallIds),
-        eq(schema.videoGenerationOperations.admissionOutputState, "pending"),
-        inArray(schema.videoGenerationOperations.status, ["preparing", "prepared"]),
-        sql`${schema.videoGenerationOperations.providerRequestSentAt} is null`,
-      ),
-    )
-    .orderBy(schema.videoGenerationOperations.id)
-    .for("update");
+  if (input.toolCallIds.length === 0) return [];
+  const operations = await (locked ?? lockUnacceptedVideoGenerationsForToolCalls(tx, input));
   const cancelled: string[] = [];
   for (const operation of operations) {
     await releaseReservedQuota(tx, operation, false);

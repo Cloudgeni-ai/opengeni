@@ -17,6 +17,7 @@ import {
   MEETING_SUMMARY_SUBJECT_ID,
 } from "../recordings/meeting-summary";
 import { type PrivateSubjectId, ownPrivateSubject } from "../private-subject";
+import type { LaterAnswers } from "../sent-together";
 import type { TurnAttemptEventFenceResult } from "../session-attempt-fence";
 import {
   type AgentSessionCreationActor,
@@ -25,11 +26,16 @@ import {
 import type { FrozenTurnInitiator } from "../turn-initiator";
 import { mapScheduledTask } from "./rows";
 
-/** Derive attempt state from the canonical events inserted in this same transaction. */
+/**
+ * Derive attempt state from the canonical events inserted in this same
+ * transaction. They are on their way when it runs; whether they were stored is
+ * read afterwards, and a failure rolls back what it did.
+ */
 export type SessionEventProjection = (
   tx: Database,
   fence: TurnAttemptEventFenceResult,
   events: SessionEvent[],
+  later: LaterAnswers,
 ) => Promise<void>;
 
 export const getScheduledTaskClaudeProviderAccountAuthoritySnapshot = (

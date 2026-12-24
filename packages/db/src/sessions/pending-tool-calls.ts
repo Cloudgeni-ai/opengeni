@@ -13,6 +13,7 @@ import {
   type TurnAttemptEventFenceResult,
   lockTurnAttemptWriteFenceTx,
 } from "../session-attempt-fence";
+import { type LaterAnswers, sent } from "../sent-together";
 import { readSessionHistoryToolIdentities } from "../session-history-tool-identities";
 import {
   TOOL_RESULT_TYPE_BY_CALL_TYPE,
@@ -22,6 +23,7 @@ import {
 } from "../session-tool-call-settlement";
 import {
   cancelUnacceptedVideoGenerationsForToolCallsInTransaction,
+  lockUnacceptedVideoGenerationsForToolCalls,
   markVideoGenerationAcceptedInTransaction,
 } from "../video-generation";
 
@@ -91,64 +93,65 @@ export async function registerPendingSessionToolCallInTransaction(
   tx: Database,
   input: PendingSessionToolCallInput,
   fence: Extract<TurnAttemptEventFenceResult, { allowed: true }>,
-): Promise<{ accepted: boolean; registered: boolean }> {
+  /** Without it, the answer is read before this returns. */
+  later?: LaterAnswers,
+): Promise<{
+  accepted: boolean;
+  /** Whether the call is new, when its answer was read here. */
+  registered?: boolean;
+}> {
   assertPendingToolCallCheckpointScope(input, fence);
-  const inserted = await tx
-    .insert(schema.sessionPendingToolCalls)
-    .values(
-      withLosslessContentWriteVersion(
-        {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: input.turnId,
-          executionGeneration: input.executionGeneration,
-          attemptId: input.attemptId,
-          callId: input.callId,
-          callType: input.callType,
-          callItem: input.callItem,
-          modelToolOutputTruncationTokens: input.modelToolOutputTruncationTokens ?? null,
-        },
-        "callItem",
-        "callItemCodecVersion",
-      ),
-    )
-    .onConflictDoNothing({
-      target: [
-        schema.sessionPendingToolCalls.workspaceId,
-        schema.sessionPendingToolCalls.turnId,
-        schema.sessionPendingToolCalls.callId,
-      ],
-    })
-    .returning({ id: schema.sessionPendingToolCalls.id });
-  if (inserted.length === 0) {
-    const [pending] = await tx
-      .select({
-        id: schema.sessionPendingToolCalls.id,
-        accountId: schema.sessionPendingToolCalls.accountId,
-        callType: schema.sessionPendingToolCalls.callType,
-        callItem: schema.sessionPendingToolCalls.callItem,
-        callItemCodecVersion: schema.sessionPendingToolCalls.callItemCodecVersion,
-        modelToolOutputTruncationTokens:
-          schema.sessionPendingToolCalls.modelToolOutputTruncationTokens,
-      })
-      .from(schema.sessionPendingToolCalls)
-      .where(
-        and(
-          eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),
-          eq(schema.sessionPendingToolCalls.sessionId, input.sessionId),
-          eq(schema.sessionPendingToolCalls.turnId, input.turnId),
-          eq(schema.sessionPendingToolCalls.callId, input.callId),
+  const calls = schema.sessionPendingToolCalls;
+  const isNew = sql<boolean>`(xmax = 0)`;
+  const registering = sent(
+    tx
+      .insert(calls)
+      .values(
+        withLosslessContentWriteVersion(
+          {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            executionGeneration: input.executionGeneration,
+            attemptId: input.attemptId,
+            callId: input.callId,
+            callType: input.callType,
+            callItem: input.callItem,
+            modelToolOutputTruncationTokens: input.modelToolOutputTruncationTokens ?? null,
+          },
+          "callItem",
+          "callItemCodecVersion",
         ),
       )
-      .for("update")
-      .limit(1);
+      // A duplicate locks and returns the stored receipt. All it may add is an
+      // output policy the receipt does not have yet.
+      .onConflictDoUpdate({
+        target: [calls.workspaceId, calls.turnId, calls.callId],
+        set: {
+          modelToolOutputTruncationTokens: sql`coalesce(${calls.modelToolOutputTruncationTokens}, excluded.model_tool_output_truncation_tokens)`,
+        },
+      })
+      .returning({
+        isNew,
+        accountId: calls.accountId,
+        sessionId: calls.sessionId,
+        callType: calls.callType,
+        // Only a duplicate is compared.
+        callItem: sql<unknown>`case when xmax = 0 then null else ${calls.callItem} end`,
+        callItemCodecVersion: calls.callItemCodecVersion,
+        modelToolOutputTruncationTokens: calls.modelToolOutputTruncationTokens,
+      }),
+  );
+  const accepting = registering.then(([stored]) => {
+    if (stored?.isNew) return true;
     if (
-      !pending ||
-      pending.accountId !== input.accountId ||
-      pending.callType !== input.callType ||
+      !stored ||
+      stored.accountId !== input.accountId ||
+      stored.sessionId !== input.sessionId ||
+      stored.callType !== input.callType ||
       !pendingToolCallItemsEqual(
-        fromPostgresLosslessJson(pending.callItem, pending.callItemCodecVersion),
+        fromPostgresLosslessJson(stored.callItem, stored.callItemCodecVersion),
         input.callItem,
       )
     ) {
@@ -157,23 +160,15 @@ export async function registerPendingSessionToolCallInTransaction(
       throw new Error("Pending tool receipt conflicts with the registered call");
     }
     assertPendingToolOutputPolicyMatches(
-      pending.modelToolOutputTruncationTokens,
+      stored.modelToolOutputTruncationTokens,
       input.modelToolOutputTruncationTokens,
       input.callId,
     );
-    if (
-      pending.modelToolOutputTruncationTokens === null &&
-      input.modelToolOutputTruncationTokens !== undefined
-    ) {
-      await tx
-        .update(schema.sessionPendingToolCalls)
-        .set({
-          modelToolOutputTruncationTokens: input.modelToolOutputTruncationTokens,
-        })
-        .where(eq(schema.sessionPendingToolCalls.id, pending.id));
-    }
-  }
-  return { accepted: true, registered: inserted.length === 1 };
+    return false;
+  });
+  if (!later) return { accepted: true, registered: await accepting };
+  later.checked(accepting);
+  return { accepted: true };
 }
 
 export function assertPendingToolCallCheckpointScope(
@@ -195,7 +190,7 @@ export function assertPendingToolCallCheckpointScope(
 export async function registerPendingSessionToolCall(
   db: Database,
   input: PendingSessionToolCallInput,
-): Promise<{ accepted: boolean; registered: boolean }> {
+): ReturnType<typeof registerPendingSessionToolCallInTransaction> {
   const correlationId = crypto.randomUUID();
   const registerOnce = async (attempt: number) => {
     try {
@@ -249,35 +244,72 @@ export async function registerPendingSessionToolCall(
   return result;
 }
 
+type PendingSessionToolCallResultInput = Omit<
+  PendingSessionToolCallInput,
+  "callType" | "callItem"
+> & {
+  resultItem: Record<string, unknown>;
+  /** Exact agent.toolCall.output value, separate from model-facing history. */
+  eventOutput?: unknown;
+  /** Commit a durable async-video acceptance fence with this exact result. */
+  videoGenerationAcceptance?: {
+    operationId: string;
+    requestDigest: string;
+  };
+};
+
+/**
+ * Send the locks that `recordPendingSessionToolCallResultInTransaction` starts
+ * with: the call's receipt, then the videos it may have to cancel. They can
+ * leave right behind the attempt fence, whose locks come before these.
+ */
+export function sendPendingSessionToolCallResultLocks(
+  tx: Database,
+  input: Pick<
+    PendingSessionToolCallResultInput,
+    "workspaceId" | "sessionId" | "turnId" | "callId" | "videoGenerationAcceptance"
+  >,
+) {
+  return {
+    receipt: sent(
+      tx
+        .select()
+        .from(schema.sessionPendingToolCalls)
+        .where(
+          and(
+            eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),
+            eq(schema.sessionPendingToolCalls.sessionId, input.sessionId),
+            eq(schema.sessionPendingToolCalls.turnId, input.turnId),
+            eq(schema.sessionPendingToolCalls.callId, input.callId),
+          ),
+        )
+        .for("update")
+        .limit(1),
+    ),
+    unacceptedVideos: input.videoGenerationAcceptance
+      ? undefined
+      : sent(
+          lockUnacceptedVideoGenerationsForToolCalls(tx, {
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            toolCallIds: [input.callId],
+          }),
+        ),
+  };
+}
+
 /** Record the raw SDK result without dropping the call receipt. */
 export async function recordPendingSessionToolCallResultInTransaction(
   tx: Database,
-  input: Omit<PendingSessionToolCallInput, "callType" | "callItem"> & {
-    resultItem: Record<string, unknown>;
-    /** Exact agent.toolCall.output value, separate from model-facing history. */
-    eventOutput?: unknown;
-    /** Commit a durable async-video acceptance fence with this exact result. */
-    videoGenerationAcceptance?: {
-      operationId: string;
-      requestDigest: string;
-    };
-  },
+  input: PendingSessionToolCallResultInput,
   fence: Extract<TurnAttemptEventFenceResult, { allowed: true }>,
+  locks = sendPendingSessionToolCallResultLocks(tx, input),
+  /** Without it, the answers are read before this returns. */
+  later?: LaterAnswers,
 ): Promise<{ accepted: boolean; recorded: boolean }> {
   assertPendingToolCallCheckpointScope(input, fence);
-  const [pending] = await tx
-    .select()
-    .from(schema.sessionPendingToolCalls)
-    .where(
-      and(
-        eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),
-        eq(schema.sessionPendingToolCalls.sessionId, input.sessionId),
-        eq(schema.sessionPendingToolCalls.turnId, input.turnId),
-        eq(schema.sessionPendingToolCalls.callId, input.callId),
-      ),
-    )
-    .for("update")
-    .limit(1);
+  const [pending] = await locks.receipt;
   if (!pending) return { accepted: true, recorded: false };
   assertPendingToolOutputPolicyMatches(
     pending.modelToolOutputTruncationTokens,
@@ -330,16 +362,23 @@ export async function recordPendingSessionToolCallResultInTransaction(
         "eventOutputCodecVersion",
       )
     : resultUpdate;
-  const recorded = await tx
-    .update(schema.sessionPendingToolCalls)
-    .set(update)
-    .where(
-      and(
-        eq(schema.sessionPendingToolCalls.id, pending.id),
-        sql`${schema.sessionPendingToolCalls.resultItem} is null`,
-      ),
-    )
-    .returning({ id: schema.sessionPendingToolCalls.id });
+  // The first result stays. The lock on its receipt decides which one that is.
+  const recorded = pending.resultItem === null;
+  if (recorded) {
+    const recording = sent(
+      tx
+        .update(schema.sessionPendingToolCalls)
+        .set(update)
+        .where(
+          and(
+            eq(schema.sessionPendingToolCalls.id, pending.id),
+            sql`${schema.sessionPendingToolCalls.resultItem} is null`,
+          ),
+        ),
+    );
+    if (later) later.unchecked(recording);
+    else await recording;
+  }
   if (input.videoGenerationAcceptance) {
     const [operation] = await tx
       .select()
@@ -367,19 +406,20 @@ export async function recordPendingSessionToolCallResultInTransaction(
     // reference preparation (or any other pre-submit work) failed, settle
     // the still-unaccepted operation in this same result transaction so
     // quota and managed credits cannot remain reserved.
-    await cancelUnacceptedVideoGenerationsForToolCallsInTransaction(tx as unknown as Database, {
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      turnId: input.turnId,
-      toolCallIds: [input.callId],
-      reason: "Video generation failed before it was accepted.",
-      now: new Date(),
-    });
+    await cancelUnacceptedVideoGenerationsForToolCallsInTransaction(
+      tx,
+      {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        toolCallIds: [input.callId],
+        reason: "Video generation failed before it was accepted.",
+        now: new Date(),
+      },
+      locks.unacceptedVideos,
+    );
   }
-  return {
-    accepted: true,
-    recorded: recorded.length === 1,
-  };
+  return { accepted: true, recorded };
 }
 
 /** Standalone recovery/test callers retain a fresh, exact-attempt transaction. */
@@ -655,6 +695,39 @@ export async function replacePendingToolCallMcpInputRequest(
 }
 
 /**
+ * Send what `clearDurablePendingSessionToolCallsInTransaction` asks: the
+ * receipts of these calls that hold a result, locked, then the calls' items in
+ * history. Both see the statements sent before them in the transaction.
+ */
+export function sendDurablePendingSessionToolCallReads(
+  tx: Database,
+  input: { workspaceId: string; sessionId: string; turnId: string; callIds: string[] },
+) {
+  return {
+    pending: sent(
+      tx
+        .select({
+          id: schema.sessionPendingToolCalls.id,
+          callId: schema.sessionPendingToolCalls.callId,
+          callType: schema.sessionPendingToolCalls.callType,
+        })
+        .from(schema.sessionPendingToolCalls)
+        .where(
+          and(
+            eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),
+            eq(schema.sessionPendingToolCalls.sessionId, input.sessionId),
+            eq(schema.sessionPendingToolCalls.turnId, input.turnId),
+            inArray(schema.sessionPendingToolCalls.callId, input.callIds),
+            sql`${schema.sessionPendingToolCalls.resultItem} is not null`,
+          ),
+        )
+        .for("update"),
+    ),
+    identities: sent(readSessionHistoryToolIdentities(tx, input, input.callIds)),
+  };
+}
+
+/**
  * Remove completed receipts only after the full SDK call/result batch is
  * durable. Until then every raw result remains available to an attempt-ending
  * transaction, including reverse-completing parallel calls.
@@ -665,28 +738,21 @@ export async function clearDurablePendingSessionToolCallsInTransaction(
     callIds: string[];
   },
   fence: Extract<TurnAttemptEventFenceResult, { allowed: true }>,
+  reads = input.callIds.length > 0 ? sendDurablePendingSessionToolCallReads(tx, input) : undefined,
+  /** Without it, the answers are read before this returns. */
+  later?: LaterAnswers,
 ): Promise<{ accepted: boolean; cleared: number }> {
   assertPendingToolCallCheckpointScope(input, fence);
-  if (input.callIds.length === 0) return { accepted: true, cleared: 0 };
-  const pending = await tx
-    .select()
-    .from(schema.sessionPendingToolCalls)
-    .where(
-      and(
-        eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),
-        eq(schema.sessionPendingToolCalls.sessionId, input.sessionId),
-        eq(schema.sessionPendingToolCalls.turnId, input.turnId),
-        inArray(schema.sessionPendingToolCalls.callId, input.callIds),
-        sql`${schema.sessionPendingToolCalls.resultItem} is not null`,
-      ),
-    )
-    .for("update");
-  if (pending.length === 0) return { accepted: true, cleared: 0 };
-  const durableIds = await durableToolCallPairIdsTx(tx, input, pending);
+  if (!reads) return { accepted: true, cleared: 0 };
+  const durableIds = durableToolCallPairIds(await reads.pending, await reads.identities);
   if (durableIds.length > 0) {
-    await tx
-      .delete(schema.sessionPendingToolCalls)
-      .where(inArray(schema.sessionPendingToolCalls.id, durableIds));
+    const clearing = sent(
+      tx
+        .delete(schema.sessionPendingToolCalls)
+        .where(inArray(schema.sessionPendingToolCalls.id, durableIds)),
+    );
+    if (later) later.unchecked(clearing);
+    else await clearing;
   }
   return { accepted: true, cleared: durableIds.length };
 }
@@ -720,11 +786,11 @@ export async function clearDurablePendingSessionToolCalls(
  * A result after any matching call item is a result after the earliest one, so
  * the newest-first walk is the same predicate as a whole-turn scan.
  */
-async function durableToolCallPairIdsTx(
-  tx: Pick<Database, "execute">,
-  scope: { workspaceId: string; sessionId: string; turnId: string },
+function durableToolCallPairIds(
   pending: Array<{ id: string; callId: string; callType: string }>,
-): Promise<string[]> {
+  /** Of these calls at least, newest first. */
+  rows: Awaited<ReturnType<typeof readSessionHistoryToolIdentities>>,
+): string[] {
   const unproven = new Map<string, { id: string; callType: string; resultType: string }>();
   for (const call of pending) {
     const resultType = TOOL_RESULT_TYPE_BY_CALL_TYPE[call.callType];
@@ -734,7 +800,6 @@ async function durableToolCallPairIdsTx(
   // Pending calls whose result item was already seen at a later position.
   const resultSeen = new Set<string>();
   const durable: string[] = [];
-  const rows = await readSessionHistoryToolIdentities(tx, scope, [...unproven.keys()]);
   // Positions are unique per session, so each row is strictly older than
   // every row already seen.
   for (const row of rows) {
