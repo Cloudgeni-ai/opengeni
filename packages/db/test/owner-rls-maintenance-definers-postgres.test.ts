@@ -1493,7 +1493,7 @@ test("one owner-only policy per table and command tests the registry", async () 
       ),
     )
     .sort();
-  expect(files).toHaveLength(67);
+  expect(files).toHaveLength(68);
   const migrator = postgres(shared.ownerUrl, {
     max: 1,
     onnotice: () => undefined,
