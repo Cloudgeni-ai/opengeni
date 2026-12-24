@@ -778,6 +778,11 @@ test("tests that read the source tree run when a file they read changes", () => 
   expect(pinned("apps/web/src/a-new-file.tsx")).toContain(
     "apps/web/test/theme-class-guard.test.ts",
   );
+  expect(pinned("packages/react/demo/a-new-file.tsx")).toContain(
+    "test/realtime-public-ownership.test.ts",
+  );
+  for (const path of ["scripts/operator/a-new-file.ts", "packages/db/src/a-new-file.ts"])
+    expect(pinned(path)).toContain("packages/db/test/session-event-writer-audit.test.ts");
   for (const { file, testFile } of [...failoverMutations, ...servingPolicyMutations])
     for (const path of [file, testFile])
       expect(pinned(path)).toContain("test/subscription-mutations.test.ts");

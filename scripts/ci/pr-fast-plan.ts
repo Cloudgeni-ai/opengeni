@@ -523,8 +523,16 @@ export const PR_SOURCE_TREE_TESTS: readonly { test: string; areas: readonly stri
       "packages/react/src/app/lib/toast.test.tsx",
       "packages/react/test/no-decorative-gradients.test.ts",
       "packages/react/test/one-control-per-job.test.ts",
-      "test/realtime-public-ownership.test.ts",
     ],
+  ),
+  ...sourceTreeTests(
+    ["apps/web/src/", "packages/react/src/", "packages/react/styles/", "packages/react/demo/"],
+    ["test/realtime-public-ownership.test.ts"],
+  ),
+  // It scans every package, app and script, but only these hold event writers.
+  ...sourceTreeTests(
+    ["packages/db/src/", "scripts/operator/"],
+    ["packages/db/test/session-event-writer-audit.test.ts"],
   ),
   ...sourceTreeTests(
     ["apps/", "packages/"],

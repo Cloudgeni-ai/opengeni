@@ -29,7 +29,7 @@ ENV CC_x86_64_unknown_linux_musl=musl-gcc \
     RUSTFLAGS="--remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/src=/compute"
 WORKDIR /src
 COPY rust-toolchain.toml .
-RUN rustup toolchain install
+RUN rustup toolchain install --no-self-update
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \

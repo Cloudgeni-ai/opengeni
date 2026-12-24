@@ -49,14 +49,20 @@ describe("the Rust version of compute/", () => {
       ".github/workflows/compute-ci.yml",
       ".github/workflows/compute-release.yml",
       "compute/docker/control.Dockerfile",
+      "compute/deploy/host/bundle.sh",
+      "compute/guest/build.sh",
     ]) {
-      expect(read(path)).not.toMatch(/RUST_VERSION|RUSTUP_TOOLCHAIN|rust-toolchain@|rust:\d+\./);
+      expect(read(path)).not.toMatch(
+        /RUST_VERSION|RUSTUP_TOOLCHAIN|rust-toolchain@|rust:\d+\.|(cargo|rustc) \+|rustup (default|override|run)/,
+      );
     }
   });
 
   test("is installed from rust-toolchain.toml in the control image", () => {
     const dockerfile = read("compute/docker/control.Dockerfile");
-    expect(dockerfile).toContain("COPY rust-toolchain.toml .\nRUN rustup toolchain install\n");
+    expect(dockerfile).toContain(
+      "COPY rust-toolchain.toml .\nRUN rustup toolchain install --no-self-update\n",
+    );
   });
 
   test("is kept current by Dependabot", () => {
