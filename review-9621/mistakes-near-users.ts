@@ -1,0 +1,12 @@
+import {readFileSync as r,writeFileSync as w} from "fs";import {spawnSync,execSync} from "child_process";import {basename,dirname} from "path";
+const src=r(import.meta.dir+"/mistakes.ts","utf8");const V="packages/contracts/src/values.ts";const M=eval(src.slice(src.indexOf("[\n[\"stableJson"),src.indexOf("]];")+2)) as string[][];
+const want=["isUuid any version","isStorableText allows lone low","isStorableText allows NUL","uniqueStrings no trim","nonBlankString accepts blanks","trimmedStringOrNull not trimmed","startOfUtcMonth local","isAbortError any name","escapeRegExp misses |","isPrefixedDigest unanchored","isPlainRecord accepts classes","isOutcomeUnknownError truthy","utf8ByteLength is length","recordOrEmpty accepts arrays"];
+const tests=execSync("git ls-files '*.test.ts' '*.test.tsx'",{encoding:"utf8"}).trim().split("\n").filter(f=>!/integration/.test(f)).map(f=>[f,r(f,"utf8")] as const).filter(([,s])=>!/shared-pg|acquireShared|docker|postgres\(|@opengeni\/testing/.test(s));
+const run=(t:string[])=>{const p=spawnSync("timeout",["50","bun","test","--timeout","15000",...t],{encoding:"utf8",maxBuffer:1e9});const o=p.stdout+p.stderr;return {f:new Set([...o.matchAll(/^\(fail\) (.*?)(?: \[.*)?$/gm)].map(m=>m[1])),done:/Ran \d+ tests/.test(o),n:/Ran (\d+) tests/.exec(o)?.[1]}};
+for(const [n,,a,b] of M){if(!want.includes(n!))continue;const h=n!.split(" ")[0]!;const names=h==="isUuid"?"isUuid|isUuidString":h==="uniqueStrings"?"uniqueStrings|uniqueStringList":h==="nonBlankString"?"nonBlankString|nonBlankStringOrNull":h;
+ const users=execSync(`git grep -lwE '${names}' -- packages apps`,{encoding:"utf8"}).trim().split("\n").filter(f=>f.includes("/src/")&&f!==V&&!f.includes(".test."));
+ const keys=users.map(f=>{const x=basename(f).replace(/\.tsx?$/,"");return x==="index"?basename(dirname(f)):x});
+ const t=tests.filter(([f,s])=>/^(packages\/contracts|apps\/browser-extension)\//.test(f)?false:keys.some(k=>s.includes("/"+k+'"')||basename(f).startsWith(k+"."))).map(([f])=>"./"+f).sort((x,y)=>+keys.some(k=>basename(y).startsWith(k))-+keys.some(k=>basename(x).startsWith(k))).slice(0,10);
+ if(!t.length){console.log("NOTESTS",n,users.length);continue}
+ const base=run(t);const s=r(V,"utf8");w(V,s.replace(a!,()=>b!));let m;try{m=run(t)}finally{w(V,s)}
+ const nf=[...m!.f].filter(x=>!base.f.has(x));console.log(m!.done?(nf.length?"caught":"MISSED"):"timeout",n,`tests files ${t.length} base ${base.n}/${base.f.size} fail`,nf.length,nf[0]??"");}

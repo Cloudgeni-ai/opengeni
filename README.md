@@ -24,3 +24,4 @@ They expect this folder at `/work/oq`, with worktrees of the repository beside `
 - `tools/ttcmp.sh <candidate> <baseline> <out>` plays the scripted chats on two trees and compares them. `ttshow.ts` and `ttrows.ts` print one chat.
 - `tmp/mutin.ts <file> '<exact>' '<replacement>' <tests>` plants one mistake and says whether a test catches it.
 - `tmp/abc` measures which tables and functions the services need at run time (migration `runtime_access_contract`).
+- `review-9621/` holds the independent review's comparison of old and new helpers, public names and import circles. Its README says how to run it.
