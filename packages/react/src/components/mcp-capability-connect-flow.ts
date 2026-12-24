@@ -275,6 +275,11 @@ export type McpCapabilityConnect = {
   /** Confirm with the host's step-up, then turn it on again; or Try again. */
   confirmStepUp: () => void;
   open: () => void;
+  /**
+   * Open the setup and start the sign-in at once: for reconnecting one exact
+   * account, which leaves nothing to choose first.
+   */
+  reconnect: () => void;
   signIn: () => void;
   addHere: () => void;
   /**
@@ -1274,6 +1279,10 @@ export function useMcpCapabilityConnect({
     stepUp,
     confirmStepUp: () => void confirmStepUp(),
     open: () => void open(),
+    reconnect: () => {
+      setExpanded(true);
+      signIn();
+    },
     signIn,
     addHere: () => void addHere(),
     useHere: () => void useHere(),

@@ -8,7 +8,9 @@ import {
   capabilityReconnectConnectionId,
   inChatConnectDecision,
   isInChatConnectRequest,
+  isInChatReconnect,
   isPreparedMcpSetup,
+  sessionAuthRecommendation,
   useConnectSetupFlow,
   useInChatConnectSupport,
   useIntegrationCapabilityConnect,
@@ -125,7 +127,11 @@ export function useNativeInChatConnect({
   onChatMoved?: (() => Promise<void> | void) | undefined;
 }): ((item: AuthNeededItem) => ReactNode) | undefined {
   const needed = useMemo(
-    () => items.some((item) => item.kind === "auth-needed" && isInChatConnectRequest(item)),
+    () =>
+      items.some(
+        (item) =>
+          item.kind === "auth-needed" && (isInChatConnectRequest(item) || isInChatReconnect(item)),
+      ),
     [items],
   );
   const enabled = Boolean(client && options);
@@ -159,9 +165,18 @@ export function useNativeInChatConnect({
   const hasChat = chat !== undefined;
   const readChat = useCallback(() => chatRef.current!(), []);
   const moved = useCallback(() => movedRef.current?.(), []);
+  const t = useOpenGeniText();
   return useCallback(
-    (item: AuthNeededItem) => {
+    (notice: AuthNeededItem) => {
       const host = latest.current;
+      // A notice about an account that stopped working names a connection, not
+      // a connector: with the catalog read, it is that connector's own
+      // reconnect card, as on the web.
+      const reconnect =
+        support.status === "ready" && isInChatReconnect(notice)
+          ? sessionAuthRecommendation(t, notice, [...support.catalog.values()])
+          : undefined;
+      const item = reconnect ?? notice;
       const logo = logos.forServer(item.capability?.id, item.providerDomain);
       if (item.capability?.id === "api:connected-machine") {
         // The same request was made again further down, where its card is live.
@@ -196,7 +211,10 @@ export function useNativeInChatConnect({
       const key = `${workspaceId}:${sessionId}:${item.id}`;
       // A failed read says nothing about this person's access: offer to try
       // again rather than a card that claims they cannot connect.
-      if (support.status === "failed" && isInChatConnectRequest(item))
+      if (
+        support.status === "failed" &&
+        (isInChatConnectRequest(item) || (isInChatReconnect(item) && !item.authorizationUrl))
+      )
         return <NativeConnectLoadFailed item={item} logo={logo} onRetry={support.retry} />;
       if (isPreparedMcpSetup(item)) {
         // A server not in the catalog yet: found by its address, as on the web.
@@ -288,7 +306,7 @@ export function useNativeInChatConnect({
         );
       return <NativeAuthNeededRow item={item} logo={logo} />;
     },
-    [client, workspaceId, sessionId, support, chatConnections, hasChat, readChat, moved, logos],
+    [client, workspaceId, sessionId, support, chatConnections, hasChat, readChat, moved, logos, t],
   );
 }
 
@@ -1376,7 +1394,8 @@ export function NativeMcpCapabilityCard({
                 : t("sessionMcpCapabilityCard.connectName", { name: title })
           }
           busy={busy}
-          onPress={flow.open}
+          // Which account is settled, so one press opens its sign-in.
+          onPress={reconnecting && !connected ? flow.reconnect : flow.open}
         />
       ) : (
         <View style={{ gap: 12 }}>

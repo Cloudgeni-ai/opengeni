@@ -311,7 +311,16 @@ function ScopedCard({
               ? t("sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn")
               : t("sessionMcpCapabilityCard.returnHereAfterSigningIn")))
       }
-      onOpen={checkFailed ? flow.recheck : useOwnLoginHere ? flow.useHere : flow.open}
+      onOpen={
+        checkFailed
+          ? flow.recheck
+          : useOwnLoginHere
+            ? flow.useHere
+            : // Which account is settled, so one press opens its sign-in.
+              reconnecting && !connected
+              ? flow.reconnect
+              : flow.open
+      }
       opensDialog={!useOwnLoginHere && !checkFailed}
       details={
         // Your own login comes first; a new connection for everyone stays a choice.

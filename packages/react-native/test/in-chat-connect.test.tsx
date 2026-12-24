@@ -944,6 +944,151 @@ describe("native request for more access", () => {
   });
 });
 
+/** A chat whose Gmail sign-in lapsed: `permissions` is what this person may do there. */
+function lapsedGmail(permissions: string[]) {
+  const calls: string[] = [];
+  const begins: unknown[] = [];
+  let active = false;
+  const url = "https://gmailmcp.googleapis.com/mcp/v1";
+  const item = {
+    id: "mcp:gmail",
+    kind: "mcp",
+    source: "library",
+    stale: false,
+    authKind: "oauth2",
+    metadata: {},
+    runtime: { available: true, mcpServerId: "gmail" },
+    name: "Gmail",
+    description: "Read and send email.",
+    providerDomain: "gmailmcp.googleapis.com",
+    mcpUrl: url,
+    enabled: true,
+    connectionRef: {
+      providerDomain: "gmailmcp.googleapis.com",
+      kind: "oauth2",
+      subjectScope: "subject",
+    },
+    tools: [],
+  };
+  const connection = () => ({
+    id: "conn-1",
+    workspaceId: "workspace",
+    subjectId: "user:me",
+    providerDomain: "gmailmcp.googleapis.com",
+    kind: "oauth2",
+    status: active ? "active" : "needs_reauth",
+    metadata: { mcpUrl: url, email: "kari@example.com" },
+  });
+  // As the server answers for Google: the details step asks for nothing, and
+  // the sign-in link comes once the attempt is continued.
+  const { transport: base } = fakeTransport({
+    get: () =>
+      attempt({
+        providerId: "mcp-oauth",
+        revision: 3,
+        state: "complete",
+        credentialsCommitted: true,
+        account: { id: "conn-1", label: "kari@example.com" } as never,
+        nextAction: { type: "none" },
+      }),
+  });
+  const transport = {
+    ...base,
+    begin: async (_workspace: string, input: unknown) => {
+      begins.push(input);
+      return attempt({
+        providerId: "mcp-oauth",
+        state: "credential_input",
+        nextAction: { type: "credentials", fields: [] },
+      });
+    },
+    advance: async () => {
+      calls.push("advance");
+      return attempt({
+        providerId: "mcp-oauth",
+        revision: 2,
+        state: "requires_user_action",
+        nextAction: { type: "authorize", url: "https://accounts.google.com/o/oauth2/v2/auth?x=1" },
+      });
+    },
+  } as unknown as ConnectTransport;
+  let reads = 0;
+  const client = {
+    getClientConfig: async () => ({ chatConnections: true }),
+    getAccessContext: async () => ({
+      workspaceGrants: [{ workspaceId: "workspace", permissions }],
+    }),
+    listCapabilities: async () => {
+      reads += 1;
+      return { items: [item] };
+    },
+    listConnections: async () => [connection()],
+    listOwnConnectionAccounts: async () => [connection()],
+    getSession: async () => ({
+      toolPolicy: { mode: "explicit", selectedIds: [] },
+      tools: [{ kind: "mcp", id: "gmail" }],
+      firstPartyMcpTools: [],
+    }),
+    updateSessionToolPolicy: async () => ({}),
+    connectTransport: () => transport,
+    continueAfterCapabilitySetup: async () => void calls.push("continue"),
+  };
+  const openAuthSession = async (opened: string) => {
+    calls.push(`open:${opened}`);
+    active = true;
+  };
+  return { client, calls, begins, openAuthSession, catalogReads: () => reads };
+}
+
+describe("native reconnect of an account that stopped working", () => {
+  const notice = (overrides: Partial<AuthNeededItem> = {}) =>
+    authItem({
+      serverId: "gmail",
+      providerDomain: "gmailmcp.googleapis.com",
+      connectionId: "conn-1",
+      reason: "refresh_failed",
+      ...overrides,
+    });
+  const show = async (h: ReturnType<typeof lapsedGmail>, item: AuthNeededItem) => {
+    mounted = await renderComponent(
+      <ConnectHarness client={h.client} item={item} openAuthSession={h.openAuthSession} />,
+    );
+    for (let pass = 0; pass < 8; pass += 1) await flush();
+  };
+  const ALL = ["workspace:read", "sessions:control", "connections:read", "connections:write"];
+
+  test("one press opens the provider's sign-in for that exact account", async () => {
+    const h = lapsedGmail(ALL);
+    await show(h, notice());
+    await act(async () => buttonNamed("Reconnect Gmail")!.click());
+    // The card follows the attempt's durable state, which it polls.
+    for (let pass = 0; pass < 60 && !h.calls.includes("continue"); pass += 1)
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(h.begins).toEqual([expect.objectContaining({ reconnectAccountId: "conn-1" })]);
+    // The agent carries on by itself once the account works again.
+    expect(h.calls).toEqual([
+      "advance",
+      "open:https://accounts.google.com/o/oauth2/v2/auth?x=1",
+      "continue",
+    ]);
+    expect(buttonLabels()).toEqual([]);
+  });
+
+  test("tools that can't work here keep the plain row, and nothing is read for them", async () => {
+    const h = lapsedGmail(ALL);
+    await show(h, notice({ reason: "account_scope_fixed" }));
+    expect(buttonLabels()).toEqual([]);
+    expect(h.catalogReads()).toBe(0);
+  });
+
+  test("a notice that matches no connector here keeps the plain row", async () => {
+    const h = lapsedGmail(ALL);
+    await show(h, notice({ serverId: "other", connectionId: "conn-9" }));
+    expect(buttonLabels()).toEqual([]);
+    expect(mounted!.container.textContent).toContain("Reconnect Gmail");
+  });
+});
+
 describe("native in-chat connect requests", () => {
   test("a failed read of the person's access offers a retry, not a dead end", async () => {
     let reads = 0;
