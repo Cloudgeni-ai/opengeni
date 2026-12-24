@@ -39,6 +39,8 @@ export type DecisionCardAnswerRow = {
   createdAt: string;
   /** When the person took back an answer an agent gave for them. */
   takenBackAt: string | null;
+  /** The turn that last told the chat so, also when it was removed and the answer counts again. */
+  takenBackTurnId: string | null;
 };
 
 /** A card without anyone's place in it. */
@@ -196,7 +198,8 @@ async function readCards(
             'id', given.id, 'revision', given.card_revision, 'subjectId', given.subject_id,
             'agentSessionId', given.agent_session_id, 'answer', given.answer,
             'choiceId', given.choice_id, 'said', given.said, 'createdAt', given.created_at,
-            'takenBackAt', given.taken_back_at)
+            'takenBackAt', given.taken_back_at,
+            'takenBackTurnId', given.taken_back_turn_id)
             order by given.created_at, given.id), '[]'::jsonb)
           from (select * from decision_card_answers each
             where each.workspace_id = card.workspace_id and each.card_id = card.id

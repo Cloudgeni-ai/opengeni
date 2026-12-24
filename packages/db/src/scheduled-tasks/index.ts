@@ -37,6 +37,11 @@ export {
   listScheduledTaskRuns,
 } from "./runs";
 export {
+  decideScheduledTaskRunSteerOutcomeInTransaction,
+  type ScheduledTaskSteerIdentity,
+  scheduledTaskMaySteerSession,
+} from "./steer-outcome";
+export {
   scheduledSessionIds,
   scheduledTaskHasUpcomingRun,
   type SessionScheduleTargets,

@@ -1,33 +1,6 @@
 import type { Database } from "./database";
 import { subscriptionAuthorityV2ForAcceptanceInTransaction } from "./subscription-core-acceptance-authority";
-import { SUBSCRIPTION_CORE_CODEX } from "./subscription-core-codex-adapter";
 import { SUBSCRIPTION_CORE_CODEX_PROVIDER } from "./subscription-core-codex-provider";
-import {
-  withSubscriptionCoreRefreshLock,
-  type SubscriptionCoreRefreshResult,
-} from "./subscription-core-placement-world";
-import { persistSubscriptionCoreRefresh } from "./subscription-core-repository";
-
-/** The single per-connection refresh lock, for a Codex connection. */
-export function withSubscriptionCoreCodexRefreshLock<T>(
-  db: Database,
-  request: Parameters<typeof withSubscriptionCoreRefreshLock<T>>[2],
-  operation: Parameters<typeof withSubscriptionCoreRefreshLock<T>>[3],
-): Promise<SubscriptionCoreRefreshResult<T>> {
-  return withSubscriptionCoreRefreshLock(db, SUBSCRIPTION_CORE_CODEX, request, operation);
-}
-
-type CodexRefreshInput = Omit<Parameters<typeof persistSubscriptionCoreRefresh>[1], "provider">;
-
-export function persistSubscriptionCodexRefresh(
-  tx: Database,
-  input: CodexRefreshInput,
-): ReturnType<typeof persistSubscriptionCoreRefresh> {
-  return persistSubscriptionCoreRefresh(tx, {
-    ...input,
-    provider: SUBSCRIPTION_CORE_CODEX_PROVIDER,
-  });
-}
 
 export function codexSubscriptionAuthorityV2ForAcceptanceInTransaction(
   tx: Database,

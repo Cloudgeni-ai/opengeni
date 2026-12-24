@@ -103,6 +103,8 @@ export const decisionCardAnswers = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     /** When the person took back an answer an agent gave for them (2238). */
     takenBackAt: timestamp("taken_back_at", { withTimezone: true }),
+    /** The turn that last told the chat so, kept when it was removed and the answer counts again. */
+    takenBackTurnId: uuid("taken_back_turn_id"),
   },
   (table) => ({
     card: foreignKey({
@@ -118,6 +120,9 @@ export const decisionCardAnswers = pgTable(
     byTurn: index("decision_card_answers_turn_idx")
       .on(table.workspaceId, table.turnId)
       .where(sql`${table.turnId} is not null`),
+    byTakenBackTurn: index("decision_card_answers_taken_back_turn_idx")
+      .on(table.workspaceId, table.takenBackTurnId)
+      .where(sql`${table.takenBackTurnId} is not null`),
   }),
 );
 

@@ -400,6 +400,7 @@ describe("computeControl", () => {
         const refused = await run(url, ready);
         expect(refused.exitCode).toBe(1);
         expect(refused.stderr).toContain(invalid);
+        expect(refused.stderr).toContain("A database name containing @ can also cause this");
       }
       const good = "postgres://user:s3cret@db.invalid/app?options=a@b";
       const login = await run(good, "0", "2");

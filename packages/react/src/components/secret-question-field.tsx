@@ -1,5 +1,6 @@
 import type {
   GeneratePasswordSpec,
+  HumanInputNewSecretsVault,
   HumanInputQuestion,
   HumanInputSecretSaveTo,
   HumanInputSecretSpec,
@@ -15,6 +16,7 @@ import {
   secretFieldLabel,
   secretInputMode,
   secretLabelRepeatsTitle,
+  secretNewVaultFor,
   secretPatternMismatch,
   secretSaveToChange,
   secretUsernameLabel,
@@ -45,6 +47,8 @@ export type SecretQuestionFieldProps = {
   autoFocus: boolean;
   /** Save to targets this person may write. Defaults to all three. */
   allowedSaveTo?: readonly HumanInputSecretSaveTo[] | undefined;
+  /** The connected vault this person chose for new secrets (the request's `newSecretsVault`). */
+  newSecretsVault?: HumanInputNewSecretsVault | undefined;
   error?: string | undefined;
   /** Question prompt chrome rendered by the form (multi-question cards). */
   describedBy?: string | undefined;
@@ -82,6 +86,7 @@ export function SecretQuestionField({
   messages,
   autoFocus,
   allowedSaveTo,
+  newSecretsVault,
   error,
   describedBy,
   inHeader = false,
@@ -126,7 +131,11 @@ export function SecretQuestionField({
   const warningId = `${fieldId}-pattern`;
   const errorId = `${fieldId}-error`;
   const saveToNoteId = `${fieldId}-save-to-note`;
-  const vault = secretVaultForTarget(spec, saveTo);
+  // The person's own choice of vault decides over the vault the agent named.
+  const newVault = secretNewVaultFor(newSecretsVault, question.id, saveTo);
+  const newVaultProblem = newVault?.problem ? { ...newVault, problem: newVault.problem } : null;
+  const newVaultProblemId = `${fieldId}-new-vault`;
+  const vault = newVault ? null : secretVaultForTarget(spec, saveTo);
   // A label that only repeats the heading ("AWS access key ID" over "Access
   // key ID") stays for assistive tech; a username beside it keeps it visible.
   const labelHidden =
@@ -148,6 +157,22 @@ export function SecretQuestionField({
         {saveToChanged.reason === "unavailable"
           ? messages.secretSaveToDowngraded(saveToChanged.requested, saveToChanged.actual)
           : messages.secretSaveToChanged(saveToChanged.requested, saveToChanged.actual)}
+      </span>
+    </p>
+  ) : null;
+
+  const newVaultNote = newVaultProblem ? (
+    <p
+      id={newVaultProblemId}
+      data-secret-new-vault-problem={newVaultProblem.problem}
+      className="m-0 flex items-start gap-1.5 text-og-xs text-og-fg"
+    >
+      <TriangleAlertIcon
+        aria-hidden="true"
+        className="mt-px size-3.5 shrink-0 text-og-status-running"
+      />
+      <span className="min-w-0 [overflow-wrap:anywhere]">
+        {messages.secretNewVaultProblem(newVaultProblem)}
       </span>
     </p>
   ) : null;
@@ -207,7 +232,13 @@ export function SecretQuestionField({
   };
 
   const inputDescribedBy =
-    [describedBy, site ? siteId : null, showWarning ? warningId : null, error ? errorId : null]
+    [
+      describedBy,
+      site ? siteId : null,
+      showWarning ? warningId : null,
+      newVaultProblem ? newVaultProblemId : null,
+      error ? errorId : null,
+    ]
       .filter(Boolean)
       .join(" ") || undefined;
   const focusUsername = autoFocus && Boolean(spec.username) && !spec.username?.value;
@@ -233,7 +264,9 @@ export function SecretQuestionField({
           {" · "}
         </>
       ) : null}
-      {messages.secretSaveToDescriptions[saveTo]}
+      {newVault
+        ? messages.secretNewVaultDescription(newVault.name)
+        : messages.secretSaveToDescriptions[saveTo]}
       {vault ? <span data-secret-vault=""> {messages.secretVaultHint(saveTo, vault)}.</span> : null}
     </p>
   );
@@ -379,6 +412,7 @@ export function SecretQuestionField({
       {singleTarget ? (
         <div className="flex min-w-0 flex-col gap-1.5">
           {saveToDescription}
+          {newVaultNote}
           {saveToNote}
         </div>
       ) : (
@@ -407,6 +441,7 @@ export function SecretQuestionField({
             />
           </div>
           {saveToDescription}
+          {newVaultNote}
           {saveToNote}
         </div>
       )}

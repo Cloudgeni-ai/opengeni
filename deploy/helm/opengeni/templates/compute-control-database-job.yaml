@@ -91,7 +91,7 @@ template:
             # These programs repeat parts of a URL they cannot read, password
             # included, so their connection errors are replaced.
             invalid() {
-              echo "OPENGENI_MIGRATIONS_DATABASE_URL is not a valid postgres:// URL. Percent-encode special characters in the user name and password${1:-}" >&2
+              echo "OPENGENI_MIGRATIONS_DATABASE_URL is not a valid postgres:// URL. Percent-encode special characters in the user name and password. A database name containing @ can also cause this${1:-}" >&2
               exit 1
             }
             address="${OWNER_URL%%\?*}"
@@ -108,7 +108,7 @@ template:
             ready=0
             pg_isready -q -d "$OWNER_URL" 2>/dev/null || ready=$?
             until [ "$ready" -eq 0 ]; do
-              if [ "$ready" -eq 3 ]; then invalid ', and remove URL parameters that psql does not support'; fi
+              if [ "$ready" -eq 3 ]; then invalid ', and so can URL parameters that psql does not support'; fi
               sleep 2
               ready=0
               pg_isready -q -d "$OWNER_URL" 2>/dev/null || ready=$?

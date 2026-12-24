@@ -2,6 +2,7 @@
 // later and what was answered lately.
 import {
   DECISION_CARD_PRIORITIES,
+  decisionCardCouldntWords,
   decisionCardLastWords,
   decisionCardPriority,
   decisionCardPriorityWords,
@@ -171,9 +172,9 @@ export function DecisionCardList(props: {
   const c = theme.colors;
   const { onOpenChat, subjectId } = useDecisionCardHost();
   /** The card on its way back into the stack. */
-  const [returning, setReturning] = useState<{ id: string; failed: boolean } | null>(null);
-  const comes = (card: DecisionCard) => returning?.id === card.id && !returning.failed;
-  const failed = (card: DecisionCard) => returning?.id === card.id && returning.failed;
+  const [returning, setReturning] = useState<{ id: string; error?: unknown } | null>(null);
+  const comes = (card: DecisionCard) => returning?.id === card.id && !("error" in returning);
+  const failed = (card: DecisionCard) => returning?.id === card.id && "error" in returning;
 
   const said = (card: DecisionCard) => decisionCardLastWords(card, stack, subjectId, t);
   const onItsWay = (card: DecisionCard): string | null => {
@@ -182,10 +183,10 @@ export function DecisionCardList(props: {
     return unsent.delayed ? t("decisionCards.notSentYet") : null;
   };
   const comeBack = (card: DecisionCard, back: (card: DecisionCard) => Promise<void>) => {
-    setReturning({ id: card.id, failed: false });
+    setReturning({ id: card.id });
     back(card).then(
       () => setReturning(null),
-      () => setReturning({ id: card.id, failed: true }),
+      (error: unknown) => setReturning({ id: card.id, error }),
     );
   };
 
@@ -266,7 +267,7 @@ export function DecisionCardList(props: {
               line={said(card)}
               extra={
                 failed(card)
-                  ? t("decisionCards.couldnTTakeBack")
+                  ? decisionCardCouldntWords("take_back", returning?.error, t)
                   : card.failed
                     ? t("decisionCards.agentStopped")
                     : null
@@ -311,7 +312,11 @@ export function DecisionCardList(props: {
                     })
                   : ""
               }
-              extra={failed(card) ? t("decisionCards.couldnTBringItBack") : onItsWay(card)}
+              extra={
+                failed(card)
+                  ? decisionCardCouldntWords("bring_back", returning?.error, t)
+                  : onItsWay(card)
+              }
               extraTone={failed(card) ? "danger" : "plain"}
               onPress={() => onOpenChat(card)}
               action={

@@ -381,6 +381,26 @@ export const SubmitHumanInputResponseRequest = /* @__PURE__ */ defineSchema(() =
 
 export type SubmitHumanInputResponseRequest = z.infer<typeof SubmitHumanInputResponseRequest>;
 
+/**
+ * The connected vault the reader chose for new secrets. Only me answers to
+ * `questionIds` go there; an item their Private vault already has stays there.
+ * `problem` says why it can't take them now; nothing is saved elsewhere instead.
+ */
+export const HumanInputNewSecretsVault = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    name: primitives.string,
+    questionIds: z.array(z.string().min(1).max(64)).max(20),
+    problem: z
+      .enum(["not_available_here", "not_in_chat_list", "read_only", "needs_sign_in"])
+      .nullable(),
+  }),
+);
+
+export type HumanInputNewSecretsVault = z.infer<typeof HumanInputNewSecretsVault>;
+
+/** `details.code` of a refused answer whose message is written for the person who typed it. */
+export const SECRET_ANSWER_NOT_SAVED_CODE = "secret_answer_not_saved";
+
 export const SessionHumanInputRequest = /* @__PURE__ */ defineSkillContractSchema(() =>
   z.object({
     id: primitives.uuid,
@@ -402,6 +422,8 @@ export const SessionHumanInputRequest = /* @__PURE__ */ defineSkillContractSchem
     questions: z.array(HumanInputQuestion).min(1).max(20),
     /** Allowed destinations for a pending secret answer under this reader's authority. */
     secretSaveTargets: z.array(SECRET_SAVE_TO).optional(),
+    /** Where this reader's Only me answers go, when they chose a connected vault for new secrets. */
+    newSecretsVault: HumanInputNewSecretsVault.optional(),
     allowSkip: primitives.boolean,
     response: HumanInputResponse.nullable(),
     respondedBy: z.string().max(1024).nullable(),

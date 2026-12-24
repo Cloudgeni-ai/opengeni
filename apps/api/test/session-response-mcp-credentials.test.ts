@@ -668,3 +668,20 @@ test("an approval whose MCP server asks a question needs the answer, or says why
   });
   expect(signals).toHaveLength(1);
 });
+
+test("a person's own version is refused where it can't be used, and nothing is decided", async () => {
+  const f = await fixture("user.approvalDecision");
+  const { app, signals } = appFor(f);
+  const edits = { actionDigest: "0".repeat(64), fields: { body: [{ text: "Mine" }] } };
+  const answer = (extra: Record<string, unknown>) =>
+    send(app, f, null, {
+      ...f.event,
+      payload: { ...f.event.payload, ...extra },
+    } as ClientSessionEvent);
+  // This token names the person, but isn't their sign-in to the app.
+  expect((await answer({ edits })).status).toBe(403);
+  expect((await answer({ edits, decision: "reject" })).status).toBe(422);
+  expect((await answer({ edits: { ...edits, fields: { attachments: [] } } })).status).toBe(422);
+  expect(await responseEvents(f)).toHaveLength(0);
+  expect(signals).toEqual([]);
+});

@@ -11,6 +11,7 @@ import {
   initialDrafts,
   isActionableHumanInputRequest,
   mergeHumanInputFormMessages,
+  secretAnswerRefusalText,
 } from "@opengeni/react/timeline-model";
 import type {
   HumanInputAnswer,
@@ -265,7 +266,7 @@ function HumanInputForm({
       await onSubmit(response);
       clearSecrets();
     } catch (cause) {
-      setSubmitError(errorMessage(cause));
+      setSubmitError(secretAnswerRefusalText(cause) ?? errorMessage(cause));
     } finally {
       setInFlight(false);
     }
@@ -366,7 +367,8 @@ function HumanInputForm({
     total > 1 ? t("humanInputForm.questionOfTotal", { current: current + 1, total }) : null,
     progressLabel,
   ];
-  const failure = submitError ?? error;
+  // The host's error says what the server answered; the thrown one only that it failed.
+  const failure = error ?? submitError;
 
   const content = (
     <>
@@ -411,6 +413,7 @@ function HumanInputForm({
                 registerClear={registerSecretClear(question.id)}
                 messages={secretMessages}
                 allowedSaveTo={request.secretSaveTargets}
+                newSecretsVault={request.newSecretsVault}
                 error={errors[question.id]}
                 disabled={busy}
               />

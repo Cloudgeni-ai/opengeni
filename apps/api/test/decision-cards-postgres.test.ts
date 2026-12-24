@@ -1084,6 +1084,36 @@ describe("an answer an agent gave for the person", () => {
     expect(await asks.messages()).toHaveLength(2);
   });
 
+  test("removed from the queue before the agent read it: the answer counts again", async () => {
+    const { ada, asks, back, http, stack } = await answeredForAda();
+    const path = `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}/queue`;
+    const remove: Record<string, Record<string, unknown>> = {
+      delete: {},
+      edit: { expectedDraftRevision: 0, replaceDraft: true },
+    };
+    // Each time it can be taken back anew, and its chat hears of that too.
+    for (const [how, body] of Object.entries(remove)) {
+      expect(await back()).toMatchObject({ status: 200, json: { state: "waiting" } });
+      const { items } = (await http(ada, "GET", path)).json as {
+        items: { id: string; version: number }[];
+      };
+      expect(items).toHaveLength(1);
+      const removed = await http(ada, "POST", `${path}/${items[0]!.id}/${how}`, {
+        clientEventId: crypto.randomUUID(),
+        expectedTurnVersion: items[0]!.version,
+        ...body,
+      });
+      expect([how, removed.status]).toEqual([how, 200]);
+      expect((await stack())[0]).toMatchObject({
+        state: "done",
+        answers: [{ takenBackAt: null }],
+      });
+      expect((await asks.tool({ action: "list" })).stack).toEqual([]);
+    }
+    expect((await back()).json).toMatchObject({ state: "waiting" });
+    expect((await http(ada, "GET", path)).json.items).toHaveLength(1);
+  });
+
   test("the agent may post the card again without saying what changed since then", async () => {
     const { asks, back, stack } = await answeredForAda();
     const again = { action: "post", key: "r", card: card("Ship tonight?") };

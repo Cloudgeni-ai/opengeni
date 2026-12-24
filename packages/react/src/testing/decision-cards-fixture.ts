@@ -17,6 +17,7 @@ import {
   type SubmitHumanInputResponseRequest,
   type ToolActionReview,
   type UpdateDecisionCardRequest,
+  type ToolReviewEditable,
 } from "@opengeni/sdk";
 import type { DecisionCardsClient } from "../decision-cards-model";
 
@@ -33,6 +34,8 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "answered-elsewhere",
   // Agents have answered for the person, once since they were asked.
   "answered-for-you",
+  // As above, but an agent answers anew just before the person takes an answer back.
+  "answered-anew",
   // Everything that can stand in one stack, from three workspaces.
   "everything",
   "question",
@@ -40,6 +43,9 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "questions",
   "secret",
   "approval",
+  // An email somebody else sends, or whose text changes, while the person has it.
+  "email-elsewhere",
+  "email-changed",
   // Two in a row, for a press that comes twice.
   "approvals",
   "access",
@@ -411,6 +417,15 @@ const REPLY_CONTEXT: NonNullable<Parameters<typeof toolReviewAction>[2]> = {
 };
 const REPLY_ARGUMENTS = { raw: "…", expectedContentSha256: "0".repeat(64) };
 
+const REPLY_EDITABLE: ToolReviewEditable = {
+  kind: "email",
+  to: ["ida.berg@example.org"],
+  cc: [],
+  bcc: [],
+  subject: [{ text: "Re: Offer for next year" }],
+  body: [{ text: REPLY }],
+};
+
 const requestCard = (
   over: Sample,
   kind: NonNullable<DecisionCard["request"]>["kind"] = "question",
@@ -676,15 +691,17 @@ export function createDecisionCardsFixture(options: {
             ? [long(), ...samples()]
             : scenario === "everything"
               ? everything()
-              : scenario === "answered-for-you"
+              : scenario === "answered-for-you" || scenario === "answered-anew"
                 ? [...samples(), ...forYou()]
                 : scenario === "assumed"
                   ? [...samples().slice(0, 1), assumed()]
                   : scenario === "approvals"
                     ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
-                    : requests[scenario]
-                      ? [requests[scenario](), ...samples().slice(0, 1)]
-                      : samples();
+                    : scenario.startsWith("email-")
+                      ? [requests.approval!(), ...samples().slice(0, 1)]
+                      : requests[scenario]
+                        ? [requests[scenario](), ...samples().slice(0, 1)]
+                        : samples();
   cards = cards.map((card) => ({
     ...card,
     answers: card.answers.map((answer) =>
@@ -734,18 +751,21 @@ export function createDecisionCardsFixture(options: {
       updatedAt: new Date(0).toISOString(),
     };
   };
+  /** Another one is another version of the email. */
+  let digest = "digest";
   const event = (clientEventId: string | undefined) => ({ clientEventId }) as SessionEvent;
   const review = (id: string): ToolActionReview =>
     ({
       version: 1,
       id,
-      actionDigest: "digest",
+      actionDigest: digest,
       revision: "1",
       status: asked(id) ? "pending" : "approved",
       ...toolReviewAction("send_message", REPLY_ARGUMENTS, REPLY_CONTEXT),
       accountLabel: REPLY_CONTEXT.accountLabel,
       samples: [],
       ...toolReviewFields(REPLY_ARGUMENTS, REPLY_CONTEXT, "send_message"),
+      ...(asked(id) ? { editable: REPLY_EDITABLE } : {}),
       reason: "",
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
@@ -780,7 +800,12 @@ export function createDecisionCardsFixture(options: {
     sendApprovalDecision: async (_workspaceId, _sessionId, decision) => {
       await wait(300);
       if (!online) throw offline();
-      if (!asked(decision.approvalId)) throw new OpenGeniApiError(409, "{}");
+      if (scenario === "email-elsewhere") {
+        cards = cards.filter((card) => card.request?.sourceKey !== decision.approvalId);
+      }
+      if (scenario === "email-changed" && digest === "digest") digest = "digest-2";
+      const stale = decision.edits !== undefined && decision.edits.actionDigest !== digest;
+      if (!asked(decision.approvalId) || stale) throw new OpenGeniApiError(409, "{}");
       settle(decision.approvalId, decision);
       return event(decision.clientEventId);
     },
@@ -868,6 +893,21 @@ export function createDecisionCardsFixture(options: {
       await wait(300);
       if (!online) throw offline();
       const card = cards.find((each) => each.id === target.id)!;
+      if (scenario === "answered-anew") {
+        const now = set(card.id, {
+          state: "with_agent",
+          answers: [
+            ...card.answers,
+            answered(card.noLabel ?? "No", {
+              by: reader,
+              answer: "no",
+              agentSessionId: "chat-planner",
+              createdAt: new Date().toISOString(),
+            }),
+          ],
+        });
+        throw new OpenGeniApiError(409, JSON.stringify({ reason: "answered", card: now }));
+      }
       const takenBackAt = new Date().toISOString();
       return set(card.id, {
         state: card.assumed ? "assumed" : "waiting",

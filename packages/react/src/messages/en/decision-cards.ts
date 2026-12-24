@@ -32,12 +32,14 @@ export const decisionCardsMessages = {
   "decisionCards.change": "Change",
   "decisionCards.close": "Close",
   "decisionCards.comingBack": "Coming back",
-  "decisionCards.couldnTBringItBack":
-    "Couldn't bring it back. Check your connection and try again.",
+  /** {why} is one of the two lines below, or what the server said. */
+  "decisionCards.couldnTBringItBack": "Couldn't bring it back. {why}",
+  "decisionCards.whyConnection": "Check your connection and try again.",
+  "decisionCards.whyLater": "Try again in a moment.",
   "decisionCards.couldnTLoad": "Couldn't load your cards",
   "decisionCards.couldnTLoadRequest": "Couldn't load this from its chat.",
   "decisionCards.couldnTOpenPicture": "Couldn't load the picture",
-  "decisionCards.couldnTTakeBack": "Couldn't take it back. Check your connection and try again.",
+  "decisionCards.couldnTTakeBack": "Couldn't take it back. {why}",
   "decisionCards.couldnTWriteItDown": "Couldn't write down what you said.",
   "decisionCards.dayAtTime": "{day} at {time}",
   "decisionCards.discardRecording": "Discard",

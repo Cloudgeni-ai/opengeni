@@ -508,6 +508,8 @@ export const nativeMessages = {
   "native.timeline.messageTimeline.loadEarlierMessages": "Load earlier messages",
   "native.timeline.messageTimeline.retry": "Retry",
   "native.timeline.modelPicker.done": "Done",
+  "native.timeline.subscriptionAccount.label": "Account",
+  "native.timeline.subscriptionAccount.left": "{percent}% left",
   "native.timeline.previews.close": "Close",
   "native.timeline.previews.fullScreen": "Full screen",
   "native.timeline.previews.generationStoppedBeforeThePreview":

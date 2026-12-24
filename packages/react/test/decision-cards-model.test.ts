@@ -22,6 +22,8 @@ import {
   decisionCardAwayOptions,
   decisionCardChoice,
   decisionCardEarlierWords,
+  decisionCardCouldntWords,
+  decisionCardAnsweredForYou,
   decisionCardLastWords,
   decisionCardLostWords,
   decisionCardMonth,
@@ -37,7 +39,7 @@ import {
   nextDecisionCard,
   entriesBesideCards,
 } from "../src/decision-cards-model";
-import { questionMove } from "../src/decision-card-requests";
+import { questionMove, type RequestMove } from "../src/decision-card-requests";
 import { createOpenGeniText } from "../src/messages/runtime";
 
 const card = (id: string, over: Partial<DecisionCard> = {}): DecisionCard => ({
@@ -1324,6 +1326,57 @@ describe("questions and approvals in the stack", () => {
     expect(ids(store.getSnapshot().settled)).toEqual(["mail"]);
   });
 
+  const edits = { actionDigest: "digest", fields: { body: [{ text: "Three months, please." }] } };
+  const sendMine: RequestMove = { ...send, edits, typed: "Three months, please." };
+
+  test("the person's version that was taken as the connection broke is sent once", async () => {
+    const api = mixed();
+    const storage = memory();
+    const store = await open(api, storage);
+    store.show("mail");
+    api.failures = [new TypeError("offline")];
+    store.move(store.getSnapshot().current!, sendMine);
+    // The email is not written down here: closed within the time to undo, nothing is sent.
+    expect(unsentIn(storage) ?? "").not.toContain("Three months");
+    await pass(DECISION_CARD_UNDO_MS);
+    // Asked again as the same answer, which the server knows.
+    expect(api.decisions).toHaveLength(2);
+    expect(api.decisions[0]).toEqual(api.decisions[1]!);
+    expect(api.decisions[1]).toMatchObject({ edits });
+    expect(lostIn(store)).toEqual([]);
+    expect(ids(store.getSnapshot().settled)).toEqual(["mail"]);
+  });
+
+  test("without a connection the person's version comes back with its words", async () => {
+    const api = mixed();
+    const store = await open(api);
+    store.show("mail");
+    api.failures = [new TypeError("offline"), new TypeError("offline"), new TypeError("offline")];
+    store.move(store.getSnapshot().current!, sendMine);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(store)).toEqual([
+      [
+        "Question mail?",
+        "Send",
+        "It didn't get through. The card waits for you again.",
+        "Three months, please.",
+      ],
+    ]);
+    expect(ids(store.getSnapshot().waiting)).toContain("mail");
+    await pass(60_000);
+    expect(api.reviews.get("call-mail")).toBe("pending");
+  });
+
+  test("a refusal is told in the server's own words, without its number", async () => {
+    const api = mixed();
+    const store = await open(api);
+    const why = "The secret wasn't saved: the vault is read-only.";
+    api.failures = [new OpenGeniApiError(422, JSON.stringify({ message: why, requestId: "abc" }))];
+    store.move(store.getSnapshot().current!, answer(api));
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(store)[0]![2]).toBe(`It was refused: ${why}`);
+  });
+
   test("a secret is never written down on the device", async () => {
     const api = mixed();
     const storage = memory();
@@ -1678,6 +1731,76 @@ describe("an answer an agent gave for the person", () => {
       "changed",
       "a",
       2,
+    ]);
+  });
+
+  test("answered anew just before: the person hears that it still stands", async () => {
+    const again = { id: "again", answer: "no", said: "Hold it" } as const;
+    const settled = (over: Parameters<typeof given>[0]): Partial<DecisionCard> => ({
+      state: "with_agent",
+      answers: [given(), given({ ...again, ...over })],
+    });
+    const told = async (over: Parameters<typeof given>[0], how: "refused" | "accepted") => {
+      const api = server([card("b"), card("a")]);
+      const store = await open(api);
+      store.open("a");
+      api.set("a", answered("a"));
+      await store.refresh();
+      const { notice } = store.getSnapshot();
+      expect(notice?.kind).toBe("answered_for_you");
+      const now = api.set("a", settled(over));
+      if (how === "refused") {
+        api.failures.push(
+          new OpenGeniApiError(409, JSON.stringify({ reason: "answered", card: now })),
+        );
+      } else api.client.takeBackDecisionCardAnswer = async () => now;
+      await store.takeBack(notice!.card);
+      const stack = store.getSnapshot();
+      expect(stack.notice?.key).not.toBe(notice!.key);
+      expect(stack.current?.id).toBe("b");
+      return { store, words: decisionCardNoticeWords(stack.notice!, t) };
+    };
+    for (const how of ["refused", "accepted"] as const) {
+      const { store, words } = await told({}, how);
+      expect(words).toBe("Answered for you: Hold it");
+      // The line is about the new answer, which can be taken back in its turn.
+      expect(decisionCardAnsweredForYou(store.getSnapshot().notice!.card, "me")?.id).toBe("again");
+      expect((await told({ agentSessionId: null }, how)).words).toBe(
+        "You had already answered it on another device: “Hold it”",
+      );
+    }
+  });
+
+  test("a card that is gone with its chat leaves the stack; another refusal says why", async () => {
+    const gone = new OpenGeniApiError(404, JSON.stringify({ error: { message: "Not found" } }));
+    for (const back of ["takeBack", "bringBack"] as const) {
+      const away = { ...card("a"), state: "away" as const, awayUntil: "2027-01-05T10:00:00.000Z" };
+      const api = server([card("b"), back === "takeBack" ? answered("a") : away]);
+      const store = await open(api);
+      const stack = () => store.getSnapshot();
+      const it = [...stack().forYou, ...stack().away][0]!;
+      // The server still lists it, so it can't have left.
+      api.failures.push(gone);
+      await expect(store[back](it)).rejects.toBe(gone);
+      expect([...ids(stack().forYou), ...ids(stack().away)]).toEqual(["a"]);
+      api.failures.push(gone);
+      api.cards = api.cards.filter((each) => each.id !== "a");
+      await store[back](it);
+      expect([...ids(stack().forYou), ...ids(stack().away)]).toEqual([]);
+      expect(decisionCardNoticeWords(stack().notice!, t)).toBe(`No longer needed: ${it.title}`);
+    }
+    const body = JSON.stringify({ error: { message: "You can only read this chat." } });
+    const words = (error: unknown) => decisionCardCouldntWords("take_back", error, t);
+    expect([
+      words(new OpenGeniApiError(403, body)),
+      words(new OpenGeniApiError(503, "<html>")),
+      words(new TypeError("Failed to fetch")),
+      decisionCardCouldntWords("bring_back", new OpenGeniApiError(403, body), t),
+    ]).toEqual([
+      "Couldn't take it back. You can only read this chat.",
+      "Couldn't take it back. Try again in a moment.",
+      "Couldn't take it back. Check your connection and try again.",
+      "Couldn't bring it back. You can only read this chat.",
     ]);
   });
 });

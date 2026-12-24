@@ -6,7 +6,10 @@ import {
   DECISION_CARDS_FIXTURE_SUBJECT,
   DECISION_CARDS_FIXTURE_WORKSPACES,
   type DecisionCardsFixture,
+  type DecisionCardsFixtureScenario,
 } from "../../react/src/testing/decision-cards-fixture";
+import { clearToolReviewDrafts } from "../../react/src/tool-review-edit-model";
+import { clearUnsentToolReviews } from "../../react/src/tool-review-unsent-model";
 import {
   DECISION_CARD_ARRIVES_MS,
   DECISION_CARD_IN_PLACE_MS,
@@ -476,6 +479,8 @@ beforeEach(() => {
   opened.length = 0;
   copied.length = 0;
   announced.length = 0;
+  clearToolReviewDrafts();
+  clearUnsentToolReviews();
 });
 afterEach(async () => {
   await close();
@@ -1139,6 +1144,79 @@ describe("questions and approvals in the stack on a phone", () => {
     ]);
   });
 
+  const MINE = "Hi Ida,\n\nThree months, please. {{secret:Example/token}}\n\nIngrid ";
+  /** The email's own text changed in the card, and Send pressed. */
+  const sendChanged = async (scenario: DecisionCardsFixtureScenario) => {
+    await open(scenario);
+    await flush(600);
+    await tap("Edit");
+    await actRun(() => typed!(MINE));
+    await tap(APPROVE);
+  };
+
+  test("an email changed on its card goes out as the person wrote it, after the time to undo", async () => {
+    await sendChanged("approval");
+    expect(fixture.chatAnswers).toEqual([]);
+    await tap("Undo");
+    await flush(600);
+    // It waits again with their version, which nobody has sent.
+    expect(topCard().textContent).toContain("You changed this email");
+    expect(topCard().textContent).toContain("Three months, please.");
+    await tap(APPROVE);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([
+      {
+        decision: "approve",
+        edits: { actionDigest: "digest", fields: { body: [{ text: MINE }] } },
+      },
+    ]);
+    expect(text()).not.toContain("wasn't sent");
+  });
+
+  test("another card, a read and Later leave what the person is changing alone", async () => {
+    await openApproval();
+    await tap("Edit");
+    await actRun(() => typed!(MINE));
+    void store.refresh();
+    await flush(300);
+    await actRun(() => store.show("merge"));
+    await flush(600);
+    await actRun(() => store.show(fixtureId("approval")));
+    await flush(600);
+    expect(topCard().textContent).toContain("You changed this email");
+    expect(topCard().textContent).toContain("Three months, please.");
+  });
+
+  test("approved elsewhere first: the person hears once that their version wasn't sent", async () => {
+    await sendChanged("email-elsewhere");
+    await flush(7_000);
+    expect(text()).toContain("Your version of this email wasn't sent");
+    expect(text()).toContain("The agent's version was approved first.");
+    expect(text()).not.toContain("Your answer wasn't used");
+    expect(announced.filter((each) => each.includes("wasn't sent"))).toHaveLength(1);
+    await flush(DECISION_CARD_IN_PLACE_MS);
+    await tapNow("Dismiss");
+    await flush(600);
+    expect(button("Dismiss")).toBeUndefined();
+  });
+
+  test("the agent changed the email first: it waits again and offers the person's version", async () => {
+    await sendChanged("email-changed");
+    await flush(7_000);
+    expect(text()).toContain("Your answer wasn't used");
+    expect(text()).toContain("Three months, please.");
+    expect(fixture.chatAnswers).toEqual([]);
+    await actRun(() => store.show(fixtureId("approval")));
+    await flush(600);
+    expect(topCard().textContent).toContain("You changed an earlier version of this email");
+    await tap("Use my changes");
+    await tap(APPROVE);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([
+      { edits: { actionDigest: "digest-2", fields: { body: [{ text: MINE }] } } },
+    ]);
+  });
+
   test("on Android, Back never throws words on an approval away", async () => {
     platform = "android";
     await openApproval();
@@ -1239,6 +1317,19 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(topCard().textContent).toContain(renew);
     expect(topCard().textContent).toContain("You took back “Two years. Do that with all of them”");
     expect(store.getSnapshot().forYou.map((each) => each.id)).toEqual(["lunch"]);
+  });
+
+  test("an agent that answered anew just before is told, and that can be taken back too", async () => {
+    await open("answered-anew");
+    const renew = "Renew nordfjell.com for two years instead of one?";
+    await tap("8 cards are waiting. Show all cards");
+    await tap(`Take back, ${renew}`);
+    await flush(600);
+    expect(mounted.container.querySelector("[data-sheet]")).toBeNull();
+    expect(text()).toContain(`${renew}\nAnswered for you: One year`);
+    expect(announced).toContain("Answered for you: One year");
+    expect(button("Take back")).toBeTruthy();
+    expect(text()).not.toContain("Check your connection");
   });
 
   test("an answer given while they read the card is told, with a way to take it back", async () => {

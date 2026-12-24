@@ -205,6 +205,11 @@ dates. Screens only draw it.
 - An agent's question, an approval, access it needs and a paused chat stand in the
   stack in their chat's own form, with that form's buttons. An answer in either
   place settles both. Approvals take buttons only, never a swipe or a key.
+- An email that waits for approval can be edited on its card. The person's version
+  goes out exactly as written, when the five seconds to undo are over. Until then
+  it is only in that window: closed before, nothing is sent and the card still
+  waits. If somebody else decided first, or the agent changed the email, the
+  person is told and keeps their words.
 - What isn't a card (finished replies, billing, notifications) stays one tap away
   and says so above the cards. Nothing counts twice.
 
@@ -388,7 +393,12 @@ stays done. The answer stays on the card with `takenBackAt`, and `list` shows ag
   agent has just been told to stop, so nothing goes on by itself.
 - The card alerts no phone: the person is looking at it.
 - Doing it again changes nothing. A card that has moved on since is refused with a
-  409 and the card as it is now.
+  409 and the card as it is now. The apps then say what stands on it: a newer
+  answer, or that the agent changed the card or no longer needs it.
+- The message can be removed from the chat's queue before the agent reads it
+  (`taken_back_turn_id`). Nothing was taken back then: the card is answered again,
+  unless it was asked anew, answered or gone on with since. Taking it back once
+  more sends a new message.
 
 ### Order, alerts and the count
 

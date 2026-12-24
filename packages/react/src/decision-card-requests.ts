@@ -12,10 +12,13 @@ import type {
   SessionHumanInputRequest,
   SubmitHumanInputResponseRequest,
   ToolActionReview,
+  ToolReviewEdits,
 } from "@opengeni/sdk";
 import { projectPendingApprovals, type PendingApproval } from "./approvals";
 import { choiceOffersOther } from "./human-input-model";
 import type { OpenGeniText } from "./messages/runtime";
+import { toolReviewDraftWords } from "./tool-review-edit-model";
+import { unsentToolReviewCopyText } from "./tool-review-unsent-model";
 import { OPEN_REQUEST_EVENT_LIMIT, OPEN_REQUEST_EVENT_TYPES } from "./request-events";
 
 export type DecisionCardRequestsClient = Pick<
@@ -148,6 +151,10 @@ export type RequestMove =
       decision: "approve" | "reject";
       /** What the person filled in, when the tool's server asked for something. */
       answer?: McpElicitationAnswer | undefined;
+      /** The person's own version of the email: exactly this is sent. */
+      edits?: ToolReviewEdits | undefined;
+      /** That version in words, for them to copy if it doesn't go out. */
+      typed?: string | undefined;
       said: string;
       /** Why not, or what to change. It goes to the agent with the no. */
       words?: string | undefined;
@@ -174,6 +181,17 @@ export function questionMove(
     ...(no ? { no } : {}),
     ...(secret || request.origin === "secret_use_approval" ? { once: true } : {}),
   };
+}
+
+/** The move for approving the person's own version of an email. */
+export function editedApprovalMove(
+  approvalId: string,
+  edits: ToolReviewEdits,
+  said: string,
+  t: OpenGeniText,
+): RequestMove {
+  const typed = unsentToolReviewCopyText(t, { mine: toolReviewDraftWords(approvalId) });
+  return { kind: "approval", decision: "approve", edits, said, ...(typed ? { typed } : {}) };
 }
 
 /**
@@ -224,6 +242,7 @@ export async function sendRequestMove(
           approvalId: sourceKey,
           decision: move.decision,
           ...move.answer,
+          ...(move.edits ? { edits: move.edits } : {}),
           ...(move.words ? { message: move.words } : {}),
           clientEventId: id,
         });

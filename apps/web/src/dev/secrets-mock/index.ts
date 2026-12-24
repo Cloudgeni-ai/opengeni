@@ -443,6 +443,7 @@ function routes(state: MockState): Route[] {
           ...(body.name !== undefined ? { name: body.name } : {}),
           ...(body.description !== undefined ? { description: body.description } : {}),
           ...(body.availability !== undefined ? { availability: body.availability } : {}),
+          ...(body.takesNewSecrets !== undefined ? { takesNewSecrets: body.takesNewSecrets } : {}),
           generation: vault.generation + 1,
           updatedAt: new Date().toISOString(),
         });

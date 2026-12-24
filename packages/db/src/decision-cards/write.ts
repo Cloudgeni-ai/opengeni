@@ -5,7 +5,7 @@ import type {
   DecisionCardPriority,
   DecisionCardPriorityReason,
 } from "@opengeni/contracts";
-import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
 import { lockTurnAttemptAdmissionFenceTx } from "../session-attempt-fence";
 import {
@@ -533,7 +533,8 @@ export async function settleDecisionCardInTransaction(
  * The person took back a queued message before the agent read it. When it
  * carried an answer, its card waits for them again, where it stood, or is back
  * at what the agent had gone on with. A card the agent changed meanwhile waits
- * already; only the answer goes.
+ * already; only the answer goes. When it took back an answer, that answer
+ * counts again.
  */
 export async function reopenDecisionCardForRemovedTurn(
   tx: Database,
@@ -541,16 +542,23 @@ export async function reopenDecisionCardForRemovedTurn(
 ): Promise<void> {
   const now = input.now ?? new Date();
   const [answer] = await tx
-    .select({ id: decisionCardAnswers.id, cardId: decisionCardAnswers.cardId })
+    .select()
     .from(decisionCardAnswers)
     .where(
       and(
         eq(decisionCardAnswers.workspaceId, input.workspaceId),
-        eq(decisionCardAnswers.turnId, input.turnId),
+        or(
+          eq(decisionCardAnswers.turnId, input.turnId),
+          eq(decisionCardAnswers.takenBackTurnId, input.turnId),
+        ),
       ),
     )
     .limit(1);
   if (!answer) return;
+  if (answer.turnId !== input.turnId) {
+    await countAnswerAgain(tx, input, answer, now);
+    return;
+  }
   const card = await lockCard(tx, input, answer.cardId);
   if (!card) return;
   if (card.answerId !== answer.id) {
@@ -559,6 +567,39 @@ export async function reopenDecisionCardForRemovedTurn(
   }
   await reopenAnswered(tx, card, { now, overdue: false });
   await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
+}
+
+/**
+ * The agent never heard that this answer was taken back, so the card is
+ * answered by it again. A card that was asked anew, answered, closed or gone on
+ * with since stands as it is.
+ */
+async function countAnswerAgain(
+  tx: Database,
+  scope: DecisionCardScope,
+  answer: typeof decisionCardAnswers.$inferSelect,
+  now: Date,
+): Promise<void> {
+  const card = await lockCard(tx, scope, answer.cardId);
+  if (!card || !answer.takenBackAt || card.revision !== answer.cardRevision) return;
+  const asItWasLeft = card.assumed
+    ? card.state === "assumed" && new Date(card.assumed.at) <= answer.createdAt
+    : card.state === "waiting";
+  if (!asItWasLeft) return;
+  await tx
+    .update(decisionCards)
+    .set({
+      state: "answered",
+      answerId: answer.id,
+      settledAt: answer.createdAt,
+      updatedAt: now,
+    })
+    .where(cardIs(card, card.id));
+  await closePlaces(tx, card, card.id, now);
+  await tx
+    .update(decisionCardAnswers)
+    .set({ takenBackAt: null })
+    .where(eq(decisionCardAnswers.id, answer.id));
 }
 
 /**
@@ -599,7 +640,14 @@ async function reopenAnswered(
  */
 export async function takeBackDecisionCardAnswerInTransaction(
   tx: Database,
-  input: DecisionCardScope & { cardId: string; answerId: string; subjectId: string; now?: Date },
+  input: DecisionCardScope & {
+    cardId: string;
+    answerId: string;
+    subjectId: string;
+    /** The turn that tells the chat. */
+    turnId?: string | null;
+    now?: Date;
+  },
 ): Promise<typeof decisionCards.$inferSelect | null> {
   const now = input.now ?? new Date();
   const card = await lockCard(tx, input, input.cardId);
@@ -628,7 +676,7 @@ export async function takeBackDecisionCardAnswerInTransaction(
   await reopenAnswered(tx, card, { now, overdue });
   await tx
     .update(decisionCardAnswers)
-    .set({ takenBackAt: now })
+    .set({ takenBackAt: now, takenBackTurnId: input.turnId ?? null })
     .where(eq(decisionCardAnswers.id, answer.id));
   return card;
 }

@@ -42,6 +42,7 @@ import {
   DropdownMenuTrigger,
 } from "../../../ui/dropdown-menu";
 import { Sheet, SheetClose, SheetContent, SheetTitle } from "../../../ui/sheet";
+import { dismissUnsentToolReview, useUnsentToolReviews } from "../../../tool-review-unsent-model";
 import { useWindowBarTitle } from "../../../ui/window-bar-title";
 import { useAppContext } from "../../app-context";
 import { cn } from "../../lib/utils";
@@ -50,7 +51,15 @@ import { DecisionCardFooter, type DecisionCardPanel } from "./footer";
 import { DecisionDeckHostProvider } from "./host";
 import { createInPlace } from "./in-place";
 import { DecisionCardList } from "./list";
-import { LineSlot, LostAnswer, LostLine, NewsLine, NoticeLine, UndoBar } from "./notice";
+import {
+  LineSlot,
+  LostAnswer,
+  LostLine,
+  NewsLine,
+  NoticeLine,
+  UndoBar,
+  UnsentEmail,
+} from "./notice";
 import { useDecisionCardVoice } from "./voice";
 
 export type DecisionDeckProps = {
@@ -477,12 +486,20 @@ export function DecisionDeck(props: DecisionDeckProps) {
   // what happened to this card is told, in a line.
   const roomy = wide || panel === "none";
   const lost = roomy ? stack.lost[0] : undefined;
+  // One thing at a time. What became of an email they changed is told in its chat too.
+  const asking = useMemo(
+    () => waiting.flatMap(({ request }) => (request ? [request.sourceKey] : [])),
+    [waiting],
+  );
+  const emails = useUnsentToolReviews({ waiting: asking });
+  const email = roomy && !lost ? emails[0] : undefined;
+  const above = lost?.id ?? email?.id;
   const lostHere = roomy
     ? undefined
     : stack.lost.filter((each) => each.cardId === currentId).at(-1);
   // Without room for both, the card keeps the height it needs under the notice,
   // and the page scrolls to the rest of it.
-  const short = useShort(room, lost?.id);
+  const short = useShort(room, above);
   const paged = useLingering(short, SLOT_CLOSES_MS);
   useEffect(() => {
     // It moved, so it counts as having just come up.
@@ -494,13 +511,13 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const put = useRef(false);
   useEffect(() => {
     // The notice is read first.
-    if (lost && both.current) both.current.scrollTop = 0;
+    if (above && both.current) both.current.scrollTop = 0;
     // Where they put the notice away, the card is next.
     if (put.current) top.current?.focus({ preventScroll: true });
     put.current = false;
     // Once for each answer.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [lost?.id]);
+  }, [above]);
   const told = lostHere ? (
     <LostLine key={lostHere.id} lost={lostHere} onClose={() => store.dismissLost(lostHere.id)} />
   ) : news ? (
@@ -700,6 +717,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
                       lost={lost}
                       onDismiss={() => {
                         store.dismissLost(lost.id);
+                        put.current = true;
+                      }}
+                    />
+                  ) : email ? (
+                    <UnsentEmail
+                      key={email.id}
+                      entry={email}
+                      onDismiss={() => {
+                        dismissUnsentToolReview(email.id);
                         put.current = true;
                       }}
                     />

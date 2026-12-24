@@ -341,19 +341,22 @@ export async function takeBackDecisionCardAnswer(
     throw new DecisionCardNotFoundError();
   }
   if (answer.takenBackAt) return card;
+  // Taken back before, but that message was removed unread: this is a new one.
+  const again = answer.takenBackTurnId ? `:${answer.takenBackTurnId}` : "";
   await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
     text: `Taken back: ${answer.said}`,
     modelContext: decisionCardTakenBackContext(card, answer.said),
-    clientEventId: `${DECISION_CARD_TAKE_BACK_EVENT_PREFIX}${answerId}`,
+    clientEventId: `${DECISION_CARD_TAKE_BACK_EVENT_PREFIX}${answerId}${again}`,
     delivery: "add_or_send",
     authorization,
-    withAcceptedTurn: async (tx) => {
+    withAcceptedTurn: async (tx, turnId) => {
       await takeBackDecisionCardAnswerInTransaction(tx, {
         accountId: card.accountId,
         workspaceId,
         cardId,
         answerId,
         subjectId,
+        turnId,
       });
     },
   });

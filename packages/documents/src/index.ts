@@ -24,8 +24,29 @@ export {
   documentOpenAIEmbeddingConfig,
   deterministicEmbedding,
 } from "./embedding";
-export { failUnfinishedDocument, getDocumentForIndexing, indexDocumentNow } from "./indexing";
+export {
+  documentIndexingState,
+  failUnfinishedDocument,
+  getDocumentForIndexing,
+  indexDocumentNow,
+} from "./indexing";
 export * from "./limits";
+export {
+  type DocumentParserMemory,
+  DocumentReadStoppedError,
+  DocumentReadWaitingError,
+  DocumentTooLargeToReadError,
+} from "./file-text";
+export { BusyError, FairTurns, type TurnWait } from "./fair-turns";
+export {
+  IsolatedProcessLimitError,
+  type IsolatedProcessInput,
+  type IsolatedProcessLimit,
+  type IsolatedProcessLimits,
+  IsolatedProcessStoppedError,
+  isolatedProcessAvailable,
+  runIsolatedProcess,
+} from "./isolated-process";
 export * from "./parsing";
 export * from "./services";
 export type {

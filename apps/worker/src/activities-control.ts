@@ -72,8 +72,11 @@ export function createControlActivities(dependencies: ActivityDependencies = {})
   const resolveDocumentServices = startOnce(
     async (): Promise<import("@opengeni/documents").DocumentServices> => {
       if (dependencies.documentServices) return dependencies.documentServices;
-      const { createDocumentServices } = await import("@opengeni/documents");
-      return createDocumentServices((await services()).settings);
+      const [{ createDocumentServices }, { speakerMemory }] = await Promise.all([
+        import("@opengeni/documents"),
+        import("./activities/recording-memory"),
+      ]);
+      return createDocumentServices((await services()).settings, {}, { memory: speakerMemory });
     },
   );
   return createControlActivitiesFromServices(services, resolveDocumentServices);

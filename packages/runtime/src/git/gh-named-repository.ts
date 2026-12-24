@@ -76,8 +76,9 @@ export function ghNamedRepositoryCommandLines(
     const line = `    ${shellQuote(name)}) printf '%s\\n' ${shellQuote(uri)} ;;`;
     cases.set(name, { credential, line });
   }
-  // With one credential the name changes nothing, so setup stays as small.
-  if (credentials.size < 2) return [];
+  // With one credential that covers every repository the name changes nothing,
+  // so setup stays as small.
+  if (credentials.size < 2 && !bindings.some((binding) => binding.closed)) return [];
   return [
     // Runs in a command substitution, so its variables stay there.
     "named_repository_origin() {",

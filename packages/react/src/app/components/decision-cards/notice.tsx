@@ -2,13 +2,22 @@
 // undo it, what became of a card while they were looking, and what came.
 import type { DecisionCard } from "@opengeni/sdk";
 import { MessageCircleXIcon, XIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { DecisionActions, DecisionButton } from "../../../components/decision-card";
 import {
   DECISION_CARD_UNDO_MS,
   decisionCardLostWords,
   decisionCardMoveWords,
+  decisionCardCouldntWords,
   decisionCardNoticeWords,
   decisionCardPriority,
   type DecisionCardLost,
@@ -19,7 +28,13 @@ import { copyTextToClipboard } from "../../../lib/clipboard";
 import { inertProps } from "../../../lib/inert";
 import { useOpenGeniText } from "../../../messages";
 import { cn } from "../../lib/utils";
+import type { ToolReviewUnsent } from "../../../tool-review-unsent-model";
 import { useOnceItStood } from "./in-place";
+
+/** Shows a whole email: only who changed one needs it. */
+const UnsentNotice = lazy(async () => ({
+  default: (await import("../../../components/tool-review-unsent")).UnsentNotice,
+}));
 
 const RING = 2 * Math.PI * 8;
 
@@ -112,25 +127,26 @@ export function NoticeLine(props: {
 }) {
   const t = useOpenGeniText();
   const onceItStood = useOnceItStood();
-  const [taking, setTaking] = useState<"no" | "now" | "failed">("no");
+  const [taking, setTaking] = useState(false);
+  const [failed, setFailed] = useState("");
   const forYou = props.notice.kind === "answered_for_you";
   // The person didn't answer it, and another card is on screen by now. On the
   // narrowest phones the answer needs both lines.
-  const title = forYou && taking !== "failed" ? props.notice.card.title : "";
-  const words =
-    taking === "failed"
-      ? t("decisionCards.couldnTTakeBack")
-      : decisionCardNoticeWords(props.notice, t);
+  const title = forYou && !failed ? props.notice.card.title : "";
+  const words = failed || decisionCardNoticeWords(props.notice, t);
   const { onClose } = props;
   useEffect(() => {
     // Long enough to read; a refused answer stays until it is put away.
-    if (props.notice.kind === "refused" || taking !== "no") return;
+    if (props.notice.kind === "refused" || taking || failed) return;
     const timer = setTimeout(onClose, 3_200 + (title.length + words.length) * 45);
     return () => clearTimeout(timer);
-  }, [onClose, props.notice.kind, taking, title, words]);
+  }, [failed, onClose, props.notice.kind, taking, title, words]);
   const takeBack = () => {
-    setTaking("now");
-    props.onTakeBack(props.notice.card).catch(() => setTaking("failed"));
+    setTaking(true);
+    props.onTakeBack(props.notice.card).catch((error: unknown) => {
+      setTaking(false);
+      setFailed(decisionCardCouldntWords("take_back", error, t));
+    });
   };
   return (
     <div className={LINE}>
@@ -147,7 +163,7 @@ export function NoticeLine(props: {
       {forYou ? (
         <button
           type="button"
-          disabled={taking === "now"}
+          disabled={taking}
           onClick={onceItStood(takeBack)}
           className="h-11 shrink-0 cursor-pointer rounded-[10px] px-2.5 font-semibold transition-colors duration-[120ms] hover:bg-og-hover disabled:cursor-default disabled:opacity-50"
         >
@@ -262,6 +278,18 @@ export function LostAnswer(props: { lost: DecisionCardLost; onDismiss: () => voi
         </DecisionButton>
       </DecisionActions>
     </section>
+  );
+}
+
+/** The person's own version of an email wasn't sent, as its chat says it. */
+export function UnsentEmail(props: { entry: ToolReviewUnsent; onDismiss: () => void }) {
+  const onceItStood = useOnceItStood();
+  return (
+    <div data-lost-answer={props.entry.id}>
+      <Suspense fallback={null}>
+        <UnsentNotice entry={props.entry} onDismiss={onceItStood(props.onDismiss)} />
+      </Suspense>
+    </div>
   );
 }
 

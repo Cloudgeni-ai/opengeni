@@ -671,23 +671,13 @@ describe("Google Calendar REST bridge", () => {
         title: "Agent-supplied title",
       }),
     ).toEqual({
-      samples: [
-        {
-          id: "evt_1",
-          title: "Dentist",
-          subtitle: "Thu 2026-03-19 14:00 to 15:00 (Europe/Oslo)",
-          provenance: "provider_metadata",
-        },
-      ],
+      event: { title: "Dentist", when: "Thu 19 Mar 2026, 14:00–15:00" },
       // What the update changes, from the same read: the title it has now.
       before: { values: { title: "Dentist" } },
       // The event's id names it; it isn't a field the update sets.
       after: { values: {}, replaces: ["eventId"] },
     });
     expect(await instance.reviewContext("delete_event", { eventId: "missing" })).toEqual({});
-    expect(
-      await instance.reviewContext("create_event", { title: "x", start: "2026-03-19" }),
-    ).toEqual({});
     const { instance: denied } = server({
       fetchImpl: () => Response.json({}, { status: 403 }),
     });
@@ -704,24 +694,101 @@ describe("Google Calendar REST bridge", () => {
       eventId: "evt_1",
       start: "2026-03-19T16:00",
     });
-    expect(moved.before?.values).toMatchObject({
-      start: expect.stringContaining("14:00"),
-      end: expect.stringContaining("15:00"),
+    expect(moved.event).toEqual({
+      title: "Dentist",
+      when: "Thu 19 Mar 2026, 14:00–15:00",
+      movesTo: "Thu 19 Mar 2026, 16:00–17:00",
     });
-    expect(moved.after?.values).toMatchObject({
-      start: expect.stringContaining("16:00"),
-      end: expect.stringContaining("17:00"),
-    });
-    // Start and end are compared as derived values; the sent start isn't also listed raw.
-    expect(moved.after?.replaces).toEqual(["eventId"]);
+    expect(moved.before?.values).toEqual({ when: "Thu 19 Mar 2026, 14:00–15:00" });
+    expect(moved.after?.values).toEqual({ when: "Thu 19 Mar 2026, 16:00–17:00" });
+    // The time is compared as derived; the sent start isn't also listed raw.
+    expect(new Set(moved.after?.replaces)).toEqual(new Set(["eventId", "start"]));
     // The same time written another way isn't a change.
     const same = await instance.reviewContext("update_event", {
       eventId: "evt_1",
       start: "2026-03-19T14:00",
       title: "Dentist again",
     });
-    expect(same.before?.values.start).toBe(same.after?.values.start);
-    expect(same.before?.values.end).toBe(same.after?.values.end);
+    expect(same.before?.values.when).toBe(same.after?.values.when);
+    // A time update_event will refuse isn't given a plain reading.
+    const refused = await instance.reviewContext("update_event", {
+      eventId: "evt_1",
+      end: "2026-03-18",
+    });
+    expect(refused.event).not.toHaveProperty("movesTo");
+  });
+
+  test("a new event's review reads as the event create_event makes", async () => {
+    const { instance } = server({
+      fetchImpl: () => Response.json({ timeZone: "Europe/Oslo" }),
+    });
+    const review = async (args: Record<string, unknown>) =>
+      (await instance.reviewContext("create_event", { title: "Inspection", ...args })).event;
+    expect(
+      await review({
+        start: "2026-12-29T10:00",
+        location: "Main Street 1",
+        attendees: ["kari@example.com"],
+        sendUpdates: "all",
+        description: "Bring the ladder.",
+      }),
+    ).toEqual({
+      title: "Inspection",
+      when: "Tue 29 Dec 2026, 10:00–11:00",
+      where: "Main Street 1",
+      guests: ["kari@example.com"],
+      emails: "all",
+      description: "Bring the ladder.",
+    });
+    expect((await review({ start: "2026-12-29" }))?.when).toBe("Tue 29 Dec 2026, all day");
+    expect((await review({ start: "2026-12-29", end: "2027-01-01" }))?.when).toBe(
+      "Tue 29 Dec 2026 – Thu 31 Dec 2026, all day",
+    );
+    expect((await review({ start: "2026-12-29T22:00", end: "2026-12-30T02:00" }))?.when).toBe(
+      "Tue 29 Dec 2026, 22:00 – Wed 30 Dec 2026, 02:00",
+    );
+    // A time in another zone than the calendar's own says so.
+    expect((await review({ start: "2026-12-29T10:00", timeZone: "Asia/Tokyo" }))?.when).toBe(
+      "Tue 29 Dec 2026, 10:00–11:00 (Asia/Tokyo)",
+    );
+    // What create_event will refuse has no plain reading, and never stops the card.
+    expect(await review({ start: "tomorrow" })).toBeUndefined();
+  });
+
+  test("a deletion's review names the event, its guests and how much of a series goes", async () => {
+    const review = async (event: Record<string, unknown>, args: Record<string, unknown> = {}) =>
+      (
+        await server({
+          fetchImpl: () =>
+            Response.json({
+              ...timed("2026-03-19T14:00:00+01:00", "2026-03-19T15:00:00+01:00"),
+              ...event,
+            }),
+        }).instance.reviewContext("delete_event", { eventId: "evt_1", ...args })
+      ).event;
+    expect(
+      await review(
+        {
+          recurrence: ["RRULE:FREQ=WEEKLY"],
+          attendees: [
+            { email: "me@example.com", self: true },
+            { email: "kari@example.com", displayName: "Kari" },
+            { email: "ola@example.com" },
+          ],
+        },
+        { sendUpdates: "externalOnly" },
+      ),
+    ).toMatchObject({
+      title: "Dentist",
+      guests: ["Kari <kari@example.com>", "ola@example.com"],
+      repeats: "every",
+      emails: "externalOnly",
+    });
+    expect(await review({ recurringEventId: "series" })).toEqual({
+      title: "Dentist",
+      when: "Thu 19 Mar 2026, 14:00–15:00",
+      repeats: "one",
+    });
   });
 
   test("guests aren't compared when the event has more than are read", async () => {

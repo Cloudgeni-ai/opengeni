@@ -3,13 +3,17 @@
 // in place under it, and it draws no surface of its own.
 import {
   createContext,
+  useCallback,
   useContext,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type ComponentRef,
   type ReactNode,
 } from "react";
 import { ScrollView, TextInput, View } from "react-native";
+import { CaretScrollProvider, offsetShowingLine } from "./decisions/caret-in-view";
 import { useMoreBelow } from "./more-below";
 import { NativeTimelineSizes, useNativeTimelineTheme } from "./theme";
 
@@ -52,12 +56,38 @@ export function DecisionFrameProvider(props: DecisionFrame & { children: ReactNo
 const FIELD_MARGIN = 12;
 
 /** What is asked, scrolling as one page above its buttons. */
-export function FramedDecision(props: { children: ReactNode; actions: ReactNode }) {
+export function FramedDecision(props: {
+  children: ReactNode;
+  actions: ReactNode;
+  /** Its form in place of what it says, or back: both begin at the top. */
+  editing?: boolean | undefined;
+}) {
   const c = useNativeTimelineTheme().colors;
   const frame = useDecisionFrame();
   const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
   const page = useRef<ComponentRef<typeof View>>(null);
   const now = useRef({ offset: 0, view: 0 });
+  const [view, setView] = useState(0);
+  const { editing = false } = props;
+  const wasEditing = useRef(editing);
+  useLayoutEffect(() => {
+    if (wasEditing.current === editing) return;
+    wasEditing.current = editing;
+    scroller.current?.scrollTo({ y: 0, animated: false });
+  }, [editing]);
+  /** The line being typed in a field that is taller than the page. */
+  const reveal = useCallback(
+    (node: ComponentRef<typeof View> | null, line: { height: number; below: number }) => {
+      if (!node || !page.current) return;
+      node.measureLayout(page.current, (_x, y, _width, height) => {
+        const bottom = y + height - line.below;
+        const { offset, view: shown } = now.current;
+        const next = offsetShowingLine({ top: bottom - line.height, bottom, offset, frame: shown });
+        if (next !== null) scroller.current?.scrollTo({ y: next, animated: true });
+      });
+    },
+    [],
+  );
   const { more, onLayout, onScroll, onContentSizeChange } = useMoreBelow();
   // Too early a touch goes to the scroller, which still scrolls.
   const touches = frame?.early ? "none" : "auto";
@@ -68,11 +98,12 @@ export function FramedDecision(props: { children: ReactNode; actions: ReactNode 
     field.measureLayout(
       page.current,
       (_x, y, _width, height) => {
-        const { offset, view } = now.current;
+        const { offset, view: shown } = now.current;
         const top = Math.max(0, y - FIELD_MARGIN);
-        const end = y + height + FIELD_MARGIN - view;
-        const to = Math.min(top, Math.max(end, offset));
-        if (view > 0 && to !== offset) scroller.current?.scrollTo({ y: to, animated: false });
+        const end = y + height + FIELD_MARGIN - shown;
+        // Where it is taller than the page, any part of it will do.
+        const to = Math.min(Math.max(top, end), Math.max(Math.min(top, end), offset));
+        if (shown > 0 && to !== offset) scroller.current?.scrollTo({ y: to, animated: false });
       },
       // It belongs to something else on screen.
       () => undefined,
@@ -90,6 +121,7 @@ export function FramedDecision(props: { children: ReactNode; actions: ReactNode 
         scrollEventThrottle={32}
         onLayout={(event) => {
           now.current.view = event.nativeEvent.layout.height;
+          setView(event.nativeEvent.layout.height);
           onLayout(event);
           follow();
         }}
@@ -109,7 +141,9 @@ export function FramedDecision(props: { children: ReactNode; actions: ReactNode 
           onFocus={follow}
           style={{ gap: 14, paddingHorizontal: 20, paddingTop: 14, paddingBottom: 20 }}
         >
-          {props.children}
+          <CaretScrollProvider frame={view} reveal={reveal}>
+            {props.children}
+          </CaretScrollProvider>
         </View>
       </ScrollView>
       {frame?.hidesActions ? null : (

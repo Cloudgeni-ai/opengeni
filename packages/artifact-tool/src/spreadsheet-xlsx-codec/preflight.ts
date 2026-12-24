@@ -6,7 +6,7 @@ import type {
   SpreadsheetXlsxImportLimits,
 } from "../spreadsheet-xlsx-api";
 import { mediaTypeForExtension, resolveContentTypes } from "./content-types";
-import { MAX_DATA_VALIDATION_ADDRESSES, inspectXml } from "./inspect-xml";
+import { MAX_DATA_VALIDATION_ADDRESSES, MAX_WORKBOOK_COLUMNS, inspectXml } from "./inspect-xml";
 import {
   compareOpaqueContentTypes,
   compareOpaqueRelationships,
@@ -16,6 +16,7 @@ import {
 } from "./loss-preservation";
 import {
   decodeXml,
+  inertBinaryContentType,
   isInspectableXml,
   isMediaPart,
   rejectActiveEntry,
@@ -38,6 +39,7 @@ export async function preflightXlsx(
 ): Promise<{
   opaqueContent: SpreadsheetOpaqueContent;
   comments: readonly ImportedLegacyComment[];
+  relationships: readonly InspectedRelationship[];
 }> {
   if (bytes.byteLength > limits.compressedBytes) {
     throw securityError(
@@ -65,6 +67,7 @@ export async function preflightXlsx(
   let worksheetCells = 0;
   let worksheetMergeCells = 0;
   let worksheetValidationAddresses = 0;
+  let worksheetColumns = 0;
   let formulas = 0;
   let formulaBytes = 0;
   let sharedStrings = 0;
@@ -172,6 +175,11 @@ export async function preflightXlsx(
     }
     if (!isInspectableXml(entry.name)) {
       await verifyBoundedZipEntry(bytes, entry, limits.entryBytes, xlsxZipFailure);
+      if (inertBinaryContentType(entry.name)) {
+        opaqueParts.add(entry.name);
+        opaqueFeatures.add(opaqueFeatureForPart(entry.name));
+        continue;
+      }
       throw securityError(
         "XLSX part is neither modeled nor in the bounded inert OOXML allowlist",
         "active-content",
@@ -196,6 +204,7 @@ export async function preflightXlsx(
     worksheetCells += counts.worksheetCells;
     worksheetMergeCells += counts.worksheetMergeCells;
     worksheetValidationAddresses += counts.worksheetValidationAddresses;
+    worksheetColumns += counts.worksheetColumns;
     formulas += counts.formulas;
     formulaBytes += counts.formulaBytes;
     sharedStrings += counts.sharedStrings;
@@ -272,6 +281,13 @@ export async function preflightXlsx(
         entry.name,
       );
     }
+    if (worksheetColumns > MAX_WORKBOOK_COLUMNS) {
+      throw securityError(
+        `OOXML package worksheets exceed the ${MAX_WORKBOOK_COLUMNS} total column limit`,
+        "limit-exceeded",
+        entry.name,
+      );
+    }
     if (cellStyles > limits.cellStyles) {
       throw securityError(
         `OOXML package exceeds the ${limits.cellStyles} cell-style limit`,
@@ -342,6 +358,7 @@ export async function preflightXlsx(
       features: [...opaqueFeatures].sort(compareStrings),
     },
     comments: importedComments,
+    relationships: allRelationships,
   };
 }
 

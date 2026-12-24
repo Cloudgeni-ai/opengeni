@@ -4,6 +4,7 @@ import {
   DECISION_CARD_UNDO_MS,
   decisionCardLostWords,
   decisionCardMoveWords,
+  decisionCardCouldntWords,
   decisionCardNoticeWords,
   decisionCardPriority,
   type DecisionCardLost,
@@ -39,6 +40,8 @@ import {
 } from "../timeline/decision-card";
 import { Icon } from "../timeline/icon";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "../timeline/theme";
+import type { ToolReviewUnsent } from "@opengeni/react/approval-review-model";
+import { UnsentNotice } from "../timeline/decisions/unsent-reviews";
 import { useOnceItStood } from "./in-place";
 
 const RING = 2 * Math.PI * 8;
@@ -193,27 +196,27 @@ export function NoticeLine(props: {
   const t = useOpenGeniText();
   const onceItStood = useOnceItStood();
   const theme = useNativeTimelineTheme();
-  const [taking, setTaking] = useState<"no" | "now" | "failed">("no");
+  const [taking, setTaking] = useState(false);
+  const [failed, setFailed] = useState("");
   const forYou = props.notice.kind === "answered_for_you";
   // The person didn't answer it, and another card is on screen by now. On the
   // narrowest phones the answer needs both lines.
   const { width } = useWindowDimensions();
-  const title =
-    forYou && taking !== "failed" && width >= BESIDE_FROM ? props.notice.card.title : "";
-  const words =
-    taking === "failed"
-      ? t("decisionCards.couldnTTakeBack")
-      : decisionCardNoticeWords(props.notice, t);
+  const title = forYou && !failed && width >= BESIDE_FROM ? props.notice.card.title : "";
+  const words = failed || decisionCardNoticeWords(props.notice, t);
   const { onClose } = props;
   useEffect(() => {
     // Long enough to read; a refused answer stays until it is put away.
-    if (props.notice.kind === "refused" || taking !== "no") return;
+    if (props.notice.kind === "refused" || taking || failed) return;
     const timer = setTimeout(onClose, 3_200 + (title.length + words.length) * 45);
     return () => clearTimeout(timer);
-  }, [onClose, props.notice.kind, taking, title, words]);
+  }, [failed, onClose, props.notice.kind, taking, title, words]);
   const takeBack = () => {
-    setTaking("now");
-    props.onTakeBack(props.notice.card).catch(() => setTaking("failed"));
+    setTaking(true);
+    props.onTakeBack(props.notice.card).catch((error: unknown) => {
+      setTaking(false);
+      setFailed(decisionCardCouldntWords("take_back", error, t));
+    });
   };
   return (
     <View style={{ ...lineStyle(theme), paddingLeft: 12 }}>
@@ -248,8 +251,8 @@ export function NoticeLine(props: {
       {forYou ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityState={{ disabled: taking === "now" }}
-          disabled={taking === "now"}
+          accessibilityState={{ disabled: taking }}
+          disabled={taking}
           onPress={onceItStood(takeBack)}
           style={({ pressed }) => ({
             height: 44,
@@ -257,7 +260,7 @@ export function NoticeLine(props: {
             paddingHorizontal: 10,
             borderRadius: 10,
             backgroundColor: pressed ? theme.colors["surface-2"] : "transparent",
-            opacity: taking === "now" ? 0.5 : 1,
+            opacity: taking ? 0.5 : 1,
           })}
         >
           <Text
@@ -407,6 +410,22 @@ export function LostAnswer(props: {
         />
       </View>
     </NoticeCard>
+  );
+}
+
+/** The person's own version of an email wasn't sent, as its chat says it. */
+export function UnsentEmail(props: {
+  entry: ToolReviewUnsent;
+  onDismiss: () => void;
+  onCopy?: ((text: string) => void) | undefined;
+}) {
+  const onceItStood = useOnceItStood();
+  return (
+    <UnsentNotice
+      entry={props.entry}
+      onCopy={props.onCopy}
+      onDismiss={onceItStood(props.onDismiss)}
+    />
   );
 }
 

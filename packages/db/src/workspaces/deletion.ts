@@ -564,8 +564,8 @@ export async function deleteWorkspaceIfQuiescent(
           // Adopt any earlier task-level receipt by completing its DB-only
           // connector stage before the parent disappears; the surviving row
           // then owns only the external Temporal deletion. The same routine
-          // records the workspace's stored files for removal, as the owner
-          // (migration 2172).
+          // records the workspace's stored files for removal and removes the
+          // vaults linked through its connections, as the owner (migration 2247).
           await tx.execute(sql`
             select opengeni_private.complete_workspace_temporal_connector_cleanups(
               ${input.accountId}::uuid,

@@ -260,6 +260,7 @@ export function withAppActionConfirmation(
       ? { preview: async (call) => await policy.preview!(await decide(call)) }
       : {}),
     prepare: async (call) => await policy.prepare(await decide(call)),
+    ...(policy.approvedEdits ? { approvedEdits: policy.approvedEdits } : {}),
     begin: async (call) => await policy.begin(await decide(call)),
     complete: policy.complete,
   };

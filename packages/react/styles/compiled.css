@@ -6393,6 +6393,9 @@
 :where(.og-root).\[clip-path\:inset\(-1px_-1px_0_-1px\)\],:where(.og-root) .\[clip-path\:inset\(-1px_-1px_0_-1px\)\] {
     clip-path: inset(-1px -1px 0 -1px);
   }
+:where(.og-root).\[grid-area\:1\/1\],:where(.og-root) .\[grid-area\:1\/1\] {
+    grid-area: 1/1;
+  }
 :where(.og-root).\[overflow-anchor\:auto\],:where(.og-root) .\[overflow-anchor\:auto\] {
     overflow-anchor: auto;
   }
@@ -13312,6 +13315,21 @@
       padding-block: calc(var(--spacing) * 0);
     }
   }
+:where(.og-root).\[\&\:has\(\>button\:nth-child\(3\)\)\>button\]\:w-auto,:where(.og-root) .\[\&\:has\(\>button\:nth-child\(3\)\)\>button\]\:w-auto {
+    &:has(>button:nth-child(3))>button {
+      width: auto;
+    }
+  }
+:where(.og-root).\[\&\:has\(\>button\:nth-child\(3\)\)\>button\]\:flex-auto,:where(.og-root) .\[\&\:has\(\>button\:nth-child\(3\)\)\>button\]\:flex-auto {
+    &:has(>button:nth-child(3))>button {
+      flex: auto;
+    }
+  }
+:where(.og-root).\[\&\:has\(\>button\:nth-child\(3\)\)\>button\]\:px-2\.5,:where(.og-root) .\[\&\:has\(\>button\:nth-child\(3\)\)\>button\]\:px-2\.5 {
+    &:has(>button:nth-child(3))>button {
+      padding-inline: calc(var(--spacing) * 2.5);
+    }
+  }
 :where(.og-root).\[\&\:has\(\>input\)\]\:-ml-5,:where(.og-root) .\[\&\:has\(\>input\)\]\:-ml-5 {
     &:has(>input) {
       margin-left: calc(var(--spacing) * -5);
@@ -13938,6 +13956,11 @@
       &[data-highlighted] {
         opacity: 100%;
       }
+    }
+  }
+:where(.og-root).\[\@media\(pointer\:coarse\)\]\:-mb-2,:where(.og-root) .\[\@media\(pointer\:coarse\)\]\:-mb-2 {
+    @media (pointer:coarse) {
+      margin-bottom: calc(var(--spacing) * -2);
     }
   }
 :where(.og-root).\[\@media\(pointer\:coarse\)\]\:min-h-11,:where(.og-root) .\[\@media\(pointer\:coarse\)\]\:min-h-11 {

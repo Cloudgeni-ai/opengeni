@@ -83,9 +83,9 @@ afterEach(async () => {
   await current.unmount();
 });
 
-async function render(messages?: OpenGeniMessages): Promise<string> {
+async function render(messages?: OpenGeniMessages, review = saved): Promise<string> {
   const card = (
-    <ToolActionReviewCard review={saved} onApprove={() => undefined} onReject={() => undefined} />
+    <ToolActionReviewCard review={review} onApprove={() => undefined} onReject={() => undefined} />
   );
   mounted = await renderComponent(
     messages ? (
@@ -133,6 +133,15 @@ test("without host words the card reads as the server wrote it", async () => {
     "Approve action",
   ])
     expect(text).toContain(english);
+});
+
+test("the card shows an event's start as a readable time, leaving the saved review alone", async () => {
+  const fields = saved.fields.map((field) =>
+    field.key === "start" ? { ...field, preview: "2027-01-05 10:00 (Europe/Oslo)" } : field,
+  );
+  const text = (await render(undefined, { ...saved, fields })).replaceAll("\u00a0", " ");
+  expect(text).toContain("Tue 5 Jan 2027, 10:00 Oslo time");
+  expect(fields[1]!.preview).toBe("2027-01-05 10:00 (Europe/Oslo)");
 });
 
 test("a label that names the action and a reason without a code stay as saved", () => {

@@ -409,8 +409,8 @@ export function DecisionCardView(props: DecisionCardViewProps) {
             "relative max-h-[80%] shrink-0 overflow-y-auto border-t transition-colors duration-[120ms]",
             more ? "border-og-border" : "border-transparent",
             wide ? "px-7 pb-6" : "px-4 pb-4",
-            // Right under the buttons of a question or an approval.
-            asks && !props.panelOpen ? "pt-2.5" : wide ? "pt-4" : "pt-3",
+            // Right under the buttons of a question or an approval, which keep room for their focus ring.
+            asks && !props.panelOpen ? "pt-1" : wide ? "pt-4" : "pt-3",
           )}
         >
           {props.footer}
