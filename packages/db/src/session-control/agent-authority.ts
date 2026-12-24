@@ -1,7 +1,10 @@
 import { sql } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database } from "../database";
-import { getExternalLinkTurnAuthorization } from "../external-link-work";
+import {
+  authorizeSelectedExternalLinkTurn,
+  externalLinkTurnSnapshotColumn,
+} from "../external-link-work";
 import { SessionControlInvariantError } from "./errors";
 import type { SessionCommandActor } from "./types";
 import { lockSessionEventWriteRows } from "./write-lock";
@@ -74,6 +77,7 @@ export async function assertAgentCommandAuthorityInTransaction(
     turnStatus: string;
     activeTurnId: string | null;
     interrupted: boolean;
+    externalLink: unknown;
   }>(sql`
     select
       attempt.id as "attemptId",
@@ -90,7 +94,12 @@ export async function assertAgentCommandAuthorityInTransaction(
         where interruption.workspace_id = ${input.workspaceId}
           and interruption.attempt_id = attempt.id
           and interruption.state in ('pending', 'delivered', 'acknowledged')
-      ) as interrupted
+      ) as interrupted,
+      ${externalLinkTurnSnapshotColumn({
+        accountId: sql`turn.account_id`,
+        workspaceId: sql`turn.workspace_id`,
+        id: sql`turn.id`,
+      })} as "externalLink"
     from ${schema.sessionTurnAttempts} attempt
     join ${schema.sessionTurns} turn
       on turn.workspace_id = attempt.workspace_id and turn.id = attempt.turn_id
@@ -121,14 +130,7 @@ export async function assertAgentCommandAuthorityInTransaction(
       "The calling agent attempt is being interrupted",
     );
   }
-  const linked = await getExternalLinkTurnAuthorization(
-    db,
-    {
-      accountId: callerSession.accountId,
-      workspaceId: input.workspaceId,
-    },
-    input.actor.turnId,
-  );
+  const linked = await authorizeSelectedExternalLinkTurn(db, caller.externalLink);
   if (linked && !linked.authorized)
     throw new AgentCommandAuthorityError(
       "CALLER_STALE",

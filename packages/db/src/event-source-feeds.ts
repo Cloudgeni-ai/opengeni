@@ -218,7 +218,8 @@ export async function finishEventSourceFeedStep(
               failingSince: sql`coalesce(${schema.eventSourceFeeds.failingSince}, now())`,
               lastError:
                 result.outcome.kind === "failure"
-                  ? result.outcome.error.slice(0, 500) || "The read failed"
+                  ? // PostgreSQL text can't hold NUL.
+                    result.outcome.error.replaceAll("\u0000", "").slice(0, 500) || "The read failed"
                   : null,
             }),
         updatedAt: sql`now()`,

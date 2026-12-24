@@ -1,6 +1,6 @@
 import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
-import { projectRejectedProviderArtifacts, resumeRunState } from "../src/activities/run-input";
+import { projectRejectedProviderArtifacts } from "../src/activities/run-input";
 import {
   historyRowsToAppend,
   selectRejectedProviderArtifactHistoryIds,
@@ -70,51 +70,6 @@ describe("projectRejectedProviderArtifacts", () => {
     expect(projected.slice(1)).toEqual([keptMessage, searchCall, searchOutput]);
     expect((projected[2] as { execution: string }).execution).toBe("client");
     expect((projected[3] as { execution: string }).execution).toBe("client");
-  });
-});
-
-describe("resumeRunState", () => {
-  const serialized = () =>
-    JSON.stringify({
-      $schemaVersion: "1.12",
-      originalInput: [
-        reasoning("rs_original"),
-        { type: "compaction", encrypted_content: "opaque-compaction", summary: "summary" },
-        ...toolSearchPair(),
-        { type: "message", role: "user", content: "question" },
-      ],
-      modelResponses: [],
-      generatedItems: [],
-    });
-
-  test("ordinary resume returns the exact durable RunState string", () => {
-    const value = serialized();
-    expect(resumeRunState({ serializedRunState: value })).toBe(value);
-  });
-
-  test("explicit rejection builds a temporary recovery view without rewriting tool_search", () => {
-    const value = serialized();
-    const projected = resumeRunState({
-      serializedRunState: value,
-      providerArtifactInvalidatedAt: new Date("2026-08-04T00:00:00.000Z"),
-    });
-    const parsed = JSON.parse(projected) as {
-      originalInput: Array<Record<string, unknown>>;
-    };
-
-    expect(projected).not.toContain("rs_original");
-    expect(projected).not.toContain("opaque-rs_original");
-    expect(projected).not.toContain("opaque-compaction");
-    expect(parsed.originalInput.some((item) => item.type === "compaction")).toBe(false);
-    const searches = parsed.originalInput.filter((item) =>
-      String(item.type).startsWith("tool_search_"),
-    );
-    expect(searches).toHaveLength(2);
-    expect(searches.map((item) => item.execution)).toEqual(["client", "client"]);
-
-    // Durable input remains byte-for-byte untouched.
-    expect(value).toContain("rs_original");
-    expect(value).toContain("opaque-compaction");
   });
 });
 

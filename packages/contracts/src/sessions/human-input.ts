@@ -103,8 +103,7 @@ export type HumanInputOption = z.infer<typeof HumanInputOption>;
 
 /**
  * Optional parts of a human-input question. The full contract (every feature)
- * is `HumanInputQuestion`; a host that cannot honor a feature may offer the
- * model a schema without it (see `requestHumanInputToolParameters`).
+ * is `HumanInputQuestion`; the runtime leaves out what a turn cannot offer.
  */
 export type HumanInputQuestionFeatures = {
   /** The `secret` kind and its secret spec (the secrets capability). */
@@ -112,10 +111,6 @@ export type HumanInputQuestionFeatures = {
   /** The `skillReview` reference (Skill management reviews). */
   skillReview: boolean;
 };
-
-const HumanInputQuestionKindWithoutSecret = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["text", "single_select", "multi_select"]),
-);
 
 function refineHumanInputQuestion(
   question: {
@@ -242,17 +237,6 @@ function humanInputQuestionShape() {
   };
 }
 
-/** The question schema with only the enabled features, in the full schema's key order. */
-export function humanInputQuestionSchema(features: HumanInputQuestionFeatures) {
-  const shape: Record<string, z.ZodType> = {};
-  for (const [key, value] of Object.entries(humanInputQuestionShape())) {
-    if (key === "skillReview" && !features.skillReview) continue;
-    if (key === "secret" && !features.secrets) continue;
-    shape[key] = key === "kind" && !features.secrets ? HumanInputQuestionKindWithoutSecret : value;
-  }
-  return z.object(shape).superRefine(refineHumanInputQuestion as never);
-}
-
 export const HumanInputQuestion = /* @__PURE__ */ defineSkillContractSchema(() =>
   z.object(humanInputQuestionShape()).superRefine(refineHumanInputQuestion),
 );
@@ -320,25 +304,6 @@ export const RequestHumanInputToolInput = /* @__PURE__ */ defineSkillContractSch
 );
 
 export type RequestHumanInputToolInput = z.infer<typeof RequestHumanInputToolInput>;
-
-/**
- * The `request_human_input` parameters for the enabled features. With every
- * feature it is exactly `RequestHumanInputToolInput`; without one, that field
- * (and for secrets the `secret` kind) is left out. Calls are still validated
- * against the full contract. The wire schema the model sees is derived from
- * these parameters and also always leaves out `allowOther` and `$schema`.
- */
-export function requestHumanInputToolParameters(features: HumanInputQuestionFeatures) {
-  if (features.secrets && features.skillReview) return RequestHumanInputToolInput;
-  return z.object({
-    questions: z.array(humanInputQuestionSchema(features)).min(1).max(20),
-    allowSkip: primitives.boolean.default(false),
-    expiresInSeconds: primitives.positiveInteger
-      .max(30 * 24 * 60 * 60)
-      .nullable()
-      .optional(),
-  });
-}
 
 /** Secret questions never carry options or Other; drop what a model sent. */
 export function normalizeSecretQuestion<

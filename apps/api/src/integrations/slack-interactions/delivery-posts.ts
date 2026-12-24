@@ -13,7 +13,8 @@ import {
   slackObjectLinkUrl,
 } from "../slack-mrkdwn";
 import { slackPostSeed, withWorkspaceLine } from "./start-message";
-import { boundedOutput, deterministicUuid, slackMessageWorkspaceLabel } from "./text";
+import { deterministicUuid } from "../../deterministic-uuid";
+import { boundedOutput, slackMessageWorkspaceLabel } from "./text";
 
 /**
  * The installation tenancy that owns this interaction's Slack credential.

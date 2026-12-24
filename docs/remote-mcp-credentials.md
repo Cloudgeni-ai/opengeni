@@ -224,7 +224,10 @@ The same list serves a person's own logins, model subscriptions and machines:
 `GET /v1/workspaces/:workspaceId/own-resources/reach?resourceKind=&resourceId=`
 returns each workspace with `on`, `alwaysOn` and `canChange`, Personal first,
 and `PUT` on the same path with `{ resourceKind, resourceId, on }` turns it on
-or off in the path's workspace. `resourceKind` is `connection`,
+or off in the path's workspace. For a machine that is on, `GET` also gives
+`chatsUsingIt: { count, working }`: the caller's chats there that lose it when
+it is turned off, and how many are working on it now. It is absent when they
+can't be counted. `resourceKind` is `connection`,
 `subscription_connection` or `connected_machine` (the machine's enrollment id).
 Anything that isn't the caller's own answers `404`; turning a login or plan off
 in its owner's Personal workspace answers `422`.

@@ -17,10 +17,7 @@ import {
   withModelRoutePresentation,
 } from "../src/activities/agent-turn/errors/provider-recovery";
 import { providerRecoveryCode } from "../src/activities/agent-turn/errors/provider-errors";
-import {
-  sandboxCapacityBackend,
-  sandboxCapacityRefusal,
-} from "../src/activities/agent-turn/errors/sandbox-failures";
+import { sandboxCapacityRefusal } from "../src/activities/agent-turn/errors/sandbox-failures";
 import { SandboxProviderError } from "@openai/agents-core/sandbox";
 import { RoutingMutationOutcomeUnknownError } from "../../../packages/runtime/src/sandbox/routing/routing-session/errors";
 
@@ -168,20 +165,20 @@ describe("a sandbox capacity failure is never the chat model's provider", () => 
 
   test("the capacity line is named after the backend that refused", async () => {
     const compute = await noCapacityFromControlService();
-    expect(sandboxCapacityBackend(compute)).toBe("compute");
+    expect(sandboxCapacityRefusal(compute)).toEqual({ backend: "compute" });
     expect(
-      sandboxCapacityBackend(thrownByTool(new Error("lazy sandbox", { cause: compute }))),
-    ).toBe("compute");
+      sandboxCapacityRefusal(thrownByTool(new Error("lazy sandbox", { cause: compute }))),
+    ).toEqual({ backend: "compute" });
     const ServiceBusyError = await loadE2BServiceBusyError();
     if (!ServiceBusyError) throw new Error("expected the E2B SDK");
     const busy = new (ServiceBusyError as unknown as new (message: string) => Error)("busy");
-    expect(sandboxCapacityBackend(new Error("e2b", { cause: busy }))).toBe("e2b");
+    expect(sandboxCapacityRefusal(new Error("e2b", { cause: busy }))).toEqual({ backend: "e2b" });
     expect(
-      sandboxCapacityBackend(
+      sandboxCapacityRefusal(
         new ComputeControlError({ kind: "unavailable", status: 503, message: "down" }),
       ),
     ).toBeNull();
-    expect(sandboxCapacityBackend(new Error("model 503"))).toBeNull();
+    expect(sandboxCapacityRefusal(new Error("model 503"))).toBeNull();
   });
 
   test("the refused box's size picks the line, not the session's", async () => {

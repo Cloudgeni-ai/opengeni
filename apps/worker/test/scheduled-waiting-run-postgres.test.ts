@@ -17,6 +17,7 @@ import {
   getCanonicalHumanIdentityProjection,
   initializeSessionStartAtomically,
   listScheduledTaskRuns,
+  listSessionEvents,
   mutateSessionControlInTransaction,
   requestSessionTurnRecovery,
   synchronizeCanonicalHumanLoginBindings,
@@ -402,6 +403,11 @@ describe("a schedule that starts a new chat per run", () => {
           open: 0,
         });
         expect((await claim(ctx, replaced.sessionId!)).claimed.action).toBe("unclaimed");
+        // An API from before replacing existed announces only a "current" turn's end in Slack.
+        const ended = (
+          await listSessionEvents(app.db, ctx.workspaceId, replaced.sessionId!)
+        ).filter((event) => event.type === "turn.cancelled");
+        expect(ended.map((event) => event.turnAssociation)).toEqual([null]);
       }
       expect(await chatState(all.at(-1)!.sessionId!)).toMatchObject({
         active: resource === "model" ? "waiting_capacity" : "recovering",

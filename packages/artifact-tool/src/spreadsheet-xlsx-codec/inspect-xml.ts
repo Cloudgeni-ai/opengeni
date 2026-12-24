@@ -163,7 +163,7 @@ export function inspectXml(
       }
       result.workbookSheets.push({ name, relationshipId });
     }
-    if (/^xl\/comments[^/]*\.xml$/i.test(entryName) && localName === "comment") {
+    if (/^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i.test(entryName) && localName === "comment") {
       if (activeComment) {
         throw securityError("Spreadsheet comments cannot be nested", "unsafe-xml", entryName);
       }

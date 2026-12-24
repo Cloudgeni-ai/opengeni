@@ -152,12 +152,6 @@ resource "google_iam_workload_identity_pool_provider" "control" {
 
 locals {
   federated_principal = local.federated ? "principal://iam.googleapis.com/${google_iam_workload_identity_pool.control[0].name}/subject/${local.federated_subject}" : ""
-  # The principals that hold the control service's roles: its account, and
-  # the federated principal itself when it does not impersonate it.
-  control_members = concat(
-    ["serviceAccount:${google_service_account.control.email}"],
-    local.federated && !try(local.federation.impersonate, true) ? [local.federated_principal] : [],
-  )
 }
 
 resource "google_service_account_iam_member" "control_federated" {

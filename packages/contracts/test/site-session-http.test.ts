@@ -42,6 +42,8 @@ test("Site access listing is pinned to current, never a self-grant or an origin 
     "siteAccessId=current&siteAccessId=other",
     "siteAccessId=current&view=running_commands",
     "originSiteId=current&view=running_commands",
+    "siteAccessId=current&view=project_chats",
+    "originSiteId=current&view=project_chats",
     "siteAccessId=current&view=page&view=running_commands",
   ]) {
     expect(() => siteSessionPath(`${host}/sessions?${query}`, "ws", "GET", "site")).toThrow(
