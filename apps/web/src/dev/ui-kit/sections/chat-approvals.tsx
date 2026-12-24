@@ -170,7 +170,7 @@ const LONG_EMAIL_BODY = [
   "",
   ...Array.from({ length: 14 }, (_, index) =>
     [
-      `${index + 1}. Week ${index + 45}: the draft for this part is ready for you to read, and the`,
+      `${index + 1}. Week ${index + 32}: the draft for this part is ready for you to read, and the`,
       "photographer needs an answer by Thursday about which of the two rooms we use.",
     ].join(" "),
   ).flatMap((line) => [line, ""]),
@@ -800,6 +800,25 @@ export default function ChatApprovalsSection() {
               <Surface scenes={[TRASH]} />
             </StateCell>
           </StatesGrid>
+        ) : null}
+        {showPart("edit-email-chat") ? (
+          <KitBlock
+            title="Changing a long email in the chat"
+            description="Edit goes to the beginning of the email, and the line being typed stays in view."
+          >
+            <ChatFrame
+              events={[
+                ...lead(
+                  "Send the launch plan to Sam and Kim.",
+                  "Here's the email. It needs your OK before it goes out.",
+                ),
+                kitEvent("session.requiresAction", { approvals: [EDIT_LONG_EMAIL.approval] }),
+              ]}
+              height={720}
+            >
+              <DecidingSurface scenes={[EDIT_LONG_EMAIL]} />
+            </ChatFrame>
+          </KitBlock>
         ) : null}
         {showPart("edit-email") ? (
           <StatesGrid title="Change an email before it goes out" columns={2}>

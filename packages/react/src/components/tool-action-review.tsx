@@ -956,6 +956,7 @@ export function ToolActionReviewCard({
               <DecisionButton
                 disabled={busy}
                 onClick={edit.editing ? edit.finish : edit.start}
+                aria-expanded={edit.editing}
                 data-og-review-edit-toggle=""
               >
                 {edit.editing ? t("toolActionReview.edit.done") : t("toolActionReview.edit")}

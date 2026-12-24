@@ -80,6 +80,25 @@ function GrowingText({
   );
 }
 
+/**
+ * Opening the form of a long email from its buttons would leave the person at
+ * its end: bring its beginning into view, with the card's title above it.
+ */
+function showFormStart(form: HTMLElement): void {
+  let scroller = form.parentElement;
+  while (
+    scroller &&
+    !(
+      scroller.scrollHeight > scroller.clientHeight + 1 &&
+      /^(auto|scroll)$/u.test(getComputedStyle(scroller).overflowY)
+    )
+  )
+    scroller = scroller.parentElement;
+  if (!scroller) return;
+  const above = scroller.getBoundingClientRect().top - form.getBoundingClientRect().top;
+  if (above > 0) scroller.scrollTop -= above + 80;
+}
+
 /** The email's own fields, in the order a mail program has them. */
 export function EmailEditor({
   review,
@@ -103,6 +122,7 @@ export function EmailEditor({
       `[data-og-review-edit="${name}"]`,
     );
   useEffect(() => {
+    if (root.current) showFormStart(root.current);
     // With a mouse and keyboard the text is ready to type in. On a touch
     // screen the keyboard would cover the email before it is read.
     if (typeof matchMedia === "undefined" || !matchMedia("(pointer: fine)").matches) return;
@@ -177,7 +197,9 @@ export function EmailEditor({
       {toolReviewEmailHeader(review).map((entry) => (
         <div key={entry.path} className="min-w-0">
           <p className="m-0 text-og-xs text-og-fg-muted">{entry.label}</p>
-          <p className="m-0 mt-0.5 text-og-fg [overflow-wrap:anywhere]">{entry.preview}</p>
+          <p className="m-0 mt-0.5 text-og-sm leading-relaxed text-og-fg [overflow-wrap:anywhere]">
+            {entry.preview}
+          </p>
         </div>
       ))}
       {row("to")}
@@ -223,7 +245,7 @@ export function EditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: 
         data-og-review-earlier=""
       >
         <p className="m-0 leading-relaxed">{t("toolActionReview.edit.earlier")}</p>
-        <div className="flex flex-wrap gap-x-4">
+        <div className="flex flex-wrap gap-x-4 [@media(pointer:coarse)]:-mb-2">
           <button
             type="button"
             className={cn(quietButton, "text-og-fg")}
@@ -250,8 +272,8 @@ export function EditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: 
       data-og-review-edited=""
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-3">
-        <span className="flex min-w-0 items-center gap-1.5 leading-relaxed">
-          <PencilIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        <span className="flex min-w-0 items-start gap-1.5 leading-relaxed">
+          <PencilIcon aria-hidden="true" className="mt-[0.2em] size-3.5 shrink-0" />
           {t("toolActionReview.edit.changed")}
         </span>
         <button type="button" className={quietButton} disabled={disabled} onClick={edit.undo}>
