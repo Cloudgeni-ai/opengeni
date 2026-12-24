@@ -106,6 +106,7 @@ test("the pooler's metrics add up its pools and leave its own console out", () =
  */
 const DIRECT_CONNECTION_ONLY = new Set([
   "packages/db/src/migrate.ts",
+  "packages/db/src/migration-upgrade-lock.ts",
   "packages/db/src/lifecycle-fact-backfill.ts",
 ]);
 

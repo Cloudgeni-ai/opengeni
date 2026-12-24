@@ -23,6 +23,7 @@
 import { AgentError, ControlRequest, ControlResponse, ErrorCode } from "@opengeni/agent-proto";
 import type { CapabilityUnavailableReason } from "@opengeni/contracts";
 import {
+  type ConnectionCurrent,
   AGENT_LINK_LOST_HEADER,
   AGENT_UNANSWERED_HEADER,
   AgentLinkLostError,
@@ -68,12 +69,13 @@ export interface ControlRpc {
     opts: {
       timeoutMs: number;
       /** Whether the agent connection the subject names is still the
-       * enrollment's live one. A transport asks it after an attempt fails;
+       * enrollment's live one. A transport asks it after an attempt fails,
+       * and with `waiting` while an attempt still waits for its reply;
        * false means another agent process holds the connection now, so the
        * transport stops retrying on the subject and answers with a
        * connection-replaced AGENT_OFFLINE. That does not prove the old process
        * exited. Unknown is true. */
-      connectionCurrent?: () => Promise<boolean>;
+      connectionCurrent?: ConnectionCurrent;
       /** A housekeeping request that must never wake a sleeping sandbox (see
        * `requestWithoutWaking`): one attempt with NO_WAKE_HEADER, no replay,
        * no redelivery and nothing done on "no responders". When the agent
@@ -778,7 +780,7 @@ export class NatsControlRpc implements ControlRpc {
     req: ControlRequest,
     requestOpts: {
       timeoutMs: number;
-      connectionCurrent?: () => Promise<boolean>;
+      connectionCurrent?: ConnectionCurrent;
       noWake?: boolean;
     },
   ): Promise<ControlResponse> {

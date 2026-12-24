@@ -15,9 +15,10 @@ import { upsertProviderVaultItems } from "./helpers/workspace-rows";
 // Migration 2133: a connected vault's fields keep their names per provider
 // field id, so a saved reference never moves to another field of the item.
 // The first sync after the migration keeps every name the previous routine
-// stored.
+// stored. 2181 has the current routine, so it is applied along with 2133.
 
 const MIGRATION = "2133_provider_vault_field_names_follow_fields.sql";
+const CURRENT = "2181_provider_vault_titles_own_number.sql";
 
 setDefaultTimeout(180_000);
 
@@ -165,10 +166,12 @@ test("names the previous routine stored stay, and then follow their fields", asy
   const before = await mirrored();
   const posture = await routinePosture();
 
-  await symlink(
-    join(new URL("../drizzle/", import.meta.url).pathname, MIGRATION),
-    join(migrations!, MIGRATION),
-  );
+  for (const file of [MIGRATION, CURRENT]) {
+    await symlink(
+      join(new URL("../drizzle/", import.meta.url).pathname, file),
+      join(migrations!, file),
+    );
+  }
   await migrate(owned!.ownerUrl, undefined, { migrationsDirectory: migrations! });
   expect(await routinePosture()).toEqual(posture);
 
@@ -329,6 +332,32 @@ test("fields without a usable id keep the earlier by-name behaviour", async () =
   ]);
 });
 
+test("a new field does not take over the row of a deleted field that had its name", async () => {
+  if (!client) return;
+  const { sync, mirrored } = await linkedVault();
+  await sync([item("door", "Door", [field("fa", "pin"), field("n", "note", "text")])]);
+  const before = Object.fromEntries((await mirrored()).door!.map(([, ref, id]) => [ref, id]));
+  await sync([item("door", "Door", [field("fb", "pin"), field("n", "note", "text")])]);
+  const after = (await mirrored()).door!;
+  expect(after.map(([name, ref]) => [name, ref])).toEqual([
+    ["pin", "fb"],
+    ["note", "n"],
+  ]);
+  expect(after[0]![2]).not.toBe(before.fa!);
+  expect(after[1]![2]).toBe(before.n!);
+  // Next to a remaining duplicate it takes neither the row nor the name.
+  await sync([item("two", "Two", [field("fa", "pin"), field("fb", "pin (2)")])]);
+  const two = (await mirrored()).two!;
+  await sync([item("two", "Two", [field("fc", "pin"), field("fb", "pin (2)")])]);
+  const left = (await mirrored()).two!;
+  expect(left.map(([name, ref]) => [name, ref])).toEqual([
+    ["pin (3)", "fc"],
+    ["pin (2)", "fb"],
+  ]);
+  expect(left[0]![2]).not.toBe(two[0]![2]!);
+  expect(left[1]![2]).toBe(two[1]![2]!);
+});
+
 test("a title that ends in a number is not a duplicate's number", async () => {
   if (!client) return;
   const { sync, names } = await linkedVault();
@@ -346,13 +375,112 @@ test("a title that ends in a number is not a duplicate's number", async () => {
     ["Tax (2022)", "y22"],
     ["Tax (2023)", "y23"],
   ]);
-  // Limit: a mirrored field whose title changes in such a number only keeps its
-  // name, as that looks the same as same-named fields being renumbered.
-  await sync([item("tax", "Tax", [field("y22", "Tax (2023)"), field("y23", "Tax (2022)")])]);
-  expect((await names()).tax).toEqual([
-    ["Tax (2022)", "y22"],
-    ["Tax (2023)", "y23"],
+});
+
+test("a title whose own number changes is renamed, so the title shown in the provider reads that field", async () => {
+  if (!client) return;
+  const { sync, mirrored } = await linkedVault();
+  /** Syncs the titles; each must then name the field that has it, in its old row. */
+  let rows: Record<string, string> = {};
+  const shows = async (...titles: [ref: string, title: string][]) => {
+    await sync([
+      item(
+        "tax",
+        "Tax",
+        titles.map(([ref, title]) => field(ref, title)),
+      ),
+    ]);
+    const stored = (await mirrored()).tax!;
+    expect(Object.fromEntries(stored.map(([name, ref]) => [name, ref]))).toEqual(
+      Object.fromEntries(titles.map(([ref, title]) => [title, ref])),
+    );
+    const now = Object.fromEntries(stored.map(([, ref, id]) => [ref!, id!]));
+    for (const ref of Object.keys(now)) if (rows[ref]) expect(now[ref]).toBe(rows[ref]!);
+    rows = now;
+  };
+  await shows(["a", "Tax (2022)"]);
+  await shows(["a", "Tax (2023)"]);
+  await shows(["b", "Tax (2022)"], ["a", "Tax (2023)"]);
+  // Both at once.
+  await shows(["a", "Tax (2024)"], ["c", "Tax (2023)"], ["b", "Tax (2022)"]);
+  // Swaps, also next to the plain title.
+  await shows(["a", "Tax (2023)"], ["c", "Tax (2024)"], ["b", "Tax (2022)"]);
+  await shows(["a", "Tax"], ["c", "Tax (2023)"], ["b", "Tax (2024)"]);
+  await shows(["a", "Tax"], ["c", "Tax (2024)"], ["b", "Tax (2023)"]);
+  await shows(["a", "Key (1)"], ["b", "Key (2)"]);
+  await shows(["a", "Key (2)"], ["b", "Key (1)"]);
+  await shows(["a", "Key (3)"], ["b", "Key (2)"]);
+  await shows(["a", "Key (2)"], ["b", "Key (3)"]);
+  // The number is dropped, and another field gets that title.
+  await shows(["a", "Tax (2022)"]);
+  await shows(["a", "Tax"], ["b", "Tax (2022)"]);
+});
+
+test("limit: a title's own small number next to the plain title looks like a duplicate's number", async () => {
+  if (!client) return;
+  const { sync, names } = await linkedVault();
+  // Three titles "Key", "Key (2)" and "Key (3)", or three fields titled "Key":
+  // both are listed like this, so the names stay on their fields.
+  await sync([
+    item("keys", "Keys", [field("a", "Key"), field("b", "Key (2)"), field("c", "Key (3)")]),
   ]);
+  await sync([
+    item("keys", "Keys", [field("a", "Key"), field("c", "Key (2)"), field("b", "Key (3)")]),
+  ]);
+  expect((await names()).keys).toEqual([
+    ["Key", "a"],
+    ["Key (3)", "c"],
+    ["Key (2)", "b"],
+  ]);
+});
+
+test("limit: a title's own small number can take the name of a deleted duplicate", async () => {
+  if (!client) return;
+  const { sync, names } = await linkedVault();
+  const pins = (...fields: [ref: string, title: string][]) =>
+    sync([
+      item(
+        "door",
+        "Door",
+        fields.map(([ref, title]) => field(ref, title)),
+      ),
+    ]);
+  await pins(["a", "pin"], ["b", "pin (2)"]);
+  // "c" is titled "pin (2)", which the adapter lists as its duplicate.
+  await pins(["a", "pin"], ["b", "pin (2)"], ["c", "pin (2) (2)"]);
+  const own = (await names()).door!.find(([, ref]) => ref === "c")![0]!;
+  expect(own).not.toBe("pin (2)");
+  await pins(["c", "pin (2)"]);
+  expect((await names()).door).toEqual([["pin (2)", "c"]]);
+});
+
+test("duplicates are numbered up to 999, so a reorder never renames them", async () => {
+  if (!client) return;
+  const { sync, mirrored } = await linkedVault();
+  const keys = (...refs: string[]) =>
+    sync([
+      item(
+        "keys",
+        "Keys",
+        refs.map((ref, index) => field(ref, index ? `Key (${index + 1})` : "Key")),
+      ),
+    ]);
+  const byRef = async () =>
+    Object.fromEntries((await mirrored()).keys!.map(([name, ref, row]) => [ref!, [name, row]]));
+  await sync([item("keys", "Keys", [field("a", "Key (999)")])]);
+  await keys("a");
+  await keys("a", "b", "c");
+  const before = await byRef();
+  expect(Object.values(before).map(([name]) => name)).toEqual(["Key (999)", "Key (2)", "Key (3)"]);
+  await keys("a", "c", "b");
+  expect(await byRef()).toEqual(before);
+  await keys("c", "b", "a", "d");
+  expect(await byRef()).toMatchObject(before);
+  // A number a field still had before this sync is not handed on either.
+  await keys("a", "c", "e");
+  const { a, c, e } = await byRef();
+  expect([a, c]).toEqual([before.a, before.c]);
+  expect(e![0]).not.toBe("Key (2)");
 });
 
 test("titles that really are numbered keep their numbers next to the plain title", async () => {
@@ -530,7 +658,8 @@ test("random edits: a field keeps its name and row until it is deleted or rename
     return Math.floor((seed / 0x80000000) * below);
   };
   const long = "y".repeat(118);
-  const titles = ["pin", "PIN", "pin (2)", "pin (3)", "pin (2) (2)", "Tax (2023)", "note", long];
+  // Titles with a small number of their own next to "pin" are the limit above.
+  const titles = ["pin", "PIN", "Tax (2022)", "Tax (2023)", "Key (1)", "Tax", "note", long];
   // As the adapters number the titles of an item, in listing order.
   const listed = (fields: { ref: string; title: string }[]) => {
     const taken = new Set<string>();

@@ -7,7 +7,7 @@
 use compute_protocol::host::{ErrorCode, Reply, Request};
 use serde_json::{Value, json};
 
-use super::support::{Act, Fleet, id};
+use super::support::{Act, Fleet, OPERATOR_KEY, declare_gone, given_up, id};
 
 async fn restart(fleet: &Fleet, sandbox: &str) -> (u16, Value) {
     fleet
@@ -106,28 +106,60 @@ async fn an_older_host_restarts_by_a_hand_off_and_its_next_wake_boots_from_the_d
     assert_eq!(a.adopts(id(&sandbox)), [true]);
 }
 
+/// A sandbox handed off, all of it in the store, is between hosts, not
+/// stuck: a restart would end the programs its next wake brings back, so it
+/// is refused as busy, also after a drain that emptied its host with no
+/// other to go to.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_sandbox_nobody_owns_is_restarted_at_once_without_asking_a_host() {
+async fn a_restart_of_a_sandbox_between_hosts_does_not_end_its_programs() {
+    let fleet = Fleet::start().await;
+    let _a = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    let (status, drained) = fleet
+        .call(
+            reqwest::Method::POST,
+            "/v1/hosts/host-a.example/drain",
+            Some(OPERATOR_KEY),
+            Some(json!({ "awake": true })),
+        )
+        .await;
+    assert_eq!((status, drained), (200, json!({ "moved": 1, "left": 0 })));
+
+    let (status, refused) = restart(&fleet, &sandbox).await;
+    assert_eq!((status, &refused["code"]), (409, &json!("busy")));
+    assert!(refused.to_string().contains("between hosts"), "{refused}");
+
+    let b = fleet.host("host-b.example").await;
+    let (status, woken) = fleet
+        .post(&format!("/v1/sandboxes/{sandbox}/wake"), json!({}))
+        .await;
+    assert_eq!((status, &woken["host"]), (200, &json!("host-b.example")));
+    assert_eq!(b.adopts(id(&sandbox)), [false], "with its programs");
+    // It is restarted there, as any.
+    let (status, restarted) = restart(&fleet, &sandbox).await;
+    assert_eq!(status, 200, "{restarted}");
+    assert!(b.ops().contains(&"restart"));
+}
+
+/// One nobody owns whose stored copy is not its whole latest state wakes
+/// from its files anyway: it is restarted at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_whose_host_is_gone_is_restarted_at_once_without_asking_a_host() {
     let fleet = Fleet::start().await;
     let a = fleet.host("host-a.example").await;
     let sandbox = fleet.create(json!({})).await;
-    let (status, moved) = fleet
-        .post(&format!("/v1/sandboxes/{sandbox}/move"), json!({}))
-        .await;
-    assert_eq!(status, 200, "{moved}");
+    a.archive(id(&sandbox), 1).await;
+    a.renewing(false);
+    given_up(&fleet, &a).await;
+    declare_gone(&fleet, &a).await;
+    let (_, before) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
+    assert_eq!(before["host"], Value::Null, "{before}");
     let asked = a.ops().len();
 
     let (status, restarted) = restart(&fleet, &sandbox).await;
     assert_eq!(status, 200, "{restarted}");
-    assert!(restarted["owner_epoch"].as_u64() > moved["owner_epoch"].as_u64());
+    assert!(restarted["owner_epoch"].as_u64() > before["owner_epoch"].as_u64());
     assert_eq!(a.ops().len(), asked, "{:?}", a.ops());
-
-    let (status, woken) = fleet
-        .post(&format!("/v1/sandboxes/{sandbox}/wake"), json!({}))
-        .await;
-    assert_eq!(status, 200, "{woken}");
-    // A move keeps the copy whole; the restart left it files only.
-    assert_eq!(a.adopts(id(&sandbox)), [true]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

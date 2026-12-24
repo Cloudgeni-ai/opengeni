@@ -1,8 +1,9 @@
 # 11. The same guest network everywhere, firewalled per sandbox
 
 Status: Accepted, 2026-10-16; amended 2026-10-20 (listed destinations and
-the sandboxes' name server replace the `trusted` switch) and 2026-10-27
-(destinations offered only to the sandboxes that ask for them)
+the sandboxes' name server replace the `trusted` switch), 2026-10-27
+(destinations offered only to the sandboxes that ask for them) and
+2026-12-23 (lookups outlast an agent restart)
 
 ## Context
 
@@ -49,6 +50,22 @@ Sandboxes run untrusted code next to each other and next to the host.
   resolved when the agent starts, so what guests are told and what the
   firewalls open always agree; a name that moves takes effect at the next
   agent start, which leaves sandboxes running (ADR 9).
+- While the agent is away (a restart, an upgrade, a crash) nothing listens
+  on the name server's port, and each sandbox's firewall drops the
+  kernel's refusals from it. A resolver takes a refusal as the answer and
+  the lookup fails at once; hearing nothing it asks again, and the next
+  agent answers. That costs a lookup made in that time a wait: a second
+  over TCP, and its resolver's own pause over UDP (5 s with glibc). An
+  agent away for longer than the resolver keeps asking (10 s with glibc)
+  still fails the lookup.
+  Keeping the sockets open instead, in systemd's file descriptor store,
+  would answer as soon as the agent is back, but systemd 255 can crash
+  when a unit is reloaded with a smaller store than it holds, as a
+  rollback to a release without one would: it closes each descriptor it
+  no longer has room for twice. Another process holding the port would
+  keep a rolled-back agent from opening it. Rules in a sandbox's own
+  namespace need nothing kept, go with the sandbox, and are replaced by
+  whichever agent starts next.
 - The rules are enforced twice: inside the namespace, which the VMM joins
   without the privilege to change it, and again on the host. The host's
   rules drop every guest packet to a refused destination whatever the
