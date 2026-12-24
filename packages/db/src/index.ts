@@ -937,6 +937,10 @@ export {
   SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
 } from "./subscription-core/serving-policy";
 export { readSubscriptionHistoryProvenance } from "./subscription-core/serving-runtime";
+export {
+  isSubscriptionCapacityRefusal,
+  settleSubscriptionTurnCapacityRefusal,
+} from "./subscription-core/turn-refusals";
 export * from "./session-usage-limits";
 export * from "./boot-connect";
 export * from "./teams-conversations";
