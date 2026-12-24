@@ -31,7 +31,7 @@ import { SCENARIOS } from "./turn-transcripts/scenarios";
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu;
 const TIME =
-  /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?| UTC)?/gu;
+  /(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day )?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?| UTC)?/gu;
 const DURATION_KEY = /(?:Ms|_ms|Seconds)$/u;
 
 /** Replaces what two runs of one tree never share: new ids, times, durations. */
