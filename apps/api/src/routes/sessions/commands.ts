@@ -405,7 +405,11 @@ export function registerSessionCommandRoutes(
           authorization,
           { sessionId, requestId: event.payload.requestId, response, answers: rawSecretAnswers },
         );
-        const secretAnswers = [...saved, ...prepareSecretAnswers(settings, remaining, "human")];
+        const order = rawSecretAnswers.map((answer) => answer.questionId);
+        const secretAnswers = [
+          ...saved,
+          ...prepareSecretAnswers(settings, remaining, "human"),
+        ].sort((a, b) => order.indexOf(a.questionId) - order.indexOf(b.questionId));
         accepted = await acceptSessionHumanInputResponse(db, {
           accountId: grant.accountId,
           workspaceId,

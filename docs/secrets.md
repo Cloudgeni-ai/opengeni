@@ -754,7 +754,15 @@ vault name.
   item name that already exists in the chosen vault saves a new version of
   that item (the old value stays as `#previous`); a chat limited to its own
   answers gets a new, suffixed item instead.
-- Only hosted vaults can be the target. Saving to Only me needs a signed-in
+- An Only me answer follows the person's choice of vault for new secrets (see
+  "Where new secrets go" below). The card names that vault, and
+  says before anything is typed when it can't be used. The value is written
+  there before the answer is accepted, since a connected vault takes no part in
+  Opengeni's transaction. When the vault refuses it, nothing is saved, the
+  question stays open, and the card keeps what was typed next to the reason. An
+  item the person's Private vault already has is updated there. Without a
+  choice, the answer goes to Private.
+- Other answers go to Opengeni's own vaults. Saving to Only me needs a signed-in
   human answering for their own turn. A verified external person using an
   embedding host's `asUser()` can do the same with `secrets:personal` (which
   `secrets:write` includes). This saves
@@ -895,8 +903,9 @@ settings can make the same choice for you:
   refused with the reason and what you can do about it. It never goes to
   another vault instead.
 - Unlinking the vault ends the choice: new secrets go to Private again.
-- Passkeys registered in an agent's browser, and answers to secret questions,
-  are saved in Opengeni's own vaults as before.
+- An answer to a secret question that goes to Only me is saved there too.
+- Passkeys registered in an agent's browser are saved in Opengeni's own vaults
+  as before.
 
 With `secrets:personal` alone, `secret_save` also stores a value in the task
 vault, and changes there only what the same person saved. A save that has no

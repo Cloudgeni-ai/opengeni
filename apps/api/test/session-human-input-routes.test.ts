@@ -44,6 +44,8 @@ import {
 import {
   createProviderCallBudget,
   createVaultProviderRegistry,
+  generateSshKeyPair,
+  providerOperations,
   VaultProviderError,
   type VaultProvider,
 } from "@opengeni/vaults";
@@ -1160,8 +1162,13 @@ async function chosenVaultFixture(questions: HumanInputQuestion[], takesNewSecre
   });
   const { accountId, workspaceId, sessionId, subjectId, requestId } = fixture;
   const context = { kind: "subject" as const, accountId, workspaceId, subjectId };
+  const writable = providerOperations(createFakeVaultProvider().capabilities());
   const fake = createFakeVaultProvider({
     vaults: [{ externalVaultId: "chosen", name: "Chosen" }],
+    // Bitwarden's kinds of items that a card can ask for.
+    capabilities: {
+      operations: { ...writable, createItemTypes: [...writable.createItemTypes, "ssh_key"] },
+    },
   });
   hostVaults = fake;
   const linked = await linkProviderVault(client.db, context, {
@@ -1347,7 +1354,7 @@ describe("answers to secret questions follow the vault chosen for new secrets", 
     expect(generatedKey.status).toBeGreaterThanOrEqual(400);
     expect(await f.inChosen()).toEqual([]);
 
-    const { privateKey } = generateSshKeyPair({ algorithm: "ed25519" });
+    const { privateKey } = generateSshKeyPair();
     const accepted = await f.answer([
       { questionId: "generated", saveTo: "user", generate: { length: 24 } },
       { questionId: "key", saveTo: "user", value: privateKey },
