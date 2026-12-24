@@ -377,9 +377,11 @@ export async function getToolActionReview(
      * offers this viewer only Decline; omitted, the review is unpersonalized.
      */
     viewerSubjectId?: string;
+    /** They are signed in to the app, so they may change the action before approving it. */
+    viewerIsSignedInPerson?: boolean;
   },
 ): Promise<ToolActionReview | null> {
-  const { viewerSubjectId, expectedTurnId, ...scope } = input;
+  const { viewerSubjectId, viewerIsSignedInPerson, expectedTurnId, ...scope } = input;
   const record = await reviewSnapshot(db, scope);
   if (!record || (expectedTurnId !== undefined && record.turn.id !== expectedTurnId)) return null;
   const { request, operation, turn } = record;
@@ -489,7 +491,7 @@ export async function getToolActionReview(
   // Only a person who may approve it, and only where the workspace has
   // decision cards; the setting is read only for an email that could be edited.
   const editableEmail =
-    waiting && !ownerOnly && viewerSubjectId !== undefined && request.inputRound === 0
+    waiting && !ownerOnly && viewerIsSignedInPerson && request.inputRound === 0
       ? editableReviewEmail(request.toolName, args, context)
       : undefined;
   const editable = editableEmail && (await decisionCardsOn(db, scope)) ? editableEmail : undefined;

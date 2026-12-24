@@ -184,6 +184,7 @@ async function waitingEmails(input: { count: number; cards?: boolean; toolName?:
     (await getToolActionReview(client.db, {
       ...reviewScope(approvalId),
       viewerSubjectId: alice,
+      viewerIsSignedInPerson: true,
     }))!;
   const approve = async (
     approvalId: string,
@@ -227,6 +228,8 @@ test("the person's version is stored with the approval, shown afterwards, and ru
     body: [{ text: "See you Friday." }],
   });
   expect(waiting).not.toHaveProperty("edited");
+  // A key or an agent that reads the review can't edit, so it is offered nothing.
+  expect(await getToolActionReview(client.db, reviewScope(edited))).not.toHaveProperty("editable");
 
   const accepted = await approve(edited, {
     to: ["anna@example.test"],
@@ -235,7 +238,9 @@ test("the person's version is stored with the approval, shown afterwards, and ru
   });
   if (accepted.action !== "accepted") throw new Error(`refused: ${accepted.action}`);
   // The event says that a version was approved, never its text.
-  expect(accepted.event.payload).toMatchObject({ editsDigest: expect.stringMatching(/^[0-9a-f]+$/) });
+  expect(accepted.event.payload).toMatchObject({
+    editsDigest: expect.stringMatching(/^[0-9a-f]+$/),
+  });
   expect(JSON.stringify(accepted.event)).not.toContain("Monday");
   const stored = await row(edited);
   expect(stored).toMatchObject({
