@@ -806,8 +806,13 @@ test("tests that read the source tree run when a file they read changes", () => 
   expect(pinned("apps/worker/src/workflows/activities.ts")).toContain(
     "apps/worker/test/orchestrator-session-workflow-pin.test.ts",
   );
-  expect(pinned("packages/db/src/sessions/a-new-file.ts")).toContain(
-    "packages/observability/test/failure-diagnostic.test.ts",
+  for (const path of [
+    "packages/db/src/sessions/a-new-file.ts",
+    "packages/runtime/src/sandbox/selfhosted/op-stream/a-new-file.ts",
+  ])
+    expect(pinned(path)).toContain("packages/observability/test/failure-diagnostic.test.ts");
+  expect(pinned("packages/observability/src/runtime-source-files.ts")).toContain(
+    "scripts/ci/reviewed-source-pins.test.ts",
   );
   expect(pinned("apps/api/src/sandbox/channel-a/a-new-file.ts")).toContain(
     "apps/api/test/channel-a-routes.test.ts",

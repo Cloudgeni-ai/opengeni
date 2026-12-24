@@ -466,9 +466,19 @@ export const PR_SOURCE_TREE_TESTS: readonly { test: string; areas: readonly stri
     ],
   ),
   ...sourceTreeTests(
-    ["packages/db/src/", "apps/api/src/http/", "apps/api/src/mcp/"],
+    [
+      "packages/db/src/",
+      "packages/observability/src/",
+      "packages/storage/src/",
+      "apps/api/src/",
+      "apps/worker/src/activities/",
+      "packages/runtime/src/compaction/",
+      "packages/runtime/src/sandbox/selfhosted/",
+    ],
     ["packages/observability/test/failure-diagnostic.test.ts"],
   ),
+  // Checks that the areas above cover every file that test reads.
+  ...sourceTreeTests(["packages/observability/src/"], ["scripts/ci/reviewed-source-pins.test.ts"]),
   ...sourceTreeTests(
     ["packages/db/src/"],
     [
