@@ -105,6 +105,9 @@ export const IN_BATCH_DESCRIPTION =
 
 export class LandingMismatch extends Error {}
 
+/** A PR landed, but its tree could not be read, so nobody has compared it with the tested one. */
+export class LandingUnchecked extends Error {}
+
 export interface PassOptions {
   settings?: Settings;
   now?: () => number;
@@ -533,7 +536,10 @@ async function sameTree(
       if (error instanceof GitHubRateLimitError) throw error;
       ctx.log(`Could not recheck #${member.number}'s new head: ${String(error)}`);
     } finally {
-      await gh.deleteBranch(scratch);
+      // Leftover scratch branches are removed at the start of every pass.
+      await gh
+        .deleteBranch(scratch)
+        .catch((error: unknown) => ctx.log(`Could not delete ${scratch}: ${String(error)}`));
     }
   }
   return same;
@@ -1012,10 +1018,21 @@ async function land(ctx: Context, batch: Batch) {
       ...(member.version ? {} : { title: squashTitle(member) }),
       message: landingMessage(manifest.id, credits.get(member.number) ?? []),
     });
-    const landed = await gh.commit(sha);
+    // No later pass checks this tree, so not reading it must fail the run too,
+    // even when a rate limit is why: that alone would start the pass over.
+    const landed = await gh.commit(sha).catch((error: unknown) => {
+      throw new LandingUnchecked(
+        `Landed #${member.number} as ${sha}, but could not check that its tree is ${member.tree}, which batch ${manifest.id} tested: ${String(error)}`,
+      );
+    });
     if (landed.tree !== member.tree) {
       const message = `Landed #${member.number} as ${sha} with tree ${landed.tree}, but batch ${manifest.id} tested tree ${member.tree} at that point.`;
-      await gh.comment(member.number, `The merge batcher stopped: ${message}`);
+      // A failed note must not hide the mismatch.
+      await gh
+        .comment(member.number, `The merge batcher stopped: ${message}`)
+        .catch((error: unknown) =>
+          ctx.log(`Could not tell #${member.number} about the mismatch: ${String(error)}`),
+        );
       throw new LandingMismatch(message);
     }
     ctx.log(`Landed #${member.number} as ${sha}`);
@@ -1153,7 +1170,10 @@ async function build(
       `Started batch ${id} on ${stackedOn ? `batch ${stackedOn.manifest.id}` : base.slice(0, 10)}: ${built.map((m) => `#${m.number}`).join(", ")}`,
     );
   } finally {
-    await gh.deleteBranch(scratch);
+    // Leftover scratch branches are removed at the start of every pass.
+    await gh
+      .deleteBranch(scratch)
+      .catch((error: unknown) => ctx.log(`Could not delete ${scratch}: ${String(error)}`));
   }
 }
 

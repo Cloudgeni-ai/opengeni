@@ -593,25 +593,23 @@ export class RestGitHub implements GitHub {
   }
 
   async checks(headShas: string[], name: string) {
-    type Runs = {
-      pageInfo: { hasNextPage: boolean };
-      nodes: {
-        databaseId: number;
-        status: string;
-        conclusion: string | null;
-        completedAt: string | null;
-        detailsUrl: string | null;
-      }[];
+    type Run = {
+      databaseId: number;
+      status: string;
+      conclusion: string | null;
+      completedAt: string | null;
+      detailsUrl: string | null;
+    };
+    type Suite = {
+      app: { slug: string } | null;
+      workflowRun: { databaseId: number; file: { path: string } | null } | null;
+      checkRuns: { pageInfo: { hasNextPage: boolean }; nodes: (Run | null)[] } | null;
     };
     type Head = {
       oid: string;
       checkSuites: {
         pageInfo: { hasNextPage: boolean };
-        nodes: {
-          app: { slug: string } | null;
-          workflowRun: { databaseId: number; file: { path: string } | null } | null;
-          checkRuns: Runs | null;
-        }[];
+        nodes: (Suite | null)[];
       } | null;
     };
     return await this.readMany<string, CheckSummary | null>([...new Set(headShas)], {
@@ -637,15 +635,16 @@ export class RestGitHub implements GitHub {
         const commit = node<Head>("c");
         const suites = commit?.checkSuites;
         if (commit?.oid !== head || !suites || suites.pageInfo.hasNextPage) return undefined;
-        if (suites.nodes.some((s) => !s.checkRuns || s.checkRuns.pageInfo.hasNextPage))
-          return undefined;
+        const found: { run: Run; from: Suite["workflowRun"] }[] = [];
+        for (const suite of suites.nodes) {
+          if (!suite?.checkRuns || suite.checkRuns.pageInfo.hasNextPage) return undefined;
+          for (const run of suite.checkRuns.nodes) {
+            if (!run) return undefined;
+            if (suite.app?.slug === "github-actions") found.push({ run, from: suite.workflowRun });
+          }
+        }
         // Several runs on one head each leave a check; the newest counts, as in REST's list.
-        const [newest] = suites.nodes
-          .filter((suite) => suite.app?.slug === "github-actions")
-          .flatMap((suite) =>
-            suite.checkRuns!.nodes.map((run) => ({ run, from: suite.workflowRun })),
-          )
-          .sort((a, b) => b.run.databaseId - a.run.databaseId);
+        const [newest] = found.sort((a, b) => b.run.databaseId - a.run.databaseId);
         if (!newest) return null;
         const { run, from } = newest;
         // The workflow behind the check, so another workflow cannot supply it.
@@ -700,7 +699,7 @@ export class RestGitHub implements GitHub {
     type Pull = {
       files: {
         pageInfo: { hasNextPage: boolean };
-        nodes: { path: string; changeType: string }[];
+        nodes: ({ path: string; changeType: string } | null)[];
       } | null;
     };
     return await this.readMany<number, PullFile[] | null>(numbers, {
@@ -715,10 +714,10 @@ export class RestGitHub implements GitHub {
         const files = node<Pull>("p")?.files;
         if (!files || files.pageInfo.hasNextPage) return undefined;
         const listed: PullFile[] = [];
-        for (const { path, changeType } of files.nodes) {
-          const status = FILE_STATUS[changeType];
+        for (const file of files.nodes) {
+          const status = file && FILE_STATUS[file.changeType];
           if (!status) return undefined;
-          listed.push({ path, status });
+          listed.push({ path: file.path, status });
         }
         return listed;
       },
@@ -1135,7 +1134,7 @@ export class RestGitHub implements GitHub {
     type Pull = {
       comments: {
         pageInfo: { hasNextPage: boolean };
-        nodes: { body: string; updatedAt: string }[];
+        nodes: ({ body: string; updatedAt: string } | null)[];
       } | null;
     };
     const bodies = await this.readMany<{ number: number; headSha: string }, string[]>(pulls, {
@@ -1154,7 +1153,9 @@ export class RestGitHub implements GitHub {
         const comments = node<Pull>("p")?.comments;
         const date = time(head?.committedDate);
         if (head?.oid !== headSha || date === null || !comments) return undefined;
-        const recent = comments.nodes.filter((c) => (time(c.updatedAt) ?? 0) >= date - skewMs);
+        const listed = comments.nodes.filter((comment) => comment !== null);
+        if (listed.length < comments.nodes.length) return undefined;
+        const recent = listed.filter((c) => (time(c.updatedAt) ?? 0) >= date - skewMs);
         // All 20 are recent enough, so older ones may be too.
         if (comments.pageInfo.hasNextPage && recent.length === comments.nodes.length)
           return undefined;

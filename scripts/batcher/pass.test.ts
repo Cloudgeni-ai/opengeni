@@ -18,7 +18,7 @@ import {
   QUEUE_LABEL,
   parseManifest,
 } from "./model";
-import { LandingMismatch, PR_WORKFLOW, run } from "./pass";
+import { LandingMismatch, LandingUnchecked, PR_WORKFLOW, run } from "./pass";
 import type { Regeneration } from "./regenerate";
 import type { RepoFile, TreeEntry } from "./renumber";
 
@@ -2034,5 +2034,63 @@ describe("GitHub's rate limit", () => {
     await expect(run(gh, options())).rejects.toBeInstanceOf(GitHubRateLimitError);
     expect(gh.batch().sha).toBe(built.sha);
     expect(gh.comments).toEqual([]);
+  });
+
+  // Two resets: one the pass could wait out and start over after, one it could not.
+  for (const [when, resetIn] of [
+    ["inside", 300_000],
+    ["after", 3_600_000],
+  ] as const) {
+    /** A green batch of two whose first landing goes wrong. */
+    const wrongLanding = async () => {
+      const gh = new FakeGitHub();
+      gh.addPull(1);
+      gh.addPull(2);
+      await run(gh, options());
+      gh.finishCi(gh.batch().sha, "success");
+      gh.landedExtra = ["unexpected"];
+      return gh;
+    };
+    const stopped = async (gh: FakeGitHub, error: typeof LandingMismatch, lines: string[]) => {
+      const { time, limited } = clock(480_000);
+      const batch = gh.batch().sha;
+      await expect(run(gh, { ...limited, log: (line) => lines.push(line) })).rejects.toBeInstanceOf(
+        error,
+      );
+      // It neither starts over nor builds #2 on the main nobody tested.
+      expect(time.slept).toEqual([]);
+      expect(gh.batch().sha).toBe(batch);
+      expect(gh.pulls.get(2)!.merged).toBeFalsy();
+    };
+
+    test(`a refused comment does not hide a landing mismatch, with the reset ${when} its time`, async () => {
+      const gh = await wrongLanding();
+      gh.commentFailure = limit(NOW + resetIn);
+      const lines: string[] = [];
+      await stopped(gh, LandingMismatch, lines);
+      expect(lines.join("\n")).toContain("Could not tell #1 about the mismatch");
+    });
+
+    test(`a landed tree it cannot read fails the run, with the reset ${when} its time`, async () => {
+      const gh = await wrongLanding();
+      const commit = gh.commit.bind(gh);
+      gh.commit = async (sha) => {
+        if (sha === gh.refs.get("main") && gh.pulls.get(1)!.merged) throw limit(NOW + resetIn);
+        return commit(sha);
+      };
+      await stopped(gh, LandingUnchecked, []);
+    });
+  }
+
+  test("a refused scratch cleanup does not hide why a build failed", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    gh.mergeInto = async () => {
+      throw new Error("the real failure");
+    };
+    gh.deleteBranch = async () => {
+      throw limit(NOW + 3_600_000);
+    };
+    await expect(run(gh, options())).rejects.toThrow("the real failure");
   });
 });

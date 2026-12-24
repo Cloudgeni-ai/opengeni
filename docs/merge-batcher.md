@@ -346,7 +346,9 @@ staging deploys use the newest fully green `main` SHA as before.
 - **When GitHub's rate limit refuses a request:** the pass waits if the limit
   resets within its time, and after more than a minute's wait looks at
   everything again. Otherwise it ends with a warning that says when the limit
-  resets, and the first pass after that goes on. Nothing is lost.
+  resets, and the first pass after that goes on. Nothing is lost. The exception
+  is a limit right after a PR landed, before its tree was compared with the
+  tested one: the run then fails and names the commit to check.
 - **Run one batch at a time:** set `MERGE_BATCHER_CONCURRENT_BATCHES` to `1`.
   A pass that finds the running batch still testing cancels a second batch
   already built on it; if the running batch lands in that pass, the second

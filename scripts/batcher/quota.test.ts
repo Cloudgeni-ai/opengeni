@@ -435,6 +435,23 @@ describe("RestGitHub.commentsSinceHead", () => {
   });
 });
 
+test("an empty entry in a GraphQL list sends that PR to REST", async () => {
+  const api = new Api(1);
+  api.pulls.get(1)!.comments = [{ body: "recent", updatedAt: NOW }];
+  api.amend = ({ data }) => {
+    data.repository.c0?.checkSuites.nodes.push(null);
+    data.repository.p0?.files.nodes.push(null);
+    data.repository.p0?.comments.nodes.push(null);
+  };
+  const checks = await api.gh.checks([headOf(1)], "PR required");
+  expect(checks.get(headOf(1))?.conclusion).toBe("success");
+  const files = await api.gh.changedFiles([1]);
+  expect(files.get(1)).toHaveLength(1);
+  const comments = await api.gh.commentsSinceHead([{ number: 1, headSha: headOf(1) }], 0);
+  expect(comments.get(1)).toEqual(["recent"]);
+  expect([api.count("graphql"), api.count("rest")]).toEqual([3, 5]);
+});
+
 describe("GitHub's rate limit", () => {
   const exceeded = (resetAt: number) =>
     new Response(JSON.stringify({ message: "API rate limit exceeded for installation ID 1." }), {
