@@ -785,7 +785,9 @@ updates and turns go with it. The runs stay in the automation's history with
 their status, error and times. They come back with `sessionId: null` and
 `sessionDeleted: true`, which the run lists show as "Its chat was deleted".
 Whoever couldn't open the chat still doesn't see its runs: a run keeps the
-audience its chat had when it was deleted.
+audience its chat had when it was deleted. An automation that continued a
+deleted Only me chat becomes Only me for its own owner, also when it said
+Workspace; one without an owner is then hidden from every person.
 While a run is still queued or dispatched, deleting its chat answers 409
 (`session_delete_unfinished_automation_run`). An update or a turn of a run is
 never deleted on its own.

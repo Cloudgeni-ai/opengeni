@@ -44,15 +44,26 @@
 --    one-time schedule still counts as used. A run that never had a chat is
 --    visible as before, and a run with a chat takes the same path as before.
 --
+-- 4. The same goes for the automation, whose policy hides it through the chat
+--    it continues (reusable_session_id). Deleting the chat clears that column,
+--    which would have shown the automation's name and prompt to everyone. The
+--    new trigger scheduled_task_deleted_chat_audience makes the automation Only
+--    me for its own owner in the same statement, unless the chat's deletion
+--    record says the workspace could see it. An automation without an owner
+--    is then hidden from every person; scheduled_tasks_visibility_check now
+--    admits that, for an automation without a chat.
+--
 -- Signatures, owners, privileges, search_path, triggers and the owner check
 -- 1968 put first stay.
 --
--- Locks: ACCESS EXCLUSIVE on scheduled_task_runs alone, for a nullable column
--- without a default and a policy change; no row is read or written.
+-- Locks: ACCESS EXCLUSIVE on scheduled_task_runs, for a nullable column without
+-- a default and a policy change, and on scheduled_tasks, for the trigger and a
+-- check that only got wider (NOT VALID, so no row is read). No row is written.
 --
 -- Rolling: the previous release deletes chats through the same statement,
 -- writes the same deletion record, and gains the same behaviour. Its queries
--- name their columns. Rerunning changes nothing.
+-- name their columns, and it reads an Only me automation as such, with or
+-- without an owner. Rerunning changes nothing.
 --
 -- Rollback: a new migration that removes the additions. Chats deleted in
 -- between stay deleted.
@@ -194,3 +205,51 @@ BEGIN
   END IF;
 END
 $verify$;
+
+ALTER TABLE scheduled_tasks DROP CONSTRAINT IF EXISTS scheduled_tasks_visibility_check;
+ALTER TABLE scheduled_tasks ADD CONSTRAINT scheduled_tasks_visibility_check CHECK (
+  visibility IN ('workspace_shared', 'user_private')
+  AND (
+    visibility = 'workspace_shared'
+    OR owner_subject_id IS NOT NULL
+    OR reusable_session_id IS NULL
+  )) NOT VALID;
+
+DO $migration$
+BEGIN
+  -- The foreign key's update runs without row security. Any other update that
+  -- leaves the chat finds it: whoever sees an automation through its chat also
+  -- sees the chat. A chat or record that is missed hides the automation, and
+  -- never shows it.
+  EXECUTE pg_catalog.replace($definition$
+CREATE OR REPLACE FUNCTION {{schema}}.hide_scheduled_task_of_deleted_private_chat()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $body$
+BEGIN
+  IF NOT EXISTS (
+      SELECT 1 FROM {{schema}}.sessions session_value
+      WHERE session_value.id = OLD.reusable_session_id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM {{schema}}.deleted_sessions deleted_row
+      WHERE deleted_row.workspace_id = OLD.workspace_id
+        AND deleted_row.session_id = OLD.reusable_session_id
+        AND deleted_row.visibility = 'workspace_shared'
+    )
+  THEN
+    NEW.visibility := 'user_private';
+  END IF;
+  RETURN NEW;
+END
+$body$
+$definition$, '{{schema}}', pg_catalog.quote_ident(pg_catalog.current_schema()));
+END
+$migration$;
+REVOKE ALL ON FUNCTION hide_scheduled_task_of_deleted_private_chat() FROM PUBLIC;
+DROP TRIGGER IF EXISTS scheduled_task_deleted_chat_audience ON scheduled_tasks;
+CREATE TRIGGER scheduled_task_deleted_chat_audience
+  BEFORE UPDATE OF reusable_session_id ON scheduled_tasks FOR EACH ROW
+  WHEN (OLD.reusable_session_id IS NOT NULL AND NEW.reusable_session_id IS NULL)
+  EXECUTE FUNCTION hide_scheduled_task_of_deleted_private_chat();

@@ -11,6 +11,7 @@ import {
   deleteWorkspaceIfQuiescent,
   getOrganizationPrivateSessionSettings,
   listScheduledTaskRuns,
+  listScheduledTasks,
   transitionSessionVisibility,
   updateOrganizationPrivateSessionSettings,
   updateScheduledTask,
@@ -590,4 +591,102 @@ test("only the deletion of its chat sets which chat a run lost", async () => {
   expect(await set(null)).toMatchObject({ code: "42501" });
   expect(await set(crypto.randomUUID())).toMatchObject({ code: "42501" });
   expect(await runRow(runId)).toMatchObject({ deleted_session_id: sessionId });
+});
+
+/** An automation as another member or, with null, a service would have made it. */
+async function setOwner(ctx: Ctx, ownerSubjectId: string | null) {
+  await shared.admin.begin(async (tx) => {
+    // An owner never changes afterwards; this skips the trigger that says so.
+    await tx`set local session_replication_role = replica`;
+    await tx`update scheduled_tasks set owner_subject_id = ${ownerSubjectId}
+      where id = ${ctx.taskId}`;
+  });
+}
+
+/** The automations a person's list shows, by the API's own viewer filter. */
+async function tasksAs(ctx: Ctx, subjectId: string) {
+  const tasks = await withSessionRlsActorContext(
+    { subjectId, initiatingHumanSubjectId: null },
+    async () => await listScheduledTasks(app.db, ctx.workspaceId, 100, 0, undefined, subjectId),
+  );
+  return tasks.map((task) => task.id).sort();
+}
+
+test("the automation of a deleted Only me chat stays hidden from colleagues", async () => {
+  const { grant } = await fixture();
+  const chat = async (parentSessionId?: string) =>
+    await createSession(app.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId!,
+      visibility: "workspace_shared",
+      createdBy: { kind: "subject", subjectId: grant.subjectId },
+      subjectId: grant.subjectId,
+      initialMessage: "",
+      resources: [],
+      tools: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      ...(parentSessionId ? { parentSessionId } : {}),
+    });
+  const secret = await chat();
+  const child = await chat(secret.id);
+  const open = await chat();
+  const own = await automation(grant, "existing_session", secret.id);
+  const inChild = await automation(grant, "existing_session", child.id);
+  const others = await automation(grant, "existing_session", secret.id);
+  const ownerless = await automation(grant, "existing_session", secret.id);
+  const stillOpen = await automation(grant, "existing_session", open.id);
+  const member = await colleague(own);
+  const third = await colleague(own);
+  // Another member's automation, and one a service made, in the then shared chat.
+  await setOwner(others, member);
+  await setOwner(ownerless, null);
+  const hidden = [own, inChild, others, ownerless].map((ctx) => ctx.taskId);
+  const visible = async (subjectId: string) =>
+    (await tasksAs(own, subjectId)).filter((id) => [...hidden, stillOpen.taskId].includes(id));
+  expect(await visible(third)).toEqual([...hidden, stillOpen.taskId].sort());
+
+  for (const session of [secret, child]) await makeOnlyMe(own, session.id);
+  expect(await visible(third)).toEqual([stillOpen.taskId]);
+  expect(await visible(member)).toEqual([stillOpen.taskId]);
+
+  for (const session of [secret, open])
+    expect((await remove(own, session.id)).status).toBe("deleted");
+  expect(await visible(third)).toEqual([stillOpen.taskId]);
+  // Each owner still has their own, and nobody has the one without an owner.
+  expect(await visible(member)).toEqual([others.taskId, stillOpen.taskId].sort());
+  expect(await visible(grant.subjectId)).toEqual(
+    [own.taskId, inChild.taskId, stillOpen.taskId].sort(),
+  );
+  const rows = await shared.admin<Array<{ id: string; visibility: string; status: string }>>`
+    select id, visibility, status from scheduled_tasks
+     where id = any(${[...hidden, stillOpen.taskId]}::uuid[]) and reusable_session_id is null`;
+  expect(rows).toHaveLength(5);
+  for (const row of rows)
+    expect(row).toEqual({
+      id: row.id,
+      visibility: row.id === stillOpen.taskId ? "workspace_shared" : "user_private",
+      status: "active",
+    });
+});
+
+test("an automation that leaves its chat keeps its audience, and Only me with a chat needs an owner", async () => {
+  const { grant } = await fixture();
+  const ctx = await automation(grant, "reusable_session");
+  const { sessionId } = await fire(ctx);
+  await work(ctx, sessionId);
+  await shared.admin`update scheduled_tasks set reusable_session_id = null where id = ${ctx.taskId}`;
+  const [row] = await shared.admin`select visibility from scheduled_tasks where id = ${ctx.taskId}`;
+  expect(row).toEqual({ visibility: "workspace_shared" });
+  await setOwner(ctx, null);
+  const onlyMe = async (chat: string | null) =>
+    await refusal(
+      shared.admin`update scheduled_tasks set visibility = 'user_private',
+        reusable_session_id = ${chat} where id = ${ctx.taskId}`,
+    );
+  expect(await onlyMe(sessionId)).toMatchObject({ code: "23514" });
+  expect(await onlyMe(null)).toBeUndefined();
 });
