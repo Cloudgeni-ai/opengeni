@@ -1141,6 +1141,45 @@ describe("child lifecycle notices", () => {
     expect(pending.map((update) => update.kind)).toEqual(["child_requires_action_resolved"]);
   });
 
+  test("an answer also settles a notice whose questions were cut away to fit", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    const { requestId } = await freezeChild(grant, child);
+    const boundary = {
+      childSessionId: child.session.id,
+      turnId: child.turn.id,
+      turnGeneration: child.turn.executionGeneration,
+    };
+    const notice = await deliver((await outbox(grant, childRequiresActionDedupeKey(boundary)))!);
+    if (notice.reason !== "added") throw new Error("notice not added");
+    const cut = await shared.admin`
+      update session_system_updates
+      set payload = payload || '{"requests": [], "truncated": true}'::jsonb
+      where id = ${notice.update.id} returning id`;
+    expect(cut).toHaveLength(1);
+
+    await acceptSessionHumanInputResponse(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      requestId,
+      response: {
+        outcome: "answered",
+        answers: [{ questionId: "environment", values: ["staging"] }],
+      },
+      respondedBy: `agent_attempt:${parent.attemptId}`,
+    });
+    const key = childRequiresActionResolvedDedupeKey({ ...boundary, requestId, approvalId: null });
+    await deliver((await outbox(grant, key))!);
+    const pending = await listOutstandingSessionSystemUpdates(
+      client.db,
+      grant.workspaceId,
+      parent.session.id,
+    );
+    expect(pending.map((update) => update.kind)).toEqual(["child_requires_action_resolved"]);
+  });
+
   test("a question goes past a parent that can't act to the nearest ancestor that can, and its resolution follows", async () => {
     const grant = await workspace();
     const root = await startSession(grant, { goal: true, message: "coordinate" });
