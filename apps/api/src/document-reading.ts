@@ -1,5 +1,5 @@
 import { totalmem } from "node:os";
-import type { LiteParseOptions } from "@opengeni/documents";
+import { FairTurns, type LiteParseOptions } from "@opengeni/documents";
 
 const MIB = 1024 * 1024;
 /** Left for the API itself, which keeps serving requests while a file is read. */
@@ -17,13 +17,24 @@ export function documentReadingBytes(
 }
 
 /**
- * An API that includes the parser reads one file at a time, so the file's share
- * is everything there is to give and needs no further accounting.
+ * Each file read or imported in its own process may use all of
+ * `documentReadingBytes`, so the API runs one of them at a time.
  */
+export const apiFileTurns = new FairTurns(1);
+
+/** An API that includes the parser reads one file at a time, in turn with its imports. */
 export function apiDocumentParserOptions(): LiteParseOptions {
   return {
     oneAtATime: true,
-    memory: { totalBytes: documentReadingBytes(), take: async () => () => undefined },
+    memory: {
+      totalBytes: documentReadingBytes(),
+      take: (_bytes, signal) =>
+        new Promise((granted, refused) => {
+          apiFileTurns
+            .run("documents", { signal }, () => new Promise<void>((done) => granted(() => done())))
+            .catch(refused);
+        }),
+    },
   };
 }
 
@@ -33,3 +44,6 @@ export const API_INDEXING_WAIT = {
   inLine: 20,
   inLinePerWorkspace: 20,
 };
+
+/** An Office import holds its request too, and an import and its wait must end before that does. */
+export const API_IMPORT_WAIT = { milliseconds: 45_000, inLine: 50, inLinePerKey: 20 };
