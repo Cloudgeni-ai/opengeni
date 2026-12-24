@@ -392,6 +392,14 @@ async function claimLockedEventTriggerDispatch(
   maxChainDepth: number,
 ): Promise<EventTriggerDispatch | null> {
   const none = noEventTriggerDispatch();
+  // Deliveries, edits and re-arms lock the task row before its settings row.
+  // Taking the lock the occurrence's foreign key needs first keeps that order.
+  // A task this caller cannot see returns no row; it is settled below.
+  await tx.execute(
+    sql`select id from scheduled_tasks
+          where workspace_id = ${workspaceId} and id = ${taskId}
+          for key share`,
+  );
   const locked = await rawRows<{ task_id: string }>(
     tx,
     sql`select task_id from scheduled_task_event_settings
