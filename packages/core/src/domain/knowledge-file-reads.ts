@@ -44,6 +44,8 @@ export const KNOWLEDGE_FILE_READ_ATTEMPTS = 3;
 const WORKER_WAIT = { milliseconds: 10 * MINUTE_MS, inLine: 24, inLinePerWorkspace: 20 };
 /** Reads one worker takes on, waiting or not; its other places are for other work. */
 const WORKER_READS = 6;
+/** One being read and one next, so a busy workspace leaves places for the others. */
+const WORKER_READS_PER_WORKSPACE = 2;
 
 const ReadNote = z.object({
   readId: z.uuid(),
@@ -141,12 +143,14 @@ function sameFile(left: FileAsset, right: FileAsset): boolean {
 /**
  * The file's text as the worker read it, after a short wait. Holds no database
  * connection. The caller has already checked access to the file, saves the
- * text, and then calls `discard`.
+ * text, and then calls `discard`. `isSaved` says whether another request has
+ * saved the file since that check.
  */
 export async function readKnowledgeFileInWorker(
   reader: KnowledgeFileReader,
   workspaceId: string,
   file: FileAsset,
+  isSaved: () => Promise<boolean>,
   waitMs: number = REQUEST_WAIT_MS,
 ): Promise<{ text: string; sourceVersion: string; discard: () => Promise<void> }> {
   const { storage } = reader;
@@ -176,19 +180,27 @@ export async function readKnowledgeFileInWorker(
       throw new KnowledgeFileRetryableError("knowledge_file_interrupted");
   }
   if (!result) {
+    const { readId } = note;
+    const interrupted = async (cause?: unknown) => {
+      if (created) await discardRead(storage, folder, readId);
+      return new KnowledgeFileRetryableError("knowledge_file_interrupted", { cause });
+    };
+    // The last read's note is deleted once it is saved, so a new one may be needless.
+    try {
+      if (await isSaved()) throw new Error("The file is already saved");
+    } catch (cause) {
+      throw await interrupted(cause);
+    }
     try {
       // Asking again is a no-op, and starts a read whose first start was lost.
       await reader.start({
         workspaceId,
         fileId: file.id,
-        readId: note.readId,
+        readId,
         parserVersion: KNOWLEDGE_FILE_PARSER_VERSION,
       });
     } catch (cause) {
-      if (created) {
-        await discardRead(storage, folder, note.readId);
-        throw new KnowledgeFileRetryableError("knowledge_file_interrupted", { cause });
-      }
+      if (created) throw await interrupted(cause);
     }
     result = await waitForResult(note);
   }
@@ -254,7 +266,8 @@ async function createRead(
   return { note: winner, created };
 }
 
-let workerReads = 0;
+/** The workspace of every read this worker has taken on. */
+const workerReads: string[] = [];
 
 /**
  * One attempt of the worker's read. Leaves the text or the reason there is
@@ -269,7 +282,12 @@ export async function runKnowledgeFileRead(
   const folder = fileFolder(workspaceId, fileId);
   const loadNote = async () => {
     const note = await loadJson(storage, notePath(folder, parserVersion), ReadNote);
-    return note?.readId === readId && note.file.workspaceId === workspaceId ? note : null;
+    return note?.readId === readId &&
+      note.file.workspaceId === workspaceId &&
+      note.file.id === fileId &&
+      note.file.objectKey.startsWith(folder)
+      ? note
+      : null;
   };
   const note = await loadNote();
   const resultKey = resultPath(folder, readId, parserVersion);
@@ -292,7 +310,11 @@ export async function runKnowledgeFileRead(
   // Only during a rollout: another attempt may reach a worker of that version.
   if (parserVersion !== KNOWLEDGE_FILE_PARSER_VERSION)
     throw new Error("This worker has another version of the parser");
-  if (workerReads >= WORKER_READS) return await write({ code: "knowledge_file_busy" });
+  if (
+    workerReads.length >= WORKER_READS ||
+    workerReads.filter((id) => id === workspaceId).length >= WORKER_READS_PER_WORKSPACE
+  )
+    return await write({ code: "knowledge_file_busy" });
   const deadline = AbortSignal.timeout(left);
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const options = { signal: stop, wait: WORKER_WAIT };
@@ -302,7 +324,7 @@ export async function runKnowledgeFileRead(
     return text.trim() ? { text, sourceVersion } : { code: "knowledge_file_no_text" };
   };
   let result: ReadResult;
-  workerReads += 1;
+  workerReads.push(workspaceId);
   try {
     result = await (parser.turn?.(note.file, options, read) ?? read());
   } catch (error) {
@@ -316,7 +338,7 @@ export async function runKnowledgeFileRead(
     if (!known || known.code === "knowledge_file_interrupted") throw error;
     result = { code: known.code };
   } finally {
-    workerReads -= 1;
+    workerReads.splice(workerReads.indexOf(workspaceId), 1);
   }
   await write(result);
 }
@@ -329,7 +351,8 @@ export async function deleteKnowledgeFileText(
   storage: Pick<ObjectStorage, "deleteObject"> & Partial<Pick<ObjectStorage, "getObjectBytes">>,
   originalKey: string,
 ): Promise<void> {
-  const folder = /^workspaces\/[^/]+\/files\/[^/]+\/(?=original\/)/u.exec(originalKey)?.[0];
+  // Originals are kept under several names in their file's folder, not only `original/`.
+  const folder = /^workspaces\/[^/]+\/files\/[^/]+\/(?!text\/)/u.exec(originalKey)?.[0];
   if (!folder || !storage.getObjectBytes) return;
   const object = await storage.getObjectBytes(notePath(folder));
   if (!object) return;

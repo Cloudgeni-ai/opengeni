@@ -402,9 +402,10 @@ test("an API reads one file at a time and tells the next one to try again", asyn
 async function workerReads(
   f: Awaited<ReturnType<typeof fixture>>,
   parse: DocumentParser["parse"] = async () => ({ text: "Acme renews in December." }) as never,
+  place = "original",
 ) {
   const folder = `workspaces/${f.grant.workspaceId}/files/${f.fileId}/`;
-  const original = `${folder}original/Acme.pdf`;
+  const original = `${folder}${place}/Acme.pdf`;
   await shared.admin`UPDATE files SET object_key=${original} WHERE id=${f.fileId}`;
   const objects = new Map<string, { bytes: Uint8Array; version: number }>();
   let version = 0;
@@ -539,12 +540,33 @@ describe("an API without the parser has the worker read the file", () => {
     await expect(w.ask(50)).rejects.toMatchObject({ code: "knowledge_file_reading" });
     expect(await w.sources()).toBe(0);
     gate.resolve();
-    const results = await Promise.allSettled([w.ask(), w.ask(), w.ask()]);
-    expect(results.some((result) => result.status === "fulfilled")).toBe(true);
-    for (const result of results)
-      if (result.status === "rejected")
-        expect(result.reason).toMatchObject({ code: "knowledge_file_interrupted" });
+    // Whoever saves first, the others get the same entry and never a refusal.
+    for (const result of await Promise.all([w.ask(), w.ask(), w.ask(), w.ask()]))
+      expect(result).toMatchObject({ status: "retained" });
     expect(await w.ask()).toMatchObject({ status: "retained" });
+    expect(w.starts).toHaveLength(1);
+    expect(w.parses.count).toBe(1);
+    expect(await w.sources()).toBe(1);
+    expect(w.left()).toEqual([]);
+  });
+
+  test("a request that finds the file saved meanwhile starts no second read", async () => {
+    const f = await fixture();
+    const w = await workerReads(f);
+    const head = w.storage.headObject!;
+    const held = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    w.storage.headObject = async (key) => {
+      w.storage.headObject = head;
+      reached.resolve();
+      await held.promise;
+      return await head(key);
+    };
+    const late = w.ask();
+    await reached.promise;
+    expect(await w.ask()).toMatchObject({ status: "retained" });
+    held.resolve();
+    expect(await late).toMatchObject({ status: "retained" });
     expect(w.starts).toHaveLength(1);
     expect(w.parses.count).toBe(1);
     expect(await w.sources()).toBe(1);
@@ -702,6 +724,46 @@ describe("an API without the parser has the worker read the file", () => {
     for (const w of files) expect(await w.ask()).toMatchObject({ status: "retained" });
   });
 
+  test("a busy workspace leaves the worker's other places to other workspaces", async () => {
+    const gate = Promise.withResolvers<void>();
+    const parse = async () => {
+      await gate.promise;
+      return { text: "Acme renews in December." } as never;
+    };
+    const busy = await workerReads(await fixture(), parse);
+    await expect(busy.ask(20)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    const first = busy.starts[0]!;
+    const noteKey = busy.left().find((key) => key.endsWith("/read.json"))!;
+    const note = JSON.parse(new TextDecoder().decode(busy.objects.get(noteKey)!.bytes));
+    // Three more files of the same workspace.
+    const more = [1, 2, 3].map(() => {
+      const input = { ...first, fileId: crypto.randomUUID(), readId: crypto.randomUUID() };
+      const move = (key: string) => key.replace(first.fileId, input.fileId);
+      const file = { ...note.file, id: input.fileId, objectKey: move(busy.original) };
+      busy.put(file.objectKey, busy.objects.get(busy.original)!.bytes);
+      const copy = JSON.stringify({ ...note, readId: input.readId, file });
+      busy.put(move(noteKey), new TextEncoder().encode(copy));
+      const result = () => {
+        const object = busy.objects.get(move(noteKey).replace("read.json", `${input.readId}.json`));
+        return object && JSON.parse(new TextDecoder().decode(object.bytes));
+      };
+      return { done: busy.read(input), result };
+    });
+    await Promise.all([more[1]!.done, more[2]!.done]);
+    expect(more.map(({ result }) => result())).toEqual([
+      undefined,
+      { code: "knowledge_file_busy" },
+      { code: "knowledge_file_busy" },
+    ]);
+    const other = await workerReads(await fixture(), parse);
+    await expect(other.ask(20)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    gate.resolve();
+    await more[0]!.done;
+    expect(more[0]!.result()).toMatchObject({ text: "Acme renews in December." });
+    expect(await other.ask()).toMatchObject({ status: "retained" });
+    expect(await busy.ask()).toMatchObject({ status: "retained" });
+  });
+
   test("a file stored in another workspace is never read there", async () => {
     const f = await fixture();
     const w = await workerReads(f);
@@ -712,18 +774,19 @@ describe("an API without the parser has the worker read the file", () => {
     expect(w.left()).toEqual([]);
   });
 
-  test("deleting the original deletes its text, and a later read leaves none", async () => {
-    const f = await fixture();
-    const w = await workerReads(f);
-    w.state.workerRuns = false;
-    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
-    await w.read(w.starts[0]!);
-    expect(w.left()).toHaveLength(2);
-    await deleteKnowledgeFileText(w.storage, w.original);
-    expect(w.left()).toEqual([]);
-    await w.read(w.starts[0]!);
-    expect(w.left()).toEqual([]);
-  });
+  for (const place of ["original", "sandbox", "tool-results"])
+    test(`deleting a file under ${place}/ deletes its text, and a later read leaves none`, async () => {
+      const f = await fixture();
+      const w = await workerReads(f, undefined, place);
+      w.state.workerRuns = false;
+      await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+      await w.read(w.starts[0]!);
+      expect(w.left()).toHaveLength(2);
+      await deleteKnowledgeFileText(w.storage, w.original);
+      expect(w.left()).toEqual([]);
+      await w.read(w.starts[0]!);
+      expect(w.left()).toEqual([]);
+    });
 });
 
 /** The process this one started to read a file. */

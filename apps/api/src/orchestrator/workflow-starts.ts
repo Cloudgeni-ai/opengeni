@@ -272,7 +272,8 @@ export function createApiNonSessionWorkflowStarts(options: {
         temporal.workflow.start("knowledgeFileReadWorkflow", {
           taskQueue: settings.temporalTaskQueue,
           workflowId: `knowledge-file-read-${input.readId}`,
-          workflowIdReusePolicy: "REJECT_DUPLICATE",
+          // Asking again restarts a read that failed, and never one that ran to its end.
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
           args: [input],
         }),
       );

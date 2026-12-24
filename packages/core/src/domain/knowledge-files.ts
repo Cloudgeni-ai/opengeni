@@ -58,6 +58,8 @@ export async function prepareKnowledgeFile(
         reader,
         context.workspaceId,
         file,
+        async () =>
+          (await inspectKnowledgeFilePreparation(deps.db, context, fileId)).status !== "prepare",
         options.waitMs,
       );
       const saved = await save(read.sourceVersion, read.text);
