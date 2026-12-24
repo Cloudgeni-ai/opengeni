@@ -1,6 +1,6 @@
 import { OrganizationMember } from "@opengeni/contracts";
-import { sql } from "drizzle-orm";
-import { rawRows, type Database } from "./database";
+import { sql, type SQL } from "drizzle-orm";
+import { isTransactionHandle, rawRows, type Database } from "./database";
 import { rawMembershipOutsidePersonalWorkspace } from "./personal-workspace-membership";
 
 /**
@@ -142,6 +142,47 @@ export async function rlsSubjectIdOrEmpty(scopedDb: Database): Promise<string> {
     sql`select current_setting('opengeni.subject_id', true) as "subjectId"`,
   );
   return row?.subjectId ?? "";
+}
+
+/**
+ * Settings that open rows of other tenants to one lookup and last until the
+ * transaction ends: every organization's memberships of the subject
+ * (`list_self_organization_memberships`) and the hostname named by a label.
+ */
+const LOOKUP_SETTINGS = [
+  "opengeni.organization_tenancy_lifecycle",
+  "opengeni.site_hostname_label",
+] as const;
+
+/**
+ * Run lookups on a caller's transaction and put the lookup settings back
+ * afterwards, so nothing they opened stays open for the rest of it. On a pool
+ * there is nothing to put back: `fn` opens its own transactions.
+ */
+export async function withLookupSettingsRestored<T>(
+  db: Database,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!isTransactionHandle(db)) return await fn();
+  const each = (value: (name: string, index: number) => SQL) =>
+    sql.join(LOOKUP_SETTINGS.map(value), sql`, `);
+  const [prior] = await rawRows<{ values: string[] }>(
+    db,
+    sql`select array[${each((name) => sql`coalesce(current_setting(${name}, true), '')`)}] as values`,
+  );
+  let completed = false;
+  try {
+    const result = await fn();
+    completed = true;
+    return result;
+  } finally {
+    const restore = db.execute(
+      sql`select ${each((name, index) => sql`set_config(${name}, ${prior!.values[index]!}, true)`)}`,
+    );
+    if (completed) await restore;
+    // A failed statement aborted the transaction, which takes the settings along.
+    else await restore.catch(() => undefined);
+  }
 }
 
 /**

@@ -63,6 +63,20 @@ export async function resolveSubscriptionAdministration(input: {
 }
 
 /**
+ * What a function uses that may run inside its caller's transaction: the
+ * administration that caller resolved before opening it, else its own answer.
+ */
+export async function subscriptionAdministrationFor(
+  resolved: SubscriptionAdministration | undefined,
+  input: { accountId: string; subjectId: string },
+): Promise<SubscriptionAdministration> {
+  if (!resolved) return await resolveSubscriptionAdministration(input);
+  if (resolved.accountId !== input.accountId || resolved.subjectId !== input.subjectId)
+    throw new Error("subscription administration was resolved for another account or person");
+  return resolved;
+}
+
+/**
  * Set the acting subject of a subscription administration transaction and,
  * when the request proves account:admin for exactly this account and subject,
  * record that authority for the transaction so subscription_organization_admin()

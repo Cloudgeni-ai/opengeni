@@ -25,6 +25,8 @@ import { rawRows, setSubjectRlsContext, withRlsContext, type Database } from "..
 import {
   resolveSubscriptionAdministration,
   setSubscriptionAdministrationSubject,
+  subscriptionAdministrationFor,
+  type SubscriptionAdministration,
 } from "./account-administrator";
 import {
   readSubscriptionEffectiveSettings,
@@ -427,6 +429,8 @@ export async function readSubscriptionCoreOrganizationPool(
      * workspace manages), for a route that just changed it.
      */
     connectionId?: string;
+    /** Resolved by a caller that reads inside its own transaction. */
+    administration?: SubscriptionAdministration | undefined;
   },
 ): Promise<{
   rows: SubscriptionCoreConnectionRow[];
@@ -442,7 +446,7 @@ export async function readSubscriptionCoreOrganizationPool(
   rotationMode: "spread" | "primary_first";
 } | null> {
   const providerId = subscriptionCoreProviderId(provider);
-  const administration = await resolveSubscriptionAdministration({
+  const administration = await subscriptionAdministrationFor(input.administration, {
     accountId: input.organizationId,
     subjectId: input.subjectId,
   });

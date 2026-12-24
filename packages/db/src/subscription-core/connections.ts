@@ -38,6 +38,8 @@ import {
 import {
   resolveSubscriptionAdministration,
   setSubscriptionAdministrationSubject,
+  subscriptionAdministrationFor,
+  type SubscriptionAdministration,
 } from "./account-administrator";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import * as schema from "../schema";
@@ -201,7 +203,11 @@ function isProviderAccountUniqueViolation(error: unknown): boolean {
 export async function connectSubscriptionCoreConnection(
   db: Database,
   provider: SubscriptionCoreProvider,
-  input: SubscriptionCoreConnectScope & SubscriptionCoreCredentialInput,
+  input: SubscriptionCoreConnectScope &
+    SubscriptionCoreCredentialInput & {
+      /** Resolved by a caller that connects inside its own transaction. */
+      administration?: SubscriptionAdministration | undefined;
+    },
 ): Promise<SubscriptionCoreConnectResult> {
   if (provider.adapter.personalOnly && (!input.personal || !input.workspaceId))
     return { kind: "refused", reason: "forbidden" };
@@ -215,7 +221,7 @@ export async function connectSubscriptionCoreConnection(
     throw new Error("subscription core credential format is malformed");
   }
   try {
-    const administration = await resolveSubscriptionAdministration(input);
+    const administration = await subscriptionAdministrationFor(input.administration, input);
     return await withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },

@@ -5,6 +5,7 @@ import {
   getPublishedSiteVersion,
   getWorkspaceGrant,
   subjectHasLiveWorkspaceAuthorityInScope,
+  withLookupSettingsRestored,
   withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
@@ -81,7 +82,8 @@ export async function authorizePublishedSiteTools(
   const version = await getPublishedSiteVersion(deps.db, host.scope, host.site.id, host.versionId);
   if (!version) throw new HTTPException(403, { message: "site_tool_not_authorized" });
   const reauthorize = async (db: Database = deps.db) => {
-    const live = await read(db);
+    // A caller's transaction goes on after this check, so it keeps no setting of it.
+    const live = await withLookupSettingsRestored(db, () => read(db));
     if (
       live.host.site.id !== host.site.id ||
       live.host.versionId !== version.id ||
