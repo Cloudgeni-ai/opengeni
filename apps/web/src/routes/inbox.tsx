@@ -12,7 +12,7 @@ import {
 import {
   accessNeededWording,
   approvalAccessMissing,
-  approvalSummary,
+  approvalRowSummary,
   useListedApprovalReviews,
   type ApprovalSummaryLine,
 } from "@opengeni/react/approval-review-model";
@@ -199,8 +199,8 @@ function NotificationContent({ item, cut = false }: { item: InboxEntry; cut?: bo
   );
 }
 
-/** What a waiting action would do, whole: every line its card in the chat shows. */
-function ApprovalContent({ lines }: { lines: ApprovalSummaryLine[] }) {
+/** What a waiting action would do; a long one says that the rest is in its chat. */
+function ApprovalContent({ lines, cut }: { lines: ApprovalSummaryLine[]; cut: boolean }) {
   return (
     <div className="grid min-w-0 gap-1 text-sm leading-5 text-fg-muted">
       {lines.map((line) => (
@@ -209,6 +209,7 @@ function ApprovalContent({ lines }: { lines: ApprovalSummaryLine[] }) {
           {line.value}
         </p>
       ))}
+      {cut ? <p className="font-medium text-fg">{t("approvalSurface.readAllInChat")}</p> : null}
     </div>
   );
 }
@@ -282,9 +283,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     [items],
   );
   const reviews = useListedApprovalReviews(context.client, approvals);
-  const summaryOf = (item: InboxEntry): ApprovalSummaryLine[] => {
+  const summaryOf = (item: InboxEntry): { lines: ApprovalSummaryLine[]; cut: boolean } => {
     const review = reviews[item.id];
-    return review ? approvalSummary(t, review) : [];
+    return review ? approvalRowSummary(t, review) : { lines: [], cut: false };
   };
   const workspaceNames = useMemo(
     () => new Map(context.workspaces.map((workspace) => [workspace.id, workspace.name])),
@@ -444,7 +445,10 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     }
   };
 
-  const decide = (item: InboxEntry, decision: "approve" | "reject") =>
+  const decide = (item: InboxEntry, decision: "approve" | "reject") => {
+    // Never approved from a row that doesn't show all of it.
+    if (decision === "approve" && !item.serverQuestion && summaryOf(item).cut)
+      return openSession(item);
     void run(item, decision, async () => {
       const sessionId = inboxItemSessionId(item);
       if (decision === "approve" && !item.serverQuestion) {
@@ -474,6 +478,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         { description: item.sessionTitle ?? undefined },
       );
     });
+  };
 
   /**
    * Writes one change to every note of a row (or to one item), a few requests
@@ -581,7 +586,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     if (item.kind === "approval") {
       return (
         summaryOf(item)
-          .map((line) => (line.label ? `${line.label}: ${line.value}` : line.value))
+          .lines.map((line) => (line.label ? `${line.label}: ${line.value}` : line.value))
           .join(" · ") || undefined
       );
     }
@@ -736,8 +741,11 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
                 // A reply read in full here is read, as if opened.
                 onOpen: item.kind === "reply" ? () => markSeen(item) : undefined,
               }
-            : summaryOf(item).length > 0
-              ? { content: <ApprovalContent lines={summaryOf(item)} />, addsMore: false }
+            : summaryOf(item).lines.length > 0
+              ? {
+                  content: <ApprovalContent {...summaryOf(item)} />,
+                  addsMore: summaryOf(item).cut,
+                }
               : undefined
         }
         meta={rowMeta}

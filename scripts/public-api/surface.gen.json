@@ -47112,6 +47112,7 @@
       "approvalAnswerLabels": "value",
       "approvalArgumentsText": "value",
       "ApprovalReviewOutcome": "type",
+      "approvalRowSummary": "value",
       "approvalSummary": "value",
       "ApprovalSummaryLine": "type",
       "approvalToolName": "value",

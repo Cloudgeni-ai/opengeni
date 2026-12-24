@@ -10,7 +10,7 @@ import {
 import {
   accessNeededWording,
   approvalAccessMissing,
-  approvalSummary,
+  approvalRowSummary,
   useListedApprovalReviews,
 } from "@opengeni/react/approval-review-model";
 import type { InboxEntry } from "@opengeni/sdk";
@@ -432,7 +432,7 @@ export function NativeInboxList({
   // A long action is read whole in its chat, one tap away.
   const summary = (item: InboxEntry) => {
     const review = item.kind === "approval" ? reviews[item.id] : undefined;
-    return review ? approvalSummary(t, review).slice(0, 8) : [];
+    return review ? approvalRowSummary(t, review) : { lines: [], cut: false };
   };
   const awake = items.filter((item) => !snoozedNow(item, now));
   // Most important first: what waits on the person, then agents' notes, then replies.
@@ -504,7 +504,9 @@ export function NativeInboxList({
     }
   };
 
-  const decide = (item: InboxEntry, decision: "approve" | "reject") =>
+  const decide = (item: InboxEntry, decision: "approve" | "reject") => {
+    // Never approved from a row that doesn't show all of it.
+    if (decision === "approve" && !item.serverQuestion && summary(item).cut) return open(item);
     void run(item, decision, async () => {
       // Its account lacks the access: approving would use the decision up on a
       // call that is sure to fail. The chat can ask the provider first.
@@ -542,6 +544,7 @@ export function NativeInboxList({
             : t("native.timeline.inbox.approved"),
       );
     });
+  };
 
   const choose = (item: InboxEntry, choice: { id: string; label: string }) =>
     void run(item, `choice:${choice.id}`, async () => {
@@ -777,7 +780,10 @@ export function NativeInboxList({
             accessibilityRole="button"
             accessibilityLabel={[
               inboxRowSpokenLabel(t, item, meta(item), inboxRowWhen(t, item)),
-              ...summary(item).map(({ label, value }) => (label ? `${label}: ${value}` : value)),
+              ...summary(item).lines.map(({ label, value }) =>
+                label ? `${label}: ${value}` : value,
+              ),
+              ...(summary(item).cut ? [t("approvalSurface.readAllInChat")] : []),
             ].join(". ")}
             accessibilityHint={t("native.timeline.inbox.opensTheSession")}
             accessibilityActions={[
@@ -895,12 +901,11 @@ export function NativeInboxList({
                   {notificationPlainText(item.body)}
                 </Text>
               ) : null}
-              {summary(item).length > 0 ? (
+              {summary(item).lines.length > 0 ? (
                 <View style={{ marginTop: 2, gap: 2 }}>
-                  {summary(item).map((line) => (
+                  {summary(item).lines.map((line) => (
                     <Text
                       key={`${line.label}:${line.value}`}
-                      numberOfLines={6}
                       style={{
                         ...fontStyle(theme),
                         fontSize: 14,
@@ -914,6 +919,18 @@ export function NativeInboxList({
                       {line.value}
                     </Text>
                   ))}
+                  {summary(item).cut ? (
+                    <Text
+                      style={{
+                        ...fontStyle(theme, 500),
+                        fontSize: 14,
+                        lineHeight: 20,
+                        color: c.fg,
+                      }}
+                    >
+                      {t("approvalSurface.readAllInChat")}
+                    </Text>
+                  ) : null}
                 </View>
               ) : null}
               {meta(item) ? (

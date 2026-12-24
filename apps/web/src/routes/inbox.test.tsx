@@ -1058,3 +1058,35 @@ test("a waiting email says who gets it and what it says before it can be approve
     await view.unmount();
   }
 });
+
+test("an email too long for its row says so, and Approve opens its chat instead", async () => {
+  const { context, decisions } = fixture([sendEmail], {
+    review: {
+      ...nothingListed,
+      status: "pending",
+      fields: [
+        {
+          path: "/body",
+          label: "Message",
+          preview: "The offer comes tomorrow. ".repeat(40),
+          truncated: false,
+        },
+      ],
+    },
+  });
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  const button = (name: string) =>
+    [...view.container.querySelectorAll("button")].find((each) => each.textContent === name)!;
+  try {
+    await settle();
+    await settle();
+    await actRun(() => button("More").click());
+    expect(view.container.textContent).toContain("Read all in the chat");
+    await actRun(() => button("Approve").click());
+    await settle();
+    expect(decisions).toEqual([]);
+    expect(view.router.state.location.pathname).toContain("/sessions/");
+  } finally {
+    await view.unmount();
+  }
+});

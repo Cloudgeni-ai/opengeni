@@ -21,6 +21,8 @@ export const questionsMessages = {
     "{product} couldn't ask {consent} for the access. Try again.",
   "approvalSurface.accessNeedsWeb":
     "This access can't be allowed here. Open the chat on a computer to allow it.",
+  /** Under an inbox row that can't show all of what it would approve. */
+  "approvalSurface.readAllInChat": "Read all in the chat",
   "approvalSurface.approveAction": "Approve action",
   /** Approves every waiting action the person may approve, one decision each. */
   "approvalSurface.approveAll": "Approve all {length}",

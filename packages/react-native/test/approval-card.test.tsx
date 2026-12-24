@@ -1031,6 +1031,34 @@ describe("approving from the phone's inbox", () => {
     );
   });
 
+  const message = (preview: string, truncated = false) => ({
+    path: "/body",
+    label: "Message",
+    preview,
+    truncated,
+  });
+  test.each([
+    ["longer than a row", { fields: [message("The offer comes tomorrow. ".repeat(40))] }],
+    ["of many short lines", { fields: [message("One\nTwo\nThree\nFour\nFive\nSix\nSeven")] }],
+    ["the server shortened", { fields: [message("The offer", true)] }],
+    ["with fields it only counts", { fields: [message("The offer")], moreFields: 2 }],
+  ] as [string, Partial<ToolActionReview>][])(
+    "an action %s says so, and is approved in its chat instead of from the row",
+    async (_name, overrides) => {
+      const seen = await listed({ effects: [], ...overrides });
+      expect(text()).toContain("Read all in the chat");
+      expect(buttons()[0]!.getAttribute("aria-label")).toEndWith(". Read all in the chat");
+      await act(async () => button("Approve")!.click());
+      await flush();
+      expect(seen.decisions).toEqual([]);
+      expect(seen.opened).toEqual(["entry-1"]);
+      // Declining needs nothing more read.
+      await act(async () => button("Deny")!.click());
+      await flush();
+      expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "reject" }]);
+    },
+  );
+
   test("an approval that no longer waits shows no details of an earlier one", async () => {
     await listed({
       status: "approved",

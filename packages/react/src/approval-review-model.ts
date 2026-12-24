@@ -159,6 +159,37 @@ export function approvalSummary(t: OpenGeniText, review: ToolActionReview): Appr
   ].filter((line) => line.value !== "");
 }
 
+/** What an inbox row shows of a waiting action before it is read whole in its chat. */
+const ROW_LINES = 8;
+const ROW_VALUE_CHARS = 280;
+const ROW_VALUE_LINES = 6;
+
+/**
+ * `approvalSummary` cut to a row's size. `cut` says that something the person
+ * would approve isn't in these lines: the row says so, and its Approve opens
+ * the chat, where all of it can be read.
+ */
+export function approvalRowSummary(
+  t: OpenGeniText,
+  review: ToolActionReview,
+): { lines: ApprovalSummaryLine[]; cut: boolean } {
+  const whole = approvalSummary(t, review);
+  const facts = reviewFacts(review);
+  // What the review itself left out: text the server shortened, or fields it only counts.
+  let cut =
+    whole.length > ROW_LINES ||
+    facts.hiddenFields > 0 ||
+    facts.shown.some((field) => field.truncated && !field.protected);
+  const lines = whole.slice(0, ROW_LINES).map((line) => {
+    const start = line.value.split("\n").slice(0, ROW_VALUE_LINES).join("\n");
+    const letters = [...start];
+    if (start === line.value && letters.length <= ROW_VALUE_CHARS) return line;
+    cut = true;
+    return { ...line, value: `${letters.slice(0, ROW_VALUE_CHARS).join("").trimEnd()}…` };
+  });
+  return { lines, cut };
+}
+
 /** An approval listed outside its chat: the listed row's id and where its review is. */
 export type ListedApproval = {
   id: string;
