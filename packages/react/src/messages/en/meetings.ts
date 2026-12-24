@@ -561,7 +561,7 @@ export const meetingsMessages = {
   "meetings.recorderPanel.recordingNotUploading": "Recording · not uploading",
   "meetings.recorderPanel.recordingStopped": "Recording stopped",
   "meetings.recorderPanel.recordedBeforeIsKept":
-    "This device couldn't go on recording. What was recorded before that is kept.",
+    "This device couldn't go on recording. Anything saved before that is kept.",
   "meetings.recorderPanel.startANewRecording":
     "Something went wrong. Start a new recording to carry on.",
   "meetings.recorderPanel.recordingTheTabSAudio": "Recording the tab's audio.",

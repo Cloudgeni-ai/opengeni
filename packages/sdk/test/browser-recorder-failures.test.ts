@@ -445,6 +445,37 @@ describe("a recorder used again", () => {
     expect(opened[1]!.stopped).toBe(true);
   });
 
+  test("a save that fails while its recording is discarded changes nothing", async () => {
+    let refuse!: () => void;
+    const saving = new Promise<void>((_, reject) => {
+      refuse = () => reject(new Error("The storage is full"));
+    });
+    let deleted!: () => void;
+    const slow = new Promise<void>((done) => (deleted = done));
+    const finished: string[] = [];
+    const { uploader } = fakeUploader({
+      addChunk: () => saving,
+      discard: () => slow,
+      finish: async (recordingId: string) => {
+        finished.push(recordingId);
+        return { recordingId, failed: null } as unknown as RecordingUploadStatus;
+      },
+    });
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    FakeMediaRecorder.instances[0]!.slice();
+    await tick();
+    const discarding = recorder.discard();
+    refuse();
+    await tick(40);
+    expect(recorder.snapshot.error).toBeNull();
+    deleted();
+    await discarding;
+    expect(recorder.snapshot).toMatchObject({ state: "idle", error: null });
+    expect(finished).toEqual([]);
+    expect(opened[0]!.stopped).toBe(true);
+  });
+
   test("an old stop leaves the next recording alone", async () => {
     shortenWaits();
     const { uploader } = fakeUploader();

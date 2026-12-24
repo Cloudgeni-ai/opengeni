@@ -670,6 +670,53 @@ describe("useVoiceInput: dictations as recordings", () => {
     await hook.unmount();
   });
 
+  test("a cancelled dictation that is still stopping leaves the next one its controls", async () => {
+    const server = new FakeServer();
+    const { platform, recorders } = fakePlatform(server);
+    let stopped!: () => void;
+    const slow = new Promise<void>((done) => (stopped = done));
+    const create = platform.createRecorder;
+    platform.createRecorder = (options) => {
+      const recorder = create(options);
+      if (recorders.length > 1) return recorder;
+      const stop = recorder.stop.bind(recorder);
+      recorder.stop = async () => {
+        await slow;
+        return await stop();
+      };
+      return recorder;
+    };
+    const { hook } = await renderDurable(server, platform);
+    await act(async () => {
+      await hook.result.current.start();
+    });
+    await act(async () => {
+      hook.result.current.stop();
+      await settle();
+    });
+    expect(hook.result.current.status).toBe("saving");
+    await act(async () => {
+      hook.result.current.cancel();
+      await settle();
+    });
+    await act(async () => {
+      await hook.result.current.start();
+    });
+    expect(hook.result.current.status).toBe("recording");
+    await act(async () => {
+      stopped();
+      await settle();
+    });
+    expect(hook.result.current.status).toBe("recording");
+    await act(async () => {
+      hook.result.current.cancel();
+      await settle();
+    });
+    expect(hook.result.current.status).toBe("idle");
+    expect(recorders[1]?.discarded).toBe(true);
+    await hook.unmount();
+  });
+
   test("setting a dictation aside keeps real speech; only an accidental start is thrown away", async () => {
     const server = new FakeServer();
     const { platform, recorders } = fakePlatform(server);

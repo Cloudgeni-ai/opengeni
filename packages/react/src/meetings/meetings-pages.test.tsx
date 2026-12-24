@@ -3130,7 +3130,7 @@ describe("Live transcript", () => {
     const { recorderErrorText } = await import("./recorder-panel");
     const error = { code: "capture_failed", message: "boom" } as const;
     expect(recorderErrorText(error, "display", undefined, true, true).body).toBe(
-      "This device couldn't go on recording. What was recorded before that is kept.",
+      "This device couldn't go on recording. Anything saved before that is kept.",
     );
     expect(recorderErrorText(error).body).toBe("boom");
   });

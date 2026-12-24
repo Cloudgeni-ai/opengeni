@@ -644,13 +644,15 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     return { result: ended === attempt ? "slow" : "discarded", liveClosed };
   };
 
+  // A save that fails while its recording is being discarded changes nothing.
+  let discardedId: string | null = null;
   /**
    * This device couldn't save a chunk. Going on would record nothing more, so
    * the microphone is let go, what was saved is uploaded, and the recorder
    * shows why it ended.
    */
   const saveFailed = (recordingId: string, message: string) => {
-    if (snapshot.recordingId !== recordingId) return;
+    if (snapshot.recordingId !== recordingId || discardedId === recordingId) return;
     const error = { code: "capture_failed" as const, message };
     // Being stopped already: that goes on with what was saved.
     if (snapshot.state === "stopping") emit({ error });
@@ -948,6 +950,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     async discard() {
       const { recordingId, state } = snapshot;
       const discarded = ++attempt;
+      discardedId = recordingId;
       selfEnding = null;
       for (const capture of captures) {
         capture.recorder.ondataavailable = null;

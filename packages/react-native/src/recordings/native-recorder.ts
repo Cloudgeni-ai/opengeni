@@ -159,6 +159,8 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
   // Between native.start() and the stop, discard or failure that ends it.
   let capturing = false;
   let ending: Promise<void> | null = null;
+  // The native start that has not answered yet.
+  let opening: Promise<void> | null = null;
   // Raised by each start and discard, so what an earlier recording still waits
   // on leaves a later one alone.
   let attempt = 0;
@@ -290,7 +292,7 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         fail("unsupported", "Phones record the microphone; there is nothing else to record.");
         return;
       }
-      attempt += 1;
+      const started = ++attempt;
       emit({
         state: "starting",
         // Discarding while this one starts must not reach the previous recording.
@@ -300,6 +302,8 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         elapsedMilliseconds: 0,
       });
       await ending;
+      // Discarded meanwhile, here and after each wait below.
+      if (started !== attempt) return;
       ending = null;
       // The failed capture's last write may have reported its own error.
       emit({ state: "starting", error: null });
@@ -309,6 +313,7 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       } catch {
         granted = false;
       }
+      if (started !== attempt) return;
       if (!granted) {
         fail("microphone_denied", "Microphone access was not allowed.");
         return;
@@ -350,8 +355,14 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         });
       } catch (error) {
         await uploader.discard(recordingId).catch(() => undefined);
+        if (started !== attempt) return;
         emit({ recordingId: null });
         fail("capture_failed", message(error));
+        return;
+      }
+      if (started !== attempt) {
+        // Saved after the discard had looked for it.
+        await uploader.discard(recordingId).catch(() => undefined);
         return;
       }
       writes = Promise.resolve();
@@ -384,7 +395,7 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       ];
       let input: { inputName: string | null };
       try {
-        input = await native.start({
+        const opened = native.start({
           recordingId,
           directory: store.directory(recordingId),
           trackNumber: 0,
@@ -393,13 +404,24 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
           notificationTitle: options.notification.title,
           notificationText: options.notification.text,
         });
+        opening = opened.then(
+          () => undefined,
+          () => undefined,
+        );
+        input = await opened;
       } catch (error) {
+        if (started !== attempt) return;
+        opening = null;
         release();
         await uploader.discard(recordingId).catch(() => undefined);
+        if (started !== attempt) return;
         emit({ recordingId: null });
         fail("microphone_unavailable", message(error) || "No microphone could be opened.");
         return;
       }
+      // The discard waited for the microphone to open and turns it off.
+      if (started !== attempt) return;
+      opening = null;
       capturing = true;
       ticker = setInterval(() => emit({ elapsedMilliseconds: native.elapsedMilliseconds() }), 250);
       emit({
@@ -495,6 +517,9 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       const ended = ending !== null;
       await ending;
       ending = null;
+      // A microphone that is still opening is turned off once it is open.
+      await opening;
+      opening = null;
       // A failed capture has ended already, and another recorder may have started
       // since or be opening the microphone right now: that one goes on.
       const active = native.activeRecordingId();

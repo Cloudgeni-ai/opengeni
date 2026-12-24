@@ -448,6 +448,7 @@ describe("native recorder", () => {
     store: Awaited<ReturnType<typeof storeIn>>["store"],
     ids: string[] = [RECORDING],
     deleteRecording?: RecordingTransport["deleteRecording"],
+    requestPermission: () => Promise<boolean> = async () => true,
   ) {
     const server = fakeServer();
     const next = [...ids];
@@ -458,9 +459,56 @@ describe("native recorder", () => {
       store,
       fs: nodeFs,
       randomUUID: () => next.shift()!,
-      requestPermission: async () => true,
+      requestPermission,
       notification: { title: "t", text: "t" },
       fetch: server.fetch,
+    });
+  }
+
+  for (const waiting of ["permission", "storage", "microphone"] as const) {
+    test(`discarding while it waits for the ${waiting} leaves the microphone off`, async () => {
+      const { store } = await storeIn();
+      const fake = fakeNative((id) => store.directory(id));
+      const second = "33333333-3333-4333-8333-333333333333";
+      let answer!: () => void;
+      const slow = new Promise<void>((done) => (answer = done));
+      let held = true;
+      const wait = async (at: typeof waiting) => {
+        if (at !== waiting || !held) return;
+        held = false;
+        await slow;
+      };
+      const put = store.putRecording.bind(store);
+      store.putRecording = async (recording) => {
+        await wait("storage");
+        await put(recording);
+      };
+      const open = fake.native.start;
+      fake.native.start = async (options) => {
+        await wait("microphone");
+        if (fake.state.active) throw new Error("Another recording is in progress.");
+        return await open(options);
+      };
+      const ids = waiting === "permission" ? [second] : [RECORDING, second];
+      const recorder = recorderWith(fake, store, ids, undefined, async () => {
+        await wait("permission");
+        return true;
+      });
+      const starting = recorder.start();
+      await new Promise((done) => setTimeout(done, 20));
+      expect(recorder.snapshot.state).toBe("starting");
+      const discarding = recorder.discard();
+      await new Promise((done) => setTimeout(done, 20));
+      answer();
+      await Promise.all([starting, discarding]);
+      expect(recorder.snapshot).toMatchObject({ state: "idle", recordingId: null });
+      expect(fake.state.active).toBeNull();
+      expect(await store.listRecordings()).toEqual([]);
+      await recorder.start();
+      expect(recorder.snapshot).toMatchObject({ state: "recording", recordingId: second });
+      expect(fake.state.active).toBe(second);
+      await recorder.discard();
+      expect(fake.state.active).toBeNull();
     });
   }
 

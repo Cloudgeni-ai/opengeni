@@ -836,7 +836,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
         upload = null;
       }
       const cutShort = recorder.snapshot.error?.code === "capture_failed";
-      recorderRef.current = null;
+      // Cancelled meanwhile, another dictation may be recording by now.
+      if (recorderRef.current === recorder) recorderRef.current = null;
       const audio = id ? takeCopy(audioCopies.current, id) : null;
       if (generation !== generationRef.current || !id) return;
       if (!upload || upload.discarded) {
