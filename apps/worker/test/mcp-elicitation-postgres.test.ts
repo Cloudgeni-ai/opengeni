@@ -31,6 +31,7 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createActivityTestHarness } from "../src/activities";
+import { openSuffixApprovedCallIds } from "../src/activities/open-suffix-resume";
 
 // An MCP server asks the person mid-call (MCP elicitation, multi round trip:
 // forms and confirmations) through the real worker turn path:
@@ -260,6 +261,81 @@ async function expectPairedHistory(ctx: Ctx) {
   return JSON.stringify(items);
 }
 
+/**
+ * An attempt whose first write matching `write` loses its database connection,
+ * and what the session workflow does before it starts the next attempt.
+ */
+async function runTurnLosingConnection(
+  ctx: Ctx,
+  scripted: ScriptedModel,
+  triggerEventId: string,
+  write: string,
+) {
+  const name = `lose_write_${ctx.sessionId.replaceAll("-", "")}`;
+  const [event, target] = write.split(/ on /u, 2);
+  const table = target!.split(" ", 1)[0];
+  await shared.admin.unsafe(`
+    create sequence ${name};
+    grant usage on sequence ${name} to public;
+    create function ${name}() returns trigger language plpgsql as $$
+    begin
+      if nextval('${name}') = 1 then
+        perform pg_terminate_backend(pg_backend_pid());
+        perform pg_sleep(1);
+      end if;
+      return new;
+    end $$;
+    create trigger ${name} before ${event} on ${target} execute function ${name}();`);
+  const attemptId = crypto.randomUUID();
+  try {
+    const lost = await runTurn(ctx, scripted, triggerEventId, attemptId).then(
+      () => undefined,
+      (error: unknown) => error as { details?: unknown[] },
+    );
+    expect(lost?.details?.[0]).toMatchObject({ code: "db_failure" });
+    const activities = turnActivities(scripted);
+    const identity = {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: ctx.sessionId,
+      attemptId,
+    };
+    expect(
+      await activities.failSessionAttempt({
+        ...identity,
+        workflowId: `session-${ctx.sessionId}`,
+        postClaimDatabaseRecovery: lost!.details![0] as never,
+        trigger: { kind: "approval", triggerEventId },
+      }),
+    ).toMatchObject({ action: "recovering" });
+    const workflowId = `session-${ctx.sessionId}`;
+    const ref = await getSessionAttemptActivityRef(app.db, {
+      ...identity,
+      temporalWorkflowId: workflowId,
+    });
+    await activities.persistSessionAttemptQuiescence({
+      ...identity,
+      workflowId,
+      workflowRunId: ref!.workflowRunId,
+      activityId: ref!.activityId,
+    });
+  } finally {
+    await shared.admin.unsafe(`
+      drop trigger ${name} on ${table};
+      drop function ${name}();
+      drop sequence ${name};`);
+  }
+}
+
+/** The state of an attempt that stopped right after it recorded the call's start. */
+async function recordStartOnly(ctx: Ctx, callId: string) {
+  const marked = await shared.admin`
+    update session_pending_tool_calls set resume_started_at = now()
+    where session_id = ${ctx.sessionId} and call_id = ${callId} and resume_started_at is null
+    returning id`;
+  expect(marked).toHaveLength(1);
+}
+
 test("a send to a trusted chat goes straight through without a pause", async () => {
   const ctx = await startSession("Tell the family hi");
   const callId = `call-${ctx.sessionId}`;
@@ -479,70 +555,112 @@ test("an answered call is not sent again when its result is lost before it is sa
     decision: "approve",
     elicitationRound: 1,
   });
-  // The first write that stores the call's result loses its connection.
-  const id = ctx.sessionId.replaceAll("-", "");
-  await shared.admin.unsafe(`
-    create sequence lose_result_${id};
-    grant usage on sequence lose_result_${id} to public;
-    create function lose_result_${id}() returns trigger language plpgsql as $$
-    begin
-      if nextval('lose_result_${id}') = 1 then
-        perform pg_terminate_backend(pg_backend_pid());
-        perform pg_sleep(1);
-      end if;
-      return new;
-    end $$;
-    create trigger lose_result_${id} before update on session_pending_tool_calls
-      for each row when (
-        new.session_id = '${ctx.sessionId}'
-        and old.result_item is null and new.result_item is not null
-      ) execute function lose_result_${id}();`);
-  const attemptId = crypto.randomUUID();
-  try {
-    const lost = await runTurn(ctx, scripted, decision.id, attemptId).then(
-      () => undefined,
-      (error: unknown) => error as { details?: unknown[] },
-    );
-    expect(lost?.details?.[0]).toMatchObject({ code: "db_failure" });
-    expect(fake.sent.filter((message) => message.text === text)).toHaveLength(1);
-    // What the session workflow does before it starts the next attempt.
-    const activities = turnActivities(scripted);
-    const identity = {
-      accountId: ctx.accountId,
-      workspaceId: ctx.workspaceId,
-      sessionId: ctx.sessionId,
-      attemptId,
-    };
-    expect(
-      await activities.failSessionAttempt({
-        ...identity,
-        workflowId: `session-${ctx.sessionId}`,
-        postClaimDatabaseRecovery: lost!.details![0] as never,
-        trigger: { kind: "approval", triggerEventId: decision.id },
-      }),
-    ).toMatchObject({ action: "recovering" });
-    const workflowId = `session-${ctx.sessionId}`;
-    const ref = await getSessionAttemptActivityRef(app.db, {
-      ...identity,
-      temporalWorkflowId: workflowId,
-    });
-    await activities.persistSessionAttemptQuiescence({
-      ...identity,
-      workflowId,
-      workflowRunId: ref!.workflowRunId,
-      activityId: ref!.activityId,
-    });
-    expect((await runTurn(ctx, scripted)).status).toBe("idle");
-  } finally {
-    await shared.admin.unsafe(`
-      drop trigger lose_result_${id} on session_pending_tool_calls;
-      drop function lose_result_${id}();
-      drop sequence lose_result_${id};`);
-  }
+  await runTurnLosingConnection(
+    ctx,
+    scripted,
+    decision.id,
+    `update on session_pending_tool_calls for each row when (
+      new.session_id = '${ctx.sessionId}'
+      and old.result_item is null and new.result_item is not null
+    )`,
+  );
+  expect(fake.sent.filter((message) => message.text === text)).toHaveLength(1);
+  expect((await runTurn(ctx, scripted)).status).toBe("idle");
   expect(fake.sent.filter((message) => message.text === text)).toEqual([{ chat: "team", text }]);
   expect(await toolOutputs(ctx, callId)).toHaveLength(1);
   await expectPairedHistory(ctx);
   expect((await ledger(ctx, callId)).row).toMatchObject({ inputRound: 1 });
+});
+
+test("the answer to one question never answers the server's next question", async () => {
+  const ctx = await startSession("Book the retro");
+  const callId = `call-${ctx.sessionId}`;
+  const topic = `Retro ${ctx.sessionId}`;
+  const scripted = new ScriptedModel([
+    { output: [functionCall(BOOK, { topic }, callId)] },
+    { output: [assistantMessage("Booked.")] },
+  ]);
+  expect((await runTurn(ctx, scripted)).status).toBe("requires_action");
+  const first = await decide(ctx, {
+    approvalId: callId,
+    decision: "approve",
+    elicitationRound: 1,
+    content: { details: { attendees: 3 } },
+  });
+  const approvedCalls = async () =>
+    await openSuffixApprovedCallIds({ db: app.db, ...ctx, turnId: first.turnId!, trigger: first });
+  expect(await approvedCalls()).toEqual([callId]);
+  // The worker is lost after it stored the second question, before the pause.
+  await runTurnLosingConnection(
+    ctx,
+    scripted,
+    first.id,
+    `insert on agent_run_states for each row when (new.session_id = '${ctx.sessionId}')`,
+  );
+  const calls = () => fake.callsTo("book_meeting").filter((call) => call.arguments.topic === topic);
+  expect(calls()).toHaveLength(2);
+  expect(await approvedCalls()).toEqual([]);
+
+  // The next attempt asks the second question and answers nothing itself.
+  expect((await runTurn(ctx, scripted)).status).toBe("requires_action");
+  expect((await latestApprovals(ctx))[0]).toMatchObject({
+    id: callId,
+    elicitation: { round: 2, requests: [{ message: "Book small room for 3?" }] },
+  });
+  expect(calls()).toHaveLength(2);
+  const second = await decide(ctx, {
+    approvalId: callId,
+    decision: "approve",
+    elicitationRound: 2,
+  });
+  expect((await runTurn(ctx, scripted, second.id)).status).toBe("idle");
+  expect(calls().map((call) => Object.keys(call.inputResponses ?? {}))).toEqual([
+    [],
+    ["details"],
+    ["confirm"],
+  ]);
+  expect(fake.booked.filter((booking) => booking.topic === topic)).toEqual([
+    { topic, room: "small", attendees: 3 },
+  ]);
+  expect(await expectPairedHistory(ctx)).toContain(`Booked “${topic}”.`);
+});
+
+test("an approved action whose worker stopped before it was sent is sent once", async () => {
+  const ctx = await startSession("Tell the family we ship");
+  await setPolicy(ctx, "send_message", "ask");
+  const callId = `call-${ctx.sessionId}`;
+  const text = `family ${ctx.sessionId}`;
+  const scripted = new ScriptedModel([
+    { output: [functionCall(SEND, { chat: "family", text }, callId)] },
+    { output: [assistantMessage("Sent.")] },
+  ]);
+  expect((await runTurn(ctx, scripted)).status).toBe("requires_action");
+  const approved = await decide(ctx, { approvalId: callId, decision: "approve" });
+  await recordStartOnly(ctx, callId);
+  expect((await runTurn(ctx, scripted, approved.id)).status).toBe("idle");
+  expect(fake.sent.filter((message) => message.text === text)).toEqual([{ chat: "family", text }]);
+  expect(await expectPairedHistory(ctx)).toContain("Sent to family.");
+  expect((await ledger(ctx, callId)).row).toMatchObject({ status: "completed" });
+});
+
+test("a decline whose worker stopped before the server was told is delivered once", async () => {
+  const ctx = await startSession("Tell the team we wait");
+  await setPolicy(ctx, "send_message", "allow");
+  const callId = `call-${ctx.sessionId}`;
+  const text = `wait ${ctx.sessionId}`;
+  const scripted = new ScriptedModel([
+    { output: [functionCall(SEND, { chat: "team", text }, callId)] },
+    { output: [assistantMessage("Not sent.")] },
+  ]);
+  expect((await runTurn(ctx, scripted)).status).toBe("requires_action");
+  const declined = await decide(ctx, { approvalId: callId, decision: "reject" });
+  await recordStartOnly(ctx, callId);
+  expect((await runTurn(ctx, scripted, declined.id)).status).toBe("idle");
+  expect(
+    fake.calls.filter((call) => call.arguments.text === text).map((call) => call.inputResponses),
+  ).toEqual([undefined, { confirm: { action: "decline" } }]);
+  expect(await expectPairedHistory(ctx)).toContain("The person declined Chat's question.");
+  expect((await ledger(ctx, callId)).row).toMatchObject({ status: "completed" });
 });
 
 test("declining with a message tells the model the person's words", async () => {
