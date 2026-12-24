@@ -116,6 +116,7 @@ export * from "./sandbox/output-release";
 export * from "./sandbox/fleet";
 export * from "./sandbox/agent-background-commands";
 export * from "./sandbox/routing";
+export { waitingConnectionInstance } from "./sandbox/waiting-connection";
 export * from "./sandbox/runtime-settings";
 
 // Access layer (transport-neutral grant resolution + permission checks).
