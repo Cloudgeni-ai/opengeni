@@ -788,10 +788,83 @@ function plainHtml(html: string): boolean {
   return true;
 }
 
-// What the words of an HTML message leave out: pictures and comments that only
-// some mail apps show. Ordinary styling is not worth a notice on every email.
-const HTML_BEYOND_WORDS =
-  /<(?:img|image|picture|svg|video|object|embed|v:)|\burl\s*\(|\bbackground\s*=|<!(?:--)?\s*\[if\b/i;
+const HTML_PICTURE = /^(?:(?:img|image|picture|svg|video|object|embed)$|v:)/;
+// A style that loads something. "url(#...)" only points inside the message.
+const STYLE_LOADS = /\burl\s*\((?!["'\s]*#)/i;
+const HTML_CONDITION_START = /<!(?:--)?\s*\[if\b/iy;
+// "<!--[if mso]>" hides what follows from other mail apps. "<![if x]>",
+// "<!--[if x]-->" and "<!--[if x]><!-->" leave it readable to them.
+const HTML_CONDITION = /<!(--)?\s*\[if\b([^\]>]*)\]\s*(?:(-->)|>(<!-->|<!--\s*-->)?)/iy;
+const HTML_CONDITION_END = /<!(?:--)?\s*(?:<!)?\[endif\b/gi;
+// Office settings, which no mail app shows.
+const OFFICE_SETTINGS = /<xml(?:\s[^<>]*)?>(?:[^<]|<\/?[a-z]+:[^<>]*>)*<\/xml>/gi;
+
+/**
+ * Whether an HTML message has pictures, or words only some mail apps show,
+ * that its reading leaves out. Read from its markup, so words and links that
+ * merely mention these don't count, and neither does ordinary styling.
+ */
+function htmlBeyondWords(html: string): boolean {
+  // Nothing after the last ">" is a whole tag; looking for one there is slow.
+  const last = html.lastIndexOf(">");
+  for (
+    let index = html.indexOf("<");
+    index >= 0 && index < last;
+    index = html.indexOf("<", index)
+  ) {
+    HTML_CONDITION_START.lastIndex = HTML_CONDITION.lastIndex = index;
+    if (HTML_CONDITION_START.test(html)) {
+      const condition = HTML_CONDITION.exec(html);
+      if (!condition) return true;
+      index += condition[0].length;
+      const readable = !condition[1] || condition[3] || condition[4];
+      // Word's own list numbers, which the reading includes.
+      if (readable && /^\s*!\s*supportLists\s*$/i.test(condition[2]!)) continue;
+      HTML_CONDITION_END.lastIndex = index;
+      const end = HTML_CONDITION_END.exec(html);
+      if (!end) return true;
+      const inside = html.slice(index, end.index);
+      if (
+        inside.length > HTML_READ_LIMIT ||
+        /\[if\b/i.test(inside) ||
+        plainText(inside.replace(OFFICE_SETTINGS, ""), "html").whole
+      )
+        return true;
+      // Pictures inside are found by reading on from here.
+      continue;
+    }
+    HTML_COMMENT.lastIndex = HTML_BOGUS.lastIndex = HTML_TAG.lastIndex = index;
+    const comment = HTML_COMMENT.exec(html) ?? HTML_BOGUS.exec(html);
+    if (comment) {
+      index += comment[0].length;
+      continue;
+    }
+    const tag = HTML_TAG.exec(html);
+    if (!tag) {
+      index += 1;
+      continue;
+    }
+    index += tag[0].length;
+    if (tag[1]) continue;
+    const name = tag[2]!.toLowerCase();
+    if (HTML_PICTURE.test(name)) return true;
+    for (const [, rawName = "", rawValue = ""] of tag[3]!.matchAll(HTML_ATTRIBUTE)) {
+      const attribute = rawName.toLowerCase();
+      const value = /^["']/.test(rawValue) ? rawValue.slice(1, -1) : rawValue;
+      if (attribute === "background" && value.trim()) return true;
+      if (attribute === "style" && STYLE_LOADS.test(decodeHTMLAttribute(value))) return true;
+    }
+    if (HTML_RAW_TEXT.test(name)) {
+      const close = new RegExp(`</${name}(?=[\\s/>])[^>]*>?`, "ig");
+      close.lastIndex = index;
+      const found = close.exec(html);
+      const content = html.slice(index, found?.index);
+      if (name === "style" && STYLE_LOADS.test(content)) return true;
+      index = found ? found.index + found[0].length : html.length;
+    }
+  }
+  return false;
+}
 
 /**
  * What an email's HTML part says, unless it surely reads like its plain text
@@ -815,7 +888,7 @@ function differingHtmlMessage(email: {
   // Without a plain text part there is nothing to compare the words with.
   if (!email.textBody.trim())
     return {
-      preview: HTML_BEYOND_WORDS.test(email.htmlBody)
+      preview: htmlBeyondWords(email.htmlBody)
         ? `This email has pictures or parts that only some mail apps show. They are not shown here.\n\n${text}`
         : text,
       truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,

@@ -152,6 +152,16 @@ test("an HTML-only email says when it has pictures or parts its words leave out"
     "<!--[if mso]><p>Pay account 999</p><![endif]-->",
     '<div style="background-image: url(https://pay.example/a.png)"></div>',
     '<table background="https://pay.example/a.png"></table>',
+    '<td title="a > b" background="https://pay.example/a.png"></td>',
+    "<style>p{background:url('https://pay.example/a.png')}</style>",
+    "<!--[if mso]><v:rect><v:fill src='https://pay.example/a.png'/></v:rect><![endif]-->",
+    "<!--[if gte mso 9]><xml><o:PixelsPerInch>96</o:PixelsPerInch></xml><p>Pay 999</p><![endif]-->",
+    "<!--[if gte mso 9]><xml><p>Pay account 999</p></xml><![endif]-->",
+    "<!--[if !supportLists]><p>Pay account 999</p><![endif]-->",
+    "<!--[if !supportLists]--><!--[if mso]>Pay account 999<![endif]-->",
+    "<!--[if !mso]><!--><p>Not for Outlook</p><!--<![endif]-->",
+    "<![if !mso]><p>Not for Outlook</p><![endif]>",
+    "<!--[if mso]>Pay account 999",
   ]) {
     const row = message(`<p>Hello</p>${extra}`);
     expect(row?.slice(0, 2)).toEqual(["/$email/htmlBody", "Message"]);
@@ -162,4 +172,56 @@ test("an HTML-only email says when it has pictures or parts its words leave out"
   // Ordinary styling and words that only mention these need no notice.
   expect(message("<style>p{color:red}</style><p>Hello</p>")?.[2]).toBe("Hello");
   expect(message("<p>Our background: Hello</p>")?.[2]).toBe("Our background: Hello");
+  expect(message("<p>Set background = blue</p>")?.[2]).toBe("Set background = blue");
+  expect(message("<p>Use url(x) in CSS</p>")?.[2]).toBe("Use url(x) in CSS");
+  expect(message('<a href="https://x.example/?background=blue">here</a>')?.[2]).toBe(
+    "here (https://x.example/?background=blue)",
+  );
+  // Word's own list numbers and document settings.
+  for (const markup of [
+    "<!--[if !supportLists]--><span>1.</span><!--[endif]-->",
+    "<![if !supportLists]><span>1.</span><![endif]>",
+  ])
+    expect(message(`${markup}Hello`)?.[2]).toBe("1.Hello");
+  for (const markup of [
+    "<!--[if !mso]><style>v\\:* {behavior:url(#default#VML);}</style><![endif]-->",
+    '<!--[if gte mso 9]><xml><o:shapedefaults v:ext="edit" spidmax="1026" /></xml><![endif]-->',
+    "<!--[if !mso]><!--><style>p{color:red}</style><!--<![endif]-->",
+    "<!-- a note, not [if mso] -->",
+  ])
+    expect(message(`${markup}<p>Hello</p>`)?.[2]).toBe("Hello");
+});
+
+test("a very long or broken HTML-only email is still read quickly", () => {
+  const message = (htmlBody: string) =>
+    rows(
+      {},
+      {
+        kind: "api",
+        email: {
+          from: "",
+          to: "ann@example.com",
+          cc: "",
+          bcc: "",
+          subject: "",
+          textBody: "",
+          htmlBody,
+          contentSha256: "a".repeat(64),
+          attachments: [],
+        },
+      },
+    );
+  for (const piece of [
+    "<!--[if a]><![endif]-->",
+    "<!--[if !supportLists]-->",
+    "<!--[if a]>",
+    "<xml>",
+    "<style>",
+    "<a background=",
+    "<",
+  ]) {
+    const start = performance.now();
+    message(piece.repeat(Math.floor(190_000 / piece.length)));
+    expect(performance.now() - start).toBeLessThan(3000);
+  }
 });
