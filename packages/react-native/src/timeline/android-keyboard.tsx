@@ -5,6 +5,7 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentRef,
+  type RefObject,
 } from "react";
 import {
   Keyboard,
@@ -56,7 +57,11 @@ export function useAndroidKeyboardOverlap(input: {
   keyboardTop: number | undefined;
   windowHeight: number;
   keyboardBottomOffset: number;
-}) {
+}): {
+  ref: RefObject<ComponentRef<typeof View> | null>;
+  measure: () => void;
+  overlap: number;
+} {
   const { enabled, keyboardTop, windowHeight, keyboardBottomOffset } = input;
   // The activity's Reanimated observer can keep an OPEN height after its last
   // subscriber unmounts. React Native's Keyboard keeps observing the root view.
