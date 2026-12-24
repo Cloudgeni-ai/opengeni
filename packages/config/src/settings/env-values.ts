@@ -145,11 +145,25 @@ export const EnvFirstPartyMcpTools = z.preprocess(
     .optional(),
 );
 
+const variablesRead = new Map<string, boolean>();
+
+/** Environment variables read so far, and whether each held a value. */
+export function environmentVariablesRead(): ReadonlyMap<string, boolean> {
+  return variablesRead;
+}
+
+/** A variable exactly as set, for settings where set-but-empty has a meaning. */
+export function environmentValue(name: string, source: NodeJS.ProcessEnv): string | undefined {
+  const value = source[name];
+  variablesRead.set(name, Boolean(value?.trim()));
+  return value;
+}
+
 export function optionalEnvironmentValue(
   name: string,
   source: NodeJS.ProcessEnv,
 ): string | undefined {
-  const value = source[name];
+  const value = environmentValue(name, source);
   return value && value.trim().length > 0 ? value : undefined;
 }
 
@@ -187,6 +201,15 @@ export function parseGcsCredentialsJson(raw: string): unknown {
     throw new Error(`OPENGENI_OBJECT_STORAGE_GCS_CREDENTIALS_JSON must be valid JSON: ${message}`, {
       cause: error,
     });
+  }
+}
+
+/** Runs a parser whose own error does not say which variable it read. */
+export function namingSetting<T>(variable: string, parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    throw new Error(`${variable} is not valid: ${errorMessage(error)}`, { cause: error });
   }
 }
 

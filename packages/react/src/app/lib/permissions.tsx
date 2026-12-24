@@ -42,6 +42,7 @@ const permissionGroupAssignments: Record<Permission, string> = {
   "secrets:list": "Secrets",
   "secrets:read": "Secrets",
   "secrets:write": "Secrets",
+  "secrets:personal": "Secrets",
   "secrets:use": "Secrets",
   "mcp_servers:attach": "Sessions",
   "github:manage": "GitHub",

@@ -317,6 +317,8 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     sessionArchiveEnabled: false,
     sessionArchiveIdleDays: 30,
     sessionArchiveMaxIdleDays: undefined,
+    browserCleanupEnabled: false,
+    browserCleanupIdleDays: 30,
     voiceInputFfmpegPath: "ffmpeg",
     voiceInputProviderOrder: "codex-subscription,openai,azure-openai",
     voiceInputOpenaiEnabled: true,

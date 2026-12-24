@@ -7,6 +7,9 @@ import { createConnection, createServer, type Socket } from "node:net";
  * connection outlives the clients that use it, and holds one prepared
  * statement per statement TEXT. Every client's own statement name is mapped to
  * it, so parsing a text the server connection already holds prepares nothing.
+ * A client's next transaction may get another server connection
+ * (`moveToAnotherServerConnection`). The pooler prepares what that one lacks by
+ * itself, and tells the client nothing.
  *
  * One server connection, one client at a time. The first client logs in
  * through the proxy; later clients are handed the logged-in connection.
@@ -27,22 +30,25 @@ export async function startPooledStatementsProxy(
   // SYNC for everything the server answers with ReadyForQuery. A refused Parse,
   // and every one behind it up to the next Sync, prepared nothing.
   const SYNC = "sync";
+  /** A Parse of the pooler's own: the client never sees its answer. */
+  const OWN = "own:";
+  let serverConnection = 0;
   const parsing: string[] = [];
 
   const upstream = createConnection({ host: target.hostname, port: Number(target.port || 5432) });
   upstream.on("error", () => client?.destroy());
   upstream.on("data", (chunk: Buffer) => {
-    client?.write(chunk);
     inbound = Buffer.concat([inbound, chunk]);
     while (inbound.length >= 5 && inbound.length > inbound.readInt32BE(1)) {
       const message = inbound.subarray(0, inbound.readInt32BE(1) + 1);
       inbound = inbound.subarray(message.length);
       const type = String.fromCharCode(message[0]!);
-      if (type === "1") parsing.shift();
+      const answered = type === "1" ? parsing.shift() : undefined;
+      if (!answered?.startsWith(OWN)) client?.write(message);
       if (type === "E") {
         const synced = parsing.indexOf(SYNC);
         for (const name of parsing.splice(0, synced < 0 ? parsing.length : synced))
-          parsed.delete(name);
+          parsed.delete(name.replace(OWN, ""));
       }
       if (type === "Z" && parsing[0] === SYNC) parsing.shift();
       if (ready) continue;
@@ -71,7 +77,24 @@ export async function startPooledStatementsProxy(
     client = socket;
     clients.add(socket);
     socket.on("close", () => clients.delete(socket));
-    const names = new Map<string, string>();
+    const texts = new Map<string, Buffer>();
+    const sharedName = (text: Buffer) =>
+      `shared_${serverConnection}_${createHash("sha256")
+        .update(identity(text.toString("latin1")))
+        .digest("hex")
+        .slice(0, 32)}`;
+    /** What the server calls the client's statement, prepared there by now. */
+    const prepared = (name: string) => {
+      const text = texts.get(name);
+      if (!text) return name;
+      const shared = sharedName(text);
+      if (!parsed.has(shared)) {
+        parsed.add(shared);
+        parsing.push(OWN + shared);
+        upstream.write(frame("P", named(shared), text));
+      }
+      return shared;
+    };
     let buffered = Buffer.alloc(0);
     let started = false;
     socket.on("error", () => socket.destroy());
@@ -94,15 +117,13 @@ export async function startPooledStatementsProxy(
         if (type === "P") {
           const name = cString(body, 0);
           if (name.text) {
-            const shared = `shared_${createHash("sha256")
-              .update(identity(body.toString("latin1", name.next)))
-              .digest("hex")
-              .slice(0, 32)}`;
-            names.set(name.text, shared);
+            const text = Buffer.from(body.subarray(name.next));
+            const shared = sharedName(text);
+            texts.set(name.text, text);
             if (parsed.has(shared)) continue;
             parsed.add(shared);
             parsing.push(shared);
-            upstream.write(frame("P", named(shared), body.subarray(name.next)));
+            upstream.write(frame("P", named(shared), text));
             continue;
           }
         }
@@ -112,18 +133,13 @@ export async function startPooledStatementsProxy(
           const portal = cString(body, 0);
           const name = cString(body, portal.next);
           upstream.write(
-            frame(
-              "B",
-              named(portal.text),
-              named(names.get(name.text) ?? name.text),
-              body.subarray(name.next),
-            ),
+            frame("B", named(portal.text), named(prepared(name.text)), body.subarray(name.next)),
           );
           continue;
         }
         if (type === "D" && body[0] === "S".charCodeAt(0)) {
           const name = cString(body, 1);
-          upstream.write(frame("D", Buffer.from("S"), named(names.get(name.text) ?? name.text)));
+          upstream.write(frame("D", Buffer.from("S"), named(prepared(name.text))));
           continue;
         }
         upstream.write(message);
@@ -138,6 +154,8 @@ export async function startPooledStatementsProxy(
   url.port = String(address.port);
   return {
     url: url.toString(),
+    /** Another one than any before: it holds none of the statements. */
+    moveToAnotherServerConnection: () => void (serverConnection += 1),
     close: async () => {
       for (const open of clients) open.destroy();
       upstream.destroy();

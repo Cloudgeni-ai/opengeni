@@ -81,6 +81,13 @@ data:
   {{- if and (.Values.sessionArchive).maxIdleDays (not (hasKey .Values.config "OPENGENI_SESSION_ARCHIVE_MAX_IDLE_DAYS")) }}
   OPENGENI_SESSION_ARCHIVE_MAX_IDLE_DAYS: {{ .Values.sessionArchive.maxIdleDays | quote }}
   {{- end }}
+  {{- if not (hasKey .Values.config "OPENGENI_BROWSER_CLEANUP_ENABLED") }}
+  # Removal of agents' unused browsers on Connected Machines (docs/connected-machines.md).
+  OPENGENI_BROWSER_CLEANUP_ENABLED: {{ (default false (.Values.browserCleanup).enabled) | quote }}
+  {{- end }}
+  {{- if not (hasKey .Values.config "OPENGENI_BROWSER_CLEANUP_IDLE_DAYS") }}
+  OPENGENI_BROWSER_CLEANUP_IDLE_DAYS: {{ (default 30 (.Values.browserCleanup).idleDays) | quote }}
+  {{- end }}
   {{- if .Values.nats.enabled }}
   OPENGENI_NATS_URL: {{ printf "nats://%s-nats:%d" (include "opengeni.fullname" .) (.Values.nats.clientPort | int) | quote }}
   {{- else if .Values.nats.url }}
