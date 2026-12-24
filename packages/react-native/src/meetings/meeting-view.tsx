@@ -244,6 +244,8 @@ export function useMeetingView({
       entry={entry}
       label={imageLabel(entry)}
       onOpen={openImage(entry)}
+      onRetry={(imageId) => recorder?.retryPhoto(imageId)}
+      onRemove={(imageId) => recorder?.removePhoto(imageId)}
     />
   );
   // No turn runs across a stretch without audio or a picture's moment, so its
@@ -478,7 +480,13 @@ export function useMeetingView({
             onPress: () => {
               void meeting
                 .remove()
-                .then(() => onDeleted?.())
+                .then(() => {
+                  // The photos it was still waiting for go with it.
+                  for (const photo of phonePhotos ?? []) {
+                    if (photo.recordingId === recordingId) recorder?.removePhoto(photo.imageId);
+                  }
+                  onDeleted?.();
+                })
                 .catch(() =>
                   Alert.alert(msg("meetings.deleteDialog.couldnTDeleteThisMeeting"), tryAgain),
                 );

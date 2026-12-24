@@ -1,14 +1,15 @@
 /**
  * A meeting's images on the phone: one line per image at its moment (its
  * time, what it shows and the picture), opening full screen. Photos taken on
- * this phone show at once, marked as uploading until the meeting has them.
+ * this phone show at once, marked as uploading until the meeting has them,
+ * or as failed, to try again or remove, when the server refuses them.
  */
 import type { RecordingImage } from "@opengeni/contracts";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { formatClock, meetingImageCaption } from "@opengeni/react/recordings";
 import { useCallback } from "react";
-import { Image, Pressable, Text, View } from "react-native";
-import { fontStyle, Icon, useNativeTimelineTheme, withAlpha } from "../timeline";
+import { Alert, Image, Pressable, Text, View } from "react-native";
+import { Button, fontStyle, Icon, useNativeTimelineTheme, withAlpha } from "../timeline";
 import type { NativeViewerImage } from "../timeline/image-viewer";
 import type { PendingMeetingPhoto } from "./meeting-photo-queue";
 
@@ -75,20 +76,40 @@ export function MeetingImageRow({
   entry,
   label,
   onOpen,
+  onRetry,
+  onRemove,
 }: {
   entry: MeetingViewImage;
   label: string;
   onOpen: (() => void) | null;
+  /** Send a failed photo again. */
+  onRetry: (imageId: string) => void;
+  /** Delete a failed photo from the phone. */
+  onRemove: (imageId: string) => void;
 }) {
   const msg = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const uploading = entry.kind === "photo";
+  const failed = entry.kind === "photo" && entry.photo.failed ? entry.photo : null;
+  const uploading = entry.kind === "photo" && !failed;
   const url = entry.kind === "image" ? entry.image.url : entry.photo.uri;
   const width = (entry.kind === "image" ? entry.image.width : entry.photo.width) ?? 4;
   const height = (entry.kind === "image" ? entry.image.height : entry.photo.height) ?? 3;
   const scale = Math.min(MAX_WIDTH / width, MAX_HEIGHT / height);
   const caption = entry.kind === "image" ? meetingImageCaption(entry.image.context) : null;
+  const askToRemove = (imageId: string) =>
+    Alert.alert(
+      msg("native.meetings.photos.removeThisPhoto"),
+      msg("native.meetings.photos.itIsOnlyOnThisPhone"),
+      [
+        { text: msg("meetings.recorderPanel.cancel"), style: "cancel" },
+        {
+          text: msg("native.presentation.remove"),
+          style: "destructive",
+          onPress: () => onRemove(imageId),
+        },
+      ],
+    );
   return (
     <View style={{ marginVertical: 10, gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -137,7 +158,7 @@ export function MeetingImageRow({
             style={{ width: "100%", height: "100%", opacity: uploading ? 0.6 : 1 }}
           />
         ) : null}
-        {uploading ? (
+        {uploading || failed ? (
           <View
             style={{
               position: "absolute",
@@ -149,12 +170,29 @@ export function MeetingImageRow({
               backgroundColor: withAlpha(c.bg, 0.85),
             }}
           >
-            <Text style={{ ...fontStyle(theme, 500), fontSize: 12, color: c.fg }}>
-              {msg("native.meetings.photos.uploading")}
+            <Text
+              style={{ ...fontStyle(theme, 500), fontSize: 12, color: failed ? c.danger : c.fg }}
+            >
+              {msg(
+                failed ? "native.presentation.uploadFailed" : "native.meetings.photos.uploading",
+              )}
             </Text>
           </View>
         ) : null}
       </Pressable>
+      {failed ? (
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <Button
+            label={msg("native.timeline.messages.retry")}
+            onPress={() => onRetry(failed.imageId)}
+          />
+          <Button
+            label={msg("native.presentation.remove")}
+            variant="ghost"
+            onPress={() => askToRemove(failed.imageId)}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

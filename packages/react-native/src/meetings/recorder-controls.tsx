@@ -49,7 +49,7 @@ export function LiveRecorderCard({
   const line = phoneUploadLine(msg, recorder, showTranscriptionModels);
   const photo = usePhotoButton(recorder);
   const waiting = recorder.photos.filter(
-    (candidate) => candidate.recordingId === recorder.recordingId,
+    (candidate) => candidate.recordingId === recorder.recordingId && !candidate.failed,
   ).length;
   const stateLabel =
     recorder.state === "paused"

@@ -208,8 +208,10 @@ export const nativeMessages = {
   "native.meetings.photos.addedAt": "Photo added at {time}",
   "native.meetings.photos.cameraIsOff": "Camera access is off",
   "native.meetings.photos.couldntAddThePhoto": "Couldn't add the photo",
+  "native.meetings.photos.itIsOnlyOnThisPhone": "It's only on this phone, so it can't be restored.",
   "native.meetings.photos.notNow": "Not now",
   "native.meetings.photos.photoAtTime": "Photo at {time}",
+  "native.meetings.photos.removeThisPhoto": "Remove this photo?",
   "native.meetings.photos.takePhoto": "Take a photo for the meeting",
   "native.meetings.photos.thePhotoIsTooLarge": "The photo is too large to add.",
   "native.meetings.photos.turnOnCameraAccess":

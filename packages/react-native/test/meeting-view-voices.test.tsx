@@ -34,6 +34,8 @@ mock.module(new URL("../src/meetings/meeting-photos.ts", import.meta.url).pathna
       throw new Error("no camera in tests");
     },
     send: async () => true,
+    retry: () => undefined,
+    remove: () => undefined,
   }),
   meetingPhotoSender: () => null,
   forgetMeetingPhotos: () => undefined,
@@ -138,6 +140,7 @@ mock.module(new URL("../src/timeline/index.ts", import.meta.url).pathname, () =>
 registerDom();
 
 const { useMeetingView } = await import("../src/meetings/meeting-view");
+const { MeetingImageRow } = await import("../src/meetings/meeting-view-images");
 const { createMeetingsFixture, FAILED_RECORDING_ID } =
   await import("../../react/src/testing/meetings-fixture");
 
@@ -433,5 +436,68 @@ describe("meeting screen actions", () => {
     const actions = await actionsOf(FAILED_RECORDING_ID, recordings);
     expect(actions).toContain("Delete meeting");
     expect(actions.some((title) => title?.startsWith("Transcribe"))).toBe(false);
+  });
+});
+
+describe("a photo taken on this phone", () => {
+  async function renderPhoto(failed: boolean) {
+    alerts.length = 0;
+    const asked: string[] = [];
+    const view = await renderComponent(
+      <MeetingImageRow
+        entry={{
+          kind: "photo",
+          positionMilliseconds: 60_000,
+          photo: {
+            imageId: "photo-1",
+            workspaceId: "ws",
+            recordingId: "rec",
+            positionMilliseconds: 60_000,
+            capturedAt: "2026-12-08T09:01:00Z",
+            mimeType: "image/jpeg",
+            width: 4032,
+            height: 3024,
+            uri: "file:///photo-1.jpg",
+            failed,
+          },
+        }}
+        label="Photo at 1:00"
+        onOpen={null}
+        onRetry={(imageId) => void asked.push(`retry ${imageId}`)}
+        onRemove={(imageId) => void asked.push(`remove ${imageId}`)}
+      />,
+    );
+    const tap = async (name: string) =>
+      await act(async () =>
+        [...view.container.querySelectorAll("button")]
+          .find((element) => element.textContent === name)!
+          .click(),
+      );
+    return { view, asked, tap, text: () => view.container.textContent ?? "" };
+  }
+
+  test("on its way it says so and offers nothing to do", async () => {
+    const { view, text } = await renderPhoto(false);
+    expect(text()).toContain("Uploading…");
+    expect(text()).not.toContain("Retry");
+    expect(text()).not.toContain("Remove");
+    await view.unmount();
+  });
+
+  test("a failed one can be sent again, or removed after asking", async () => {
+    const { view, asked, tap, text } = await renderPhoto(true);
+    expect(text()).toContain("Upload failed");
+    expect(text()).not.toContain("Uploading");
+    await tap("Retry");
+    expect(asked).toEqual(["retry photo-1"]);
+    await tap("Remove");
+    // Nothing is deleted before the person confirms.
+    expect(asked).toHaveLength(1);
+    const question = alerts.at(-1)!;
+    expect(question.title).toBe("Remove this photo?");
+    expect(question.buttons!.map((button) => button.style)).toEqual(["cancel", "destructive"]);
+    question.buttons![1]!.onPress!();
+    expect(asked).toEqual(["retry photo-1", "remove photo-1"]);
+    await view.unmount();
   });
 });
