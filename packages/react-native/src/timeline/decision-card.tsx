@@ -221,12 +221,15 @@ export function DecisionButton({
  */
 export function DecisionActions({
   primary,
+  middle,
   secondary,
   lead,
   style,
   pair = false,
 }: {
   primary?: ReactNode;
+  /** Between the two of a `pair`, such as Edit. */
+  middle?: ReactNode;
   secondary?: ReactNode;
   lead?: ReactNode;
   style?: ViewStyle | undefined;
@@ -268,6 +271,7 @@ export function DecisionActions({
             {wide ? <View style={{ flex: 1 }} /> : null}
             <View style={{ flexDirection: "row", alignItems: "stretch", gap: 8 }}>
               {secondary}
+              {middle}
               {primary}
             </View>
           </View>
@@ -343,7 +347,7 @@ export function DecisionLink({
       style={({ pressed }) => ({
         minHeight: 36,
         justifyContent: "center",
-        paddingHorizontal: 4,
+        // The words line up with the text above them; `hitSlop` widens the target.
         opacity: disabled ? 0.55 : pressed ? 0.7 : 1,
       })}
     >

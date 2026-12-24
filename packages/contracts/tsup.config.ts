@@ -71,6 +71,7 @@ export default defineConfig({
     "src/model-display.ts",
     "src/claude-subscription-model-ids.ts",
     "src/secret-use-approval-question.ts",
+    "src/tool-review-text.ts",
     "src/tool-review-presentation.ts",
     "src/text-diff.ts",
     "src/skill-revision-changes.ts",

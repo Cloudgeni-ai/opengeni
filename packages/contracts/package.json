@@ -390,6 +390,10 @@
       "types": "./src/secret-use-approval-question.ts",
       "default": "./src/secret-use-approval-question.ts"
     },
+    "./tool-review-text": {
+      "types": "./src/tool-review-text.ts",
+      "default": "./src/tool-review-text.ts"
+    },
     "./tool-review-presentation": {
       "types": "./src/tool-review-presentation.ts",
       "default": "./src/tool-review-presentation.ts"

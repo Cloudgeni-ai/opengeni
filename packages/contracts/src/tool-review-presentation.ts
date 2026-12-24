@@ -805,6 +805,13 @@ function differingHtmlMessage(email: {
 
 type ReviewEmail = NonNullable<ToolReviewContext["email"]>;
 
+/** Everything an HTML message says as plain text, or undefined when it is too long to read whole. */
+export function emailMessageText(html: string): string | undefined {
+  if (html.length > HTML_READ_LIMIT) return undefined;
+  const reading = plainText(html, "html", true, HTML_READ_LIMIT);
+  return reading.truncated === true ? undefined : reading.text;
+}
+
 /** Enough for almost any email whole: its text is what a person approves. */
 const EMAIL_TEXT_PREVIEW = 20_000;
 /** Everyone who gets the email, not only the first few. */

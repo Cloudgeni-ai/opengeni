@@ -2,8 +2,12 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { parseVerifiedAttemptToolCatalog } from "@opengeni/codemode";
 import {
   approvalIdentifier,
+  editableReviewEmail,
+  editedReviewEmail,
   McpConnectionAccountBindings,
   ToolActionReview,
+  resolveWorkspaceDecisionCardsEnabled,
+  type ToolReviewAccessNeeded,
   toolReviewContextFromSchema,
   type ToolReviewContext,
   type ToolReviewReasonCode,
@@ -27,7 +31,10 @@ import {
   findAppAction,
 } from "@opengeni/contracts/app-actions";
 import { resolveAppActionTargets } from "./app-action-targets";
+import { getConnectionMetadata } from "./connection-metadata";
+import { missingRequestedScopes } from "./connection-token-resolver/binding";
 import { type Database, withRlsContext } from "./database";
+import { hasEncodedNames, withReadableNames } from "./connections/readable-email-names";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
 import { connectorActionFingerprint } from "./connector-action-fingerprint";
@@ -342,6 +349,37 @@ export async function getToolActionAccountOwner(
   return owner ? { subjectId: owner, label: accountOwnerLabelForTurn(owner, record.turn) } : null;
 }
 
+/**
+ * What the card describes: the email as the person changed it, once they
+ * approved that. Encoded names are read out only where the workspace has
+ * decision cards; elsewhere the lines stay as they were saved.
+ */
+async function shownReviewContext(
+  db: Database,
+  scope: ReviewScope,
+  request: typeof schema.connectorActionRequests.$inferSelect,
+): Promise<ToolReviewContext | undefined> {
+  const saved = request.reviewContext ?? undefined;
+  const context =
+    saved?.email && hasEncodedNames(saved.email) && (await decisionCardsOn(db, scope))
+      ? withReadableNames(saved)
+      : saved;
+  return context?.email && request.approvedEdits
+    ? { ...context, email: editedReviewEmail(context.email, request.approvedEdits) }
+    : context;
+}
+
+async function decisionCardsOn(db: Database, scope: ReviewScope): Promise<boolean> {
+  return await withRlsContext(db, scope, async (scoped) => {
+    const [workspace] = await scoped
+      .select({ settings: schema.workspaces.settings })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, scope.workspaceId))
+      .limit(1);
+    return resolveWorkspaceDecisionCardsEnabled(workspace?.settings);
+  });
+}
+
 /** The HTTP/core caller must independently authorize this session. RLS remains active here. */
 export async function getToolActionReview(
   db: Database,
@@ -353,9 +391,11 @@ export async function getToolActionReview(
      * offers this viewer only Decline; omitted, the review is unpersonalized.
      */
     viewerSubjectId?: string;
+    /** They are signed in to the app, so they may change the action before approving it. */
+    viewerIsSignedInPerson?: boolean;
   },
 ): Promise<ToolActionReview | null> {
-  const { viewerSubjectId, expectedTurnId, ...scope } = input;
+  const { viewerSubjectId, viewerIsSignedInPerson, expectedTurnId, ...scope } = input;
   const record = await reviewSnapshot(db, scope);
   if (!record || (expectedTurnId !== undefined && record.turn.id !== expectedTurnId)) return null;
   const { request, operation, turn } = record;
@@ -394,7 +434,7 @@ export async function getToolActionReview(
       (RESUMING_TURN_STATUSES.has(turn.status) &&
         (await decidableWhileResuming(db, scope, turn.id))));
   const args = request.reviewArguments;
-  const context = request.reviewContext ?? undefined;
+  const context = await shownReviewContext(db, scope, request);
   const parsed = decodeReviewArguments(args);
   const accountOwner = personalConnectionOwnerForTurn({
     connectionId: request.connectionId,
@@ -462,6 +502,29 @@ export async function getToolActionReview(
     changes.length > 0 &&
     toolReviewChangedSinceRequested(body, before, waiting ? live?.revision : undefined);
   const reviewFields = toolReviewFields(args, context, request.toolName);
+  // Only a viewer who could approve is asked for the provider's access. Access
+  // allowed since the action was saved is not asked for again while it waits.
+  // It stays after the decision, and always without a viewer, so a surface
+  // that renders this review once (a Slack message, retried under one id)
+  // shows the same content again.
+  const accessNeeded =
+    !viewerIsNotAccountOwner &&
+    request.reviewArguments !== null &&
+    context?.accessNeeded &&
+    !(
+      waiting &&
+      viewerSubjectId !== undefined &&
+      (await accessAllowedSince(db, scope, turn, context.accessNeeded, viewerSubjectId))
+    )
+      ? context.accessNeeded
+      : undefined;
+  // Only a person who may approve it, and only where the workspace has
+  // decision cards; the setting is read only for an email that could be edited.
+  const editableEmail =
+    waiting && !ownerOnly && viewerIsSignedInPerson && request.inputRound === 0
+      ? editableReviewEmail(request.toolName, args, context)
+      : undefined;
+  const editable = editableEmail && (await decisionCardsOn(db, scope)) ? editableEmail : undefined;
   return ToolActionReview.parse({
     version: 1,
     id: request.approvalId,
@@ -500,18 +563,46 @@ export async function getToolActionReview(
       : approvedByViewer
         ? { approvedBy: "you" }
         : {}),
-    // Only a viewer who could approve is asked for the provider's access. It
-    // stays after the decision, so a surface that renders this review once
-    // (a Slack message, retried under one id) shows the same content again.
-    ...(!viewerIsNotAccountOwner && request.reviewArguments !== null && context?.accessNeeded
-      ? { accessNeeded: context.accessNeeded }
-      : {}),
+    ...(accessNeeded ? { accessNeeded } : {}),
     ...(changes.length > 0 ? { changes } : {}),
     ...(otherFields.length > 0 ? { otherFields } : {}),
     ...(changedSinceRequested ? { changedSinceRequested: true } : {}),
     ...(changeKind ? { changeKind } : {}),
     detailsAvailable: args !== null,
+    ...(editable ? { editable } : {}),
+    ...(request.approvedEdits ? { edited: true } : {}),
   });
+}
+
+/**
+ * Whether the action's account now holds the access its saved review asked
+ * for. Read as the viewer in the workspace the account lives in, which the
+ * turn froze; an account that can't be read, or has to sign in again, still
+ * asks.
+ */
+async function accessAllowedSince(
+  db: Database,
+  scope: ReviewScope,
+  turn: typeof schema.sessionTurns.$inferSelect,
+  needed: ToolReviewAccessNeeded,
+  viewerSubjectId: string,
+): Promise<boolean> {
+  if (!UUID_PATTERN.test(needed.connectionId)) return false;
+  const bindings = McpConnectionAccountBindings.safeParse(turn.mcpAccountBindings);
+  const binding = bindings.success
+    ? bindings.data.find((item) => item.connectionId === needed.connectionId)
+    : undefined;
+  const connection = await getConnectionMetadata(
+    db,
+    binding?.originWorkspaceId ?? scope.workspaceId,
+    needed.connectionId,
+    viewerSubjectId,
+  );
+  return (
+    connection?.status === "active" &&
+    missingRequestedScopes(needed.scopes, connection.grantedScopes, connection.providerDomain)
+      .length === 0
+  );
 }
 
 /** Card lines that say only "Changed", with the change's old and new value. */
@@ -642,13 +733,14 @@ export async function getToolReviewDetailsPage(
     record.request.reviewArguments === null
   )
     return null;
+  const context = await shownReviewContext(db, input, record.request);
   // Only invalid saved-field navigation is a missing detail. Database failures
   // above remain failures, so clients can distinguish a retryable outage.
   let details;
   try {
     details = toolReviewDetails(
       record.request.reviewArguments,
-      record.request.reviewContext ?? undefined,
+      context,
       input.path,
       input.offset,
       25,

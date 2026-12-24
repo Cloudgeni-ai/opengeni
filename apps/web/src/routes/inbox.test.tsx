@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ReactNode } from "react";
-import type { InboxItem, ListInboxResponse } from "@opengeni/sdk";
+import type { InboxItem, ListInboxResponse, ToolActionReview } from "@opengeni/sdk";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
@@ -12,6 +12,8 @@ const { AppContext } = await import("@opengeni/react/app/app-context");
 const { inboxRailBadge, inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
 const { PreferencesPage } = await import("../components/settings/preferences-page");
 const { InboxRoute } = await import("./inbox");
+const { settleToolReviewDraft, useToolReviewEdit } =
+  await import("@opengeni/react/approval-review-model");
 
 const accountId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
@@ -1264,4 +1266,30 @@ test("an approval's details are read when its row is near the screen, and once",
       scrollTo = show;
     },
   );
+});
+
+test("an email the person already changed is sent from its chat, never from a row that shows the old one", async () => {
+  const waiting = emailReview(toKari, {
+    editable: { kind: "email", to: ["kari@example.com"], cc: [], bcc: [], subject: [], body: [] },
+  });
+  let write!: (text: string) => void;
+  const card = await render(fixture([]).context, () => {
+    const edit = useToolReviewEdit(waiting as unknown as ToolActionReview, { enabled: true });
+    write = (text) => edit!.set("to", text);
+    return null;
+  });
+  await actRun(() => write("ola@example.com"));
+  await card.unmount();
+  try {
+    await withApproval(waiting, async (view, { decisions }) => {
+      await actRun(() => approveButton().click());
+      await settle();
+      expect(decisions).toEqual([]);
+      expect(view.router.state.location.pathname).toBe(
+        `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
+      );
+    });
+  } finally {
+    settleToolReviewDraft(sendEmail.sourceKey);
+  }
 });

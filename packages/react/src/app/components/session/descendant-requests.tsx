@@ -12,6 +12,7 @@ import type {
   SessionHumanInputRequest,
   ChatSession as SessionSummary,
   SubmitHumanInputResponseRequest,
+  ToolReviewEdits,
 } from "@opengeni/sdk";
 import type { ChatClient } from "@opengeni/sdk";
 import { OpenGeniApiError } from "@opengeni/sdk";
@@ -358,12 +359,14 @@ function DescendantRequestItem({
     approval: PendingApproval,
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
+    edits?: ToolReviewEdits,
   ) => {
     try {
       await client.sendApprovalDecision(workspaceId, sessionId, {
         approvalId: approval.id,
         decision,
         ...answer,
+        ...(edits ? { edits } : {}),
       });
     } catch (error) {
       // Already decided (elsewhere, or by an earlier Approve all): no news.
@@ -468,10 +471,15 @@ function DescendantRequestItem({
             />
             <ApprovalSurface
               className="py-0"
+              // This item goes with its last approval, so the chat itself says
+              // when a version of the person's own wasn't sent.
+              unsentEditsScope={parentSessionId}
+              showUnsentEdits={false}
               approvals={approvals}
               loadReview={loadReview}
               loadDetails={loadDetails}
               onApprove={(approval, answer) => decide(approval, "approve", answer)}
+              onApproveEdited={(approval, edits) => decide(approval, "approve", undefined, edits)}
               onReject={(approval) => decide(approval, "reject")}
               onAllowAccess={onAllowAccess}
             />

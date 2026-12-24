@@ -5,6 +5,7 @@ import type {
   NativePushRule,
   OpenGeniClient,
 } from "@opengeni/sdk";
+import { toolReviewDraftEdits } from "@opengeni/react/approval-review-model";
 import type { ChatClient } from "@opengeni/sdk";
 import { inboxAttention, inboxBadgeCount } from "@opengeni/sdk";
 import { approvableUnseen } from "@opengeni/sdk/tool-review-reach";
@@ -248,6 +249,8 @@ export async function actOnNotification(
   data: PushData,
   action: string,
   text: string | undefined,
+  /** What the person changed on that email's card here and hasn't sent. */
+  unsentEdits: typeof toolReviewDraftEdits = toolReviewDraftEdits,
 ): Promise<boolean> {
   if (!data.sessionId) return false;
   const inbox = await client.listInbox();
@@ -261,6 +264,12 @@ export async function actOnNotification(
     // An MCP server's question is answered in the app, where it is shown; an
     // older lock-screen action must not answer a question asked since.
     if (item.serverQuestion) return false;
+    // An email changed here and not sent yet: its card shows that version, and
+    // this button must not send the agent's over it.
+    if (action === APPROVE_ACTION) {
+      const version = unsentEdits(item.sourceKey);
+      if (!version.ok || version.edits) return false;
+    }
     // The notification says neither who the action reaches nor that its account
     // still lacks access, so such an approval opens the chat, which does.
     if (action === APPROVE_ACTION) {

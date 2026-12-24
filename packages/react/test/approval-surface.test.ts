@@ -735,6 +735,41 @@ describe("ApprovalSurface: an action whose account lacks access", () => {
     expect(order).toEqual([`allow:conn-1:${modify}`, "approve:approval-1"]);
   });
 
+  test("trying a failed approval again does not ask for access that was just allowed", async () => {
+    const order: string[] = [];
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: async () => {
+          order.push("allow");
+          return true;
+        },
+        onApprove: async () => {
+          order.push("approve");
+          if (order.filter((step) => step === "approve").length === 1) throw new Error("Offline");
+        },
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    await act(async () => {
+      approveButton()!.click();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(order).toEqual(["allow", "approve"]);
+    const again = [...mounted.container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Try again"),
+    );
+    await act(async () => {
+      again!.click();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(order).toEqual(["allow", "approve", "approve"]);
+  });
+
   test("access the person didn't allow leaves the action waiting, unapproved", async () => {
     let approved = 0;
     mounted = await renderComponent(
@@ -780,7 +815,9 @@ describe("ApprovalSurface: an action whose account lacks access", () => {
     });
     await settle();
     expect(approved).toBe(0);
-    expect(mounted.container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+    expect(mounted.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Your browser blocked the sign-in window.",
+    );
     expect(approveButton()?.hasAttribute("disabled")).toBe(false);
   });
 
