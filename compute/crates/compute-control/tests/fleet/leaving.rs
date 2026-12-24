@@ -1,8 +1,9 @@
 //! Sandboxes leaving a draining host, each only for a place kept for it on
 //! another, and the host taken back.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use compute_control::service::{Failure, Reached, Service, Settings};
 use compute_control::store::{Arriving, MemoryStore, PlacementStore as _, Store as _};
@@ -279,6 +280,35 @@ async fn a_place_outlasts_a_hand_off_whose_end_is_not_known() {
     assert!(matches!(woken, Err(Failure::Unavailable(_))), "{woken:?}");
     assert_eq!(asked_to_leave(&a), 1);
     kept(&fleet, &sandboxes, 1).await;
+}
+
+/// Nor when the wake's time runs out during the hand-off, which goes on: the
+/// sandbox leaves, and the next wake finds its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_place_outlasts_a_wake_whose_time_runs_out_during_the_hand_off() {
+    let (fleet, a, b, sandboxes) = room_for_one_of_four(|settings| {
+        settings.wake_within = Duration::from_secs(3);
+    })
+    .await;
+    let service = &fleet.running.service;
+    // One hand-off, which later requests join, and no wake meanwhile.
+    let done = OnceLock::new();
+    a.behave(move |envelope| match envelope.request {
+        Request::HandOff { .. } => {
+            let done = done.get_or_init(|| Instant::now() + Duration::from_secs(5));
+            Act::After(done.saturating_duration_since(Instant::now()))
+        }
+        Request::Wake { .. } => busy_after(Duration::ZERO),
+        _ => Act::Ordinary,
+    });
+    let woken = wake(service, &sandboxes[0]).await;
+    assert!(matches!(woken, Err(Failure::Unavailable(_))), "{woken:?}");
+    place_of(&fleet, &sandboxes[0]).await;
+    until(Duration::from_secs(20), "a later wake to run", async || {
+        wake(service, &sandboxes[0]).await.is_ok()
+    })
+    .await;
+    assert_eq!(b.adopts(id(&sandboxes[0])), [false]);
 }
 
 /// Two callers wake one sandbox, and the later hangs up in the midst of the
