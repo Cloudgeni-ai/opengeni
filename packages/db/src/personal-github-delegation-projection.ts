@@ -99,9 +99,9 @@ export function withOwnPersonalGitHubDelegation(
 }
 
 /**
- * On the same connection the newer selection wins: the authority check refuses
- * every repository of an outdated one, however many it lists. Otherwise the one
- * that covers more of the chat's repositories.
+ * On the same connection the newer selection wins, however many repositories the
+ * other lists: with selected repositories, the authority check refuses all of an
+ * outdated one. Otherwise the one that covers more of the chat's repositories.
  */
 function isBetterFit(
   candidate: McpPersonalConnectionDelegation,

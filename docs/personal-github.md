@@ -903,8 +903,9 @@ Your GitHub access at all. Turn it on once every API and worker runs a release
 that has it. Turning it on gives nobody more access. Before rolling back to an
 earlier release, turn it off and let running turns and queued messages finish.
 A goal or other continuation copies the access of the turn before it, so a chat
-that goes on by itself also needs a new message, or its goal paused, first;
-otherwise its next turn can fail on the earlier release until a new message.
+that goes on by itself also needs a new message first. Otherwise its next turn
+can fail on the earlier release until a new message; pausing its goal only
+postpones that until the goal is resumed.
 
 `once` grants stop at their accepted work; `session` grants remain within the
 same session; `always` grants may cross to causally linked child/goal work. The
