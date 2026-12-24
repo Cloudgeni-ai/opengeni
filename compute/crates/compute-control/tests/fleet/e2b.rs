@@ -238,6 +238,14 @@ impl Door {
 
     /// A front door with `settings`, but a quick sweeper and short pauses.
     async fn start_with(fleet: &Fleet, settings: Settings) -> Self {
+        let door = Self::start_unswept(fleet, settings).await;
+        tokio::spawn(e2b::ops::sweep(Arc::clone(&door.front)));
+        door
+    }
+
+    /// As [`Self::start_with`], but without its sweeper, for a test that
+    /// sweeps by hand.
+    async fn start_unswept(fleet: &Fleet, settings: Settings) -> Self {
         let settings = Settings {
             pause_within: Duration::from_secs(5),
             sweep_every: Duration::from_millis(100),
@@ -251,7 +259,6 @@ impl Door {
         let address = listener.local_addr().unwrap();
         let router = e2b::router(Arc::clone(&front));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        tokio::spawn(e2b::ops::sweep(Arc::clone(&front)));
         Self {
             address,
             front,
@@ -1236,7 +1243,11 @@ async fn a_request_whose_connect_outlasts_a_pause_leaves_it_paused() {
 /// sandbox.
 #[tokio::test]
 async fn pause_work_from_before_a_resume_leaves_the_sandbox_running() {
-    let (fleet, _host, levels, _seen, door) = fleet_with_guest().await;
+    let fleet = Fleet::start_with(None, steady).await;
+    let (_host, levels) = host(&fleet, &Arc::new(Seen::default())).await;
+    // A sweeper of its own could join the pause, and save the sandbox once
+    // more after the resume, before it wakes it again.
+    let door = Door::start_unswept(&fleet, Settings::default()).await;
     let sandbox = door
         .create(json!({"templateID": "base", "autoPause": true}))
         .await;
