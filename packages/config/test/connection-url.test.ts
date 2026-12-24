@@ -35,6 +35,10 @@ describe("assertDatabaseUrl", () => {
     "postgres://user:12?s3cretpw@db.internal/app",
     "postgres://user:12#s3cretpw@db.internal/app",
     "postgres://user:s3@cret/pw@db.internal/app",
+    "postgres://user:p@s3cret,pw@db.internal/app",
+    "postgres://user:p@s3cret%2Cpw@db.internal/app",
+    "postgres://user:s3cret@$`x@db.internal/app",
+    "postgres://user:12?a=1&s3cret@db.internal",
     "user:s3cretpw@db.internal/app",
     "postgres:/user:s3cretpw@db.internal/app",
   ])("refuses %s and names only the setting", (url) => {
@@ -60,11 +64,26 @@ describe("assertDatabaseUrl", () => {
     "postgres://user:p%2Fw%40%23@db/app",
     "postgres://user:p@w@db/app",
     "postgres://user:p:w,x[y@db/app",
+    "postgres://user:p,w@one:5432,two:5433/app",
+    "postgres://user:p$&w@db/app",
     "postgres://user:pw@[::1]:5432/app",
     "postgres://db/app?user=name@tenant",
     "postgres://user:pw@db/app?options=a@b",
   ])("accepts %s", (url) => {
     expect(() => assertDatabaseUrl(url, NAME)).not.toThrow();
+  });
+
+  test("finds the setting's name when the caller has only the URL", () => {
+    const url = "postgres://user:s3cretpw@db.internal:port/app";
+    const before = process.env[NAME];
+    try {
+      process.env[NAME] = url;
+      expect(refusal(() => assertDatabaseUrl(url)).message).toStartWith(`${NAME} is not`);
+    } finally {
+      if (before === undefined) delete process.env[NAME];
+      else process.env[NAME] = before;
+    }
+    expect(refusal(() => assertDatabaseUrl(url)).message).toStartWith("The database URL is not");
   });
 });
 
@@ -73,18 +92,29 @@ describe("assertNatsUrl", () => {
     "nats://user:12/s3cretpw@bus:4222",
     "user:12#s3cretpw@bus",
     "nats://u:1?s3cretpw@bus",
+    "nats://user:31337s3cretpw@bus:4222",
+    "nats://user:p@s3cretpw\\x@bus:4222",
+    "nats://one:4222,nats://user:12/s3cretpw@bus:4222",
   ])("refuses %s", (url) => {
     const error = refusal(() => assertNatsUrl(url));
     expect(error.message).toStartWith("OPENGENI_NATS_URL is not a valid nats:// URL");
     expect(inspect(error)).not.toContain("s3cretpw");
   });
 
-  test.each([undefined, "", "nats://bus:4222", "bus", "bus:4222", "::1", "tls://user:pw@bus:4222"])(
-    "accepts %s",
-    (url) => {
-      expect(() => assertNatsUrl(url)).not.toThrow();
-    },
-  );
+  test.each([
+    undefined,
+    "",
+    "nats://bus:4222",
+    "bus",
+    "bus:4222",
+    "::1",
+    "tls://user:pw@bus:4222",
+    "nats://user:pw1@bus:4222",
+    "nats://user:1pw@[::1]:4222",
+    "nats://user:pw@one:4222,nats://user:pw@two:4222",
+  ])("accepts %s", (url) => {
+    expect(() => assertNatsUrl(url)).not.toThrow();
+  });
 });
 
 test("a process names the setting that is wrong", () => {

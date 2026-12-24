@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { inspect } from "node:util";
 import postgres from "postgres";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -78,6 +79,30 @@ realTest("the database no longer grants CONNECT to PUBLIC", async () => {
     ) as public_connect
   `;
   expect(row!.public_connect).toBe(false);
+});
+
+realTest("a refused role change does not print the role's password", async () => {
+  const limitedAdmin = "provision_limited_admin";
+  // A database without Opengeni, so the role change is the first thing refused.
+  const target = new URL(roleUrl(limitedAdmin, "limited"));
+  target.pathname = "/postgres";
+  await fixture!.admin.unsafe(`CREATE ROLE ${limitedAdmin} LOGIN CREATEROLE PASSWORD 'limited'`);
+  try {
+    const error = await provisionRoles(target.toString(), {
+      targetSchema: schema,
+      rlsStrategy: "force",
+      appRole,
+      appPassword: "never-print-this-password",
+      temporalPassword: "",
+    }).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    expect(error).toMatchObject({ message: "permission denied to alter role", code: "42501" });
+    expect(inspect(error, { depth: 9, showHidden: true })).not.toContain("never-print-this");
+  } finally {
+    await fixture!.admin.unsafe(`DROP ROLE ${limitedAdmin}`);
+  }
 });
 
 realTest(

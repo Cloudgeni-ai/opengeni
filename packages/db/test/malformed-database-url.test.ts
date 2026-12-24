@@ -22,6 +22,26 @@ const ENTRY_POINTS: ReadonlyArray<readonly [string, string, string[]]> = [
   ],
   ["preflight", "OPENGENI_DATABASE_URL", ["scripts/deployment-preflight.ts", "--live"]],
   ["API", "OPENGENI_DATABASE_URL", ["apps/api/src/index.ts"]],
+  [
+    "sign-in token re-encryption",
+    "OPENGENI_DATABASE_URL",
+    ["apps/api/src/reencrypt-managed-auth-tokens.ts"],
+  ],
+  [
+    "catalog import",
+    "OPENGENI_DATABASE_URL",
+    [
+      "scripts/import-integrations-catalog.ts",
+      "--snapshot",
+      "data/catalog/integrations-snapshot.json",
+    ],
+  ],
+  ["signup replay", "OPENGENI_MIGRATIONS_DATABASE_URL", ["scripts/operator/signup-replay.ts"]],
+  [
+    "realtime debug",
+    "OPENGENI_MIGRATIONS_DATABASE_URL",
+    ["scripts/realtime-debug.ts", "00000000-0000-4000-8000-000000000000"],
+  ],
   ["worker", "OPENGENI_DATABASE_URL", ["apps/worker/src/index.ts"]],
 ];
 

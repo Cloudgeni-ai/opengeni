@@ -394,6 +394,20 @@ function isRetryableConcurrentRoleMutation(error: unknown): boolean {
   );
 }
 
+/**
+ * PostgreSQL reports the statement it was running, and these statements hold
+ * the role's password. Keep only the fields that cannot repeat it.
+ */
+function withoutStatement(error: unknown): unknown {
+  if (!(error instanceof postgres.PostgresError)) return error;
+  const { message, code, detail, hint } = error;
+  return Object.assign(new Error(message), {
+    code,
+    ...(detail ? { detail } : {}),
+    ...(hint ? { hint } : {}),
+  });
+}
+
 async function executeRoleConvergence(sql: postgres.Sql, statement: string): Promise<void> {
   // Roles live in a cluster-global catalog. Two otherwise independent
   // databases can therefore race an identical CREATE/ALTER during parallel
@@ -406,7 +420,7 @@ async function executeRoleConvergence(sql: postgres.Sql, statement: string): Pro
       return;
     } catch (error) {
       if (!isRetryableConcurrentRoleMutation(error) || attempt === ROLE_CONVERGENCE_MAX_ATTEMPTS) {
-        throw error;
+        throw withoutStatement(error);
       }
       await new Promise((resolve) => setTimeout(resolve, Math.min(25 * attempt, 250)));
     }
