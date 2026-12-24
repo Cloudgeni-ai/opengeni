@@ -3,7 +3,7 @@ import { withDatabaseQueryCancellation, type Database, type DbClient } from "./c
 
 /**
  * The shortest time between two replacements of a readiness connection. It
- * doubles, up to the maximum, while no check passes in between: a slow
+ * doubles, up to the maximum, until the checks that got stuck pass: a slow
  * database gets fewer new connections, and a long inspection more time to end.
  */
 export const READINESS_RECONNECT_MIN_INTERVAL_MS = 30_000;
@@ -11,8 +11,8 @@ export const READINESS_RECONNECT_MAX_INTERVAL_MS = 300_000;
 
 /**
  * The shortest time between two questions to the shared pool; it doubles each
- * time. A question can end up on a silent connection and hold it, so the few
- * asked before the pool closes its idle connections must not use it up.
+ * time. A question can end up on a silent connection and hold it, so there must
+ * be few of them. Closing idle connections doesn't free slots whose peer is silent.
  */
 export const READINESS_SHARED_ASK_MIN_INTERVAL_MS = 8_000;
 
