@@ -6,6 +6,7 @@ import {
 } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import { bootstrapWorkspace, createDb, createSession, type DbClient } from "../src";
+import { dropCachedPlans } from "./helpers/owner-posture";
 
 // Twenty-four SECURITY DEFINER routines read (and the claimers update) every
 // tenant's rows without opening a capability, or without one that admits
@@ -101,6 +102,7 @@ async function rolledBack<T>(body: (tx: postgres.TransactionSql) => Promise<T>):
   let result: T | undefined;
   await shared.admin
     .begin(async (tx) => {
+      await dropCachedPlans(tx);
       // The runtime's own protocol marker (lossless-json.ts); session reads need it.
       await tx`set local application_name = 'opengeni-lossless-v1-session-variable-sets-v1'`;
       await tx`set local role opengeni_app`;
@@ -113,7 +115,10 @@ async function rolledBack<T>(body: (tx: postgres.TransactionSql) => Promise<T>):
   return result as T;
 }
 
-/** Run `body` once per owner posture, ending without BYPASSRLS as the harness set it up. */
+/**
+ * Run `body` once per owner posture, ending without BYPASSRLS as the harness
+ * set it up. `body` drops the cached plans of each connection it reuses.
+ */
 async function underEachPosture<T>(
   body: () => Promise<T>,
 ): Promise<Record<"nobypassrls" | "bypassrls", T>> {
@@ -1268,6 +1273,7 @@ test("the Slack binding trigger and the browser hold listers see every tenant's 
     connection: { search_path: SCHEMA },
   });
   const artifactRows = async () => {
+    await dropCachedPlans(owner);
     const [ownerRow] = await owner<{ artifacts: number }[]>`
       select count(*)::int as artifacts from editable_artifacts
       where id = any(${[a.artifact, b.artifact]})`;
@@ -1534,6 +1540,7 @@ async function overheadsOf(list: Call[]): Promise<Record<string, number>> {
     connection: { search_path: SCHEMA, jit: "off" },
   });
   const measure = async () => {
+    await dropCachedPlans(single);
     const spent: Record<string, number> = {};
     for (const [index, call] of list.entries()) {
       let measured = Number.POSITIVE_INFINITY;

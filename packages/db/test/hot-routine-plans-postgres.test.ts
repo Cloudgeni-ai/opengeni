@@ -26,6 +26,7 @@ import {
   type Database,
   type DbClient,
 } from "../src";
+import { dropCachedPlans } from "./helpers/owner-posture";
 
 // Hot production routines, called as the restricted runtime role (FORCE RLS;
 // SECURITY DEFINER bodies run as the NOSUPERUSER migration owner). Each test
@@ -474,6 +475,7 @@ test("the wake repair inventories find the same sessions and plan once per conne
   try {
     for (const posture of ["nobypassrls", "bypassrls"] as const) {
       await shared.admin.unsafe(`alter role "${shared.ownerRole}" ${posture}`);
+      await dropCachedPlans(app);
       steady = {};
       for (const [inventory, sessionId] of inventories) {
         // Before 1672-1677 an owner without BYPASSRLS saw no row: both returned [].
