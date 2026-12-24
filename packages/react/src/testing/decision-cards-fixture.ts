@@ -319,6 +319,12 @@ export type DecisionCardsFixture = {
   postOnTop: () => void;
 };
 
+/** What an agent makes of the card on screen while the person is at it. */
+export const DECISION_CARDS_FIXTURE_CHANGE: Partial<DecisionCard> = {
+  title: "Merge the fix and restart the message service tonight?",
+  changed: "It also needs a restart now, which takes about 20 seconds.",
+};
+
 /** A stack that answers, comes back and fails as the API's does. */
 export function createDecisionCardsFixture(options: {
   scenario?: DecisionCardsFixtureScenario | undefined;
