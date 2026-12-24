@@ -233,14 +233,14 @@ test("a very long or broken HTML-only email is still read quickly", () => {
 });
 
 test("an event's own rows come before whom it reaches, and its arguments stay out", () => {
-  const context = ToolReviewContext.parse({
+  const eventContext = ToolReviewContext.parse({
     kind: "generic",
     event: { title: "Budget review", when: "Mon 28 Dec 2026, 10:00–11:00", emails: "all" },
     affected: { facts: [{ label: "Guests now", value: "ann@example.com", shared: "1 guest" }] },
   });
   const paths = toolReviewFields(
     { eventId: "e1", title: "Budget", conference: true },
-    context,
+    eventContext,
     "update_event",
   ).fields.map(({ path }) => path);
   expect(paths).toEqual([
