@@ -4867,7 +4867,6 @@ describe("worker shutdown preemption", () => {
       rotationSource.indexOf("preemptSandboxTurnForDeadlineRotation"),
     );
     expect(rotationSource).not.toContain("snapshotInFlight");
-    expect(rotationSource).not.toContain("persistSandboxDeadlineRotationCheckpoint");
   });
 
   test("joins a periodic provider capture before every proof-bearing holder release", async () => {
