@@ -7366,7 +7366,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "Session",
       "SessionListEntryResponse",
-      "SessionListResponse"
+      "SessionListResponse",
+      "SessionProjectChatsResponse"
     ],
     "permission": "sessions:read"
   },
