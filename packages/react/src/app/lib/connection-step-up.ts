@@ -45,7 +45,7 @@ export function moreAccessFailure(t: OpenGeniText, error: unknown, consent: stri
   const account = attempt?.account?.label;
   const text = () => {
     if (failure?.code === "account_mismatch" && account)
-      return t("approvalSurface.accessOtherAccount", { account });
+      return t("approvalSurface.accessOtherAccount", { account, consent });
     // The page came back without the access: a permission left unticked reads
     // as a refusal, not as a setup to start again.
     if (failure && attempt.state !== "cancelled" && !NO_ACCESS_GIVEN.has(failure.code))

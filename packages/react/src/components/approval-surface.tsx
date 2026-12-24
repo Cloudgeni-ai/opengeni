@@ -746,7 +746,7 @@ export function ApprovalSurface({
         disabled={bulkBusy}
         decides={["retry", failureInCard.decision, selected]}
         onDecide={failureInCard.retry}
-        className="min-h-8 font-medium text-og-fg underline underline-offset-4 disabled:opacity-55 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
+        className="-my-2 min-h-8 font-medium text-og-fg underline underline-offset-4 disabled:opacity-55 [@media(pointer:coarse)]:-my-3 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
       >
         {t("approvalSurface.tryAgain")}
       </DecideButton>

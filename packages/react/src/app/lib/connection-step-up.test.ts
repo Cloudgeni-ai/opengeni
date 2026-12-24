@@ -426,15 +426,13 @@ describe("moreAccessFailure", () => {
 
   test("someone else signed in: names the account to choose", () => {
     expect(line("account_mismatch")).toBe(
-      `That was a different account, so nothing was done. Try again and choose ${ACCOUNT.label}.`,
+      `That was a different account, so nothing was done. Choose ${ACCOUNT.label} on Google's page.`,
     );
   });
 
   test("a permission left unticked reads as access not given", () => {
     for (const code of ["insufficient_scope", "scope_not_granted"])
-      expect(line(code)).toBe(
-        "Google didn't give Opengeni the access, so nothing was done. You can try again.",
-      );
+      expect(line(code)).toBe("Google didn't give Opengeni the access, so nothing was done.");
   });
 
   test("any other failure keeps the server's reason, and a refusal never does", () => {

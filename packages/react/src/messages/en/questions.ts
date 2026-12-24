@@ -16,12 +16,11 @@ export const questionsMessages = {
     "{provider} hasn't given {product} access for this yet; you'll be asked to allow it.",
   /** The person closed or declined the provider's page; {consent} as "Google". */
   "approvalSurface.accessNotAllowed":
-    "{consent} didn't give {product} the access, so nothing was done. You can try again.",
+    "{consent} didn't give {product} the access, so nothing was done.",
   /** They signed in as someone else on the provider's page; {account} as "alice@example.com". */
   "approvalSurface.accessOtherAccount":
-    "That was a different account, so nothing was done. Try again and choose {account}.",
-  "approvalSurface.accessCouldNotBeAsked":
-    "{product} couldn't ask {consent} for the access. Try again.",
+    "That was a different account, so nothing was done. Choose {account} on {consent}'s page.",
+  "approvalSurface.accessCouldNotBeAsked": "{product} couldn't ask {consent} for the access.",
   "approvalSurface.accessNeedsWeb":
     "This access can't be allowed here. Open the chat on a computer to allow it.",
   "approvalSurface.approveAction": "Approve action",

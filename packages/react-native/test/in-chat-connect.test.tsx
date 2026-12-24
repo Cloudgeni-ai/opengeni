@@ -929,7 +929,7 @@ describe("native request for more access", () => {
       const h = googleStepUp(end);
       await press(h);
       expect(mounted!.container.textContent).toContain(
-        "Google didn't give Opengeni the access, so nothing was done. You can try again.",
+        "Google didn't give Opengeni the access, so nothing was done.",
       );
       expect(buttonNamed("Allow in Google")).toBeDefined();
       expect(h.calls.some((call) => call.startsWith("continue"))).toBe(false);

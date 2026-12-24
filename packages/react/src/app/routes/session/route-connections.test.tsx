@@ -167,7 +167,7 @@ test("saying no on the consent page rejects with a line that says so", async () 
         .catch((error: unknown) => error);
     });
     expect((failure as Error).message).toBe(
-      "Google didn't give Opengeni the access, so nothing was done. You can try again.",
+      "Google didn't give Opengeni the access, so nothing was done.",
     );
   } finally {
     await view.done();
