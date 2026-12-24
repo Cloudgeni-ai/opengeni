@@ -1119,6 +1119,62 @@ describe("generic lazy tool dispatch", () => {
     expect(providerFollowUp).not.toContain("tool_search_output");
   });
 
+  test("finds a deferred tool whose preparation finished while the model was answering", async () => {
+    let releasePreparation!: () => void;
+    let prepared = false;
+    const preparation = new Promise<void>((resolve) => {
+      releasePreparation = () => {
+        prepared = true;
+        resolve();
+      };
+    });
+    const executions: string[] = [];
+    const agent = agentWith(
+      weatherTool({ execute: ({ city }) => (executions.push(city), `clear:${city}`) }),
+    );
+    const baseGetAllTools = agent.getAllTools.bind(agent);
+    let listings = 0;
+    agent.getAllTools = async (runContext) => {
+      listings += 1;
+      return prepared ? await baseGetAllTools(runContext) : [];
+    };
+    const runtime = installLazyToolRuntime(
+      agent,
+      "generic_dispatch",
+      new Set([SERVER_ID]),
+      preparation,
+      new Set([SERVER_ID]),
+    );
+    const call = (callId: string, city: string) => ({
+      type: "function_call" as const,
+      callId,
+      name: "tool_invoke",
+      arguments: JSON.stringify({ name: WEATHER_TOOL, arguments: { city } }),
+    });
+    const model = new (class extends ScriptedStreamingModel {
+      override async *getStreamedResponse(request: ModelRequest) {
+        for await (const event of super.getStreamedResponse(request)) {
+          // The first request went out without the tool; it is ready, and known
+          // to be, before that request's answer is complete.
+          if (event.type === "response_done" && !prepared) {
+            releasePreparation();
+            await Bun.sleep(0);
+            expect(runtime.hasPendingPreparation()).toBe(false);
+          }
+          yield event;
+        }
+      }
+    })([[call("while-answering", "Oslo")], [call("after", "Bergen")], [finalMessage("done")]]);
+
+    const result = await runStreamed(agent, model, runtime);
+
+    expect(result.finalOutput).toBe("done");
+    expect(executions).toEqual(["Oslo", "Bergen"]);
+    expect(JSON.stringify(model.requests[1]!.input)).not.toContain("tool_unavailable");
+    // One listing per request, and one for the call that needed the prepared list.
+    expect(listings).toBe(model.requests.length + 1);
+  });
+
   test("late-registers multiple deferred dispatcher calls from one model response", async () => {
     let releasePreparation!: () => void;
     let preparationSettled = false;
