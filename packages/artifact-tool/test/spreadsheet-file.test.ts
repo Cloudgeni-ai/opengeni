@@ -428,7 +428,7 @@ describe("XLSX codec", () => {
               ),
           }),
       ),
-    ).toEqual(["links"]);
+    ).toEqual(["clickable_links"]);
     const yellow: ExcelJS.Fill = {
       type: "pattern",
       pattern: "solid",

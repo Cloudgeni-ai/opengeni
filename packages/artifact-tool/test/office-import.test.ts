@@ -105,9 +105,9 @@ describe("verified Office import snapshot boundary", () => {
       });
 
     const reported = await prepare({
-      officeImportLeftOut: () => ["charts", "something_newer", "tables"],
+      officeImportLeftOut: () => ["charts", "something_newer", "table_features"],
     });
-    expect(reported.leftOut).toEqual(["tables", "charts"]);
+    expect(reported.leftOut).toEqual(["table_features", "charts"]);
     expect(await prepare({ officeImportLeftOut: () => [] })).not.toHaveProperty("leftOut");
     expect(await prepare({})).not.toHaveProperty("leftOut");
   });
