@@ -173,7 +173,10 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 23 Dec 2026: a person's own shortcuts. Their code joins chunks this page
     // already had, but shifts how entry-aware splitting groups the transcript's
     // Markdown and motion code: two files more than main's 176, bytes unchanged.
-    measured: { raw: 5_813_111, gzip: 1_707_708, files: 178 },
+    // 24 Dec 2026: decision cards, as chat opened directly: 32 KB raw (12 KB
+    // gzip) here. Main had grown by 22 KB (7 KB gzip) since the last measurement,
+    // so the sizes are measured again; the file count stays inside its own.
+    measured: { raw: 5_866_581, gzip: 1_726_931, files: 178 },
   },
   {
     name: "sign-in page",
