@@ -128,6 +128,41 @@ describe("editable artifact Office import adapter", () => {
     expect(storageReads).toBe(0);
   });
 
+  test("gives the importer's own reason as one short line and no other error text", async () => {
+    const refusal = async (name: string, message: string) => {
+      const adapter = new EditableArtifactOfficeImportAdapter({
+        db: {} as never,
+        objectStorage: storage(),
+        runtime: runtime(),
+        sourceObjects: writer("unused", []),
+        snapshotObjects: writer("unused", []),
+        readFiles: async () => [file()],
+        prepareOffice: async () => {
+          throw new ArtifactOfficeSourceUnsupportedError(".xlsx", {
+            cause: Object.assign(new Error(message), { name }),
+          });
+        },
+      });
+      return (await adapter.prepare(request()).then(
+        () => undefined,
+        (error: unknown) => error,
+      )) as EditableArtifactOfficeImportError;
+    };
+
+    expect(
+      await refusal("SpreadsheetSecurityError", "Pictures\n\u202e are not\u0000 supported"),
+    ).toMatchObject({
+      code: "unsupported_content",
+      message: "unsupported_content: Pictures are not supported",
+    });
+    const long = await refusal("DocxImportError", "😀".repeat(5_000));
+    expect(Array.from(long.reason!)).toHaveLength(300);
+    expect(long.reason!.isWellFormed()).toBe(true);
+    const internal = await refusal("TypeError", "undefined is not an object");
+    expect(internal.message).toBe("unsupported_content");
+    expect(internal.reason).toBeUndefined();
+  });
+
   for (const condition of [
     "denied ACL evidence",
     "stale or expired ACL evidence",

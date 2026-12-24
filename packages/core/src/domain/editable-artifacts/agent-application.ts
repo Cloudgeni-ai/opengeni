@@ -147,8 +147,12 @@ export type EditableArtifactOfficeImportErrorCode =
   | "unsupported_content";
 
 export class EditableArtifactOfficeImportError extends Error {
-  constructor(readonly code: EditableArtifactOfficeImportErrorCode) {
-    super(code);
+  constructor(
+    readonly code: EditableArtifactOfficeImportErrorCode,
+    /** What in the file was refused, as one short line that is safe to show. */
+    readonly reason?: string,
+  ) {
+    super(reason ? `${code}: ${reason}` : code);
     this.name = "EditableArtifactOfficeImportError";
   }
 }

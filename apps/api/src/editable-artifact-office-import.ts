@@ -174,10 +174,40 @@ async function prepareOfficeImport(input: {
     });
   } catch (error) {
     if (error instanceof ArtifactOfficeSourceUnsupportedError) {
-      throw new EditableArtifactOfficeImportError("unsupported_content");
+      throw new EditableArtifactOfficeImportError(
+        "unsupported_content",
+        officeRefusalReason(error.cause),
+      );
     }
     throw error;
   }
+}
+
+// The importers' own refusals. They are matched by name because the production
+// facade is a separate bundle with its own copies of these classes.
+const OFFICE_REFUSAL_ERROR_NAMES = new Set([
+  "ArtifactLimitError",
+  "DocxImportError",
+  "PresentationSecurityError",
+  "SpreadsheetSecurityError",
+  "UnsupportedArtifactFeatureError",
+  "UnsupportedPresentationFeatureError",
+]);
+const MAX_OFFICE_REFUSAL_REASON_CHARACTERS = 300;
+
+/** A refusal can quote names from the file, so it is kept to one short printable line. */
+function officeRefusalReason(cause: unknown): string | undefined {
+  if (!(cause instanceof Error) || !OFFICE_REFUSAL_ERROR_NAMES.has(cause.name)) return undefined;
+  const characters = Array.from(
+    cause.message
+      .slice(0, 4 * MAX_OFFICE_REFUSAL_REASON_CHARACTERS)
+      .replace(/[\p{C}\s]+/gu, " ")
+      .trim(),
+  );
+  if (characters.length === 0) return undefined;
+  return characters.length > MAX_OFFICE_REFUSAL_REASON_CHARACTERS
+    ? `${characters.slice(0, MAX_OFFICE_REFUSAL_REASON_CHARACTERS - 1).join("")}…`
+    : characters.join("");
 }
 
 function officeMimeType(modality: EditableArtifactModality): ArtifactOfficeMimeType {
