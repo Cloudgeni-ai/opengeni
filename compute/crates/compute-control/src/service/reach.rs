@@ -26,7 +26,6 @@ use compute_protocol::host::{ErrorCode, Id, PriorityName, Request};
 use tokio::sync::OwnedMutexGuard;
 
 use super::moves::Going;
-use super::places::Kept;
 use super::{Asked, Failure, Service, host_failure};
 use crate::hosts::Answered;
 use crate::store::{SandboxRow, Store, Write, replace};
@@ -78,8 +77,8 @@ impl Want {
 }
 
 /// What one wake learned of owners that had no room for it, or drain.
-#[derive(Debug)]
-struct Passed<S: Store> {
+#[derive(Debug, Default)]
+struct Passed {
     /// Hosts that handed it off for want of room: not where it goes next
     /// while another host has room.
     avoid: HashSet<HostId>,
@@ -89,22 +88,23 @@ struct Passed<S: Store> {
     /// The draining host that handed it off for this wake, and when it was
     /// asked to: the sandbox has not run since.
     moved_off: Option<(HostId, Instant)>,
-    /// The place it had kept for the sandbox to leave a draining host.
-    place: Option<Kept<S>>,
+    /// Whether it had the place kept for the sandbox, if any, kept for as
+    /// long as this wake may need it.
+    kept: bool,
 }
 
-impl<S: Store> Default for Passed<S> {
-    fn default() -> Self {
-        Self {
-            avoid: HashSet::new(),
-            asked: HashSet::new(),
-            moved_off: None,
-            place: None,
-        }
-    }
+/// What became of asking a draining owner to let its sandbox go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Departure {
+    /// It was handed off, or is still being when the wake's time is up.
+    Left,
+    /// The owner keeps it.
+    Stays,
+    /// Not known, as when the owner's answer was lost: it may have left.
+    Unknown,
 }
 
-impl<S: Store> Passed<S> {
+impl Passed {
     /// Logs how long a move off a draining host kept the sandbox from
     /// running, if this wake made one: until now, when it runs again,
     /// or, not `reached`, when the wake gives up and leaves it to the next.
@@ -180,6 +180,7 @@ impl<S: Store> Service<S> {
             // asking it.
             let owner = (row.ownership.owner).filter(|host| !self.held_nothing(id, *host, epoch));
             let Some(host) = owner else {
+                self.prolong_place(&row, &mut passed.kept).await;
                 self.place_unowned(row, &mut turn, &passed.avoid, deadline, &mut waited_on)
                     .await?;
                 continue;
@@ -224,7 +225,7 @@ impl<S: Store> Service<S> {
             };
             if answered.outcome() == Outcome::Done {
                 self.clear_capacity(id, deadline.into()).await;
-                self.arrived(id, passed.place.take()).await;
+                self.arrived(id).await;
                 passed.log_pause(id, true);
                 return Ok(Reached { row, answered });
             }
@@ -357,7 +358,7 @@ impl<S: Store> Service<S> {
         &self,
         row: &SandboxRow,
         host: HostId,
-        passed: &mut Passed<S>,
+        passed: &mut Passed,
         waited_on: &mut String,
         deadline: Instant,
     ) {
@@ -410,52 +411,63 @@ impl<S: Store> Service<S> {
     /// sandbox: a draining host cannot take it back, so of several leaving
     /// at once, through any replica, no more go than have somewhere to go.
     /// With no place to be had it is not asked to leave. The place is
-    /// given up if the sandbox stays, and otherwise once this wake ends
-    /// without it running, also when its caller goes away.
+    /// given up if the sandbox stays; otherwise it outlasts this wake, for
+    /// the next one ([`super::places`]).
     async fn leave_for_a_place(
         &self,
         row: &SandboxRow,
         host: HostId,
-        passed: &mut Passed<S>,
+        passed: &mut Passed,
         waited_on: &mut String,
         deadline: Instant,
     ) -> bool {
-        let Some(kept) = self.keep_place(row, host, passed.place.take()).await else {
+        let Some(until_ms) = self.keep_place(row, host).await else {
             return false;
         };
-        let left = self.leave(row, host, passed, waited_on, deadline).await;
-        if left {
-            passed.place = Some(kept);
-        } else {
-            kept.give_up().await;
+        passed.kept = true;
+        let departure = (self.depart(row, host, passed, waited_on, deadline)).await;
+        if departure == Departure::Stays {
+            self.give_up_place(row.id, until_ms).await;
         }
-        left
+        departure == Departure::Left
+    }
+
+    /// [`Self::depart`] without a place kept: whether it left.
+    async fn leave(
+        &self,
+        row: &SandboxRow,
+        host: HostId,
+        passed: &mut Passed,
+        waited_on: &mut String,
+        deadline: Instant,
+    ) -> bool {
+        (self.depart(row, host, passed, waited_on, deadline)).await == Departure::Left
     }
 
     /// Has `host`, the owner of `row`'s sandbox, hand it off with its
     /// programs if it is draining, before a wake of it runs it there again,
     /// so the wake places it on another host. A sandbox woken often would
-    /// otherwise never leave: a drain finds it in use each time. True once
+    /// otherwise never leave: a drain finds it in use each time. It left once
     /// it was handed off, or `deadline` passed; one under way already is
     /// joined.
     ///
-    /// False when `host` is not draining, or did not hand it off, after
-    /// noting why in `waited_on`: one in use, or with something left to
+    /// It stays when `host` is not draining, or refused to hand it off,
+    /// after noting why in `waited_on`: one in use, or with something left to
     /// store, is reached there, and the host stores it as soon as it sleeps
     /// again, so that a later wake moves it at once. Only one the host has
     /// not got stored in half an hour makes a wake wait for that. Past
     /// `deadline` that wake fails as unavailable; the hand-off goes on, and
     /// the next wake joins it.
-    async fn leave(
+    async fn depart(
         &self,
         row: &SandboxRow,
         host: HostId,
-        passed: &mut Passed<S>,
+        passed: &mut Passed,
         waited_on: &mut String,
         deadline: Instant,
-    ) -> bool {
+    ) -> Departure {
         if !self.view.draining(host) {
-            return false;
+            return Departure::Stays;
         }
         let going = Going {
             awake: false,
@@ -468,16 +480,20 @@ impl<S: Store> Service<S> {
         match tokio::time::timeout_at(deadline.into(), handed_off).await {
             Ok(Ok(())) => {
                 passed.moved_off.get_or_insert((host, asked));
-                true
+                Departure::Left
             }
             Ok(Err(error)) => {
                 *waited_on = error.to_string();
-                false
+                if matches!(error, Failure::Busy(_)) {
+                    Departure::Stays
+                } else {
+                    Departure::Unknown
+                }
             }
             Err(_) => {
                 passed.moved_off.get_or_insert((host, asked));
                 *waited_on = "it is being moved off a draining host".into();
-                true
+                Departure::Left
             }
         }
     }

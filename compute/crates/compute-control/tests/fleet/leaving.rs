@@ -4,8 +4,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use compute_control::service::{Service, Settings};
-use compute_control::store::{Arriving, MemoryStore, Store as _};
+use compute_control::service::{Failure, Reached, Service, Settings};
+use compute_control::store::{Arriving, MemoryStore, PlacementStore as _, Store as _};
 use compute_fleet::HostState;
 use compute_protocol::fleet::Capacity;
 use compute_protocol::host::{ErrorCode, PriorityName, Reply, Request};
@@ -92,6 +92,52 @@ async fn woken_at(services: &[&Service<MemoryStore>], sandboxes: &[String]) -> V
     hosts
 }
 
+async fn wake(service: &Service<MemoryStore>, sandbox: &str) -> Result<Reached, Failure> {
+    Box::pin(service.wake(TEAM, id(sandbox), PriorityName::Interactive)).await
+}
+
+/// How often `host` was asked to hand a sandbox off since the drain, which
+/// asked it once for each of the four.
+fn asked_to_leave(host: &FakeHost) -> usize {
+    count(host, "hand_off") - 4
+}
+
+/// Lets `wake` go on until `seen`, and then has its caller hang up.
+async fn hangs_up_once(
+    wake: impl Future<Output = Result<Reached, Failure>>,
+    what: &str,
+    seen: impl AsyncFnMut() -> bool,
+) {
+    tokio::select! {
+        woken = wake => panic!("it waits for the hand-off: {woken:?}"),
+        () = until(Duration::from_secs(5), what, seen) => {}
+    }
+}
+
+/// Refused as busy, `wait` from now.
+fn busy_after(wait: Duration) -> Act {
+    Act::ReplyAfter(
+        wait,
+        Reply::Error {
+            code: ErrorCode::Busy,
+            message: "not now".into(),
+        },
+    )
+}
+
+fn now_ms() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    u64::try_from(now.unwrap().as_millis()).unwrap()
+}
+
+/// The one place kept, which is `sandbox`'s.
+async fn place_of(fleet: &Fleet, sandbox: &str) -> Arriving {
+    let places = places(fleet).await;
+    assert_eq!(places.len(), 1, "{places:?}");
+    assert_eq!(places[0].sandbox, id(sandbox));
+    places[0]
+}
+
 async fn places(fleet: &Fleet) -> Vec<Arriving> {
     let rows = fleet.store.hosts_changed(0).await.unwrap();
     rows.into_iter().flat_map(|row| row.arriving).collect()
@@ -166,73 +212,136 @@ async fn a_place_kept_for_a_sandbox_that_stays_is_given_up() {
 
     a.behave(|_| Act::Ordinary);
     assert_eq!(woken_at(&[service], &sandboxes[1..2]).await, [b.id()]);
-    let soon = std::time::SystemTime::now() + Duration::from_secs(5);
-    let soon = soon
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis();
+    let ran = now_ms();
+    let place = place_of(&fleet, &sandboxes[1]).await;
     assert!(
-        (places(&fleet).await.iter()).all(|place| u128::from(place.until_ms) < soon),
-        "it is no longer kept for minutes"
+        (ran + 1000..=ran + 3000).contains(&place.until_ms),
+        "kept for three seconds more, not for minutes: {} ms",
+        i128::from(place.until_ms) - i128::from(ran)
     );
 }
 
-/// A wake that ends without its sandbox running gives up the place it had
-/// kept, and the next sandbox has it: one whose caller goes away in the
-/// midst of the hand-off, and one that runs out of time then. The first
-/// goes to that place too once it is woken again.
+/// Not when another wake of it prolonged the place since: that one still
+/// relies on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_wake_given_up_gives_its_place_up() {
-    let (fleet, a, b, sandboxes) = room_for_one_of_four(|settings| {
+async fn a_place_another_wake_prolonged_outlasts_one_that_found_its_sandbox_to_stay() {
+    let (fleet, a, b, sandboxes) = room_for_one_of_four(|_| {}).await;
+    let service = &fleet.running.service;
+    let asked = AtomicUsize::new(0);
+    a.behave(move |envelope| match envelope.request {
+        // The first is refused, once the second is under way.
+        Request::HandOff { .. } if asked.fetch_add(1, Ordering::SeqCst) == 0 => {
+            busy_after(Duration::from_secs(2))
+        }
+        Request::HandOff { .. } => Act::After(Duration::from_secs(4)),
+        Request::Wake { .. } => busy_after(Duration::from_secs(4)),
+        _ => Act::Ordinary,
+    });
+    let services: [&Service<MemoryStore>; 1] = [service];
+    let first = woken_at(&services, &sandboxes[..1]);
+    let second = async {
+        until(Duration::from_secs(5), "the first to ask", async || {
+            asked_to_leave(&a) == 1
+        })
+        .await;
+        woken_at(&[service], &sandboxes[..1]).await
+    };
+    let refused = async {
+        // The first is past its refusal when it asks for a wake.
+        until(Duration::from_secs(8), "the first's refusal", async || {
+            count(&a, "wake") == 1
+        })
+        .await;
+        assert_eq!(asked_to_leave(&a), 2, "the second waits for its own");
+        assert_eq!(places(&fleet).await.len(), 1, "kept for the second");
+    };
+    let (first, second, ()) = tokio::join!(first, second, refused);
+    assert_eq!((first, second), (vec![b.id()], vec![b.id()]));
+}
+
+/// Nor when it is not known whether the sandbox stays, as when the owner's
+/// answer is lost: it may have left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_place_outlasts_a_hand_off_whose_end_is_not_known() {
+    let (fleet, a, _b, sandboxes) = room_for_one_of_four(|settings| {
         settings.wake_within = Duration::from_secs(3);
     })
     .await;
-    let path = |at: usize| format!("/v1/sandboxes/{}/wake", sandboxes[at]);
-    // No hand-off ends in time.
     a.behave(|envelope| match envelope.request {
-        Request::HandOff { .. } => Act::ReplyAfter(
-            Duration::from_secs(30),
-            Reply::Error {
-                code: ErrorCode::Busy,
-                message: "the hand-off was cancelled".into(),
-            },
-        ),
+        Request::HandOff { .. } => Act::Reply(Reply::Error {
+            code: ErrorCode::Unavailable,
+            message: "the agent is starting".into(),
+        }),
+        Request::Wake { .. } => busy_after(Duration::from_secs(3)),
         _ => Act::Ordinary,
     });
-    {
-        let (path, body) = (path(0), json!({}));
-        let wake = fleet.post(&path, body);
-        tokio::pin!(wake);
-        tokio::select! {
-            answered = &mut wake => panic!("it waits for the hand-off: {answered:?}"),
-            () = kept(&fleet, &sandboxes, 1) => {}
-        }
-        // Its caller hangs up.
-    }
-    kept(&fleet, &sandboxes, 0).await;
-
-    let (status, answered) = fleet.post(&path(1), json!({})).await;
-    assert_eq!(
-        (status, &answered["code"]),
-        (503, &json!("unavailable")),
-        "{answered}"
-    );
-    assert_eq!(count(&a, "wake"), 0, "neither was woken where it is");
-    kept(&fleet, &sandboxes, 0).await;
-
-    a.behave(|_| Act::Ordinary);
-    let (status, woken) = fleet.post(&path(2), json!({})).await;
-    assert_eq!((status, &woken["host"]), (200, &json!(b.name())), "{woken}");
+    let woken = wake(&fleet.running.service, &sandboxes[0]).await;
+    assert!(matches!(woken, Err(Failure::Unavailable(_))), "{woken:?}");
+    assert_eq!(asked_to_leave(&a), 1);
+    kept(&fleet, &sandboxes, 1).await;
 }
 
-/// So does a wake that moved its sandbox off and then found no host to
-/// take it, as when the one that kept the place refuses it as full.
+/// Two callers wake one sandbox, and the later hangs up in the midst of the
+/// hand-off: the place stays, as the first still relies on it. Another
+/// sandbox woken then runs where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_wake_that_moved_a_sandbox_off_and_could_not_place_it_gives_its_place_up() {
+async fn a_caller_who_hangs_up_leaves_the_place_to_another_of_the_same_sandbox() {
+    let (fleet, a, b, sandboxes) = room_for_one_of_four(|_| {}).await;
+    let service = &fleet.running.service;
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => Act::After(Duration::from_secs(4)),
+        _ => Act::Ordinary,
+    });
+    let others = async {
+        kept(&fleet, &sandboxes, 1).await;
+        let until_ms = place_of(&fleet, &sandboxes[0]).await.until_ms;
+        hangs_up_once(
+            wake(service, &sandboxes[0]),
+            "it to be prolonged",
+            async || asked_to_leave(&a) == 2,
+        )
+        .await;
+        let prolonged = place_of(&fleet, &sandboxes[0]).await.until_ms;
+        assert!(prolonged > until_ms, "{prolonged} after {until_ms}");
+        woken_at(&[service], &sandboxes[1..2]).await
+    };
+    let services: [&Service<MemoryStore>; 1] = [service];
+    let (first, other) = tokio::join!(woken_at(&services, &sandboxes[..1]), others);
+    assert_eq!((first, other), (vec![b.id()], vec![a.id()]));
+    assert_eq!(b.adopts(id(&sandboxes[0])), [false], "with its programs");
+}
+
+/// A caller who hangs up in the midst of the hand-off and comes back once
+/// it is done finds the place still kept, although another sandbox was
+/// woken meanwhile: that one runs where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caller_who_comes_back_finds_the_place_of_its_sandbox() {
+    let (fleet, a, b, sandboxes) = room_for_one_of_four(|_| {}).await;
+    let service = &fleet.running.service;
+    hangs_up_once(wake(service, &sandboxes[0]), "the hand-off", async || {
+        asked_to_leave(&a) == 1
+    })
+    .await;
+    until(Duration::from_secs(5), "it to be handed off", async || {
+        a.holds(id(&sandboxes[0])).is_none()
+    })
+    .await;
+    assert_eq!(woken_at(&[service], &sandboxes[1..2]).await, [a.id()]);
+    assert_eq!(woken_at(&[service], &sandboxes[..1]).await, [b.id()]);
+    assert_eq!(b.adopts(id(&sandboxes[0])), [false], "with its programs");
+}
+
+/// A wake that moved its sandbox off and then found no host to take it, as
+/// when the one that kept the place refuses it as full, leaves the place to
+/// the next wake, and that one prolongs it: nobody owns the sandbox, so it
+/// has nowhere else to go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_of_a_sandbox_between_hosts_prolongs_its_place() {
     let (fleet, _a, b, sandboxes) = room_for_one_of_four(|settings| {
         settings.wake_within = Duration::from_secs(3);
     })
     .await;
+    let service = &fleet.running.service;
     b.behave(|envelope| match envelope.request {
         Request::Adopt { .. } => Act::Reply(Reply::Error {
             code: ErrorCode::HostFull,
@@ -240,11 +349,49 @@ async fn a_wake_that_moved_a_sandbox_off_and_could_not_place_it_gives_its_place_
         }),
         _ => Act::Ordinary,
     });
-    let path = format!("/v1/sandboxes/{}/wake", sandboxes[0]);
-    let (status, answered) = fleet.post(&path, json!({})).await;
-    assert_eq!(status, 503, "{answered}");
-    assert_eq!(b.adopts(id(&sandboxes[0])), [false], "it was moved off");
-    kept(&fleet, &sandboxes, 0).await;
+    let mut last = 0;
+    for _ in 0..2 {
+        let woken = wake(service, &sandboxes[0]).await;
+        assert!(woken.is_err(), "{woken:?}");
+        let until_ms = place_of(&fleet, &sandboxes[0]).await.until_ms;
+        assert!(until_ms > last + 1000, "{until_ms} after {last}");
+        last = until_ms;
+    }
+    assert!(!b.adopts(id(&sandboxes[0]))[0], "it was moved off");
+}
+
+/// A place nobody comes back for is kept for as long as a wake may take
+/// and two minutes, and then another sandbox has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_place_nobody_comes_back_for_lapses() {
+    let (fleet, a, b, sandboxes) = room_for_one_of_four(|_| {}).await;
+    let service = &fleet.running.service;
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => busy_after(Duration::from_secs(30)),
+        _ => Act::Ordinary,
+    });
+    let before = now_ms();
+    hangs_up_once(wake(service, &sandboxes[0]), "the hand-off", async || {
+        asked_to_leave(&a) == 1
+    })
+    .await;
+    let after = now_ms();
+    let place = place_of(&fleet, &sandboxes[0]).await;
+    let lease = u64::try_from(service.settings().wake_within.as_millis()).unwrap() + 120_000;
+    assert!(
+        (before + lease..=after + lease).contains(&place.until_ms),
+        "kept for {} ms",
+        i128::from(place.until_ms) - i128::from(before)
+    );
+
+    // As if that long had passed.
+    let store = &fleet.store;
+    store.end_place(place.sandbox, now_ms()).await.unwrap();
+    a.behave(|_| Act::Ordinary);
+    until(Duration::from_secs(10), "another to have it", async || {
+        woken_at(&[service], &sandboxes[1..2]).await == [b.id()]
+    })
+    .await;
 }
 
 /// A host taken back after a drain, by an operator or by the leader for

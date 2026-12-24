@@ -31,7 +31,7 @@ const HAND_OFF_WAIT: Duration = Duration::from_secs(300);
 /// How long a host being emptied may take to: longer than it refuses wakes
 /// for the hand-off, which ends by then or is cancelled by the next wake,
 /// so a drain counts what became of it.
-pub(super) const LEAVING_WAIT: Duration = Duration::from_secs(660);
+const LEAVING_WAIT: Duration = Duration::from_secs(660);
 /// How long a failed move waits on undoing its adopt before it answers.
 /// The undo is best effort: an answer lost to this bound is an ordinary
 /// lost answer, which the sandbox's next wake or a drain settles.

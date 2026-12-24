@@ -34,12 +34,17 @@ handed a sandbox off could be given it back from the archive.
   and every place kept there already: two replicas cannot both give the
   last one. Placement on every replica counts it as taken. If no host has
   room by its last report, the sandbox is not asked to leave and wakes
-  where it is. The place is given up when the hand-off is refused or
-  cancelled, and shortly after the sandbox runs on its new host. It is
-  given up as well when the wake ends without the sandbox running: it
-  failed, ran out of time or its caller went away. The next wake keeps a
-  place of its own. Should the service stop first, the place lapses eleven
-  minutes after it was asked for.
+  where it is.
+- **The place is the sandbox's, not one wake's.** It is kept for as long as
+  a wake may take and two minutes more, three minutes by default, and each
+  later wake of the sandbox prolongs it. A wake that fails, runs out of
+  time or loses its caller leaves it be: another wake may rely on it, or
+  the sandbox may have left already and have nowhere else to go. If nobody
+  comes back, the place lapses and another sandbox has it. It is given up
+  at once only when the owner refuses the hand-off or a wake cancels it, so
+  that the sandbox stays, and then only if no other wake prolonged it
+  since. It ends three seconds after the sandbox runs: its host's reports
+  count it by then.
 - **The owner makes it ready meanwhile.** From the first such refusal, or a
   drain that finds the sandbox in use, its host checkpoints it at once if
   its rules checkpoint it, and stores it with its programs as soon as it
