@@ -471,7 +471,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         sandboxState,
         eventing,
         leases,
-        media,
         claimedResult,
         acknowledgeLostAttemptOwnership,
         startCodexEntitlementPreparation: (turn) => {
