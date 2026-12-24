@@ -33,6 +33,7 @@ import {
   withWorkspaceSessionActivityRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
+import { type OrgAgentRuntimeVersion, readOrgAgentVersion } from "../organization-agent-runtime";
 import {
   type IdempotentPersistenceTransactionOptions,
   runIdempotentPersistenceTransaction,
@@ -1072,6 +1073,8 @@ type LockedSessionUpdateContext = {
     promptVersion: number | null;
     overrides: Record<string, { agent: unknown; chat: unknown }> | null;
   } | null;
+  /** A version of the locked chat's organization agent, read in this transaction, or null. */
+  readOrgAgentVersion: (version: number) => Promise<OrgAgentRuntimeVersion | null>;
   /** The locked chat's MCP server rows, with their encrypted per-chat headers. */
   listSessionMcpServerRows: () => Promise<OrgAgentMoveSessionMcpServerRow[]>;
   /** Remove and write MCP server rows for a publish move (per-chat headers kept as given). */
@@ -1249,6 +1252,15 @@ export async function appendSessionEventsWithLockedSessionUpdate(
                       ? sessionRow.agentOverrides
                       : null,
                 }
+              : null,
+          readOrgAgentVersion: async (version) =>
+            sessionRow.agentId
+              ? await readOrgAgentVersion(tx as unknown as Database, {
+                  accountId: sessionRow.accountId,
+                  workspaceId: null,
+                  agentId: sessionRow.agentId,
+                  version,
+                })
               : null,
           listSessionMcpServerRows: async () =>
             (

@@ -118,6 +118,7 @@ const DERIVED_TOKENS: Record<ResolvedHostTheme, Record<string, string>> = {
     "--og-session-chrome-highlight": "var(--og-color-surface-3)",
     "--og-session-chrome-row-hover":
       "color-mix(in oklch, var(--og-color-surface-3) 70%, transparent)",
+    "--og-logo-ink-plate": "var(--og-color-surface-1)",
   },
   dark: {
     "--og-session-chrome-surface":
@@ -129,6 +130,7 @@ const DERIVED_TOKENS: Record<ResolvedHostTheme, Record<string, string>> = {
     "--og-session-chrome-highlight": "var(--og-color-surface-3)",
     "--og-session-chrome-row-hover":
       "color-mix(in oklch, var(--og-color-surface-3) 55%, transparent)",
+    "--og-logo-ink-plate": "var(--og-color-surface-2)",
   },
 };
 

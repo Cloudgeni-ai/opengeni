@@ -59,6 +59,7 @@ import {
   recordNangoUsageEvent,
   recordUsageEvent,
   resolveAttemptConnectorToolDecision,
+  retryDatabaseConnectionLoss,
   resolveInitiatingHuman,
   resolveSessionAppActionAuthority,
   sessionRepositoryRemoved,
@@ -128,6 +129,7 @@ import { cardRequiredEventPoster } from "../card-required-event";
 import type { ClaimTurnOk } from "../claim";
 import { codeSearchToolDefinitions, codeSearchWorkspaceFromChannel } from "../code-search";
 import { turnCredentialRestriction } from "../credential-restriction";
+import { safeErrorDiagnostic } from "../errors/diagnostics";
 import {
   type UnavailableMcpConnector,
   unavailableMcpConnectorReasonText,
@@ -730,14 +732,26 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           connectorActionIdentity,
           withAgentCanUse(agentCanUse, call),
         ),
-      complete: async ({ requestId, outcome }) =>
-        await completeConnectorActionExecution(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          requestId,
-          attemptId: input.attemptId,
-          outcome,
-        }),
+      complete: async ({ requestId, outcome }) => {
+        try {
+          await retryDatabaseConnectionLoss(() =>
+            completeConnectorActionExecution(db, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              requestId,
+              attemptId: input.attemptId,
+              outcome,
+            }),
+          );
+        } catch (error) {
+          observability.warn("Connector action outcome was not saved", {
+            requestId,
+            outcome,
+            ...safeErrorDiagnostic(error),
+          });
+          throw error;
+        }
+      },
     },
     {
       workspaceId: input.workspaceId,

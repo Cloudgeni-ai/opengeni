@@ -47114,7 +47114,9 @@
     },
     "@opengeni/react/approval-review-model": {
       "accessAlreadyAllowed": "value",
+      "accessNeededWording": "value",
       "APP_ACTION_TOOL_NAME": "value",
+      "approvalAccessMissing": "value",
       "ApprovalAccessNeeded": "type",
       "approvalAnswerLabels": "value",
       "approvalArgumentsText": "value",
@@ -48432,6 +48434,8 @@
       "AgentMessageItem": "type",
       "AllowMachineClient": "type",
       "allowMachineForChat": "value",
+      "ANSWER_NOT_USED_MESSAGE": "value",
+      "AnswerNotUsedError": "value",
       "ApprovalDecisionOptions": "type",
       "approvalsDecidable": "value",
       "approvalsFromRequiresAction": "value",
@@ -50024,6 +50028,11 @@
     "@opengeni/react/workbench": {
       "enableWorkbench": "value",
       "EnableWorkbenchOptions": "type"
+    },
+    "@opengeni/react/written-list-numbers": {
+      "readWrittenListMarker": "value",
+      "WrittenListMarker": "type",
+      "writtenListNumbers": "value"
     }
   },
   "sdkMembers": {

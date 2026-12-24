@@ -15,7 +15,7 @@ import {
   publicEndpointOrigin,
   publicProbeErrorDiagnostic,
 } from "./deployment-preflight-diagnostics";
-import { errorMessage } from "@opengeni/contracts/values";
+import { assertDatabaseUrl, assertNatsUrl } from "@opengeni/config";
 
 interface Args {
   profile: string;
@@ -218,7 +218,7 @@ async function runLiveProbes(deploymentContract: DeploymentContract): Promise<Li
   const databaseUrl = process.env.OPENGENI_DATABASE_URL;
   results.push(
     databaseUrl
-      ? await tcpUrlProbe("postgres-connectivity", databaseUrl, 5432)
+      ? await tcpUrlProbe("postgres-connectivity", "OPENGENI_DATABASE_URL", databaseUrl, 5432)
       : skipped("postgres-connectivity", "OPENGENI_DATABASE_URL is not set in this environment."),
   );
 
@@ -232,7 +232,7 @@ async function runLiveProbes(deploymentContract: DeploymentContract): Promise<Li
   const natsUrl = process.env.OPENGENI_NATS_URL;
   results.push(
     natsUrl
-      ? await tcpUrlProbe("nats-pubsub", natsUrl, 4222)
+      ? await tcpUrlProbe("nats-pubsub", "OPENGENI_NATS_URL", natsUrl, 4222)
       : skipped("nats-pubsub", "OPENGENI_NATS_URL is not set in this environment."),
   );
 
@@ -280,16 +280,20 @@ function runKubectlNamespaceProbe(namespace: string | undefined): LiveProbeResul
 
 async function tcpUrlProbe(
   id: PreflightCheckId,
+  setting: "OPENGENI_DATABASE_URL" | "OPENGENI_NATS_URL",
   rawUrl: string,
   defaultPort: number,
 ): Promise<LiveProbeResult> {
+  let url: URL;
   try {
-    const url = new URL(rawUrl);
-    const port = Number(url.port || defaultPort);
-    return await tcpConnectProbe(id, url.hostname, port);
-  } catch (error) {
-    return failed(id, `invalid URL: ${errorMessage(error)}`);
+    if (setting === "OPENGENI_DATABASE_URL") assertDatabaseUrl(rawUrl, setting);
+    else assertNatsUrl(rawUrl, setting);
+    url = new URL(rawUrl);
+  } catch {
+    // The value holds a password and the parser's error repeats it.
+    return failed(id, `${setting} is not a valid single-host URL`);
   }
+  return await tcpConnectProbe(id, url.hostname, Number(url.port || defaultPort));
 }
 
 async function tcpHostPortProbe(

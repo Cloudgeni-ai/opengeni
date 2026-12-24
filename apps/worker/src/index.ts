@@ -1,6 +1,7 @@
 import {
   dbSearchPath,
   environmentsEncryptionKeyBytes,
+  assertConnectionSettings,
   getSettings,
   resolveNatsComponentAuth,
   retryStartupDependency,
@@ -1510,6 +1511,7 @@ export async function startWorker() {
     ...databasePasswordFileOptions(settings),
   };
   const credentialEvents = (pool: string) => observeDatabaseCredentialEvents(pool, observability);
+  assertConnectionSettings(settings);
   const dbClient = createDb(settings.databaseUrl, {
     serviceName: `worker-${role}`,
     ...(searchPath ? { searchPath } : {}),
