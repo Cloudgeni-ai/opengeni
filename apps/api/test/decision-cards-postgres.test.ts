@@ -1567,7 +1567,9 @@ describe("questions and approvals in the stack", () => {
   });
 
   test("an agent sees them, and may move one with a reason but never answer it", async () => {
-    const { ada, http, agent, wholeStack } = await team();
+    const { ada, http, second, agent, wholeStack } = await team();
+    const elsewhere = await agent({ workspaceId: second });
+    await elsewhere.pause({ question: "Which boat?" });
     const [reads, asks, buys, secret] = [
       await agent(),
       await agent(),
@@ -1607,7 +1609,11 @@ describe("questions and approvals in the stack", () => {
     // What waits in a chat others here can't open is only counted.
     expect(JSON.stringify(listed)).not.toContain("surgeon");
     expect(listed.notShownHere).toBe(1);
-    expect((await secret.tool({ action: "list" })).stack).toHaveLength(4);
+    const all = await secret.tool({ action: "list" });
+    expect(all.stack).toHaveLength(4);
+    // The person's own stack has the other workspace; no agent here hears of it.
+    expect(JSON.stringify([listed, all])).not.toContain("boat");
+    expect((await wholeStack()).map((each) => each.title)).toContain("Which boat?");
 
     const moved = { action: "priority", cardId: approval.cardId, priority: 5 };
     await expect(reads.tool(moved)).rejects.toThrow("needs because");
