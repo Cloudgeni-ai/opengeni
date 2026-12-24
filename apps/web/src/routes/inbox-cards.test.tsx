@@ -555,6 +555,60 @@ test("the keyboard stays on the card after Undo, and when the time to undo is ov
   }
 });
 
+test("the keyboard stays where the person went when the time to undo is over", async () => {
+  const view = await open();
+  try {
+    await key("ArrowRight");
+    await actRun(() => button("Undo")!.focus());
+    // On to the next card's answer, which they are writing when Undo goes.
+    await actRun(() => button("Say what you want")!.click());
+    expect(document.activeElement).toBe(input());
+    await leavePage();
+    expect(button("Undo")).toBeUndefined();
+    expect(document.activeElement).toBe(input());
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("words that were begun are still there after Later, a button and Undo", async () => {
+  const view = await open();
+  const begun = async () => {
+    await actRun(() => button("Say what you want")!.click());
+    const { value } = input();
+    await key("Escape", input());
+    return value;
+  };
+  try {
+    await actRun(() => button("Say what you want")!.click());
+    await write("Not before Mon");
+    await key("Escape", input());
+    await key("ArrowRight");
+    expect(current()).toBe(USAGE);
+    expect(await begun()).toBe("");
+    await key("u");
+    expect(await begun()).toBe("Not before Mon");
+    await key("ArrowLeft");
+    await key("u");
+    expect(await begun()).toBe("Not before Mon");
+    await key("l");
+    await actRun(() =>
+      [...document.querySelectorAll("button")]
+        .find((each) => each.textContent?.startsWith("In a week"))!
+        .click(),
+    );
+    expect(current()).toBe(USAGE);
+    await key("u");
+    expect(current()).toBe(MERGE);
+    expect(await begun()).toBe("Not before Mon");
+    await leavePage();
+    await pass(100);
+    expect(view.answers).toEqual([]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a pick counts on the version of the card it was made on", async () => {
   const view = await open();
   try {

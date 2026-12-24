@@ -129,7 +129,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
     // An opened panel takes it itself.
     if (panel === "none") top.current?.focus({ preventScroll: true });
   }, [currentId, panel]);
-  // The same for Undo and a message's button, also when they go away by themselves.
+  // The same for Undo and a message's button, also when they go away by
+  // themselves, unless the person has moved on to something else.
   const barFocused = useRef(false);
   useLayoutEffect(() => {
     if (!barFocused.current || bar.current?.contains(document.activeElement)) return;
@@ -172,7 +173,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
       setWritten(null);
       return false;
     }
-    dropRecordings(card.id);
+    // Words that weren't sent stay on the card, with the recording behind them.
+    if (move.kind === "answer" && move.text) dropRecordings(card.id);
     keepFocus();
     setEntering(null);
     setOpened(null);
@@ -188,7 +190,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
     const card = store.undo();
     if (!card || !undoable) return;
     const { move } = undoable;
-    if (move.kind === "answer") putRecordings(card.id, move.dictationRecordingIds ?? []);
+    if (move.kind === "answer" && move.text) {
+      putRecordings(card.id, move.dictationRecordingIds ?? []);
+    }
     keepFocus();
     setLeaving((now) => now.filter((each) => each.card.id !== card.id));
     setEntering({ id: card.id, way: decisionCardWay(move) });
@@ -410,9 +414,6 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 role="status"
                 onFocus={() => {
                   barFocused.current = true;
-                }}
-                onBlur={() => {
-                  barFocused.current = false;
                 }}
               >
                 {undoable && undoCard ? (

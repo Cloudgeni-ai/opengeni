@@ -176,6 +176,36 @@ test("a spoken answer goes out with its recording, also after Undo", async () =>
   }
 }, 60_000);
 
+test("spoken words left on a card keep their recording through Later and Undo", async () => {
+  const view = await open();
+  try {
+    await press("Speak your answer");
+    await press("Send");
+    await until(() => current() !== MERGE);
+    await press("Undo");
+    await until(() => current() === MERGE);
+    // Put away, and answered with a button, before they are sent after all.
+    await press("Later");
+    await until(() => document.body.textContent!.includes("In a week"));
+    await actRun(() =>
+      [...document.querySelectorAll("button")]
+        .find((each) => each.textContent?.startsWith("In a week"))!
+        .click(),
+    );
+    await press("Undo");
+    await key("ArrowRight");
+    await press("Undo");
+    await press("Say what you want");
+    expect(input().value).toBe("hello voice");
+    await key("Enter", input());
+    await leavePage();
+    await until(() => view.answers.length === 1);
+    expect(view.answers[0]).toMatchObject({ text: "hello voice", dictationRecordingIds: takes });
+  } finally {
+    await view.unmount();
+  }
+}, 60_000);
+
 test("words spoken to a card the agent changed meanwhile stay on it, unsent", async () => {
   const view = await open();
   try {
