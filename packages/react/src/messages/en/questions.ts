@@ -21,8 +21,13 @@ export const questionsMessages = {
     "{product} couldn't ask {consent} for the access. Try again.",
   "approvalSurface.accessNeedsWeb":
     "This access can't be allowed here. Open the chat on a computer to allow it.",
-  /** Under an inbox row that can't show all of what it would approve. */
-  "approvalSurface.readAllInChat": "Read all in the chat",
+  /** Under an inbox row that doesn't offer Approve. `fields` are names such as "Event". */
+  "approvalRow.couldntLoad": "Couldn't load: {fields}.",
+  "approvalRow.couldntLoadRecipients": "Couldn't load the recipients.",
+  "approvalRow.someRecipientsNotShown": "Some recipients aren't shown here.",
+  /** Ends a shortened list of recipients; pressing it shows them all. */
+  "approvalRow.andMore": "and {more} more",
+  "approvalRow.showLess": "Show less",
   "approvalSurface.approveAction": "Approve action",
   /** Approves every waiting action the person may approve, one decision each. */
   "approvalSurface.approveAll": "Approve all {length}",

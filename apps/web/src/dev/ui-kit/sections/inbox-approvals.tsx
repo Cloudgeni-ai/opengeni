@@ -43,7 +43,10 @@ function approval(id: string, title: string, body: string): InboxItem {
 }
 
 /** A Gmail approval's saved review with these fields. */
-function email(fields: [key: string, label: string, preview: string][]): ApprovalReviewOutcome {
+function email(
+  fields: [key: string, label: string, preview: string][],
+  overrides: Partial<ToolActionReview> = {},
+): ApprovalReviewOutcome {
   return {
     kind: "review",
     review: {
@@ -69,6 +72,7 @@ function email(fields: [key: string, label: string, preview: string][]): Approva
       approveLabel: "Send email",
       availableActions: ["approve", "reject"],
       detailsAvailable: true,
+      ...overrides,
     } satisfies ToolActionReview,
   };
 }
@@ -85,7 +89,7 @@ function ApprovalRow(props: { item: InboxItem; outcome: ApprovalReviewOutcome | 
         icon={<KindIcon item={props.item} />}
         unread={false}
         title={props.item.title}
-        meta={[props.item.body, props.item.sessionTitle ?? "Untitled session"]}
+        meta={[props.item.body, props.item.sessionTitle ?? "Untitled session"].filter(Boolean)}
         when={props.item.updatedAt}
         menu={<DropdownMenuItem>Open session</DropdownMenuItem>}
         pending={undefined}
@@ -156,6 +160,15 @@ export default function InboxApprovalsSection() {
               ["to", "To", colleagues.join(", ")],
               ["subject", "Subject", "Q4 numbers"],
             ])}
+          />
+        </StateCell>
+        <StateCell label="What the card warns of or explains" align="stretch">
+          <ApprovalRow
+            item={approval("e6", "Invite someone to your organization?", "")}
+            outcome={email([], {
+              toolName: "admin_action_call",
+              consequence: "Sent by the agent: email kari@example.com, role admin.",
+            })}
           />
         </StateCell>
         <StateCell label="Loading" align="stretch">

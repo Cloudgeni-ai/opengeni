@@ -1107,12 +1107,25 @@ test("an email approval says who gets it and its subject before Approve", async 
   });
 });
 
+test("the row says what the action's card warns of or explains", async () => {
+  const review = emailReview([], {
+    toolName: "admin_action_call",
+    consequence: "Sent by the agent: role admin.",
+  });
+  await withApproval(review, async (view) => {
+    expect(view.container.textContent).toContain("Sent by the agent: role admin.");
+    expect(approveButton()).toBeDefined();
+  });
+});
+
 test("a long recipient list says exactly how many more there are and shows them all on request", async () => {
   const everyone = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
   const review = emailReview([field("to", "To", everyone.join(", ")), toKari[2]]);
   await withApproval(review, async (view) => {
-    expect(factsOf(view.container)[0]).toBe(`To: ${everyone.slice(0, 3).join(", ")} and 9 more`);
-    const more = actionButton("and 9 more")!;
+    expect(factsOf(view.container)[0]).toBe(
+      `To: ${everyone.slice(0, 3).join(", ")} and 9\u00a0more`,
+    );
+    const more = actionButton("and 9\u00a0more")!;
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await actRun(() => more.click());
     expect(factsOf(view.container)[0]).toBe(`To: ${everyone.join(", ")} Show less`);

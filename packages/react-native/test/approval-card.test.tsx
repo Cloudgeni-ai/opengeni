@@ -970,13 +970,20 @@ describe("approving from the phone's inbox", () => {
     createdAt: "2026-11-17T10:00:00.000Z",
     updatedAt: "2026-11-17T10:00:00.000Z",
   };
-  async function listed(read: Partial<ToolActionReview> | Error) {
+  async function listed(
+    read:
+      | Partial<ToolActionReview>
+      | Error
+      | Promise<ToolActionReview>
+      | (() => Promise<ToolActionReview>),
+  ) {
     const { NativeInboxList } = await import("../src/timeline/inbox");
     const seen = { decisions: [] as unknown[], notices: [] as string[], opened: [] as string[] };
     const client = {
       getToolActionReview: async (_workspaceId: string, _sessionId: string, id: string) => {
         if (read instanceof Error) throw read;
-        return review(id, read);
+        if (typeof read === "function") return await read();
+        return read instanceof Promise ? await read : review(id, read);
       },
       sendApprovalDecision: async (_workspaceId: string, _sessionId: string, input: unknown) => {
         seen.decisions.push(input);
@@ -1007,56 +1014,73 @@ describe("approving from the phone's inbox", () => {
     return seen;
   }
 
-  test("a waiting email says who gets it and what it says beside its Approve button", async () => {
-    const field = (path: string, label: string, preview: string) => ({
-      path,
-      label,
-      preview,
-      truncated: false,
-    });
-    await listed({
-      effects: [],
-      fields: [
-        field("/to", "To", "kari@example.com"),
-        field("/subject", "Subject", "Offer"),
-        field("/body", "Message", "The offer comes tomorrow."),
-      ],
-    });
-    expect(button("Approve")).toBeDefined();
-    expect(text()).toContain("To: kari@example.com");
-    expect(text()).toContain("Subject: Offer");
-    expect(text()).toContain("Message: The offer comes tomorrow.");
-    // The row is one element to a screen reader, which hears only its label.
-    const spoken = buttons().map((each) => each.getAttribute("aria-label"));
-    expect(spoken[0]).toEndWith(
-      ". To: kari@example.com. Subject: Offer. Message: The offer comes tomorrow.",
-    );
-  });
-
-  const message = (preview: string, truncated = false) => ({
-    path: "/body",
-    label: "Message",
+  const field = (key: string, label: string, preview: string, truncated = false) => ({
+    path: `/$email/${key}`,
+    key,
+    label,
     preview,
     truncated,
   });
-  test.each([
-    ["longer than a row", { fields: [message("The offer comes tomorrow. ".repeat(40))] }],
-    ["of many short lines", { fields: [message("One\nTwo\nThree\nFour\nFive\nSix\nSeven")] }],
-    ["the server shortened", { fields: [message("The offer", true)] }],
-    [
-      "whose recipients couldn't be read",
-      { toolName: "me_messages_message_send", fields: [message("Hi")] },
+  const email = (to: string): Partial<ToolActionReview> => ({
+    toolName: "send_message",
+    effects: [],
+    consequence: undefined,
+    fields: [
+      field("to", "To", to),
+      field("subject", "Subject", "Offer"),
+      field("textBody", "Message", "The offer comes tomorrow."),
     ],
-    ["with fields it only counts", { fields: [message("The offer")], moreFields: 2 }],
-  ] as [string, Partial<ToolActionReview>][])(
-    "an action %s says so, and is approved in its chat instead of from the row",
-    async (_name, overrides) => {
-      const seen = await listed({ effects: [], ...overrides });
-      expect(text()).toContain("Read all in the chat");
-      expect(buttons()[0]!.getAttribute("aria-label")).toEndWith(". Read all in the chat");
-      await act(async () => button("Approve")!.click());
+  });
+  const labels = () => buttons().map((each) => each.getAttribute("aria-label"));
+
+  test("a waiting email says who gets it and about what beside its Approve button", async () => {
+    const seen = await listed(email("Kari <kari@example.com>"));
+    expect(text()).toContain("To: Kari <kari@example.com>");
+    expect(text()).toContain("Subject: Offer");
+    // The row is one element to a screen reader, which hears only its label.
+    expect(labels()[0]).toEndWith(". To: Kari <kari@example.com>. Subject: Offer");
+    await act(async () => button("Approve")!.click());
+    await flush();
+    expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
+  });
+
+  test("a long recipient list says exactly how many more there are", async () => {
+    const people = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
+    await listed(email(people.join(", ")));
+    expect(text()).toContain(`To: ${people.slice(0, 3).join(", ")} and 9\u00a0more`);
+    expect(labels()[0]).toContain("person3@example.com, and 9\u00a0more");
+  });
+
+  test("the row says what the card warns of or explains", async () => {
+    await listed({ effects: [], fields: [], consequence: "Sent by the agent: role admin." });
+    expect(text()).toContain("Sent by the agent: role admin.");
+    expect(labels()[0]).toEndWith(". Sent by the agent: role admin");
+  });
+
+  test.each([
+    [
+      "may reach someone the row can't name",
+      {
+        toolName: "send_message",
+        effects: [],
+        fields: [field("to", "To", "a@example.com, b@exam", true)],
+      },
+      "Some recipients aren't shown here.",
+    ],
+    ["couldn't be read", new Error("Unavailable"), "Couldn't load these details."],
+    [
+      "has no saved details",
+      Object.assign(new Error("Not found"), { status: 404 }),
+      "Couldn't load these details.",
+    ],
+  ] as [string, Partial<ToolActionReview> | Error, string][])(
+    "an action that %s is approved in its chat, not from the row",
+    async (_name, read, note) => {
+      const seen = await listed(read);
+      expect(text()).toContain(note);
+      expect(button("Approve")).toBeUndefined();
+      await act(async () => button("Open session")!.click());
       await flush();
-      expect(seen.decisions).toEqual([]);
       expect(seen.opened).toEqual(["entry-1"]);
       // Declining needs nothing more read.
       await act(async () => button("Deny")!.click());
@@ -1065,20 +1089,26 @@ describe("approving from the phone's inbox", () => {
     },
   );
 
-  test("an action whose details couldn't be read is approved in its chat, not from the row", async () => {
-    const seen = await listed(new Error("Unavailable"));
-    await act(async () => button("Approve")!.click());
+  test("Approve waits for the details, Deny doesn't", async () => {
+    const seen = await listed(Promise.withResolvers<never>().promise);
+    expect((button("Approve") as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => button("Deny")!.click());
     await flush();
-    expect(seen.decisions).toEqual([]);
-    expect(seen.opened).toEqual(["entry-1"]);
+    expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "reject" }]);
   });
 
-  test("an approval that no longer waits shows no details of an earlier one", async () => {
-    await listed({
-      status: "approved",
-      fields: [{ path: "/to", label: "To", preview: "ola@example.com", truncated: false }],
+  test("details that couldn't be read are read again by themselves", async () => {
+    let reads = 0;
+    await listed(async () => {
+      reads += 1;
+      if (reads === 1) throw new Error("Unavailable");
+      return review("approval-1", email("kari@example.com"));
     });
-    expect(text()).not.toContain("ola@example.com");
+    expect(button("Approve")).toBeUndefined();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 3_100)));
+    await flush();
+    expect(text()).toContain("To: kari@example.com");
+    expect(button("Approve")).toBeDefined();
   });
 
   test("an account without the access opens the chat and keeps the approval", async () => {

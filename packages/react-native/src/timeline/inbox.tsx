@@ -10,8 +10,12 @@ import {
 import {
   accessNeededWording,
   approvalAccessMissing,
-  approvalRowSummary,
-  useListedApprovalReviews,
+  approvalRowState,
+  isTargetFact,
+  shortRecipients,
+  useListedApprovalOutcomes,
+  type ApprovalReachFact,
+  type ApprovalRowState,
 } from "@opengeni/react/approval-review-model";
 import type { InboxEntry } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -34,7 +38,7 @@ import { inboxRowMeta, inboxRowSpokenLabel, inboxRowWhen } from "./inbox-row-tex
 import { withAlpha } from "./primitives";
 import { SectionLabel } from "./session-list";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
-import { useOpenGeniText } from "@opengeni/react/messages";
+import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
 import { inboxEntryNeedsYou } from "@opengeni/sdk";
 import {
   isNeedsYouKind,
@@ -393,6 +397,74 @@ export interface NativeInboxListProps {
   onSwipeThreshold?: (() => void) | undefined;
 }
 
+/** What an approval's row adds to what a screen reader hears. */
+function approvalSpoken(t: OpenGeniText, state: ApprovalRowState | null): string[] {
+  if (!state) return [];
+  return [
+    ...state.facts.map((fact) => {
+      const { shown, more } = shortRecipients(fact.people ? fact.values : []);
+      const people = more > 0 ? [...shown, t("approvalRow.andMore", { more })] : shown;
+      return `${fact.label}: ${(fact.people ? people : fact.values).join(", ")}`;
+    }),
+    ...[state.consequence, state.note].flatMap((line) => (line ? [line.replace(/\.$/, "")] : [])),
+  ];
+}
+
+/** Who a waiting action reaches, what it warns of and why the row can't approve it. */
+function ApprovalFacts({ state }: { state: ApprovalRowState | null }) {
+  const theme = useNativeTimelineTheme();
+  if (!state || (state.facts.length === 0 && !state.consequence && !state.note)) return null;
+  const line = { ...fontStyle(theme), fontSize: 14, lineHeight: 20 };
+  return (
+    <View style={{ marginTop: 2, gap: 2 }}>
+      {state.facts.map((fact) => (
+        <ApprovalFact key={fact.path} fact={fact} />
+      ))}
+      {state.consequence ? (
+        <Text style={{ ...line, color: theme.colors.fg }}>{state.consequence}</Text>
+      ) : null}
+      {state.note ? (
+        <Text style={{ ...line, color: theme.colors["fg-muted"] }}>{state.note}</Text>
+      ) : null}
+    </View>
+  );
+}
+
+function ApprovalFact({ fact }: { fact: ApprovalReachFact }) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const [all, setAll] = useState(false);
+  const { shown, more } = shortRecipients(fact.values);
+  const short = fact.people && more > 0;
+  return (
+    <Text
+      style={{ ...fontStyle(theme), fontSize: 14, lineHeight: 20, color: c.fg }}
+      // Never clipped when it may list people.
+      {...(fact.people || isTargetFact(fact) ? {} : { numberOfLines: 3 })}
+    >
+      <Text style={{ color: c["fg-subtle"] }}>{fact.label}: </Text>
+      {(short && !all ? shown : fact.values).join(", ")}
+      {short ? (
+        <>
+          {" "}
+          <Text
+            accessibilityRole="button"
+            onPress={() => setAll(!all)}
+            style={{
+              ...fontStyle(theme, 500),
+              color: c["fg-muted"],
+              textDecorationLine: "underline",
+            }}
+          >
+            {all ? t("approvalRow.showLess") : t("approvalRow.andMore", { more })}
+          </Text>
+        </>
+      ) : null}
+    </Text>
+  );
+}
+
 /** The Inbox's sections and rows; the host supplies the screen around it. */
 export function NativeInboxList({
   client,
@@ -428,12 +500,12 @@ export function NativeInboxList({
         ),
     [items],
   );
-  const reviews = useListedApprovalReviews(client, approvals);
-  // A long action is read whole in its chat, one tap away.
-  const summary = (item: InboxEntry) => {
-    const review = item.kind === "approval" ? reviews[item.id] : undefined;
-    return review ? approvalRowSummary(t, review) : { lines: [], cut: false };
-  };
+  const outcomes = useListedApprovalOutcomes(client, approvals);
+  /** What a waiting action's row says and offers, by the web inbox's rule. */
+  const approvalState = (item: InboxEntry): ApprovalRowState | null =>
+    item.kind === "approval" && !item.serverQuestion
+      ? approvalRowState(outcomes[item.id], t)
+      : null;
   const awake = items.filter((item) => !snoozedNow(item, now));
   // Most important first: what waits on the person, then agents' notes, then replies.
   // A connection card the agent waits on needs the person, as an approval does.
@@ -504,10 +576,7 @@ export function NativeInboxList({
     }
   };
 
-  const decide = (item: InboxEntry, decision: "approve" | "reject") => {
-    // Never approved from a row that doesn't show all of it, or couldn't load it.
-    if (decision === "approve" && !item.serverQuestion && (!reviews[item.id] || summary(item).cut))
-      return open(item);
+  const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
       // Its account lacks the access: approving would use the decision up on a
       // call that is sure to fail. The chat can ask the provider first.
@@ -545,7 +614,6 @@ export function NativeInboxList({
             : t("native.timeline.inbox.approved"),
       );
     });
-  };
 
   const choose = (item: InboxEntry, choice: { id: string; label: string }) =>
     void run(item, `choice:${choice.id}`, async () => {
@@ -696,29 +764,42 @@ export function NativeInboxList({
         </>
       );
     }
-    if (item.kind === "approval") {
+    const approval = approvalState(item);
+    if (approval) {
+      const { approve, deny } = approval;
       return (
         <>
-          <Button
-            label={
-              pending === "reject"
-                ? t("native.timeline.inbox.denying")
-                : t("native.timeline.inbox.deny")
-            }
-            icon="x"
-            disabled={Boolean(pending)}
-            onPress={() => decide(item, "reject")}
-          />
-          <Button
-            label={
-              pending === "approve"
-                ? t("native.timeline.inbox.approving")
-                : t("native.timeline.inbox.approve")
-            }
-            icon="check"
-            disabled={Boolean(pending)}
-            onPress={() => decide(item, "approve")}
-          />
+          {deny ? (
+            <Button
+              label={
+                pending === "reject"
+                  ? t("native.timeline.inbox.denying")
+                  : t("native.timeline.inbox.deny")
+              }
+              icon="x"
+              disabled={Boolean(pending)}
+              onPress={() => decide(item, "reject")}
+            />
+          ) : null}
+          {approve === "offered" || approve === "loading" ? (
+            <Button
+              label={
+                pending === "approve"
+                  ? t("native.timeline.inbox.approving")
+                  : t("native.timeline.inbox.approve")
+              }
+              icon="check"
+              // Nobody approves an action before its row says what it does.
+              disabled={approve === "loading" || Boolean(pending)}
+              onPress={() => decide(item, "approve")}
+            />
+          ) : approve === "open-session" ? (
+            <Button
+              label={t("native.timeline.inbox.openSession")}
+              disabled={Boolean(pending)}
+              onPress={() => open(item)}
+            />
+          ) : null}
         </>
       );
     }
@@ -781,10 +862,7 @@ export function NativeInboxList({
             accessibilityRole="button"
             accessibilityLabel={[
               inboxRowSpokenLabel(t, item, meta(item), inboxRowWhen(t, item)),
-              ...summary(item).lines.map(({ label, value }) =>
-                label ? `${label}: ${value}` : value,
-              ),
-              ...(summary(item).cut ? [t("approvalSurface.readAllInChat")] : []),
+              ...approvalSpoken(t, approvalState(item)),
             ].join(". ")}
             accessibilityHint={t("native.timeline.inbox.opensTheSession")}
             accessibilityActions={[
@@ -902,38 +980,7 @@ export function NativeInboxList({
                   {notificationPlainText(item.body)}
                 </Text>
               ) : null}
-              {summary(item).lines.length > 0 ? (
-                <View style={{ marginTop: 2, gap: 2 }}>
-                  {summary(item).lines.map((line) => (
-                    <Text
-                      key={`${line.label}:${line.value}`}
-                      style={{
-                        ...fontStyle(theme),
-                        fontSize: 14,
-                        lineHeight: 20,
-                        color: c["fg-muted"],
-                      }}
-                    >
-                      {line.label ? (
-                        <Text style={{ color: c["fg-subtle"] }}>{line.label}: </Text>
-                      ) : null}
-                      {line.value}
-                    </Text>
-                  ))}
-                  {summary(item).cut ? (
-                    <Text
-                      style={{
-                        ...fontStyle(theme, 500),
-                        fontSize: 14,
-                        lineHeight: 20,
-                        color: c.fg,
-                      }}
-                    >
-                      {t("approvalSurface.readAllInChat")}
-                    </Text>
-                  ) : null}
-                </View>
-              ) : null}
+              <ApprovalFacts state={approvalState(item)} />
               {meta(item) ? (
                 <LabelText
                   style={{
