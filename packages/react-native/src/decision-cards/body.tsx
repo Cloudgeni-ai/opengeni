@@ -406,6 +406,8 @@ function Picture(props: {
     { id: picture.fileId, contentType: "image/*" },
   );
   const { url } = preview;
+  const maxHeight = props.maxHeight ?? PICTURE_MAX_HEIGHT;
+  const shape = aspect ?? PICTURE_ASPECT;
   useEffect(() => {
     if (url) onUrl(picture.fileId, url);
   }, [onUrl, picture.fileId, url]);
@@ -419,6 +421,8 @@ function Picture(props: {
         // The chosen picture's ring, drawn outside it without moving anything.
         margin: -4,
         padding: 2,
+        // A tall picture stops at its height, and the ring stays close to it.
+        maxWidth: maxHeight * shape + 8,
         borderRadius: 16,
         borderWidth: 2,
         borderColor: props.selected ? c.accent : "transparent",
@@ -428,8 +432,8 @@ function Picture(props: {
       <View
         style={{
           width: "100%",
-          maxHeight: props.maxHeight ?? PICTURE_MAX_HEIGHT,
-          aspectRatio: aspect ?? PICTURE_ASPECT,
+          maxHeight,
+          aspectRatio: shape,
           borderRadius: 12,
           borderWidth: 1,
           borderColor: c["border-strong"],

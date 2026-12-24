@@ -193,6 +193,8 @@ function Picture(props: {
   const lightbox = useLightbox();
   const button = useRef<HTMLButtonElement>(null);
   const [aspect, setAspect] = useState<number | null>(null);
+  const shape = aspect ?? PICTURE_ASPECT;
+  const maxHeight = props.maxHeight ?? "420px";
   const source = { client, workspaceId: card.workspaceId };
   const { failed, onError, url } = useStoredFilePreview(source, {
     id: picture.fileId,
@@ -219,12 +221,12 @@ function Picture(props: {
       onClick={() => {
         if (url) lightbox.open(url, picture.shows, button.current, picture.shows);
       }}
-      style={{ aspectRatio: aspect ?? PICTURE_ASPECT, maxHeight: props.maxHeight }}
+      // A tall picture stops at its height, and its frame stays close to it.
+      style={{ aspectRatio: shape, maxHeight, maxWidth: `calc(${maxHeight} * ${shape})` }}
       className={cn(
-        "relative grid max-h-[420px] w-full place-items-center overflow-hidden rounded-[12px] border border-og-border-strong bg-og-surface-2",
-        "transition-[border-color,box-shadow] duration-[120ms] enabled:cursor-zoom-in",
-        props.selected &&
-          "border-og-accent ring-2 ring-og-accent ring-offset-2 ring-offset-og-surface-1",
+        "relative grid w-full place-items-center overflow-hidden rounded-[12px] border border-og-border-strong bg-og-surface-2",
+        "transition-shadow duration-[120ms] enabled:cursor-zoom-in",
+        props.selected && "ring-2 ring-og-accent ring-offset-2 ring-offset-og-surface-1",
       )}
     >
       {url ? (

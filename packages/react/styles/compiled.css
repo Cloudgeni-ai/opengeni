@@ -1948,9 +1948,6 @@
 :where(.og-root).max-h-\[92dvh\],:where(.og-root) .max-h-\[92dvh\] {
     max-height: 92dvh;
   }
-:where(.og-root).max-h-\[420px\],:where(.og-root) .max-h-\[420px\] {
-    max-height: 420px;
-  }
 :where(.og-root).max-h-\[480px\],:where(.og-root) .max-h-\[480px\] {
     max-height: 480px;
   }
