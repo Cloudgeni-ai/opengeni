@@ -270,14 +270,21 @@ for (const posture of ["bypassrls", "nobypassrls"] as const)
       }, "Fails");
     }, 60_000);
 
-    test("doesn't wait for a vault or a connection in use, and changes nothing", async () => {
+    test("is refused as busy while a row it removes is in use, and changes nothing", async () => {
       await inOrganization(async (on, client) => {
         const mine = await linkMine(client, as(on));
         const empty = await organization();
-        for (const lock of ["vaults", "connections"] as const)
+        // The use of a secret locks its item, but not the vault; an old name, only itself.
+        await database.admin`insert into vault_item_name_aliases (vault_id, account_id, name_key, item_id)
+          select vault_id, account_id, 'old door', id from vault_items where vault_id = ${mine.vault}`;
+        for (const [lock, column, id] of [
+          ["connections", "id", mine.connection],
+          ["vaults", "id", mine.vault],
+          ["vault_items", "vault_id", mine.vault],
+          ["vault_item_name_aliases", "vault_id", mine.vault],
+        ] as const)
           await database.admin.begin(async (tx) => {
-            const id = lock === "vaults" ? mine.vault : mine.connection;
-            await tx`select 1 from ${tx(lock)} where id = ${id} for update`;
+            await tx`select 1 from ${tx(lock)} where ${tx(column)} = ${id} for update`;
             expect(await remove(client, on)).toEqual({ status: "live_sandboxes" });
             expect(await left(mine)).toEqual([kept]);
             // Another organization is not held up.
@@ -341,6 +348,7 @@ for (const posture of ["bypassrls", "nobypassrls"] as const)
           "opengeni.account_id": on.accountId,
           "opengeni.workspace_id": on.team,
           "opengeni.subject_id": on.owner.subject,
+          lock_timeout: "7s",
         };
         await client.db.transaction(async (tx) => {
           for (const [name, value] of Object.entries(scope))

@@ -30,6 +30,7 @@ DECLARE
   previous_access jsonb;
   owner text;
   other_workspace uuid;
+  previous_lock_timeout text;
   going_connections uuid[];
   going_vaults uuid[];
   going_authorities uuid[];
@@ -70,8 +71,10 @@ BEGIN
 
   -- What other workspaces of the account hold on the connections that go with
   -- this one. The connections are locked first, so nothing new can name them.
-  -- Nothing here waits: a sync or a turn may hold a row while it needs the
-  -- workspace row that this deletion holds.
+  -- A sync, a turn or the use of a secret may hold a row while it needs the
+  -- workspace row that this deletion holds. So the connections, vaults and items
+  -- are locked without waiting, and any other row removed here is waited for only
+  -- briefly: less than deadlock_timeout. Either way the deletion ends as busy.
   FOR owner IN
     SELECT DISTINCT connection.subject_id FROM connections connection
     WHERE connection.account_id = p_account_id AND connection.workspace_id = p_workspace_id
@@ -95,6 +98,10 @@ BEGIN
         AND vault.provider_connection_id = ANY (going_connections)
       ORDER BY vault.id FOR UPDATE NOWAIT
     ) going;
+    PERFORM 1 FROM vault_items item WHERE item.vault_id = ANY (going_vaults)
+    ORDER BY item.id FOR UPDATE NOWAIT;
+    previous_lock_timeout := pg_catalog.current_setting('lock_timeout');
+    PERFORM pg_catalog.set_config('lock_timeout', '100ms', true);
     DELETE FROM vaults vault WHERE vault.id = ANY (going_vaults);
     UPDATE organization_user_resource_authorities authority SET
       status = 'revoked', revoked_at = pg_catalog.clock_timestamp(),
@@ -111,6 +118,7 @@ BEGIN
       WHERE snapshot.account_id = p_account_id AND snapshot.workspace_id = other_workspace
         AND snapshot.connection_id = ANY (going_connections);
     END LOOP;
+    PERFORM pg_catalog.set_config('lock_timeout', previous_lock_timeout, true);
   END IF;
   PERFORM opengeni_private.retention_access_close_v1(previous_access);
   RETURN completed_rows;
