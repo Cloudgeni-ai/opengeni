@@ -258,6 +258,8 @@ async function whileHeld(
     await connection`commit`;
     return await Promise.all(pending);
   } finally {
+    // Ends the transaction if something above failed; otherwise it does nothing.
+    await connection`rollback`;
     connection.release();
   }
 }

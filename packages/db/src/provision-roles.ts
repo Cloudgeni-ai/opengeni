@@ -182,11 +182,13 @@ export async function provisionRoles(
         artifactOutboxDispatcherRole,
         artifactOutboxDispatcherPassword,
       );
-      await grantArtifactCapabilityRoleIfSchemaExists(
-        sql,
-        artifactOutboxDispatcherRole,
-        schema,
-        "outbox",
+      await retrySharedCatalogConflicts(() =>
+        grantArtifactCapabilityRoleIfSchemaExists(
+          sql,
+          artifactOutboxDispatcherRole,
+          schema,
+          "outbox",
+        ),
       );
       provisionedArtifactOutboxDispatcherRole = artifactOutboxDispatcherRole;
     }
@@ -199,11 +201,13 @@ export async function provisionRoles(
         artifactMaterializerRole,
         artifactMaterializerPassword,
       );
-      await grantArtifactCapabilityRoleIfSchemaExists(
-        sql,
-        artifactMaterializerRole,
-        schema,
-        "materializer",
+      await retrySharedCatalogConflicts(() =>
+        grantArtifactCapabilityRoleIfSchemaExists(
+          sql,
+          artifactMaterializerRole,
+          schema,
+          "materializer",
+        ),
       );
       provisionedArtifactMaterializerRole = artifactMaterializerRole;
     }
@@ -218,11 +222,13 @@ export async function provisionRoles(
 
     if (hostExportPassword) {
       await ensureLoginRole(sql, hostExportRole, hostExportPassword);
-      await grantHostExportRoleIfSchemaExists(sql, hostExportRole);
+      await retrySharedCatalogConflicts(() =>
+        grantHostExportRoleIfSchemaExists(sql, hostExportRole),
+      );
     }
 
     if (rlsStrategy === "force") {
-      await grantAppRoleIfSchemaExists(sql, appRole, schema);
+      await retrySharedCatalogConflicts(() => grantAppRoleIfSchemaExists(sql, appRole, schema));
     }
 
     return {
