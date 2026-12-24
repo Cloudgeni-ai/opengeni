@@ -234,10 +234,16 @@ describe("editable artifact Office import adapter", () => {
       code: "unsupported_content",
       reason: "The file is too large or complex. Split it into smaller files.",
     });
-    await expect(importWith(new IsolatedProcessStoppedError())).rejects.toMatchObject({
-      code: "interrupted",
-      reason: "The import stopped unexpectedly. Try again.",
-    });
+    const logged = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(importWith(new IsolatedProcessStoppedError())).rejects.toMatchObject({
+        code: "interrupted",
+        reason: "The import stopped unexpectedly. Try again.",
+      });
+      expect(logged).toHaveBeenCalledTimes(1);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   for (const [failing, answer] of [
@@ -273,6 +279,7 @@ describe("editable artifact Office import adapter", () => {
 
   for (const ending of ["the time limit", "a cancelled request"]) {
     test(`a file read that never ends gives its turn back after ${ending}`, async () => {
+      const logged = spyOn(console, "error").mockImplementation(() => undefined);
       const turns = new FairTurns(1);
       const reading = Promise.withResolvers<void>();
       const stalled = storage();
@@ -316,6 +323,8 @@ describe("editable artifact Office import adapter", () => {
               "The file could not be read in time. Try again.",
             ),
       );
+      expect(logged).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+      logged.mockRestore();
     });
   }
 
