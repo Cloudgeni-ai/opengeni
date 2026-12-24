@@ -1106,6 +1106,37 @@ async function materializeRunCredentialsUnscoped(
   );
 }
 
+const REMAINING_MARKER = "__OPENGENI_RUN_CREDENTIALS_REMAIN__";
+
+/**
+ * Whether any attempt's credential files, or an Azure CLI sign-in made with
+ * them, are in this session's folder. Read-only and without the pointer lock.
+ * A folder that can't be listed counts as holding some. The CLI wrappers and
+ * pointers hold no credential and don't count.
+ */
+export async function runCredentialFilesRemain(
+  session: RunCredentialCommandSession,
+  sessionId: string,
+  commandRunner?: RunCredentialCommandRunner,
+): Promise<boolean> {
+  const root = runCredentialRoot(sessionId);
+  const versions = shellQuote(`${root}/versions`);
+  const output = await runCredentialCommand(
+    session,
+    [
+      "remain=",
+      `if [ -d ${versions} ]; then`,
+      `  entries=$(ls -A -- ${versions} 2>/dev/null) || remain=1`,
+      '  [ -z "$entries" ] || remain=1',
+      "fi",
+      `[ ! -e ${shellQuote(azureCliConfigDirectory(root))} ] || remain=1`,
+      `[ -z "$remain" ] || printf '\\n%s\\n' ${REMAINING_MARKER}`,
+    ].join("\n"),
+    commandRunner,
+  );
+  return output.split(/\r?\n/u).includes(REMAINING_MARKER);
+}
+
 export async function clearRunCredentials(
   session: RunCredentialCommandSession,
   sessionId: string,

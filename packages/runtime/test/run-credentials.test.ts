@@ -13,6 +13,7 @@ import {
   materializeRunCredentials,
   normalizeRunCredentialsResolution,
   renewableRunCredentialMaterial,
+  runCredentialFilesRemain,
   runCredentialRoot,
   withRunCredentialEnvironment,
   withRunCredentialsSession,
@@ -391,6 +392,34 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       cmd: `printf '%s|%s' "\${AWS_ACCESS_KEY_ID-unset}" "\${KUBECONFIG-unset}"`,
     });
     expect(cleared.stdout).toBe("unset|unset");
+  });
+
+  test("tells whether an attempt's files or an Azure CLI sign-in remain", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const remain = async () => await runCredentialFilesRemain(session as never, sessionId);
+    expect(await remain()).toBe(false);
+
+    const attempt = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    const material = normalizeRunCredentialsResolution(resolution(), expected);
+    await materializeRunCredentials(session as never, material, attempt);
+    expect(await remain()).toBe(true);
+
+    // What an ordinary turn end leaves (empty folders, wrappers) isn't a credential.
+    await clearRunCredentialsForAttempt(session as never, attempt);
+    expect(await remain()).toBe(false);
+
+    // A write that stopped halfway leaves only a staged directory.
+    await session.exec({ cmd: `mkdir -p ${root}/versions/.stage-abandoned` });
+    expect(await remain()).toBe(true);
+    await clearRunCredentials(session as never, sessionId);
+    expect(await remain()).toBe(false);
+
+    await session.exec({ cmd: `mkdir -p ${root}/azure-cli` });
+    expect(await remain()).toBe(true);
+    await clearRunCredentials(session as never, sessionId);
+    expect(await remain()).toBe(false);
   });
 
   test("credentials load only from a directory that belongs to the command's user", () => {

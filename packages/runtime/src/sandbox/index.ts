@@ -369,6 +369,7 @@ export {
   materializeBackgroundRunCredentials,
   renewableRunCredentialMaterial,
   clearRunCredentials,
+  runCredentialFilesRemain,
   clearRunCredentialsForAttempt,
   withRunCredentialEnvironment,
   withRunCredentialsSession,

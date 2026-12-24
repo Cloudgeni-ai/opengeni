@@ -3263,7 +3263,9 @@ as bounded model context and reconnect UI. Only the first actual sandbox
 operation enters the existing single-flight provisioner, writes that exact
 resolved material to the lease before the waiting operation, and starts renewal.
 A model-only turn therefore owns no credential write, renewal, lease, box, or
-exact-generation cleanup work. Signed file resources are eager only on the exact
+exact-generation cleanup work. A turn without credentials checks, at that same first
+sandbox operation, for files an earlier turn could not remove, and removes them
+before setup and commands ([credentials](credentials.md)). Signed file resources are eager only on the exact
 turn that attached them; historical attachment ids do not cause sandbox work.
 Active model-history images are independently read from object storage. This-turn generated-video files may still copy onto the
 box before dispatch; a copy miss is deferred like generated images (the

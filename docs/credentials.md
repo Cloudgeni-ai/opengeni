@@ -351,7 +351,7 @@ are left before their token expires (an `expires-at` file next to them holds
 that time; the box's clock decides), and hands them over again at its own turn
 end. A later turn whose selection has no usable Azure or GCP
 identity (for example the agent switched to a paused one) removes them when it
-sets up the box: a chat holds one identity per cloud at a time, and a command
+sets up the box, even while a command still runs: a chat holds one identity per cloud at a time, and a command
 never switches to another. Nothing on the box is written or removed while it is
 being captured or rotated. Each write or removal holds the box's lease row
 shared (`withSandboxLeaseWriteFence`), so a capture or rotation can't start
@@ -373,6 +373,24 @@ longer refresh its Azure or GCP sign-in. Do cloud work that needs the identity
 inside the turn.
 AWS keys are not renewed after the turn: a background process keeps the keys it
 started with until they expire.
+
+A turn removes its own credential files when it ends. If that fails, because
+the sandbox did not answer or the worker was lost, the chat's next turn
+removes them: a turn with credentials with its first write, and a turn without
+credentials the first time it uses the sandbox, before sandbox setup and any
+other command (`earlier-run-credentials.ts` in
+`apps/worker/src/activities/agent-turn/`). That turn sends one read-only
+command to look for files and writes only when it finds some; a turn that uses
+no sandbox starts none for this. When files are there and can't be removed, or
+the sandbox doesn't answer the check, the turn's sandbox setup fails instead of
+running commands next to them. Limits that remain:
+
+- The files stay while a background command of the same chat runs on that box,
+  because the command may be using them.
+- Chats that share a sandbox clean up only their own files.
+- Files in a sandbox that no turn uses again stay until the sandbox goes.
+- With `OPENGENI_SANDBOX_OWNERSHIP_ENABLED=false`, a turn without credentials
+  does not check for files from an earlier turn.
 
 ### AWS
 
