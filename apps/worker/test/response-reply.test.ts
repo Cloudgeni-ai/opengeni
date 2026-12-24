@@ -79,8 +79,25 @@ test("a new response starts empty", () => {
   const read = new ResponseReply();
   read.add(event("message_output_item", message("Looking.")), null);
   read.clear();
-  read.add(event("tool_call_item", call("a")), { callId: "a" });
+  read.add(event("tool_call_item", call("a")), { callType: "function_call", callId: "a" });
   expect(read.around({ callType: "function_call", callId: "a" })).toEqual([]);
+});
+
+test("each item tells which earlier call's receipt it changes", () => {
+  const read = new ResponseReply();
+  const add = (item: unknown) =>
+    read.add(item, pendingToolCallFromSdkEvent(item as never))?.callId ?? null;
+  expect(add(event("message_output_item", message("Looking.")))).toBe(null);
+  expect(add(event("tool_call_item", call("a")))).toBe(null);
+  expect(add(event("tool_call_item", call("b")))).toBe(null);
+  expect(add(event("reasoning_item", reasoning))).toBe("b");
+  // The reasoning goes with a call that has no receipt.
+  expect(add(event("tool_call_item", { type: "hosted_tool_call", name: "mcp" }))).toBe("b");
+  expect(add(event("tool_call_output_item", { type: "function_call_result" }))).toBe(null);
+  expect(add(event("message_output_item", message("And there.")))).toBe("b");
+  // What stood behind b now stands before c.
+  expect(add(event("tool_call_item", call("c")))).toBe("b");
+  expect(read.around({ callType: "function_call", callId: "b" })).toEqual([]);
 });
 
 // Ending a turn skips the reply items a checkpoint has already stored, and

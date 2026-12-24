@@ -564,6 +564,32 @@ export const SCENARIOS: readonly Scenario[] = [
           play: play(chat),
         }),
       },
+      {
+        // The search's result is read before the rest of the reply.
+        name: `${after} while a call beside a tool search runs`,
+        apis: every,
+        searchable: { file_a_report: () => "report filed" },
+        script: (chat, api) => ({
+          replies: [
+            {
+              text: ["Is there a tool for it?"],
+              calls: [
+                {
+                  id: "s1",
+                  name: "tool_search",
+                  args: { query: "file a report" },
+                  ...(api === "responses" ? { toolSearch: true as const } : {}),
+                },
+                { id: "c1", name: "step", then: "One more look." },
+                { id: "c2", name: "cut", then: "That is all." },
+              ],
+            },
+            { text: ["Picking up."] },
+          ],
+          tools: { step, cut: cut(chat) },
+          play: play(chat),
+        }),
+      },
     ];
   }),
   {

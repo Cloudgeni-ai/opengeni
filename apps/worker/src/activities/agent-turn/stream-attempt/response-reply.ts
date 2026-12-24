@@ -3,6 +3,7 @@ import { normalizeProtocolJsonValue } from "@opengeni/runtime";
 import { isReplyItem } from "../history-sink";
 
 type ReplyItem = Record<string, unknown>;
+type Call = { callType: string; callId: string };
 
 /**
  * One model response in the order it was written, until its tools have settled:
@@ -10,25 +11,30 @@ type ReplyItem = Record<string, unknown>;
  * `ReplyItemsAroundCall`).
  */
 export class ResponseReply {
-  private callIds: string[] = [];
+  private calls: Call[] = [];
   /** The items before each call, then those behind the last one. */
   private segments: ReplyItem[][] = [[]];
 
   clear(): void {
-    this.callIds = [];
+    this.calls = [];
     this.segments = [[]];
   }
 
-  /** Takes the next item of the response; anything else the SDK reports is skipped. */
-  add(event: unknown, call: { callId: string } | null): void {
+  /**
+   * Takes the next item of the response; anything else the SDK reports is
+   * skipped. Returns the earlier call for which `around` now differs, if any.
+   */
+  add(event: unknown, call: Call | null): Call | null {
+    const last = this.calls.at(-1) ?? null;
+    const segment = this.segments.at(-1)!;
     if (call) {
-      this.callIds.push(call.callId);
+      this.calls.push(call);
       this.segments.push([]);
-      return;
+      return segment.length > 0 ? last : null;
     }
     const { type, item } = event as { type?: unknown; item?: unknown };
-    if (type !== "run_item_stream_event") return;
-    const segment = this.segments.at(-1)!;
+    if (type !== "run_item_stream_event") return null;
+    const { length } = segment;
     if (isReplyItem(item)) {
       const { rawItem } = item as { rawItem: ReplyItem };
       segment.push(normalizeProtocolJsonValue(rawItem, '$["item"]["rawItem"]'));
@@ -37,13 +43,14 @@ export class ResponseReply {
       // the reasoning that led to it alone.
       while (segment.at(-1)?.type === "reasoning") segment.pop();
     }
+    return segment.length === length ? null : last;
   }
 
   /** What the call's receipt stores, from the items added so far. */
-  around(call: { callType: string; callId: string }): ReplyItemsAroundCall {
-    const at = this.callIds.indexOf(call.callId);
+  around(call: Call): ReplyItemsAroundCall {
+    const at = this.calls.findIndex(({ callId }) => callId === call.callId);
     if (at < 0) return [];
-    const isLast = at === this.callIds.length - 1;
+    const isLast = at === this.calls.length - 1;
     return replyItemsAroundCall(call, this.segments[at]!, isLast ? this.segments[at + 1]! : []);
   }
 }

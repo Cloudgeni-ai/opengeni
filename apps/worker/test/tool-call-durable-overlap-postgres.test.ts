@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tool, type ModelRequest, type StreamEvent } from "@openai/agents";
+import { tool, toolSearchTool, type ModelRequest, type StreamEvent } from "@openai/agents";
 import { ToolCallCommandNotStartedError } from "@opengeni/runtime";
 import { ModalCommandStartPreDispatchUnavailableError } from "../../../packages/runtime/src/sandbox/providers/modal-command-router-wire";
 import type postgres from "postgres";
@@ -313,6 +313,98 @@ test("a Codex subscription isn't held to the tier it reports", async () => {
     modelCalls: 2,
     executions: 1,
   });
+});
+
+test("a running call's receipt holds its reply, also what was read after it was stored", async () => {
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  const search = {
+    type: "tool_search_call",
+    id: "search",
+    status: "completed",
+    arguments: { query: "anything" },
+    providerData: { call_id: "search", execution: "client" },
+  } as const;
+  const scripted = new WireScriptedModel(
+    [
+      {
+        output: [
+          assistantMessage("Looking."),
+          functionCall("local_fixture", {}, "a"),
+          assistantMessage("Behind it."),
+        ],
+      },
+      { output: [functionCall("local_fixture", {}, "b")] },
+      {
+        // The search runs with the response, before any other call. Its result
+        // is read before the rest of the reply, and stores the receipts so far.
+        output: [
+          search,
+          functionCall("local_fixture", {}, "c"),
+          assistantMessage("Between."),
+          functionCall("local_fixture", {}, "d"),
+          assistantMessage("The end."),
+        ],
+      },
+      { output: [assistantMessage("Done.")] },
+    ],
+    "responses",
+  );
+  const receipts = async () => {
+    const rows = await sql<{ id: string; reply: Array<Record<string, any>> }[]>`
+      select call_id as id, tied_reasoning_items as reply from session_pending_tool_calls
+      where session_id = ${session.id} order by call_id`;
+    return rows.map(({ id, reply }) => [
+      id,
+      ...reply.map((item) => item.content?.[0].text ?? `at ${item.callId}`),
+    ]);
+  };
+  const whileRunning: Record<string, unknown> = {};
+  const runtime = scriptedRuntime(scripted, async (callId) => {
+    let held = await receipts();
+    // The last text can be read just after its call started.
+    const complete = () => callId !== "d" || held.flat().includes("The end.");
+    for (let wait = 0; !complete() && wait < 200; wait++) {
+      await Bun.sleep(50);
+      held = await receipts();
+    }
+    whileRunning[callId] = held;
+    return "ran";
+  });
+  const build = runtime.buildAgent;
+  runtime.buildAgent = (...args) => {
+    const agent = build(...args);
+    agent.tools.push(toolSearchTool({ execution: "client", execute: async () => [] }) as never);
+    return agent;
+  };
+  const settings = testSettings({
+    databaseUrl: shared.appUrl,
+    openaiModel: "scripted-model",
+    sandboxBackend: "none",
+  });
+  const { status } = await createActivityTestHarness({
+    settings,
+    db: app.db,
+    bus: new MemoryEventBus(),
+    runtime,
+    observability: recordingObservability(settings).observability,
+  }).runAgentTurn({
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  expect(status).toBe("idle");
+  expect(whileRunning).toEqual({
+    a: [["a", "Looking.", "at a", "Behind it."]],
+    b: [["b"]],
+    c: expect.anything(),
+    d: [["c"], ["d", "Between.", "at d", "The end."], ["search"]],
+  });
+  expect(await receipts()).toEqual([]);
 });
 
 test("a failed function batch keeps the completed peer when a command cannot start", async () => {

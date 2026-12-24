@@ -28,6 +28,7 @@ import {
   createSession,
   mutateSessionControlInTransaction,
   registerPendingSessionToolCall,
+  updatePendingSessionToolCallReply,
   recordPendingSessionToolCallResult,
   submitHumanPromptInTransaction,
   withWorkspaceSubjectSessionActivityRls,
@@ -762,6 +763,36 @@ describe("atomic tool receipt and timeline checkpoints", () => {
       expect(items[0]).toEqual(thought);
       const { status: _status, ...stored } = message("Looking.");
       expect(items[1]).toEqual(stored);
+    });
+
+    test("is kept whatever characters it has, also what was read later", async () => {
+      const odd = (text: string) => message(`${text}\u0000\ud800`);
+      const { input, history, end } = await reply([{ callId: "a", before: [odd("Looking")] }]);
+      const earlier = (await history()).length;
+      expect(
+        await updatePendingSessionToolCallReply(client.db, {
+          ...input,
+          callId: "a",
+          replyItems: replyItemsAroundCall(
+            { callType: input.callType, callId: "a" },
+            [odd("Looking")],
+            [odd("Behind it")],
+          ),
+        }),
+      ).toEqual({ accepted: true });
+      expect((await end()).slice(earlier).map(shown)).toEqual([
+        "Looking\u0000\ud800",
+        "function_call a",
+        "Behind it\u0000\ud800",
+        "function_call_result a",
+      ]);
+      expect(
+        await updatePendingSessionToolCallReply(client.db, {
+          ...input,
+          callId: "a",
+          replyItems: [],
+        }),
+      ).toEqual({ accepted: false });
     });
 
     test("is not written twice when a checkpoint stored it first", async () => {

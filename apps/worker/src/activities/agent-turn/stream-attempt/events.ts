@@ -1,6 +1,10 @@
 import type { RunStreamEvent } from "@openai/agents-core";
 import type { RetainedArtifactMetadata } from "@opengeni/contracts";
-import { type SessionEventMutation, registerPendingSessionToolCall } from "@opengeni/db";
+import {
+  type SessionEventMutation,
+  registerPendingSessionToolCall,
+  updatePendingSessionToolCallReply,
+} from "@opengeni/db";
 import {
   type AgentToolMetricFamily,
   agentToolCallOutcome,
@@ -221,7 +225,23 @@ async function recordStreamEvent(
   const record = new StreamEventRecord(modelStream);
 
   const pendingToolCall = pendingToolCallFromSdkEvent(durableSdkEvent);
-  modelStream.reply.add(durableSdkEvent, pendingToolCall);
+  const earlierCall = modelStream.reply.add(durableSdkEvent, pendingToolCall);
+  if (earlierCall && !responseItems) {
+    // The result of a tool search that ran with the response came between, and
+    // the earlier call's receipt was stored before this item was read.
+    const stored = await updatePendingSessionToolCallReply(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: modelStream.run.activeTurnId,
+      executionGeneration: attempt.executionGeneration,
+      attemptId: input.attemptId,
+      callId: earlierCall.callId,
+      replyItems: modelStream.reply.around(earlierCall),
+    });
+    if (!stored.accepted)
+      throw new TurnAttemptFencedError("turn attempt ended while recording its reply");
+  }
 
   if (pendingToolCall) {
     startToolCall(record, pendingToolCall);

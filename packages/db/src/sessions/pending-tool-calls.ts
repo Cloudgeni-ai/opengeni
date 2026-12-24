@@ -229,6 +229,42 @@ export async function registerPendingSessionToolCall(
   return result;
 }
 
+/** Store what the model's reply holds around a registered call, read further since. */
+export async function updatePendingSessionToolCallReply(
+  db: Database,
+  input: Omit<PendingSessionToolCallInput, "callType" | "callItem" | "replyItems"> & {
+    replyItems: ReplyItemsAroundCall;
+  },
+): Promise<{ accepted: boolean }> {
+  return await retryRlsPersistence(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    { stage: "session_pending_tool_call_reply", correlationId: input.callId },
+    async (tx) => {
+      const fence = await lockTurnAttemptWriteFenceTx(tx, { ...input, rowProjection: "event" });
+      if (!fence.allowed) return { accepted: false };
+      await tx
+        .update(schema.sessionPendingToolCalls)
+        .set(
+          withLosslessContentWriteVersion(
+            { tiedReasoningItems: input.replyItems },
+            "tiedReasoningItems",
+            "tiedReasoningItemsCodecVersion",
+          ),
+        )
+        .where(
+          and(
+            eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),
+            eq(schema.sessionPendingToolCalls.sessionId, input.sessionId),
+            eq(schema.sessionPendingToolCalls.turnId, input.turnId),
+            eq(schema.sessionPendingToolCalls.callId, input.callId),
+          ),
+        );
+      return { accepted: true };
+    },
+  );
+}
+
 /** Record the raw SDK result without dropping the call receipt. */
 export async function recordPendingSessionToolCallResultInTransaction(
   tx: Database,
