@@ -28,6 +28,7 @@ import {
   getSessionMachineAccess,
   hasPendingSteerForTurn,
   transitionSessionVisibility,
+  updateOrganizationMember,
   initializeSessionStartAtomically,
   isSessionEventPersistenceError,
   issueSelfUserResourceGrant,
@@ -53,7 +54,7 @@ import {
   withRlsContext,
   type DbClient,
 } from "../src/index";
-import { deadlockCount, raceBehindRowLock } from "./helpers/lock-race";
+import { deadlockCount, raceBehindRowLock, waitForBlockedBackends } from "./helpers/lock-race";
 
 // This suite must exercise the production posture: a non-superuser migration
 // owner, FORCE RLS, a named schema, and the restricted runtime login.
@@ -1659,7 +1660,7 @@ describe("messages from other people on a personal machine", () => {
     const ownerFollowUp = await claimTurn(f.workspaceId, session.id);
     expect(ownerFollowUp.turn.id).toBe(followUp.turnId);
     const history = await shared.admin<Array<{ turn_id: string; item: string }>>`
-      select turn_id, item::text as item from session_history_items
+      select turn_id, item_ordered::text as item from session_history_items
       where session_id = ${session.id} and turn_id in ${shared.admin([
         message.turnId,
         steer.turnId,
@@ -2010,7 +2011,7 @@ describe("turning a personal machine off in a workspace", () => {
       subjectId,
     });
 
-  async function allowChat(f: Fixture, sessionId: string) {
+  async function allowChat(f: Fixture, sessionId: string, epochsAhead = 0) {
     const [chat] = await shared.admin`select authority_epoch, visibility from sessions
       where id = ${sessionId}`;
     return await issueSelfUserResourceGrant(client.db, {
@@ -2022,7 +2023,7 @@ describe("turning a personal machine off in a workspace", () => {
       mode: "session",
       context: chat!.visibility,
       sessionId,
-      expectedAuthorityEpoch: Number(chat!.authority_epoch),
+      expectedAuthorityEpoch: Number(chat!.authority_epoch) + epochsAhead,
       workspaceSharedAcknowledged: true,
     });
   }
@@ -2633,6 +2634,154 @@ describe("turning a personal machine off in a workspace", () => {
       if (running) expectTurnedOff(await refusal(use(f, session.id, running)));
       expect((await chatGrants(f)).map((each) => each.status)).toEqual(["revoked"]);
     }
+  }, 120_000);
+
+  for (const meeting of ["a message", "a turn's start"] as const) {
+    test(`allowing the chat never deadlocks with ${meeting}`, async () => {
+      for (const allowFirst of [true, false]) {
+        const f = await fixture();
+        const session = await chatOnOwnersMachine(f);
+        await turnOnHere(f, f.enrollmentId, "user_private");
+        if (meeting === "a turn's start") await submitAs(f, session.id, f.owner, "Build it");
+        const authorityId = await machineAuthorityId(f.enrollmentId);
+        const allow = () => allowChat(f, session.id);
+        let running: Attempt | null = null;
+        const other =
+          meeting === "a message"
+            ? () => submitAs(f, session.id, f.owner, "Build it")
+            : async () => {
+                running = await claim(f.workspaceId, session.id);
+              };
+        const before = await deadlockCount(shared.admin);
+        const sides = await raceBehindRowLock(shared.admin, {
+          hold: async (holder) =>
+            await holder`select 1 from organization_user_resource_authorities
+              where id = ${authorityId} for update`,
+          first: allowFirst ? allow : other,
+          second: allowFirst ? other : allow,
+        });
+        expect(sides).toMatchObject([{ ok: true }, { ok: true }]);
+        expect(await deadlockCount(shared.admin)).toBe(before);
+        if (meeting === "a turn's start") expect(running).not.toBeNull();
+        expect((await chatGrants(f)).map((each) => each.status)).toEqual(["active"]);
+      }
+    }, 120_000);
+  }
+
+  for (const kind of ["suspend", "offboard"] as const) {
+    test(`allowing the chat never deadlocks with its owner's ${kind}`, async () => {
+      for (const allowFirst of [true, false]) {
+        const f = await fixture();
+        const session = await chatOnOwnersMachine(f);
+        await turnOnHere(f, f.enrollmentId, "workspace_shared");
+        await shared.admin`update organization_memberships
+          set role = 'owner', authorization_revision = authorization_revision + 1
+          where account_id = ${f.accountId} and subject_id = ${f.member}`;
+        const [membership] = await shared.admin`select id, authorization_revision
+          from organization_memberships
+          where account_id = ${f.accountId} and subject_id = ${f.owner}`;
+        const allow = () => allowChat(f, session.id);
+        const remove = () =>
+          updateOrganizationMember(client.db, {
+            organizationId: f.accountId,
+            actorSubjectId: f.member,
+            operationId: crypto.randomUUID(),
+            membershipId: membership!.id,
+            transition: {
+              kind,
+              expectedAuthorizationRevision: Number(membership!.authorization_revision),
+              operationId: crypto.randomUUID(),
+            },
+          });
+        const before = await deadlockCount(shared.admin);
+        const sides = await raceBehindRowLock(shared.admin, {
+          hold: async (holder) =>
+            await holder`select 1 from organization_memberships
+              where id = ${membership!.id} for update`,
+          first: allowFirst ? allow : remove,
+          second: allowFirst ? remove : allow,
+        });
+        expect(await deadlockCount(shared.admin)).toBe(before);
+        const [allowed, removed] = allowFirst ? sides : [sides[1], sides[0]];
+        expect(removed).toMatchObject({ ok: true });
+        expect(allowed).toMatchObject(allowFirst ? { ok: true } : { ok: false, state: "42501" });
+        expect((await chatGrants(f)).filter((each) => each.status === "active")).toEqual([]);
+      }
+    }, 120_000);
+  }
+
+  test("allowing the chat locks the workspace, its owner, the chat and then the machine", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    const authorityId = await machineAuthorityId(f.enrollmentId);
+    const order = [
+      (tx: postgres.TransactionSql) =>
+        tx`select 1 from workspaces where id = ${f.workspaceId} for update nowait`,
+      (tx: postgres.TransactionSql) =>
+        tx`select 1 from organization_memberships
+          where account_id = ${f.accountId} and subject_id = ${f.owner} for update nowait`,
+      (tx: postgres.TransactionSql) =>
+        tx`select 1 from sessions where id = ${session.id} for update nowait`,
+      (tx: postgres.TransactionSql) =>
+        tx`select 1 from organization_user_resource_authorities
+          where id = ${authorityId} for update nowait`,
+    ];
+    for (const [held, hold] of order.entries()) {
+      const outcome = await shared.admin.begin(async (holder) => {
+        expect(await hold(holder)).toHaveLength(1);
+        const allowed = allowChat(f, session.id);
+        // Reported below; a failed probe must not leave it unhandled.
+        allowed.catch(() => undefined);
+        await waitForBlockedBackends(shared.admin, 1);
+        const taken: boolean[] = [];
+        for (const lock of order) {
+          taken.push(
+            await shared.admin
+              .begin(async (probe) => void (await lock(probe)))
+              .then(
+                () => false,
+                (error: unknown) => {
+                  if (nestedPostgresSqlState(error) !== "55P03") throw error;
+                  return true;
+                },
+              ),
+          );
+        }
+        // Wrapped: returning the promise itself would wait for it here.
+        return { allowed, taken };
+      });
+      // What comes before the held row is locked, what comes after it is free.
+      expect(outcome.taken).toEqual(order.map((_, index) => index <= held));
+      await outcome.allowed;
+    }
+  }, 120_000);
+
+  test("a chat made private while its machine is being allowed gets no permission", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    const [hidden, allowed] = await raceBehindRowLock(shared.admin, {
+      hold: async (holder) =>
+        await holder`select 1 from sessions where id = ${session.id} for update`,
+      first: () => makeVisible(f, session.id, "user_private"),
+      second: () => allowChat(f, session.id),
+    });
+    expect(hidden).toMatchObject({ ok: true });
+    expect(allowed).toMatchObject({ ok: false, state: "42501" });
+    expect(await chatGrants(f)).toEqual([]);
+  }, 120_000);
+
+  test("allowing a cancelled chat, or one whose access changed since, is refused", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    const refused = async (work: Promise<unknown>) => {
+      const error = await refusal(work);
+      expect(nestedPostgresSqlState(error)).toBe("42501");
+      expect(nestedPostgresMessage(error)).toBe("target session not found or access denied");
+    };
+    await refused(allowChat(f, session.id, 1));
+    await shared.admin`update sessions set status = 'cancelled' where id = ${session.id}`;
+    await refused(allowChat(f, session.id));
+    expect(await chatGrants(f)).toEqual([]);
   }, 120_000);
 
   test("counts the chats it stops: allowed, running on it, and not archived or other people's", async () => {

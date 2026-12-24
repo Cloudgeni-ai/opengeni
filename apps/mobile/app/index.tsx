@@ -1,4 +1,4 @@
-import { compactModelPill } from "@opengeni/react/model-policy";
+import { coerceReasoningEffortForModel, compactModelPill } from "@opengeni/react/model-policy";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { newConversationErrorMessage } from "@opengeni/react/session";
@@ -267,10 +267,17 @@ function Home() {
     null;
   const ownPick = picked.workspaceId === workspaceId ? picked : null;
   const model = ownPick?.model ?? fallbackModel;
-  const effort =
+  const chosenEffort =
     ownPick?.effort ??
     (preset && preset.model === model ? preset.reasoningEffort : null) ??
     ((config?.defaultReasoningEffort ?? null) as ReasoningEffort | null);
+  // The deployment's effort may belong to another model, and the API refuses
+  // one this model does not offer.
+  const modelRow = catalog.rows.find((row) => row.id === model);
+  const effort =
+    chosenEffort && modelRow
+      ? coerceReasoningEffortForModel(modelRow.catalog, chosenEffort)
+      : chosenEffort;
   const latencyMode = ownPick?.latencyMode ?? "standard";
   // One choice reports model, effort and latency in a row: each patch builds
   // on the previous one, or a later patch would restore the old model.

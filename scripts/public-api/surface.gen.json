@@ -49728,6 +49728,10 @@
       "ResizeHandle": "value",
       "ResizeHandleProps": "type"
     },
+    "@opengeni/react/ui/retry-button": {
+      "RetryButton": "value",
+      "RetryLink": "value"
+    },
     "@opengeni/react/ui/review-changes": {
       "ReviewChange": "type",
       "ReviewChanges": "value"

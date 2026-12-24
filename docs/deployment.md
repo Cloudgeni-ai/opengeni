@@ -137,11 +137,11 @@ No rows means there is nothing to do. Otherwise, by `status`:
 - `revoked`: no command reaches these chats. Don't give the owner `BYPASSRLS`;
   report the result to the maintainers.
 
-## Deletion after the retention period (2124, 2125)
+## Deletion after the retention period (2124, 2125, 2171)
 
-Both migrations are rolling and need no configuration. `2124` builds an index
-concurrently; `2125` replaces the retention routines. The previous release can
-run the sweep on the new schema.
+The migrations are rolling and need no configuration. `2124` builds an index
+concurrently; `2125` and `2171` replace the retention routines. The previous
+release can run the sweep on the new schema.
 
 Before 2125, `bun run db:sweep-organization-retention` could report a deletion
 as completed and leave rows and stored files behind, mainly when the database
@@ -167,6 +167,12 @@ select member.account_id, member.id as membership_id, workspace.id as personal_w
        and (files.private_owner_subject_ids is null
          or files.private_owner_subject_ids <@ array[member.subject_id])
      having count(*) > 0
+     union all
+     select 'onlyMeFilesElsewhere', count(*) from files
+     where files.account_id = member.account_id
+       and files.workspace_id is distinct from workspace.id
+       and files.private_owner_subject_ids = array[member.subject_id]
+     having count(*) > 0
    ) counted) as left_behind
 from organization_user_retention_deletions deletion
 join organization_memberships member
@@ -182,7 +188,11 @@ where deletion.state = 'completed';
 rollback;
 ```
 
-`left_behind` is empty when no rows are left. For stored files, list these
+`left_behind` is empty when no rows are left. A deletion completed before 2171
+left `knowledge`, `skills`, `instructions` and `learningSettings`: what only the
+member could read, which nobody else can open. `onlyMeFilesElsewhere` are the
+member's Only me files outside their Personal workspace. Later deletions keep
+only those that a chat or something else still uses. For stored files, list these
 prefixes in the configured bucket for each `personal_workspace_id`; all of them
 should be empty:
 
@@ -1287,7 +1297,34 @@ replicas in the load balancer while Postgres answers. Watch the API pool for tha
 saturation instead: `opengeni_database_pool_transaction_admission_seconds{pool="api"}`
 is how long an API transaction waited for a runtime connection, and
 `opengeni_database_pool_transactions_waiting{pool="api"}` is how many are
-waiting now, which keeps reporting a pool that admits nothing at all.
+waiting now. `/metrics` reads the automation counts through the same pool, so
+once that read has to queue too, the scrape itself times out.
+
+A readiness connection can also stop answering without closing, when a firewall
+drops its flow or a proxy freezes. The API and the workers replace it: the
+probe that times out fails, and the next one checks Postgres on a new
+connection. The first replacement is immediate. Later ones are at least 30
+seconds apart, doubling to 5 minutes until the stuck check passes, so a slow
+Postgres is not given ever more connections and queries. A pod has one
+readiness connection, and for a few seconds around a replacement up to three
+(the old one, its cancel request and the new one).
+
+The API's runtime connections may have died the same way. After a replacement
+an API pod is therefore ready again only once its runtime pool has started a
+transaction or answered `select 1`, or once the replaced connection answers
+after all. Until then a probe may ask it again after 8 seconds, then after twice
+as long each time; after one answer it asks nothing more. The pod keeps the
+replaced connection until then, so it can have up to four. A pod whose runtime
+pool is full and entirely silent stays out of the load balancer, unless the
+replaced readiness connection ends first, and needs a restart if it stays
+silent: liveness doesn't check Postgres, so nothing restarts it.
+
+One answer is enough, so a pod comes back if some runtime connections still work
+or the pool has room to open a new one. Requests that reach a silent connection
+hang. If the working connections can't carry the load, requests queue while the
+pod stays ready: `opengeni_database_pool_transactions_waiting{pool="api"}`
+climbs, then the pod's `/metrics` scrapes time out. Restart a pod that stays
+ready like that.
 
 After the machine reboots, every service starts at once, and the API and
 workers listen only once Postgres, NATS and Temporal answer. The chart gives
@@ -6101,7 +6138,10 @@ on the open connection. This covers every agent, and every viewer whose token sa
 its client renews. An agent presents each replaced credential, and a current web
 client renews about halfway to the expiry through the API, which runs the same
 access check as opening a stream. Any rollout order works. An agent without
-in-connection renewal is disconnected at expiry and connects again. A viewer
+in-connection renewal is disconnected after expiry and connects again. A machine's
+renewal can wait behind output that a slow viewer holds up, so the relay first reads
+what the machine sent earlier: it ends the connection once the machine's socket has had
+nothing to read for a second, and at the latest five minutes after the expiry. A viewer
 whose client or API predates renewal keeps its connection beyond the expiry.
 `opengeni_relay_expired_disconnects_total` counts the connections that ended this
 way.

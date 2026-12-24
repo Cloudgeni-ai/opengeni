@@ -29,6 +29,8 @@ export type LocalMcpBridgeDescriptor = Readonly<{
   destinations: readonly LocalMcpBridgeDestination[];
 }>;
 
+export type LocalMcpBridgeMissingAccess = "can_allow" | "fixed";
+
 export interface LocalMcpBridgeServer extends MCPServer {
   readonly bridge: LocalMcpBridgeDescriptor;
   /** Read-only provider facts for an exact pending action; never grants approval. */
@@ -42,6 +44,13 @@ export interface LocalMcpBridgeServer extends MCPServer {
    * itself, so its listed annotations are Opengeni's rather than the remote's.
    */
   definesTool?: (toolName: string) => boolean;
+  /**
+   * Whether the account, by the grants last read for it, lacks access this
+   * tool needs: `can_allow` when the person can still give it, `fixed` when
+   * the account's access can't be extended. Undefined when nothing is known to
+   * be missing. Never contacts the provider; the bridge still decides each call.
+   */
+  missingToolAccess?: (toolName: string) => LocalMcpBridgeMissingAccess | undefined;
   /**
    * Optional model-visible copy of one exact result of a freshly executed call.
    * Only the model caller receives the returned value; Codemode and the spill

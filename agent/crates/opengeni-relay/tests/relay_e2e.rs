@@ -1008,6 +1008,37 @@ async fn a_terminal_viewer_that_stopped_reading_does_not_hold_the_producer() {
     }
 }
 
+/// The relay closes the socket itself: the viewer reads nothing here, and only a closed
+/// socket makes its own messages fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_relay_closes_the_socket_of_a_viewer_that_stopped_reading() {
+    let (base, _shutdown, metrics) = start_relay(unmetered).await;
+    let producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    let _producer = tokio::time::timeout(Duration::from_secs(60), produce_bulk(producer))
+        .await
+        .expect("the producer continues")
+        .unwrap();
+    assert!(metrics
+        .render_prometheus()
+        .contains("opengeni_relay_stalled_disconnects_total 1"));
+    let closed = async {
+        while viewer
+            .socket
+            .send(WsMessage::Ping(Vec::new()))
+            .await
+            .is_ok()
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), closed)
+        .await
+        .expect("the relay closed the socket");
+}
+
 /// A plain TCP hop in front of `base`, as a proxy is. Its buffers hold megabytes that
 /// the relay cannot see.
 async fn hop(base: &str) -> String {
@@ -1856,6 +1887,130 @@ async fn renewals_reach_the_owning_replica() {
     let (owner, _owner_shutdown, metrics) = start_relay(advertise).await;
     let (edge, _edge_shutdown, _) = start_relay(advertise).await;
     assert_renewals_are_invisible(&edge, &owner, &metrics, true).await;
+}
+
+fn expired_disconnects(metrics: &RelayMetrics, count: u64) -> bool {
+    metrics.render_prometheus().contains(&format!(
+        "opengeni_relay_expired_disconnects_total {count}\n"
+    ))
+}
+
+/// A machine whose token ends in two seconds, and the credential that replaces it.
+async fn producer_until_soon(base: &str) -> (RelayChannel, opengeni_agent_stream::RelayCredential) {
+    let mut config = producer_config(base, PTY_PORT);
+    let credential = opengeni_agent_stream::RelayCredential::fixed(
+        base.to_string(),
+        agent_token_until(in_seconds(2)),
+    );
+    config.credential = credential.clone();
+    (RelayChannel::register(config).await.unwrap(), credential)
+}
+
+/// The machine's next token is there in time, but its output is held up by a viewer
+/// that reads nothing until the first token has expired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_waiting_behind_output_keeps_the_machine_connected() {
+    let (base, _shutdown, metrics) = start_relay(|c| {
+        unmetered(c);
+        c.stall_timeout_secs = 60;
+    })
+    .await;
+    let (producer, credential) = producer_until_soon(&base).await;
+    let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    // Quiet for a while first: the relay must notice that there is output again.
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    let mut bulk = produce_bulk(producer);
+    // The next token arrives once the sockets are full.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    credential.set(opengeni_agent_stream::RelayEndpoint {
+        url: base.clone(),
+        token: agent_token(),
+        expires_at_ms: None,
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), &mut bulk)
+            .await
+            .is_err(),
+        "the producer waits for the viewer"
+    );
+    for expected in 0..BULK_FRAMES {
+        let frame = tokio::time::timeout(Duration::from_secs(20), viewer.recv_frame())
+            .await
+            .expect("every frame arrives")
+            .unwrap();
+        assert_eq!(frame.seq, expected);
+    }
+    // Quiet again, it stays on the renewed token.
+    let mut producer = bulk.await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), producer.recv())
+            .await
+            .is_err()
+    );
+    assert!(expired_disconnects(&metrics, 0));
+}
+
+/// Without a renewal the connection ends once the earlier output has been read, also
+/// when the viewer has stopped reading for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_machine_ends_after_its_backlog_when_the_viewer_stopped_reading() {
+    let (base, _shutdown, metrics) = start_relay(|c| {
+        unmetered(c);
+        c.stall_timeout_secs = 4;
+    })
+    .await;
+    let (producer, _credential) = producer_until_soon(&base).await;
+    let (_viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    let mut bulk = produce_bulk(producer);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(3_500), &mut bulk)
+            .await
+            .is_err(),
+        "the producer waits for the viewer"
+    );
+    assert!(expired_disconnects(&metrics, 0), "output is still unread");
+    let _producer = tokio::time::timeout(Duration::from_secs(60), bulk)
+        .await
+        .expect("the relay read the rest")
+        .unwrap();
+    assert!(eventually(Duration::from_secs(10), || expired_disconnects(&metrics, 1)).await);
+}
+
+/// A machine that never stops sending does not outlive its token beyond the limit,
+/// whether its viewer reads or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_machine_that_keeps_sending_ends_at_the_limit() {
+    for viewer_reads in [true, false] {
+        let (base, _shutdown, metrics) = start_relay(|c| {
+            unmetered(c);
+            c.expired_backlog_limit = Duration::from_secs(3);
+        })
+        .await;
+        let (mut producer, _credential) = producer_until_soon(&base).await;
+        let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+        let reading = tokio::spawn(async move {
+            while viewer_reads && viewer.recv_frame().await.is_some() {}
+            std::future::pending::<()>().await;
+            drop(viewer);
+        });
+        let sending = tokio::spawn(async move {
+            let chunk = vec![b'x'; if viewer_reads { 64 } else { 8_192 }];
+            while producer.send_frame(chunk.clone().into()).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        assert!(expired_disconnects(&metrics, 0), "still sending");
+        assert!(
+            eventually(Duration::from_secs(10), || expired_disconnects(&metrics, 1)).await,
+            "ended at the limit (viewer reads: {viewer_reads})"
+        );
+        tokio::time::timeout(Duration::from_secs(10), sending)
+            .await
+            .expect("the machine sees its connection end")
+            .unwrap();
+        reading.abort();
+    }
 }
 
 /// Whether the relay has ended the viewer's connection before `by` (unix seconds).

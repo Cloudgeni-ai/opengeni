@@ -545,7 +545,7 @@ describe("standalone context compaction execution", () => {
         operationKey: crypto.randomUUID(),
       });
       const forked = await shared.admin<Array<{ item: Record<string, unknown> }>>`
-        select item from session_history_items
+        select item_ordered::jsonb as item from session_history_items
         where session_id = ${fork.sessionId} order by position`;
       expect(
         forked.map(({ item }) =>
