@@ -7,6 +7,7 @@ import {
   type ModelResponse,
   type StreamEvent,
 } from "@openai/agents";
+import { sql } from "drizzle-orm";
 import { CreateScheduledTaskRequest, type AccessGrant } from "@opengeni/contracts";
 import { createValidatedScheduledTask, eventMatchesTrigger } from "@opengeni/core";
 import {
@@ -18,6 +19,7 @@ import {
   createDb,
   createEventSource,
   createSession,
+  decideScheduledTaskRunSteerOutcomeInTransaction,
   eventOccurrenceProducerKey,
   getActiveSessionHistoryItemsPaged,
   getSession,
@@ -839,6 +841,67 @@ test("a run whose identity may no longer control the chat waits for the turn, an
   expect(await occurrenceStates(ctx)).toEqual(["pending"]);
   expect((await runTurn(ctx, runtime)).status).toBe("idle");
   expect(await occurrenceStates(ctx)).toEqual(["delivered"]);
+});
+
+/** What a dispatch of this run, first or repeated, decides about interrupting the chat. */
+const decided = async (ctx: Ctx, runId: string) =>
+  await withWorkspaceSessionActivityRls(app.db, ctx.workspaceId, async (db) =>
+    decideScheduledTaskRunSteerOutcomeInTransaction(db as unknown as Database, {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      runId,
+      sessionId: ctx.sessionId,
+    }),
+  );
+
+test("a repeated dispatch reads what was decided for the run, and never decides again", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  await fire(ctx, task.id);
+  const [run] = await runs(ctx, task.id);
+  expect(run).toMatchObject({ steerOutcome: "interrupts" });
+  await shared.admin`update workspace_memberships set permissions = '["workspace:read"]'::jsonb
+    where workspace_id = ${ctx.workspaceId} and subject_id = ${ctx.subjectId}`;
+  expect(await decided(ctx, run!.id)).toBe("interrupts");
+  expect((await runs(ctx, task.id))[0]).toMatchObject({ steerOutcome: "interrupts" });
+});
+
+test("a run waits while the chat works on another person's machine", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  await fire(ctx, task.id);
+  const [run] = await runs(ctx, task.id);
+  const useMachineOf = async (subjectId: string) =>
+    await shared.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`insert into organization_memberships
+        (account_id, subject_id, status, personal_workspace_id)
+        values (${ctx.accountId}, ${subjectId}, 'active', gen_random_uuid())
+        on conflict do nothing`;
+      const [enrollment] = await sql<Array<{ id: string }>>`
+        insert into enrollments
+          (account_id, workspace_id, pubkey, authority_scope, authority_id, owner_organization_membership_id)
+        select ${ctx.accountId}, ${ctx.workspaceId}, ${crypto.randomUUID()}, 'user', gen_random_uuid(), id from organization_memberships
+        where account_id = ${ctx.accountId} and subject_id = ${subjectId} returning id`;
+      const [machine] = await sql<Array<{ id: string }>>`
+        insert into sandboxes (account_id, workspace_id, kind, name, enrollment_id)
+        values (${ctx.accountId}, ${ctx.workspaceId}, 'selfhosted', 'Laptop', ${enrollment!.id})
+        returning id`;
+      await sql`update sessions set active_sandbox_id = ${machine!.id} where id = ${ctx.sessionId}`;
+      await sql`update scheduled_task_runs set steer_outcome = null where id = ${run!.id}`;
+    });
+  // The lookup of a machine's owner is granted to the runtime in a later release.
+  const [runtimeRole] = await app.db.execute<{ name: string }>(sql`select current_user as name`);
+  const lookup = "opengeni_private.session_machine_owner_subject_v1(uuid, uuid, uuid)";
+  await shared.admin.unsafe(`grant execute on function ${lookup} to "${runtimeRole!.name}"`);
+  try {
+    await useMachineOf(`user:colleague:${crypto.randomUUID()}`);
+    expect(await decided(ctx, run!.id)).toBe("waits_personal_machine");
+    await useMachineOf(ctx.subjectId);
+    expect(await decided(ctx, run!.id)).toBe("interrupts");
+  } finally {
+    await shared.admin.unsafe(`revoke execute on function ${lookup} from "${runtimeRole!.name}"`);
+  }
 });
 
 test("turning the option off stops a run that already waits from interrupting", async () => {

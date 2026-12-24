@@ -18,6 +18,7 @@ import {
   createOrganizationApiKey,
   createSession,
   getScheduledTask,
+  scheduledTaskMaySteerSession,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -225,6 +226,66 @@ for (const kind of ["workspace", "organization"] as const)
       status: 403,
     });
   });
+
+test("the identity the runs act as decides, with its limits and the state of its key", async () => {
+  const { grant } = await fixture();
+  const CONTROL: Permission[] = [...WITHOUT_CONTROL, "sessions:control"];
+  const may = async (
+    identity: {
+      ownerSubjectId?: string;
+      createdBySubjectId?: string;
+      creatorPermissions?: Permission[];
+    },
+    session: { visibility: string; ownerSubjectId: string | null } | null = null,
+  ) =>
+    await scheduledTaskMaySteerSession(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId!,
+      identity: {
+        ownerSubjectId: null,
+        createdBySubjectId: null,
+        creatorPermissions: null,
+        ...identity,
+      },
+      session,
+    });
+  const person = { ownerSubjectId: grant.subjectId };
+  const onlyMe = (ownerSubjectId: string) => ({ visibility: "user_private", ownerSubjectId });
+  expect(await may(person)).toBe(true);
+  expect(await may(person, onlyMe(grant.subjectId))).toBe(true);
+  expect(await may(person, onlyMe("user:colleague"))).toBe(false);
+  expect(await may({ creatorPermissions: CONTROL }, onlyMe(grant.subjectId))).toBe(false);
+  expect(await may({ ownerSubjectId: "user:stranger" })).toBe(false);
+
+  // What the creator could do is a limit, for a person's runs and for the workspace's.
+  for (const identity of [person, {}]) {
+    expect(await may({ ...identity, creatorPermissions: CONTROL })).toBe(true);
+    expect(await may({ ...identity, creatorPermissions: WITHOUT_CONTROL })).toBe(false);
+  }
+
+  const [elsewhere] = await shared.admin<Array<{ id: string }>>`
+    select id from workspaces where account_id = ${grant.accountId} and id <> ${grant.workspaceId!}`;
+  const key = async (change: { workspaceId?: string } = {}) => {
+    const { id } = await createApiKey(client.db, {
+      accountId: grant.accountId,
+      workspaceId: change.workspaceId ?? grant.workspaceId!,
+      name: "Integration",
+      prefix: crypto.randomUUID().slice(0, 12),
+      keyHash: crypto.randomUUID(),
+      permissions: CONTROL,
+    });
+    return { id, identity: { createdBySubjectId: `api_key:${id}` } };
+  };
+  const good = await key();
+  expect(await may(good.identity)).toBe(true);
+  await shared.admin`update api_keys set expires_at = now() - interval '1 minute' where id = ${good.id}`;
+  expect(await may(good.identity)).toBe(false);
+  await shared.admin`update api_keys set expires_at = now() + interval '1 hour' where id = ${good.id}`;
+  expect(await may(good.identity)).toBe(true);
+  await shared.admin`update api_keys set revoked_at = now() where id = ${good.id}`;
+  expect(await may(good.identity)).toBe(false);
+  expect(await may((await key({ workspaceId: elsewhere!.id })).identity)).toBe(false);
+});
 
 test("a flag an older release left on without steer reads as off, and stays off", async () => {
   const { grant, sessionId } = await fixture();
