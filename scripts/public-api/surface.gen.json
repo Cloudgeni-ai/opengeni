@@ -48763,6 +48763,7 @@
     },
     "@opengeni/react/testing/decision-cards": {
       "createDecisionCardsFixture": "value",
+      "DECISION_CARDS_FIXTURE_CHANGE": "value",
       "DECISION_CARDS_FIXTURE_SCENARIOS": "value",
       "DECISION_CARDS_FIXTURE_SUBJECT": "value",
       "DecisionCardsFixture": "type",
