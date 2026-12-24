@@ -16,12 +16,13 @@ import {
   scheduledRunsOf,
   scheduledTaskIdOf,
   type PinnedSessionLists,
+  type SessionListRow,
   type SessionProjectSection,
 } from "@opengeni/react/session-list-model";
 import type {
-  ChatSession as Session,
   SessionListPageOptions,
   SessionListTotals,
+  SessionProjectChatsResponse,
 } from "@opengeni/sdk";
 
 /** Chats one "Show more" adds to a project. */
@@ -57,7 +58,7 @@ export type ProjectPage = {
 /** How far a project was read, as kept between menus. */
 export type SavedProjectPage = { cursor: string | null; read: number; failed: boolean };
 
-export type ProjectChatSection = SessionProjectSection<Session> & {
+export type ProjectChatSection = SessionProjectSection<SessionListRow> & {
   /** Every chat in the project, loaded or not; undefined when the server doesn't say. */
   count: number | undefined;
   /** Shown rows that the section's own page lists (Default's page lists chats without a project). */
@@ -90,7 +91,7 @@ export function projectChatCounts(
  * chat.
  */
 export function newestPageFacts(page: {
-  sessions: readonly Session[];
+  sessions: readonly SessionListRow[];
   nextCursor: string | null;
   totals?: SessionListTotals | undefined;
   scheduledRuns?: "group" | undefined;
@@ -109,7 +110,7 @@ export function newestPageFacts(page: {
  * own page reads only chats without a project, so they hide nothing there.
  */
 export function projectChatSections(input: {
-  sessions: readonly Session[];
+  sessions: readonly SessionListRow[];
   projects: readonly { id: string; name: string }[];
   counts: ProjectChatCounts | null;
   complete: boolean;
@@ -159,6 +160,15 @@ export function projectMore(
     return section.hidden > 0 ? { reveal: Math.min(PROJECT_CHATS_STEP, section.hidden) } : null;
   if (page?.cursor === null && !page.failed) return null;
   return recentTruncated ? { reveal: undefined } : null;
+}
+
+/** Whether a project offers Retry: its Show more failed, or, before any, its newest chats did. */
+export function projectReadFailed(
+  key: string,
+  page: ProjectPage | undefined,
+  unread: ReadonlySet<string>,
+): boolean {
+  return page ? page.failed : unread.has(key);
 }
 
 /** A section as the menu shows it: its newest chats up to its window. */
@@ -248,7 +258,8 @@ export function projectChatsQuery(
   };
 }
 
-type ProjectRead = { sessions: Session[]; nextCursor: string | null };
+/** One project's chats as a read returned them; the cursor continues after the last. */
+export type ProjectRead = { sessions: SessionListRow[]; nextCursor: string | null };
 
 /**
  * A refresh's read of a project's newest `shown` chats, the rows it already
@@ -261,7 +272,7 @@ export async function readProjectWindow(
   shown: number,
 ): Promise<ProjectRead> {
   const wanted = Math.max(1, shown);
-  const sessions: Session[] = [];
+  const sessions: SessionListRow[] = [];
   let cursor: string | null = null;
   do {
     const page: ProjectRead = await list({
@@ -277,8 +288,66 @@ export async function readProjectWindow(
   return { sessions, nextCursor: cursor };
 }
 
+/** Projects one `listProjectChats` request answers for. */
+const PROJECTS_PER_REQUEST = 40;
+
+/** The client calls the menu reads projects with. */
+export type ProjectChatsClient = {
+  listSessionSummaryPage: (
+    workspaceId: string,
+    options: SessionListPageOptions,
+  ) => Promise<ProjectRead>;
+  listProjectChats: (
+    workspaceId: string,
+    options: { channelIds: readonly string[]; limit?: number; signal?: AbortSignal },
+  ) => Promise<SessionProjectChatsResponse>;
+};
+
+/**
+ * The newest few chats of several projects, in the order asked for; null for
+ * one that couldn't be read. Forty projects come in one request, so a failed
+ * one leaves the others' chats; a server that has none for it
+ * (`available: false`) is read project by project.
+ * Default (`null`) isn't a project there and has its own read.
+ */
+export async function readProjectPreviews(
+  client: ProjectChatsClient,
+  workspaceId: string,
+  channelIds: readonly (string | null)[],
+  signal?: AbortSignal,
+): Promise<(ProjectRead | null)[]> {
+  const readAlone = (channelId: string | null) =>
+    readProjectWindow(
+      (options) => client.listSessionSummaryPage(workspaceId, options),
+      channelId,
+      PROJECT_PREVIEW,
+    ).catch(() => null);
+  const projectIds = channelIds.filter((id) => id !== null);
+  // One failure isn't asked again project by project: Retry or the next refresh asks.
+  const requests: Promise<SessionProjectChatsResponse | null>[] = [];
+  for (let start = 0; start < projectIds.length; start += PROJECTS_PER_REQUEST)
+    requests.push(
+      client
+        .listProjectChats(workspaceId, {
+          channelIds: projectIds.slice(start, start + PROJECTS_PER_REQUEST),
+          limit: PROJECT_PREVIEW,
+          ...(signal ? { signal } : {}),
+        })
+        .catch(() => null),
+    );
+  return Promise.all(
+    channelIds.map(async (channelId) => {
+      if (channelId === null) return readAlone(null);
+      const read = await requests[Math.floor(projectIds.indexOf(channelId) / PROJECTS_PER_REQUEST)];
+      if (!read) return null;
+      if (!read.available) return readAlone(channelId);
+      return read.projects.find((project) => project.channelId === channelId.toLowerCase()) ?? null;
+    }),
+  );
+}
+
 /** The section a listed chat belongs to: its project, or Default for none or an unknown one. */
-export function projectKeyOf(session: Session, known: ReadonlySet<string>): string {
+export function projectKeyOf(session: SessionListRow, known: ReadonlySet<string>): string {
   return session.channelId && known.has(session.channelId) ? session.channelId : "default";
 }
 
@@ -333,16 +402,34 @@ export function readAfterShowMore(
   return cursor ? read + fetched : fetched;
 }
 
-type ReadPosition = { cursor: string | null | undefined; read: number };
+/** How far a project is read: the cursor after its `read` newest chats. */
+export type ReadPosition = { cursor: string | null | undefined; read: number };
+
+/**
+ * Where Show more goes on from after a refresh's preview of a project. Only
+ * while every chat it read is still listed: another menu's newer rows can have
+ * left one out, and reading on from here would then skip it.
+ */
+export function previewPosition(
+  preview: ProjectRead | undefined,
+  lists: PinnedSessionLists<SessionListRow>,
+): ReadPosition | undefined {
+  if (!preview) return undefined;
+  const listed = new Set([...lists.pinned, ...lists.sessions].map((row) => row.id));
+  return preview.sessions.every((row) => listed.has(row.id))
+    ? { cursor: preview.nextCursor, read: preview.sessions.length }
+    : undefined;
+}
 
 /**
  * Show more's next chats of a project, from `start`, handed to `apply` as
  * soon as they're read: from a cursor, the next step; otherwise (a first
- * Show more, or Retry once read to the end) the newest `listed` and a step
- * more, over as many pages as that takes. A refresh that reread the project
+ * Show more without a preview, or Retry once read to the end) the newest
+ * `listed` and a step more, over as many pages as that takes. A refresh that reread the project
  * meanwhile may end its window at another chat (a new one moved the rest
- * down): then this reads on from where the refresh ended (`latest`), so no
- * chat between the two is skipped. The check and `apply` run together.
+ * down): then this reads on from where the refresh ended (`latest`), or from
+ * the newest when it no longer says, so no chat between the two is skipped.
+ * The check and `apply` run together.
  *
  * Reaching the end asks for a `recheck`, a refresh with fresh counts: a
  * chat with new activity may have moved above the cursor, out of this read,
@@ -355,7 +442,7 @@ export async function readShowMore(
   start: ReadPosition,
   latest: () => ReadPosition | undefined,
   apply: (more: {
-    sessions: Session[];
+    sessions: SessionListRow[];
     cursor: string | null;
     read: number;
     recheck: boolean;
@@ -367,7 +454,7 @@ export async function readShowMore(
       ? await list(projectChatsQuery(channelId, listed, cursor))
       : await readProjectWindow(list, channelId, listed + PROJECT_CHATS_STEP);
     const now = latest();
-    if (cursor !== undefined && now?.cursor !== undefined && now.cursor !== cursor) {
+    if (cursor !== undefined && now !== undefined && now.cursor !== cursor) {
       ({ cursor, read } = now);
       // The refresh read it to its end just now: nothing to add or recheck.
       if (cursor === null) return apply({ sessions: [], cursor, read, recheck: false });
@@ -423,6 +510,22 @@ export function pagesToSave(
         failed: page.failed || rechecking.has(key),
       });
   return saved;
+}
+
+/**
+ * The pages after a refresh read a project's newest chats: a first Show more
+ * that failed before it is settled, so the project offers Show more again,
+ * not Retry. Projects read further, and reads still loading, stay.
+ */
+export function withPreviewRead(
+  pages: ReadonlyMap<string, ProjectPage>,
+  key: string,
+): ReadonlyMap<string, ProjectPage> {
+  const page = pages.get(key);
+  if (!page || page.cursor !== undefined || page.loading) return pages;
+  const next = new Map(pages);
+  next.delete(key);
+  return next;
 }
 
 /**
@@ -503,12 +606,12 @@ export function workspaceReads(menu: {
  */
 export function applyShowMore(
   key: string,
-  more: { sessions: Session[]; cursor: string | null; read: number; recheck: boolean },
+  more: { sessions: SessionListRow[]; cursor: string | null; read: number; recheck: boolean },
   menu: {
     rechecking: Set<string>;
     settle: (page: ProjectPage) => void;
     changeLists: (
-      update: (current: PinnedSessionLists<Session>) => PinnedSessionLists<Session>,
+      update: (current: PinnedSessionLists<SessionListRow>) => PinnedSessionLists<SessionListRow>,
     ) => void;
   },
 ): void {
@@ -524,11 +627,11 @@ export function applyShowMore(
  * only that project's, the newest page every project's.
  */
 export function withProjectChats(
-  lists: PinnedSessionLists<Session>,
-  rows: readonly Session[],
-): PinnedSessionLists<Session> {
+  lists: PinnedSessionLists<SessionListRow>,
+  rows: readonly SessionListRow[],
+): PinnedSessionLists<SessionListRow> {
   const pinned = new Set(lists.pinned.map((row) => row.id));
-  const incoming = new Map<string, Session>();
+  const incoming = new Map<string, SessionListRow>();
   for (const row of rows) if (!row.pinned && !pinned.has(row.id)) incoming.set(row.id, row);
   if (incoming.size === 0) return lists;
   const sessions = lists.sessions.map((row) => {
@@ -544,7 +647,7 @@ export function withProjectChats(
 }
 
 /** The row, counting the most runs any of its copies counts. */
-function withMostRuns(kept: Session, copies: readonly Session[]): Session {
+function withMostRuns(kept: SessionListRow, copies: readonly SessionListRow[]): SessionListRow {
   const runs = scheduledRunsOf(kept);
   if (!runs) return kept;
   let most = runs;
@@ -558,7 +661,7 @@ function withMostRuns(kept: Session, copies: readonly Session[]): Session {
       most = other;
     }
   }
-  return most === runs ? kept : ({ ...kept, scheduledRuns: most } as Session);
+  return most === runs ? kept : ({ ...kept, scheduledRuns: most } as SessionListRow);
 }
 
 /**
@@ -567,17 +670,17 @@ function withMostRuns(kept: Session, copies: readonly Session[]): Session {
  * the newer one stays, where the older one was listed, counting the most runs
  * any of them counted.
  */
-function oneRowPerAutomation(rows: readonly Session[]): Session[] {
-  const keyOf = (row: Session) => {
+function oneRowPerAutomation(rows: readonly SessionListRow[]): SessionListRow[] {
+  const keyOf = (row: SessionListRow) => {
     const task = scheduledRunsOf(row) ? scheduledTaskIdOf(row) : null;
     return task ? `${row.channelId ?? ""}:${task}` : null;
   };
-  const copies = new Map<string, Session[]>();
+  const copies = new Map<string, SessionListRow[]>();
   for (const row of rows) {
     const key = keyOf(row);
     if (key) copies.set(key, [...(copies.get(key) ?? []), row]);
   }
-  const newest = new Map<string, Session>();
+  const newest = new Map<string, SessionListRow>();
   for (const [key, all] of copies) {
     const kept = all.reduce((best, row) =>
       Date.parse(row.updatedAt) > Date.parse(best.updatedAt) ? row : best,
@@ -585,7 +688,7 @@ function oneRowPerAutomation(rows: readonly Session[]): Session[] {
     newest.set(key, withMostRuns(kept, all));
   }
   const placed = new Set<string>();
-  const result: Session[] = [];
+  const result: SessionListRow[] = [];
   for (const row of rows) {
     const key = keyOf(row);
     if (!key) result.push(row);

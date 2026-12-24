@@ -1,5 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test as bunTest } from "bun:test";
-import { quarantineTest } from "@opengeni/testing/quarantine";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import AxeBuilder from "@axe-core/playwright";
 import {
   appendSessionEventsAndUpdateSession,
@@ -39,9 +38,6 @@ import postgres from "postgres";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-// Tests listed in packages/testing/quarantine.json still run but do not fail the lane.
-const test = quarantineTest(bunTest, import.meta.path);
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const ownerHeaders = { "x-opengeni-subject": "sessionpin-owner" };
@@ -366,7 +362,13 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         };
         page.on("request", countRead);
         const started = performance.now();
-        await page.waitForTimeout(31_000);
+        const quietExpected =
+          process.env.OPENGENI_TEST_LIST_NOTIFICATIONS !== "0" &&
+          process.env.OPENGENI_TEST_LIST_HTTP2 === "1";
+        // Proving quiet takes the whole window; proving that polling goes on
+        // only takes until the first poll.
+        if (quietExpected) await page.waitForTimeout(31_000);
+        else await waitFor(() => listReads > 0, { timeoutMs: 31_000 });
         const idleReads = listReads;
         const idleSeconds = (performance.now() - started) / 1000;
         console.log(
@@ -381,12 +383,8 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
             ),
           }),
         );
-        if (
-          process.env.OPENGENI_TEST_LIST_NOTIFICATIONS === "0" ||
-          process.env.OPENGENI_TEST_LIST_HTTP2 !== "1"
-        )
-          expect(idleReads).toBeGreaterThan(0);
-        else expect(idleReads).toBe(0);
+        if (quietExpected) expect(idleReads).toBe(0);
+        else expect(idleReads).toBeGreaterThan(0);
         // Direct committed server edit: no local mutation callback or BroadcastChannel.
         const changedAt = performance.now();
         await updateSessionTitle(dbClient.db, {
@@ -2802,13 +2800,37 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
           url.pathname === `/v1/workspaces/${workspaceId}/sessions/${descendant.id}`
         );
       });
-      // Install both observers before the remote mutation. The ordinary 15s
-      // pin poll may otherwise reconcile between the mutation response and the
-      // explicit focus refresh, making a truthful point read invisible to the
-      // acceptance harness.
-      await setSessionPinThroughApi(page, apiBaseUrl, workspaceId, pinnedDescendant, false);
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await Promise.all([pinsOnlyRefresh, descendantPointRead]);
+      // The intermediary's child page also carries the new pin revision. If it
+      // reloads before the pins-only page answers, the rail rightly skips the
+      // point read this step is about, so hold it until the point read is seen.
+      const childPageReload = (url: URL) =>
+        url.pathname === `/v1/workspaces/${workspaceId}/sessions` &&
+        url.searchParams.get("parentSessionId") === intermediary.id;
+      let releaseChildReload!: () => void;
+      const childReloadReleased = new Promise<void>((resolve) => {
+        releaseChildReload = resolve;
+      });
+      const heldChildReloads: Promise<void>[] = [];
+      const holdChildReload = (route: Route) => {
+        const continued = childReloadReleased.then(() => route.continue());
+        heldChildReloads.push(continued);
+        return continued;
+      };
+      await page.route(childPageReload, holdChildReload);
+      try {
+        // Install both observers before the remote mutation. The ordinary 15s
+        // pin poll may otherwise reconcile between the mutation response and the
+        // explicit focus refresh, making a truthful point read invisible to the
+        // acceptance harness.
+        await setSessionPinThroughApi(page, apiBaseUrl, workspaceId, pinnedDescendant, false);
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await Promise.all([pinsOnlyRefresh, descendantPointRead]);
+      } finally {
+        releaseChildReload();
+        // Removing the route settles requests it still holds, so let them go first.
+        await Promise.all(heldChildReloads);
+        await page.unroute(childPageReload, holdChildReload);
+      }
       const topLevelPinnedDescendant = page.locator(
         `[role="list"][aria-label="Pinned sessions"] > [role="listitem"] > div > a[data-session-row="${descendant.id}"]`,
       );
@@ -4194,13 +4216,24 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       const site = header.getByRole("link", { name: /^Created through Launch tracker/ });
       await site.waitFor();
       const visibility = header.locator("[data-session-visibility]");
-      const reach = await page.evaluate(
-        ([backLink, first]) => ({
-          back: backLink!.getBoundingClientRect().right,
-          controlsLeft: first!.getBoundingClientRect().left,
-        }),
-        [await back.elementHandle(), await visibility.elementHandle()],
-      );
+      // A control the header replaces between the lookup and the measurement
+      // is detached and measures 0, so measure again until both are on screen.
+      const measureReach = async () =>
+        page.evaluate(
+          ([backLink, first]) =>
+            backLink!.isConnected && first!.isConnected
+              ? {
+                  back: backLink!.getBoundingClientRect().right,
+                  controlsLeft: first!.getBoundingClientRect().left,
+                }
+              : null,
+          [await back.elementHandle(), await visibility.elementHandle()],
+        );
+      let measured = await measureReach();
+      await waitFor(async () => (measured ??= await measureReach()) !== null, {
+        timeoutMs: 5_000,
+      });
+      const reach = measured!;
       // Each shape puts the breadcrumb where it says.
       if (shape.parent === "Site parent") {
         expect(reach.back).toBeLessThan(reach.controlsLeft);

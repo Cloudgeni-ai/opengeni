@@ -27,6 +27,8 @@ import {
   mutateSessionControlInTransaction,
   registerPendingSessionToolCall,
   recordPendingSessionToolCallResult,
+  replacePendingToolCallMcpInputRequest,
+  startPausedToolCall,
   submitHumanPromptInTransaction,
   withWorkspaceSubjectSessionActivityRls,
   mutateAndAppendSessionEventsForTurnAttempt,
@@ -1139,6 +1141,41 @@ describe("pending tool registration rollback retries", () => {
     expect(results.filter((result) => result.registered)).toHaveLength(1);
     expect(await receipts(input)).toHaveLength(1);
     expect(effects).toBe(1);
+  });
+
+  test("a paused call starts at most once for each answer it gets", async () => {
+    const { input } = await fixture();
+    await registerPendingSessionToolCall(client.db, input);
+    const start = async () => await startPausedToolCall(client.db, input);
+    const racing = await Promise.all([start(), start(), start()]);
+    expect(racing.filter((result) => result.started)).toHaveLength(1);
+    expect(racing.every((result) => result.accepted)).toBe(true);
+    expect(await start()).toEqual({ accepted: true, started: false });
+
+    // Another attempt than the running one writes nothing.
+    const stale = { ...input, attemptId: crypto.randomUUID() };
+    expect(await startPausedToolCall(client.db, stale)).toEqual({
+      accepted: false,
+      started: false,
+    });
+
+    // The server asked again, so the next answer is a new start.
+    expect(
+      await replacePendingToolCallMcpInputRequest(client.db, {
+        ...input,
+        mcpInputRequest: { server: "Files", round: 2, requests: [], requestState: "two" },
+      }),
+    ).toEqual({ accepted: true });
+    expect(await start()).toEqual({ accepted: true, started: true });
+    expect(await start()).toEqual({ accepted: true, started: false });
+
+    // A call whose result is stored is over.
+    await recordPendingSessionToolCallResult(client.db, {
+      ...input,
+      resultItem: { type: "function_call_result", callId: input.callId, output: "done" },
+      eventOutput: "done",
+    });
+    await expect(start()).rejects.toThrow("is no longer open");
   });
 
   test("the same call ID on successive turns in one session remains independent", async () => {
