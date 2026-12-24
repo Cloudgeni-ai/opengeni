@@ -516,6 +516,7 @@ describe("Runs as: The workspace", () => {
       member.grant,
       task.id,
       await update(task, { name: "AWS Dev Watch (team)" }),
+      null,
     );
     expect(renamed.name).toBe("AWS Dev Watch (team)");
     expect(renamed.ownerSubjectId).toBeNull();
@@ -530,6 +531,7 @@ describe("Runs as: The workspace", () => {
       await update(renamed, {
         agentConfig: { ...renamed.agentConfig, prompt: "Check the dev and test accounts" },
       }),
+      null,
     );
     expect(reworded.agentConfig.prompt).toBe("Check the dev and test accounts");
     expect(reworded.authorityRevision).toBeGreaterThan(renamed.authorityRevision);
@@ -551,6 +553,7 @@ describe("Runs as: The workspace", () => {
           agentConfig: { ...reworded.agentConfig, prompt: "Check every dev account" },
         }),
       }),
+      null,
     );
     for (const edited of [reworded, rewordedByCreator]) {
       const revision = {
@@ -613,6 +616,7 @@ describe("Runs as: The workspace", () => {
       member.grant,
       fuller.id,
       await update(fuller, { name: "Fuller (team)", status: "paused" }),
+      null,
     );
     expect(paused.status).toBe("paused");
     const resumed = await updateScheduledTaskForApi(
@@ -620,6 +624,7 @@ describe("Runs as: The workspace", () => {
       member.grant,
       fuller.id,
       await update(paused, { status: "active" }),
+      null,
     );
     expect(resumed.status).toBe("active");
     expect(resumed.agentConfig.prompt).toBe(fuller.agentConfig.prompt);
@@ -753,6 +758,7 @@ describe("Runs as: The workspace", () => {
           agentConfig: { ...current.agentConfig, prompt: "Check the staging account" },
         }),
       }),
+      null,
     );
     expect(byAgent.agentConfig.prompt).toBe("Check the staging account");
     expect(byAgent.ownerSubjectId).toBeNull();
@@ -853,6 +859,7 @@ describe("Runs as: The workspace", () => {
           toolsProvided: false,
           payload: UpdateScheduledTaskRequest.parse({ status }),
         }),
+        null,
       );
     const paused = await toggle(task, "paused");
     const resumed = await toggle(paused, "active");

@@ -28,8 +28,7 @@ import {
 } from "@opengeni/core";
 import {
   appSyncActionOf,
-  clearAppSyncKeys,
-  clearAppSyncSubscriptions,
+  clearAppSyncState,
   countAppSyncSubscriptions,
   createScheduledTask,
   eventSourceVisibleTo,
@@ -523,42 +522,46 @@ export async function updateAppSync(
     subjectId: grant.subjectId,
     value: { action: nextAction, events: patch.events },
   });
+  // People opted in to run one tool with one set of arguments into one
+  // collection; anything else needs their consent again.
+  const asksAgain =
+    !sameTool(connectorToolOf(action), connectorToolOf(nextAction)) ||
+    stableJson(action.arguments) !== stableJson(nextAction.arguments) ||
+    // Paging fills in arguments of its own on every call.
+    stableJson(action.paging ?? null) !== stableJson(nextAction.paging ?? null) ||
+    action.collection !== nextAction.collection ||
+    action.mode !== nextAction.mode;
+  // Keys this sync wrote name records in one place; written elsewhere they
+  // mean nothing, so removeMissing starts over.
+  const writesElsewhere =
+    syncTargetName(action) !== syncTargetName(nextAction) ||
+    stableJson(action.target ?? null) !== stableJson(nextAction.target ?? null) ||
+    action.key !== nextAction.key ||
+    action.mode !== nextAction.mode;
   const previous: ScheduledTaskRestoreState = { task };
   const updated = await deps.db.transaction(async (tx) => {
-    const next = await updateScheduledTask(tx, grant.workspaceId, task.id, {
-      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
-      ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
-      action: nextAction,
-    });
+    const next = await updateScheduledTask(
+      tx,
+      grant.workspaceId,
+      task.id,
+      {
+        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
+        action: nextAction,
+      },
+      previous,
+    );
     if (events) {
       const undo = await withScheduledTaskEventsUndo(tx, next, (scoped) =>
         writeScheduledTaskEvents(scoped, next, events),
       );
       if (undo) previous.events = undo;
     }
+    const cleared = await clearAppSyncState(tx, next, { optIns: asksAgain, keys: writesElsewhere });
+    if (cleared) previous.appSync = cleared;
     return next;
   });
-  // People opted in to run one tool with one set of arguments into one
-  // collection; anything else needs their consent again.
-  if (
-    !sameTool(connectorToolOf(action), connectorToolOf(nextAction)) ||
-    stableJson(action.arguments) !== stableJson(nextAction.arguments) ||
-    // Paging fills in arguments of its own on every call.
-    stableJson(action.paging ?? null) !== stableJson(nextAction.paging ?? null) ||
-    action.collection !== nextAction.collection ||
-    action.mode !== nextAction.mode
-  )
-    await clearAppSyncSubscriptions(deps.db, grant.workspaceId, task.id);
-  // Keys this sync wrote name records in one place; written elsewhere they
-  // mean nothing, so removeMissing starts over.
-  if (
-    syncTargetName(action) !== syncTargetName(nextAction) ||
-    stableJson(action.target ?? null) !== stableJson(nextAction.target ?? null) ||
-    action.key !== nextAction.key ||
-    action.mode !== nextAction.mode
-  )
-    await clearAppSyncKeys(deps.db, grant.workspaceId, task.id);
   await syncUpdatedScheduledTask({
     db: deps.db,
     workflowClient: deps.workflowClient,

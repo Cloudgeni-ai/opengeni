@@ -158,6 +158,7 @@ test("an admin turning someone's trigger back on is checked against the owner's 
       { ...grant, subjectId: "user:admin" },
       existing,
       testSettings(),
+      { task: existing },
     ),
   ).rejects.toMatchObject({ status: 409 });
   // Runs use the owner's access, so their connections count, not the admin's.
@@ -175,7 +176,7 @@ test("re-arming a trigger that finished its one run is checked too", async () =>
     events: null,
   } as never;
   await expect(
-    resumeScheduledTaskAsAdmin({} as never, grant, finished, testSettings()),
+    resumeScheduledTaskAsAdmin({} as never, grant, finished, testSettings(), { task: finished }),
   ).rejects.toMatchObject({ status: 409 });
   expect(asked).toEqual([agentId]);
 });
@@ -209,7 +210,7 @@ test("the check knows whether the trigger's runs have a repository without the a
     }),
   ]) {
     await expect(
-      resumeScheduledTaskAsAdmin({} as never, grant, task, testSettings()),
+      resumeScheduledTaskAsAdmin({} as never, grant, task, testSettings(), { task: task }),
     ).rejects.toMatchObject({ status: 409 });
   }
   expect(askedOwnRepository).toEqual([false, true, true, false, false, false]);
@@ -231,7 +232,9 @@ test("an automation posting into an existing chat: that chat's repository counts
     }) as never;
   for (const chat of ["chat-with-repository", "chat-without", "chat-gone"]) {
     await expect(
-      resumeScheduledTaskAsAdmin({} as never, grant, inChat(chat), testSettings()),
+      resumeScheduledTaskAsAdmin({} as never, grant, inChat(chat), testSettings(), {
+        task: inChat(chat),
+      }),
     ).rejects.toMatchObject({ status: 409 });
   }
   // Its own reusable chat counts the same way.
@@ -247,6 +250,14 @@ test("an automation posting into an existing chat: that chat's repository counts
           reusableSessionId: chat,
         } as never,
         testSettings(),
+        {
+          task: {
+            ...(inChat(chat) as object),
+            runMode: "reusable_session",
+            targetSessionId: null,
+            reusableSessionId: chat,
+          } as never,
+        },
       ),
     ).rejects.toMatchObject({ status: 409 });
   }

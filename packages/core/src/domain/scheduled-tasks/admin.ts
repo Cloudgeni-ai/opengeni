@@ -53,19 +53,26 @@ export async function pauseScheduledTaskAsAdmin(
   db: Database,
   grant: AccessGrant,
   existing: AdminToggledTask,
+  restoreState: ScheduledTaskRestoreState,
 ): Promise<ScheduledTask> {
   return await withScheduledTaskAuthorityWriteErrors(() =>
-    updateScheduledTask(db, existing.workspaceId, existing.id, {
-      status: "paused",
-      beforeUpdateCommit: async (tx: Database) => {
-        await recordScheduledTaskAdminToggle(
-          tx,
-          grant,
-          existing,
-          SCHEDULED_TASK_ADMIN_PAUSED_AUDIT_ACTION,
-        );
+    updateScheduledTask(
+      db,
+      existing.workspaceId,
+      existing.id,
+      {
+        status: "paused",
+        beforeUpdateCommit: async (tx: Database) => {
+          await recordScheduledTaskAdminToggle(
+            tx,
+            grant,
+            existing,
+            SCHEDULED_TASK_ADMIN_PAUSED_AUDIT_ACTION,
+          );
+        },
       },
-    }),
+      restoreState,
+    ),
   );
 }
 
@@ -110,21 +117,27 @@ export async function resumeScheduledTaskAsAdmin(
     },
   );
   return await withScheduledTaskAuthorityWriteErrors(() =>
-    updateScheduledTask(db, existing.workspaceId, existing.id, {
-      status: "active",
-      beforeUpdateCommit: async (tx: Database) => {
-        const events = await withScheduledTaskEventsUndo(tx, existing, (scoped) =>
-          rearmScheduledTaskEventsOnResume(scoped, existing),
-        );
-        if (events) restoreState.events = events;
-        await recordScheduledTaskAdminToggle(
-          tx,
-          grant,
-          existing,
-          SCHEDULED_TASK_ADMIN_RESUMED_AUDIT_ACTION,
-        );
+    updateScheduledTask(
+      db,
+      existing.workspaceId,
+      existing.id,
+      {
+        status: "active",
+        beforeUpdateCommit: async (tx: Database) => {
+          const events = await withScheduledTaskEventsUndo(tx, existing, (scoped) =>
+            rearmScheduledTaskEventsOnResume(scoped, existing),
+          );
+          if (events) restoreState.events = events;
+          await recordScheduledTaskAdminToggle(
+            tx,
+            grant,
+            existing,
+            SCHEDULED_TASK_ADMIN_RESUMED_AUDIT_ACTION,
+          );
+        },
       },
-    }),
+      restoreState,
+    ),
   );
 }
 

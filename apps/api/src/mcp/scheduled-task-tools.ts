@@ -584,8 +584,8 @@ export function registerScheduledTaskTools(
       }
       const previous: ScheduledTaskRestoreState = { task: existing };
       const task = scheduledTaskTogglesAsAdmin(viewer, existing)
-        ? await pauseScheduledTaskAsAdmin(deps.db, grant, existing)
-        : await updateScheduledTaskForApi(deps.db, grant, id, { status: "paused" });
+        ? await pauseScheduledTaskAsAdmin(deps.db, grant, existing, previous)
+        : await updateScheduledTaskForApi(deps.db, grant, id, { status: "paused" }, previous);
       const sync = await syncScheduledTaskChange(previous, task);
       if ("failure" in sync) return sync.failure;
       return json(

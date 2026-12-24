@@ -912,7 +912,7 @@ export async function refreshScheduledTaskAccess(input: {
     update.creatorFirstPartyPolicy = plan.creatorFirstPartyPolicy;
   }
   try {
-    return await updateScheduledTaskForApi(input.db, grant, existing.id, update);
+    return await updateScheduledTaskForApi(input.db, grant, existing.id, update, null);
   } catch (error) {
     if (error instanceof ScheduledTaskHeadChangedError) {
       throw new HTTPException(409, {

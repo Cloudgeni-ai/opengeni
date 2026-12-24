@@ -420,6 +420,7 @@ describe("the owner is told when a schedule cannot use a connector", () => {
           pinnedAccounts: [{ serverId: "mail", connectionId: otherAccount }],
         }),
       }),
+      null,
     );
     expect(repinned.agentConfig.pinnedAccounts).toEqual([
       { serverId: "mail", connectionId: otherAccount },

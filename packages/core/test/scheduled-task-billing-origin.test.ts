@@ -95,11 +95,17 @@ describe("schedules an API caller uses are billed as API", () => {
       },
     );
     restores.push(() => update.mockRestore());
-    await updateScheduledTaskForApi(fakeDb, keyGrant, TASK, { status: "paused" });
+    await updateScheduledTaskForApi(fakeDb, keyGrant, TASK, { status: "paused" }, null);
     expect(mark).not.toHaveBeenCalled();
-    await updateScheduledTaskForApi(fakeDb, keyGrant, TASK, {
-      agentConfig: { prompt: "Spend plan credit" },
-    } as never);
+    await updateScheduledTaskForApi(
+      fakeDb,
+      keyGrant,
+      TASK,
+      {
+        agentConfig: { prompt: "Spend plan credit" },
+      } as never,
+      null,
+    );
     expect(mark).toHaveBeenCalledWith(tx, {
       accountId: ACCOUNT,
       workspaceId: WORKSPACE,

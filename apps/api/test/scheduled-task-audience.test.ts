@@ -653,6 +653,47 @@ test("an edit the scheduler refuses leaves who can see the automation as it was"
   }
 });
 
+test("a refused edit keeps an Only me its owner chose while the edit was being saved", async () => {
+  for (const by of ["owner's edit", "owner's resume", "admin's resume"] as const) {
+    const f = await fixture();
+    const created = await f.create(f.owner.headers, { visibility: "workspace", status: "paused" });
+    const { id } = (await created.json()) as { id: string };
+    const url = `${f.base}/${id}`;
+    const colleague = async () => (await f.app.request(url, { headers: f.other.headers })).status;
+    expect(await colleague()).toBe(200);
+    refuseSync(f.workflowClient);
+    // The request reads the automation, then waits here for the owner's choice.
+    let refused!: Promise<Response>;
+    await shared.admin.begin(async (tx) => {
+      const [{ pid }] = (await tx`select pg_backend_pid() as pid`) as unknown as [{ pid: number }];
+      await tx`update scheduled_tasks set visibility = 'user_private' where id = ${id}`;
+      refused = Promise.resolve(
+        by === "owner's edit"
+          ? f.app.request(url, {
+              method: "PATCH",
+              headers: f.owner.headers,
+              body: JSON.stringify({ name: "Renamed" }),
+            })
+          : f.app.request(`${url}/resume`, {
+              method: "POST",
+              headers: by === "admin's resume" ? f.admin.headers : f.owner.headers,
+              body: "{}",
+            }),
+      );
+      for (let waits = false; !waits; await Bun.sleep(20)) {
+        const [row] = await shared.admin`
+          select exists (select 1 from pg_stat_activity
+            where ${pid}::int = any (pg_blocking_pids(pid))) as waits`;
+        waits = row!.waits;
+      }
+    });
+    expect((await refused).status, by).toBe(503);
+    expect(await colleague(), by).toBe(404);
+    const read = await f.app.request(url, { headers: f.owner.headers });
+    expect(await read.json()).toMatchObject({ visibility: "private", status: "paused" });
+  }
+});
+
 test("undoing a refused edit restores everything the edit changed", async () => {
   const f = await fixture();
   const created = await f.create(f.owner.headers, { visibility: "private", status: "paused" });

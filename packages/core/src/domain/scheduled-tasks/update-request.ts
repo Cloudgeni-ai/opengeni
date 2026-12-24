@@ -30,8 +30,8 @@ export async function updateScheduledTaskForApi(
   grant: AccessGrant,
   taskId: string,
   update: UpdateScheduledTaskInput,
-  /** Told what undoes the edit beyond the task's own fields, for a scheduler that refuses it. */
-  restoreState?: ScheduledTaskRestoreState,
+  /** Told what undoes the edit, for a scheduler that refuses it; null where none is asked. */
+  restoreState: ScheduledTaskRestoreState | null,
   learning?: {
     authorization: AccessGrantAuthorization;
     request: NonNullable<UpdateScheduledTaskPayload["agentLearning"]>;
@@ -103,7 +103,13 @@ export async function updateScheduledTaskForApi(
           throw new HTTPException(409, {
             message: "Scheduled task learning settings changed. Reload the task before saving.",
           });
-        const task = await updateScheduledTask(tx, workspaceId, taskId, update);
+        const task = await updateScheduledTask(
+          tx,
+          workspaceId,
+          taskId,
+          update,
+          restoreState ?? undefined,
+        );
         const prior = await getAgentLearningSettings(tx, context, learning.request.scope, source);
         const saved = await saveAgentLearningSettings(tx, context, {
           scope: learning.request.scope,
@@ -132,6 +138,6 @@ export async function updateScheduledTaskForApi(
     );
   }
   return await withScheduledTaskAuthorityWriteErrors(() =>
-    updateScheduledTask(db, workspaceId, taskId, update),
+    updateScheduledTask(db, workspaceId, taskId, update, restoreState ?? undefined),
   );
 }

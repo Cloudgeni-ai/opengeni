@@ -552,8 +552,8 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     }
     const previous: ScheduledTaskRestoreState = { task: existing };
     const task = scheduledTaskTogglesAsAdmin(viewer, existing)
-      ? await pauseScheduledTaskAsAdmin(db, grant, existing)
-      : await updateScheduledTaskForApi(db, grant, existing.id, { status: "paused" });
+      ? await pauseScheduledTaskAsAdmin(db, grant, existing, previous)
+      : await updateScheduledTaskForApi(db, grant, existing.id, { status: "paused" }, previous);
     await syncUpdatedScheduledTask({ db, workflowClient, previous, task });
     const [paused] = await withEventsAndBlockers([task]);
     return c.json(scheduledTaskForGrant(paused ?? task, grant));
