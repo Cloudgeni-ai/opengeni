@@ -49916,6 +49916,11 @@
     "@opengeni/react/workbench": {
       "enableWorkbench": "value",
       "EnableWorkbenchOptions": "type"
+    },
+    "@opengeni/react/written-list-numbers": {
+      "readWrittenListMarker": "value",
+      "WrittenListMarker": "type",
+      "writtenListNumbers": "value"
     }
   },
   "sdkMembers": {
