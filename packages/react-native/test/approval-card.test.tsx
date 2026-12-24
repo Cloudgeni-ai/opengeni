@@ -65,6 +65,14 @@ function HostText(props: HostProps) {
   );
 }
 
+/** Where scrolling areas were sent, in order. */
+const scrolledTo: number[] = [];
+function HostScroll({ ref, ...props }: HostProps & { ref?: { current: unknown } }) {
+  if (ref) ref.current = { scrollTo: ({ y }: { y: number }) => scrolledTo.push(y) };
+  return hostScroll(props);
+}
+const hostScroll = hostElement("div");
+
 /** The text fields drawn last, by their test id. */
 const typedFields = new Map<string, { value: string; onChangeText: (text: string) => void }>();
 mock.module("react-native", () => {
@@ -96,7 +104,7 @@ mock.module("react-native", () => {
   return {
     View: hostElement("div"),
     Text: HostText,
-    ScrollView: hostElement("div"),
+    ScrollView: HostScroll,
     ActivityIndicator: () => createElement("i", { "data-spinner": "" }),
     Pressable,
     TextInput: (props: { testID?: string; value?: string }) => {
@@ -179,6 +187,7 @@ registerDom();
 
 const { iconNodes } = await import("../src/timeline/icon-nodes.generated");
 const { ApprovalStrip } = await import("../src/timeline/decisions");
+const { offsetShowingLine } = await import("../src/timeline/decisions/caret-in-view");
 
 let mounted: RenderedComponent | null = null;
 afterEach(async () => {
@@ -1112,6 +1121,33 @@ describe("editing an email before approving it on React Native", () => {
     await press("Send email");
     expect(sent).toEqual([]);
     expect(text()).toContain("“anna” isn't an email address.");
+  });
+
+  test("editing opens and closes at the start of the email, with the room given to the text", async () => {
+    await show("edit-4", async () => undefined);
+    scrolledTo.length = 0;
+    expect(button("Details")).toBeDefined();
+    await press("Edit");
+    expect(scrolledTo).toEqual([0]);
+    expect(button("Details")).toBeUndefined();
+    await type("body", "Hi Anna");
+    expect(scrolledTo).toEqual([0]);
+    await press("Done");
+    expect(scrolledTo).toEqual([0, 0]);
+    expect(button("Details")).toBeDefined();
+  });
+
+  test("the line being typed is scrolled to only when it doesn't show", () => {
+    // The card shows 200 points of the email, scrolled 100 down.
+    const shown = { offset: 100, frame: 200 };
+    expect(offsetShowingLine({ top: 150, bottom: 170, ...shown })).toBeNull();
+    // The keyboard came up over it: it ends just above the buttons.
+    expect(offsetShowingLine({ top: 390, bottom: 410, ...shown })).toBe(218);
+    // Scrolled away above, then typed in again.
+    expect(offsetShowingLine({ top: 40, bottom: 60, ...shown })).toBe(32);
+    expect(offsetShowingLine({ top: 4, bottom: 24, ...shown })).toBe(0);
+    // Nothing is laid out yet.
+    expect(offsetShowingLine({ top: 390, bottom: 410, offset: 0, frame: 0 })).toBeNull();
   });
 
   test("a host that can't send edits offers no Edit", async () => {

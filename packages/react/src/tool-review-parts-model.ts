@@ -3,7 +3,7 @@
 // behind both, shared by the web and React Native renderers; no DOM here.
 import type { ToolActionReview, ToolReviewEdits } from "@opengeni/sdk";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { accessAlreadyAllowed, type ApprovalAccessNeeded } from "./approval-review-model";
+import { accessAlreadyAllowed, type ApprovalAccessNeeded } from "./approval-access";
 import { accessNeededWording } from "./auth-needed-presentation";
 import { useOpenGeniText } from "./messages/runtime";
 import {

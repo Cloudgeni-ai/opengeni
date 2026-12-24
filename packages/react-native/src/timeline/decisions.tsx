@@ -607,7 +607,7 @@ export function ApprovalStrip({
         {/* The title and the buttons stay pinned; a long review scrolls
             between them so the buttons are never pushed off screen. At
             accessibility sizes the title scrolls too. */}
-        <ReviewBody>
+        <ReviewBody editing={edit?.editing === true}>
           {headerScrolls ? header : null}
           {answering ? (
             <>
@@ -645,7 +645,7 @@ export function ApprovalStrip({
           )}
           {/* An update's details lead with what it changes, as on the web;
               the values sent stay one tap away. */}
-          {showDetails && changes.length > 0 ? (
+          {!edit?.editing && showDetails && changes.length > 0 ? (
             <View style={{ gap: 12 }}>
               {review.status === "pending" && review.changedSinceRequested ? (
                 <View accessibilityRole="alert" style={{ gap: 2 }}>
@@ -675,12 +675,12 @@ export function ApprovalStrip({
               </View>
             </View>
           ) : null}
-          {showDetails && showSent && edit && edit.changed.length > 0 ? (
+          {showDetails && showSent && edit && !edit.editing && edit.changed.length > 0 ? (
             <Text style={{ ...small, color: c["fg-muted"] }}>
               {t("toolActionReview.edit.detailsAreOriginal")}
             </Text>
           ) : null}
-          {showDetails && showSent ? (
+          {!edit?.editing && showDetails && showSent ? (
             <View
               style={{
                 padding: 12,
@@ -797,7 +797,8 @@ export function ApprovalStrip({
                   {t("approvalSurface.loadingActionDetails")}
                 </Text>
               </View>
-            ) : review.detailsAvailable ? (
+            ) : review.detailsAvailable && !edit?.editing ? (
+              // While editing, the room goes to the text.
               <DecisionLink
                 label={
                   showDetails ? t("approvalSurface.backToReview") : t("toolActionReview.details")

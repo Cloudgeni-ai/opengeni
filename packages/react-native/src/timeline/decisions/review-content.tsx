@@ -21,6 +21,7 @@ import { Icon } from "../icon";
 import { LabelText } from "../label-text";
 import { withAlpha } from "../primitives";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "../theme";
+import { RevealedMessage, useCaretInView } from "./caret-in-view";
 import { CONSEQUENCE_ICONS, SAMPLE_ICONS } from "./strip-parts";
 
 function useReviewText() {
@@ -31,6 +32,84 @@ function useReviewText() {
     small: { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 },
     body: { ...fontStyle(theme), fontSize: theme.size.base, lineHeight: 20 },
   };
+}
+
+/** The space a field keeps around its text. */
+const FIELD_PADDING = 11;
+
+/** One field of the email, as tall as its text: the card's own scrolling is the only one. */
+function NativeEmailField({
+  field,
+  label,
+  edit,
+  disabled,
+  problem,
+  inputRef,
+}: {
+  field: ToolReviewEmailField;
+  label: string;
+  edit: ToolReviewEdit;
+  disabled: boolean;
+  problem: string | null;
+  inputRef: (node: { focus(): void } | null) => void;
+}) {
+  const { theme, c, small } = useReviewText();
+  const selection = useTextFieldSelectionColors();
+  const text = field === "subject" || field === "body";
+  const value = text ? toolReviewPartsText(edit.draft[field]) : edit.draft[field];
+  const { mirror, ...caret } = useCaretInView(value);
+  const style: TextStyle = {
+    ...fontStyle(theme),
+    fontSize: theme.size.base,
+    minHeight: field === "body" ? 128 : 44,
+    paddingHorizontal: 12,
+    paddingTop: FIELD_PADDING,
+    paddingBottom: FIELD_PADDING,
+    borderWidth: 1,
+  };
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={{ ...small, color: c["fg-muted"] }}>{label}</Text>
+      <View>
+        <TextInput
+          {...selection}
+          {...caret}
+          ref={inputRef}
+          accessibilityLabel={label}
+          testID={`og-review-edit-${field}`}
+          editable={!disabled}
+          value={value}
+          onChangeText={(next) =>
+            edit.set(field, field === "body" ? next : next.replace(/[\r\n]+/gu, text ? " " : ", "))
+          }
+          multiline
+          scrollEnabled={false}
+          submitBehavior={field === "body" ? "newline" : "blurAndSubmit"}
+          returnKeyType={field === "body" ? "default" : "done"}
+          autoCapitalize={text ? "sentences" : "none"}
+          autoCorrect={text}
+          {...(text ? {} : { spellCheck: false })}
+          keyboardType={text ? "default" : "email-address"}
+          style={{
+            ...style,
+            color: c.fg,
+            borderRadius: theme.radius.md,
+            borderColor: problem ? c["status-failed"] : c.border,
+            backgroundColor: c["surface-1"],
+            textAlignVertical: "top",
+          }}
+        />
+        {mirror(style, { height: theme.size.base * 1.4, below: FIELD_PADDING })}
+      </View>
+      {problem ? (
+        <RevealedMessage>
+          <Text accessibilityRole="alert" style={{ ...small, color: c["status-failed"] }}>
+            {problem}
+          </Text>
+        </RevealedMessage>
+      ) : null}
+    </View>
+  );
 }
 
 /** The email's own fields, in the order a mail app has them. */
@@ -44,8 +123,7 @@ function NativeEmailEditor({
   disabled: boolean;
 }) {
   const t = useOpenGeniText();
-  const { theme, c, small, body } = useReviewText();
-  const selection = useTextFieldSelectionColors();
+  const { c, small, body } = useReviewText();
   const inputs = useRef<Partial<Record<ToolReviewEmailField, { focus(): void } | null>>>({});
   const [copies, setCopies] = useState(false);
   const showCopies = copies || edit.draft.cc.trim() !== "" || edit.draft.bcc.trim() !== "";
@@ -53,60 +131,21 @@ function NativeEmailEditor({
   useEffect(() => {
     if (problemField) inputs.current[problemField]?.focus();
   }, [edit.problem, problemField]);
-  const row = (field: ToolReviewEmailField) => {
-    const label = toolReviewEmailLabel(t, review, field);
-    const text = field === "subject" || field === "body";
-    const invalid = problemField === field;
-    return (
-      <View key={field} style={{ gap: 4 }}>
-        <Text style={{ ...small, color: c["fg-muted"] }}>{label}</Text>
-        <TextInput
-          {...selection}
-          ref={(node) => {
-            inputs.current[field] = node;
-          }}
-          accessibilityLabel={label}
-          testID={`og-review-edit-${field}`}
-          editable={!disabled}
-          value={text ? toolReviewPartsText(edit.draft[field]) : edit.draft[field]}
-          onChangeText={(value) =>
-            edit.set(
-              field,
-              field === "body" ? value : value.replace(/[\r\n]+/gu, text ? " " : ", "),
-            )
-          }
-          // As tall as its text: the card's own scrolling is the only one.
-          multiline
-          scrollEnabled={false}
-          submitBehavior={field === "body" ? "newline" : "blurAndSubmit"}
-          returnKeyType={field === "body" ? "default" : "done"}
-          autoCapitalize={text ? "sentences" : "none"}
-          autoCorrect={text}
-          {...(text ? {} : { spellCheck: false })}
-          keyboardType={text ? "default" : "email-address"}
-          style={{
-            ...fontStyle(theme),
-            fontSize: theme.size.base,
-            color: c.fg,
-            minHeight: field === "body" ? 128 : 44,
-            paddingHorizontal: 12,
-            paddingTop: 11,
-            paddingBottom: 11,
-            borderRadius: theme.radius.md,
-            borderWidth: 1,
-            borderColor: invalid ? c["status-failed"] : c.border,
-            backgroundColor: c["surface-1"],
-            textAlignVertical: "top",
-          }}
-        />
-        {invalid && edit.problem ? (
-          <Text accessibilityRole="alert" style={{ ...small, color: c["status-failed"] }}>
-            {toolReviewProblemText(t, edit.problem)}
-          </Text>
-        ) : null}
-      </View>
-    );
-  };
+  const row = (field: ToolReviewEmailField) => (
+    <NativeEmailField
+      key={field}
+      field={field}
+      label={toolReviewEmailLabel(t, review, field)}
+      edit={edit}
+      disabled={disabled}
+      problem={
+        edit.problem && problemField === field ? toolReviewProblemText(t, edit.problem) : null
+      }
+      inputRef={(node) => {
+        inputs.current[field] = node;
+      }}
+    />
+  );
   return (
     <View testID="og-review-editor" style={{ gap: 12 }}>
       {toolReviewEmailHeader(review).map((entry) => (
