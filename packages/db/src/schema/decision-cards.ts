@@ -56,7 +56,7 @@ export const decisionCards = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
-    /** When its agent goes on with the card's own assumption if nobody has answered (2232). */
+    /** When its agent goes on with the card's own assumption if nobody has answered (2233). */
     assumeAt: timestamp("assume_at", { withTimezone: true }),
     /** The turn that posted this revision. */
     postedTurnId: uuid("posted_turn_id"),

@@ -1379,15 +1379,20 @@ describe("a card that says what its agent goes on with", () => {
   });
 
   test("what they say in the chat afterwards can be recorded on the card", async () => {
-    const { agent, stack } = await team();
+    const { ada, bea, agent, stack } = await team();
     const release = await agent();
     const { cardId } = await release.tool({ action: "post", key: "box", card: boxes() });
     await release.tool({ action: "withdraw", key: "box", chose: { pick: "The small box" } });
-    await release.tool({
+    const large = {
       action: "answer",
       key: "box",
       answer: { answer: "choice", choiceId: "l", theirWords: "no, take the large one" },
-    });
+    };
+    // What a teammate says in a shared chat is not the answer of the person it asked.
+    await release.worksFor(bea);
+    await expect(release.tool(large)).rejects.toThrow("not waiting");
+    await release.worksFor(ada);
+    await release.tool(large);
     expect((await stack())[0]).toMatchObject({
       id: cardId,
       state: "with_agent",
