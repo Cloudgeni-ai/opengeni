@@ -83,7 +83,7 @@ export class OpenGeniApiError extends Error {
       options.outcomeUnknown ??
       decoded?.outcomeUnknown ??
       (gatewayFailure && !!options.mutation && !decoded);
-    this.body = !fromResponse || decoded ? body : "";
+    this.body = !fromResponse || decoded || isUnavailableFileAnswer(body) ? body : "";
     this.details = decoded?.details;
   }
 }
@@ -382,6 +382,28 @@ export function stopNeedsConfirmation(
     subSessionCount: count(error.details?.subSessionCount),
     backgroundCommandCount: count(error.details?.backgroundCommandCount),
   };
+}
+
+/**
+ * The API's closed answer for a file it doesn't serve: deleted, or Only me for
+ * someone else. It has no error envelope, and the console and the phone app
+ * need its reason to say which. Nothing beyond these three fields is kept.
+ */
+function isUnavailableFileAnswer(body: string): boolean {
+  try {
+    const answer = JSON.parse(body) as Record<string, unknown> | null;
+    return (
+      !!answer &&
+      Object.keys(answer).sort().join() === "artifactId,available,reason" &&
+      answer.available === false &&
+      typeof answer.artifactId === "string" &&
+      /^[0-9a-f-]{36}$/.test(answer.artifactId) &&
+      typeof answer.reason === "string" &&
+      /^[a-z_]{1,40}$/.test(answer.reason)
+    );
+  } catch {
+    return false;
+  }
 }
 
 function decodeApiErrorBody(body: string): {

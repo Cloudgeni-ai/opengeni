@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { OpenGeniClient } from "../src/index";
+import { OpenGeniClient, type OpenGeniApiError } from "../src/index";
 
 test("Site display fetches version-pinned HTML without downloading retained source", async () => {
   let called: URL | undefined;
@@ -117,4 +117,46 @@ test("Site audience changes go through the owner's visibility route", async () =
   );
   expect(calls[0]!.body).toEqual({ visibility: "workspace" });
   expect(calls[0]!.actor).not.toBeNull();
+});
+
+test("a published file is deleted by its own route", async () => {
+  const calls: { path: string; method: string | undefined; body: unknown }[] = [];
+  const client = new OpenGeniClient({
+    baseUrl: "https://fixture.invalid",
+    apiKey: "synthetic",
+    fetch: async (url, init) => {
+      calls.push({ path: new URL(String(url)).pathname, method: init?.method, body: init?.body });
+      return Response.json({ deleted: true });
+    },
+  });
+  expect(await client.deleteFile("space/one", "file/one")).toEqual({ deleted: true });
+  expect(calls).toEqual([
+    { path: "/v1/workspaces/space%2Fone/files/file%2Fone", method: "DELETE", body: undefined },
+  ]);
+});
+
+test("a refused file read keeps the closed answer that says why, and no other text", async () => {
+  const artifactId = "44444444-4444-4444-8444-444444444444";
+  const failure = async (status: number, answer: unknown) => {
+    const client = new OpenGeniClient({
+      baseUrl: "https://fixture.invalid",
+      apiKey: "synthetic",
+      fetch: async () => Response.json(answer, { status }),
+    });
+    return await client.getRetainedArtifact("space", artifactId).then(
+      () => null,
+      (error: OpenGeniApiError) => ({ status: error.status, body: error.body }),
+    );
+  };
+  for (const [status, reason] of [
+    [404, "deleted"],
+    [403, "private"],
+  ] as const) {
+    const answer = { available: false, artifactId, reason };
+    expect(await failure(status, answer)).toEqual({ status, body: JSON.stringify(answer) });
+    expect(await failure(status, { ...answer, note: "internal" })).toEqual({ status, body: "" });
+  }
+  expect(
+    await failure(404, { available: false, artifactId, reason: "Row 7 in files is gone" }),
+  ).toEqual({ status: 404, body: "" });
 });

@@ -23,6 +23,8 @@ import { Button } from "../../../ui/button";
 import { cn } from "../../lib/utils";
 import {
   PRIVATE_FILE_PRESENTATION,
+  DELETED_FILE_PRESENTATION,
+  isDeletedFileLoadError,
   isPrivateFileLoadError,
 } from "../../lib/retained-artifact-load-error";
 import { InlineChatImage } from "./inline-chat-image";
@@ -376,8 +378,8 @@ function InlineArtifactBody({
     artifact?: RetainedArtifactReference | undefined;
     filename?: string | undefined;
     error?: boolean | undefined;
-    /** Someone else's Only me file: say so, and how to get access. */
-    privateFile?: { title: string; description: string } | undefined;
+    /** Deleted, or someone else's Only me file: say so, with nothing to try again. */
+    settled?: { title: string; description: string } | undefined;
   } | null>(null);
   useEffect(() => {
     let active = true;
@@ -416,7 +418,11 @@ function InlineArtifactBody({
           client,
           accessKeyVersion,
           error: true,
-          ...(isPrivateFileLoadError(error) ? { privateFile: PRIVATE_FILE_PRESENTATION } : {}),
+          ...(isPrivateFileLoadError(error)
+            ? { settled: PRIVATE_FILE_PRESENTATION }
+            : isDeletedFileLoadError(error)
+              ? { settled: DELETED_FILE_PRESENTATION }
+              : {}),
         });
       });
     return () => {
@@ -436,10 +442,10 @@ function InlineArtifactBody({
           filename={current.filename}
           title={alt || "Artifact"}
         />
-      ) : current.privateFile ? (
+      ) : current.settled ? (
         <p role="status" className="text-sm">
-          <span className="font-medium text-og-fg">{current.privateFile.title}.</span>{" "}
-          <span className="text-og-fg-muted">{current.privateFile.description}</span>
+          <span className="font-medium text-og-fg">{current.settled.title}.</span>{" "}
+          <span className="text-og-fg-muted">{current.settled.description}</span>
         </p>
       ) : (
         <p role="status">
@@ -451,7 +457,7 @@ function InlineArtifactBody({
       )}
       {/* Images open in the lightbox on click; other files keep a way to open them. */}
       {!current ||
-      current.privateFile ||
+      current.settled ||
       (current.artifact &&
         retainedPreviewKind(current.artifact.contentType, current.filename) === "image") ? null : (
         <Link

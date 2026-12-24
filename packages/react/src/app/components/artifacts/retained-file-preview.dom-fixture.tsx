@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { RetainedArtifactReference } from "@opengeni/sdk";
+import { OpenGeniApiError, type RetainedArtifactReference } from "@opengeni/sdk";
 import { Markdown } from "../../../components/markdown";
 import { ArtifactLinkBoundary } from "../session/artifact-link-boundary";
 
@@ -738,6 +738,26 @@ test("unavailable artifact retains an actionable link without requesting media",
   expect(link?.getAttribute("href")).toBe(`/workspaces/${workspaceId}/artifacts/files/${id}`);
   // A router link, not a raw anchor that reloads the whole app.
   expect(link?.hasAttribute("data-router-link")).toBe(true);
+  expect(client.createRetainedArtifactDownloadUrl).not.toHaveBeenCalled();
+});
+
+test("a chat that links to a deleted file says so, with no link or retry", async () => {
+  client.getRetainedArtifact.mockRejectedValueOnce(
+    new OpenGeniApiError(
+      404,
+      JSON.stringify({ artifactId: id, available: false, reason: "deleted" }),
+      { mutation: false },
+    ),
+  );
+  await act(async () =>
+    root.render(<InlineChatArtifact workspaceId={workspaceId} artifactId={id} alt="Report" />),
+  );
+  await act(async () => container.querySelector("button")?.click());
+  expect(container.querySelector("[role=status]")?.textContent).toBe(
+    "This file was deleted. It can't be opened anymore.",
+  );
+  expect(container.textContent).not.toContain("Artifact unavailable");
+  expect(container.querySelector("a,button")).toBeNull();
   expect(client.createRetainedArtifactDownloadUrl).not.toHaveBeenCalled();
 });
 

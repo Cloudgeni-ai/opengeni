@@ -514,6 +514,7 @@ export type {
   FileAsset,
   UpdateFileReachRequest,
   UpdateFileReachResponse,
+  DeleteFileResponse,
   UpdateFileVisibilityRequest,
   UpdateFileVisibilityResponse,
   FileListRequest,

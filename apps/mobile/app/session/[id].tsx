@@ -370,7 +370,11 @@ function LiveSession(props: {
         .catch((error: unknown) =>
           Alert.alert(
             t("markdown.openArtifact"),
-            error instanceof Error ? error.message : String(error),
+            (error as { status?: unknown } | null)?.status === 404
+              ? t("native.timeline.previews.artifactGone")
+              : error instanceof Error
+                ? error.message
+                : String(error),
           ),
         );
     };

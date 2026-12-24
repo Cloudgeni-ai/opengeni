@@ -218,6 +218,11 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
     agentAlternative:
       'Use instruction_policy_save with target "personal"; it follows the Instructions learning mode.',
   },
+  {
+    pattern: /^DELETE \/v1\/workspaces\/:workspaceId\/files\/:fileId$/,
+    reason:
+      "deleting a published file removes its stored copy for good, so a person does it in Artifacts",
+  },
 ];
 
 export function actionCatalogBrowserOnlyRule(

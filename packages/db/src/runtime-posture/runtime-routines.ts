@@ -84,7 +84,8 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * archives in the quarantine ledger, the workspaces with rows due, claiming
  * and settling a deletion, pruning tombstones and the ledger summary (2036),
  * and the control worker's check of allowance balances against the credit
- * ledger, which returns totals and the workspaces that are wrong (2148). Each is
+ * ledger, which returns totals and the workspaces that are wrong (2148), and
+ * deleting a published file for a person (2218). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
@@ -157,6 +158,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "prune_sandbox_archive_retirements_v1(bigint, integer)",
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "delete_published_file_v1(uuid, uuid, uuid)",
 ] as const;
 
 /**
@@ -234,6 +236,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted, a card alerts no phone.
  * 2148 withholds the allowance balance check; until it is granted, balances
  * are not compared with the ledger and the worker exports none of its gauges.
+ * 2218 withholds deleting a published file; until it is granted, nobody is
+ * offered Delete on a file.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -253,6 +257,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_due_event_trigger_tasks_v2(integer)",
   "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "delete_published_file_v1(uuid, uuid, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -448,6 +453,9 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.usage_allowance_fold_state",
     "opengeni_private.usage_allowance_pending",
   ],
+  // It also deletes the file and its pin, and reads what may use the file; those
+  // tables have checks of their own.
+  "delete_published_file_v1(uuid, uuid, uuid)": ["workspace_deletion_cleanup_outbox"],
   "maintain_activity_hours_v1()": [
     "opengeni_private.activity_seed",
     "opengeni_private.activity_model_hours",
