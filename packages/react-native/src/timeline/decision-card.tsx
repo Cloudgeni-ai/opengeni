@@ -3,10 +3,13 @@ import {
   ActivityIndicator,
   Pressable,
   Text,
+  useWindowDimensions,
   View,
   type TextStyle,
   type ViewStyle,
 } from "react-native";
+import { CardButton } from "./card-button";
+import { useDecisionFrame } from "./decision-frame";
 import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
@@ -26,6 +29,8 @@ const WIDE_CARD = 448;
 const ActionsWide = createContext(false);
 /** Whether the surrounding actions row is a side-by-side pair (buttons share the row). */
 const ActionsPair = createContext(false);
+/** Three buttons on a line of a card: each takes the room its name needs. */
+const ActionsThree = createContext(false);
 
 export function DecisionCard({
   children,
@@ -106,19 +111,29 @@ export function DecisionMeta({
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  const { fontScale } = useWindowDimensions();
   const text = parts.filter(Boolean).join(" · ");
   if (!text && !trailing) return null;
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }}>
       {waiting ? (
+        // Beside the first line, also where the text needs two.
         <View
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: 3,
-            backgroundColor: c["status-waiting"],
-          }}
-        />
+          style={
+            trailing
+              ? null
+              : { alignSelf: "flex-start", height: 18 * fontScale, justifyContent: "center" }
+          }
+        >
+          <View
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: 3,
+              backgroundColor: c["status-waiting"],
+            }}
+          />
+        </View>
       ) : null}
       <Text
         numberOfLines={numberOfLines}
@@ -158,6 +173,8 @@ export function DecisionButton({
 }) {
   const wide = useContext(ActionsWide);
   const pair = useContext(ActionsPair);
+  const three = useContext(ActionsThree);
+  const frame = useDecisionFrame();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const palette =
@@ -168,6 +185,26 @@ export function DecisionButton({
         : kind === "quiet"
           ? { bg: "transparent", border: "transparent", fg: c["fg-muted"] }
           : { bg: c["surface-1"], border: c.border, fg: c.fg };
+  if (frame) {
+    return (
+      <CardButton
+        primary={kind === "primary"}
+        label={label}
+        disabled={disabled || busy}
+        onPress={() => {
+          // A screen reader presses without a touch.
+          if (frame.early) return;
+          frame.onPressed(label);
+          onPress?.();
+        }}
+        style={
+          three
+            ? { flexGrow: 1, flexShrink: 1, flexBasis: "auto", paddingHorizontal: 10 }
+            : { flex: 1 }
+        }
+      />
+    );
+  }
   return (
     <Pressable
       accessibilityRole="button"
@@ -242,6 +279,18 @@ export function DecisionActions({
 }) {
   const [width, setWidth] = useState(0);
   const wide = width >= WIDE_CARD;
+  const frame = useDecisionFrame();
+  const three = Boolean(middle);
+  if (frame)
+    return (
+      <ActionsThree.Provider value={three}>
+        <View style={{ flexDirection: "row", alignItems: "stretch", gap: 10 }}>
+          {secondary}
+          {middle}
+          {primary}
+        </View>
+      </ActionsThree.Provider>
+    );
   if (pair)
     return (
       <ActionsWide.Provider value={wide}>
@@ -392,6 +441,9 @@ export function ClampedText({
 }) {
   const [open, setOpen] = useState(false);
   const [overflows, setOverflows] = useState(false);
+  // The card around it scrolls, so what the person answers is there in full.
+  const whole = useDecisionFrame() !== null;
+  if (whole) return <Text style={style}>{text}</Text>;
   return (
     <View style={{ alignItems: "flex-start" }}>
       <Text

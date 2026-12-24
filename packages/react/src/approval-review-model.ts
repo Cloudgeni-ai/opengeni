@@ -156,6 +156,10 @@ export function reviewFacts(review: ToolActionReview) {
   };
 }
 
+/** Fits on its label's line, as a sender or a subject does and a message doesn't. */
+export const fitsBesideLabel = (field: { label: string; preview: string }): boolean =>
+  field.label.length <= 14 && field.preview.length <= 120 && !field.preview.includes("\n");
+
 /** What one read of an approval's review settled to, as its card shows it. */
 export type ApprovalReviewOutcome =
   | { kind: "review"; review: ToolActionReview }

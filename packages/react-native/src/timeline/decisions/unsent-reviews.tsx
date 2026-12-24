@@ -35,11 +35,14 @@ export function UnsentToolReviewNotices({
   return entry ? <UnsentNotice key={entry.id} entry={entry} onCopy={onCopy} /> : null;
 }
 
-function UnsentNotice({
+/** One of them, for a place that shows one thing at a time. */
+export function UnsentNotice({
   entry,
   onCopy,
+  onDismiss,
 }: {
   entry: ToolReviewUnsent;
+  onDismiss?: (() => void) | undefined;
   onCopy: ((text: string) => void) | undefined;
 }) {
   const t = useOpenGeniText();
@@ -96,7 +99,7 @@ function UnsentNotice({
             <DecisionButton
               kind="secondary"
               label={t("toolActionReview.edit.dismiss")}
-              onPress={() => dismissUnsentToolReview(entry.id)}
+              onPress={onDismiss ?? (() => dismissUnsentToolReview(entry.id))}
             />
           }
           secondary={

@@ -41,6 +41,8 @@ export type ModelPickerSheetProps = ModelPickerInput<ReactNode> & {
   onLatencyModeChange: (mode: LatencyMode) => void;
   /** Called after a choice, for host haptics. */
   onSelectionFeedback?: (() => void) | undefined;
+  /** A quiet row of the host's at the sheet's foot, such as the chat's subscription account. */
+  footer?: ReactNode;
 };
 
 const GROUP_ICON: Record<PickerBillingClass, NativeIconName> = {
@@ -461,6 +463,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
           ) : null}
         </View>
       ) : null}
+      {props.footer}
     </BottomSheet>
   );
 }

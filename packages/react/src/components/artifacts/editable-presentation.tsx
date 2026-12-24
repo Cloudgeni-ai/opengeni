@@ -706,7 +706,14 @@ function projectPresentationSlide(
     stack.delete(node.id);
     return result;
   };
-  const elements = (children.get(null) ?? []).map(projectNode);
+  // Inherited placeholders are prompts for slide content, so a slide doesn't
+  // show them, as in PowerPoint and in the PowerPoint export.
+  const elements = (children.get(null) ?? []).flatMap((node) => {
+    const element = projectNode(node);
+    return node.inherited && node.content.kind === "shape" && node.content.placeholder !== null
+      ? []
+      : [element];
+  });
   if (visited.size !== scene.nodes.length) {
     throw new Error("Presentation slide contains orphaned hierarchy nodes");
   }

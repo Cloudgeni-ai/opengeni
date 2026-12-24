@@ -78,6 +78,7 @@ import { createDesktopDictation } from "./dictation/electron";
 import { handleDictationIpc } from "./dictation/ipc";
 import { ComputerCapabilities, ComputerSettingsStore } from "./computer-capabilities";
 import type { DesktopAppConfig } from "./config";
+import { cardPath } from "./card-model";
 import { InboxNotifier } from "./inbox-notifier";
 import { inboxItemPath } from "./inbox-model";
 import { reopenablePath } from "./page-paths";
@@ -541,6 +542,7 @@ export class DesktopShell {
       },
       client: (accountId) => this.client(accountId),
       open: (accountId, item) => this.openInboxItem(accountId, item),
+      openCard: (accountId, card) => this.showAccount(accountId, cardPath(card, this.paths)),
       unauthorized: (accountId) => this.markSignedOut(accountId),
       setBadge: (count) => app.setBadgeCount(count),
     });

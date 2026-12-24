@@ -16,6 +16,7 @@ import {
 } from "./loss-preservation";
 import {
   decodeXml,
+  inertBinaryContentType,
   isInspectableXml,
   isMediaPart,
   rejectActiveEntry,
@@ -38,6 +39,7 @@ export async function preflightXlsx(
 ): Promise<{
   opaqueContent: SpreadsheetOpaqueContent;
   comments: readonly ImportedLegacyComment[];
+  relationships: readonly InspectedRelationship[];
 }> {
   if (bytes.byteLength > limits.compressedBytes) {
     throw securityError(
@@ -173,6 +175,11 @@ export async function preflightXlsx(
     }
     if (!isInspectableXml(entry.name)) {
       await verifyBoundedZipEntry(bytes, entry, limits.entryBytes, xlsxZipFailure);
+      if (inertBinaryContentType(entry.name)) {
+        opaqueParts.add(entry.name);
+        opaqueFeatures.add(opaqueFeatureForPart(entry.name));
+        continue;
+      }
       throw securityError(
         "XLSX part is neither modeled nor in the bounded inert OOXML allowlist",
         "active-content",
@@ -351,6 +358,7 @@ export async function preflightXlsx(
       features: [...opaqueFeatures].sort(compareStrings),
     },
     comments: importedComments,
+    relationships: allRelationships,
   };
 }
 

@@ -23,7 +23,8 @@ import { LoadingPanel, ProblemPanel } from "../components/common";
 import { useRail } from "../components/rail/rail-context";
 import { canArchiveChat } from "../lib/archive-session";
 import { type ComposerLaunchSearch, EMPTY_COMPOSER_LAUNCH } from "../lib/composer-launch";
-import { useReadSessionInbox } from "../lib/inbox";
+import { DecisionCardLinkProvider } from "../../timeline/decision-card-link";
+import { useDecisionCards, useReadSessionInbox } from "../lib/inbox";
 import { useNavigate, usePage } from "../lib/navigation";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { useRestoredHistory, useSessionReadingPlace } from "../lib/reading-place";
@@ -111,6 +112,16 @@ export function SessionRoute({
   const routed = placement === "page";
   const rail = useRail();
   const navigate = useNavigate();
+  const waitingCards = useDecisionCards().stack?.everywhere;
+  const openDecisionCard = useCallback(
+    (card: string) =>
+      void navigate({
+        to: "/workspaces/$workspaceId/inbox",
+        params: { workspaceId },
+        search: { card },
+      }),
+    [navigate, workspaceId],
+  );
   const page = usePage();
   const consumeRealtimeAutostart = useCallback(() => {
     if (onRealtimeAutostartConsumed) {
@@ -506,7 +517,9 @@ export function SessionRoute({
               context.workspaces.find((candidate) => candidate.id === workspaceId)?.accountId
             }
           >
-            {chatPane}
+            <DecisionCardLinkProvider waiting={waitingCards} onOpen={openDecisionCard}>
+              {chatPane}
+            </DecisionCardLinkProvider>
           </ChatPaymentPages>
         }
         onReloadSession={refreshSession}

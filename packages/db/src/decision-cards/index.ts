@@ -24,14 +24,35 @@ export {
   setDecisionCardKeeper,
 } from "./read";
 export {
+  type DueDecisionCard,
+  decisionCardAssumptionsAvailable,
+  listDueDecisionCards,
+  settleDueDecisionCard,
+} from "./assume";
+export { compareInStack } from "./order";
+export {
+  type StackItem,
+  type StackRequestRef,
+  type StackRequestRow,
+  getStackRequest,
+  listStackRequests,
+  readStackItems,
+  requestAlertStands,
+  requestsInStack,
+  setStackRequestPriorityInTransaction,
+  updateStackRequest,
+} from "./requests";
+export {
   type PostDecisionCardInput,
   type SettleDecisionCardInput,
+  assumeDecisionCardInTransaction,
   postDecisionCardInTransaction,
   reopenDecisionCardForRemovedTurn,
   setDecisionCardPriorityForPersonInTransaction,
   setDecisionCardPriorityInTransaction,
   setDecisionCardsArchivedInTransaction,
   settleDecisionCardInTransaction,
+  takeBackDecisionCardAnswerInTransaction,
   updateDecisionCardPlace,
   updateDecisionCardPlaceInTransaction,
   withdrawDecisionCardInTransaction,

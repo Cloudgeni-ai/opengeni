@@ -7,6 +7,7 @@ import {
   parseMediaGenerationResult,
 } from "@opengeni/sdk";
 import { parseHumanInputDelegation } from "../../human-input-delegation";
+import { answeredDecisionCardTitle } from "../decision-card-link";
 import type { OpenGeniText } from "../../messages/runtime";
 import { refusedUpdateText } from "../refused-update-copy";
 import type {
@@ -59,6 +60,12 @@ export function onUserMessage(
   const voiceMessage = realtimeVoiceMessage(timeline.t, payload);
   const sender = messageSender(payload.initiator);
   const humanInputDelegation = parseHumanInputDelegation(payload.modelContext);
+  const answersCard = answeredDecisionCardTitle(payload.modelContext);
+  if (answersCard) {
+    // Asked again after an answer is a new question, even in the same words.
+    for (const [cardId, title] of timeline.decisionCardTitles)
+      if (title === answersCard) timeline.decisionCardTitles.delete(cardId);
+  }
   const userMessage: UserMessageItem = {
     kind: "user-message",
     id: event.id,
@@ -78,6 +85,7 @@ export function onUserMessage(
     tools: toolRefs(payload.tools),
     ...(sender ? { sender } : {}),
     ...(humanInputDelegation ? { humanInputDelegation } : {}),
+    ...(answersCard ? { answersCard } : {}),
     occurredAt: event.occurredAt,
   };
   timeline.items.push(userMessage);

@@ -7,6 +7,7 @@ import {
   PresentationSecurityError,
 } from "../presentation-pptx-api";
 import type { PptxXmlBudget, PptxXmlElement } from "../presentation-pptx-xml";
+import type { PlaceholderTable } from "./placeholders";
 
 export const OFFICE_RELATIONSHIP_BASE =
   "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
@@ -72,6 +73,8 @@ export type ImportContext = {
   nestedEntries: number;
   retainedBytes: number;
   themeColors: ReadonlyMap<string, string>;
+  /** Placeholders by layout part, for the slides that use it. */
+  layoutPlaceholders: Map<string, PlaceholderTable>;
 };
 
 export type Transform = {

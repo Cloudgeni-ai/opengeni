@@ -117,6 +117,10 @@ export type SessionSystemUpdatePayload =
       reason: string;
       /** Present when a person's message was answered after the wait began. */
       answeredPerson?: { turnId: string; messageAt: string; finishedAt: string } | undefined;
+      /** Present when the wait was a decision card nobody answered: what the agent goes on with. */
+      decisionCard?:
+        | { cardId: string; key: string; revision: number; pick: string; choiceId: string | null }
+        | undefined;
       [key: string]: unknown;
     }
   | {

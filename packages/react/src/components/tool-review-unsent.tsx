@@ -47,7 +47,14 @@ export function UnsentToolReviewNotices({
   );
 }
 
-function UnsentNotice({ entry }: { entry: ToolReviewUnsent }) {
+/** One of them, for a place that shows one thing at a time. */
+export function UnsentNotice({
+  entry,
+  onDismiss,
+}: {
+  entry: ToolReviewUnsent;
+  onDismiss?: (() => void) | undefined;
+}) {
   const t = useOpenGeniText();
   const { title, line } = unsentToolReviewText(t, entry);
   const approved = useMemo(() => {
@@ -83,7 +90,7 @@ function UnsentNotice({ entry }: { entry: ToolReviewUnsent }) {
               </span>
             </DecisionButton>
           ) : null}
-          <DecisionButton onClick={() => dismissUnsentToolReview(entry.id)}>
+          <DecisionButton onClick={onDismiss ?? (() => dismissUnsentToolReview(entry.id))}>
             {t("toolActionReview.edit.dismiss")}
           </DecisionButton>
         </DecisionActions>

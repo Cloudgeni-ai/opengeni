@@ -17,6 +17,11 @@ export class DecisionCardConflictError extends Error {
   }
 }
 
+/** What to say about a card that no longer waits. */
+export const settledConflict = (
+  state: "answered" | "withdrawn" | "assumed",
+): DecisionCardConflict["reason"] => (state === "assumed" ? "changed" : state);
+
 /** The answer's id already belongs to another answer, so this one was not recorded. */
 export class DecisionCardAnswerIdError extends Error {
   readonly name = "DecisionCardAnswerIdError";
