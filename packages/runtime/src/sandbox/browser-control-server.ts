@@ -6,8 +6,6 @@ export { BROWSER_CONTROL_PORT };
 export const BROWSER_CONTROL_SERVER_TIMEOUT_MS = 60_000;
 export const BROWSER_CONTROL_STATE_DIRECTORY = "/tmp/opengeni-browserd/state";
 export const BROWSER_CONTROL_SERVER_BIN = "/usr/local/bin/opengeni-browserd-up";
-export const BROWSER_CONTROL_SERVER_DOWN_BIN = "/usr/local/bin/opengeni-browserd-down";
-
 export class BrowserControlServerError extends Error {
   readonly exitCode: number;
   readonly stage: "startup" | "port_conflict" | "engine_unavailable" | "unknown";
@@ -131,25 +129,6 @@ export async function ensureBrowserControlServer(
     );
   }
   return { port, marker };
-}
-
-export async function tearDownBrowserControlServer(session: unknown): Promise<void> {
-  const target = session as ExecCapableSession;
-  if (target?.exec) {
-    await target.exec({
-      cmd: BROWSER_CONTROL_SERVER_DOWN_BIN,
-      workdir: PLACEMENT_CONTROLLER_WORKDIR,
-      yieldTimeMs: 15_000,
-      maxOutputTokens: 4_000,
-    });
-  } else if (target?.execCommand) {
-    await target.execCommand({
-      cmd: BROWSER_CONTROL_SERVER_DOWN_BIN,
-      workdir: PLACEMENT_CONTROLLER_WORKDIR,
-      yieldTimeMs: 15_000,
-      maxOutputTokens: 4_000,
-    });
-  }
 }
 
 function outputOf(result: ExecResultLike | string): string {

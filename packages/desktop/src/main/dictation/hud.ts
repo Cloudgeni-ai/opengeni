@@ -14,6 +14,7 @@ import { DICTATION_HUD_HTML } from "./hud-page";
 import { ENGLISH_DICTATION_WORDS, type DictationWords } from "./words";
 import {
   FLOATING_PAGE_ANSWER_MS,
+  floatingPageThrottled,
   pageAnswer,
   showOrRebuild,
   warnFloatingWindow,
@@ -27,11 +28,9 @@ const MAX_WIDTH = 560;
 /** Above the Dock or taskbar, clear of the screen's bottom edge. */
 const BOTTOM_GAP = 40;
 
-/** The action a button reported through the page's address, if any. */
-export function hudAction(url: string): DictationHudAction | null {
-  const hash = url.split("#")[1] ?? "";
-  const name = hash.split("/")[0] as DictationHudAction;
-  return DICTATION_HUD_ACTIONS.includes(name) ? name : null;
+/** The action of the button the pill's page says was pressed, if it is one. */
+export function hudAction(answer: unknown): DictationHudAction | null {
+  return DICTATION_HUD_ACTIONS.find((action) => action === answer) ?? null;
 }
 
 export interface DictationHudOptions {
@@ -151,7 +150,7 @@ export class DictationHud implements DictationHudView {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        backgroundThrottling: false,
+        backgroundThrottling: floatingPageThrottled(this.platform),
         spellcheck: false,
       },
     });
@@ -163,10 +162,6 @@ export class DictationHud implements DictationHudView {
     });
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
-    window.webContents.on("did-navigate-in-page", (_event, url) => {
-      const action = hudAction(url);
-      if (action) this.listener?.(action);
-    });
     watchFloatingPage(window, (why) => this.lost(window, why));
     window.on("closed", () => {
       if (this.window === window) {
@@ -181,7 +176,26 @@ export class DictationHud implements DictationHudView {
     );
     // A failed load is seen, and logged, by the render that waits for it.
     this.loaded.catch(() => undefined);
+    void this.listen(window, this.loaded);
     return window;
+  }
+
+  /** Tell each button pressed on the pill, for as long as this window's page answers. */
+  private async listen(window: BrowserWindow, loaded: Promise<void>): Promise<void> {
+    try {
+      await loaded;
+      while (this.window === window && !window.isDestroyed()) {
+        const action = hudAction(await window.webContents.executeJavaScript("pressed()"));
+        if (!action || this.window !== window) return;
+        try {
+          this.listener?.(action);
+        } catch (error) {
+          this.log(`The dictation pill's ${action} button failed`, error);
+        }
+      }
+    } catch {
+      // The page is gone. The window built in its place is listened to instead.
+    }
   }
 
   private async render(state: DictationHudState): Promise<void> {

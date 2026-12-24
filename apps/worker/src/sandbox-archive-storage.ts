@@ -19,7 +19,6 @@ import {
 } from "@opengeni/runtime/sandbox";
 import type { RuntimeMetricsHooks, WorkspaceArchiveTransferPurpose } from "@opengeni/runtime";
 import {
-  parseWorkspaceArchiveObjectRef,
   parseWorkspaceArchiveDescriptor,
   validateWorkspaceArchiveObjectRef,
   workspaceArchiveObjectKey,
@@ -224,21 +223,6 @@ export class WorkspaceArchiveObjectStorageRequiredError extends Error {
     super(`${backend} workspace archives require object storage`);
     this.name = "WorkspaceArchiveObjectStorageRequiredError";
   }
-}
-
-export function collectWorkspaceArchiveObjectKeys(
-  resumeState: Record<string, unknown> | null | undefined,
-): Set<string> {
-  const sessionState =
-    resumeState?.sessionState && typeof resumeState.sessionState === "object"
-      ? (resumeState.sessionState as Record<string, unknown>)
-      : null;
-  const keys = new Set<string>();
-  for (const value of [sessionState?.workspaceArchiveRef, sessionState?.workspaceArchivePrevRef]) {
-    const ref = parseWorkspaceArchiveObjectRef(value);
-    if (ref) keys.add(ref.key);
-  }
-  return keys;
 }
 
 export async function putTarWorkspaceArchiveObject(input: {
