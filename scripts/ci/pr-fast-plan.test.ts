@@ -769,9 +769,19 @@ test("tests that read the source tree run when a file they read changes", () => 
   expect(pinned("apps/worker/src/workflows/activities.ts")).toContain(
     "apps/worker/test/orchestrator-session-workflow-pin.test.ts",
   );
-  expect(pinned("packages/db/src/sessions/a-new-file.ts")).toContain(
-    "packages/observability/test/failure-diagnostic.test.ts",
-  );
+  // Every folder whose files failure-diagnostic.test.ts lists by name.
+  for (const folder of [
+    "packages/db/src/sessions",
+    "apps/api/src/http",
+    "apps/api/src/mcp",
+    "apps/worker/src/activities/agent-turn",
+    "apps/worker/src/activities/sandbox-lease",
+    "packages/runtime/src/compaction",
+    "packages/runtime/src/sandbox/selfhosted/op-stream",
+  ])
+    expect(pinned(`${folder}/a-new-file.ts`)).toContain(
+      "packages/observability/test/failure-diagnostic.test.ts",
+    );
   expect(pinned("apps/api/src/sandbox/channel-a/a-new-file.ts")).toContain(
     "apps/api/test/channel-a-routes.test.ts",
   );
