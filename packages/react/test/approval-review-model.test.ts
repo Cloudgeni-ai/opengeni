@@ -277,6 +277,63 @@ test("a sending tool shows every field that isn't known to name nobody", () => {
   ).toEqual(["/to", "/bcc/account_id", "/label_ids"]);
 });
 
+test("sharing, pushing and public replies say who they reach", () => {
+  const read = (toolName: string, args: unknown) => {
+    const { facts, complete } = approvalReach(saved(toolName, args), t);
+    return [complete, ...facts.map((fact) => `${fact.path}=${fact.values.join("|")}`)];
+  };
+  const file = { fileId: "f1" };
+  expect(
+    read("create_permission", {
+      ...file,
+      type: "user",
+      role: "writer",
+      emailAddress: "a@example.com",
+    }),
+  ).toEqual([true, "/type=user", "/role=writer", "/emailAddress=a@example.com"]);
+  expect(read("create_permission", { ...file, type: "anyone", role: "reader" })).toEqual([
+    true,
+    "/type=anyone",
+    "/role=reader",
+  ]);
+  expect(
+    read("create_permission", { ...file, type: "domain", role: "reader", domain: "example.com" }),
+  ).toEqual([true, "/type=domain", "/role=reader", "/domain=example.com"]);
+  expect(
+    read("social_post_reply", { connectionId: "c1", inReplyToId: "t3_1", text: "Hi" }),
+  ).toEqual([true, "/inReplyToId=t3_1", "/text=Hi"]);
+  expect(read("push_text_message", { userId: "U1", message: { text: "Hi" } })).toEqual([
+    true,
+    "/userId=U1",
+  ]);
+  expect(read("broadcast_text_message", { message: { text: "Hi" } })).toEqual([false]);
+  expect(read("im_v1_message_create", { receive_id: "ou_1", content: "Hi" })).toEqual([
+    true,
+    "/receive_id=ou_1",
+  ]);
+  // A record's own addresses reach nobody, however many there are.
+  const emails = Array.from({ length: 9 }, (_, index) => `p${index}@example.com`);
+  expect(read("update_contact", { emails })[0]).toBe(true);
+  expect(read("add_member", { email: "a@example.com" })).toEqual([true, "/email=a@example.com"]);
+});
+
+test("a send whose recipient is shown keeps Approve whatever else it carries", () => {
+  const long = "Long ".repeat(80);
+  for (const [toolName, args] of [
+    ["send_message", { space_id: "spaces/A", text: "Hi" }],
+    ["forward_message", { to_chat_id: "1", from_chat_id: "2", message_id: "3" }],
+    ["send_sms", { to_number: "+4712345678", body: "Hi" }],
+    ["send_sms", { toPhoneNumber: "+4712345678", body: "Hi" }],
+    ["send_sms", { phoneNumbers: ["+4712345678"], body: "Hi" }],
+    ["send_email", { to: "a@example.com", tags: [{ name: "kind", value: "news" }] }],
+    ["send_email", { to: "a@example.com", templateModel: { items: [1] }, references: long }],
+    ["send_photo_message", { chat_id: "1", caption: long }],
+  ] as const)
+    expect([toolName, args, reaches(toolName, args).complete]).toEqual([toolName, args, true]);
+  // WhatsApp's phone number ID is the sender's own.
+  expect(reaches("send_message", { phone_number_id: "1", text: "Hi" }).complete).toBe(false);
+});
+
 test("a cut field that may name somebody withholds Approve", () => {
   const ids = Array.from({ length: 4 }, (_, index) => `${"x".repeat(70)}${index}`);
   for (const key of ["list_ids", "cc_names", "also_send_to"])
@@ -293,6 +350,11 @@ test("a cut field that may name somebody withholds Approve", () => {
 test("tools that send nobody a message keep Approve", () => {
   for (const toolName of [
     "send_http_request",
+    "send_custom_request",
+    "send_control_character",
+    "terminal_send_text",
+    "create_message_template",
+    "create_commit_message",
     "create_draft_reply",
     "draft_reply",
     "create_reply_draft",

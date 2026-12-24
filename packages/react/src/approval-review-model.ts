@@ -169,11 +169,16 @@ const CHANNEL_FIELDS = new Set(["channel", "channelid", "channelname"]);
 /** A "channel" that says how a message goes, not where. */
 const DELIVERY_KIND = /^(e?mail|sms|text|push|whatsapp|voice|in[ _-]?app|none)$/i;
 /** Where a message goes when its tool names a chat or a user instead of an address. */
-const DESTINATION_FIELD = /^(chat|room|conversation|session|user|phone|phonenumber)(id|name)?$/;
+const DESTINATION_FIELD =
+  /^((to)?(chat|space|room|conversation|session|user|phone|phonenumber)(id|name)?s?|tonumbers?|(to)?receive(r|rid|id)s?)$/;
+/** Who a file or record is shared with, and what they may do with it. */
+const SHARE_FIELD = /^(type|role|domain|allowfilediscovery)$/;
+/** What a public reply says and answers. */
+const PUBLIC_REPLY_FIELD = /^(text|inreplytoid)$/;
 /** What the people named are sent or invited to. */
 const SUBJECT_FIELDS = new Set(["subject", "title", "start", "end"]);
 const SENDER_FIELD =
-  "(from|sender|mailfrom|sendas|onbehalfof|account|mailbox|inbox)(id|name|user|e?mail|address|e?mailaddress)?";
+  "(from|sender|mailfrom|sendas|onbehalfof|account|mailbox|inbox)(id|name|user|e?mail|address|e?mailaddress)?|phonenumberid";
 const SENDER = new RegExp(`^(${SENDER_FIELD})$`);
 /**
  * Fields of a sending tool that name nobody it reaches: its sender, its text,
@@ -187,6 +192,7 @@ const QUIET_FIELD = new RegExp(
     "(e?mail|message|text|html|plain|rich)?(message|text|body|content|html|markdown|comment)(text|html|type|format|plain)?",
     "(attachment|file|image|block)s?(ids?)?",
     "(message|thread|draft|inreplyto|replyto(message)?|parent)(id|ts)",
+    "caption|references|template(model|data|variables)",
     "inreplyto|savetosentitems|unfurl(links|media)|parsemode|format|timezone",
     "(is)?html|priority|importance|templateid|idempotencykey|track(opens|clicks)|(send|scheduled)at",
   ]
@@ -195,17 +201,28 @@ const QUIET_FIELD = new RegExp(
 );
 /** What a tool can send that is no message to anyone. */
 const NOT_A_MESSAGE =
-  /^(webhooks?|inputs?|keys?|keystrokes?|commands?|events?|signals?|transactions?|query|http)$/;
+  /^(webhooks?|inputs?|keys?|keystrokes?|characters?|terminal|commands?|events?|signals?|transactions?|query|http)$/;
 /** "send request", "send http request": a request to a server, unlike a signature or friend request. */
 const SERVER_REQUEST =
-  /(^| )(re)?send( (https?|api|raw|rest|rpc|graphql|web|get|post))* requests?$/;
+  /(^| )(re)?send( (https?|api|raw|rest|rpc|graphql|web|get|post|custom|json|tcp))* requests?$/;
 /** "undo send email", "cancel send message": the opposite of sending. */
 const TAKES_BACK = /(^| )(undo|cancel|stop|abort) (re)?send( |$)/;
 /** "draft reply", "create reply draft", "delete message reply": works on an answer without sending it. */
 const KEEPS_ANSWER =
   /(^| )drafts?( |$)|(^| )(update|edit|delete|remove|save|get|list|read|search)( .*)? (reply|forward)( |$)/;
 
-type ToolReach = { sends: boolean; invites: boolean; replies: boolean; repliesToAll: boolean };
+/** "push text message", "create message": sends under another verb, unlike "create message template". */
+const MESSAGE_VERB = /^(push|broadcast|post|create)$/;
+const ABOUT_MESSAGES = /^(templates?|rules?|filters?|folders?|commit|drafts?|queues?|schemas?)$/;
+
+type ToolReach = {
+  sends: boolean;
+  invites: boolean;
+  shares: boolean;
+  postsReply: boolean;
+  replies: boolean;
+  repliesToAll: boolean;
+};
 
 /** Whether a tool sends something to someone or invites them, read from its own name. */
 function toolReach(toolName: string): ToolReach {
@@ -226,8 +243,14 @@ function toolReach(toolName: string): ToolReach {
       replies ||
       has(/^sendmail$/) ||
       (answers && message && has(/^forward$/)) ||
+      (has(/^(message|sms|dm|notification)s?$/) &&
+        has(MESSAGE_VERB) &&
+        !has(ABOUT_MESSAGES) &&
+        !has(/^(update|edit|delete|remove|get|list|read|search)$/)) ||
       (send && (message || !(has(NOT_A_MESSAGE) || SERVER_REQUEST.test(phrase)))),
     invites: has(/^(invite|event|meeting|calendar)s?$/),
+    shares: has(/^(permission|share|sharing|collaborator)s?$/),
+    postsReply: /(^| )post reply( |$)/.test(phrase),
     replies,
     repliesToAll,
   };
@@ -244,8 +267,9 @@ export type ApprovalReachFact = {
 
 type ReviewField = ToolActionReview["fields"][number];
 const ADDRESS = /^([^@]*<[^\s@<>]+@[^\s@<>]+>|[^\s@]+@[^\s@]+\.[^\s@]+)$/;
-/** Lists of a message that never hold a recipient. */
-const HARMLESS_LIST = /^(attachment|file|image|block)s?(ids?)?$/;
+/** Lists and objects of a message that never hold a recipient. */
+const HARMLESS_LIST =
+  /^((attachment|file|image|block|tag|label)s?(ids?)?|references|template(model|data|variables))$/;
 
 /** A list or object the review only counts ("9 items", "3 fields"), so its content isn't known. */
 function unreadable(field: { preview: string; truncated: boolean }): boolean {
@@ -292,7 +316,7 @@ export function approvalReach(
     const key = name(field);
     if (field.booleanValue !== undefined || field.path.startsWith("/$target/")) return false;
     if (MAIN_PEOPLE_FIELD.test(key) || OTHER_PEOPLE_FIELD.test(key)) return true;
-    if ((!sends && !reach.invites) || within(field, SENDER)) return false;
+    if (within(field, SENDER)) return false;
     return (
       EMAIL_FIELD.test(key) ||
       (!quiet(field) &&
@@ -302,12 +326,20 @@ export function approvalReach(
         splitRecipients(field.preview).every((entry) => ADDRESS.test(entry)))
     );
   };
+  // Elsewhere an address is only worth showing: a contact's email reaches nobody.
+  const reaches = (field: ReviewField) =>
+    sends ||
+    reach.invites ||
+    reach.shares ||
+    MAIN_PEOPLE_FIELD.test(name(field)) ||
+    OTHER_PEOPLE_FIELD.test(name(field));
   const isChannel = (field: ReviewField) =>
     CHANNEL_FIELDS.has(name(field)) && !empty(field) && !DELIVERY_KIND.test(field.preview.trim());
   const isDestination = (field: ReviewField) =>
     isChannel(field) ||
     (sends &&
       DESTINATION_FIELD.test(name(field)) &&
+      !SENDER.test(name(field)) &&
       !empty(field) &&
       // "me" and an account's own address say who sends it.
       !/^(me|primary|default)$|@/i.test(field.preview.trim()));
@@ -322,7 +354,7 @@ export function approvalReach(
       if (empty(field)) return [];
       const listed = splitRecipients(field.preview);
       if (field.protected || field.truncated) {
-        complete = false;
+        if (reaches(field)) complete = false;
         // "9 items": the review keeps only how many there are.
         if (field.protected || unreadable(field)) return [text];
         // Cut text ends inside its last recipient, who is better left out than half named.
@@ -334,6 +366,8 @@ export function approvalReach(
         field.count !== undefined && field.count !== listed.length ? [field.preview] : listed;
       return values.length > 0 ? [{ ...text, values, people: true }] : [];
     }
+    if (reach.shares && SHARE_FIELD.test(key) && !empty(field)) return [text];
+    if (reach.postsReply && PUBLIC_REPLY_FIELD.test(key)) return [text];
     if (isDestination(field)) {
       if (field.truncated) complete = false;
       return [text];
@@ -352,12 +386,18 @@ export function approvalReach(
       return [];
     }
     // A cut subject still hides nobody; any other cut field may.
-    if (field.truncated && !SUBJECT_FIELDS.has(key)) complete = false;
+    if (field.truncated && !SUBJECT_FIELDS.has(key) && !HARMLESS_LIST.test(key)) complete = false;
     return [text];
   });
   // Any call but a prepared email, which lists its recipients first, may name
   // somebody in the fields the review leaves out.
-  if (!email && !target && (people || sends) && moreFields > 0) complete = false;
+  if (
+    !email &&
+    !target &&
+    (sends || fields.some((field) => namesPeople(field) && !empty(field) && reaches(field))) &&
+    moreFields > 0
+  )
+    complete = false;
   if (sends) {
     const destination = fields.some(isDestination);
     const main = fields.some(
