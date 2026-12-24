@@ -132,7 +132,7 @@ const GENERIC_CHANGE = /(^|[^a-z])call_change_operation$/;
 
 /** Generic operations whose body may name people: "calendarpermissions", "members", "messagerules". */
 const BODY_NAMES_PEOPLE =
-  /(^| )([a-z]*(event|calendar|meeting|permission|member|owner|messagerule)s?|invite|invitations?|createlink|createchats)( |$)/;
+  /(^| )([a-z]*(event|calendar|meeting|permission|member|owner|messagerule)s?|invite|invitations?|createlink|createchats|mailboxsettings)( |$)/;
 
 /**
  * What a call does, read from its tool's name. A generic call is worded like
@@ -189,10 +189,12 @@ function toolReach(toolName: string, generic = false): ToolReach {
   const has = (pattern: RegExp) => words.some((word) => pattern.test(word));
   const message = has(/^(g?mail|e?mail|message|draft|invit(e|ation)|sms|dm|whatsapp)s?$/);
   const phrase = words.join(" ");
+  // A generic path has IDs in it, which may look like any word, so no word in
+  // it lifts a hold.
   // "find and update event" does more than read.
   const readsEvent = READS.test(phrase) && !has(/^(and|or)$/);
-  const send = has(/^(re)?send$/) && !TAKES_BACK.test(phrase);
-  const answers = send || has(/^and$/) || !KEEPS_ANSWER.test(phrase);
+  const send = has(/^(re)?send$/) && (generic || !TAKES_BACK.test(phrase));
+  const answers = generic || send || has(/^and$/) || !KEEPS_ANSWER.test(phrase);
   const repliesToAll = answers && (has(/^replyall$/) || /(^| )reply all( |$)/.test(phrase));
   const replies = repliesToAll || (answers && message && has(/^reply$/));
   return {
@@ -210,7 +212,6 @@ function toolReach(toolName: string, generic = false): ToolReach {
     invites: has(/^(invite|event|meeting|calendar)s?$/),
     shares: has(/^(permission|share|sharing|collaborator)s?$/) || SHARES_FILE.test(phrase),
     involvesPerson: SHARES_FILE.test(phrase) || INVOLVES_PERSON.test(withoutTakingBack(phrase)),
-    // A path has IDs in it, which may look like any word.
     changesEvent:
       CHANGES_EVENT.test(phrase) && (generic || !(readsEvent || NO_EVENT_CHANGE.test(phrase))),
     readsEvent,
@@ -337,7 +338,11 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
     !(
       reach.bodyNamesPeople &&
       !email &&
-      fields.some((field) => field.path.startsWith("/body") && unreadable(field))
+      fields.some(
+        (field) =>
+          (field.path === "/body" && !empty(field)) ||
+          (field.path.startsWith("/body/") && unreadable(field)),
+      )
     );
   const facts = fields.flatMap((field): ToolReviewReachFact[] => {
     const key = name(field);

@@ -232,7 +232,7 @@ test("a change that says it notifies nobody is complete in its row, but not appr
 });
 
 test("a generic call is held back when its path or body may reach someone it doesn't show", () => {
-  const generic = (method: string, path: string, body?: object) =>
+  const generic = (method: string, path: string, body?: object | string) =>
     saved("call_change_operation", { method, path, ...(body ? { body } : {}) });
   const id = `AAMk${"x".repeat(150)}`;
   const person = { emailAddress: { address: "kari@example.com" } };
@@ -259,8 +259,15 @@ test("a generic call is held back when its path or body may reach someone it doe
     // An ID that reads like a word.
     ["DELETE", "/me/events/get"],
     ["POST", "/me/events/log-1/cancel"],
+    ["POST", "/me/messages/AAMk1-get-9x/reply", { comment: "Yes" }],
+    ["POST", "/me/messages/AAMk1-get-9x/forward", { ToRecipients: [person] }],
+    ["POST", "/me/mailFolders/drafts/messages/m1/reply", { comment: "Yes" }],
+    ["POST", "/me/messages/AAMk1-cancel/send"],
+    // A body sent as text, and one that turns on automatic replies.
+    ["POST", "/me/events", JSON.stringify({ attendees: [person] })],
+    ["PATCH", "/me/mailboxSettings", { automaticRepliesSetting: { status: "alwaysEnabled" } }],
     ["POST", "/me/events/m1/permanentDelete"],
-  ] as [string, string, object?][]) {
+  ] as [string, string, (object | string)?][]) {
     const review = generic(method, path, body);
     expect([path, toolReviewReach(review).complete, approvableUnseen(review)]).toEqual([
       path,
@@ -277,7 +284,7 @@ test("a generic call is held back when its path or body may reach someone it doe
     ["POST", "/me/messages/AAMk1/createReplyAll", {}],
     ["POST", "/me/messages/AAMk1/createForward", { toRecipients: [person] }],
     ["POST", "/me/messages/AAMk1/attachments/createUploadSession", { AttachmentItem: { size: 1 } }],
-  ] as [string, string, object?][]) {
+  ] as [string, string, (object | string)?][]) {
     const review = generic(method, path, body);
     expect([path, toolReviewReach(review).complete]).toEqual([path, true]);
   }
