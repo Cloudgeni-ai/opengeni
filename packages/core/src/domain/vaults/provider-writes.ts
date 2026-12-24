@@ -266,12 +266,16 @@ function settledPrimaryName(
   const usual = VAULT_DEFAULT_PRIMARY_FIELD[type];
   const isUsual = (name: string) => usual !== null && secretNameKey(name) === secretNameKey(usual);
   const changes = matchFieldChanges(change.fields ?? [], existing?.fields ?? []);
+  const primary = existing?.fields.find(({ id }) => id === existing.primaryFieldId);
   const added = changes.find(
     ({ input, current }) =>
       !current && !input.remove && input.kind !== "totp" && isUsual(input.name),
   );
-  if (added) return added.input.name;
-  const primary = existing?.fields.find(({ id }) => id === existing.primaryFieldId);
+  if (added) {
+    // A primary field called `password (2)` can stay ahead of a new `password`.
+    const numbered = primary && secretNameKey(primary.name).startsWith(secretNameKey(usual ?? ""));
+    return numbered ? null : added.input.name;
+  }
   if (!primary) return null;
   const reshaping = changes.filter(
     ({ input, current }) =>

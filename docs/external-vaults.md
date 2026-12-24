@@ -411,7 +411,8 @@ to have another primary field. That is so when the item has, or gets, the usual
 field of its type, such as a login's password, or when the save changes no
 field's name or kind and adds or removes none. Only Opengeni vaults store these
 choices. In other saves the provider's own listing decides, as when a new item
-has no password or the primary field is renamed: the save goes through, and
+has no password, the primary field is renamed, or `password` is added beside a
+primary field called `password (2)`: the save goes through, and
 `primaryFieldId` in the response is the field a reference without a field
 reads, which can differ from the one asked for.
 

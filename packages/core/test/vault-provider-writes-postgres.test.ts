@@ -1282,6 +1282,9 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       // A usual field the save adds takes over.
       expect(refused(other, "pin", { fields: [password] })).toBe(true);
       expect(refused(other, "password", { fields: [password] })).toBe(false);
+      // Not from a primary field that has the same name with a number.
+      const numbered = item("1", field("1", "password (2)", "concealed"));
+      expect(refused(numbered, "password (2)", { fields: [password] })).toBe(false);
 
       // Otherwise the listing decides: the primary field or its rivals change.
       expect(refused(other, "code", more)).toBe(false);
