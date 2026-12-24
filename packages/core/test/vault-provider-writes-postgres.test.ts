@@ -340,7 +340,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       ).toEqual({
         code: "secret_save_forbidden",
         message: text(
-          "it isn't available to this chat (the person can change where it is available on its page, under Available in…)",
+          "it isn't available in this workspace. The person can add this workspace under Available in… on the vault's page, from a workspace that has it, or choose another vault for new secrets",
         ),
       });
       await admin`update vaults set allowed_workspace_ids = null, mode = 'read_only' where id = ${two}::uuid`;

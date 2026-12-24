@@ -263,7 +263,6 @@ export interface VaultService {
 /** What the calling agent may do now, limited to the person its turn works for. */
 export type AgentVaultGrant = Pick<AccessGrant, "permissions" | "permissionMode">;
 
-/** The refusal of an agent's change outside the person's own private logins. */
 /**
  * Failures raised only before anything was written: the chosen vault can't
  * take this save. A save with an unknown outcome, or one not listed yet,
@@ -290,6 +289,7 @@ function chosenVaultUnusable(name: string, reason: string, cause?: VaultError): 
   );
 }
 
+/** The refusal of an agent's change outside the person's own private logins. */
 function ownLoginsOnly(): VaultError {
   return new VaultError(
     "vault_permission_denied",
@@ -1215,7 +1215,9 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     if (!choice.reachable)
       throw chosenVaultUnusable(
         choice.name,
-        "it isn't available to this chat (the person can change where it is available on its page, under Available in…)",
+        choice.availableHere
+          ? "this chat's own list of vaults leaves it out. The person can add it there, or choose another vault for new secrets"
+          : "it isn't available in this workspace. The person can add this workspace under Available in… on the vault's page, from a workspace that has it, or choose another vault for new secrets",
       );
     const vault = await getVault(deps.db, context, { vaultId: choice.id });
     if (vault.mode !== "read_write") throw chosenVaultUnusable(vault.name, "it is read-only");

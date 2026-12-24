@@ -10,7 +10,7 @@
 --   row and so the choice.
 -- * update_vault takes "takesNewSecrets", clearing the person's earlier choice.
 -- * ensure_default_vault("user") also answers "newSecretsVault": the chosen
---   vault and whether this caller can use it here.
+--   vault, whether this workspace may use it, and whether this caller can.
 -- * vault_summary_json also answers "takesNewSecrets".
 --
 -- The routines are otherwise 0977's, with the same signatures, owners and
@@ -93,6 +93,8 @@ BEGIN
     -- caller can't use it here: the application then says so.
     result := result || pg_catalog.jsonb_build_object('newSecretsVault', (
       SELECT pg_catalog.jsonb_build_object('id', chosen.id, 'name', chosen.name,
+        'availableHere', chosen.allowed_workspace_ids IS NULL OR chosen.workspace_id = p_workspace
+          OR p_workspace = ANY (chosen.allowed_workspace_ids),
         'reachable', chosen.id IN (
           SELECT reach.vault_id FROM opengeni_private.vault_reach(context) reach))
       FROM vaults chosen

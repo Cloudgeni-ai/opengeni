@@ -61,6 +61,16 @@ describe("action descriptions", () => {
     expect(actionDescription(portal)).toContain("createBillingCardVerificationSession");
   });
 
+  test("choosing where new secrets are saved is found in the words people use", () => {
+    for (const query of ["new secrets vault", "vault for new secrets", "change vault"]) {
+      const found = searchActions({ query, limit: 20, offset: 0 }).actions;
+      expect([
+        query,
+        found.find((action) => action.description?.includes("takesNewSecrets"))?.description,
+      ]).toEqual([query, expect.stringContaining("instead of Private")]);
+    }
+  });
+
   test("descriptions name the provider and the scope", () => {
     expect(
       actionDescription({

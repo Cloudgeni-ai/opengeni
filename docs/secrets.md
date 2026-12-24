@@ -883,7 +883,8 @@ With the `secrets` capability on, agents get:
 **Where new secrets go.** `secret_save` without a named vault saves in the
 person's **Private** vault. On the page of one of your own writable connected
 vaults (Bitwarden, 1Password and similar), **Save new secrets here** makes your
-agents save there instead, in every workspace:
+agents save there instead, in every workspace. An agent that may change your
+settings can make the same choice for you:
 
 - It is one choice per person, for connected Only me vaults. Saving to the task
   vault, the workspace or a named vault is unchanged.
@@ -891,7 +892,8 @@ agents save there instead, in every workspace:
   items.
 - When the chosen vault can't take the save (unreachable, read-only, not
   available in this workspace, or it can't hold that type of item), the save is
-  refused with the reason. It never goes to another vault instead.
+  refused with the reason and what you can do about it. It never goes to
+  another vault instead.
 - Unlinking the vault ends the choice: new secrets go to Private again.
 - Passkeys registered in an agent's browser, and answers to secret questions,
   are saved in Opengeni's own vaults as before.

@@ -503,7 +503,13 @@ export async function deleteVault(
 
 export type DefaultVaultRow = VaultRow & {
   /** "user" only: the connected vault the person chose for new secrets, if any. */
-  newSecretsVault?: { id: string; name: string; reachable: boolean } | null;
+  newSecretsVault?: {
+    id: string;
+    name: string;
+    /** Whether its owner made it available in this workspace. */
+    availableHere: boolean;
+    reachable: boolean;
+  } | null;
 };
 
 export async function ensureDefaultVault(
