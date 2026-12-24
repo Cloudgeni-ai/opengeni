@@ -20,6 +20,7 @@ import {
 } from "../session-realtime-mirror";
 import { closePendingSessionToolCallsInTransaction } from "../session-tool-call-settlement";
 import { pendingAgentSteerId, pendingSteerPromptId } from "../sessions/pending-steer";
+import { pauseResponseTrigger } from "../pause-response-trigger";
 import { deleteSubscriptionCoreWaitersForTurns } from "../subscription-core/waiters";
 import { loadQueuedTurns } from "./queue-order";
 import type { QueuedTurnRow, SessionEventInsertWithPayload } from "./types";
@@ -398,9 +399,12 @@ export type WaitingSteerResolution = {
  * capacity wait), there is no next model step to hand over at, so the waiting
  * Steer replaces the wait now, exactly as a Steer accepted after the wait began
  * would: unexecuted approvals and questions are closed and the Steer runs next.
- * The worker calls this right after it settles such a wait. Returns null when
- * no Steer is waiting, the turn moved on, or the session is paused (the Steer
- * then stays first in line).
+ * The worker calls this right after it settles such a wait, or when it recovers
+ * an attempt that ended before it could. Returns null when no Steer is waiting,
+ * the turn moved on, or the session is paused (the Steer then stays first in
+ * line). Also null once the wait has its answer: that answer resumes the turn,
+ * so what the person approved runs, and the Steer takes over at the resumed
+ * turn's next model step.
  */
 export async function resolveWaitingSteerInTransaction(
   db: SessionActivityDatabase,
@@ -430,6 +434,7 @@ export async function resolveWaitingSteerInTransaction(
     .select({
       status: schema.sessionTurns.status,
       activeAttemptId: schema.sessionTurns.activeAttemptId,
+      triggerEventId: schema.sessionTurns.triggerEventId,
     })
     .from(schema.sessionTurns)
     .where(
@@ -444,6 +449,17 @@ export async function resolveWaitingSteerInTransaction(
     !current ||
     current.activeAttemptId ||
     !["requires_action", "waiting_capacity"].includes(current.status)
+  ) {
+    return null;
+  }
+  if (
+    current.status === "requires_action" &&
+    (await pauseResponseTrigger(db, {
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      triggerEventId: current.triggerEventId,
+    }))
   ) {
     return null;
   }
