@@ -66,7 +66,8 @@ type HistoryCheckpointOptions = {
 // provider settled it: its call and result are one item, nothing to pair.
 const REPLY_ITEM_TYPES = new Set(["message_output_item", "reasoning_item"]);
 
-function isReplyItem(item: unknown): item is object {
+/** Whether a model response's item is complete without a result of ours. */
+export function isReplyItem(item: unknown): item is object {
   if (!item || typeof item !== "object") return false;
   const { type, rawItem } = item as { type?: unknown; rawItem?: unknown };
   if (REPLY_ITEM_TYPES.has(String(type))) return true;

@@ -50,6 +50,8 @@ export function startToolCall(
         callId: pendingToolCall.callId,
         callType: pendingToolCall.callType,
         callItem: pendingToolCall.callItem as Record<string, unknown>,
+        // The whole response has been read when its calls commit together.
+        replyItems: record.modelStream.reply.around(pendingToolCall),
       },
       fence,
     );

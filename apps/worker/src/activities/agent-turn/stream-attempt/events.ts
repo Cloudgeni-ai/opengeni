@@ -221,6 +221,7 @@ async function recordStreamEvent(
   const record = new StreamEventRecord(modelStream);
 
   const pendingToolCall = pendingToolCallFromSdkEvent(durableSdkEvent);
+  modelStream.reply.add(durableSdkEvent, pendingToolCall);
 
   if (pendingToolCall) {
     startToolCall(record, pendingToolCall);
@@ -265,6 +266,7 @@ async function recordStreamEvent(
       callId: pendingToolCall.callId,
       callType: pendingToolCall.callType,
       callItem: pendingToolCall.callItem as Record<string, unknown>,
+      replyItems: modelStream.reply.around(pendingToolCall),
     });
     if (!registered.accepted)
       throw new TurnAttemptFencedError("turn attempt ended while recording an in-flight tool call");

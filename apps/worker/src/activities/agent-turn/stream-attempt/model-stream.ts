@@ -22,6 +22,7 @@ import { admitWithSubscriptionCredential } from "../subscription-core-placed";
 import { type EagerOwnedSandboxSetup, createEagerOwnedSandboxSetup } from "../owned-sandbox-setup";
 import { ownedTurnSandboxForAgent } from "../turn-sandbox-access";
 import { revalidateModelCallAdmission } from "./call-admission";
+import { ResponseReply } from "./response-reply";
 import { type TurnStream, servingProvider } from "./turn-stream";
 
 // Attempts that have settled the recorded usage of their turn's earlier attempts.
@@ -140,6 +141,8 @@ export class StreamAttempt {
   // calls. Durable recovery remains call/result based and needs no batch
   // schema or compatibility state.
   currentToolBatchCallIds = new Set<string>();
+  // What that response holds, for the receipts of its calls.
+  readonly reply = new ResponseReply();
   // Assigned from callbacks: keep the declared type, not a narrowed `null`.
   openResponseItems = null as CollectedResponseItems | null;
   // The items the SDK reported streamed for a response the consumer has not

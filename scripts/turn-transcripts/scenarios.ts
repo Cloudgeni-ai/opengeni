@@ -12,6 +12,8 @@ export type ScriptedCall = {
   args?: unknown;
   /** A Responses `tool_search_call`, which the provider sends as its own item type. */
   toolSearch?: true;
+  /** What the model writes after this call, in the formats that keep an order. */
+  then?: string;
 };
 
 export type Reply = {
@@ -67,6 +69,8 @@ export type Chat = {
   answer: (response: unknown) => Promise<void>;
   /** The person presses Stop, and the session workflow cancels the running attempt. */
   stop: () => Promise<void>;
+  /** The worker that runs the attempt is gone, and the session workflow takes the turn back. */
+  loseWorker: () => Promise<void>;
   requestCompaction: () => Promise<void>;
   /** Waits until the chat has stored this many events of a kind. */
   stored: (type: string, count?: number) => Promise<void>;
@@ -504,6 +508,82 @@ export const SCENARIOS: readonly Scenario[] = [
       play: async () => {
         await chat.turn();
         await chat.send("What is the status?");
+        await chat.turn();
+      },
+    }),
+  },
+  ...(["stop", "loseWorker"] as const).flatMap((end): Scenario[] => {
+    const cut = (chat: Chat): ScriptedTool => ({
+      run: async () => {
+        // The other call of the reply has finished by now.
+        await Bun.sleep(200);
+        await chat[end]();
+        return "too late";
+      },
+    });
+    const play = (chat: Chat) => async () => {
+      await chat.turn();
+      if (end === "stop") await chat.send("What is the status?");
+      await chat.turn();
+    };
+    const after = end === "stop" ? "stopped" : "worker lost";
+    return [
+      {
+        name: `${after} while the call of a written reply runs`,
+        apis: every,
+        script: (chat) => ({
+          replies: [
+            {
+              reasoning: "The log says why.",
+              text: ["The disk ", "is full."],
+              calls: [{ id: "c1", name: "cut" }],
+            },
+            { text: ["Picking up."] },
+          ],
+          tools: { cut: cut(chat) },
+          play: play(chat),
+        }),
+      },
+      {
+        name: `${after} while one of a written reply's calls runs`,
+        apis: every,
+        script: (chat) => ({
+          replies: [
+            { text: ["Looking."], calls: [{ id: "c0", name: "quick" }] },
+            {
+              reasoning: "Two places to look.",
+              text: ["I look in both."],
+              calls: [
+                { id: "c1", name: "cut", then: "And in the other." },
+                { id: "c2", name: "step", then: "That is all." },
+              ],
+            },
+            { text: ["Picking up."] },
+          ],
+          tools: { step, quick: { run: () => "quick done" }, cut: cut(chat) },
+          play: play(chat),
+        }),
+      },
+    ];
+  }),
+  {
+    name: "stopped while a written reply's call waits for approval",
+    apis: every,
+    script: (chat) => ({
+      replies: [
+        {
+          reasoning: "This needs a yes.",
+          calls: [
+            { id: "c1", name: "step" },
+            { id: "c2", name: "guarded", then: "Then I can go on." },
+          ],
+        },
+        { text: ["Picking up."] },
+      ],
+      tools: { step, guarded: { ...step, needsApproval: true } },
+      play: async () => {
+        await chat.turn();
+        await chat.send("What is the status?", "steer");
         await chat.turn();
       },
     }),

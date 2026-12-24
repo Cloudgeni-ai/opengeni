@@ -4,7 +4,9 @@ import { sql } from "drizzle-orm";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { DatabaseTransactionError } from "../src/persistence-errors";
 import { readSessionHistoryToolIdentities } from "../src/session-history-tool-identities";
+import { replyItemsAroundCall } from "../src/session-tool-call-reply";
 import {
+  closePendingSessionToolCallsInTransaction,
   historyCallId,
   historyItemType,
   TOOL_RESULT_TYPE_BY_CALL_TYPE,
@@ -649,6 +651,235 @@ describe("atomic tool receipt and timeline checkpoints", () => {
       expect(items.filter((item) => item.type === type).map((item) => item.callId)).toEqual(
         modelOrder,
       );
+  });
+
+  describe("a reply whose turn ends while its calls run", () => {
+    const reasoning = (text: string) => ({
+      type: "reasoning",
+      id: `rs-${text}`,
+      content: [{ type: "input_text", text }],
+      providerData: { encrypted_content: `sealed ${text}` },
+    });
+    const message = (text: string) => ({
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text }],
+    });
+    const shown = (item: Record<string, unknown>) =>
+      item.type === "function_call" || item.type === "function_call_result"
+        ? `${item.type} ${item.callId}`
+        : (item.content as { text: string }[])[0]!.text;
+
+    async function reply(
+      calls: Array<{
+        callId: string;
+        callType?: string;
+        before?: Record<string, unknown>[];
+        after?: Record<string, unknown>[];
+      }>,
+    ) {
+      const { input, triggerEventId } = await fixture();
+      const committed = await mutateAndAppendSessionEventsForTurnAttempt(
+        client.db,
+        input.workspaceId,
+        input.sessionId,
+        input.turnId,
+        input.executionGeneration,
+        input.attemptId,
+        calls.map(({ callId }) => ({
+          type: "agent.toolCall.created" as const,
+          payload: { id: callId, name: "effect", arguments: "{}" },
+        })),
+        {
+          rowProjection: "event",
+          mutate: async (tx, fence) => {
+            if (!fence.allowed) return false;
+            for (const { callId, callType = input.callType, before = [], after = [] } of calls)
+              await registerPendingSessionToolCallInTransaction(
+                tx,
+                {
+                  ...input,
+                  callId,
+                  callType,
+                  callItem: { ...input.callItem, type: callType, callId },
+                  replyItems: replyItemsAroundCall({ callType, callId }, before, after),
+                },
+                fence,
+              );
+            return true;
+          },
+        },
+      );
+      expect(committed.accepted).toBe(true);
+      const append = async (position: number, items: Record<string, unknown>[]) =>
+        await appendSessionHistoryItems(client.db, {
+          ...input,
+          expectedExecutionGeneration: input.executionGeneration,
+          expectedAttemptId: input.attemptId,
+          items: items.map((item, index) => ({ position: position + index, item })),
+        });
+      const history = async () =>
+        (await getActiveSessionHistoryItems(client.db, input.workspaceId, input.sessionId)).map(
+          (row) => row.item,
+        );
+      const end = async () => {
+        const recovery = await requestSessionTurnRecovery(client.db, input.workspaceId, {
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          triggerEventId,
+          attemptId: input.attemptId,
+          reason: "worker_shutdown",
+        });
+        expect(recovery.action).toBe("recovering");
+        return await history();
+      };
+      return { input, append, history, end };
+    }
+
+    test("is in history as the model wrote it", async () => {
+      const thought = reasoning("Two places.");
+      const { history, end } = await reply([
+        { callId: "a", before: [thought, message("Looking.")] },
+        { callId: "b" },
+        { callId: "c", before: [message("And there.")], after: [message("That is all.")] },
+      ]);
+      const earlier = (await history()).length;
+      const items = (await end()).slice(earlier);
+      expect(items.map(shown)).toEqual([
+        "Two places.",
+        "Looking.",
+        "function_call a",
+        "function_call b",
+        "And there.",
+        "function_call c",
+        "That is all.",
+        "function_call_result a",
+        "function_call_result b",
+        "function_call_result c",
+      ]);
+      // The form every other history write gives an item, with its seal intact.
+      expect(items[0]).toEqual(thought);
+      const { status: _status, ...stored } = message("Looking.");
+      expect(items[1]).toEqual(stored);
+    });
+
+    test("is not written twice when a checkpoint stored it first", async () => {
+      const { append, history, end } = await reply([
+        { callId: "a", before: [message("Looking."), message("Looking.")] },
+      ]);
+      const earlier = (await history()).length;
+      expect(await append(earlier, [message("Looking.")])).toBe(true);
+      expect((await end()).slice(earlier).map(shown)).toEqual([
+        "Looking.",
+        "Looking.",
+        "function_call a",
+        "function_call_result a",
+      ]);
+    });
+
+    test("is not written again around a call that history already holds", async () => {
+      const { input, append, history, end } = await reply([
+        { callId: "a", before: [message("Looking.")] },
+      ]);
+      const earlier = (await history()).length;
+      expect(await append(earlier, [message("Looking."), { ...input.callItem, callId: "a" }])).toBe(
+        true,
+      );
+      expect((await end()).slice(earlier).map(shown)).toEqual([
+        "Looking.",
+        "function_call a",
+        "function_call_result a",
+      ]);
+    });
+
+    test("does not come back once its call and result were compacted away", async () => {
+      const { input, append, history, end } = await reply([
+        { callId: "a", before: [message("Looking.")] },
+      ]);
+      const earlier = await history();
+      expect(
+        await append(earlier.length, [
+          message("Looking."),
+          { ...input.callItem, callId: "a" },
+          { type: "function_call_result", callId: "a", output: "done" },
+        ]),
+      ).toBe(true);
+      await shared.admin`update session_history_items set active = false
+        where turn_id = ${input.turnId} and position >= ${earlier.length}`;
+      expect(await end()).toEqual(earlier);
+    });
+
+    test("keeps a text the turn had already written once before", async () => {
+      const { input, append, history, end } = await reply([
+        { callId: "a", before: [message("Looking.")] },
+      ]);
+      const earlier = (await history()).length;
+      expect(await append(earlier, [message("Looking.")])).toBe(true);
+      // The same row, from a write before the reply's.
+      await shared.admin`update session_history_items set created_at = created_at - interval '1 hour'
+        where turn_id = ${input.turnId}`;
+      expect((await end()).slice(earlier).map(shown)).toEqual([
+        "Looking.",
+        "Looking.",
+        "function_call a",
+        "function_call_result a",
+      ]);
+    });
+
+    test("leaves out the reasoning of a call it cannot close", async () => {
+      const { history, end } = await reply([
+        {
+          callId: "a",
+          callType: "computer_call",
+          before: [reasoning("Why."), message("Clicking."), reasoning("Where.")],
+          after: [message("Then I look.")],
+        },
+      ]);
+      const earlier = (await history()).length;
+      expect((await end()).slice(earlier).map(shown)).toEqual([
+        "Why.",
+        "Clicking.",
+        "Then I look.",
+      ]);
+    });
+
+    test("keeps the reasoning of a call that waited for a person", async () => {
+      const { input, append, history } = await reply([
+        { callId: "a", before: [message("Asking."), reasoning("Needs a yes.")] },
+      ]);
+      const earlier = (await history()).length;
+      expect(await append(earlier, [message("Asking.")])).toBe(true);
+      expect(
+        await attachOpenSuffixToPendingToolCalls(client.db, {
+          ...input,
+          members: [
+            {
+              callId: "a",
+              interruptionKind: "approval",
+              reasoningItems: [reasoning("Needs a yes.")],
+            },
+          ],
+        }),
+      ).toEqual({ accepted: true, attached: 1 });
+      const [last] = await shared.admin<{ sequence: number }[]>`
+        select max(sequence)::int as sequence from session_events where session_id = ${input.sessionId}`;
+      const closed = await withRlsContext(client.db, input, async (tx) =>
+        closePendingSessionToolCallsInTransaction(tx, {
+          ...input,
+          reason: "stopped",
+          sequence: last!.sequence,
+          now: new Date(),
+        }),
+      );
+      expect(closed.closed).toBe(1);
+      expect((await history()).slice(earlier).map(shown)).toEqual([
+        "Asking.",
+        "Needs a yes.",
+        "function_call a",
+        "function_call_result a",
+      ]);
+    });
   });
 
   test("oversized tool output is stored and replayed within the output event bound", async () => {

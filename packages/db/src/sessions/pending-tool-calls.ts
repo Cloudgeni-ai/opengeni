@@ -14,6 +14,7 @@ import {
   lockTurnAttemptWriteFenceTx,
 } from "../session-attempt-fence";
 import { readSessionHistoryToolIdentities } from "../session-history-tool-identities";
+import { type ReplyItemsAroundCall, jsonValuesEqual } from "../session-tool-call-reply";
 import {
   TOOL_RESULT_TYPE_BY_CALL_TYPE,
   historyCallId,
@@ -35,6 +36,8 @@ export type PendingSessionToolCallInput = {
   callId: string;
   callType: string;
   callItem: Record<string, unknown>;
+  /** What the model's reply holds around this call. */
+  replyItems?: ReplyItemsAroundCall;
   modelToolOutputTruncationTokens?: number;
 };
 
@@ -48,34 +51,6 @@ function assertPendingToolOutputPolicyMatches(
       `SDK tool call ${callId} changed model tool-output policy from ${stored} to ${supplied}`,
     );
   }
-}
-
-// Receipt inputs have already passed the strict JSON storage boundary. Compare
-// exact keys structurally: locale collation can equate distinct Unicode keys.
-function pendingToolCallItemsEqual(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (left === null || right === null || typeof left !== "object" || typeof right !== "object")
-    return false;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return (
-      Array.isArray(left) &&
-      Array.isArray(right) &&
-      left.length === right.length &&
-      left.every((value, index) => pendingToolCallItemsEqual(value, right[index]))
-    );
-  }
-  const keys = Object.keys(left);
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every(
-      (key) =>
-        Object.hasOwn(right, key) &&
-        pendingToolCallItemsEqual(
-          (left as Record<string, unknown>)[key],
-          (right as Record<string, unknown>)[key],
-        ),
-    )
-  );
 }
 
 /**
@@ -97,20 +72,25 @@ export async function registerPendingSessionToolCallInTransaction(
     .insert(schema.sessionPendingToolCalls)
     .values(
       withLosslessContentWriteVersion(
-        {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: input.turnId,
-          executionGeneration: input.executionGeneration,
-          attemptId: input.attemptId,
-          callId: input.callId,
-          callType: input.callType,
-          callItem: input.callItem,
-          modelToolOutputTruncationTokens: input.modelToolOutputTruncationTokens ?? null,
-        },
-        "callItem",
-        "callItemCodecVersion",
+        withLosslessContentWriteVersion(
+          {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            executionGeneration: input.executionGeneration,
+            attemptId: input.attemptId,
+            callId: input.callId,
+            callType: input.callType,
+            callItem: input.callItem,
+            tiedReasoningItems: input.replyItems ?? [],
+            modelToolOutputTruncationTokens: input.modelToolOutputTruncationTokens ?? null,
+          },
+          "callItem",
+          "callItemCodecVersion",
+        ),
+        "tiedReasoningItems",
+        "tiedReasoningItemsCodecVersion",
       ),
     )
     .onConflictDoNothing({
@@ -147,7 +127,7 @@ export async function registerPendingSessionToolCallInTransaction(
       !pending ||
       pending.accountId !== input.accountId ||
       pending.callType !== input.callType ||
-      !pendingToolCallItemsEqual(
+      !jsonValuesEqual(
         fromPostgresLosslessJson(pending.callItem, pending.callItemCodecVersion),
         input.callItem,
       )

@@ -100,6 +100,9 @@ const inputTokens = (reply: Reply) => reply.inputTokens ?? 100;
 const argumentsOf = (args: unknown) =>
   typeof args === "string" ? args : JSON.stringify(args ?? {});
 
+const textOf = (message: Record<string, unknown>) =>
+  (message.content as { text: string }[]).map(({ text }) => text);
+
 type Answer = { events: unknown[]; final: unknown[]; json: unknown };
 type RequestBody = { stream?: boolean; model?: string };
 
@@ -113,15 +116,15 @@ function responsesAnswer(reply: Reply, n: number): Answer {
       summary: [{ type: "summary_text", text: reply.reasoning }],
       encrypted_content: `enc-${n}`,
     });
-  if (reply.text)
-    output.push({
-      type: "message",
-      id: `msg_${n}`,
-      status: "completed",
-      role: "assistant",
-      content: [{ type: "output_text", text: reply.text.join(""), annotations: [], logprobs: [] }],
-    });
-  for (const call of reply.calls ?? [])
+  const message = (text: string, callId?: string) => ({
+    type: "message",
+    id: callId ? `msg_${n}_${callId}` : `msg_${n}`,
+    status: "completed",
+    role: "assistant",
+    content: [{ type: "output_text", text, annotations: [], logprobs: [] }],
+  });
+  if (reply.text) output.push(message(reply.text.join("")));
+  for (const call of reply.calls ?? []) {
     output.push(
       call.toolSearch
         ? {
@@ -141,6 +144,8 @@ function responsesAnswer(reply: Reply, n: number): Answer {
             arguments: argumentsOf(call.args),
           },
     );
+    if (call.then) output.push(message(call.then, call.id));
+  }
   const status =
     reply.end === "length" ? "incomplete" : reply.end === "failed" ? "failed" : "completed";
   const response = {
@@ -168,7 +173,7 @@ function responsesAnswer(reply: Reply, n: number): Answer {
   output.forEach((item, index) => {
     events.push({ type: "response.output_item.added", output_index: index, item });
     if (item.type === "message")
-      for (const delta of reply.text ?? [])
+      for (const delta of item.id === `msg_${n}` ? reply.text! : textOf(item))
         events.push({
           type: "response.output_text.delta",
           item_id: item.id,
@@ -255,12 +260,19 @@ function messagesAnswer(body: RequestBody, reply: Reply, n: number): Answer {
       start: { type: "text", text: "" },
       deltas: reply.text.map((text) => ({ type: "text_delta", text })),
     });
-  for (const call of reply.calls ?? [])
+  for (const call of reply.calls ?? []) {
     blocks.push({
       whole: { type: "tool_use", id: call.id, name: call.name, input: call.args ?? {} },
       start: { type: "tool_use", id: call.id, name: call.name, input: {} },
       deltas: [{ type: "input_json_delta", partial_json: argumentsOf(call.args) }],
     });
+    if (call.then)
+      blocks.push({
+        whole: { type: "text", text: call.then },
+        start: { type: "text", text: "" },
+        deltas: [{ type: "text_delta", text: call.then }],
+      });
+  }
   const input = inputTokens(reply);
   const usage = reply.withoutUsage
     ? undefined
@@ -577,6 +589,15 @@ async function main() {
         // The session workflow settles the stop first and cancels the activity after that.
         await db.settleSessionAttemptInterruptions(client.db, workspaceId, sessionId, attemptId);
         activity.abort(new temporal.CancelledFailure("CANCELLED"));
+      },
+      loseWorker: async () => {
+        await db.recoverSessionDispatch(client.db, workspaceId, {
+          sessionId,
+          attemptId,
+          timeoutType: "HEARTBEAT",
+          maxRedispatches: 3,
+        });
+        activity.abort(new temporal.CancelledFailure("HEARTBEAT_TIMEOUT"));
       },
       requestCompaction: async () => {
         await db.requestSessionCompaction(client.db, workspaceId, sessionId);
