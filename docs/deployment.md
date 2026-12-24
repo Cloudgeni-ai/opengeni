@@ -6008,6 +6008,18 @@ dropped. Roll out the API before, or together with, the relay: a relay that
 enforces `mode` drops keystrokes from terminal tokens an older API minted as
 `view` until the viewer refreshes its token.
 
+### Connection lifetime on the relay
+
+The relay ends a connection when its token expires, unless the token was renewed
+on the open connection. This covers every agent, and every viewer whose token says
+its client renews. An agent presents each replaced credential, and a current web
+client renews about halfway to the expiry through the API, which runs the same
+access check as opening a stream. Any rollout order works. An agent without
+in-connection renewal is disconnected at expiry and connects again. A viewer
+whose client or API predates renewal keeps its connection beyond the expiry.
+`opengeni_relay_expired_disconnects_total` counts the connections that ended this
+way.
+
 ### Runtime-secret keys
 
 Set these in the runtime secret (never a committed values file) when enabling

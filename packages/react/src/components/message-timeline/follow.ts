@@ -233,6 +233,14 @@ export function useTimelineFollow({
     const place = readingPlace?.restore;
     const node = scrollRef.current;
     const arrived = restoredPlaceRef.current === place;
+    if (readingPlace?.givenUp && restoredPlaceRef.current && node) {
+      // The view that held the place is gone, and its row with it.
+      restoredPlaceRef.current = null;
+      placeHeldRef.current = false;
+      applyPinned(true);
+      snapToBottom(node);
+      return;
+    }
     if (!place || !node || (arrived && !placeHeldRef.current)) return;
     if (arrived && pinnedRef.current) {
       placeHeldRef.current = false;
