@@ -770,6 +770,44 @@ describe("bounded PPTX import and regeneration", () => {
     });
   });
 
+  test("counts chart text and empty lines toward the text limit", async () => {
+    const chart = Presentation.create();
+    chart.slides.add().charts.add("bar", {
+      name: "c",
+      title: "T".repeat(50),
+      position: { left: 90, top: 170, width: 700, height: 270 },
+      categories: ["Q".repeat(50), ""],
+      series: [{ name: "S".repeat(50), values: [12, 18] }],
+    });
+    const text = Presentation.create();
+    text.slides.add().shapes.add({
+      geometry: "textbox",
+      name: "t",
+      text: "x",
+      position: { left: 40, top: 30, width: 380, height: 60 },
+    });
+    const lines = (added: string, before: string) =>
+      bytesOf(text).then((source) =>
+        rewriteZipText(source, "ppt/slides/slide1.xml", (xml) => {
+          expect(xml).toContain(before);
+          return xml.replace(before, added.repeat(120) + before);
+        }),
+      );
+    for (const source of [
+      await bytesOf(chart),
+      await lines("<a:p/>", "</p:txBody>"),
+      await lines("<a:br/>", "</a:p>"),
+    ]) {
+      await expect(
+        PresentationFile.importPptx(source, { limits: { textCharacters: 100 } }),
+      ).rejects.toMatchObject({ name: "PresentationSecurityError", code: "limit-exceeded" });
+      const imported = await PresentationFile.importPptx(source, {
+        limits: { textCharacters: 400 },
+      });
+      expect(imported.slides.items).toHaveLength(1);
+    }
+  });
+
   test("rejects table grids beyond the model caps before allocating occupancy", async () => {
     const source = await bytesOf(mixedPresentation());
     // Replace the table with an empty grid of the declared size: a few hundred KB of XML at
