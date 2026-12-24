@@ -9,6 +9,7 @@ import { startAccountDeletionDispatch } from "./account-deletion";
 import { checkDefaultOrganizationAtStartup } from "./auth/default-organization";
 import {
   dbSearchPath,
+  assertConnectionSettings,
   getSettings,
   resolveFirstPartyDelegationVerificationSecrets,
   resolveNatsCalloutConfig,
@@ -104,7 +105,10 @@ import {
 import { startWorkspaceDeletionCleanupPump } from "./workspace-deletion-cleanup";
 import { closeNativeExternalVaultProviders } from "./integrations/external-vault-providers";
 import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
-import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
+import {
+  createTemporalScheduleSynchronizer,
+  temporalScheduleSpecFailure,
+} from "./temporal-schedule-sync";
 import { startNativePushDispatchPump } from "./native-push-dispatch";
 import { startWorkspaceWebhookDispatchPump } from "./workspace-webhook-dispatch";
 import { startAppSyncPump } from "./app-sync/run";
@@ -215,8 +219,13 @@ export async function createTemporalWorkflowClient(
           .getHandle(task.temporalScheduleId)
           .update(() => temporalScheduleUpdateOptions(options));
       } catch (error) {
-        if (!shouldCreateScheduleAfterUpdateError(error)) throw error;
-        await temporal.schedule.create(options);
+        if (!shouldCreateScheduleAfterUpdateError(error))
+          throw temporalScheduleSpecFailure(error, task.schedule);
+        try {
+          await temporal.schedule.create(options);
+        } catch (createError) {
+          throw temporalScheduleSpecFailure(createError, task.schedule);
+        }
       }
     },
     remove: async (temporalScheduleId: string) => {
@@ -363,6 +372,7 @@ export async function startApi(options: StartApiOptions = {}) {
   const settings = options.settings ?? getSettings();
   const observability =
     options.observability ?? createObservability(settings, { component: "api" });
+  assertConnectionSettings(settings);
   // Amazon Bedrock: list the Claude models the account offers before serving.
   await startBedrockModelDiscovery(settings, {
     onError: (error) =>

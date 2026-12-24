@@ -68,13 +68,14 @@ async function settledAt(db: Database, idle: number): Promise<void> {
  * off so the count is exact: the first warm ping opens the floor, and nothing
  * closes or pings a connection while the turn runs.
  */
-function turnWorkerPool(warmConnections: number) {
+function turnWorkerPool(warmConnections: number, max?: number) {
   const observations: DatabasePoolObservation[] = [];
   const pool = createDb(shared.appUrl, {
     searchPath: shared.schema,
     idleTimeoutSeconds: 0,
     maxLifetimeSeconds: 0,
     warmConnections,
+    ...(max === undefined ? {} : { max }),
     poolObserver: (observation) => {
       observations.push(observation);
     },
@@ -181,10 +182,10 @@ class TurnStartBus extends MemoryEventBus {
 /**
  * Run one turn on a pool holding `warmConnections` idle connections and count
  * the connections the pool opened between the activity's start and the
- * claim's `turn.started`.
+ * claim's `turn.started`. `max` limits the pool (OPENGENI_WORKER_DATABASE_POOL_MAX).
  */
-async function connectionsOpenedBeforeTurnStarted(warmConnections: number) {
-  const pool = turnWorkerPool(warmConnections);
+async function connectionsOpenedBeforeTurnStarted(warmConnections: number, max?: number) {
+  const pool = turnWorkerPool(warmConnections, max);
   try {
     // The first warm ping opens the floor; the sequential setup below reuses
     // the most recently idle connection and opens none.
@@ -236,4 +237,11 @@ test("the claim's own reads run on four connections at once", async () => {
   expect(await connectionsOpenedBeforeTurnStarted(4)).toBe(0);
   // One fewer is not enough: a read waits for a new connection.
   expect(await connectionsOpenedBeforeTurnStarted(3)).toBeGreaterThan(0);
+});
+
+test("a turn finishes on a worker pool of one connection", async () => {
+  // Nothing on the turn path may wait for a second connection while it holds
+  // the first: a small OPENGENI_WORKER_DATABASE_POOL_MAX would then stop a full
+  // worker for good, not just make it slower.
+  expect(await connectionsOpenedBeforeTurnStarted(1, 1)).toBe(0);
 });

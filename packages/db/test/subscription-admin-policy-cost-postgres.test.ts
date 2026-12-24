@@ -247,6 +247,67 @@ describe.skipIf(!realDb)("subscription admin policies", () => {
     }
   });
 
+  // Rows are held back while any transaction stays open (a dump, a long write),
+  // so the table grows until it ends. What it left must go faster than new
+  // grants add to it.
+  test("grants catch up on what a long transaction held back", async () => {
+    const accountId = crypto.randomUUID();
+    const granter = await shared!.admin.reserve();
+    try {
+      // Under REPEATABLE READ, so the seeding reclaims nothing.
+      await granter`begin isolation level repeatable read`;
+      await granter`insert into opengeni_private.subscription_runtime_capabilities
+          (backend_pid, transaction_id, capability_kind, account_id, connection_id)
+        select 1, '3'::xid8, 'lifecycle', ${accountId}::uuid, gen_random_uuid()
+        from generate_series(1, 2000)`;
+      await granter`commit`;
+      await granter`begin isolation level read committed`;
+      await grant(granter, accountId);
+      await granter`commit`;
+      const [left] = await granter<{ count: number }[]>`
+        select count(*)::int as count from opengeni_private.subscription_runtime_capabilities
+        where account_id = ${accountId}::uuid and transaction_id = '3'::xid8`;
+      expect(left!.count).toBe(0);
+    } finally {
+      await granter`rollback`.catch(() => undefined);
+      await shared!.admin`delete from opengeni_private.subscription_runtime_capabilities
+        where account_id = ${accountId}::uuid`;
+      granter.release();
+    }
+  });
+
+  test("a transaction keeps its own grants however many more it makes", async () => {
+    const accountId = crypto.randomUUID();
+    const granter = await shared!.admin.reserve();
+    try {
+      // Its own grants are at the edge of what a sweep removes only while no
+      // older transaction runs on the server, so wait for such a moment.
+      let first: { connection: string; oldest: boolean } | undefined;
+      for (let attempt = 0; attempt < 100 && !first?.oldest; attempt += 1) {
+        if (first) {
+          await granter`rollback`;
+          await Bun.sleep(100);
+        }
+        await granter`begin isolation level read committed`;
+        [first] = await granter<{ connection: string; oldest: boolean }[]>`
+          insert into opengeni_private.subscription_runtime_capabilities
+            (backend_pid, transaction_id, capability_kind, account_id, connection_id)
+          values (pg_backend_pid(), pg_current_xact_id(), 'lifecycle', ${accountId}::uuid,
+            gen_random_uuid())
+          returning connection_id::text as connection,
+            pg_snapshot_xmin(pg_current_snapshot()) = pg_current_xact_id() as oldest`;
+      }
+      await grant(granter, accountId);
+      const kept = await granter`
+        select 1 from opengeni_private.subscription_runtime_capabilities
+        where account_id = ${accountId}::uuid and connection_id = ${first!.connection}::uuid`;
+      expect(kept).toHaveLength(1);
+    } finally {
+      await granter`rollback`.catch(() => undefined);
+      granter.release();
+    }
+  });
+
   test("a grant under REPEATABLE READ leaves finished rows to later grants", async () => {
     const accountId = crypto.randomUUID();
     const exitedPid = 2_000_000_001;

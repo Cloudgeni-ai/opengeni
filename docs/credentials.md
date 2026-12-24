@@ -513,8 +513,9 @@ so every cloud trust must be updated; set it before the first trust.
 
 ### Rotating the signing key
 
-`POST /v1/organizations/<id>/identity/rotate` (organization owners and admins;
-`rotateOrganizationIdentityIssuer` in the SDK) rotates without a moment when a
+`POST /v1/organizations/<id>/identity/rotate` (organization owners and admins,
+with a credential for every workspace; `rotateOrganizationIdentityIssuer` in
+the SDK) rotates without a moment when a
 cloud lacks a key: the issuer always publishes the next key ahead of time, so
 rotation makes it the signing key, keeps the old one published as the
 previous key (tokens it signed stay valid for their hour), adds a new next

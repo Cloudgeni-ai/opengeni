@@ -35,7 +35,12 @@ import {
   SUBSCRIPTION_CONNECTION_DISCONNECTED_AUDIT_ACTION,
   type DisconnectAuditActor,
 } from "../disconnect-audit";
-import { setSubscriptionAdministrationSubject } from "./account-administrator";
+import {
+  resolveSubscriptionAdministration,
+  setSubscriptionAdministrationSubject,
+  subscriptionAdministrationFor,
+  type SubscriptionAdministration,
+} from "./account-administrator";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import * as schema from "../schema";
 import { resolveSubscriptionConnectionId } from "../subscription-core-repository";
@@ -198,7 +203,11 @@ function isProviderAccountUniqueViolation(error: unknown): boolean {
 export async function connectSubscriptionCoreConnection(
   db: Database,
   provider: SubscriptionCoreProvider,
-  input: SubscriptionCoreConnectScope & SubscriptionCoreCredentialInput,
+  input: SubscriptionCoreConnectScope &
+    SubscriptionCoreCredentialInput & {
+      /** Resolved by a caller that connects inside its own transaction. */
+      administration?: SubscriptionAdministration | undefined;
+    },
 ): Promise<SubscriptionCoreConnectResult> {
   if (provider.adapter.personalOnly && (!input.personal || !input.workspaceId))
     return { kind: "refused", reason: "forbidden" };
@@ -212,11 +221,12 @@ export async function connectSubscriptionCoreConnection(
     throw new Error("subscription core credential format is malformed");
   }
   try {
+    const administration = await subscriptionAdministrationFor(input.administration, input);
     return await withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (tx) => {
-        await setSubscriptionAdministrationSubject(tx, input);
+        await setSubscriptionAdministrationSubject(tx, administration);
         if (
           input.workspaceId !== null &&
           (input.personal === true ||
@@ -728,11 +738,12 @@ export async function resolveSubscriptionCoreRouteConnectionId(
   provider: SubscriptionCoreProvider,
   input: SubscriptionCoreConnectScope & { connectionId: string },
 ): Promise<string | null> {
+  const administration = await resolveSubscriptionAdministration(input);
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (tx) => {
-      await setSubscriptionAdministrationSubject(tx, input);
+      await setSubscriptionAdministrationSubject(tx, administration);
       return await resolveRouteConnectionIdInTransaction(tx, provider, input, input.connectionId);
     },
   );
@@ -748,11 +759,12 @@ export async function disconnectSubscriptionCoreConnection(
   provider: SubscriptionCoreProvider,
   input: SubscriptionCoreConnectScope & SubscriptionCoreDisconnectAudit & { connectionId: string },
 ): Promise<SubscriptionCoreDisconnectResult> {
+  const administration = await resolveSubscriptionAdministration(input);
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (tx) => {
-      await setSubscriptionAdministrationSubject(tx, input);
+      await setSubscriptionAdministrationSubject(tx, administration);
       const target = await disconnectTarget(tx, provider, input, input.connectionId);
       if (!target) {
         return {
@@ -818,11 +830,12 @@ export async function disconnectAllSubscriptionCoreConnections(
   input: SubscriptionCoreConnectScope & SubscriptionCoreDisconnectAudit & { workspaceId: string },
 ): Promise<SubscriptionCoreDisconnectAllResult> {
   try {
+    const administration = await resolveSubscriptionAdministration(input);
     return await withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (tx) => {
-        await setSubscriptionAdministrationSubject(tx, input);
+        await setSubscriptionAdministrationSubject(tx, administration);
         const personalWorkspace =
           (await workspaceKind(tx, input.accountId, input.workspaceId)) === "personal";
         const ids = personalWorkspace

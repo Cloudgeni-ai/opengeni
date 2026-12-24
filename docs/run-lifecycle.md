@@ -2237,7 +2237,8 @@ requires an authorized account change; time or a deploy cannot override it.
 
 The chat Archive action needs `sessions:control`, regardless of the chat
 creator, and applies to everyone. It refuses while something keeps the chat live
-on purpose (keep-live, a repeating automation in it, a site sign-in). Otherwise
+on purpose (keep-live unless the request confirms it, a repeating automation in it, a site
+sign-in). Otherwise
 it marks the tree archived at once: new messages, steers and agent sends are
 refused, and machine inputs are settled like input to a cancelled chat. Running
 work is left alone for the ten-second Undo window, so Undo returns the chat
@@ -6392,7 +6393,7 @@ recovery replays the stored bytes. The instructions never contain a clock.
    Historical sandbox envelopes receive one exact-path compatibility repair before
    SDK validation: invalid non-record `exposedPorts` values are removed only from
    the root and `sessionsByAgent[*]` session envelopes, while provider state and
-   every unrelated RunState field remain intact. Provider predeclared-port arrays
+   every unrelated envelope field remain intact. Provider predeclared-port arrays
    stay in provider state and are never emitted as SDK endpoint records.
    Do not use it as conversation memory.
 3. **`session_events` — the exact human/audit timeline for accepted payloads.**
@@ -6689,9 +6690,8 @@ historical fact instead. Missing historical evidence is not invented or
 backfilled by normalization.
 If Codex nevertheless rejects that exact opaque artifact with its recognized
 HTTP-400 encrypted-content family, the current attempt atomically marks only
-the exact active reasoning/compaction row IDs and the current turn's latest
-RunState receipt containing opaque artifacts that participated in the rejected
-request as provider-invalid.
+the exact active reasoning/compaction row IDs whose opaque artifacts
+participated in the rejected request as provider-invalid.
 Their durable rows, readable content, provenance, and timeline truth remain
 intact. Recovery then reclaims the same logical turn with a new attempt and
 builds one temporary input view that omits or neutralizes only that rejected
@@ -6721,7 +6721,7 @@ the same identifiers instead of the generic "request it again to retry" copy,
 which only applies to a transient failure.
 
 Subscription, model, and provider-route changes never alter canonical history
-or a saved approval RunState. Responses consumes canonical protocol history with
+or a call waiting for approval. Responses consumes canonical protocol history with
 narrow request-local compatibility projections. Included hosted-search evidence
 is projected into bounded untrusted historical facts on every API; Chat Completions
 also receives a request-local transcript view for item types its wire protocol
