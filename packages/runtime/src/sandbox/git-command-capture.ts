@@ -7,7 +7,8 @@ export const GIT_SECTION_OVERSIZED = "__OPENGENI_GIT_SECTION_OVERSIZED__";
 /** A bounded capture never outlives its limits: Git runs in its own process
  * group, which is killed at `seconds`, once `maxBytes` are kept, when the
  * capture itself is told to stop, or when a `cancel` for its name arrives.
- * What was read until then is kept, except after a cancel. */
+ * What was read until then is kept, except after a cancel. A watcher in its own
+ * session kills that group if the capture is itself killed without warning. */
 export type GitCaptureBounds = {
   seconds: number;
   /** The command prints a patch: keep whole files only, and replace the body of
@@ -66,6 +67,15 @@ const BOUNDED_PRODUCER = [
   "        self.append(self.held); self.held = b''",
   "        return self.flush()",
   "def told_to_stop(number, frame): raise SystemExit(128 + number)",
+  // The kernel closes the capture's end of the pipe however the capture ends.
+  "def watch(group):",
+  "    reader, writer = os.pipe()",
+  "    watcher = os.fork()",
+  "    if watcher: os.close(reader); return watcher",
+  "    try:",
+  "        os.setsid(); os.dup2(reader, 0); os.closerange(1, 256)",
+  "        os.read(0, 1); os.killpg(group, signal.SIGKILL)",
+  "    finally: os._exit(0)",
   "def cancelled():",
   "    try: os.stat(request['name'] + '.cancel', dir_fd=parent, follow_symlinks=False)",
   "    except FileNotFoundError: return False",
@@ -74,7 +84,7 @@ const BOUNDED_PRODUCER = [
   "    bounds = request['bounded']",
   "    deadline = time.monotonic() + bounds['seconds']",
   "    kept = Sections(output, request['maxBytes'], bounds['sectionBytes']) if 'sectionBytes' in bounds else Lines(output, request['maxBytes'])",
-  "    child, running = None, False",
+  "    child, running, watcher = None, False, None",
   "    def interrupted():",
   "        if cancelled(): raise SystemExit(75)",
   "        return time.monotonic() >= deadline",
@@ -83,6 +93,9 @@ const BOUNDED_PRODUCER = [
   "        if interrupted(): return 0, 'time'",
   "        running = True",
   "        child = subprocess.Popen(['/bin/bash', '--noprofile', '--norc', '-c', request['command']], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)",
+  "        watcher = watch(child.pid)",
+  // Slow to load and needed only for the digest, so load it while Git works.
+  "        import hashlib",
   "        pipe = child.stdout.fileno()",
   "        checked, exited = time.monotonic(), False",
   "        while True:",
@@ -107,6 +120,7 @@ const BOUNDED_PRODUCER = [
   "            try: os.killpg(child.pid, signal.SIGKILL)",
   "            except (ProcessLookupError, PermissionError): pass",
   "            child.wait()",
+  "        if watcher: os.kill(watcher, signal.SIGKILL); os.waitpid(watcher, 0)",
 ];
 
 /** Bounded Git transport backed by one private producer result. All spool
@@ -125,7 +139,7 @@ export function gitCommandCapture(input: {
   expected?: number;
 }): string {
   const script = [
-    "import os, stat, sys, subprocess, hashlib, base64, json, signal",
+    "import os, stat, sys, subprocess, base64, json, signal",
     `request = json.loads(${JSON.stringify(JSON.stringify(input))})`,
     // Cleanup owns no children. Bound it in the actual provider process so a
     // slow cleanup cannot strand a semantic timeout with physical work running.
@@ -167,6 +181,7 @@ export function gitCommandCapture(input: {
     "        if not stat.S_ISREG(os.fstat(output).st_mode): raise ValueError('capture is not a file')",
     "        if request['action'] == 'capture':",
     "            os.lseek(output, 0, os.SEEK_SET)",
+    "            import hashlib",
     "            digest = hashlib.sha256()",
     "            size = 0",
     "            while True:",

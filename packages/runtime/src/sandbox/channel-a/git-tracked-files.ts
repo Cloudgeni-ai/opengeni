@@ -35,7 +35,8 @@ export function sectionWithinLimit(section: string, maxBytes: number): string | 
 }
 
 /** The files of a patch that may lack some of the listed files, found by their
- * header. Expects Git's standard `a/` and `b/` prefixes. */
+ * header. Expects Git's standard `a/` and `b/` prefixes. A file with changed
+ * lines but no section in a complete patch is null: it must be read alone. */
 export function matchSectionsToFiles(input: {
   stats: readonly NumstatEntry[];
   sections: readonly string[];
@@ -43,7 +44,7 @@ export function matchSectionsToFiles(input: {
   patchCut: boolean;
   statuses: ReadonlyMap<string, GitFileStatusCode>;
   maxBytesPerFile: number;
-}): GitFileDiff[] {
+}): (GitFileDiff | null)[] {
   // A file that became a symlink, or the reverse, has two sections.
   const byHeader = new Map<string, string[]>();
   for (const section of input.sections) {
@@ -55,21 +56,29 @@ export function matchSectionsToFiles(input: {
   return input.stats.map((stat) => {
     const header = `diff --git ${gitQuotedPath(`a/${stat.oldPath ?? stat.newPath}`)} ${gitQuotedPath(`b/${stat.newPath}`)}`;
     const own = byHeader.get(header);
+    const status = input.statuses.get(stat.newPath) ?? "modified";
     if (!own) {
-      return trackedFileDiff(
-        stat,
-        input.patchCut ? null : "",
-        input.statuses.get(stat.newPath) ?? "modified",
-      );
+      if (input.patchCut) return trackedFileDiff(stat, null, status);
+      const hasLines = !stat.binary && stat.additions + stat.deletions > 0;
+      return hasLines ? null : trackedFileDiff(stat, "", status);
     }
-    const whole = own.every((section) => sectionWithinLimit(section, Infinity) !== null)
-      ? own.join("")
-      : null;
+    const cut = input.patchCut && own.length === 1 && isHalfOfTypeChange(own[0]!, stat);
+    const whole =
+      !cut && own.every((section) => sectionWithinLimit(section, Infinity) !== null)
+        ? own.join("")
+        : null;
     return trackedFileDiff(
       stat,
       whole === null ? null : sectionWithinLimit(whole, input.maxBytesPerFile),
+      status,
     );
   });
+}
+
+/** A type change is a deletion followed by an addition. The deletion alone
+ * looks like a whole file, except that lines were also added. */
+function isHalfOfTypeChange(section: string, stat: NumstatEntry): boolean {
+  return stat.additions > 0 && parseUnifiedPatch(section).status === "deleted";
 }
 
 const QUOTED_CHARACTERS: Record<string, string> = {

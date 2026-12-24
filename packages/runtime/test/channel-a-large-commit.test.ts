@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SandboxChannelAService } from "../src/sandbox/channel-a";
+import { gitCommandCapture } from "../src/sandbox/git-command-capture";
 import { TurnSandboxCommandCancelledError } from "../src/sandbox/turn-tool-cancellation/types";
 
 const roots: string[] = [];
@@ -250,6 +251,69 @@ const three = () =>
     [{ path: "start", content: "start\n" }],
     ["a.txt", "b.txt", "c.txt"].map((path) => ({ path, content: `${path}\n` })),
   );
+
+test("a type change whose second half was cut is not shown as whole", async () => {
+  const repo = repository(
+    [{ path: "z-link", content: "start", mode: "120000" }],
+    [
+      ...Array.from({ length: 72 }, (_, index) => ({
+        path: `a-${String(index).padStart(2, "0")}`,
+        content: lines(460_000, `file ${index}`),
+      })),
+      { path: "z-link", content: lines(500_000) },
+    ],
+  );
+  const { show } = viewer(repo);
+  const file = (await show()).files.find(({ path }) => path === "z-link");
+  expect(file).toMatchObject({ additions: 5_000, deletions: 1, truncated: true, hunks: [] });
+}, 60_000);
+
+test("an external diff without file headers still shows each file's lines", async () => {
+  const repo = repository(
+    [{ path: "start", content: "start\n" }],
+    Array.from({ length: 101 }, (_, index) => ({ path: `f-${index}`, content: "x\n" })),
+  );
+  const script = join(temporary("bin"), "diff");
+  writeFileSync(script, "#!/bin/sh\nprintf '@@ -0,0 +1 @@\\n+x\\n'\n");
+  chmodSync(script, 0o755);
+  Bun.spawnSync(["git", "config", "diff.external", script], { cwd: repo });
+  const { show } = viewer(repo);
+  const shown = await show();
+  expect(shown.files).toHaveLength(101);
+  expect(shown.files.every((file) => file.hunks[0]?.lines.length === 1)).toBe(true);
+}, 60_000);
+
+test("Git stops when its capture is killed without warning", async () => {
+  const git = stallingGit();
+  const child = Bun.spawn(
+    [
+      "/bin/bash",
+      "-c",
+      gitCommandCapture({
+        name: "opengeni-git-capture-killed",
+        action: "capture",
+        command: "git diff -U3 HEAD^ HEAD",
+        maxBytes: 1_000,
+        chunkBytes: 1_000,
+        bounded: { seconds: 60 },
+      }),
+    ],
+    {
+      cwd: three(),
+      env: { ...process.env, TMPDIR: temporary("spool"), PATH: `${git.bin}:${process.env.PATH}` },
+      detached: true,
+      stdout: "ignore",
+      stderr: "ignore",
+    },
+  );
+  await git.started();
+  expect(git.processes().length).toBeGreaterThan(0);
+  process.kill(-child.pid, "SIGKILL");
+  await child.exited;
+  for (let attempt = 0; attempt < 50 && git.processes().length > 0; attempt += 1)
+    await Bun.sleep(100);
+  expect(git.processes()).toEqual([]);
+}, 20_000);
 
 test("Git that does not finish in time is stopped and what it printed is shown", async () => {
   const git = stallingGit();

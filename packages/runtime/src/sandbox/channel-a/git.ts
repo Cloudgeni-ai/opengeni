@@ -400,13 +400,16 @@ export class ChannelAGit extends ChannelATransfers {
       if (!limits || !sections || (!cut && stats.length <= LIMITED_PER_FILE_READS)) {
         return await readGitFiles(stats, readTrackedFile);
       }
-      return matchSectionsToFiles({
+      const matched = matchSectionsToFiles({
         stats,
         sections,
         patchCut: combinedPatch.truncated,
         statuses: combinedPatch.truncated ? await readStatuses() : new Map(),
         maxBytesPerFile: req.maxBytesPerFile,
       });
+      const alone = stats.filter((_, index) => matched[index] === null);
+      const read = (await readGitFiles(alone, readTrackedFile)).values();
+      return matched.map((file) => file ?? read.next().value!);
     };
 
     /** How each file changed, for those whose patch was not read. */
@@ -644,7 +647,8 @@ export class ChannelAGit extends ChannelATransfers {
     }
     // Commit mode: metadata + diff vs first parent. A commit can touch any
     // number of files, so the whole read shares one time limit and shows what
-    // fits; a caller that left stops it.
+    // fits; a caller that left stops it. Looking up the commit itself reads one
+    // object, so it stays a plain command.
     const limits = startGitReadLimits(options?.timeLimitMs);
     const log = await this.gitLog({
       path: req.path,
