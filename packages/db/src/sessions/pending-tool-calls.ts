@@ -1,7 +1,7 @@
 import { boundSessionEventPayloadForWrite } from "@opengeni/contracts";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { closeCutOffConnectorActionInTransaction } from "../connections/connector-actions";
+import { connectorActionNeverBeganInTransaction } from "../connections/connector-actions";
 import { type Database, retryRlsPersistence, withRlsContext, withWorkspaceRls } from "../database";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
 import {
@@ -412,6 +412,8 @@ export type OpenSuffixPendingToolCall = {
   modelToolOutputTruncationTokens: number | null;
   /** Private state of the MCP server question that paused this call, if any. */
   mcpInputRequest?: Record<string, unknown> | null;
+  /** A resume recorded this call's start (`startPausedToolCall`). */
+  startRecorded?: boolean;
 };
 
 function asOpenSuffixInterruptionKind(value: string | null): OpenSuffixInterruptionKind | null {
@@ -549,6 +551,7 @@ export async function listTurnOpenSuffixToolCalls(
         resultItem: row.resultItem ?? null,
         modelToolOutputTruncationTokens: row.modelToolOutputTruncationTokens,
         mcpInputRequest: row.mcpInputRequest ?? null,
+        startRecorded: row.resumeStartedAt != null,
       };
     });
   });
@@ -611,7 +614,8 @@ export async function listRecordedInteractionToolCallIds(
 /**
  * Record that a resume starts a paused call, before the call runs. `started`
  * is false when an earlier attempt recorded it and left no result: that call
- * may have taken effect, so it must not run again. One transaction without
+ * may have taken effect, so it must not run again, unless its connector action
+ * record proves that the provider was never reached. One transaction without
  * retries: a retry could not tell its own lost commit from an earlier start.
  */
 export async function startPausedToolCall(
@@ -641,11 +645,11 @@ export async function startPausedToolCall(
         if (updated.length === 1) return { accepted: true, started: true };
         const [startedEarlier] = await tx.select({ id: pending.id }).from(pending).where(openCall);
         if (!startedEarlier) throw new Error(`Paused call ${input.callId} is no longer open`);
-        await closeCutOffConnectorActionInTransaction(tx as unknown as Database, {
+        const neverBegan = await connectorActionNeverBeganInTransaction(tx as unknown as Database, {
           ...input,
           approvalId: input.callId,
         });
-        return { accepted: true, started: false };
+        return { accepted: true, started: neverBegan };
       }),
   );
 }

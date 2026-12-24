@@ -297,6 +297,24 @@ test("an approved call that ran when its worker stopped is not run again", async
   expect(JSON.stringify(chat.model.requests[1]!.input)).toContain(CUT_OFF_RESULT);
 });
 
+test("a started call stays unknown when its tool is gone from the next attempt", async () => {
+  const tools: Record<string, ScriptedTool> = {
+    send: {
+      needsApproval: true,
+      run: async () => {
+        chat.stopWorker();
+        return await never();
+      },
+    },
+  };
+  const chat = await startChat(["send"], tools);
+  expect(await chat.turn()).toBe("requires_action");
+  expect(await chat.turn(await chat.decide("send", { decision: "approve" }))).toBe("recovering");
+  delete tools.send;
+  expect(await chat.turn()).toBe("idle");
+  expect(await chat.outcome("send")).toEqual(cutOff);
+});
+
 test.each(["approve", "reject"] as const)(
   "a call that got its server's question answered (%s) is not run again",
   async (decision) => {

@@ -1102,14 +1102,26 @@ async function markConnectorActionUncertain(tx: Database, requestId: string, sub
   return uncertain;
 }
 
-/** Closes the record of an approved action that an earlier attempt started and never finished. */
-export async function closeCutOffConnectorActionInTransaction(
+/**
+ * Whether a paused call that an earlier attempt started, and that left no
+ * result, may start again because its connector action never began. The record
+ * turns `executing` before the provider is reached, so one that still holds
+ * the person's approval, or their undelivered decline of the provider's
+ * question, proves that nothing was sent. An `executing` record is closed as
+ * uncertain. Any other record, or none, proves nothing and stays as it is.
+ */
+export async function connectorActionNeverBeganInTransaction(
   tx: Database,
   input: { workspaceId: string; sessionId: string; turnId: string; approvalId: string },
-): Promise<void> {
+): Promise<boolean> {
   const requests = schema.connectorActionRequests;
   const [row] = await tx
-    .select({ id: requests.id, subjectId: requests.initiatorSubjectId })
+    .select({
+      id: requests.id,
+      status: requests.status,
+      inputRound: requests.inputRound,
+      subjectId: requests.initiatorSubjectId,
+    })
     .from(requests)
     .where(
       and(
@@ -1117,12 +1129,12 @@ export async function closeCutOffConnectorActionInTransaction(
         eq(requests.sessionId, input.sessionId),
         eq(requests.turnId, input.turnId),
         eq(requests.approvalId, input.approvalId),
-        eq(requests.status, "executing"),
       ),
     )
     .for("update")
     .limit(1);
-  if (row) await markConnectorActionUncertain(tx, row.id, row.subjectId);
+  if (row?.status === "executing") await markConnectorActionUncertain(tx, row.id, row.subjectId);
+  return row?.status === "approved" || (row?.status === "rejected" && row.inputRound > 0);
 }
 
 export async function beginConnectorActionExecution(

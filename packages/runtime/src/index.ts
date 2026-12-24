@@ -569,6 +569,7 @@ export {
   functionCallResultItem,
   interruptionKindForCallItem,
   invokePreparedAgentTool,
+  prepareAgentToolInvocation,
   protocolItemsFromGeneratedItems,
   type OpenSuffixInterruptionKind,
   type PreparedAgentToolResult,
