@@ -2810,9 +2810,11 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       const childReloadReleased = new Promise<void>((resolve) => {
         releaseChildReload = resolve;
       });
-      const holdChildReload = async (route: Route) => {
-        await childReloadReleased;
-        await route.continue();
+      const heldChildReloads: Promise<void>[] = [];
+      const holdChildReload = (route: Route) => {
+        const continued = childReloadReleased.then(() => route.continue());
+        heldChildReloads.push(continued);
+        return continued;
       };
       await page.route(childPageReload, holdChildReload);
       try {
@@ -2825,6 +2827,8 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         await Promise.all([pinsOnlyRefresh, descendantPointRead]);
       } finally {
         releaseChildReload();
+        // Removing the route settles requests it still holds, so let them go first.
+        await Promise.all(heldChildReloads);
         await page.unroute(childPageReload, holdChildReload);
       }
       const topLevelPinnedDescendant = page.locator(
