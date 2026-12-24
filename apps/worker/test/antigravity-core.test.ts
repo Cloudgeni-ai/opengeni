@@ -10,9 +10,14 @@ import {
 } from "@opengeni/config";
 import * as db from "@opengeni/db";
 import * as events from "@opengeni/events";
-import { ToolCallError, resolveTurnModel } from "@opengeni/runtime";
+import {
+  CompactionProviderResponseError,
+  ToolCallError,
+  resolveTurnModel,
+} from "@opengeni/runtime";
 import { planSubscriptionCoreRefusal } from "@opengeni/subscriptions";
 import { testSettings } from "@opengeni/testing/settings";
+import { XaiSubscriptionStreamInterruptedError } from "@opengeni/xai-subscription";
 import {
   turnExecutionPolicyBillingIdentity,
   turnExecutionPolicyOwnFunding,
@@ -552,6 +557,17 @@ describe("Antigravity request custody", () => {
     expect(shouldRecoverCompactionProviderFailure(interrupted)).toBe(true);
     const options = { displayName: "Antigravity", isCodexTurn: false };
     expect(ownInterruptedCoreRequestRecovery(interrupted, core, options)).toMatchObject({
+      code: "provider_unavailable",
+      retryable: true,
+    });
+    // A SuperGrok stream cut before its terminal event follows the same rule.
+    const cut = new XaiSubscriptionStreamInterruptedError("request-id");
+    expect(
+      shouldRecoverCompactionProviderFailure(
+        new CompactionProviderResponseError({ code: cut.code }, cut),
+      ),
+    ).toBe(true);
+    expect(ownInterruptedCoreRequestRecovery(cut, core, options)).toMatchObject({
       code: "provider_unavailable",
       retryable: true,
     });

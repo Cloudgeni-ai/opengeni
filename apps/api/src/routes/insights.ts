@@ -6,7 +6,7 @@ import {
   normalizeWorkspaceInsightsFilter,
   normalizeWorkspaceInsightsSessionScope,
   requireWorkspaceSettingsGrant,
-  scheduledTaskViewerForGrant,
+  privateSubjectForGrant,
   WorkspaceInsightsFilterValidationError,
   type ApiRouteDeps,
   type WorkspaceInsightsFilterField,
@@ -144,8 +144,7 @@ export function registerInsightsRoutes(app: Hono, deps: ApiRouteDeps): void {
               model,
               rootSessionId,
               sessionId,
-              viewerSubjectId: async () =>
-                (await scheduledTaskViewerForGrant(deps.db, grant, deps.settings)).subjectId,
+              viewerSubjectId: async () => await privateSubjectForGrant(deps.db, grant),
             },
             observePhase,
           ),

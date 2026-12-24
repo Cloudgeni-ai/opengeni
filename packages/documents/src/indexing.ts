@@ -6,6 +6,7 @@ import {
   claimKnowledgeDocumentPreparation,
   completeKnowledgeDocumentPreparation,
   getFilesForSubject,
+  isKnowledgeDocumentPreparationSuperseded,
   withWorkspaceRls,
 } from "@opengeni/db";
 import { type ObjectStorage, retryWhileMissing } from "@opengeni/storage";
@@ -73,19 +74,34 @@ export async function indexDocumentNow(
   );
   if (!loadedDocument) throw new Error(`Document not found: ${documentId}`);
   const document: DocumentRow = loadedDocument;
+  const runId = crypto.randomUUID();
+  const thisDocument = and(
+    eq(schema.documents.workspaceId, workspaceId),
+    eq(schema.documents.id, documentId),
+  );
   await withDocumentRls(db, workspaceId, access, async (scopedDb) => {
     await scopedDb
       .update(schema.documents)
       .set({
         status: "indexing",
+        indexingRunId: runId,
         parser: services.parser.name,
         error: null,
         updatedAt: new Date(),
       })
-      .where(
-        and(eq(schema.documents.workspaceId, workspaceId), eq(schema.documents.id, documentId)),
-      );
+      .where(thisDocument);
   });
+  // Runs of one document can overlap. Only the newest writes the status: an
+  // overtaken one must not end or relabel its work.
+  const settle = async (values: Partial<typeof schema.documents.$inferInsert>) =>
+    await withDocumentRls(db, workspaceId, access, async (scopedDb) => {
+      const [settled] = await scopedDb
+        .update(schema.documents)
+        .set({ ...values, updatedAt: new Date() })
+        .where(and(thisDocument, eq(schema.documents.indexingRunId, runId)))
+        .returning();
+      return settled ?? null;
+    });
   try {
     const identity = {
       accountId: document.accountId,
@@ -118,41 +134,22 @@ export async function indexDocumentNow(
       for (const _chunk of knowledgeIndexChunks({ title: document.title, content: parsed.text }))
         chunkCount++;
     }
-    await withDocumentRls(db, workspaceId, access, async (scopedDb) => {
-      await scopedDb
-        .update(schema.documents)
-        .set({
-          status: "ready",
-          parser: services.parser.name,
-          chunkCount,
-          error: null,
-          ...(document.curationStatus === "pending" ? { curationStatus: "none" as const } : {}),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(eq(schema.documents.workspaceId, workspaceId), eq(schema.documents.id, documentId)),
-        );
+    await settle({
+      status: "ready",
+      parser: services.parser.name,
+      chunkCount,
+      error: null,
+      ...(document.curationStatus === "pending" ? { curationStatus: "none" as const } : {}),
     });
   } catch (error) {
-    const [failed] = await withDocumentRls(
-      db,
-      workspaceId,
-      access,
-      async (scopedDb) =>
-        await scopedDb
-          .update(schema.documents)
-          .set({
-            status: "failed",
-            error: errorMessage(error),
-            updatedAt: new Date(),
-          })
-          .where(
-            and(eq(schema.documents.workspaceId, workspaceId), eq(schema.documents.id, documentId)),
-          )
-          .returning(),
-    );
-    if (!failed) throw error;
-    return mapDocument(failed);
+    const failed = isKnowledgeDocumentPreparationSuperseded(error)
+      ? null
+      : await settle({ status: "failed", error: errorMessage(error) });
+    if (failed) return mapDocument(failed);
+    // A newer run owns the document's status and result now.
+    const current = await getDocumentForIndexing(db, workspaceId, documentId);
+    if (!current) throw error;
+    return current;
   }
   // Internal indexing must be able to return a private document to the caller
   // that created/queued it. Public reads remain fail-closed when no subject is

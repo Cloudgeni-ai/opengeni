@@ -1,7 +1,8 @@
 import { useEffect } from "react";
+import { currentPlatform, matchesChord, type Chord } from "./actions/chords";
 
 /**
- * Ctrl/⌘+F opens the conversation's find while key events reach `scope`.
+ * Ctrl/⌘+F (or the person's own key) opens the conversation's find while key events reach `scope`.
  * A page chat listens on the window; an embedded app or a chat in a panel
  * beside another view listens on its own element, so it takes the shortcut
  * only while focus is inside it and the rest of the page (and the browser)
@@ -12,14 +13,19 @@ export function useFindShortcut(
     scope: EventTarget | null;
     /** With chats side by side: whether this chat's pane hears the key now. */
     hears?: ((event: Event) => boolean) | undefined;
+    /** The person's own keys instead of Ctrl/⌘+F; an empty list is no key at all. */
+    chords?: readonly Chord[] | null | undefined;
   },
   open: () => void,
 ): void {
-  const { scope, hears } = input;
+  const { scope, hears, chords } = input;
   useEffect(() => {
     if (!scope) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (
+      if (chords) {
+        const platform = currentPlatform();
+        if (!chords.some((chord) => matchesChord(event, chord, platform))) return;
+      } else if (
         !(event.ctrlKey || event.metaKey) ||
         event.altKey ||
         event.shiftKey ||
@@ -39,5 +45,5 @@ export function useFindShortcut(
     };
     scope.addEventListener("keydown", onKeyDown as EventListener);
     return () => scope.removeEventListener("keydown", onKeyDown as EventListener);
-  }, [hears, open, scope]);
+  }, [chords, hears, open, scope]);
 }

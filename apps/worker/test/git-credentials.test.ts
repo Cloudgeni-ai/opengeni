@@ -9,6 +9,7 @@ import {
   sandboxEnvironmentForRun,
 } from "../src/activities/environment";
 import type { GitCredentialsRequest, ResourceRef } from "@opengeni/contracts";
+import { PersonalGitHubUnavailableError } from "@opengeni/core/git-credentials";
 
 const scope = {
   accountId: "00000000-0000-4000-8000-000000000001",
@@ -98,6 +99,70 @@ describe("sandbox git credentials", () => {
         { scope, authority },
       ),
     ).rejects.toThrow("personal GitHub Git broker is unavailable");
+  });
+
+  test("a managed sandbox gets the person's binding as unavailable beside a working App binding", async () => {
+    const personal = {
+      kind: "repository" as const,
+      uri: "https://github.com/octocat/private-repository",
+      ref: "main",
+      provider: "github" as const,
+      connectionType: "github_personal" as const,
+      credentialBindingId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      repositoryId: "9007199254740993123",
+      access: "write" as const,
+    };
+    const app = {
+      kind: "repository" as const,
+      uri: "https://github.com/acme/app-repository",
+      ref: "main",
+      provider: "github" as const,
+      credentialBindingId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      githubInstallationId: 42,
+      githubRepositoryId: 43,
+    };
+    const appRequests: string[][] = [];
+    const mint = async (personalError: Error) =>
+      await mintRunGitCredentials(provisionedSettings(), [personal, app], {
+        scope,
+        authority,
+        authorizeGitHubTokenMint: async () => undefined,
+        personalGitHubUnavailable: { brokerOrigin: "https://app.opengeni.ai", setupUrl: null },
+        personalGitHubCredentials: async () => {
+          throw personalError;
+        },
+        gitCredentials: async (input) => {
+          appRequests.push(input.repositoryRefs!.map((ref) => ref.uri));
+          return {
+            token: "app-token",
+            workspaceId: input.workspaceId,
+            credentialBindingId: input.credentialBindingId,
+            provider: "github",
+            providerHost: "github.com",
+          };
+        },
+      });
+    const minted = await mint(
+      new PersonalGitHubUnavailableError("personal GitHub Git delegation is unavailable"),
+    );
+    expect(minted?.bindings).toHaveLength(2);
+    expect(minted?.bindings).toContainEqual(
+      expect.objectContaining({
+        credentialBindingId: personal.credentialBindingId,
+        token: "",
+        unavailable: expect.stringContaining("was not given the person’s Your GitHub access"),
+      }),
+    );
+    expect(minted?.bindings).toContainEqual(
+      expect.objectContaining({
+        credentialBindingId: app.credentialBindingId,
+        token: "app-token",
+      }),
+    );
+    // The App is never asked for the person's repository.
+    expect(appRequests).toEqual([[app.uri]]);
+    // Any other failure still ends the mint.
+    await expect(mint(new Error("database is down"))).rejects.toThrow("database is down");
   });
 
   test("mixes personal and App repositories with one commit identity per binding", async () => {

@@ -13,6 +13,7 @@ import {
   ApiIntegrationUninstallPreview,
   InstallApiIntegrationRequest,
   InstalledApiIntegration,
+  IntegrationInstanceKey,
   ListApiIntegrationsResponse,
   OrganizationApiIntegrationHere,
   PreviewApiIntegrationRequest,
@@ -56,6 +57,7 @@ import {
 import type { FetchLike } from "@opengeni/network";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
 
 import {
   resolveApiIntegrationPreview,
@@ -63,6 +65,7 @@ import {
   type ResolvedApiIntegrationPreview,
 } from "../integrations/api-integrations";
 import { ApiHttpError } from "../http/api-error";
+import { parsePathParam } from "../http/path-identifier";
 import { parseRequestJson } from "../http/request-body";
 
 export type ApiIntegrationRouteOverrides = Readonly<{ fetchImpl?: FetchLike }>;
@@ -71,6 +74,8 @@ export function apiIntegrationRequiresConnection(authScheme: Record<string, unkn
   const authKind = authScheme.kind;
   return typeof authKind === "string" && authKind !== "none";
 }
+
+const InstanceKeyParam = z.string().transform(decodeURIComponent).pipe(IntegrationInstanceKey);
 
 /** The organization's setup runs under this instance name; no workspace installation takes it. */
 function refuseOrganizationInstance(instanceKey: string | undefined): void {
@@ -459,7 +464,8 @@ export function registerApiIntegrationRoutes(
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
       const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
-      refuseOrganizationInstance(decodeURIComponent(c.req.param("instanceKey")));
+      const instanceKey = parsePathParam(c, "instanceKey", InstanceKeyParam);
+      refuseOrganizationInstance(instanceKey);
       return c.json(
         ApiIntegrationUninstallPreview.parse(
           await getApiIntegrationUninstallPreview(
@@ -467,7 +473,7 @@ export function registerApiIntegrationRoutes(
             workspaceId,
             grant.subjectId,
             decodeURIComponent(c.req.param("capabilityId")),
-            decodeURIComponent(c.req.param("instanceKey")),
+            instanceKey,
           ),
         ),
       );
@@ -480,7 +486,7 @@ export function registerApiIntegrationRoutes(
       const workspaceId = c.req.param("workspaceId");
       const { grant } = await requireIntegrationSetupAuthorization(c, deps, workspaceId);
       const capabilityId = decodeURIComponent(c.req.param("capabilityId"));
-      const instanceKey = decodeURIComponent(c.req.param("instanceKey"));
+      const instanceKey = parsePathParam(c, "instanceKey", InstanceKeyParam);
       refuseOrganizationInstance(instanceKey);
       const payload = await parseRequestJson(c, UninstallApiIntegrationRequest);
       try {

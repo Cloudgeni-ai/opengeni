@@ -39,7 +39,10 @@ import { deliverFailedChildTurnToParent, notifyParentOfChildIdle } from "./paren
 import { interactionInterventionMetricObserver } from "@opengeni/observability";
 import { recordRefusedUpdate } from "../observability-metrics/refused-updates";
 import { recordTurnsQueuedGauge } from "../observability-metrics/turn-queue";
-import { recordWorkerDeathRecoveryMetrics } from "../observability-metrics/worker-outcomes";
+import {
+  recordReturnedAttemptMetrics,
+  recordWorkerDeathRecoveryMetrics,
+} from "../observability-metrics/worker-outcomes";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
   PROVIDER_BACKPRESSURE_DELAY_MS,
@@ -197,7 +200,7 @@ export function createSessionStateActivities(
   async function settleOwedModelUsage(
     activityServices: Pick<ControlActivityServices, "settings" | "db" | "observability">,
     scope: Omit<Parameters<typeof settleRecordedModelUsage>[2], "observability">,
-    boundary: "attempt_failure" | "worker_death" | "session_idle",
+    boundary: "attempt_failure" | "worker_death" | "attempt_returned" | "session_idle",
   ): Promise<void> {
     try {
       await settleRecordedModelUsageFn(activityServices.settings, activityServices.db, {
@@ -755,30 +758,38 @@ export function createSessionStateActivities(
    * Durable conversation truth and the original trigger stay attached to the
    * same turn; recovery creates a new fenced attempt, never a prompt-queue row
    * or a synthetic resume message. Repeated worker deaths are bounded per turn.
+   *
+   * With `returned`, no worker died: the attempt's activity ended without
+   * settling its turn. The turn is recovered the same way, after a pause, within
+   * a bound of its own.
    */
   async function recoverDispatch(input: RecoverDispatchInput): Promise<RecoverDispatchResult> {
     const { settings, db, bus, observability, wakeSessionWorkflow } = await services();
-    // The dead attempt may have made a response's usage durable before its
+    // The ended attempt may have made a response's usage durable before its
     // ledger writes. Settle them now (idempotent per source), also for a turn
     // that gets no further attempt.
     await settleOwedModelUsage(
       { settings, db, observability },
       { workspaceId: input.workspaceId, sessionId: input.sessionId, attemptId: input.attemptId },
-      "worker_death",
+      input.returned ? "attempt_returned" : "worker_death",
     );
     const result = await recoverSessionDispatchFn(db, input.workspaceId, {
       sessionId: input.sessionId,
       attemptId: input.attemptId,
       timeoutType: input.timeoutType,
       maxRedispatches: WORKER_DEATH_MAX_REDISPATCHES,
+      ...(input.returned ? { returned: input.returned } : {}),
     });
     if (result.action === "stale" || result.action === "unclaimed") {
       return { action: result.action };
     }
-    recordWorkerDeathRecoveryMetricsFn(observability, {
-      outcome: result.action === "exceeded" ? "exhausted" : "recovering",
-      timeoutType: input.timeoutType,
-    });
+    const outcome = result.action === "exceeded" ? "exhausted" : "recovering";
+    if (input.returned) recordReturnedAttemptMetrics(observability, outcome);
+    else
+      recordWorkerDeathRecoveryMetricsFn(observability, {
+        outcome,
+        timeoutType: input.timeoutType,
+      });
     await publishDurableSessionEventsFn(bus, input.workspaceId, input.sessionId, result.events);
     await refreshQueuedTurnsGauge(db, observability, countQueuedTurnsFn, recordTurnsQueuedGaugeFn);
     if (result.action === "exceeded") {
