@@ -89,6 +89,7 @@ export {
 } from "./materialization-verification-error";
 export { sendCommandInput, type CommandInputSession } from "./command-input";
 export { OpStreamExecClient } from "./selfhosted/op-stream";
+export { OpReadCheckpoints } from "./selfhosted/op-stream/read-checkpoints";
 export { type OpStreamOutputFrame } from "./selfhosted/op-stream/types";
 export {
   replayConnectedCommandOutput,
