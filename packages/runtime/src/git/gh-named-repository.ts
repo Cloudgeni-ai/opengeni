@@ -8,6 +8,7 @@ const GH_FLAGS_WITHOUT_VALUE = [
   "--admin",
   "--approve",
   "--auto",
+  "--clone",
   "--comments",
   "--debug",
   "--delete-branch",
@@ -25,6 +26,7 @@ const GH_FLAGS_WITHOUT_VALUE = [
   "--log-failed",
   "--merge",
   "--name-only",
+  "--no-browser",
   "--paginate",
   "--patch",
   "--rebase",
@@ -89,6 +91,7 @@ export function ghNamedRepositoryCommandLines(
     `      --*=*|-X?*|${GH_FLAGS_WITHOUT_VALUE}) after_flag= ;;`,
     // Takes a value elsewhere, such as `gh pr checks -i 10`.
     '      -i) after_flag=1; [ "$command" != api ] || after_flag= ;;',
+    '      -[acdmrs]) after_flag=1; case "$command" in "pr merge"|"pr review") after_flag= ;; esac ;;',
     "      -*) after_flag=1 ;;",
     "      *)",
     '        if [ -n "$after_flag" ]; then after_flag=',
@@ -98,6 +101,7 @@ export function ghNamedRepositoryCommandLines(
     // Their argument is another repository than the one they act on.
     '            "issue transfer"|"label clone") command=- ;;',
     '            "- "*) ;;',
+    '            "pr merge"|"pr review") command="pr $1" ;;',
     // gh fills {owner}/{repo} from GH_REPO or the folder.
     '            "api "*"{"*) ;;',
     '            *" http://"*|*" https://"*|"repo "*/*) word_name="$1" ;;',
