@@ -1103,7 +1103,7 @@ describe("native reconnect of an account that stopped working", () => {
 
   test("a connector that uses a key, which the chat can't reconnect, keeps its reason", async () => {
     const h = lapsedGmail(ALL, { authKind: "api_key" });
-    await show(h, notice({ reason: "revoked" }));
+    await show(h, notice({ reason: "revoked" as never }));
     expect(buttonLabels()).toEqual([]);
     expect(mounted!.container.textContent).toContain("Reconnect Gmail");
     expect(mounted!.container.textContent).toContain("Its connection needs attention");
