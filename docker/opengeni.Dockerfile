@@ -757,9 +757,7 @@ ENV SSL_CERT_DIR=/etc/ssl/opengeni-certs SSL_CERT_FILE=/etc/ssl/opengeni-certs/c
 WORKDIR /app
 ARG OPENGENI_SERVER_VERSION
 ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
-# No --chown: the build already ran as bun, and a chown would store the files
-# the console and the /office/ build share twice instead of as links.
-COPY --from=web-build /app/apps/web/dist ./apps/web/dist
+COPY --from=web-build --chown=bun:bun /app/apps/web/dist ./apps/web/dist
 COPY --from=web-build --chown=bun:bun /app/apps/web/package.json ./apps/web/package.json
 COPY --from=web-build --chown=bun:bun /app/web-server/server.ts ./apps/web/src/server.ts
 COPY --from=web-build --chown=bun:bun /workspace /workspace
