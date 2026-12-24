@@ -521,8 +521,9 @@ person, `gh` behaves as before. When the command names a repository attached
 to the chat (`-R`/`--repo`, a URL, `gh repo view OWNER/REPO`,
 `gh api repos/OWNER/REPO` or `GH_REPO`), that repository decides instead of
 the folder, and `gh` stops with the reason if its access is missing. A name
-that isn't attached leaves the choice to the folder, and `OPENGENI_GIT_BINDING`
-wins over both. In gateway mode the wrapper starts a small
+that isn't attached, or a request without a name (`gh api graphql`,
+`gh api /repositories/ID`), leaves the choice to the folder, and
+`OPENGENI_GIT_BINDING` wins over both. In gateway mode the wrapper starts a small
 local proxy for that one command and points `gh` at it with a private,
 temporary config (`http_unix_socket`). The proxy sends `api.github.com` and
 `uploads.github.com` requests to the API's gateway with the bearer read fresh

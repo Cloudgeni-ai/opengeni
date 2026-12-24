@@ -16,6 +16,7 @@ import {
   repositoryCloneCommand,
   runRepositoryCloneHook,
 } from "../src/index";
+import { ghNamedRepositoryCommandLines } from "../src/git/gh-named-repository";
 import { hostShellSession } from "./isolated-git-home-fixture";
 
 // A turn without the person's GitHub access used to fail as a whole in a
@@ -411,6 +412,11 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
         `gh api repos/${repository}/pulls`,
         `gh api -X POST /repos/${repository}/issues -f title=x`,
         `gh api https://api.github.com/repos/${repository}`,
+        `gh api -XPOST repos/${repository}/issues`,
+        `gh api -i --verbose repos/${repository}`,
+        `gh pr merge --admin --squash https://github.com/${repository}/pull/3`,
+        `gh pr checkout --force https://github.com:443/${repository}/pull/3`,
+        `gh run view --log https://github.com/${repository}/actions/runs/3`,
         `GH_REPO=other/unrelated gh pr list -R ${repository}`,
       ];
       const run = async (cwd: string, cmd: string) =>
@@ -437,6 +443,7 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
         "gh pr list -R ghe.example.test/octocat/private",
         "gh pr create --body https://github.com/octocat/private/pull/3",
         "gh pr create -b https://github.com/octocat/private/pull/3 --title x",
+        "gh pr checks -i https://github.com/octocat/private/pull/3",
         "gh issue transfer 3 https://github.com/octocat/private",
         "gh label clone https://github.com/octocat/private",
         "gh search code octocat/private",
@@ -471,6 +478,20 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
       }
     });
   }, 120_000);
+
+  test("a repository attached with two credentials isn't picked by name", () => {
+    const both = {
+      ...app,
+      uri: "https://github.com/Octocat/Private.git",
+      mountPath: "repos/both",
+    };
+    const lines = ghNamedRepositoryCommandLines(
+      [personal, app, both],
+      [personalBinding, appBinding],
+    ).join("\n");
+    expect(lines).toContain("github.com/acme/app");
+    expect(lines).not.toContain("github.com/octocat/private");
+  });
 
   test("setting up only the person's repository still fits one command", async () => {
     const commands: string[] = [];

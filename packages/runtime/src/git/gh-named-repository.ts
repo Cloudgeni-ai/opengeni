@@ -5,16 +5,37 @@ import type { GitCredentialBindingSeed } from "./credential-seeds";
 
 /** Long `gh` flags without a value: a repository may follow them directly. */
 const GH_FLAGS_WITHOUT_VALUE = [
+  "--admin",
   "--approve",
   "--auto",
   "--comments",
+  "--debug",
   "--delete-branch",
+  "--detach",
+  "--disable-auto",
+  "--draft",
+  "--edit-last",
+  "--editor",
+  "--exit-status",
+  "--fail-fast",
+  "--failed",
+  "--force",
   "--include",
+  "--log",
+  "--log-failed",
   "--merge",
+  "--name-only",
   "--paginate",
+  "--patch",
   "--rebase",
+  "--recurse-submodules",
+  "--request-changes",
+  "--required",
   "--silent",
+  "--slurp",
   "--squash",
+  "--undo",
+  "--verbose",
   "--watch",
   "--web",
   "--yes",
@@ -39,7 +60,8 @@ export function ghNamedRepositoryCommandLines(
       gitCredentialBindingKey(binding.provider, binding.credentialBindingId),
     ),
   );
-  const cases = new Map<string, string>();
+  const cases = new Map<string, { credential: string; line: string }>();
+  const ambiguous = new Set<string>();
   const credentials = new Set<string>();
   for (const descriptor of runtimeGitBindingDescriptors(resources)) {
     const { provider, credentialBindingId, host, path, uri } = descriptor;
@@ -47,7 +69,10 @@ export function ghNamedRepositoryCommandLines(
     if (provider !== "github" || !delivered.has(credential)) continue;
     credentials.add(credential);
     const name = `${host}/${path}`.toLowerCase().replace(/\.git$/u, "");
-    cases.set(name, `    ${shellQuote(name)}) printf '%s\\n' ${shellQuote(uri)} ;;`);
+    // Attached with two credentials: the name can't tell which one is meant.
+    if ((cases.get(name)?.credential ?? credential) !== credential) ambiguous.add(name);
+    const line = `    ${shellQuote(name)}) printf '%s\\n' ${shellQuote(uri)} ;;`;
+    cases.set(name, { credential, line });
   }
   // With one credential the name changes nothing, so setup stays as small.
   if (credentials.size < 2) return [];
@@ -61,7 +86,9 @@ export function ghNamedRepositoryCommandLines(
     '      -R|--repo) [ "$#" -gt 1 ] || break; shift; flag_name="$1"; after_flag= ;;',
     '      --repo=*) flag_name="${1#--repo=}"; after_flag= ;;',
     '      -R*) flag_name="${1#-R}"; flag_name="${flag_name#=}"; after_flag= ;;',
-    `      --*=*|${GH_FLAGS_WITHOUT_VALUE}) after_flag= ;;`,
+    `      --*=*|-X?*|${GH_FLAGS_WITHOUT_VALUE}) after_flag= ;;`,
+    // Takes a value elsewhere, such as `gh pr checks -i 10`.
+    '      -i) after_flag=1; [ "$command" != api ] || after_flag= ;;',
     "      -*) after_flag=1 ;;",
     "      *)",
     '        if [ -n "$after_flag" ]; then after_flag=',
@@ -83,13 +110,13 @@ export function ghNamedRepositoryCommandLines(
     '  name="${flag_name:-${word_name:-${GH_REPO:-}}}"',
     '  [ -n "$name" ] || return 0',
     // To host/owner/repo in lowercase; GitHub ignores letter case.
-    `  name="$(printf '%s\\n' "$name" | tr '[:upper:]' '[:lower:]' | sed -E -e 's#^([^/:]+):([^/])#\\1/\\2#' -e 's#^[a-z+]+://##' -e 's#^[^/@]*@##' -e 's#^www\\.##' -e 's#^api\\.github\\.com/repos/#github.com/#' -e 's#[?\\#].*$##' -e 's#/+$##' -e 's#^([^/]+/[^/]+/[^/]+)/.*$#\\1#' -e 's#\\.git$##' 2>/dev/null || true)"`,
+    `  name="$(printf '%s\\n' "$name" | tr '[:upper:]' '[:lower:]' | sed -E -e 's#^([^/:]+):([^/])#\\1/\\2#' -e 's#^[a-z+]+://##' -e 's#^[^/@]*@##' -e 's#^([^/]+):443/#\\1/#' -e 's#^www\\.##' -e 's#^api\\.github\\.com/repos/#github.com/#' -e 's#[?\\#].*$##' -e 's#/+$##' -e 's#^([^/]+/[^/]+/[^/]+)/.*$#\\1#' -e 's#\\.git$##' 2>/dev/null || true)"`,
     '  case "$name" in',
     "    */*/*) ;;",
     `    *) name="$(printf '%s\\n' "\${GH_HOST:-github.com}/$name" | tr '[:upper:]' '[:lower:]')" ;;`,
     "  esac",
     '  case "$name" in',
-    ...cases.values(),
+    ...[...cases].flatMap(([name, { line }]) => (ambiguous.has(name) ? [] : [line])),
     "  esac",
     "}",
     "named_origin=",
