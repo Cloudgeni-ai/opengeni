@@ -2,6 +2,9 @@ import type { ChatClient } from "@opengeni/sdk";
 import {
   OpenGeniApiError,
   applyUrlRotation,
+  type AttachViewerResponse,
+  type RenewViewerStreamsRequest,
+  type RenewViewerStreamsResponse,
   type SessionCapabilities,
   type SessionEvent,
   type StreamUrlRotatedPayload,
@@ -103,7 +106,27 @@ export type UseSessionCapabilitiesResult = {
   viewerId: string | null;
   /** Force a re-negotiation (after acknowledging, a resolution change, etc.). */
   renegotiate: () => void;
+  /** Ask for a fresh terminal credential after the terminal could not reconnect. While
+   * its renewal is being retried this does nothing, because the retry recovers the
+   * stream; otherwise it re-negotiates. */
+  refreshStreams: () => void;
 };
+
+/** The capability cells whose relay stream renews its token. */
+type RenewedPlane = "DesktopStream" | "Terminal";
+
+const STREAM_RENEWAL_MAX_DELAY_MS = 60_000;
+const STREAM_RENEWAL_MIN_DELAY_MS = 10_000;
+const STREAM_RENEWAL_RETRY_MS = 5_000;
+
+/** When to renew: halfway to the expiry, so a renewal that fails has as long again to
+ * be retried. The bounds hold when this clock and the server's disagree. */
+function streamRenewalDelayMs(expiresAt: number): number {
+  return Math.min(
+    STREAM_RENEWAL_MAX_DELAY_MS,
+    Math.max(STREAM_RENEWAL_MIN_DELAY_MS, (expiresAt - Date.now()) / 2),
+  );
+}
 
 /**
  * Whether a desktop attach (POST /viewers) is worth attempting for this cell.
@@ -118,6 +141,13 @@ function desktopAttachable(cell: SessionCapabilities["DesktopStream"]): boolean 
   if (cell.transport !== null) return true;
   // transport === null: attach only when the reason is a transient cold state.
   return cell.reason === "lease_cold" || cell.reason === "not_provisioned" || cell.reason === null;
+}
+
+/** Which consent a refused desktop needs, if that is why it was refused. */
+function requiredAcknowledgment(cause: unknown): "unredacted" | "shared" | null {
+  if (!(cause instanceof OpenGeniApiError)) return null;
+  if (cause.message.includes("shared_acknowledgment")) return "shared";
+  return cause.message.includes("stream_acknowledgment") ? "unredacted" : null;
 }
 
 /** Events that mean a person is at the page. Captured on the window so a
@@ -256,6 +286,14 @@ export function useSessionCapabilities(
     setNonce((n) => n + 1);
   }, []);
 
+  // While the terminal's renewal is being retried, and whether the terminal asked for a
+  // credential meanwhile: that is answered when the retries end without one.
+  const terminalRetryRef = useRef({ active: false, wanted: false });
+  const refreshStreams = useCallback(() => {
+    if (terminalRetryRef.current.active) terminalRetryRef.current.wanted = true;
+    else renegotiate();
+  }, [renegotiate]);
+
   // Refused for a missing card (card verification gate): attach again once a
   // card is verified (app/lib/card-verification.tsx raises the event).
   const cardRefusedRef = useRef(false);
@@ -337,6 +375,8 @@ export function useSessionCapabilities(
     let idleDrainMs: number | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+    const renewalTimers: Partial<Record<RenewedPlane, ReturnType<typeof setTimeout>>> = {};
+    terminalRetryRef.current = { active: false, wanted: false };
     let localViewerId: string | null = null;
     // Named before the attach is sent, so cleanup can release this exact holder
     // even when the attach is still waiting or its answer is lost.
@@ -349,6 +389,7 @@ export function useSessionCapabilities(
     const clearTimers = () => {
       if (pollTimer !== null) clearTimeout(pollTimer);
       if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
+      for (const timer of Object.values(renewalTimers)) clearTimeout(timer);
       pollTimer = null;
       heartbeatTimer = null;
     };
@@ -411,6 +452,103 @@ export function useSessionCapabilities(
         }, intervalMs);
       };
       schedule();
+    };
+
+    // Keep the open relay streams on a valid token. The new tokens are for the same
+    // channels, so the stream hooks present them on their open connections: `state`
+    // and the urls do not change. Each stream renews by itself, so one that is
+    // refused does not take the other with it.
+    const startStreamRenewals = (holder: AttachViewerResponse) => {
+      const renew = client.renewViewerStreams?.bind(client);
+      if (!renew) return;
+
+      const start = (
+        plane: RenewedPlane,
+        firstToken: string,
+        firstExpiresAt: string,
+        request: (token: string) => RenewViewerStreamsRequest,
+        read: (renewed: RenewViewerStreamsResponse) => [string | null, string | null],
+      ) => {
+        let token = firstToken;
+        let expiresAt = Date.parse(firstExpiresAt);
+        const schedule = (delayMs: number) => {
+          renewalTimers[plane] = setTimeout(() => {
+            void renew(workspaceId, sessionId, holder.viewerId, request(token), {
+              signal: requestAbort.signal,
+            })
+              .then((renewed) => {
+                if (cancelled) return;
+                if (plane === "Terminal") {
+                  terminalRetryRef.current = { active: false, wanted: false };
+                }
+                const [nextToken, nextExpiresAt] = read(renewed);
+                if (!nextToken || !nextExpiresAt) return;
+                token = nextToken;
+                expiresAt = Date.parse(nextExpiresAt);
+                setCapabilities((prev) =>
+                  prev
+                    ? { ...prev, [plane]: { ...prev[plane], token, expiresAt: nextExpiresAt } }
+                    : prev,
+                );
+                schedule(streamRenewalDelayMs(expiresAt));
+              })
+              .catch((cause) => {
+                if (cancelled) return;
+                const status = cause instanceof OpenGeniApiError ? cause.status : null;
+                const consent = status === 409 ? requiredAcknowledgment(cause) : null;
+                if (consent) {
+                  // The desktop needs consent again; it ends with its token.
+                  setAcknowledgmentRequired(consent);
+                  return;
+                }
+                if (status === 409) {
+                  reacquire();
+                  return;
+                }
+                // No access, or a server without renewal. The latter may be one replica
+                // during its update, so ask again for as long as the token lasts.
+                if (
+                  status === 401 ||
+                  status === 403 ||
+                  (status === 404 && Date.now() >= expiresAt)
+                ) {
+                  if (plane === "Terminal") {
+                    const { wanted } = terminalRetryRef.current;
+                    terminalRetryRef.current = { active: false, wanted: false };
+                    if (wanted) renegotiate();
+                  }
+                  return;
+                }
+                if (plane === "Terminal") terminalRetryRef.current.active = true;
+                schedule(STREAM_RENEWAL_RETRY_MS);
+              });
+          }, delayMs);
+        };
+        schedule(streamRenewalDelayMs(expiresAt));
+      };
+
+      if (holder.transport === "relay-frames" && holder.streamToken && holder.streamExpiresAt) {
+        start(
+          "DesktopStream",
+          holder.streamToken,
+          holder.streamExpiresAt,
+          (streamToken) => ({ streamToken }),
+          (renewed) => [renewed.streamToken, renewed.streamExpiresAt],
+        );
+      }
+      if (
+        holder.terminalTransport === "relay-pty" &&
+        holder.terminalToken &&
+        holder.terminalExpiresAt
+      ) {
+        start(
+          "Terminal",
+          holder.terminalToken,
+          holder.terminalExpiresAt,
+          (terminalToken) => ({ terminalToken }),
+          (renewed) => [renewed.terminalToken, renewed.terminalExpiresAt],
+        );
+      }
     };
 
     const pollUntilWarm = () => {
@@ -510,6 +648,9 @@ export function useSessionCapabilities(
                 desktop: wantDesktopAttach,
                 terminal: wantTerminalAttach,
                 files: wantFilesAttach,
+                ...(client.renewViewerStreams && (wantDesktopAttach || wantTerminalAttach)
+                  ? { renewsStreamTokens: true }
+                  : {}),
                 lastInteractionAgeMs: Math.max(0, Date.now() - lastInteractionRef.current),
               },
               { signal: requestAbort.signal },
@@ -547,6 +688,7 @@ export function useSessionCapabilities(
                 : null;
             setViewerId(holder.viewerId);
             epochRef.current = holder.leaseEpoch;
+            startStreamRenewals(holder);
             // Fold the freshly-minted live address(es) into the doc the components
             // read. Desktop fields fold only when a desktop attach was wanted;
             // terminal fields fold the minted ttyd pty-ws url+token when present.
@@ -604,9 +746,7 @@ export function useSessionCapabilities(
                 // firehose. Only raise the consent requirement when the desktop was
                 // the (or a) reason we attached.
                 if (wantDesktopAttach) {
-                  setAcknowledgmentRequired(
-                    cause.message.includes("shared_acknowledgment") ? "shared" : "unredacted",
-                  );
+                  setAcknowledgmentRequired(requiredAcknowledgment(cause) ?? "unredacted");
                 }
               } else if (cause.status === 429) {
                 // The server names the refusal in details.viewerRefusal;
@@ -801,6 +941,7 @@ export function useSessionCapabilities(
     viewerCapReason: identityMatches && viewerCapReached ? viewerCapReason : null,
     viewerId: identityMatches ? viewerId : null,
     renegotiate,
+    refreshStreams,
   };
 }
 

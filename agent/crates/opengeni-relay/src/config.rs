@@ -83,20 +83,13 @@ pub struct RelayConfig {
     pub rate_bytes_per_sec: u64,
 
     /// How long a half-open channel (one side connected, awaiting its peer) is held
-    /// before it is reaped (seconds). Bounds the relay's transient state.
+    /// before it is reaped (seconds). Bounds the relay's transient state. A desktop
+    /// nobody has watched for this long is closed on its machine too. The default is
+    /// a viewer token's lifetime, so a viewer that lost its connection finds the
+    /// stream again for as long as its token could open it.
     #[arg(long, env = "OPENGENI_RELAY_PAIR_TIMEOUT_SECS", default_value_t = 120)]
     pub pair_timeout_secs: u64,
-
-    /// How long a desktop channel may have no viewer before it is closed
-    /// (seconds). Not configurable; a field only so tests can shorten it.
-    #[arg(skip = UNWATCHED_DESKTOP_TIMEOUT_SECS)]
-    pub unwatched_desktop_timeout_secs: u64,
 }
-
-/// Longer than a viewer token lives (120 s, `STREAM_TOKEN_DEFAULT_TTL_SECONDS` in
-/// `packages/runtime`), so a viewer never holds a valid token for a desktop channel
-/// that was closed for having no viewer. Raise it with that lifetime.
-const UNWATCHED_DESKTOP_TIMEOUT_SECS: u64 = 150;
 
 impl RelayConfig {
     /// The dedicated metrics listener bind, when one is configured. An empty or
@@ -145,7 +138,6 @@ impl RelayConfig {
             rate_burst_bytes: 1024 * 1024,
             rate_bytes_per_sec: 1024 * 1024,
             pair_timeout_secs: 5,
-            unwatched_desktop_timeout_secs: UNWATCHED_DESKTOP_TIMEOUT_SECS,
         }
     }
 }
