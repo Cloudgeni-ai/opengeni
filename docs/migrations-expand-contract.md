@@ -393,6 +393,8 @@ and 1499 grants them; 1499 ships in the release after the one that contains 1487
 grants them; 2081 merges only once the pinned previous release and
 production contain 2036 (2050, which replaces the observing definer in place,
 keeps it withheld and shipped before).
+0978 created the lookup of a personal machine's owner withheld and 2189 grants
+it; the pinned previous release and production contain 0978.
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 

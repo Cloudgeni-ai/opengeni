@@ -10,11 +10,10 @@ import * as schema from "./schema";
 // it may use). Whether a message waits is decided live from the chat's current
 // machine, never frozen at acceptance.
 //
-// The owner lookup is a runtime definer that 0978 creates withheld: a release
-// that does not know it rejects a runtime EXECUTE grant on it, so a later
-// migration grants it once this release is the previous one. Until then the
-// lookup reports no personal machine, nothing waits, and the chat behaves as
-// before (the admission trigger still refuses the message when it is claimed).
+// The owner lookup is a runtime definer that 0978 created withheld and 2189
+// granted. Provisioning from a release before 2189 can withhold it again; the
+// lookup then reports no personal machine, nothing waits, and the admission
+// trigger still refuses the message when it is claimed.
 
 /**
  * Model context on each waiting message the owner's turn takes in. Written
@@ -26,7 +25,7 @@ export const WAITED_FOR_MACHINE_OWNER_MODEL_CONTEXT =
 const MACHINE_OWNER_LOOKUP = "opengeni_private.session_machine_owner_subject_v1(uuid, uuid, uuid)";
 
 /**
- * Whether the runtime may call the machine-owner lookup yet. False while its
+ * Whether the runtime may call the machine-owner lookup. False while its
  * EXECUTE grant is withheld (or the routine is absent). A separate statement:
  * EXECUTE is checked when a statement starts, so a guard inside the calling
  * statement would not avoid the permission error.
@@ -43,7 +42,7 @@ export async function machineOwnerLookupGranted(db: Pick<Database, "execute">): 
 /**
  * The person who owns the personal machine the chat currently runs on, or null
  * when it runs on a shared machine, a cloud machine or none (or the caller's
- * scope does not match, or the lookup is not granted yet). Explanation only:
+ * scope does not match, or the lookup is withheld). Explanation only:
  * it authorizes nothing.
  */
 export async function sessionMachineOwnerSubject(
