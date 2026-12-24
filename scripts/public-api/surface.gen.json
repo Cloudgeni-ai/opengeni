@@ -47119,6 +47119,7 @@
       "reviewConsequenceIcon": "value",
       "ReviewConsequenceIcon": "type",
       "reviewFacts": "value",
+      "reviewFieldLines": "value",
       "reviewSampleIcon": "value",
       "ReviewSampleIcon": "type",
       "unchangedApproval": "value",
@@ -49682,6 +49683,10 @@
     "@opengeni/react/ui/resize-handle": {
       "ResizeHandle": "value",
       "ResizeHandleProps": "type"
+    },
+    "@opengeni/react/ui/retry-button": {
+      "RetryButton": "value",
+      "RetryLink": "value"
     },
     "@opengeni/react/ui/review-changes": {
       "ReviewChange": "type",

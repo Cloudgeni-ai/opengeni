@@ -119,6 +119,8 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
   readonly bridge: LocalMcpBridgeDescriptor = GMAIL_REST_MCP_BRIDGE_DESCRIPTOR;
   private readonly fetchImpl: FetchLike;
   private pinnedConnectionId?: string;
+  /** What the account was last read to allow, or undefined when it doesn't say. */
+  private lastGrant?: { scopes: readonly string[]; fixed: boolean } | undefined;
   private readonly requestContext = new AsyncLocalStorage<{
     signal: AbortSignal | undefined;
     mutationSubmitted: boolean;
@@ -144,6 +146,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       throw new GmailRestAuthError("Authentication required for Gmail");
     }
     this.options.onResolvedConnectionId?.(result.connectionId);
+    this.rememberGrant(result);
   }
   async close(): Promise<void> {}
   async invalidateToolsCache(): Promise<void> {}
@@ -154,6 +157,17 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         gmailToolAvailableOnDeployment(tool.name, this.options),
       ),
     );
+  }
+
+  private rememberGrant(result: Extract<ResolveCredentialResult, { status: "ok" }>): void {
+    this.lastGrant = result.grantedScopes
+      ? { scopes: result.grantedScopes, fixed: !!result.proxy }
+      : undefined;
+  }
+
+  missingToolAccess(toolName: string): "can_allow" | "fixed" | undefined {
+    if (!this.lastGrant || !gmailToolScopeNeed(toolName, this.lastGrant.scopes)) return undefined;
+    return this.lastGrant.fixed ? "fixed" : "can_allow";
   }
 
   /** update_draft rewrites the whole draft; its approval reads the draft first with get_draft. */
@@ -215,13 +229,14 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     if (GMAIL_COMPOSE_REVIEW_TOOLS.includes(toolName)) {
       // Reading for the preview uses read access when the tool's own is missing.
       const messageTool = readOnly ? "get_message" : toolName;
+      const reply = toolName === "send_draft" ? null : await this.readReply(args, messageTool);
       const raw =
         toolName === "send_draft"
           ? await this.readDraftRaw(
               requiredId(args.draftId, "draftId"),
               readOnly ? "get_draft" : toolName,
             )
-          : await this.composeMime(args, await this.readReply(args, messageTool), messageTool);
+          : await this.composeMime(args, reply, messageTool);
       if (toolName === "send_draft") assertContentHash(raw, args.expectedContentSha256);
       const parsed = await PostalMime.parse(raw, {
         maxHeadersSize: 128 * 1024,
@@ -238,6 +253,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       );
       const clean = (value: string) =>
         value.replaceAll("\u0000", "").replace(/\p{Surrogate}/gu, "�");
+      const answered = reply ? headerMap(reply.payload?.headers) : undefined;
       return {
         protectedFields: ["raw"],
         email: {
@@ -257,6 +273,14 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
                 ? Buffer.byteLength(attachment.content)
                 : attachment.content.byteLength,
           })),
+          ...(answered
+            ? {
+                inReplyTo: {
+                  from: clean(decodeWords(answered.from ?? "")).slice(0, 4096),
+                  subject: clean(decodeWords(answered.subject ?? "")).slice(0, 32768),
+                },
+              }
+            : {}),
         },
       };
     }
@@ -1483,6 +1507,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       throw new GmailRestAuthError("Gmail account changed during this tool session");
     }
     this.pinnedConnectionId = result.connectionId;
+    this.rememberGrant(result);
     return result;
   }
 

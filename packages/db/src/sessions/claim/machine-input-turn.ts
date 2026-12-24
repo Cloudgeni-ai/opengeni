@@ -6,7 +6,6 @@ import {
   type ReasoningEffort,
   ScheduledTaskRunAcceptedExecution,
   SessionGoalSnapshot,
-  SessionSystemUpdatePayload,
   type SessionTurnSurface,
   type SubscriptionPersonalAuthorityV2,
   TurnExecutionPolicyV1,
@@ -907,7 +906,7 @@ function deliveredHistoryItem({
 }) {
   let goalContinuationHistoryItem: Record<string, unknown> | undefined;
   if (routingGoalUpdate) {
-    const continuation = SessionSystemUpdatePayload.parse(routingGoalUpdate.payload);
+    const continuation = mapSessionSystemUpdate(routingGoalUpdate).payload;
     if (continuation.type !== "goal_continuation") {
       throw new Error("Goal-owned turn has no goal continuation payload");
     }

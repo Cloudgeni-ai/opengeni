@@ -14,6 +14,7 @@ import * as Crypto from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
 import { fetch as expoFetch } from "expo/fetch";
+import { writeFileNow } from "../write-file";
 import {
   createMeetingPhotoQueue,
   MeetingNotCreatedError,
@@ -65,7 +66,7 @@ function expoPhotoStorage(directory: Directory): MeetingPhotoStorage {
       const temporary = new File(directory, `${photo.imageId}.json.tmp`);
       if (temporary.exists) temporary.delete();
       temporary.create();
-      temporary.write(JSON.stringify(saved));
+      writeFileNow(temporary, JSON.stringify(saved));
       temporary.moveSync(details(photo.imageId), { overwrite: true });
       return saved;
     },

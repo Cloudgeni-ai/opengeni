@@ -35,6 +35,7 @@ function facts(
   overrides: {
     task?: Partial<ScheduledTaskBlockerFacts["task"]>;
     review?: ScheduledTaskBlockerFacts["review"];
+    chatsNotToNotify?: string[];
   } = {},
 ): ScheduledTaskBlockerFacts {
   return {
@@ -53,6 +54,7 @@ function facts(
       ...overrides.task,
     },
     review: overrides.review ?? null,
+    chatsNotToNotify: overrides.chatsNotToNotify ?? [],
     // Newest first, like the database read.
     runs: [...runs].reverse(),
   };
