@@ -29,6 +29,7 @@ import {
   isItemTypeMarkerName,
   parseCardExpiry,
   providerUsernameHint,
+  storableText,
 } from "@opengeni/vaults";
 import {
   VAULT_LIMITS,
@@ -180,6 +181,15 @@ function nameStem(name: string): string {
   return nameKey(name).replace(/(?: \(\d+\))+$/, "");
 }
 
+/**
+ * Whether a change renames its field. A mirrored name keeps its number when
+ * same-named fields come and go, so a name that differs only there is a
+ * rename only when the caller made it.
+ */
+export function renamesField(field: ProviderWriteItem["fields"][number], current: string): boolean {
+  return field.renamed === true || nameStem(field.name) !== nameStem(current);
+}
+
 // Mirrors Opengeni's secret-name rule: no / { } # \ or control characters,
 // 1..120 characters, not "id:..."; field names may not be "otp".
 // oxlint-disable-next-line no-control-regex
@@ -253,14 +263,19 @@ function customFields(cipher: Json, key: SymmetricKey) {
   });
 }
 
+/** A login address as the item's websites list it; null when they leave it out. */
+function listedUri(entry: Json, key: SymmetricKey): string | null {
+  const uri = decryptOptional(entry.uri, key);
+  // oxlint-disable-next-line no-control-regex
+  return !uri || /[\u0000-\u001f\u007f-\u009f]/.test(uri) ? null : uri;
+}
+
 function websites(cipher: Json, key: SymmetricKey): string[] {
   if (cipher.type !== CIPHER_LOGIN) return [];
   const out: string[] = [];
   for (const entry of list(json(cipher.login)?.uris)) {
-    const uri = decryptOptional(entry.uri, key);
-    // oxlint-disable-next-line no-control-regex
-    if (!uri || /[\u0000-\u001f\u007f-\u009f]/.test(uri)) continue;
-    out.push(uri);
+    const uri = listedUri(entry, key);
+    if (uri !== null) out.push(uri);
   }
   return out;
 }
@@ -758,6 +773,37 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
+/** An address as the mirror stores it; callers often send it back trimmed. */
+const mirroredUri = (uri: string) => storableText(uri).trim();
+
+/**
+ * A login's addresses with the listed ones replaced by `wanted`. An address
+ * that stays keeps its own entry, with its match rule and checksum; entries
+ * the websites never listed stay after the others.
+ */
+function changedUris(uris: Json[], wanted: readonly string[], key: SymmetricKey): Json[] {
+  const left = uris.flatMap((entry) => {
+    const uri = listedUri(entry, key);
+    return uri === null ? [] : [{ entry, uri }];
+  });
+  const kept = wanted.map((uri) => {
+    const exact = left.findIndex((other) => other.uri === uri);
+    const index =
+      exact >= 0 ? exact : left.findIndex((other) => mirroredUri(other.uri) === mirroredUri(uri));
+    return index < 0 ? encryptedUri(uri, key) : left.splice(index, 1)[0]!.entry;
+  });
+  return [...kept, ...uris.filter((entry) => listedUri(entry, key) === null)];
+}
+
+/** A built-in field and the notes have Bitwarden's own name, whatever the caller calls them. */
+function refuseBuiltInRename(field: ProviderWriteItem["fields"][number], current: string) {
+  if (!field.renamed || nameKey(field.name) === nameKey(current)) return;
+  throw new WriteRefused(
+    "provider_conflict",
+    `Bitwarden can't rename the field "${current}", so nothing was saved; keep its name, or save it as a new field`,
+  );
+}
+
 /**
  * Applies an Opengeni write to the current encrypted cipher and returns the
  * full `PUT /ciphers/{id}` body, for every item type: the name, notes, custom
@@ -815,16 +861,14 @@ export function updateRequest(
     if (slot.id === "login.password" && value !== null) target.passwordRevisionDate = now;
   };
 
-  if (decryptOptional(cipher.name, key) !== write.name) name = encryptString(write.name, key);
+  if (!write.unchanged?.name && decryptOptional(cipher.name, key) !== write.name)
+    name = encryptString(write.name, key);
   if (login) {
-    if (!sameList(mapped.meta.websites, write.websites)) {
-      const current = new Map<string, Json>();
-      for (const entry of list(login.uris)) {
-        const uri = decryptOptional(entry.uri, key);
-        if (uri !== null && !current.has(uri)) current.set(uri, entry);
-      }
-      // Kept addresses keep their match rule and checksum.
-      login.uris = write.websites.map((uri) => current.get(uri) ?? encryptedUri(uri, key));
+    if (
+      !write.unchanged?.websites &&
+      !sameList(mapped.meta.websites.map(mirroredUri), write.websites.map(mirroredUri))
+    ) {
+      login.uris = changedUris(list(login.uris), write.websites, key);
     }
   } else if (write.websites.length > 0) {
     throw new WriteRefused("provider_conflict", "Only Bitwarden logins have websites");
@@ -920,7 +964,10 @@ export function updateRequest(
         setSlot(slot, null);
         freeName(id);
         freedPlaces.set(nameKey(field.name), (value) => setSlot(slot, value));
-      } else if (field.value !== undefined) setSlot(slot, field.value);
+      } else {
+        refuseBuiltInRename(field, byId.get(id)?.name ?? slot.name);
+        if (field.value !== undefined) setSlot(slot, field.value);
+      }
       continue;
     }
     if (id === NOTES_FIELD_ID) {
@@ -930,7 +977,10 @@ export function updateRequest(
         freedPlaces.set(nameKey(field.name), (value) => {
           notes = encryptString(value, key);
         });
-      } else if (field.value !== undefined) notes = encryptString(field.value, key);
+      } else {
+        refuseBuiltInRename(field, byId.get(id)?.name ?? field.name);
+        if (field.value !== undefined) notes = encryptString(field.value, key);
+      }
       continue;
     }
     const target = byId.get(id);
@@ -944,10 +994,8 @@ export function updateRequest(
       continue;
     }
     const entry = fields[existing.index]!;
-    // A mirrored name keeps its number when same-named fields come and go, so
-    // a name that differs only there is a rename only when the caller made it.
     // An earlier change of this write may have renamed the field already.
-    const renames = field.renamed || nameStem(field.name) !== nameStem(target.name);
+    const renames = renamesField(field, target.name);
     const given = renames ? field.name : target.name;
     if (renames && isItemTypeMarkerName(given)) {
       throw new WriteRefused("provider_conflict", `"${given}" is reserved for the item type`);

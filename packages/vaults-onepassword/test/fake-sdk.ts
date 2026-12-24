@@ -102,6 +102,8 @@ export function createFakeOnePasswordSdk(seed: {
 
   const calls: FakeSdkCall[] = [];
   const failures: Array<{ op: string | null; error: () => Error }> = [];
+  /** With `kept`, saving an item leaves its field titles as they were. */
+  const titles = { kept: false };
   let signIns = 0;
 
   function record(op: string, vaultId?: string, itemId?: string) {
@@ -267,9 +269,14 @@ export function createFakeOnePasswordSdk(seed: {
         const current = activeItem(vault, item.id);
         if (!vault.writable) throw new Error(NO_PERMISSION);
         if (current.version !== item.version) throw new Error(STALE_VERSION);
+        const titleOf = (field: SdkItem["fields"][number]) =>
+          (titles.kept && current.fields.find((other) => other.id === field.id)?.title) ||
+          field.title;
         const saved: SdkItem = {
           ...clone(item),
-          fields: withSshDetails(clone(item.fields)),
+          fields: withSshDetails(
+            clone(item.fields).map((field) => ({ ...field, title: titleOf(field) })),
+          ),
           version: current.version + 1,
           updatedAt: new Date(),
         };
@@ -354,6 +361,7 @@ export function createFakeOnePasswordSdk(seed: {
   };
 
   return {
+    titles,
     sdk,
     client,
     vaults,
