@@ -9,7 +9,7 @@ import {
   sendTeamsOnboarding,
   teamsSelfServeSetupAvailable,
   teamsTenantUnavailableText,
-} from "../src/integrations/teams-bot";
+} from "../src/integrations/teams-bot/onboarding";
 import {
   DurableTeamsOnboardingBudget,
   TEAMS_ONBOARDING_REMINDER_LIMITS,

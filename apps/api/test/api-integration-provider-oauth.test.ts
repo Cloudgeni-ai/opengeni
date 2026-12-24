@@ -40,7 +40,7 @@ import postgres from "postgres";
 
 import { createApp } from "../src/app";
 import { requireAccessGrantAuthorization } from "@opengeni/core";
-import { requireWorkspaceToolGatewayAuthorization } from "../src/workspace-tool-gateway";
+import { requireWorkspaceToolGatewayAuthorization } from "../src/workspace-tool-gateway/authorization";
 import {
   setCuratedConnectFinishRetryDelays,
   stopCuratedConnectFinishRetries,

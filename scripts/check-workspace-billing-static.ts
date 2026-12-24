@@ -13,6 +13,7 @@ const sourceRoots = [
   ".agents",
   "README.md",
   "AGENTS.md",
+  "docs/rules",
   ".env.example",
 ];
 
@@ -126,12 +127,14 @@ function normalizeFileList(stdout: string): string[] {
 // and end-to-end tests (including personal API keys acting through it).
 // Child paths remain forbidden even in these files. See docs/mcp-surfaces.md.
 const organizationMcpSurfaceFiles = new Set([
-  "apps/api/src/mcp-oauth.ts",
+  "apps/api/src/http/oauth-paths.ts",
   // EU-only: the calling-workspace check covers the organization MCP endpoint too.
   "apps/api/src/mcp/workspace-content-flow.ts",
   "apps/api/src/organization-mcp.ts",
+  "apps/api/src/organization-mcp/caller.ts",
   // Named tools on the organization MCP endpoint, and `opengeni connect`, which points coding agents at it.
   "apps/api/src/organization-mcp-tools.ts",
+  "apps/api/src/organization-mcp-tools/inputs.ts",
   "packages/cli/src/connect.ts",
   "packages/cli/test/connect.test.ts",
   // Disconnect audit: an agent connected to the organization MCP endpoint disconnects.
@@ -146,14 +149,14 @@ const organizationMcpSurfaceFiles = new Set([
   "apps/api/test/personal-api-keys.test.ts",
   "apps/api/test/workspace-content-flow-e2e.test.ts",
   "apps/api/test/workspace-content-flow-mcp.test.ts",
-  "apps/web/src/App.tsx",
+  "apps/web/src/app-routes/public.tsx",
   "apps/web/src/components/organization-access/auto-connect.test.tsx",
   "apps/web/src/components/organization-access/connected-agents.test.tsx",
   "apps/web/src/components/organization-access/organization-connected-agents.tsx",
   "apps/web/src/dev/ui-kit/sections/page-connected-agents.tsx",
   // The auto-connect resource and audience name the organization MCP endpoint.
   "packages/contracts/src/mcp-auto-connect.ts",
-  "packages/sdk/src/client.ts",
+  "packages/sdk/src/client/organization-connectors.ts",
   "packages/sdk/src/site-browser-runtime.gen.ts",
   // Opengeni's organization MCP endpoint added as a remote MCP server.
   "packages/runtime/test/calling-workspace-prepare.test.ts",
@@ -223,17 +226,27 @@ export async function checkForbiddenProviderImports(
     out.push({ file, message: "imports Better Auth outside the managed auth module" });
   }
   if (
-    moduleSpecifiers.some((specifier) => specifier === "stripe" || specifier.startsWith("stripe/"))
+    moduleSpecifiers.some(
+      (specifier) =>
+        specifier === "stripe" ||
+        specifier.startsWith("stripe/") ||
+        // The lazy loader hands out the same SDK, so it stays in the same files.
+        /(?:^|\/)stripe-sdk(?:-loader)?(?:\.[jt]s)?$/u.test(specifier),
+    )
   ) {
     // Adapter tests exercise Stripe's real parameter and signature contracts.
     if (
       ![
         "apps/api/src/routes/billing.ts",
+        "apps/api/src/routes/billing-stripe.ts",
+        "apps/api/src/stripe-sdk.ts",
+        "apps/api/src/stripe-sdk-loader.ts",
         "apps/api/src/billing-stripe-customer.ts",
         "apps/api/src/billing-subscriptions.ts",
         "apps/api/src/billing-auto-top-up.ts",
         "apps/api/src/billing-receipts.ts",
         "apps/api/src/routes/billing-auto-top-up.ts",
+        "apps/api/src/routes/billing-card-attempts.ts",
         "apps/api/src/routes/billing-card-verification.ts",
         "apps/api/test/billing-auto-top-up.test.ts",
         "apps/api/test/billing-card-verification.test.ts",
@@ -279,7 +292,7 @@ function runtimeLoader(file: string): RuntimeLoader | null {
 
 const billingPortalSurfaceFiles = new Set([
   "apps/api/src/routes/billing.ts",
-  "packages/sdk/src/client.ts",
+  "packages/sdk/src/client/billing.ts",
   // Generated browser distribution of the canonical SDK client.
   "packages/sdk/src/site-browser-runtime.gen.ts",
   "packages/sdk/test/client-coverage.test.ts",
@@ -309,7 +322,7 @@ export function checkBillingPortalSurface(file: string, text: string, out: Findi
   }
 }
 
-const GITHUB_APP_MANIFEST_FILE = "packages/github/src/index.ts";
+const GITHUB_APP_MANIFEST_FILE = "packages/github/src/app-manifest.ts";
 const GITHUB_WEBHOOK_RECEIVER_FILE = "packages/core/src/domain/event-triggers/github-events.ts";
 const GITHUB_WEBHOOK_PATH = ["/v1", "webhooks", "github"].join("/");
 /** A template literal whose only content is one base-URL variable followed by the receiver path. */

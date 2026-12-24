@@ -12,12 +12,11 @@ import { createControlActivities, createControlActivitiesFromServices } from "./
 import { createTurnActivities, createTurnActivitiesFromServices } from "./activities-turn";
 import { createSharedActivityServices } from "./activity-services";
 import type { ActivityDependencies, ActivityServices } from "./activities/types";
-import { runtimeMetricsHooksForObservability } from "./observability-metrics";
+import { runtimeMetricsHooksForObservability } from "./observability-metrics/runtime-hooks";
 
 export type {
   ActivityDependencies,
   ActivityServices,
-  ControlActivityDependencies,
   ControlActivityServices,
   DispatchScheduledTaskRunInput,
   DispatchScheduledTaskRunResult,
@@ -27,7 +26,6 @@ export type {
   MaybeContinueGoalInput,
   MaybeContinueGoalResult,
   CodexCapacityWaitRef,
-  XaiCapacityWaitRef,
   GetCodexCapacityWaitInput,
   ReconcileCodexCapacityWaitInput,
   ReconcileCodexCapacityWaitResult,
@@ -46,7 +44,6 @@ export type {
   VideoGenerationTerminalStatus,
   SessionAttemptQuiescenceProof,
   SharedActivityServices,
-  TurnActivityDependencies,
   TurnActivityServices,
 } from "./activities/types";
 export { createControlActivities, createTurnActivities };

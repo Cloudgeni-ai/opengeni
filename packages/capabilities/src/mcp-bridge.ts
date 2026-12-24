@@ -37,6 +37,12 @@ export interface LocalMcpBridgeServer extends MCPServer {
     args: Record<string, unknown>,
   ) => Promise<Partial<import("@opengeni/contracts").ToolReviewContext>>;
   /**
+   * For a bridge that passes a remote server's tools through
+   * (`remote_with_reviewed_extensions`): true for a tool this bridge defines
+   * itself, so its listed annotations are Opengeni's rather than the remote's.
+   */
+  definesTool?: (toolName: string) => boolean;
+  /**
    * Optional model-visible copy of one exact result of a freshly executed call.
    * Only the model caller receives the returned value; Codemode and the spill
    * file keep the exact result. It must be pure and deterministic, return the

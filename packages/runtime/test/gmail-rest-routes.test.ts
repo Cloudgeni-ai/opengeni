@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { GmailRestMcpServer, GMAIL_REST_MCP_TOOLS } from "../src/gmail-rest-mcp";
+import { GmailRestMcpServer } from "../src/gmail-rest-mcp";
+import { GMAIL_REST_MCP_TOOLS } from "../src/gmail-rest-mcp/tools";
 
 // Protocol expectations come from Google's discovery document, not adapter URLs.
 // The fixture retains only public method IDs, verbs and paths.

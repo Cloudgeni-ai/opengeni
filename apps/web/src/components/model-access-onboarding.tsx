@@ -42,7 +42,10 @@ import { userErrorText } from "@opengeni/react/ui/api-error";
 import { analyticsAction } from "@opengeni/react/ui/analytics-actions";
 import { beginModelConnectJourney } from "@opengeni/react/app/lib/integration-connect-analytics";
 import { onboardingJourney } from "@/lib/onboarding-analytics";
-import { planCheckoutReturnUrl } from "@opengeni/react/app/lib/credit-checkout";
+import {
+  checkoutPageReturnUrl,
+  planCheckoutReturnUrl,
+} from "@opengeni/react/app/lib/credit-checkout";
 import {
   applyConnectedModelToNewSessionDraft,
   creditCheckoutSuccessUrl,
@@ -159,6 +162,7 @@ export function ModelAccessOnboardingPanel({
   includedModel = null,
   startingCredits = null,
   continueToNextStep = false,
+  checkoutReturnPath,
   footer,
   onComplete,
 }: {
@@ -177,6 +181,13 @@ export function ModelAccessOnboardingPanel({
    * my product"), so the primary action reads Continue instead of naming chat.
    */
   continueToNextStep?: boolean;
+  /**
+   * Where a checkout started here returns on success (the guided setup of the
+   * agent picked before this step), with the same return keys the app
+   * confirms the credits or plan from, and the credits model the setup chat
+   * starts on (as New session's `?model=&effort=`). New session when absent.
+   */
+  checkoutReturnPath?: string | undefined;
   /** Shown at the end of the step, such as the organization's name and a way back. */
   footer?: ReactNode;
   onComplete: () => void;
@@ -500,17 +511,22 @@ export function ModelAccessOnboardingPanel({
     }
     setBusy(true);
     try {
-      const creditsModel = await creditsModelForCheckout(client, workspaceId);
       const session = await client.createBillingCheckout({
         amountUsd,
         accountId: organizationId,
-        successUrl: creditCheckoutSuccessUrl(
-          window.location.origin,
-          workspaceId,
-          creditsModel,
-          organizationId,
-        ),
-        cancelUrl: window.location.href,
+        successUrl: checkoutReturnPath
+          ? checkoutPageReturnUrl(
+              await checkoutReturnWithModel(client, workspaceId, checkoutReturnPath),
+              organizationId,
+              "success",
+            )
+          : creditCheckoutSuccessUrl(
+              window.location.origin,
+              workspaceId,
+              await creditsModelForCheckout(client, workspaceId),
+              organizationId,
+            ),
+        cancelUrl: checkoutCancelUrl(checkoutReturnPath),
       });
       onboardingJourney().completed("model_access", "checkout");
       window.location.assign(session.url);
@@ -534,21 +550,29 @@ export function ModelAccessOnboardingPanel({
     setBusy(true);
     setSubscribingPlan(plan.key);
     try {
-      let request = planCheckouts.current.get(plan.key);
+      // A return to another agent's setup is another checkout request.
+      const requestKey = `${plan.key}\n${checkoutReturnPath ?? ""}`;
+      let request = planCheckouts.current.get(requestKey);
       if (!request) {
-        // Plan credit pays for the same credits model as a purchase.
-        const creditsModel = await creditsModelForCheckout(client, workspaceId);
         request = {
           idempotencyKey: crypto.randomUUID(),
-          // The new-chat page confirms the plan once it is active.
+          // The page it returns to (New session with the plan credit's
+          // credits model, or the picked agent's setup) confirms the plan
+          // once it is active.
           successUrl: planCheckoutReturnUrl(
-            creditCheckoutSuccessUrl(window.location.origin, workspaceId, creditsModel),
+            checkoutReturnPath
+              ? await checkoutReturnWithModel(client, workspaceId, checkoutReturnPath)
+              : creditCheckoutSuccessUrl(
+                  window.location.origin,
+                  workspaceId,
+                  await creditsModelForCheckout(client, workspaceId),
+                ),
             organizationId,
             plan.key,
           ),
-          cancelUrl: window.location.href,
+          cancelUrl: checkoutCancelUrl(checkoutReturnPath),
         };
-        planCheckouts.current.set(plan.key, request);
+        planCheckouts.current.set(requestKey, request);
       }
       const session = await client.createSubscriptionCheckout({
         accountId: organizationId,
@@ -1045,6 +1069,33 @@ export function ModelAccessOnboardingPanel({
       </div>
     </section>
   );
+}
+
+/**
+ * The picked agent's setup URL a checkout returns to, with the credits model
+ * New session's return would carry, so the setup chat runs on what was paid for.
+ */
+async function checkoutReturnWithModel(
+  client: ChatClient<OpenGeniBrowserClient>,
+  workspaceId: string,
+  path: string,
+): Promise<string> {
+  const url = new URL(path, window.location.origin);
+  const model = await creditsModelForCheckout(client, workspaceId);
+  if (model) {
+    url.searchParams.set("model", model.id);
+    url.searchParams.set("effort", model.effort);
+  }
+  return url.toString();
+}
+
+/**
+ * A cancelled checkout: the picked agent's setup as it is, the same place
+ * Skip for now goes (the organization exists by now, so onboarding won't
+ * show again), with no return keys or model; otherwise back where it began.
+ */
+function checkoutCancelUrl(path: string | undefined): string {
+  return path ? new URL(path, window.location.origin).toString() : window.location.href;
 }
 
 /** The plan the organization needs before a connected subscription runs, or null. */

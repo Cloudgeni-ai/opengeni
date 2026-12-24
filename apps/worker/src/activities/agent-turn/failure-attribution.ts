@@ -1,6 +1,6 @@
 import type { ModelBillingAttributionV1 } from "@opengeni/contracts";
 import { failureOrigin, type FailureOrigin } from "@opengeni/observability";
-import type { TurnRecoveryCause } from "../../observability-metrics";
+import type { TurnRecoveryCause } from "../../observability-metrics/turn-lifecycle";
 
 /** The turn control fields that carry attribution from settlement to the terminal metric. */
 export interface TurnFailureOriginControl {

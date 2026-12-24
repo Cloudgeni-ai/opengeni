@@ -7,7 +7,7 @@ import { createApp, type AppDependencies } from "../src/app";
 import { HTTPException } from "hono/http-exception";
 import { parseRequestJson, parseRequestQuery } from "../src/http/request-body";
 import { validatedAllowedToolIds } from "../src/routes/api-integrations";
-import { workspaceUpdateRequestsSettings } from "../src/routes/workspaces";
+import { workspaceUpdateRequestsSettings } from "../src/routes/workspaces/requests";
 
 const WORKSPACE = "00000000-0000-4000-8000-000000000001";
 const SESSION = "00000000-0000-4000-8000-000000000002";
@@ -76,6 +76,25 @@ describe("unknown routes and methods", () => {
 });
 
 describe("request body validation", () => {
+  test("API key and service account routes name the wrong field in the error envelope", async () => {
+    for (const [method, path] of [
+      ["POST", `/v1/organizations/${WORKSPACE}/api-keys`],
+      ["PATCH", `/v1/organizations/${WORKSPACE}/api-keys/${SESSION}`],
+      ["POST", `/v1/organizations/${WORKSPACE}/service-accounts`],
+      ["PATCH", `/v1/organizations/${WORKSPACE}/service-accounts/${SESSION}`],
+    ] as const) {
+      const response = await appFor().request(path, {
+        method,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: 7 }),
+      });
+      expect(response.status).toBe(400);
+      const error = await envelope(response);
+      expect(error).toMatchObject({ code: "validation_failed", retryable: false });
+      expect(error.message).toContain("name: ");
+    }
+  });
+
   const Body = z.object({ accountId: z.string().uuid(), name: z.string() }).strict();
   const Projection = z.object({ id: z.string().uuid() });
 

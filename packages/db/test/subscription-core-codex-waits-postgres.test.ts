@@ -16,12 +16,13 @@ import {
   codexSubscriptionAuthorityV2ForAcceptanceInTransaction,
   completeSubscriptionCoreCodexResetRedemption,
   countSubscriptionCoreCodexTurnRefusals,
+  settleSubscriptionTurnCapacityRefusal,
   createDb,
   createSession,
   ensureManagedAccessForUser,
   evaluateSubscriptionCoreCodexPlacement,
   fenceCodexResetRedemptionSend,
-  getSubscriptionCoreCodexCapacityWaitForSession,
+  getSubscriptionCoreCapacityWaitForSession,
   getSubscriptionCoreCodexCapacityWaitById,
   markSubscriptionCapacityWakeDelivered,
   mutateSessionControlInTransaction,
@@ -478,7 +479,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     // the other account then serves.
     expect(await choose(null)).toMatchObject({ outcome: "changed", appliedTo: "waiting_turn" });
     expect(await evaluate(turn)).toMatchObject({ kind: "run", connectionId: other });
-    const current = await getSubscriptionCoreCodexCapacityWaitForSession(
+    const current = await getSubscriptionCoreCapacityWaitForSession(
       client!.db,
       org.sharedWorkspaceId,
       turn.identity.sessionId,
@@ -668,7 +669,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       await peekSessionWork(client!.db, org.sharedWorkspaceId, turn.identity.sessionId),
     ).toEqual({ kind: "capacity-wait", ref });
     expect(
-      await getSubscriptionCoreCodexCapacityWaitForSession(
+      await getSubscriptionCoreCapacityWaitForSession(
         client!.db,
         org.sharedWorkspaceId,
         turn.identity.sessionId,
@@ -1511,6 +1512,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
     expect(await arm({ ...turn, attemptId: crypto.randomUUID() }, null)).toEqual({
       action: "stale",
+      reason: "attempt_mismatch",
       events: [],
     });
     expect(await rowState(turn)).toMatchObject({ turn_status: "running" });
@@ -1767,7 +1769,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       where id = ${orphaned.identity.turnId}::uuid`;
     await shared!.admin`update sessions set status = 'idle', active_turn_id = null
       where id = ${orphaned.identity.sessionId}::uuid`;
-    const stale = await getSubscriptionCoreCodexCapacityWaitForSession(
+    const stale = await getSubscriptionCoreCapacityWaitForSession(
       client!.db,
       org.sharedWorkspaceId,
       orphaned.identity.sessionId,
@@ -2516,7 +2518,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     void other;
   });
 
-  test("refusals accumulate per turn across connections and repeats", async () => {
+  test("a refusal of an account held back for capacity does not count toward the turn's failover bound", async () => {
     const org = await organization();
     const first = await sharedConnection(org, "count-a");
     const second = await sharedConnection(org, "count-b");
@@ -2525,10 +2527,21 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     const placed = await place(turn);
     if (placed.kind !== "run") throw new Error("expected placement");
     const ref = leaseOf(turn, placed.connectionId);
-    for (const kind of ["quota", "quota"]) {
+    const settle = async (connectionId: string) =>
+      await settleSubscriptionTurnCapacityRefusal(
+        client!.db,
+        turn.identity,
+        connectionId,
+        undefined,
+      );
+    // Not held back yet: each quota refusal counts.
+    for (const repeats of [1, 2]) {
       expect(
-        await recordSubscriptionCoreCodexTurnFailure(client!.db, turn.identity, ref, { kind }),
+        await recordSubscriptionCoreCodexTurnFailure(client!.db, turn.identity, ref, {
+          kind: "quota",
+        }),
       ).toBe(true);
+      expect(await settle(placed.connectionId)).toEqual({ heldBack: false, repeats });
     }
     expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(2);
     // Re-place the same attempt on the other connection and refuse there too.
@@ -2547,6 +2560,18 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
         },
       ),
     ).toBe(true);
+    expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(3);
+    // A quota refusal by that same connection leaves its earlier one counted.
+    expect(
+      await recordSubscriptionCoreCodexTurnFailure(
+        client!.db,
+        turn.identity,
+        leaseOf(turn, other),
+        { kind: "quota" },
+      ),
+    ).toBe(true);
+    await exhaust(org, other, Date.now() + 60_000);
+    expect(await settle(other)).toEqual({ heldBack: true, repeats: 1 });
     expect(await countSubscriptionCoreCodexTurnRefusals(client!.db, turn.identity)).toBe(3);
   });
 
@@ -2621,9 +2646,9 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     });
     // The durable compaction event after the last model call is the marker.
     await shared!.admin`with bumped as (
-        update sessions set last_sequence = last_sequence + 1
-        where id = ${turn.identity.sessionId}::uuid
-        returning account_id, workspace_id, id, last_sequence
+        select account_id, workspace_id, session_id as id, last_sequence + 1 as last_sequence
+        from session_event_cursors
+        where session_id = ${turn.identity.sessionId}::uuid
       )
       insert into session_events (account_id, workspace_id, session_id, sequence, type, payload,
         occurred_at)

@@ -1459,12 +1459,12 @@ test("one owner-only policy per table and command tests the registry", async () 
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))
     .filter((name) =>
-      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last|archive_candidates_follow_goal_and_wake_rules|retained_media_claim_follows_recording_retention|owner_routines_catalog_path_temp_last|runtime_role_owner_trigger_execute)/.test(
+      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last|archive_candidates_follow_goal_and_wake_rules|retained_media_claim_follows_recording_retention|session_content_garbage_candidates_weekly_pass|owner_routines_catalog_path_temp_last|runtime_role_owner_trigger_execute|access_changes_see_every_session)/.test(
         name,
       ),
     )
     .sort();
-  expect(files).toHaveLength(64);
+  expect(files).toHaveLength(66);
   const migrator = postgres(shared.ownerUrl, {
     max: 1,
     onnotice: () => undefined,
@@ -1500,7 +1500,9 @@ async function overheadsOf(list: Call[]): Promise<Record<string, number>> {
   const single = postgres(shared.adminUrl, {
     max: 1,
     onnotice: () => undefined,
-    connection: { search_path: SCHEMA },
+    // Compiling these large plans takes seconds per call, and the catalog that
+    // parallel tests make this backend read again meanwhile counts as buffers.
+    connection: { search_path: SCHEMA, jit: "off" },
   });
   const measure = async () => {
     const spent: Record<string, number> = {};

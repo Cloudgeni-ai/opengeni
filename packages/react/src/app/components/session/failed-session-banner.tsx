@@ -1,6 +1,9 @@
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { AlertTriangleIcon } from "lucide-react";
-import { machineAccessNeededMessage } from "@opengeni/contracts/machine-access";
+import {
+  isMachineTurnedOffMessage,
+  machineAccessNeededMessage,
+} from "@opengeni/contracts/machine-access";
 import { Link } from "../../lib/navigation";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Button } from "../../../ui/button";
@@ -186,14 +189,26 @@ export function FailedSessionBanner({
   // The simplified interface runs on credits only, so it never offers a provider account.
   const { simplified } = useSimplifiedInterface();
   const offerConnect = Boolean(workspaceId && canConnectModel && !simplified);
+  // The customer's own model connection is gone or changed: reconnecting it
+  // in Models is the fix (the composer's picker below offers another model).
+  const offerReconnect =
+    unavailableModel &&
+    failure.failureCode === "model_unavailable" &&
+    failure.failureOrigin === "customer_provider" &&
+    offerConnect &&
+    !modelChanged &&
+    !structuralFailure &&
+    !billingFailure;
   const codexUsageFailure =
     codexUsage && isCodexUsageLimitFailure(failure.failureCode) && !structuralFailure
       ? codexUsage
       : null;
   const headline = codexUsageFailure
-    ? `Codex usage limit reached. ${codexUsageFailure.resetText}`
+    ? `${codexUsageFailure.headline} ${codexUsageFailure.resetText}`
     : machineAllow
-      ? machineAccessNeededMessage(machineAllow.machineName)
+      ? isMachineTurnedOffMessage(reason)
+        ? t("sessionAdmission.machineOffBody", { machine: machineAllow.machineName })
+        : machineAccessNeededMessage(machineAllow.machineName)
       : freeModelLimit
         ? freeModelDailyLimitReason({
             modelChanged,
@@ -227,6 +242,8 @@ export function FailedSessionBanner({
   // once the limit resets. Another model from the picker continues at once.
   const retryActions = machineAllow ? (
     <AllowMachineButton action={machineAllow} />
+  ) : offerReconnect && workspaceId ? (
+    <ConnectModelLink workspaceId={workspaceId} label="Reconnect" />
   ) : cardRequired && cardSettled ? (
     trackedActions ? (
       <FailedSessionActions {...trackedActions} />

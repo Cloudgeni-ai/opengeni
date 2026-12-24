@@ -38,6 +38,41 @@
    layered over the fill instead of replacing it. */
 @utility og-hover-layer {
   background-image: linear-gradient(var(--og-color-hover), var(--og-color-hover));
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+
+/* What quiet text is on each surface. Subtle (tertiary) text reads on the page
+   and Surface 1-2; on a raised fill (Surface 3, the selected row, the hover
+   wash) it would fall under 4.5:1, so there it takes the muted step. The fill
+   utilities say which one applies to everything inside them, in every state
+   they are used with (`hover:`, `data-[state=open]:`), and an opaque lower
+   surface inside a raised one returns to subtle. The public token itself never
+   changes, so a menu opened from a selected row starts afresh. A raised fill
+   not painted by these utilities (a translucent `/90`, a `var()`) adds
+   `og-raised` beside it. */
+@utility bg-og-surface-3 {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility bg-og-selection {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility bg-og-hover {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility og-raised {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility bg-og-canvas {
+  --_og-fg-subtle: initial;
+}
+@utility bg-og-bg {
+  --_og-fg-subtle: initial;
+}
+@utility bg-og-surface-1 {
+  --_og-fg-subtle: initial;
+}
+@utility bg-og-surface-2 {
+  --_og-fg-subtle: initial;
 }
 
 /* Fade only the dimming, not the panel nested inside it. Radix's portal and
@@ -278,7 +313,7 @@
   --color-og-fg: var(--og-color-fg);
   --color-og-fg-label: var(--og-color-fg-label);
   --color-og-fg-muted: var(--og-color-fg-muted);
-  --color-og-fg-subtle: var(--og-color-fg-subtle);
+  --color-og-fg-subtle: var(--_og-fg-subtle, var(--og-color-fg-subtle));
 
   --color-og-accent: var(--og-color-accent);
   --color-og-accent-strong: var(--og-color-accent-strong);

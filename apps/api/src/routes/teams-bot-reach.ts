@@ -1,8 +1,10 @@
 import {
+  credentialWorkspaceLimit,
   holdsOrganizationAdministration,
   MissingPermissionRefusal,
   requireAccessContext,
   requireAccessGrant,
+  requireAvailabilityWithinLimit,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import { getTeamsReach, getWorkspaceTeamsInstallation, setTeamsReach } from "@opengeni/db";
@@ -10,7 +12,7 @@ import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { requestValidationError } from "../http/request-body";
-import { requireWorkspaceIntegrationAdministration } from "./connections";
+import { requireWorkspaceIntegrationAdministration } from "./connections/rules";
 import { authorizeOrganizationIntegrationAdministration } from "./organization-integration-policy";
 
 /**
@@ -78,6 +80,18 @@ export function registerTeamsBotReachRoutes(app: Hono, deps: ApiRouteDeps): void
       });
     const installation = await getWorkspaceTeamsInstallation(deps.db, grant.workspaceId);
     if (!installation?.active) throw new HTTPException(404, { message: "Teams is not connected" });
+    // A key or agent limited to selected workspaces only changes a reach that
+    // stays in them, before and after.
+    const limit = credentialWorkspaceLimit(await requireAccessContext(context, deps));
+    if (limit.kind !== "all")
+      requireAvailabilityWithinLimit(
+        limit,
+        [await getTeamsReach(deps.db, installation), request.data].map((reach) => ({
+          allowedWorkspaceIds: reach.workspaceIds,
+          allowPersonalWorkspaces: reach.personalWorkspaces,
+        })),
+        "The Teams bot",
+      );
     context.header("cache-control", "private, no-store");
     try {
       return context.json(

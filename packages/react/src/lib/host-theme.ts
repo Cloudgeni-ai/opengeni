@@ -77,6 +77,31 @@ const SURFACE_MIX: Record<ResolvedHostTheme, Record<string, number>> = {
   },
 };
 
+/** Percent of the theme's text color in the translucent hover wash (tokens.css). */
+const HOVER_WASH: Record<ResolvedHostTheme, number> = { light: 6, dark: 8 };
+
+/** The surfaces every text step sits on. */
+const TEXT_GROUND_TOKENS = [
+  "--og-color-canvas",
+  "--og-color-bg",
+  "--og-color-surface-1",
+  "--og-color-surface-2",
+] as const;
+/**
+ * Raised fills: these two, and the hover wash over any surface above. Subtle
+ * text becomes muted there (the raised surface rule in styles/index.css), so
+ * muted and label have to read on them and subtle does not.
+ */
+const RAISED_GROUND_TOKENS = ["--og-color-surface-3", "--og-color-selection"] as const;
+/** Secondary text steps, and whether each is shown on raised fills. */
+const SECONDARY_TEXT_TOKENS = [
+  ["--og-color-fg-label", true],
+  ["--og-color-fg-muted", true],
+  ["--og-color-fg-subtle", false],
+] as const;
+/** WCAG AA for normal-size text. */
+const AA_TEXT_CONTRAST = 4.5;
+
 /**
  * Tokens derived from the surfaces (or theme-tuned shadows), redeclared on the
  * root whenever its surfaces or theme are replaced inline: custom properties
@@ -163,6 +188,25 @@ export function relativeLuminance({ r, g, b }: Pick<Rgba, "r" | "g" | "b">): num
     return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
   };
   return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+/** WCAG contrast ratio between two opaque colors, 1 to 21. */
+export function contrastRatio(
+  first: Pick<Rgba, "r" | "g" | "b">,
+  second: Pick<Rgba, "r" | "g" | "b">,
+): number {
+  const [high, low] = [relativeLuminance(first), relativeLuminance(second)].sort((a, b) => b - a);
+  return (high! + 0.05) / (low! + 0.05);
+}
+
+/** `color-mix(in srgb, top percent%, bottom)`, rounded to whole channels. */
+function mixSrgb(
+  top: Pick<Rgba, "r" | "g" | "b">,
+  percent: number,
+  bottom: Pick<Rgba, "r" | "g" | "b">,
+): Pick<Rgba, "r" | "g" | "b"> {
+  const mix = (a: number, b: number) => Math.round((a * percent + b * (100 - percent)) / 100);
+  return { r: mix(top.r, bottom.r), g: mix(top.g, bottom.g), b: mix(top.b, bottom.b) };
 }
 
 /** Parse a `#rgb`/`#rrggbb` or `rgb()` token value; null for anything else. */
@@ -331,6 +375,52 @@ export function hostSurfaceStyle(
   return style;
 }
 
+/**
+ * Secondary text that stays AA-readable on surfaces blended from the host
+ * background. The stock steps meet 4.5:1 on the stock surfaces; a lighter dark
+ * host (or a darker light one) brings the blended surfaces closer to them, so
+ * a step that would fall short moves toward the theme's text color just far
+ * enough to read again. On a mid-grey host not even that color reaches 4.5:1
+ * on every surface; the step then takes it, the most readable one the theme
+ * has. Steps the host customized are its own choice and stay.
+ */
+export function hostTextContrastStyle(
+  theme: ResolvedHostTheme,
+  background: Pick<Rgba, "r" | "g" | "b">,
+  hostTokens: Record<string, string> = {},
+): Record<`--${string}`, string> {
+  const stock = theme === "dark" ? 0 : 1;
+  const read = (token: string) => {
+    const value = hostTokens[token] ?? STOCK_COLOR_TOKENS[token]?.[stock];
+    return value ? parseTokenColor(value) : null;
+  };
+  const fg = read("--og-color-fg");
+  if (!fg) return {};
+  const blend = (token: string) => mixSrgb(fg, SURFACE_MIX[theme][token] ?? 0, background);
+  const grounds = TEXT_GROUND_TOKENS.map(blend);
+  const raisedGrounds = [
+    ...grounds,
+    ...RAISED_GROUND_TOKENS.map(blend),
+    ...grounds.map((ground) => mixSrgb(fg, HOVER_WASH[theme], ground)),
+  ];
+  const style: Record<`--${string}`, string> = {};
+  for (const [token, onRaised] of SECONDARY_TEXT_TOKENS) {
+    if (token in hostTokens) continue;
+    const color = read(token);
+    if (!color) continue;
+    const readable = (ink: Pick<Rgba, "r" | "g" | "b">) =>
+      (onRaised ? raisedGrounds : grounds).every(
+        (ground) => contrastRatio(ink, ground) >= AA_TEXT_CONTRAST,
+      );
+    if (readable(color)) continue;
+    let percent = 1;
+    while (percent < 100 && !readable(mixSrgb(fg, percent, color))) percent += 1;
+    const raised = mixSrgb(fg, percent, color);
+    style[token] = `rgb(${raised.r} ${raised.g} ${raised.b})`;
+  }
+  return style;
+}
+
 export type HostTheme = {
   /** `data-og-theme` to set on the root, or undefined to inherit. */
   attribute: ResolvedHostTheme | undefined;
@@ -399,6 +489,7 @@ export function resolveHostThemeState(
   const style: Record<string, string> = {
     ...darkReset,
     ...(blends ? hostSurfaceStyle(theme, background) : {}),
+    ...(blends && background ? hostTextContrastStyle(theme, background, carried) : {}),
     ...(replacesSurfaces ? DERIVED_TOKENS[theme] : {}),
     // Re-declaring the theme on this root would reset the host's own
     // customizations; carry them over explicitly.

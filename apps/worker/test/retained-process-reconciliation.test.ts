@@ -93,26 +93,32 @@ import { createObservability, type Observability } from "@opengeni/observability
 import {
   classifyRetainedProcessPollResult,
   captureRetainedProbeOutput,
-  createSandboxLeaseActivities,
   probeRetainedProcessAtProvider,
   stopRetainedProcessGroup,
   stopRetainedProcessBeforeRead,
+} from "../src/activities/sandbox-lease/retained-process-probe";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import {
   settleConnectedWorkspaceTransfer,
   sweepWorkspaceTransferJobs,
+} from "../src/activities/sandbox-lease/workspace-transfers";
+import {
   RETAINED_PROCESS_GROUP_TERM_GRACE_MS,
   RETAINED_PROCESS_BINDING_QUARANTINE_AFTER_ATTEMPTS,
   RETAINED_PROCESS_BINDING_QUARANTINE_RETRY_MS,
   RETAINED_PROCESS_STOP_SETTLE_WAIT_MS,
+} from "../src/activities/sandbox-lease/limits";
+import {
   type HistoricalModalSandboxLifecycleProbeFn,
   type RetainedProcessProbeFn,
   type WorkspaceTransferSettler,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/types";
+import { recordExpiredDrainingSandboxLeaseGauges } from "../src/observability-metrics/sandbox-drains";
 import {
-  recordExpiredDrainingSandboxLeaseGauges,
   recordRetainedProcessInventoryGauges,
   recordRetainedProcessReconciliation,
-} from "../src/observability-metrics";
-import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
+} from "../src/observability-metrics/retained-processes";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import type { ActivityServices } from "../src/activities/types";
 
 const retainWorkspaceProviderCommand = createProviderCommandRetainer(
@@ -617,7 +623,14 @@ beforeAll(async () => {
 afterEach(async () => {
   if (!available) return;
   for (const ids of cleanupRows.splice(0).reverse()) {
-    await admin`delete from workspaces where id = ${ids.workspaceId}`;
+    // A background command refers to its workspace twice: one key cascades, the
+    // other only checks. Postgres runs them in the order of their generated
+    // names, which differs between databases, so defer the check as every
+    // workspace deletion does.
+    await admin.begin(async (tx) => {
+      await tx`select opengeni_private.defer_workspace_cascade_foreign_keys()`;
+      await tx`delete from workspaces where id = ${ids.workspaceId}`;
+    });
     await admin`delete from managed_accounts where id = ${ids.accountId}`;
   }
 }, 180_000);

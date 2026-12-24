@@ -427,6 +427,92 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(await store.lease(principal, "browser-a", 600)).toEqual([]);
     });
 
+    test("one load opens a connected vault's provider once for all its passkeys", async () => {
+      if (!client) return;
+      const db = client.db;
+      const { principal, subjectId } = await agentAttempt();
+      const context = {
+        kind: "subject" as const,
+        accountId: principal.accountId,
+        workspaceId: principal.workspaceId,
+        subjectId,
+      };
+      const passkey = (name: string): ProviderPasskey => ({
+        credentialId: Buffer.from(name).toString("base64url"),
+        rpId: "example.com",
+        userHandle: "dXNlci1oYW5kbGU",
+        userName: `${name}@example.com`,
+        userDisplayName: name,
+        privateKey: credential.privateKey,
+        signCount: 1,
+        backupEligibility: false,
+        backupState: false,
+      });
+      const names = ["alice", "bob"];
+      const host = createFakeVaultProvider({
+        capabilities: { passkeys: true },
+        vaults: [
+          {
+            externalVaultId: "logins",
+            name: "Logins",
+            items: names.map((name) => ({
+              name,
+              type: "login" as const,
+              websites: ["https://example.com"],
+              fields: [{ name: "username", value: `${name}@example.com` }],
+              passkeys: [passkey(name)],
+            })),
+          },
+        ],
+      });
+      const readPasskeys = host.readPasskeys!.bind(host);
+      let reads = 0;
+      host.readPasskeys = async (...args) => {
+        reads += 1;
+        return await readPasskeys(...args);
+      };
+      let opened = 0;
+      let failNextOpen = false;
+      const providers = createVaultProviderRegistry({
+        host: async () => {
+          opened += 1;
+          if (failNextOpen) {
+            failNextOpen = false;
+            throw new VaultProviderError("provider_unavailable", "no answer");
+          }
+          return host;
+        },
+      });
+      const vault = await linkProviderVault(db, context, {
+        ownerKind: "workspace",
+        name: "Logins",
+        source: "host",
+        providerVaultRef: "logins",
+        mode: "read_only",
+      });
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+      const port = createVaultInteractionSecretsPort({
+        db,
+        encryptionKey: key,
+        providersFor: () => providers,
+      });
+      const load = async () => {
+        opened = 0;
+        reads = 0;
+        const credentials = await port.passkeys!.lease(principal, "browser-once", 600);
+        return { users: credentials.map((entry) => entry.userDisplayName).sort(), opened, reads };
+      };
+      expect(await load()).toEqual({ users: names, opened: 1, reads: 2 });
+      // The next load opens the vault and reads both items again.
+      expect(await load()).toEqual({ users: names, opened: 1, reads: 2 });
+      // A vault that did not open costs one item; the next one tries again.
+      failNextOpen = true;
+      const partial = await load();
+      expect(partial.users).toHaveLength(1);
+      expect(partial).toMatchObject({ opened: 2, reads: 1 });
+      await port.passkeys!.release("browser-once");
+    });
+
     test("references in actions resolve through the real resolver, TOTP included", async () => {
       if (!client) return;
       const db = client.db;

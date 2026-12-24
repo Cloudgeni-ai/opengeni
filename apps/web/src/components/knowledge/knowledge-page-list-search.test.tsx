@@ -98,9 +98,67 @@ function Knowledge() {
 const routes = [{ path: "/workspaces/$workspaceId/state", render: () => <Knowledge /> }];
 const statePath = `/workspaces/${workspaceId}/state`;
 
+/** Waits up to five seconds: parts of the page load their code when they open. */
 async function waitFor(check: () => boolean) {
-  for (let round = 0; round < 20 && !check(); round += 1) await settle(1);
+  const deadline = Date.now() + 5_000;
+  while (!check() && Date.now() < deadline) await settle(1);
 }
+
+test("Knowledge previews a new curator and reopens the installed agent after Add", async () => {
+  const permissions = context.accessContext.workspaceGrants[0]!.permissions;
+  permissions.push("sessions:create");
+  const agents: { id: string; templateKey: string; viewer: { canEdit: boolean } }[] = [];
+  known.listAgents = async () => agents;
+  const view = await mountListRoutes(
+    [
+      ...routes,
+      {
+        path: "/workspaces/$workspaceId/agents/ready-made/$templateKey",
+        render: () => <div>Preview</div>,
+      },
+      { path: "/workspaces/$workspaceId/agents/$agentId", render: () => <div>Agent</div> },
+    ],
+    statePath,
+  );
+  async function curatorItem(label: string) {
+    const trigger = view.container.querySelector('button[aria-label="More knowledge actions"]')!;
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    });
+    const item = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (each) => each.textContent?.trim() === label,
+      );
+    await waitFor(() => !!item());
+    const match = item();
+    if (!match) throw new Error(`Missing ${label} in ${document.body.textContent}`);
+    return match;
+  }
+  try {
+    const preview = await curatorItem("Preview Knowledge curator");
+    await act(async () => preview.click());
+    const base = `/workspaces/${workspaceId}/agents`;
+    expect(view.router.state.location.pathname).toBe(`${base}/ready-made/knowledge-curator`);
+
+    // Simulate adding the template, then returning to Knowledge.
+    agents.push({ id: "installed", templateKey: "knowledge-curator", viewer: { canEdit: true } });
+    await view.back();
+    const open = await curatorItem("Open Knowledge curator");
+    await act(async () => open.click());
+    expect(view.router.state.location.pathname).toBe(`${base}/installed`);
+
+    known.listAgents = async () => {
+      throw new Error("offline");
+    };
+    await view.back();
+    const unavailable = await curatorItem("Knowledge curator unavailable");
+    expect(unavailable.getAttribute("aria-disabled")).toBe("true");
+  } finally {
+    await view.unmount();
+    permissions.pop();
+    delete known.listAgents;
+  }
+});
 
 test("Knowledge: an entry's Back and ← Knowledge return to the Library's search", async () => {
   const view = await mountListRoutes(routes, statePath);
@@ -138,5 +196,51 @@ test("Knowledge: an entry's Back and ← Knowledge return to the Library's searc
     expect(view.text()).not.toContain("Invoices go out");
   } finally {
     await view.unmount();
+  }
+});
+
+test("External knowledge loads on open and settles an unverified account without a spinner", async () => {
+  const listCapabilities = mock(async (_workspace: string) => ({
+    items: [
+      {
+        id: "notion",
+        kind: "mcp",
+        name: "Notion",
+        enabled: true,
+        metadata: {},
+        providerDomain: "notion.com",
+        mcpUrl: "https://mcp.notion.com/mcp",
+        connectionRef: { kind: "oauth2", providerDomain: "notion.com", connectionId: "account" },
+      },
+    ],
+  }));
+  const inventory = mock(async () => {
+    throw new Error("Inventory unavailable");
+  });
+  const reads = {
+    listCapabilities,
+    listOwnConnectionAccounts: inventory,
+    listConnections: async () => [],
+    connectTransport: () => ({ catalog: async () => [] }),
+    catalogAssetUrl: () => null,
+  };
+  const permissions = context.accessContext.workspaceGrants[0]!.permissions;
+  permissions.push("connections:read");
+  Object.assign(known, reads);
+  const view = await mountListRoutes(routes, statePath);
+  try {
+    expect(listCapabilities).not.toHaveBeenCalled();
+    await view.leave(statePath + "?view=external");
+    await waitFor(() => view.text().includes("Notion"));
+    expect(listCapabilities).toHaveBeenCalledWith(workspaceId);
+    expect(inventory).toHaveBeenCalled();
+    expect(view.text()).toContain("Notion");
+    expect(view.text()).toContain("Status unavailable");
+    expect(view.text()).not.toContain("Loading sources");
+    expect(listCapabilities).toHaveBeenCalledTimes(1);
+  } finally {
+    await view.unmount();
+    permissions.pop();
+    for (const key of Object.keys(reads)) delete known[key];
   }
 });

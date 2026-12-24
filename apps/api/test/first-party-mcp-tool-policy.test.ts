@@ -26,15 +26,16 @@ import {
 import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 import { createAttemptToolEnvironment, generateCodemodeDeclarations } from "@opengeni/codemode";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import {
-  buildOpenGeniMcpServer,
   grantMayListSlackBotTools,
   mcpMessageNeedsSlackBotAvailability,
   resolveSlackBotToolAvailability,
   slackBotFileContentResult,
-  WAIT_FOR_INPUT_DESCRIPTION,
-} from "../src/mcp/server";
-import type { OpenGeniSlackBotClient } from "../src/integrations/slack-bot";
+} from "../src/mcp/slack-bot-tools";
+import { WAIT_FOR_INPUT_DESCRIPTION } from "../src/mcp/goal-tools";
+import { readyMadeAgentSetup } from "../src/mcp/agent-setup-tools";
+import type { OpenGeniSlackBotClient } from "../src/integrations/slack-bot/client";
 import { buildFilesMcpServer } from "../src/mcp/files";
 import { ToolSearchIndex } from "../../../packages/runtime/src/tool-discovery-ranking";
 import { LazyToolRuntime } from "../../../packages/runtime/src/lazy-tool-transport";
@@ -755,6 +756,8 @@ describe("first-party MCP tool visibility policy", () => {
       grant([...Permission.options], [...DEFAULT_FIRST_PARTY_MCP_TOOLS]),
       {
         workspaceMemoryEnabled: true,
+        // The workspace turned decision cards on.
+        decisionCards: true,
         // A session a person started: the app-action tools join the catalog.
         appActions: {
           access: {
@@ -1402,8 +1405,14 @@ describe("first-party MCP tool visibility policy", () => {
     const broad = registeredToolNames(server);
     expect(broad).toEqual(
       FIRST_PARTY_REMOTE_MCP_TOOL_NAMES.filter(
-        // App-action tools need a session a person started; this grant has none.
-        (name) => name !== "slack_bot_search" && !SESSION_APP_ACTION_TOOL_NAME_SET.has(name),
+        // App-action tools need a session a person started, the setup plan
+        // tool a setup chat, and decision cards a workspace that turned them
+        // on; this grant has none of them.
+        (name) =>
+          name !== "slack_bot_search" &&
+          name !== "decision_card" &&
+          name !== "agent_setup_plan_save" &&
+          !SESSION_APP_ACTION_TOOL_NAME_SET.has(name),
       ).sort(),
     );
     // Generic agent calls cannot supply Slack's trusted interaction action token,
@@ -1427,6 +1436,37 @@ describe("first-party MCP tool visibility policy", () => {
       grant([...Permission.options], ["remember_confirm"]),
     );
     expect(registeredToolNames(recovery)).toEqual(["remember_confirm"]);
+  });
+
+  test("the old remember_confirm answers that nothing is left to confirm, without the database", async () => {
+    const recovery = buildOpenGeniMcpServer(
+      deps(),
+      grant([...Permission.options], ["remember_confirm"]),
+    ) as unknown as {
+      _registeredTools: Record<string, { handler: (input: unknown, extra: unknown) => unknown }>;
+    };
+    const id = "00000000-0000-4000-8000-000000000001";
+    for (const target of [{ claimId: id }, { proposalId: id, decisionReceiptId: id }])
+      expect(
+        await recovery._registeredTools.remember_confirm!.handler(
+          { operationId: id, humanInputRequestId: id, ...target },
+          {},
+        ),
+      ).toEqual({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              error: {
+                code: "42501",
+                message:
+                  "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.",
+              },
+            }),
+          },
+        ],
+      });
   });
 
   test("the download URL tool exists only on the dedicated files MCP server", () => {
@@ -2038,5 +2078,126 @@ describe("workspace Slack bot tools follow bot availability", () => {
     expect(withoutBot.lookups).toHaveLength(1);
     expect(withoutBot.notConnected).toContain('Slack (capabilityId "registry:slack")');
     expect(withoutBot.loaded).toContain("opengeni__capability_authorization_request");
+  });
+});
+
+describe("a ready-made agent's setup chat saves its plan", () => {
+  const PLAN_TOOL = "agent_setup_plan_save";
+  const selected = [...DEFAULT_FIRST_PARTY_MCP_TOOLS] as FirstPartyMcpToolName[];
+  const session = () => grant([...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS], selected);
+  const listing = async (server: ReturnType<typeof buildOpenGeniMcpServer>) => {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "setup-chat-listing-test", version: "1" });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      return (await client.listTools()).tools;
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  };
+
+  test("only a setup chat lists the tool; every other chat's listing is unchanged", async () => {
+    expect(DEFAULT_FIRST_PARTY_MCP_TOOLS as readonly string[]).not.toContain(PLAN_TOOL);
+    expect(registeredToolNames(buildOpenGeniMcpServer(deps(), session()))).not.toContain(PLAN_TOOL);
+    expect(
+      registeredToolNames(buildOpenGeniMcpServer(deps(), session(), { setupChat: false })),
+    ).not.toContain(PLAN_TOOL);
+    // Selecting it explicitly doesn't list it outside a setup chat.
+    expect(
+      registeredToolNames(
+        buildOpenGeniMcpServer(deps(), grant([...Permission.options], [PLAN_TOOL])),
+      ),
+    ).toEqual([]);
+    expect(
+      registeredToolNames(buildOpenGeniMcpServer(deps(), session(), { setupChat: true })),
+    ).toContain(PLAN_TOOL);
+    // A setup chat lists it whatever its selection, and nothing else changes.
+    expect(
+      registeredToolNames(buildOpenGeniMcpServer(deps(), grant([], []), { setupChat: true })),
+    ).toEqual([PLAN_TOOL]);
+    const plain = await listing(buildOpenGeniMcpServer(deps(), session()));
+    const off = await listing(buildOpenGeniMcpServer(deps(), session(), { setupChat: false }));
+    const setup = await listing(buildOpenGeniMcpServer(deps(), session(), { setupChat: true }));
+    expect(JSON.stringify(off)).toBe(JSON.stringify(plain));
+    expect(JSON.stringify(setup.filter((tool) => tool.name !== PLAN_TOOL))).toBe(
+      JSON.stringify(plain),
+    );
+    // Not even named in another tool's schema (an enum of tool names).
+    expect(JSON.stringify(plain)).not.toContain(PLAN_TOOL);
+    expect(
+      JSON.stringify(
+        await listing(buildOpenGeniMcpServer(deps(), grant([...Permission.options], selected))),
+      ),
+    ).not.toContain(PLAN_TOOL);
+  });
+
+  test("needs a session, stays within the deployment's tools and is never passed to a child", async () => {
+    const human: AccessGrant = {
+      accountId,
+      workspaceId,
+      subjectId: "user:someone",
+      principalKind: "human_session",
+      permissions: [...Permission.options],
+    };
+    expect(
+      registeredToolNames(buildOpenGeniMcpServer(deps(), human, { setupChat: true })),
+    ).not.toContain(PLAN_TOOL);
+    const bounded = deps();
+    bounded.settings.allowedFirstPartyMcpTools = ["session_create"];
+    expect(
+      registeredToolNames(
+        buildOpenGeniMcpServer(bounded, grant(["sessions:create"], ["session_create"]), {
+          setupChat: true,
+        }),
+      ),
+    ).toEqual(["session_create"]);
+    const server = buildOpenGeniMcpServer(deps(), session(), { setupChat: true });
+    expect(
+      (
+        server as unknown as { holdsSelectableTool(name: FirstPartyMcpToolName): boolean }
+      ).holdsSelectableTool(PLAN_TOOL),
+    ).toBe(false);
+    const create = (
+      await listing(
+        buildOpenGeniMcpServer(
+          deps(),
+          grant([...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS], [...selected, "session_create"]),
+          { setupChat: true },
+        ),
+      )
+    ).find((tool) => tool.name === "session_create");
+    expect(JSON.stringify(create?.inputSchema.properties?.firstPartyMcpTools)).not.toContain(
+      PLAN_TOOL,
+    );
+  });
+
+  test("takes plain text up to its limit, or null", () => {
+    const schema = registeredToolInputSchema(
+      buildOpenGeniMcpServer(deps(), session(), { setupChat: true }),
+      PLAN_TOOL,
+    );
+    expect(schema.safeParse({ plan: "Triage new issues daily." }).success).toBe(true);
+    expect(schema.safeParse({ plan: "One\n\tTwo" }).success).toBe(true);
+    expect(schema.safeParse({ plan: null }).success).toBe(true);
+    expect(schema.safeParse({ plan: "x".repeat(1_000) }).success).toBe(true);
+    expect(schema.safeParse({ plan: "x".repeat(1_001) }).success).toBe(false);
+    expect(schema.safeParse({ plan: "bad\u0000" }).success).toBe(false);
+    expect(schema.safeParse({}).success).toBe(false);
+  });
+
+  test("a setup chat is one with a ready-made agent's setup", () => {
+    const choice = { when: { kind: "manual" }, tools: [] };
+    expect(readyMadeAgentSetup(null)).toBe(false);
+    expect(readyMadeAgentSetup({ agentSetup: null })).toBe(false);
+    expect(readyMadeAgentSetup({ agentSetup: { v: 1, templateKey: "triage", choice } })).toBe(true);
+    expect(
+      readyMadeAgentSetup({ agentSetup: { v: 1, templateKey: "no-such-agent", choice } }),
+    ).toBe(false);
+    expect(
+      readyMadeAgentSetup({
+        agentSetup: { v: 1, templateKey: null, describe: "An agent", choice },
+      }),
+    ).toBe(false);
   });
 });

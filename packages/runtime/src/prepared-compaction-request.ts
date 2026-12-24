@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CallModelInputFilter, ModelRequest } from "@openai/agents";
-import { findCompactionNeededError, type CompactionNeededError } from "./context-compaction";
+import { findCompactionNeededError, type CompactionNeededError } from "./compaction/errors";
 import { ModelStepHandover } from "./model-step-handover";
 import { cloneRequestValue } from "./request-clone";
 

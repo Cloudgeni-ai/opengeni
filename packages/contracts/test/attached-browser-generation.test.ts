@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { AttachedBrowserInventorySnapshot, AttachedBrowserBridge } from "../src/interaction";
+import {
+  AttachedBrowserInventorySnapshot,
+  AttachedBrowserBridge,
+} from "../src/interaction/attached-browsers";
 
 test("native base64url bridge generations survive inventory and discovery unchanged", () => {
   // The native bridge emits URL_SAFE_NO_PAD random bytes, including either prefix.

@@ -58,7 +58,7 @@ mock.module("@opengeni/react/ui/confirm-dialog", () => ({
       </div>
     ) : null,
 }));
-const { ProviderConnectionPage } = await import("../ai-gateway-connection");
+const { ProviderConnectionPage } = await import("../ai-gateway-connection/connection-pages");
 
 // The dialog renders its real form frame inline: the Radix dialog around it is a portal.
 const actualFormDialog = await import("@opengeni/react/ui/form-dialog");

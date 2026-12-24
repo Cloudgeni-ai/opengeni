@@ -1,4 +1,14 @@
-import { providerUsernameHint } from "@opengeni/vaults";
+import {
+  decodeItemTypeMarker,
+  isItemTypeMarkerName,
+  type ItemTypeMarker,
+  providerUsernameHint,
+  safeFieldName,
+  safeSecretName,
+  sshPublicKeyFingerprint,
+  sshPublicKeyFromPrivateKey,
+  uniqueName,
+} from "@opengeni/vaults";
 import {
   type ProviderFieldMeta,
   type ProviderItemMeta,
@@ -6,14 +16,6 @@ import {
   type VaultFieldKind,
 } from "./contract";
 import { protonPasskeyMeta } from "./passkeys";
-import {
-  type ItemTypeMarker,
-  decodeItemTypeMarker,
-  isItemTypeMarkerName,
-  sshPublicKeyFingerprint,
-  sshPublicKeyFromPrivateKey,
-} from "@opengeni/vaults";
-import { safeFieldName, safeSecretName, uniqueName } from "./naming";
 import type { Attachment, ExtraField, Item, ItemContentVariant, Section } from "./schema";
 
 /**

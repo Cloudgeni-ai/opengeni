@@ -20,10 +20,8 @@ import {
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  maybePersistWarmWorkspaceSnapshot,
-  sandboxLeaseHolderIdForAttempt,
-} from "../src/sandbox-resume";
+import { maybePersistWarmWorkspaceSnapshot } from "../src/sandbox-resume/workspace-snapshot";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const EPOCH = 7;
 const SNAPSHOT_TIMEOUT_MS = 200;

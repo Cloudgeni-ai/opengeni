@@ -29,7 +29,8 @@ import {
 import type { Context, Hono } from "hono";
 import { createHash } from "node:crypto";
 import { HTTPException } from "hono/http-exception";
-import { requireSelectedAccount, withBillingUsageActor } from "./billing";
+import { withBillingUsageActor } from "./billing";
+import { requireSelectedAccount } from "./billing-stripe";
 import { createInFlightCoalescer } from "./insights";
 import { parseRequestQuery, requestValidationError } from "../http/request-body";
 import {
@@ -270,7 +271,7 @@ export function registerInsightsUsageRoutes(app: Hono, deps: ApiRouteDeps): void
         accountId: grant.accountId,
         workspaceId,
         query,
-        viewerSubjectId: viewer.subjectId,
+        viewerSubjectId: viewer.privateSubject,
       }),
     );
     c.header("cache-control", "private, no-store");

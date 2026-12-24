@@ -3,12 +3,15 @@ import {
   bootstrapWorkspace,
   createDb,
   createScheduledTask,
+  appendScheduledTaskBlockerNotice,
   createSession,
+  getPendingScheduledTaskBlockerNotice,
   getScheduledTask,
   getScheduledTaskBlockers,
   listScheduledTaskBlockerReviews,
   listSessionEvents,
   recordScheduledTaskAdmissionRefusal,
+  reviewScheduledTaskBlockers,
   updateScheduledTask,
   type DbClient,
   type ScheduledTaskAdmissionRefusalReason,
@@ -18,7 +21,11 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { reconcileExhaustedScheduledTasks } from "../src/scheduled-task-lifecycle";
-import { scheduledTaskBlockerNoticeKey } from "../src/scheduled-task-blockers";
+import {
+  decideScheduledTaskBlocker,
+  deliverScheduledTaskBlockerNotice,
+  scheduledTaskBlockerNoticeKey,
+} from "../src/scheduled-task-blockers";
 
 setDefaultTimeout(60_000);
 
@@ -284,6 +291,119 @@ test("a daily schedule already told about failures pauses once a run says no pla
   ).toMatchObject({ state: "paused", reason: "subscription_plan_excludes_model" });
 });
 
+/** Runs settled one after another, written without the admission triggers. */
+async function settleRuns(task: ScheduledTask, ...errors: string[]) {
+  await shared.admin.begin(async (sql) => {
+    await sql`set local session_replication_role = replica`;
+    for (const error of errors) {
+      await sql`
+        insert into scheduled_task_runs (id, account_id, workspace_id, task_id, status,
+          trigger_type, action_kind, fired_at, completed_at, created_at, error)
+        values (${crypto.randomUUID()}, ${task.accountId}, ${task.workspaceId}, ${task.id},
+          ${error === FAILED ? "failed" : "skipped"}, 'scheduled', 'agent_turn', now(), now(),
+          clock_timestamp(), ${error})`;
+    }
+  });
+}
+const FAILED = "scheduled_turn_failed";
+const REPLACED = "scheduled_replaced_by_newer_run";
+
+/**
+ * How an API from before the replacement existed reviews a schedule: it sees
+ * the replaced runs as ordinary skipped ones and counts them.
+ */
+async function reviewAsEarlierApi(task: ScheduledTask) {
+  await reviewScheduledTaskBlockers(client.db, workspace.workspaceId, task.id, (facts) =>
+    decideScheduledTaskBlocker({
+      ...facts,
+      runs: facts.runs.map((run) =>
+        run.error === REPLACED ? { ...run, error: "scheduled_session_not_idle" } : run,
+      ),
+    }),
+  );
+  await deliverScheduledTaskBlockerNotice({ db: client.db, bus }, workspace.workspaceId, task.id);
+}
+
+async function reviewRow(task: ScheduledTask) {
+  const [row] = await shared.admin`
+    select review.state, review.reason, review.message, review.blocked_run_id, review.blocked_since,
+      review.notice_session_id, review.notice_key, review.notice_pending, review.notice_payload,
+      review.reviewed_run_id = (select id from scheduled_task_runs run
+        where run.task_id = review.task_id order by created_at desc, id desc limit 1) as latest
+    from scheduled_task_blocker_reviews review where review.task_id = ${task.id}`;
+  return row;
+}
+const CLEAR = {
+  state: "clear",
+  reason: null,
+  message: null,
+  blocked_run_id: null,
+  blocked_since: null,
+  notice_session_id: null,
+  notice_key: null,
+  notice_pending: null,
+  notice_payload: null,
+  latest: true,
+};
+
+test("an earlier API doesn't tell the owner about runs that newer ones replaced", async () => {
+  const { task, sessionId } = await scheduleInChat(hourly);
+  // After an API rollback: two runs replaced earlier, then one real failure.
+  await settleRuns(task, REPLACED, REPLACED, FAILED);
+  await reviewAsEarlierApi(task);
+  expect(await reviewRow(task)).toEqual(CLEAR);
+  // The review row now exists: the same holds for an update of it.
+  await settleRuns(task, REPLACED, FAILED, REPLACED);
+  await reviewAsEarlierApi(task);
+  expect(await reviewRow(task)).toEqual(CLEAR);
+  expect(await notices(sessionId)).toEqual([]);
+  // The third real failure among them tells the owner.
+  await settleRuns(task, FAILED);
+  await reviewAsEarlierApi(task);
+  expect(await notices(sessionId)).toHaveLength(1);
+  expect(await reviewRow(task)).toMatchObject({ state: "notified", latest: true });
+  // More replaced runs leave the open notice as it is.
+  await settleRuns(task, REPLACED);
+  await reviewAsEarlierApi(task);
+  expect(await notices(sessionId)).toHaveLength(1);
+  expect(await reviewRow(task)).toMatchObject({ state: "notified", latest: true });
+});
+
+test("an earlier API still tells a daily schedule's owner of its first real failure", async () => {
+  for (const schedule of [
+    undefined,
+    // Hourly, but this was its last run.
+    { ...hourly, endAt: new Date(Date.now() + 60_000).toISOString() },
+  ]) {
+    const { task, sessionId } = await scheduleInChat(schedule);
+    await settleRuns(task, REPLACED);
+    await reviewAsEarlierApi(task);
+    expect(await reviewRow(task)).toEqual(CLEAR);
+    expect(await notices(sessionId)).toEqual([]);
+    await settleRuns(task, FAILED);
+    await reviewAsEarlierApi(task);
+    expect(await notices(sessionId)).toHaveLength(1);
+    expect(await reviewRow(task)).toMatchObject({ state: "notified", latest: true });
+  }
+});
+
+test("replaced runs between real failures don't change when this API tells the owner", async () => {
+  const { task, sessionId } = await scheduleInChat(hourly);
+  await settleRuns(task, FAILED, REPLACED, FAILED, REPLACED);
+  await review();
+  expect(await notices(sessionId)).toEqual([]);
+  await settleRuns(task, FAILED);
+  await review();
+  const posted = await notices(sessionId);
+  expect(posted).toHaveLength(1);
+  expect(String(posted[0]?.payload.body)).toContain("The last 3 scheduled runs");
+  // A paused previous run is told at once, whatever was replaced before it.
+  const paused = await scheduleInChat(hourly);
+  await settleRuns(paused.task, REPLACED, "scheduled_previous_run_paused");
+  await reviewAsEarlierApi(paused.task);
+  expect(await notices(paused.sessionId)).toHaveLength(1);
+});
+
 test("a one-time schedule whose only run fails tells its owner before it retires", async () => {
   const { task, sessionId } = await scheduleInChat({
     type: "once",
@@ -343,4 +463,70 @@ test("schedules whose newest run is no blocker never keep a blocked schedule's o
     (await listScheduledTaskBlockerReviews(client.db, 100)).map((row) => row.id),
   );
   expect(crowd.filter((crowded) => listed.has(crowded.id))).toEqual([]);
+});
+
+test("API processes that deliver at the same moment post and withdraw a notice once", async () => {
+  const { task, sessionId } = await scheduleInChat();
+  await refuse(task, "insufficient_credits", true);
+  const reviewOnly = () =>
+    reviewScheduledTaskBlockers(
+      client.db,
+      workspace.workspaceId,
+      task.id,
+      decideScheduledTaskBlocker,
+    );
+  await reviewOnly();
+  // Both read the pending notice before either writes it.
+  const read = () =>
+    getPendingScheduledTaskBlockerNotice(client.db, workspace.workspaceId, task.id);
+  const [first, second] = await Promise.all([read(), read()]);
+  const append = (notice: NonNullable<typeof first>) =>
+    appendScheduledTaskBlockerNotice(client.db, workspace.workspaceId, task.id, notice, [
+      { type: "session.notification.posted", payload: notice.payload },
+    ]);
+  const appended = await Promise.all([append(first!), append(second!)]);
+  expect(appended.map((events) => events.length).sort()).toEqual([0, 1]);
+  expect(await notices(sessionId)).toHaveLength(1);
+  expect(await read()).toBeNull();
+
+  await updateScheduledTask(client.db, workspace.workspaceId, task.id, { status: "paused" });
+  await reviewOnly();
+  await Promise.all(
+    Array.from({ length: 4 }, () =>
+      deliverScheduledTaskBlockerNotice({ db: client.db, bus }, workspace.workspaceId, task.id),
+    ),
+  );
+  expect((await notices(sessionId)).map((event) => event.type)).toEqual([
+    "session.notification.posted",
+    "session.notification.withdrawn",
+  ]);
+});
+
+test("a notice whose text changed before it was written is left for its own delivery", async () => {
+  const { task, sessionId } = await scheduleInChat();
+  const reviewOnly = () =>
+    reviewScheduledTaskBlockers(
+      client.db,
+      workspace.workspaceId,
+      task.id,
+      decideScheduledTaskBlocker,
+    );
+  await refuse(task, "insufficient_credits", true);
+  await reviewOnly();
+  const stale = await getPendingScheduledTaskBlockerNotice(
+    client.db,
+    workspace.workspaceId,
+    task.id,
+  );
+  await refuse(task, "machine_target_unavailable", false);
+  await reviewOnly();
+  expect(
+    await appendScheduledTaskBlockerNotice(client.db, workspace.workspaceId, task.id, stale!, [
+      { type: "session.notification.posted", payload: stale!.payload },
+    ]),
+  ).toEqual([]);
+  await deliverScheduledTaskBlockerNotice({ db: client.db, bus }, workspace.workspaceId, task.id);
+  expect((await notices(sessionId)).map((event) => event.payload.title)).toEqual([
+    "Schedule paused itself",
+  ]);
 });

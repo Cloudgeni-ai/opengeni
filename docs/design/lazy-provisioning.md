@@ -50,5 +50,5 @@ Canonical code:
 
 - `apps/worker/src/activities/agent-turn/sandbox-establish.ts`
 - `apps/worker/src/activities/environment.ts`
-- `apps/worker/src/sandbox-routing.ts`
+- `apps/worker/src/sandbox-routing/`
 - `packages/runtime/src/index.ts`

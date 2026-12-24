@@ -17,16 +17,18 @@ import {
 } from "@opengeni/contracts";
 import {
   BrowserControlActionDeadlineError,
-  BrowserControlClient,
   BrowserControlDeadlineError,
   BrowserControlProtocolError,
   BrowserControlRequestError,
   BrowserControlTransportError,
   BrowserControlUnsupportedError,
+} from "../src/sandbox/browser-control-client/errors";
+import {
+  BrowserControlClient,
   provisionBrowserControlClient,
-  privateFileDecoderCommand,
-  type BrowserControlPlacementSession,
 } from "../src/sandbox/browser-control-client";
+import { privateFileDecoderCommand } from "../src/sandbox/browser-control-client/private-files";
+import { type BrowserControlPlacementSession } from "../src/sandbox/browser-control-client/types";
 import { DirectSandboxOperationBudget } from "../src/sandbox/direct-operation-budget";
 
 const adminToken = `admin.${"a".repeat(48)}`;

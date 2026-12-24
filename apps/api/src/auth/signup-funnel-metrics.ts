@@ -41,8 +41,6 @@ export const ACCOUNT_PLACEMENT_VIAS = [
 ] as const;
 export type AccountPlacementVia = (typeof ACCOUNT_PLACEMENT_VIAS)[number];
 export const ACCOUNT_PLACEMENT_EVENTS = ["account_created", "organization_joined"] as const;
-export type AccountPlacementEvent = (typeof ACCOUNT_PLACEMENT_EVENTS)[number];
-
 const AUTH_EVENTS_METRIC = {
   name: "opengeni_auth_events_total",
   help: "Managed authentication funnel events (sign-up, email verification, sign-in) by closed method.",

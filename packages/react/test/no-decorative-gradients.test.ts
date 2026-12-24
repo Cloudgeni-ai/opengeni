@@ -47,7 +47,7 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
     count: 1,
     reason: "fade mask on scrolled transcript text",
   },
-  "packages/react/src/components/composer.tsx": {
+  "packages/react/src/components/composer/input.tsx": {
     count: 1,
     reason: "fade mask on message text scrolled into the box's top padding at the line cap",
   },
@@ -70,10 +70,6 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
   "packages/react/src/components/decision-card.tsx": {
     count: 1,
     reason: 'fade behind the inline "more" toggle over a clamped prompt\'s last line',
-  },
-  "packages/react/src/components/tool-action-review.tsx": {
-    count: 1,
-    reason: "fade mask on approval review edges with more content to scroll into view",
   },
   "apps/api/src/routes/github-browser-pages.ts": {
     count: 2,

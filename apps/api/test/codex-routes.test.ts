@@ -4,7 +4,7 @@ import { signDelegatedAccessToken, type Permission } from "@opengeni/contracts";
 import * as opengeniDb from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
-import { codexWorkerReadiness } from "../src/routes/codex";
+import { codexWorkerReadiness } from "../src/routes/codex/availability";
 
 const DELEGATION_SECRET = "codex-routes-delegation-secret";
 const STATE_SECRET = "codex-routes-state-secret";
@@ -439,6 +439,23 @@ describe("codex connect routes", () => {
       expect(connect.mock.calls[0]?.[1]).toMatchObject({ accountId: ACCOUNT, workspaceId: WS_A });
     });
   }
+
+  test("a JSON null body is a 400, not a crash", async () => {
+    for (const [method, path] of [
+      ["POST", "connect/poll"],
+      ["PATCH", "accounts/00000000-0000-4000-8000-000000000001"],
+    ] as const) {
+      const res = await app().request(`/v1/workspaces/${WS_A}/codex/${path}`, {
+        method,
+        headers: {
+          authorization: await bearer(WS_A, ["connections:write"]),
+          "content-type": "application/json",
+        },
+        body: "null",
+      });
+      expect([path, res.status]).toEqual([path, 400]);
+    }
+  });
 
   test("connect/poll rejects a state minted for a different workspace", async () => {
     mockDevice({

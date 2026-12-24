@@ -3,8 +3,8 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SandboxChannelAService } from "../src/sandbox/channel-a";
-import { TurnSandboxCommandCancelledError } from "../src/sandbox/turn-tool-cancellation";
-import { SynchronousCommandOutcomeUnknownError } from "../src/sandbox/synchronous-command";
+import { TurnSandboxCommandCancelledError } from "../src/sandbox/turn-tool-cancellation/types";
+import { SynchronousCommandOutcomeUnknownError } from "../src/sandbox/errors";
 
 const roots: string[] = [];
 afterEach(() => {

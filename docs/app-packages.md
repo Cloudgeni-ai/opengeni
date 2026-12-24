@@ -81,6 +81,8 @@ shared collection, table and shared file. Returns `{ package, filename, notExpor
   tables with blob values through SQL `INSERT` statements with `X'…'`
   literals, in calls under the import size limit; a row the import refuses is
   reported in `notInstalled`.
+- **Generated columns.** Demo rows leave them out; the installed app's database
+  computes them again.
 
 ## Install
 
@@ -276,7 +278,7 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   isn't one of the installer's accounts here (one from the workspace the
   package came from) is bound to the one connector the code declares the
   same tool for (`appServerAccountRouteBindings` in
-  `apps/api/src/app-server/service.ts`), and the binding is stored on the
+  `apps/api/src/app-server/`), and the binding is stored on the
   version's server manifest as `accountRoutes` (`{ "account-<hex>":
   "<connector>" }`; the digest still covers only the code). Runs route the
   route's calls through that connector's shared account
@@ -487,7 +489,7 @@ added yet. Header actions: **New app**, and a ⋯ menu with **Install from file*
 (for people who can publish). Nothing installs on a click: choosing a ready-made app or a
 file opens one page or dialog first. A ready-made app opens its Enable page
 (`/workspaces/<id>/enable?app=<key>`, docs/agents.md#enable), the one place it
-is added, also from Get started and the first-run sidebar: the app's
+is added, also from the first-run sidebar: the app's
 description and a [preview](#preview), what it adds (the app, each Skill with
 its one line, automations added off), demo data when the package has some,
 and **Turn on**, which installs it with `installAppPackage` under the

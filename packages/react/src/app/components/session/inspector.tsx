@@ -8,7 +8,7 @@ import { ModelName } from "../../../components/model-mark";
 import { PreferenceToggleRow } from "../transcription-settings";
 import { SessionStatus as SessionStatusBadge } from "../../../components/session-status";
 import { sessionDisplayStatus } from "../../../session-status-model";
-import type { SessionEventsConnectionState } from "../../../hooks/use-session-events";
+import type { SessionEventsConnectionState } from "../../../hooks/use-session-events/types";
 import { MACHINES_SESSION_POLL_MS } from "../../../machines";
 import { useNavigate } from "../../lib/navigation";
 import { CopyIcon, FileJsonIcon, Loader2Icon, RotateCcwIcon } from "lucide-react";

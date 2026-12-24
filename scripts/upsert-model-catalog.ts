@@ -4,6 +4,7 @@ import {
   dbSearchPath,
   getSettings,
   modelCatalogResidencyProblems,
+  modelCatalogStorageDocument,
   parseModelCatalogDocument,
   validateModelCatalogSettings,
   type ModelCatalogDocument,
@@ -65,7 +66,9 @@ export function preflightModelCatalogDocument(
     throw new Error(`model catalog residency is invalid: ${residencyProblems.join("; ")}`);
   }
   const settings = applyModelCatalogDocument(hostSettings, document);
-  validateModelCatalogSettings(settings, databaseRuntimeEnv);
+  validateModelCatalogSettings(settings, databaseRuntimeEnv, {
+    refuseInvalidModelDefinitions: true,
+  });
   return document;
 }
 
@@ -99,6 +102,7 @@ export async function runModelCatalogUpsert(
     });
   }
   const document = preflightModelCatalogDocument(raw, env);
+  const stored = modelCatalogStorageDocument(document);
   const searchPath = modelCatalogDatabaseSearchPath(env);
   const sql = postgres(databaseUrl, {
     max: 1,
@@ -134,7 +138,7 @@ export async function runModelCatalogUpsert(
         if (!current) {
           const [inserted] = await transaction<Array<{ version: number }>>`
             insert into deployment_model_catalog (singleton, document, version, updated_at)
-            values (true, ${transaction.json(document)}, 1, clock_timestamp())
+            values (true, ${transaction.json(stored)}, 1, clock_timestamp())
             returning version::int as version
           `;
           if (!inserted) throw new Error("catalog insert returned no row");
@@ -143,11 +147,11 @@ export async function runModelCatalogUpsert(
 
         const [updated] = await transaction<Array<{ version: number }>>`
           update deployment_model_catalog
-          set document = ${transaction.json(document)},
+          set document = ${transaction.json(stored)},
               version = version + 1,
               updated_at = clock_timestamp()
           where singleton = true
-            and document is distinct from ${transaction.json(document)}
+            and document is distinct from ${transaction.json(stored)}
           returning version::int as version
         `;
         return updated

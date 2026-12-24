@@ -14,7 +14,7 @@ import {
   getRetainedFileArtifact,
 } from "@opengeni/db";
 import { renderSessionAvatarPng } from "../integrations/session-avatar-image";
-import { fileAuthoritySubjectIdForGrant } from "./files";
+import { fileAuthoritySubjectIdForGrant } from "../file-authority";
 
 /** Same human-facing identity as navigation, never the computer-control key.
  * Only resolved, bounded pixels cross to the desktop; no storage URL or token.

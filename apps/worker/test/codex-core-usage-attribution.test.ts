@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { moduleSource } from "@opengeni/testing/module-source";
 import { readFileSync } from "node:fs";
 import { RunRawModelStreamEvent } from "@openai/agents-core";
 import * as opengeniDb from "@opengeni/db";
@@ -6,12 +7,14 @@ import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   createCompactionModelUsageEventState,
-  createModelResponseEventState,
   processCompactionModelUsageEvent,
-  processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
-  recordAuthoritativeModelCallFact,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/auxiliary-calls";
+import {
+  createModelResponseEventState,
+  processModelResponseTerminalEvent,
+} from "../src/activities/agent-turn/model-usage/response-terminal";
+import { recordAuthoritativeModelCallFact } from "../src/activities/agent-turn/model-usage/metrics";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();
@@ -63,8 +66,6 @@ const common = {
   providerApi: "responses" as const,
   model: "codex/gpt-5.6-sol",
   externallyBilled: true,
-  servingCredentialId: CONNECTION,
-  priorSessionCredentialId: CONNECTION,
   renewLease: async () => undefined,
   leaseLost: () => false,
   leaseLostMessage: "lease lost",
@@ -175,11 +176,84 @@ test("a connection deleted mid-turn keeps the fact without its attribution", asy
   expect(warnings).toEqual([]);
 });
 
+test("an account change is counted with its reason and cache state, from zero", async () => {
+  const changes = [
+    null,
+    { reason: "failover_same_provider", gapMs: 20_000, warm: true },
+    { reason: "reselected_cold", gapMs: 3_600_000, warm: false },
+  ];
+  const fact = spyOn(opengeniDb, "recordModelCallFact").mockImplementation(
+    async () => ({ accountChange: changes.shift() }) as never,
+  );
+  const usageEvent = spyOn(opengeniDb, "recordUsageEvent").mockResolvedValue(undefined as never);
+  restores.push(
+    () => fact.mockRestore(),
+    () => usageEvent.mockRestore(),
+  );
+  const worker = createObservability(testSettings(), { component: "worker" });
+  const logs: unknown[] = [];
+  worker.info = (message, attributes) => {
+    if (message.startsWith("subscription account changed")) logs.push(attributes);
+  };
+  const call = (id: string) =>
+    processCompactionModelUsageEvent({
+      ...common,
+      observability: worker,
+      usage: { responseId: id, usage } as any,
+      state: createCompactionModelUsageEventState(new Set()),
+      emittedSourceKeys: new Set(),
+      subscriptionConnectionId: CONNECTION,
+    });
+  const count = async (reason: string, cache: string) => {
+    const line = (await worker.prometheusMetrics())
+      .split("\n")
+      .find(
+        (row) =>
+          row.startsWith("opengeni_subscription_account_changes_total{") &&
+          row.includes(`reason="${reason}"`) &&
+          row.includes(`cache="${cache}"`) &&
+          row.includes('provider="codex-subscription"'),
+      );
+    return line === undefined ? null : Number(line.split(" ").at(-1));
+  };
+
+  // The first call of a provider makes its series visible at zero.
+  await call("first");
+  expect(await count("failover_same_provider", "warm")).toBe(0);
+  expect(await count("reselected_cold", "cold")).toBe(0);
+  expect(logs).toEqual([]);
+
+  await call("warm-change");
+  await call("cold-change");
+  expect(await count("failover_same_provider", "warm")).toBe(1);
+  expect(await count("failover_same_provider", "cold")).toBe(0);
+  expect(await count("reselected_cold", "cold")).toBe(1);
+  expect(logs).toEqual([
+    {
+      provider: "codex-subscription",
+      model: "codex/gpt-5.6-sol",
+      reason: "failover_same_provider",
+      promptCacheWarm: true,
+      msSincePreviousCall: 20_000,
+    },
+    {
+      provider: "codex-subscription",
+      model: "codex/gpt-5.6-sol",
+      reason: "reselected_cold",
+      promptCacheWarm: false,
+      msSincePreviousCall: 3_600_000,
+    },
+  ]);
+});
+
 test("the streamed, aggregate, compaction and title paths pass the core connection", () => {
   // Whitespace-normalized, so the formatter's line wrapping does not matter.
   const source = (path: string) =>
     readFileSync(new URL(path, import.meta.url), "utf8").replace(/\s+/g, " ");
-  const stream = source("../src/activities/agent-turn/stream-attempt.ts");
+  const stream = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt").replace(
+    /\s+/g,
+    " ",
+  );
   const compaction = source("../src/activities/agent-turn/compaction-prep.ts");
   const wiring =
     "subscriptionConnectionId: subscriptionCoreTurnOf(providerTurn)?.connectionId ?? null";

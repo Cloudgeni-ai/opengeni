@@ -113,7 +113,8 @@ stores its values as before. A run's content cache checks each body from the
 previous one: when it keeps the previous body's start into a top-level array
 (the history) and its end from that array's `]`, only the items in between are
 parsed. It also reuses the previous request's locator while the field and its
-body member's text repeat.
+body member's text repeat. Between requests the cache keeps lengths and digests
+of the previous body's chunks, never its text, which is as large as the chat.
 
 `packages/db/src/session-content-blobs.ts` is the only encoder and hydrator.
 Every reader selects `content_refs` and hydrates; a NULL value is the legacy
@@ -221,7 +222,8 @@ compaction, within the same deadline. Discovery is the SECURITY DEFINER
 `opengeni_private.session_content_garbage_candidates_v1(limit)`, which returns
 routing ids of live sessions whose snapshots changed since their last
 collection (never-collected sessions first, each revisited at most every ten
-minutes). For each one the worker calls
+minutes), and since migration 2117 once more a week after a complete pass that
+a later snapshot followed. For each one the worker calls
 `opengeni_private.collect_session_content_garbage_v1(workspace, session, limit)`
 in the session's workspace scope. It deletes up to `limit` blobs of the live
 session that no model-context snapshot (`instructions`, `layers`, `tools`,
@@ -234,17 +236,48 @@ Collection is lossless. Every blob writer and every snapshot reader holds the
 session's content advisory lock shared for its whole transaction. The collector
 chooses its candidates without that lock, so writers and readers never wait
 while it reads the session's references: in one statement it lists the
-unreferenced blobs older than the cutoff (up to the batch) and the row version
-of every snapshot and tool catalog row it judged them by. Only when there are
-candidates does it take the lock, exclusively and only if it is free (otherwise
-it returns 0 and tries again on a later pass), and then it deletes the
-candidates that no row changed since then names. A writer that found a blob
+unreferenced blobs older than the cutoff (up to the batch), the row each is
+stored in, and the place and writing transaction of each of the session's
+snapshot and catalog rows it read. Only when there are candidates does it take
+the lock, exclusively and only if it is free (otherwise it returns 0 and tries
+again on a later pass), and then it deletes the candidates that no other
+snapshot or catalog row names (migration 2134). A writer that found a blob
 present and referred to it after the candidates were chosen has committed a new
 row version by the time the lock is free, so its references are read and those
-blobs stay. The lock is held for about as long as deleting one batch, and a
-session with nothing to collect never takes it. A reader never sees a snapshot
-whose blobs were deleted between two statements. Archived and archiving
-sessions are skipped; their blobs leave with the archive purge.
+blobs stay: even where it is stored in the place of a row the choice read,
+another transaction wrote it. Each candidate is deleted only from the row it
+was chosen from and only while that row still holds it. Under the lock the pass
+checks the place and transaction of the session's snapshot and catalog rows,
+reads what the ones written since the choice name, and then finds the
+candidates' blobs by place or key. If the statistics show the session with next
+to no blobs, or are missing, it can read all the session's blobs (or a table
+small enough for that to look cheaper) instead, once, never once per candidate.
+A transaction left open elsewhere adds no references to read. A session with
+nothing to collect never takes the lock. A reader never sees a snapshot whose
+blobs were deleted between two statements. Archived and archiving sessions are
+skipped; their blobs leave with the archive purge.
+
+A pass reads what was written since an earlier one, not the whole session
+(migration 2117). Each recorded pass keeps the transaction horizon it ran at
+in `session_content_collections.horizons`. A later pass picks one of them and
+judges the blobs whose transaction id is at or past that horizon's `xmax`
+against the snapshot and catalog rows at or past its `xmin`. No other row can
+name such a blob: a row names only what its transaction wrote or saw
+committed, and the blob was not committed at the horizon. So no clock decides
+what is deleted. Timestamps only choose the horizon, the newest one before
+both the last collected point and the start of every attempt whose row changed
+since the last pass (only a changed row stops naming a blob). A session whose
+record has no such horizon is judged completely, and so is each session once a
+week, for the rare blob an older attempt dropped or a wrong clock left behind;
+until then such a blob only takes space. Discovery lists a quiet session once
+more for that pass. `written_by` names the transaction that wrote the record.
+A restored dump writes it under another one, where the stored horizons mean
+nothing, and the next pass is complete. `blobs_file` names the file of
+`session_content_blobs`: a rewrite of the table (`pg_repack`, some `ALTER
+TABLE` forms) gives every blob a new transaction id, and the next pass is
+complete then too. An `UPDATE` of a blob, or inserting a missing one by hand,
+does the same to one blob without changing the file, so delete the session's
+row in `session_content_collections` afterwards.
 
 A tool catalog names one blob per tool, hundreds per catalog, and nearly
 every attempt of a session carries the same catalog. Since migration 2065

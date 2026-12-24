@@ -33,7 +33,8 @@ import type { ObjectStorage } from "@opengeni/storage";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createBrowserDeadlineCheckpointActivities } from "../src/activities/browser-deadline-checkpoint";
-import { createSandboxLeaseActivities, type TerminateBoxFn } from "../src/activities/sandbox-lease";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import { type TerminateBoxFn } from "../src/activities/sandbox-lease/types";
 import type { ActivityServices, ControlActivityServices } from "../src/activities/types";
 
 const IDLE_MS = 15 * 60_000;

@@ -18,10 +18,10 @@ automation, and every run is an ordinary `scheduled_task_runs` row, so it shows
 in the automation's run history with its status, error and a `syncSummary`
 (`received`, `written`, `skipped`, `truncated`, `pages`, `removed`, `people`).
 
-- The worker's scheduled-task dispatch (`apps/worker/src/activities/scheduled-tasks.ts`)
+- The worker's scheduled-task dispatch (`apps/worker/src/activities/scheduled-tasks/`)
   records the run and enqueues it in `app_sync_queue`, returning
   `handed_off`. It starts no session and no model.
-- The API's sync executor (`apps/api/src/app-sync/service.ts`,
+- The API's sync executor (`apps/api/src/app-sync/run.ts`,
   `startAppSyncPump`, every 5 seconds on each replica) claims queued runs with
   a lease, calls the tool through the ordinary workspace tool gateway as the
   person the run is for, and writes through the ordinary Site Data write path
@@ -92,8 +92,8 @@ in the automation's run history with its status, error and a `syncSummary`
   managers too. One person's failure doesn't stop the others; the run fails
   with "N of M people failed" and each person's last run is kept on their
   subscription.
-- People opt in to one tool, arguments, collection and mode. Changing any of
-  them clears every opt-in, so a manager can't make subscribers' accounts run
+- People opt in to one tool, arguments, paging, collection and mode. Changing
+  any of them clears every opt-in, so a manager can't make subscribers' accounts run
   something else; people opt in again. Renaming or rescheduling keeps them.
 - **Which account.** A sync stores the tool as saved (often the saver's account
   route), its connector-level identity (`connectorTool`) and the pairing in
@@ -219,7 +219,7 @@ upserted by `keyColumn` (it must be the table's primary key or unique; the
 gateway's `insert` with `onConflict: "update"` runs
 `INSERT … ON CONFLICT (key) DO UPDATE` for the mapped columns only, so other
 columns keep their values). Objects and lists are stored as JSON text. Writes
-go through `apps/api/src/site-sql/service.ts` (`upsertSiteSqlRowsForSync`,
+go through `apps/api/src/site-sql/run.ts` (`upsertSiteSqlRowsForSync`,
 `deleteSiteSqlRowsForSync`) with the app's SQL limits and metering, and paging
 and `removeMissing` work the same. A sync fills either a `collection` or a
 `target`; personal syncs need a collection. Saving a table sync where Site
@@ -298,7 +298,7 @@ frame. Errors use the Site Data error envelope.
 ## Export and install
 
 [App packages](app-packages.md) use two functions from
-`apps/api/src/app-sync/service.ts`:
+`apps/api/src/app-sync/`:
 
 - `listAppSyncDefinitions(deps, scope, siteId)`: the Site's syncs as plain
   `AppSyncDefinition`s (name, collection or `target`, mode, tool, arguments,

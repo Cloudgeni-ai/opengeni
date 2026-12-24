@@ -18,7 +18,7 @@ import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { commandOutcomeUnknownAfterReplacementAgentError } from "../../../packages/runtime/src/sandbox/selfhosted/control-rpc";
 import { FileTransferOutcomeError } from "../../../packages/runtime/src/sandbox/selfhosted/file-transfer";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
   runEagerOwnedSandboxSetup,
   type EagerOwnedSandboxSetupDeps,

@@ -17,6 +17,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { ScriptedModel, functionCall, assistantMessage } from "@opengeni/testing/scripted-model";
 import {
   bootstrapWorkspace,
+  claimSessionWorkForAttempt,
   createDb,
   createSession,
   getActiveSessionHistoryItemsPaged,
@@ -34,6 +35,8 @@ import {
 } from "@opengeni/runtime";
 import { recordModelTransportStarted } from "../../../packages/runtime/src/model-preparation-diagnostics";
 import { createActivityTestHarness } from "../src/activities";
+import { parkProviderCapacityTurn } from "../src/activities/agent-turn/subscription-core-capacity";
+import { CODEX_CORE_WAIT_BINDING } from "../src/activities/subscription-core-codex-wait-binding";
 
 // A Steer to a busy chat is read at the running turn's next model-step
 // boundary: the current step's tool calls finish, nothing in flight is cut
@@ -100,7 +103,7 @@ async function send(
   ctx: Ctx,
   sessionId: string,
   text: string,
-  delivery: "send" | "steer" = "send",
+  delivery: "send" | "steer" | "steer_or_send" = "send",
 ) {
   return await withWorkspaceSessionActivityRls(app.db, ctx.workspaceId, (db) =>
     db.transaction((tx) =>
@@ -358,6 +361,62 @@ test("a Steer withdrawn before the handover commits leaves the turn working", as
   expect(taskTurn).toMatchObject({ status: "completed" });
   const history = await getActiveSessionHistoryItemsPaged(app.db, ctx.workspaceId, session.id);
   expect(historyShape(history)).toEqual(["user:task", "call:local_fixture", "result", "assistant"]);
+});
+
+test("a Steer waiting when a step asks for approval still takes over after the database connection drops", async () => {
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  const scripted = new ScriptedModel([
+    {
+      id: `step-1-${session.id}`,
+      output: [
+        functionCall("local_fixture", {}, "call-1"),
+        functionCall("needs_approval", {}, "call-2"),
+      ],
+    },
+  ]);
+  const base = scriptedRuntime(scripted, async () => {
+    await send(ctx, session.id, "What is the status?", "steer");
+  });
+  const runtime: OpenGeniRuntime = {
+    ...base,
+    buildAgent: (...args) => {
+      const agent = base.buildAgent(...args);
+      agent.tools.push(
+        tool({
+          name: "needs_approval",
+          description: "Offline step a person approves",
+          parameters: { type: "object", properties: {}, additionalProperties: false },
+          strict: false,
+          needsApproval: true,
+          execute: async () => "approved step done",
+        }),
+      );
+      return agent;
+    },
+  };
+  const resolve = opengeniDb.resolveWaitingSteer;
+  let attempts = 0;
+  const dropped = spyOn(opengeniDb, "resolveWaitingSteer").mockImplementation(
+    async (...args: Parameters<typeof resolve>) => {
+      attempts += 1;
+      if (attempts === 1)
+        throw Object.assign(new Error("terminating connection due to administrator command"), {
+          code: "57P01",
+        });
+      return await resolve(...args);
+    },
+  );
+  try {
+    const result = await runTurn(ctx, session.id, runtime);
+    expect(result.status).toBe("idle");
+  } finally {
+    dropped.mockRestore();
+  }
+  expect(attempts).toBe(2);
+  const [taskTurn, steerTurn] = await turns(session.id);
+  expect(taskTurn).toMatchObject({ status: "superseded" });
+  expect(steerTurn).toMatchObject({ status: "queued", source: "user" });
 });
 
 test("a handover after parallel tool calls keeps every call and result, even with slow persistence", async () => {
@@ -839,4 +898,63 @@ test("a Steer the watch notices while the step's own read is stale still hands o
   expect(superseded[0]!.payload).toMatchObject({ reason: "steer", atModelStep: true });
   expect(timeline.some((event) => JSON.stringify(event.payload).includes("call-2"))).toBe(false);
   expect((await turns(session.id)).map((turn) => turn.status)).toEqual(["superseded", "queued"]);
+});
+
+test("a message sent before a turn was claimed takes over when that turn parks for capacity", async () => {
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  // Accepted while the first message is still queued: it steers that turn.
+  const accepted = await send(ctx, session.id, "What is the status?", "steer_or_send");
+  expect(accepted.routing).toBe("accepted_for_steering");
+  const attemptId = crypto.randomUUID();
+  const claimed = await claimSessionWorkForAttempt(app.db, ctx.workspaceId, {
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    dispatchId: crypto.randomUUID(),
+    attemptId,
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error(`Claim: ${claimed.reason}`);
+  expect(claimed.turn.id).not.toBe(accepted.turnId);
+
+  const bus = new MemoryEventBus();
+  const parked = await parkProviderCapacityTurn(
+    {
+      input: {
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        sessionId: session.id,
+        attemptId,
+      },
+      db: app.db,
+      bus,
+      control: { activityStatus: "running", turnMetricOutcome: null, activityError: null },
+      attempt: { turnId: claimed.turn.id, executionGeneration: claimed.turn.executionGeneration },
+      observability: { info: () => undefined, warn: () => undefined },
+      claimedResult: (value: Record<string, unknown>) => value,
+    } as unknown as Parameters<typeof parkProviderCapacityTurn>[0],
+    { reason: "model_not_allowed", earliestResetAt: null, healthRetryAt: null },
+    CODEX_CORE_WAIT_BINDING,
+    { code: "subscription_capacity_unavailable" },
+  );
+  expect(parked.exit).toMatchObject({ status: "idle" });
+  expect((await turns(session.id)).map((turn) => turn.status)).toEqual(["superseded", "queued"]);
+
+  // It runs at once, after the first message in the same history.
+  const scripted = new ScriptedModel([
+    { id: `answer-${session.id}`, output: [assistantMessage("Status: started.")] },
+  ]);
+  expect(
+    (
+      await runTurn(
+        ctx,
+        session.id,
+        scriptedRuntime(scripted, async () => {}),
+      )
+    ).status,
+  ).toBe("idle");
+  expect((await turns(session.id)).map((turn) => turn.status)).toEqual(["superseded", "completed"]);
+  const history = await getActiveSessionHistoryItemsPaged(app.db, ctx.workspaceId, session.id);
+  expect(historyShape(history)).toEqual(["user:task", "user:status", "assistant"]);
 });

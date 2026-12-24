@@ -46,7 +46,6 @@ import {
   WorkspaceArtifactOperationError,
   WorkspaceArtifactOwnerRequiredError,
 } from "@opengeni/db";
-import { errorMessage } from "@opengeni/contracts/values";
 import { createHash } from "node:crypto";
 import { ApiHttpError } from "../http/api-error";
 import { siteDataHttpError } from "../routes/site-data";
@@ -64,13 +63,12 @@ import { siteSqlGatewayConfig, siteSqlOffered } from "../site-sql/gateway";
 import {
   defineSiteSqlQuery,
   describeSiteSql,
-  exportSiteSql,
-  importSiteSql,
   inspectSiteSql,
   migrateSiteSql,
   setSiteSqlSettings,
-  SiteSqlError,
-} from "../site-sql/service";
+} from "../site-sql/manage";
+import { exportSiteSql, importSiteSql } from "../site-sql/transfer";
+import { SiteSqlError } from "../site-sql/access";
 import { connectorToolIdentities, readSiteToolAccountInventory } from "../site-tool-routing";
 import { readSiteAssetBundle, storeSiteAssetFiles } from "../site-assets";
 import { siteToolDataSources, siteToolDataTarget } from "../site-tool-data";
@@ -84,13 +82,15 @@ import { appSyncHooks, syncName } from "./syncs";
 import { exportPackageExtras } from "./installed";
 import { applyPackageSkills, planPackageSkills, type PackageSkillWriter } from "./skills";
 import { addPackageAutomations } from "./automations";
-import { AppServerChecksUnavailableError, readAppServerBundle } from "../app-server/service";
+import { AppServerChecksUnavailableError } from "../app-server/tool-routes";
+import { readAppServerBundle } from "../app-server/publish";
 import {
   checkPackageServerCode,
   exportPackageServerCode,
   parseAppPackageWithServer,
   storePackageServerCode,
 } from "./server";
+import { AppPackageError, reason } from "./errors";
 
 /**
  * App packages: export an app (a Site) with its definitions as one file, and
@@ -101,16 +101,6 @@ import {
  * can't be installed is reported and the rest still installs. See
  * docs/app-packages.md.
  */
-
-export class AppPackageError extends Error {
-  constructor(
-    readonly code: "validation" | "too_large" | "unavailable",
-    message: string,
-  ) {
-    super(message);
-    this.name = "AppPackageError";
-  }
-}
 
 /** Package, Site, Site Data and Site SQL failures in the public error envelope; null for others. */
 export function appPackageHttpError(error: unknown): ApiHttpError | null {
@@ -144,18 +134,6 @@ export function appPackageHttpError(error: unknown): ApiHttpError | null {
   if (error instanceof WorkspaceArtifactOperationError)
     return new ApiHttpError(422, { code: "validation_failed", message: error.message });
   return null;
-}
-
-export function reason(error: unknown, context: string): string {
-  if (
-    error instanceof SiteDataError ||
-    error instanceof SiteSqlError ||
-    error instanceof AppPackageError ||
-    error instanceof WorkspaceArtifactOperationError
-  )
-    return error.message;
-  console.warn(`[app-packages] ${context} failed`, { error: errorMessage(error) });
-  return "Something went wrong on our side";
 }
 
 export function jsonBytes(value: unknown): number {
@@ -516,9 +494,15 @@ async function exportDemoData(
           maxBytes: Math.max(1, Math.min(budget, 4 * 1024 * 1024)),
         });
         const parsed = JSON.parse(exported.content) as {
-          tables: Record<string, { rows: unknown[] }>;
+          tables: Record<
+            string,
+            { generatedColumns?: string[]; rows: Array<Record<string, unknown>> }
+          >;
         };
         const rows = parsed.tables[name]?.rows ?? [];
+        // The installed app's database computes these again and refuses them in an INSERT.
+        for (const column of parsed.tables[name]?.generatedColumns ?? [])
+          for (const row of rows) delete row[column];
         const kept: AppPackageSqlRow[] = [];
         let invalid = false;
         for (const row of rows) {

@@ -21,6 +21,7 @@ import {
   type TranscriptionBilling,
 } from "@opengeni/core";
 import { createFfmpegAudioNormalizer } from "@opengeni/core/transcription-service";
+import { reportVoiceInputPricingIssues } from "../src/app";
 import { createTranscriptionService } from "@opengeni/core/transcription-service";
 import { parseTranscriptionResponseBody } from "@opengeni/core/transcription-service";
 
@@ -557,3 +558,46 @@ test.skipIf(!ffmpegAvailable)(
   },
   30_000,
 );
+
+test("voice that only inherits the turn model's Azure deployment is reported as unconfigured, not as an error", () => {
+  const calls: Array<{ level: "error" | "info"; message: string }> = [];
+  const log = {
+    error: (message: string) => calls.push({ level: "error", message }),
+    info: (message: string) => calls.push({ level: "info", message }),
+  };
+  // A credit-billed deployment whose turns use an Azure chat deployment and
+  // that never set up voice input (staging's shape).
+  const turnOnly = testSettings({
+    billingMode: "stripe",
+    openaiProvider: "azure",
+    azureOpenaiEndpoint: "https://models.example.test",
+    azureOpenaiDeployment: "gpt-chat",
+    azureOpenaiApiKey: "test-key",
+    voiceInputProviderOrder: "azure-openai",
+  });
+  expect(resolveVoiceInputProviderRegistry(turnOnly)).toEqual([]);
+  expect(voiceInputPricingIssues(turnOnly)).toEqual([
+    expect.objectContaining({ providerId: "azure-openai", reason: "unpriced", inherited: true }),
+  ]);
+  reportVoiceInputPricingIssues(turnOnly, log as never);
+  expect(calls).toEqual([
+    { level: "info", message: expect.stringContaining("azure-openai is not configured") },
+  ]);
+
+  // A voice deployment the operator did set and left unpriced stays an error.
+  calls.length = 0;
+  const configured = { ...turnOnly, voiceInputAzureDeployment: "my-transcribe" };
+  expect(voiceInputPricingIssues(configured)).toEqual([
+    expect.objectContaining({ providerId: "azure-openai", reason: "unpriced", inherited: false }),
+  ]);
+  reportVoiceInputPricingIssues(configured, log as never);
+  expect(calls).toEqual([
+    { level: "error", message: expect.stringContaining("azure-openai is unavailable") },
+  ]);
+
+  // Without credit billing the inherited deployment is still served, so a
+  // self-hoster whose Azure deployment transcribes keeps voice input.
+  expect(
+    resolveVoiceInputProviderRegistry({ ...turnOnly, billingMode: "disabled" }).map((p) => p.id),
+  ).toEqual(["azure-openai"]);
+});

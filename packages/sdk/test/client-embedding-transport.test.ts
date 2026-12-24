@@ -22,6 +22,24 @@ describe("embedding transport helpers", () => {
     expect(client.apiUrl("/v1/x")).toBe("https://product.example.test/api/opengeni/v1/x");
   });
 
+  test("a draft save can outlive its page, unless it is too large for that", async () => {
+    const seen: (boolean | undefined)[] = [];
+    const client = new OpenGeniClient({
+      baseUrl: "https://product.example.test",
+      fetch: async (_input, init) => {
+        seen.push(init?.keepalive);
+        return Response.json({ revision: 1 });
+      },
+    });
+    const draft = { text: "short", expectedRevision: 0 } as never;
+    const long = { text: "å".repeat(40_000), expectedRevision: 0 } as never;
+    await client.saveNewSessionDraft("ws", draft);
+    await client.saveNewSessionDraft("ws", draft, { keepalive: true });
+    await client.saveNewSessionDraft("ws", long, { keepalive: true });
+    await client.saveComposerDraft("ws", "chat", draft, { keepalive: true });
+    expect(seen).toEqual([undefined, true, undefined, true]);
+  });
+
   test("fetchApi only reaches the client's API base", async () => {
     const seen: string[] = [];
     const client = new OpenGeniClient({

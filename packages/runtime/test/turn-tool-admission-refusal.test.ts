@@ -9,11 +9,9 @@ import {
   withRunCredentialEnvironment,
   withRunCredentialsSession,
 } from "../src/sandbox/run-credentials";
-import {
-  RoutingMutationOutcomeUnknownError,
-  RoutingSandboxSession,
-  type RoutableBackendSession,
-} from "../src/sandbox/routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session/errors";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { type RoutableBackendSession } from "../src/sandbox/routing/routing-session/types";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 
 const running = (id: number) => `Process running with session ID ${id}\n\nOutput:\n`;

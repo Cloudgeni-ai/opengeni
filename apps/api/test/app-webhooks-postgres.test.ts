@@ -379,6 +379,19 @@ test("keyless deliveries insert once per delivery id; per-viewer targets and arc
   expect((await f.deliver(url, JSON.stringify({ kind: "paid" }), auth)).status).toBe(200);
   expect(await records(f, "events")).toHaveLength(1);
 
+  // Text the database can't store is the sender's mistake, shown to the
+  // webhook's managers; never an internal error.
+  const bad = await f.deliver(url, JSON.stringify({ kind: "a\u0000b" }), {
+    ...auth,
+    "webhook-id": "delivery-bad",
+  });
+  expect(bad.status, JSON.stringify(bad.json)).toBe(400);
+  expect(JSON.stringify(bad.json)).toContain("NUL character");
+  const listed = await f.request(f.owner, "GET", `/${f.siteId}/webhooks`);
+  expect(listed.json.webhooks[0].lastStatus).toBe("failed");
+  expect(listed.json.webhooks[0].lastError).toContain("NUL character");
+  expect(await records(f, "events")).toHaveLength(1);
+
   // A signed delivery replayed in the signature window, even with a changed
   // id header, inserts nothing new.
   const signedBody = JSON.stringify({ kind: "refunded" });
@@ -496,6 +509,22 @@ async function notifyCases() {
   expect(mine).toHaveLength(1);
   expect(mine[0]!).toMatchObject({ title: "Saved again", subtitle: "Orders", session_id: null });
   expect(mine[0]!.link.url).toBe(`/workspaces/${f.workspace.id}/sites/${f.siteId}`);
+
+  // Once dismissed, an unchanged repeat stays dismissed; new content opens it.
+  const dismissed = async () =>
+    await shared.admin`update opengeni_private.inbox_items set status = 'dismissed'
+      where workspace_id = ${f.workspace.id} and recipient_subject_id = ${f.alice.subjectId}`;
+  const statuses = async () =>
+    (
+      await shared.admin<{ status: string }[]>`
+        select status from opengeni_private.inbox_items
+        where workspace_id = ${f.workspace.id} and recipient_subject_id = ${f.alice.subjectId}`
+    ).map((item) => item.status);
+  await dismissed();
+  expect((await notify(f.alice, { title: "Saved again", key: "k1" })).status).toBe(200);
+  expect(await statuses()).toEqual(["dismissed"]);
+  expect((await notify(f.alice, { title: "Not saved", key: "k1" })).status).toBe(200);
+  expect(await statuses()).toEqual(["open"]);
 
   // An earlier send is never delivered again by calling delivery directly.
   const [earlier] = await shared.admin<{ id: string }[]>`

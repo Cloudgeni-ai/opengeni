@@ -22,7 +22,7 @@ import {
   type FetchLike,
 } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
-import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
+import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import {
   connectorAttachmentFileName,
   type ConnectorFileMaterializationRequest,
@@ -49,8 +49,6 @@ const AUTH_ERRORS = new Set([
   "account_inactive",
 ]);
 const HISTORY_METHODS = new Set(["conversations.history", "conversations.replies"]);
-const MUTATION_TOOLS = new Set(["slack_open_dm", "slack_send_message"]);
-
 type CredentialResult =
   | {
       status: "ok";
@@ -745,10 +743,6 @@ export const SLACK_REST_MCP_BRIDGE_ADAPTER: LocalMcpBridgeAdapter<
     return new SlackRestMcpServer({ ...context, connectionRef: config.connectionRef });
   },
 });
-
-export function slackRestToolIsMutation(toolName: string): boolean {
-  return MUTATION_TOOLS.has(toolName);
-}
 
 function requestPlan(toolName: string, input: Record<string, unknown>): Plan {
   const schemas = slackRestMcpToolsForScopes([

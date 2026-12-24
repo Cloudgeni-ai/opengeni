@@ -9,7 +9,7 @@ import {
 import * as opengeniDb from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
-import { codexAccountJson } from "../src/routes/codex";
+import { codexAccountJson } from "../src/routes/codex/overview";
 
 // Codex routes on the shared core. db accessors are spied.
 
@@ -953,6 +953,12 @@ describe("organization Codex routes", () => {
       connectionId: CONNECTION,
       enabled: false,
       expectedVersion: 3,
+      // A verified person proof that names nothing more specific.
+      audit: {
+        subjectId: orgAdmin.subjectId,
+        source: "agent",
+        principalKind: "delegated_person",
+      },
     });
     expect(wakes).toEqual([{ accountId: ACCOUNT, reason: "core_codex_allocator_changed" }]);
     mock("setSubscriptionCoreCodexAllocator", async () => ({

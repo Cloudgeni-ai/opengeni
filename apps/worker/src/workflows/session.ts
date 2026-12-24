@@ -35,7 +35,7 @@ import {
   goalActivity,
   sessionPeekActivity,
   turnActivityForTaskQueue,
-  workflowFailureMessage,
+  workflowTurnFailure,
 } from "./activities";
 
 /**
@@ -388,6 +388,8 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
         reason?: unknown;
         retryPolicy?: unknown;
         errorClass?: unknown;
+        turnIds?: unknown;
+        refusedUpdate?: unknown;
       }
     | undefined;
   if (
@@ -419,6 +421,9 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
       reason: detail.reason,
       sqlState: detail.sqlState,
       retryPolicy: "explicit_recheck",
+      ...(Array.isArray(detail.turnIds) && detail.turnIds.every((id) => typeof id === "string")
+        ? { turnIds: detail.turnIds }
+        : {}),
     };
   }
   if (disposition !== "retryable" && disposition !== "permanent") return undefined;
@@ -436,7 +441,28 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
     /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(detail.errorClass)
       ? detail.errorClass
       : undefined;
-  return { disposition, code: detail.code, ...(errorClass ? { errorClass } : {}) };
+  const refusedUpdate =
+    detail.code === "claim_invariant" || detail.code === "contract_skew"
+      ? preClaimRefusedUpdate(detail.refusedUpdate)
+      : undefined;
+  return {
+    disposition,
+    code: detail.code,
+    ...(errorClass ? { errorClass } : {}),
+    ...(refusedUpdate ? { refusedUpdate } : {}),
+  };
+}
+
+/** A malformed name is no name: the settlement never guesses. */
+function preClaimRefusedUpdate(value: unknown): PreClaimFailureDetail["refusedUpdate"] {
+  if (!value || typeof value !== "object") return undefined;
+  const { id, kind } = value as { id?: unknown; kind?: unknown };
+  return typeof id === "string" &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) &&
+    typeof kind === "string" &&
+    /^[a-z][a-z0-9_]{0,63}$/.test(kind)
+    ? { id, kind }
+    : undefined;
 }
 
 /**
@@ -922,10 +948,19 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       observerAccountId: input.accountId,
       includeDeletion: true,
     });
-    if (peek.kind === "deleted") return;
+    if (peek.kind === "deleted") {
+      // Also the answer while the Postgres engine owns the session. A signal
+      // accepted since then may be the start it is owed for moving back here;
+      // that start is not sent again, so this run has to look once more.
+      if (signalVersion !== closeSignalVersion) continue;
+      return;
+    }
     // Archived or imported: the database admits no work and accepts no
     // receipt for this session, so there is nothing for this workflow to do.
-    if (peek.kind === "read-only") return;
+    if (peek.kind === "read-only") {
+      if (signalVersion !== closeSignalVersion) continue;
+      return;
+    }
     if (peek.kind === "unavailable" || peek.kind === "attempt-owned") {
       if (
         peek.kind === "attempt-owned" &&
@@ -947,7 +982,10 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
           activityId: peek.activityRef.activityId,
         });
         if (reconciliation.action === "recovering") continue;
-        if (reconciliation.action === "exceeded") return;
+        if (reconciliation.action === "exceeded") {
+          if (signalVersion !== closeSignalVersion) continue;
+          return;
+        }
       }
       // No terminal/idle projection and no successor dispatch. Restoration
       // need not produce a wake, so retain the observer with a bounded timer
@@ -1018,6 +1056,7 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         // Archived between the peek and this receipt write: see the peek's
         // read-only close above.
         if (!isSessionReadOnlyFailure(error)) throw error;
+        if (signalVersion !== closeSignalVersion) continue;
         return;
       }
       if (reconciliation.action === "quiesced") continue;
@@ -1445,7 +1484,7 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         ...(admissionFence && admissionWakeRevision !== undefined ? { admissionWakeRevision } : {}),
         ...(postClaimDatabaseRecovery ? { postClaimDatabaseRecovery } : {}),
         trigger,
-        error: workflowFailureMessage(outcome.error),
+        ...workflowTurnFailure(outcome.error),
       });
       // An unclaimed or recovering attempt leaves recoverable work: wait, then
       // re-read durable state. Neither path replays model or tool side effects
@@ -1484,19 +1523,22 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
     if (outcome.result.status === "cancelled") {
       // A typed cancellation is normally observed through the control-signal
       // branch above, after Pause/Steer has durably fenced the attempt. A
-      // worker can nevertheless return the same shape after a shutdown or a
-      // stale settlement race without closing its attempt row. Blindly
+      // worker can nevertheless return the same shape without closing its
+      // attempt row, for example after losing a settlement race. Blindly
       // re-peeking then retries forever against `turn.status = running` and
-      // strands every later prompt. Reconcile the exact attempt through the
-      // same bounded, generation-fenced redispatch transaction used after an
-      // activity heartbeat loss. If the attempt actually settled meanwhile,
-      // the transaction is a stale no-op and the next peek observes truth.
+      // strands every later prompt. Close the exact attempt through the
+      // generation-fenced redispatch transaction and try the turn again.
+      // `returned` says that no worker died: such ends have their own bound
+      // and a growing pause between attempts. If the attempt actually settled
+      // meanwhile, the transaction is a stale no-op and the next peek
+      // observes truth.
       const recovery = await activity.recoverDispatch({
         accountId,
         workspaceId,
         sessionId,
         attemptId: outcome.result.attemptId,
         timeoutType: "HEARTBEAT",
+        returned: { exitReason: outcome.result.exitReason ?? "unspecified" },
       });
       return cancelledAttemptRecoveryMayContinue(recovery.action);
     }

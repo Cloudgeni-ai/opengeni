@@ -816,6 +816,9 @@ function LiveSession(props: {
               }
             />
           ) : null,
+          // The chat's model arrives with the chat: its pill's room is kept
+          // from the first paint, so a waiting approval doesn't move.
+          optionsPending: !pill,
         }}
       />
       {policy ? (

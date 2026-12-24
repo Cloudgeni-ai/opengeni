@@ -1,14 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { GMAIL_REST_MCP_BRIDGE_ADAPTER, GmailRestMcpServer } from "../src/gmail-rest-mcp";
 import {
-  GMAIL_REST_MCP_BRIDGE_ADAPTER,
   GMAIL_REST_MCP_BRIDGE_DESCRIPTOR,
   GMAIL_REST_MCP_TOOLS,
-  GmailRestMcpServer,
-  OFFICIAL_GMAIL_MCP_URL,
   isOfficialGmailMcpConfig,
-  type GmailRestMcpServerOptions,
-} from "../src/gmail-rest-mcp";
+} from "../src/gmail-rest-mcp/tools";
+import { OFFICIAL_GMAIL_MCP_URL } from "../src/gmail-rest-mcp/constants";
+import { type GmailRestMcpServerOptions } from "../src/gmail-rest-mcp/types";
 import { ToolAuthNeededPayload } from "@opengeni/contracts";
 
 const connectionRef = {

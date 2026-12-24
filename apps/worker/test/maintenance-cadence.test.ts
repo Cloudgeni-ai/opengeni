@@ -14,7 +14,7 @@ import {
   startMaintenanceWorkflowOnce,
 } from "../src/internal-maintenance";
 import { startMaintenanceCadences, type MaintenanceCadence } from "../src/maintenance-cadence";
-import { modalOrphanSweepMayHaveWork } from "../src/activities/sandbox-lease";
+import { modalOrphanSweepMayHaveWork } from "../src/activities/sandbox-lease/modal-orphans";
 import { browserDeadlineCheckpointTaskQueue } from "../src/browser-deadline-checkpoint-contract";
 import { sessionWorkflowWakeDispatchRequestedSignal } from "../src/workflows/workflow-wake";
 import { deferred, flushTelemetry, telemetryClock } from "./fixtures/telemetry-clock";
@@ -218,10 +218,12 @@ describe("internal maintenance jobs", () => {
     });
     expect(Object.fromEntries(cadences.map((c) => [c.job, c.periodMs]))).toEqual({
       "usage-allowance-fold": 1_000,
+      "usage-allowance-balance-check": 30_000,
       "insights-usage-charge-fold": 5_000,
       "insights-activity-hours": 15_000,
       "automation-run-counter-compaction": 60_000,
       "billing-credit-alerts": 60_000,
+      "subscription-pool-notices": 60_000,
       "subscription-usage-retention": 60_000,
       "session-workflow-wake-dispatcher": 10_000,
       "session-workflow-wake-maintenance": 10_000,

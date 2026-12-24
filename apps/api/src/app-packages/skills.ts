@@ -15,7 +15,7 @@ import {
   type AppPackageInstallSkill,
 } from "@opengeni/db";
 import { createHash } from "node:crypto";
-import { reason } from "./service";
+import { reason } from "./errors";
 
 /**
  * The Skills an app package carries (docs/app-packages.md#skills). They are

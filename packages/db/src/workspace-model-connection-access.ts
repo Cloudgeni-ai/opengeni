@@ -5,6 +5,7 @@ import {
 import { directModelConnectionSpec, isDirectModelId } from "@opengeni/contracts";
 import {
   organizationCompatibleConnectionIdOf,
+  TurnExecutionPolicyModelUnavailableError,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
   WORKSPACE_OPENROUTER_CONNECTION_DOMAIN,
   WORKSPACE_OPPER_CONNECTION_DOMAIN,
@@ -177,8 +178,9 @@ export async function assertModelConnectionAllowsTurn(
           candidate.id === input.workspaceProviderConnectionId),
     );
     if (!connection)
-      throw new Error(
+      throw new TurnExecutionPolicyModelUnavailableError(
         "This model connection is no longer available; reconnect and select its model",
+        model,
       );
     return;
   }

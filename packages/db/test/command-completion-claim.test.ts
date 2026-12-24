@@ -10,11 +10,11 @@ import {
 import { withRlsContext } from "../src/database";
 import {
   BACKGROUND_COMMAND_RESULT_OUTPUT_BYTES,
-  claimPendingBackgroundCommandResults as claim,
   commandOutputRowsBetween,
-  observeSessionBackgroundCommandCompletion as observe,
   readSessionBackgroundCommandOutput as read,
-} from "../src/session-background-commands";
+} from "../src/session-background-commands/output-pages";
+import { claimPendingBackgroundCommandResults as claim } from "../src/session-background-commands/results";
+import { observeSessionBackgroundCommandCompletion as observe } from "../src/session-background-commands/commands";
 import { appendSessionCommandOutput } from "../src/session-command-output";
 
 let shared: SharedTestDatabase;

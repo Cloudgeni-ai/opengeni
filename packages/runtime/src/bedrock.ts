@@ -25,13 +25,13 @@ import {
 import {
   bedrockChatModelProfile,
   bedrockClaudeBaseModelId,
-  claudeNativeModelProfile,
+  claudeModelIsDefined,
   setBedrockDiscoveredModels,
   type BedrockDiscoveredModel,
   type ResolvedModelProvider,
   type Settings,
 } from "@opengeni/config";
-import { BEDROCK_INJECTED_CACHE_HEADER } from "./model-provider-request-policy";
+import { BEDROCK_INJECTED_CACHE_HEADER } from "./bedrock-injected-cache";
 
 type CredentialProvider = AwsCredentialProvider;
 
@@ -744,13 +744,24 @@ async function* pages(
  * OPENGENI_BEDROCK_MODELS.
  */
 export async function discoverBedrockModels(
-  settings: Pick<Settings, "bedrockRegion">,
+  settings: Pick<Settings, "bedrockRegion"> &
+    Partial<
+      Pick<Settings, "resolvedModelDefinitionsJson" | "modelCatalogSource" | "managedModelsJson">
+    >,
   fetchImpl: typeof globalThis.fetch = globalThis.fetch,
 ): Promise<BedrockDiscoveredModel[]> {
   const region = settings.bedrockRegion;
   if (!region) return [];
+  // A Claude model a live definition names is as reviewed as a compiled one.
   const known = (id: string) =>
-    claudeNativeModelProfile(id) !== undefined || bedrockChatModelProfile(id) !== undefined;
+    claudeModelIsDefined(
+      {
+        resolvedModelDefinitionsJson: settings.resolvedModelDefinitionsJson,
+        modelCatalogSource: settings.modelCatalogSource ?? "code",
+        managedModelsJson: settings.managedModelsJson,
+      },
+      id,
+    ) || bedrockChatModelProfile(id) !== undefined;
   const found: BedrockDiscoveredModel[] = [];
   for await (const profile of pages(
     settings,

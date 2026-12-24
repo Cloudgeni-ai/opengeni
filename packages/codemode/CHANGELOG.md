@@ -1,5 +1,13 @@
 # @opengeni/codemode
 
+## 6.61.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.61.1
+- @opengeni/sdk@6.61.1
+- @opengeni/tool-gateway@6.61.1
+
 ## 6.61.0
 
 ### Patch Changes

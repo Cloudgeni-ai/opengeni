@@ -17,6 +17,7 @@ import {
   maintainWorkspaceAllowances,
   maintainActivityHours,
   browserDeadlineCheckpointDue,
+  checkUsageAllowanceBalances,
   knowledgeIndexDue,
   maintainSubscriptionPlans,
   sandboxIdleCheckpointDue,
@@ -24,11 +25,15 @@ import {
   sandboxMaintenanceDue,
   sessionWorkflowWakesDue,
   siteAuthMaintenanceDue,
+  subscriptionPoolNoticesAvailable,
+  sweepSubscriptionPoolNotices,
   subscriptionPlanMaintenanceDue,
   subscriptionUsageHistoryPruneDue,
   pruneSubscriptionUsageHistory,
+  usageAllowanceBalanceCheckAvailable,
   workspacePauseTimerDue,
   type Database,
+  type UsageAllowanceBalanceState,
 } from "@opengeni/db";
 import type { DocumentServices } from "@opengeni/documents";
 import type { Observability } from "@opengeni/observability";
@@ -53,7 +58,7 @@ import {
   SANDBOX_REAPER_V2_WORKFLOW_ID,
   sandboxLifecycleTaskQueue,
 } from "./sandbox-reaper-contract";
-import { recordKnowledgeIndexDueGauge } from "./observability-metrics";
+import { recordKnowledgeIndexDueGauge } from "./observability-metrics/knowledge-index";
 import { assertSandboxReaperActivityTimeout } from "./sandbox-reaper-timeout";
 import { sandboxArchiveRetirementMayHaveWork } from "./sandbox-archive-retirement";
 import type { TelemetryScheduler } from "./telemetry-scheduler";
@@ -70,6 +75,8 @@ export const SITE_AUTH_MAINTENANCE_PERIOD_MS = 60 * 1_000;
 export const SANDBOX_REAPER_SCHEDULE_ID = "opengeni-sandbox-lease-reaper";
 /** Small bounded DB-only pass; no Temporal execution for plan maintenance. */
 export const SUBSCRIPTION_PLAN_MAINTENANCE_PERIOD_MS = 60_000;
+/** How often one process checks whether a subscription pool is about to run out. */
+export const SUBSCRIPTION_POOL_NOTICE_PERIOD_MS = 10 * 60_000;
 /** Spend's charge queues are folded within a few seconds of a charge. */
 export const INSIGHTS_USAGE_CHARGE_FOLD_PERIOD_MS = 5_000;
 /** Each tick folds and backfills for at most this long, so ticks stay short. */
@@ -80,6 +87,11 @@ export const INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS = 3_000;
  * never waits for this; it bounds the backlog and notification delay.
  */
 export const USAGE_ALLOWANCE_FOLD_PERIOD_MS = 1_000;
+/**
+ * How often a control worker reads the age of the allowance queue and the
+ * state of the balance check, and carries on the check's hourly round.
+ */
+export const USAGE_ALLOWANCE_BALANCE_CHECK_PERIOD_MS = 30_000;
 
 export const INTERNAL_MAINTENANCE_JOBS = [
   "session-workflow-wake-dispatcher",
@@ -92,9 +104,11 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "subscription-plan-maintenance",
   "subscription-usage-retention",
   "billing-credit-alerts",
+  "subscription-pool-notices",
   "automation-run-counter-compaction",
   "insights-usage-charge-fold",
   "usage-allowance-fold",
+  "usage-allowance-balance-check",
   "insights-activity-hours",
 ] as const;
 export type InternalMaintenanceJob = (typeof INTERNAL_MAINTENANCE_JOBS)[number];
@@ -175,6 +189,53 @@ function embeddingDestination(embedder: { local?: boolean; endpoint?: string }):
   }
 }
 
+// 10 s is a bucket bound: OpenGeniUsageAllowanceFoldSlow compares with it.
+const USAGE_ALLOWANCE_FOLD_DURATION_BUCKETS = [0.005, 0.025, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60];
+
+function reportUsageAllowanceRoundAge(observability: Observability, seconds: number): void {
+  observability.setGauge({
+    name: "opengeni_usage_allowance_balance_round_age_seconds",
+    help: "Time since every allowance balance was last checked against the credit ledger.",
+    value: seconds,
+  });
+}
+
+/**
+ * The state is the deployment's, read from the database, so every control
+ * worker exports the same values and alerts take their maximum.
+ */
+export function reportUsageAllowanceBalances(
+  observability: Observability,
+  state: UsageAllowanceBalanceState,
+): void {
+  observability.setGauge({
+    name: "opengeni_usage_allowance_oldest_pending_seconds",
+    help: "Age of the oldest allowance usage not folded into its balance yet; 0 with none.",
+    value: state.oldestPendingSeconds,
+  });
+  observability.setGauge({
+    name: "opengeni_usage_allowance_drifted_workspaces",
+    help: "Workspaces whose allowance balance did not match the credit ledger when last checked.",
+    value: state.drifted,
+  });
+  observability.setGauge({
+    name: "opengeni_usage_allowance_drift_micros",
+    help: "How far those balances are from the ledger in all, in USD micros.",
+    value: state.driftMicros,
+  });
+  if (state.roundAgeSeconds !== null) {
+    reportUsageAllowanceRoundAge(observability, state.roundAgeSeconds);
+  }
+  for (const drift of state.found) {
+    observability.error("Allowance balance does not match the credit ledger", { ...drift });
+  }
+  if (state.failed > 0) {
+    observability.warn("Allowance balances of some organizations could not be checked", {
+      organizations: state.failed,
+    });
+  }
+}
+
 /**
  * Build the work-checked cadences for the deployment-wide dispatchers. Each
  * tick runs one cheap read-only check and touches Temporal only when the check
@@ -199,7 +260,48 @@ export async function internalMaintenanceCadences(input: {
       // The definer returns at once when nothing is queued or due.
       hasWork: async () => true,
       start: async () => {
-        await maintainWorkspaceAllowances(db, { limit: 100 });
+        const startedAt = performance.now();
+        try {
+          await maintainWorkspaceAllowances(db, { limit: 100 });
+        } finally {
+          // Failed passes too: one that ran into its timeout was the slowest.
+          observability.observeHistogram({
+            name: "opengeni_usage_allowance_fold_duration_seconds",
+            help: "Duration of one pass that folds queued allowance usage into the balances.",
+            buckets: USAGE_ALLOWANCE_FOLD_DURATION_BUCKETS,
+            value: (performance.now() - startedAt) / 1_000,
+          });
+        }
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("usage-allowance-balance-check")) {
+    // Nothing to do until a release grants the definer
+    // (DEFERRED_RUNTIME_PRIVATE_ROUTINES).
+    let available = false;
+    // A check that throws reports nothing itself, so its age keeps growing here.
+    let completedAt: number | null = null;
+    cadences.push({
+      job: "usage-allowance-balance-check",
+      periodMs: USAGE_ALLOWANCE_BALANCE_CHECK_PERIOD_MS,
+      hasWork: async () => {
+        available ||= await usageAllowanceBalanceCheckAvailable(db);
+        return available;
+      },
+      start: async () => {
+        completedAt ??= Date.now();
+        let state: UsageAllowanceBalanceState;
+        try {
+          state = await checkUsageAllowanceBalances(db);
+        } catch (error) {
+          reportUsageAllowanceRoundAge(observability, (Date.now() - completedAt) / 1_000);
+          throw error;
+        }
+        if (state.roundAgeSeconds !== null) {
+          completedAt = Date.now() - state.roundAgeSeconds * 1_000;
+        }
+        reportUsageAllowanceBalances(observability, state);
         return "started";
       },
     });
@@ -271,6 +373,32 @@ export async function internalMaintenanceCadences(input: {
           cursor = accountId;
         }
         if (accounts.length < 50) cursor = null;
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("subscription-pool-notices")) {
+    // Until a release grants the routines (DEFERRED_RUNTIME_PRIVATE_ROUTINES),
+    // there is nothing this process can do.
+    let available = false;
+    cadences.push({
+      job: "subscription-pool-notices",
+      // Every process asks each minute; the claim lets one check per period.
+      periodMs: 60_000,
+      hasWork: async () => {
+        available ||= await subscriptionPoolNoticesAvailable(db);
+        return available;
+      },
+      start: async () => {
+        await sweepSubscriptionPoolNotices(db, {
+          periodSeconds: SUBSCRIPTION_POOL_NOTICE_PERIOD_MS / 1_000,
+          providers: settings.claudeSubscriptionEnabled ? ["codex", "claude"] : ["codex"],
+          onError: (error, accountId) =>
+            observability.warn("Subscription pool notice check failed", {
+              accountId,
+              error: errorMessage(error),
+            }),
+        });
         return "started";
       },
     });

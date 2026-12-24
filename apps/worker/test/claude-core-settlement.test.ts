@@ -8,8 +8,8 @@ import {
 } from "@opengeni/runtime";
 import { XaiSubscriptionStreamIdleTimeoutError } from "@opengeni/xai-subscription";
 import * as parentWake from "../src/activities/parent-wake";
-import { classifyClaudeProviderError } from "../src/activities/agent-turn/errors";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { classifyClaudeProviderError } from "../src/activities/agent-turn/errors/codex-credentials";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import {
   claudeResponseInspector,
   claudeCoreRefusal,
@@ -324,6 +324,10 @@ async function answeredLane(settles: string[], options: { continuesAfterResponse
 describe("Claude refusal settlement on the core", () => {
   test("a 429 cools the turn's model on the leased connection and the same turn re-places", async () => {
     const runtime = coreRuntime({ refusals: 1 });
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: true,
+      repeats: 1,
+    });
     const recovery = recoveringRecovery();
     const { deps, counters, releaseCurrent, settle } = failureDeps(
       new Error("wrapped", { cause: anthropic(429, "rate_limit_error", { "retry-after": "30" }) }),
@@ -359,8 +363,6 @@ describe("Claude refusal settlement on the core", () => {
         provider: "claude-subscription",
         credentialId: "connection-core",
         failureKind: "rate_limited",
-        failoverCount: 1,
-        maxFailovers: SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT - 1,
       },
     });
     expect(settle).not.toHaveBeenCalled();
@@ -591,13 +593,72 @@ describe("Claude refusal settlement on the core", () => {
     expectNoLegacyClaudeSettlement(recovery);
   });
 
+  test("an account that is out of capacity never fails the turn, however many it met", async () => {
+    // Neither bound applies, not even when it is used up or unreadable.
+    coreRuntime({ refusals: null });
+    spy(db, "readSubscriptionCoreTurnFailoverBudget").mockResolvedValue({
+      changes: 4,
+      refusals: 4,
+      steps: 8,
+    });
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: true,
+      repeats: 1,
+    });
+    const recovery = recoveringRecovery();
+    const { deps, settle } = failureDeps(anthropic(429, "rate_limit_error"), core());
+    Object.assign(deps.settings, { subscriptionCrossProviderFailoverEnabled: true });
+    expect(await settleTurnFailure(deps as never)).toEqual({
+      status: "recovering",
+      turnId: "turn-1",
+    } as never);
+    expect(settle).not.toHaveBeenCalled();
+    expect(recovery.mock.calls[0]![2].retryAfterMs).toBeUndefined();
+  });
+
+  test("the same account out of capacity again pauses the turn before it asks once more", async () => {
+    coreRuntime({ refusals: 0 });
+    const counted = spy(db, "settleSubscriptionTurnCapacityRefusal");
+    const recovery = recoveringRecovery();
+    for (const [refusals, delay] of [
+      [2, 1_000],
+      [3, 2_000],
+      [40, 60_000],
+    ] as const) {
+      counted.mockResolvedValue({ heldBack: true, repeats: refusals });
+      const { deps } = failureDeps(anthropic(429, "rate_limit_error"), core());
+      expect(await settleTurnFailure(deps as never)).toMatchObject({
+        status: "recovering",
+        continueDelayMs: delay,
+      });
+      expect(recovery.mock.calls.at(-1)![2]).toMatchObject({ retryAfterMs: delay });
+    }
+  });
+
+  test("an account that says it is out but is not held back uses up the bound", async () => {
+    coreRuntime({ refusals: SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT });
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: false,
+      repeats: 4,
+    });
+    const recovery = spy(db, "requestSessionTurnRecovery");
+    spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    const { deps, settle } = failureDeps(anthropic(429, "rate_limit_error"), core());
+    expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
+    expect(recovery).not.toHaveBeenCalled();
+    expect(settle.mock.calls[0]![0]).toMatchObject({
+      events: [{ type: "turn.failed", payload: { code: "subscription_failover_exhausted" } }, {}],
+    });
+  });
+
   test("the refusal that reaches the shared bound fails the turn with Claude copy", async () => {
     coreRuntime({ refusals: SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT });
     const recovery = spy(db, "requestSessionTurnRecovery");
     const parent = spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(
       undefined as never,
     );
-    const { deps, settle, counters } = failureDeps(anthropic(429, "rate_limit_error"), core());
+    const { deps, settle, counters } = failureDeps(subscriptionHttp403(), core());
     expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
     expect(recovery).not.toHaveBeenCalled();
     const settled = settle.mock.calls[0]![0] as {
@@ -631,10 +692,7 @@ describe("Claude refusal settlement on the core", () => {
       steps: 4,
     });
     spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
-    const { deps, settle, releaseCurrent } = failureDeps(
-      anthropic(429, "rate_limit_error"),
-      core(),
-    );
+    const { deps, settle, releaseCurrent } = failureDeps(subscriptionHttp403(), core());
     Object.assign(deps.settings, { subscriptionCrossProviderFailoverEnabled: true });
     expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
     expect(recovery).not.toHaveBeenCalled();
@@ -1123,6 +1181,12 @@ function placeOn(
   });
 }
 
+/** Bun's fetch error for a request whose HTTP/2 stream or connection the provider ended. */
+const http2Lost = (code: string) =>
+  Object.assign(new Error(`${code} fetching "https://provider.example.test/v1/messages"`), {
+    code,
+  });
+
 describe("an interrupted response recovers within the turn on every core provider", () => {
   const interruptions = {
     Claude: [
@@ -1141,6 +1205,9 @@ describe("an interrupted response recovers within the turn on every core provide
             "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
           ),
       ],
+      ["a reset HTTP/2 stream", () => http2Lost("HTTP2StreamReset")],
+      ["an HTTP/2 stream refused midway", () => http2Lost("HTTP2RefusedStream")],
+      ["an HTTP/2 connection closed with an error", () => http2Lost("HTTP2GoAway")],
       ["a mid-stream server error", () => anthropic(500, "api_error")],
     ],
     SuperGrok: [
@@ -1162,6 +1229,9 @@ describe("an interrupted response recovers within the turn on every core provide
             "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
           ),
       ],
+      ["a reset HTTP/2 stream", () => http2Lost("HTTP2StreamReset")],
+      ["an HTTP/2 stream refused midway", () => http2Lost("HTTP2RefusedStream")],
+      ["an HTTP/2 connection closed with an error", () => http2Lost("HTTP2GoAway")],
     ],
   } as const;
   for (const provider of ["Claude", "SuperGrok"] as const) {
@@ -1220,15 +1290,15 @@ describe("an interrupted response recovers within the turn on every core provide
       });
     });
 
-    test(`${provider}: an interruption with a lost lease stays terminal`, async () => {
+    test.each([
+      ["a stream that ended early", interruptions.Claude[1][1]],
+      ["a reset HTTP/2 stream", () => http2Lost("HTTP2StreamReset")],
+    ])(`${provider}: %s with a lost lease stays terminal`, async (_name, error) => {
       coreRuntime({});
       const recovery = spy(db, "requestSessionTurnRecovery");
       spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
       const lane = await interruptedLane([]);
-      const { deps } = failureDeps(
-        new AnthropicStreamInterruptedError("Claude stream ended without message_stop"),
-        null,
-      );
+      const { deps } = failureDeps(error(), null);
       placeOn(deps, provider, core({ requests: lane, titleRequests: undefined }));
       (deps.leases[provider === "Claude" ? "claude" : "xai"] as { lost: boolean }).lost = true;
       await settleTurnFailure(deps as never).catch(() => undefined);

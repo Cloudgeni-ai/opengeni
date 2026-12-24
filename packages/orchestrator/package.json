@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/orchestrator",
-  "version": "6.61.0",
+  "version": "6.61.1",
   "description": "Opengeni's PostgreSQL orchestrator engine: fenced session leases, turn dispatch, wake-ups, pg-boss jobs and scheduled tasks.",
   "license": "Apache-2.0",
   "repository": {

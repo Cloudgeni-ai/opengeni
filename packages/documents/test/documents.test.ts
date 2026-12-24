@@ -6,28 +6,25 @@ import sharp from "sharp";
 import {
   DeterministicEmbeddingProvider,
   HeuristicCurationProvider,
+  LiteParseDocumentParser,
   RecursiveTextChunker,
   canViewDocument,
   chunkText,
   createDocumentEmbedder,
   createDocumentServices,
-  decodeKnowledgeBrowseCursor,
-  decodeDocumentIndexCheckpoint,
   deterministicEmbedding,
   documentOpenAIEmbeddingConfig,
-  encodeDocumentIndexCheckpoint,
-  encodeKnowledgeBrowseCursor,
   heuristicCuration,
   OpenAIEmbeddingProvider,
   parseCurationOutcome,
-  parseDocumentBytes,
   resolveDocumentAuthority,
-  searchEffectiveDocuments,
 } from "../src";
 
 describe("documents", () => {
   test("authorizes source bytes with the immutable initiating subject before add and index", async () => {
-    const source = await readFile(new URL("../src/index.ts", import.meta.url), "utf8");
+    const read = (module: string) =>
+      readFile(new URL(`../src/${module}.ts`, import.meta.url), "utf8");
+    const source = await read("documents");
     const add = source.slice(
       source.indexOf("export async function addDocumentToBase"),
       source.indexOf("export async function moveDocumentToBase"),
@@ -35,91 +32,16 @@ describe("documents", () => {
     expect(add).toContain("subjectId: fileAuthoritySubjectId");
     expect(add).toContain("createdBy: fileAuthoritySubjectId");
     expect(add).toContain("document file authority must match the exact initiating subject");
-    const indexStart = source.indexOf("export async function indexDocumentNow");
-    const index = source.slice(
-      indexStart,
-      source.indexOf("export async function searchDocuments", indexStart),
+    const indexing = await read("indexing");
+    const index = indexing.slice(
+      indexing.indexOf("export async function indexDocumentNow"),
+      indexing.indexOf("async function requireReadyFile"),
     );
     expect(index).toContain("claimKnowledgeDocumentPreparation(db, identity)");
     expect(index).toContain("const file = preparation.file");
-    const readyFile = source.slice(source.indexOf("async function requireReadyFile"));
+    const readyFile = indexing.slice(indexing.indexOf("async function requireReadyFile"));
     expect(readyFile).toContain("getFilesForSubject(db");
     expect(readyFile).not.toContain("requireFile(db");
-  });
-
-  test("binds opaque Knowledge browse cursors to subject, parent, and filters", () => {
-    const scope = {
-      accountId: "11111111-1111-4111-8111-111111111111",
-      workspaceId: "22222222-2222-4222-8222-222222222222",
-      initiatingSubjectId: "user:owner",
-      parentId: null,
-      topic: "security",
-      sourceKinds: ["document"] as const,
-    };
-    const cursor = encodeKnowledgeBrowseCursor(scope, 42n);
-    expect(decodeKnowledgeBrowseCursor(cursor, scope)).toBe(42n);
-    expect(() =>
-      decodeKnowledgeBrowseCursor(cursor, { ...scope, initiatingSubjectId: "user:other" }),
-    ).toThrow("different scope");
-    expect(() =>
-      decodeKnowledgeBrowseCursor(cursor, {
-        ...scope,
-        parentId: "document:33333333-3333-4333-8333-333333333333",
-        parentRevision: "7",
-      }),
-    ).toThrow("invalid knowledge browse cursor");
-    expect(() => decodeKnowledgeBrowseCursor(cursor, { ...scope, topic: "finance" })).toThrow(
-      "different scope",
-    );
-    expect(() => decodeKnowledgeBrowseCursor("not-a-cursor", scope)).toThrow(
-      "invalid knowledge browse cursor",
-    );
-    expect(() => decodeKnowledgeBrowseCursor("a".repeat(1_025), scope)).toThrow(
-      "invalid knowledge browse cursor",
-    );
-    const oversized = encodeKnowledgeBrowseCursor(scope, 9_223_372_036_854_775_808n);
-    expect(() => decodeKnowledgeBrowseCursor(oversized, scope)).toThrow(
-      "invalid knowledge browse cursor",
-    );
-
-    const parentScope = {
-      ...scope,
-      parentId: "document:33333333-3333-4333-8333-333333333333",
-      parentRevision: "7",
-    };
-    const parentCursor = encodeKnowledgeBrowseCursor(parentScope, 2n);
-    expect(decodeKnowledgeBrowseCursor(parentCursor, parentScope)).toBe(2n);
-    expect(() =>
-      decodeKnowledgeBrowseCursor(parentCursor, { ...parentScope, parentRevision: "8" }),
-    ).toThrow("different scope");
-  });
-
-  test("round-trips document index checkpoints only within their frozen authority scope", () => {
-    const scope = {
-      accountId: "11111111-1111-4111-8111-111111111111",
-      workspaceId: "22222222-2222-4222-8222-222222222222",
-      initiatingSubjectId: "user:owner",
-    };
-    const checkpoint = encodeDocumentIndexCheckpoint({ ...scope, sequence: 42n });
-    expect(decodeDocumentIndexCheckpoint(checkpoint, scope)).toBe(42n);
-    expect(() =>
-      decodeDocumentIndexCheckpoint(checkpoint, {
-        ...scope,
-        workspaceId: "33333333-3333-4333-8333-333333333333",
-      }),
-    ).toThrow("different workspace or subject");
-    expect(() =>
-      decodeDocumentIndexCheckpoint(checkpoint, {
-        ...scope,
-        initiatingSubjectId: "user:other",
-      }),
-    ).toThrow("different workspace or subject");
-    expect(() => decodeDocumentIndexCheckpoint("not-a-checkpoint", scope)).toThrow(
-      "invalid document index checkpoint",
-    );
-    expect(() => encodeDocumentIndexCheckpoint({ ...scope, sequence: -1n })).toThrow(
-      "checkpoint sequence is invalid",
-    );
   });
 
   test("requires canonical bounded subjects for legacy personal authority", () => {
@@ -273,65 +195,43 @@ describe("documents", () => {
     ).toThrow("conflicts with legacy visibility");
   });
 
-  test("fails before database or embedding work without an immutable initiating subject", async () => {
-    let embedderCalled = false;
-    await expect(
-      searchEffectiveDocuments(
-        {} as never,
-        {
-          accountId: "11111111-1111-4111-8111-111111111111",
-          workspaceId: "22222222-2222-4222-8222-222222222222",
-          query: "network policy",
-          initiatingSubjectId: "   ",
-          surface: "agent",
-        },
-        {
-          embedder: {
-            model: "test",
-            dimensions: 3,
-            embedMany: async () => [],
-            embedQuery: async () => {
-              embedderCalled = true;
-              return [0, 0, 0];
-            },
-          },
-        },
-      ),
-    ).rejects.toThrow("effective document retrieval requires an initiating subject");
-    expect(embedderCalled).toBe(false);
-  });
-
   test("retains exact uploaded text including whitespace and NUL", async () => {
-    const parsed = await parseDocumentBytes(new TextEncoder().encode("  hello\0 world  "), {
-      id: "file-1",
-      filename: "notes.txt",
-      safeFilename: "notes.txt",
-      contentType: "text/plain",
-      sizeBytes: 14,
-      status: "ready",
-      bucket: "opengeni-files",
-      objectKey: "files/file-1/original/notes.txt",
-      sha256: null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
+    const parsed = await new LiteParseDocumentParser().parse(
+      new TextEncoder().encode("  hello\0 world  "),
+      {
+        id: "file-1",
+        filename: "notes.txt",
+        safeFilename: "notes.txt",
+        contentType: "text/plain",
+        sizeBytes: 14,
+        status: "ready",
+        bucket: "opengeni-files",
+        objectKey: "files/file-1/original/notes.txt",
+        sha256: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    );
     expect(parsed.text).toBe("  hello\0 world  ");
   });
 
   test("recognizes ordinary text filenames when browsers send a generic MIME type", async () => {
-    const parsed = await parseDocumentBytes(new TextEncoder().encode("generic mime text"), {
-      id: "file-1",
-      filename: "notes.txt",
-      safeFilename: "notes.txt",
-      contentType: "application/octet-stream",
-      sizeBytes: 17,
-      status: "ready",
-      bucket: "opengeni-files",
-      objectKey: "files/file-1/original/notes.txt",
-      sha256: null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
+    const parsed = await new LiteParseDocumentParser().parse(
+      new TextEncoder().encode("generic mime text"),
+      {
+        id: "file-1",
+        filename: "notes.txt",
+        safeFilename: "notes.txt",
+        contentType: "application/octet-stream",
+        sizeBytes: 17,
+        status: "ready",
+        bucket: "opengeni-files",
+        objectKey: "files/file-1/original/notes.txt",
+        sha256: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    );
     expect(parsed.text).toBe("generic mime text");
   });
 
@@ -349,7 +249,7 @@ describe("documents", () => {
 
   test("rejects empty parsed documents", async () => {
     await expect(
-      parseDocumentBytes(new TextEncoder().encode("   "), {
+      new LiteParseDocumentParser().parse(new TextEncoder().encode("   "), {
         id: "file-1",
         filename: "empty.txt",
         safeFilename: "empty.txt",
@@ -363,57 +263,6 @@ describe("documents", () => {
         updatedAt: new Date().toISOString(),
       }),
     ).rejects.toThrow("Parsed document is empty");
-  });
-
-  test("delegates non-text documents to the configured parser", async () => {
-    const parsed = await parseDocumentBytes(
-      new Uint8Array([1, 2, 3]),
-      {
-        id: "file-1",
-        filename: "scan.pdf",
-        safeFilename: "scan.pdf",
-        contentType: "application/pdf",
-        sizeBytes: 3,
-        status: "ready",
-        bucket: "opengeni-files",
-        objectKey: "files/file-1/original/scan.pdf",
-        sha256: null,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-      {
-        name: "fake-parser",
-        parse: async () => ({ text: "parsed pdf text", metadata: { page: 1 } }),
-      },
-    );
-    expect(parsed).toEqual({ text: "parsed pdf text", metadata: { page: 1 } });
-  });
-
-  test("surfaces parser failures for unsupported binary documents", async () => {
-    await expect(
-      parseDocumentBytes(
-        new Uint8Array([1, 2, 3]),
-        {
-          id: "file-1",
-          filename: "scan.png",
-          safeFilename: "scan.png",
-          contentType: "image/png",
-          sizeBytes: 3,
-          status: "ready",
-          bucket: "opengeni-files",
-          objectKey: "files/file-1/original/scan.png",
-          sha256: null,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-        {
-          name: "fake-parser",
-          parse: async () => {
-            throw new Error("Unsupported document type");
-          },
-        },
-      ),
-    ).rejects.toThrow("Unsupported document type");
   });
 
   test("chunks text with paragraph boundaries and stable overlap", () => {

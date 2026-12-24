@@ -267,17 +267,6 @@ export type OrganizationRecoveryNotificationSettlement = {
   replay: boolean;
 };
 
-export type OrganizationRecoveryNotificationReconciliation = {
-  outboxId: string;
-  deliveryId: string;
-  reconciliationOwner: string;
-  attemptNumber: number;
-  resolution: "sent" | "retry";
-  providerMessageId: string | null;
-  reconciledAt: string;
-  replay: boolean;
-};
-
 function asObject<T>(value: unknown, label: string): T {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`Organization recovery returned invalid ${label}`);
@@ -307,8 +296,6 @@ export async function prepareOrganizationRecoveryNotifications(
   return row.result as OrganizationRecoveryNotificationClaim[];
 }
 
-export const claimOrganizationRecoveryNotifications = prepareOrganizationRecoveryNotifications;
-
 export async function settleOrganizationRecoveryNotification(
   db: Database,
   input: {
@@ -330,30 +317,6 @@ export async function settleOrganizationRecoveryNotification(
   return asObject<OrganizationRecoveryNotificationSettlement>(
     row?.result,
     "notification settlement",
-  );
-}
-
-export async function reconcileOrganizationRecoveryNotification(
-  db: Database,
-  input: {
-    outboxId: string;
-    deliveryId: string;
-    reconciliationOwner: string;
-    resolution: "sent" | "retry";
-    providerMessageId?: string | null;
-  },
-): Promise<OrganizationRecoveryNotificationReconciliation> {
-  const [row] = await rawRows<{ result: unknown }>(
-    db,
-    sql`select reconcile_organization_recovery_notification(
-      ${input.outboxId}::uuid, ${input.deliveryId}::uuid,
-      ${input.reconciliationOwner}, ${input.resolution},
-      ${input.providerMessageId ?? null}
-    ) as result`,
-  );
-  return asObject<OrganizationRecoveryNotificationReconciliation>(
-    row?.result,
-    "notification reconciliation",
   );
 }
 

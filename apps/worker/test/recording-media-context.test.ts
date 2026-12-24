@@ -9,8 +9,8 @@ import * as db from "@opengeni/db";
 import {
   realtimeDelegationCallClockMs,
   realtimeDelegationId,
-  recordingMediaContextForTurn,
-} from "../src/activities/agent-turn/tool-environment";
+} from "../src/activities/agent-turn/tool-environment/runtime";
+import { recordingMediaContextForTurn } from "../src/activities/agent-turn/tool-environment/recording-context";
 
 const BOTH = [RECORDING_AUDIO_TOOL_NAME, RECORDING_FRAMES_TOOL_NAME] as const;
 const CALL = "55555555-5555-4555-8555-555555555555";

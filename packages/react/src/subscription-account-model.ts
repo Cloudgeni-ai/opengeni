@@ -6,19 +6,15 @@
 // everything a person sees is decided here, so every provider shows the same
 // structure and copy. Only names, marks and plan labels differ.
 import type {
-  ClientModel,
   CodexAccount,
   CodexUsageMap,
   ModelAccountChoiceOption,
   ModelAccountChoiceRefusal,
   SessionModelAccountChoiceResponse,
 } from "@opengeni/sdk";
-import { isClaudeSubscriptionModelId } from "@opengeni/contracts/claude-subscription-model-ids";
 import type { UseCodexAccountsResult } from "./hooks/use-codex-accounts";
 import type { UseSessionModelAccountResult } from "./hooks/use-session-model-account";
 import { createOpenGeniText, type OpenGeniText } from "./messages/runtime";
-import { connectedSubscriptionProvider } from "./model-policy";
-import { isCodexProductModel } from "./session-list-model";
 import {
   codexWindowInputs,
   subscriptionLimit,
@@ -28,7 +24,10 @@ import {
   type SubscriptionLimit,
   type SubscriptionWindow,
 } from "./app/lib/subscription-accounts";
-import { subscriptionProviderPresentation } from "./app/lib/subscription-provider";
+import {
+  subscriptionAccountProvider,
+  subscriptionProviderPresentation,
+} from "./app/lib/subscription-provider";
 
 const ENGLISH = createOpenGeniText();
 
@@ -98,7 +97,7 @@ export type SubscriptionAccountState = {
   unavailable: boolean;
   /** Accounts this person can pick for the next turn. */
   accounts: SubscriptionAccount[];
-  /** The account the chat runs on (or will next), when this person can see it. */
+  /** The chat's account: serving it, chosen for it or last used, when this person can see it. */
   current: SubscriptionAccount | null;
   /** The chat runs on a chosen or serving account this person cannot see. */
   currentHidden: boolean;
@@ -122,7 +121,7 @@ export type SubscriptionAccountState = {
   mutationError: string | null;
 };
 
-export { subscriptionProviderPresentation };
+export { subscriptionAccountProvider, subscriptionProviderPresentation };
 
 const REFUSAL_COPY = {
   inactive: "subscriptionAccount.refusal.inactive",
@@ -268,25 +267,6 @@ export function showsSubscriptionAccountMenu(state: SubscriptionAccountState): b
   );
 }
 
-/**
- * The subscription whose accounts a chat's header offers, or null for a chat
- * that does not run on a subscription. Codex product models are Codex
- * subscriptions even before (or after) the catalog lists them, and so are
- * Claude subscription and SuperGrok model ids. The workspace catalog leaves
- * `credentialSource` out, so its public provider id and rail decide for the
- * rest.
- */
-export function subscriptionAccountProvider(
-  modelId: string,
-  model: Pick<ClientModel, "id" | "provider" | "source" | "credentialSource"> | null | undefined,
-): string | null {
-  if (isCodexProductModel(modelId)) return "codex";
-  if (isClaudeSubscriptionModelId(modelId)) return "claude";
-  if (modelId.startsWith("supergrok/")) return "xai";
-  if (modelId.startsWith("antigravity/")) return "antigravity";
-  return model ? connectedSubscriptionProvider(model) : null;
-}
-
 /** Everything the account menu shows, from the neutral state. */
 export function subscriptionAccountMenuContent(
   state: SubscriptionAccountState,
@@ -313,7 +293,7 @@ export function subscriptionAccountMenuContent(
       : !state.automatic && !unknown && (!current || current.id === state.chosenId)
         ? t("subscriptionAccount.chosenAccount")
         : current
-          ? t("subscriptionAccount.currentAccount")
+          ? t("subscriptionAccount.lastUsedAccount")
           : t("subscriptionAccount.accountSelection");
   const currentUsage = current
     ? subscriptionAccountUsage(provider, current.usage, now, current.plan, t)
@@ -364,7 +344,7 @@ export function subscriptionAccountMenuContent(
       mark:
         account.id === selectedId
           ? "next_turn"
-          : account.id === current?.id && !state.currentHidden
+          : state.serving && account.id === current?.id
             ? "in_use"
             : null,
       windows: rowUsage?.windows ?? null,
@@ -429,7 +409,9 @@ export function subscriptionAccountMenuContent(
           ? t("subscriptionAccount.note.nextTurn")
           : state.waiting
             ? t("subscriptionAccount.note.waiting")
-            : t("subscriptionAccount.note.default"),
+            : state.serving
+              ? t("subscriptionAccount.note.default")
+              : t("subscriptionAccount.note.idle"),
   };
 }
 

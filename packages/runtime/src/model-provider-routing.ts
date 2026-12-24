@@ -3,7 +3,12 @@ import {
   REASONING_EFFORT_LEVELS,
   type ReasoningEffort,
 } from "@opengeni/contracts";
-import type { ConfiguredModel, ResolvedModelProvider, Settings } from "@opengeni/config";
+import type {
+  ClaudeNativeModelProfile,
+  ConfiguredModel,
+  ResolvedModelProvider,
+  Settings,
+} from "@opengeni/config";
 import {
   BEDROCK_MODEL_ID_PREFIX,
   builtinModelResidency,
@@ -26,7 +31,6 @@ import {
   type ResponseStreamEvent,
 } from "@openai/agents";
 import OpenAI, { APIError } from "openai";
-import { withModelProviderConnections } from "@opengeni/network";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { projectChatToolImages } from "./chat-tool-images";
 import {
@@ -52,7 +56,7 @@ import {
   withChatReasoning,
   type ChatReasoning,
 } from "./chat-reasoning";
-import { instrumentedModelFetch } from "./model-provider-client";
+import { anthropicMessagesFetch, instrumentedModelFetch } from "./model-provider-client";
 import { modelRouteReporter } from "./model-request-capture";
 import { RouteFallbackModel, type ModelRouteFallback } from "./model-route-fallback";
 import { CODEX_MODEL_ID_PREFIX, classifyEncryptedArtifactRejection } from "@opengeni/codex";
@@ -65,6 +69,8 @@ import {
 import { AppendOnlyOpenAIResponsesModel } from "./append-only-responses-model";
 import { recordModelPreparationMeasurement } from "./model-preparation-diagnostics";
 import {
+  chatStreamUsageObserver,
+  reportFailedChatCompletion,
   reportUnsuccessfulResponse,
   responsesStreamUsageObserver,
 } from "./unsuccessful-response-usage";
@@ -95,13 +101,17 @@ async function* usageObservedStream(
   stream: AsyncIterable<OpenAI.Responses.ResponseStreamEvent>,
   usage: ReturnType<typeof responsesStreamUsageObserver>,
 ): AsyncIterable<OpenAI.Responses.ResponseStreamEvent> {
+  let failure: unknown;
   try {
     for await (const event of stream) {
       await usage.observe(event);
       yield event;
     }
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    await usage.end();
+    await usage.end(failure);
   }
 }
 
@@ -272,6 +282,21 @@ function sdkChatInputTokenDetails(details: Record<string, unknown>): Record<stri
   );
 }
 
+/** A Chat response reduced to its id and usage, in the shape a finished one reports them. */
+function chatResponseWithUsage(id: string, usage: unknown): unknown {
+  const inputTokensDetails = chatInputTokenDetails(usage);
+  return withOpperReportedCost(
+    {
+      id,
+      usage,
+      ...(inputTokensDetails
+        ? { providerData: { usage: { prompt_tokens_details: inputTokensDetails } } }
+        : {}),
+    },
+    opperReportedCostUsd(usage),
+  );
+}
+
 /**
  * A provider stream that failed with the provider's own in-stream error (see
  * providerInStreamError) after only lifecycle events (see
@@ -326,6 +351,7 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
   override async getResponse(request: ModelRequest): Promise<ModelResponse> {
     const response = await super.getResponse(this.request(request));
     if (isUnknownFinishReason(chatCompletionFinishReason(response.providerData))) {
+      await reportFailedChatCompletion(response.providerData, chatResponseWithUsage);
       throw new UnknownModelFinishReasonError();
     }
     const outputTokens = chatOutputTokensWithReasoning(response.providerData?.usage);
@@ -356,14 +382,24 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
 
   override async *getStreamedResponse(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
     let produced = false;
+    let ambiguous = false;
+    const usage = chatStreamUsageObserver({
+      preempted: () => isModelPreempted(request.signal),
+      response: chatResponseWithUsage,
+    });
     try {
       for await (const event of this.checkedStream(request)) {
         produced ||= !isLifecycleStreamEvent(event);
+        if (event.type === "model") usage.observe(event.event);
+        else if (event.type === "response_done") usage.complete();
         yield event;
       }
     } catch (error) {
+      ambiguous = error instanceof UnknownModelFinishReasonError;
       markIfFailedBeforeOutput(error, produced);
       throw error;
+    } finally {
+      await usage.end({ ambiguous });
     }
   }
 
@@ -767,17 +803,15 @@ export function buildModelInstance(
   modelId: string,
   residency: InferenceResidencyRequirement | null = null,
   declaredReasoning?: DeclaredModelReasoning,
+  /** The configured model's resolved Claude profile (a live definition's, else compiled). */
+  claudeProfile?: ClaudeNativeModelProfile,
 ): Model {
   if (provider.api === "anthropic-messages")
     return new AnthropicMessagesModel(
       provider,
       modelId,
-      instrumentedModelFetch(
-        provider.id,
-        withModelProviderConnections(globalThis.fetch),
-        false,
-        residency,
-      ),
+      instrumentedModelFetch(provider.id, anthropicMessagesFetch(provider), false, residency),
+      claudeProfile,
     );
   return provider.api === "chat"
     ? new OpenGeniChatCompletionsModel(client, modelId, declaredReasoning, provider.id)
@@ -839,6 +873,7 @@ export function resolveTurnModel(
       resolved.model.upstreamModelId,
       inferenceResidencyRequirement(settings),
       declaredReasoningFor(resolved.provider, resolved.model),
+      resolved.model.claudeProfile,
     ),
     configured: resolved.model,
   };
@@ -969,6 +1004,9 @@ export class MultiProviderModelProvider implements ModelProvider {
           model: resolved.model,
           modelId: resolved.configured.upstreamModelId,
           residency: resolved.configured.residency,
+          ...(resolved.configured.claudeProfile
+            ? { claudeProfile: resolved.configured.claudeProfile }
+            : {}),
         };
       }
       // A `codex/<slug>` id only resolves when the per-workspace worker overlay
@@ -1030,6 +1068,8 @@ export type ModelProviderBinding = {
   modelId: string;
   /** The residency record of the route that serves the binding (never from a name). */
   residency: ConfiguredModel["residency"];
+  /** The resolved Claude profile of the bound model, when it has one. */
+  claudeProfile?: ClaudeNativeModelProfile;
 };
 
 function settingsForRunScopedModelResolution(settings: Settings, modelName: string): Settings {

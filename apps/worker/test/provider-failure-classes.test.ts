@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { AnthropicRequestError, CompactionProviderResponseError } from "@opengeni/runtime";
 import { APIConnectionError, APIError } from "openai";
+import { PROVIDER_UNREACHABLE_RECOVERY_CODE } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
-  PROVIDER_UNREACHABLE_RECOVERY_CODE,
-  agentRunFailurePayload,
   isProviderUnreachableFailure,
   isTransientProviderError,
   providerRecoveryCode,
-  providerRecoveryResult,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-errors";
+import { providerRecoveryResult } from "../src/activities/agent-turn/errors/provider-recovery";
+import { shouldRecoverCompactionProviderFailure } from "../src/activities/agent-turn/errors/compaction-recovery";
 import {
   configureWorkerConnectivityProbe,
   probeWorkerConnectivity,
@@ -101,6 +102,32 @@ describe("an unreachable model endpoint", () => {
     const dropped = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
     expect(isProviderUnreachableFailure(dropped, failureOf(dropped))).toBe(false);
   });
+});
+
+describe("a call whose HTTP/2 stream or connection the provider ended", () => {
+  for (const code of ["HTTP2StreamReset", "HTTP2RefusedStream", "HTTP2GoAway"]) {
+    const lost = Object.assign(new Error(`${code} fetching "https://provider.example.test/"`), {
+      code,
+    });
+
+    test(`${code} retries the same turn like a reset socket`, () => {
+      const failure = agentRunFailurePayload(lost);
+      expect(failure).toMatchObject({ code: "provider_unavailable", retryable: true });
+      expect(isProviderUnreachableFailure(lost, failure)).toBe(false);
+    });
+
+    test(`${code} on a checkpoint request retries the same turn too`, () => {
+      const wrapped = new CompactionProviderResponseError(
+        compactionProviderFailureDiagnostics(lost),
+        lost,
+      );
+      expect(shouldRecoverCompactionProviderFailure(wrapped)).toBe(true);
+      expect(agentRunFailurePayload(wrapped)).toMatchObject({
+        code: "provider_unavailable",
+        retryable: true,
+      });
+    });
+  }
 });
 
 describe("the worker connectivity signal", () => {

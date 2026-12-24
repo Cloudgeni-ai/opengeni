@@ -1,8 +1,11 @@
 //! One sandbox's state and the decisions that depend only on it.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use crate::host::{Balloon, DiskSpace, Failure, Notice, Outcome, Size, Squeeze, WakeRoom};
+use crate::host::{
+    Balloon, DiskSpace, Failure, KnownCommands, Notice, Outcome, Size, Squeeze, WakeRoom,
+};
 use crate::ids::{BalloonRequest, HoldId, OpId, SandboxId};
 use crate::level::{Durability, Level, Priority, State, Step};
 use crate::policy::{Backoff, SleepPolicy};
@@ -66,6 +69,8 @@ pub(crate) struct Sandbox {
     pub state: State,
     pub policy: SleepPolicy,
     pub last_activity: At,
+    /// What its guest last said of the commands it runs.
+    pub commands: KnownCommands,
     pub wake: Option<Wake>,
     /// Hold ids and their expiry; `None` lasts until released.
     pub holds: BTreeMap<HoldId, Option<At>>,
@@ -133,6 +138,9 @@ pub(crate) struct Sandbox {
     /// When the state its newest copy in object storage holds was taken,
     /// as far as this core knows: `None` while it has none, or none known.
     pub copied: Option<At>,
+    /// When its next checkpoint was last asked for at once; see
+    /// [`crate::Input::Checkpoint`].
+    pub copy_asked: Option<At>,
     /// When its VM last started running: what a checkpoint counts from.
     pub running_since: At,
     /// The VM process died while a step was in flight.
@@ -184,6 +192,7 @@ impl Sandbox {
             state,
             policy,
             last_activity,
+            commands: KnownCommands::Unasked,
             wake: None,
             holds: BTreeMap::new(),
             floor: Level::Running,
@@ -218,6 +227,7 @@ impl Sandbox {
             // activity; a running one found has none known, and is
             // checkpointed soon.
             copied: (state.durability == Durability::Remote).then_some(last_activity),
+            copy_asked: None,
             running_since: last_activity,
             process_lost: false,
             retry: None,
@@ -270,6 +280,7 @@ impl Sandbox {
                 if step.wakes() && self.state.level == Level::Running {
                     self.touch(now);
                     self.running_since = now;
+                    self.commands = KnownCommands::Unasked;
                     // Its guest runs: its next pause asks it again.
                     self.unsynced = false;
                 }
@@ -498,7 +509,13 @@ impl Sandbox {
                 Level::Remote => Some(Step::Fetch),
             };
         }
-        let idle = now.saturating_since(self.last_activity);
+        // One known to run a command is never due to sleep for being idle:
+        // its steps, checkpoints and bounds are not disturbed by asking.
+        let idle = if self.runs_command() {
+            Duration::ZERO
+        } else {
+            now.saturating_since(self.last_activity)
+        };
         let floor = self.floor.max(self.requested);
         self.policy()
             .next_step(self.state, idle, floor, self.keeps())
@@ -506,7 +523,8 @@ impl Sandbox {
             .or_else(|| self.checkpoint_due(now).then_some(Step::Checkpoint))
     }
 
-    /// When its next checkpoint is due, if it runs and has one coming.
+    /// When its next checkpoint is due, if it runs and has one coming: at
+    /// once while its newest copy is older than one asked for.
     fn checkpoint_at(&self) -> Option<At> {
         if self.state.level != Level::Running {
             return None;
@@ -515,7 +533,11 @@ impl Sandbox {
         let from = self
             .copied
             .map_or(self.running_since, |copied| copied.max(self.running_since));
-        Some(from + after)
+        let due = from + after;
+        let asked = self
+            .copy_asked
+            .filter(|asked| self.copied.is_none_or(|copied| copied < *asked));
+        Some(asked.map_or(due, |asked| due.min(asked)))
     }
 
     fn checkpoint_due(&self, now: At) -> bool {
@@ -560,7 +582,7 @@ impl Sandbox {
     pub fn next_deadline(&self, now: At) -> Option<At> {
         let retry = self.retry.map(|retry| retry.not_before);
         let lease = self.holds.values().flatten().copied().min();
-        let idle = if self.wants_awake() {
+        let idle = if self.wants_awake() || self.runs_command() {
             None
         } else {
             let idle = now.saturating_since(self.last_activity);

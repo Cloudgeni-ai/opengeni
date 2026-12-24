@@ -91,12 +91,15 @@ describe("GitHub configured-token browser handoff", () => {
     });
   });
 
-  test("accepts only same-workspace session and setup-page return paths", () => {
+  test("accepts only same-workspace session, setup-page and agent-page return paths", () => {
     const valid = `/workspaces/${grant.workspaceId}/sessions/session-id?capability_auth=api%3Agithub-app`;
     expect(githubSessionReturnPath(valid, grant.workspaceId)).toBe(valid);
     for (const setupPage of [
       `/workspaces/${grant.workspaceId}/enable?agent=pr-reviewer&step=connect`,
       `/workspaces/${grant.workspaceId}/get-started?setup=pr-reviews&step=connect`,
+      `/workspaces/${grant.workspaceId}/agents/setup?template=pr-reviewer`,
+      `/workspaces/${grant.workspaceId}/agents/setup?describe=Review%20my%20PRs`,
+      `/workspaces/${grant.workspaceId}/agents/agent-id`,
     ]) {
       expect(githubSessionReturnPath(setupPage, grant.workspaceId)).toBe(setupPage);
     }
@@ -105,9 +108,17 @@ describe("GitHub configured-token browser handoff", () => {
       "//attacker.example/session",
       `/workspaces/another-workspace/sessions/session-id`,
       `/workspaces/another-workspace/enable?agent=pr-reviewer`,
+      `/workspaces/another-workspace/agents/setup?template=pr-reviewer`,
+      `/workspaces/another-workspace/agents/agent-id`,
       `/workspaces/${grant.workspaceId}/enable-other`,
       `/workspaces/${grant.workspaceId}/capabilities`,
       `/workspaces/${grant.workspaceId}/sessions`,
+      `/workspaces/${grant.workspaceId}/agents`,
+      `/workspaces/${grant.workspaceId}/agents/`,
+      `/workspaces/${grant.workspaceId}/agents/agent-id/`,
+      `/workspaces/${grant.workspaceId}/agents/agent-id/runs`,
+      `/workspaces/${grant.workspaceId}/agents-other/agent-id`,
+      `/workspaces/${grant.workspaceId}/agents/../../another-workspace/sessions/x`,
     ]) {
       expect(githubSessionReturnPath(rejected, grant.workspaceId)).toBeNull();
     }

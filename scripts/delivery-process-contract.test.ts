@@ -10,16 +10,16 @@ async function source(path: string): Promise<string> {
 
 describe("pull-request delivery process contract", () => {
   test("keeps immutable candidates distinct from moving-main compatibility", async () => {
-    const [agents, skill, contributing, pullRequestTemplate, deployment] = await Promise.all([
-      source("AGENTS.md"),
+    const [rules, skill, contributing, pullRequestTemplate, deployment] = await Promise.all([
+      source("docs/rules/delivery.md"),
       source(".agents/skills/opengeni/SKILL.md"),
       source("CONTRIBUTING.md"),
       source(".github/pull_request_template.md"),
       source("docs/deployment.md"),
     ]);
 
-    expect(agents).toContain("A protected-branch advance alone is **not** a source revision");
-    expect(agents).toMatch(/verify compatibility without source\s+mutation/);
+    expect(rules).toContain("A protected-branch advance alone is **not** a source revision");
+    expect(rules).toMatch(/verify compatibility without source\s+mutation/);
     expect(skill).toContain("do not merge or rebase `main` again merely");
     expect(skill).toContain("Base drift alone does not create a new candidate version");
     expect(contributing).toMatch(/Base-only\s+evidence refreshes stay on the same head/);

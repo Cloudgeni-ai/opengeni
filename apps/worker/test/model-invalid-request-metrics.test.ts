@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
-import { runtimeMetricsHooksForObservability } from "../src/observability-metrics";
+import { runtimeMetricsHooksForObservability } from "../src/observability-metrics/runtime-hooks";
 
 test("provider invalid requests are counted by provider, path and code only", async () => {
   const observability = createObservability(testSettings(), { component: "worker" });

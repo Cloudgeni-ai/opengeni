@@ -15,7 +15,7 @@ import { assertMcpPayloadWithinBytes } from "./mcp-network";
 import {
   isRoutingMutationOutcomeUnknownError,
   isRoutingMutationOutputRejectedError,
-} from "./sandbox/routing/routing-session";
+} from "./sandbox/routing/routing-session/errors";
 import { isRecord } from "@opengeni/contracts/values";
 
 export const CONNECTOR_ATTACHMENT_SANITIZED_RESULT_MAX_BYTES = 128 * 1024;

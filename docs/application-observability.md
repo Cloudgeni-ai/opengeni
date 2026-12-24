@@ -34,11 +34,41 @@ Every managed email that fails or has an unknown outcome logs one
 `ManagedEmailDeliveryError` (`apps/api/src/auth/managed-email.ts`). It keeps
 only `deliveryOutcome`, the bounded `deliveryErrorClass`, `emailKind`,
 `emailProvider`, the provider's HTTP `status` and identifier-shaped
-`providerErrorName`, the deployment's own `senderDomain` and whether the
-sender is the built-in default (`builtInSender`). Recipients, bodies, links,
-tokens, provider message text and the API key never cross the boundary.
+`providerErrorName`, for Resend the refused request field
+(`providerErrorField`, only `to`, `from`, `subject`, `html`, `text`,
+`reply_to`, `tags` or `scheduled_at`), the deployment's own `senderDomain` and
+whether the sender is the built-in default (`builtInSender`). Recipients,
+bodies, links, tokens, provider message text and the API key never cross the
+boundary. A Resend 400 or 422 refusal of `to` has `deliveryErrorClass`
+`recipient_refused`, and a provider 429 has `provider_throttled`, except
+Resend's used-up daily or monthly quota, which keeps its own class
+(`daily_quota_exceeded`, `monthly_quota_exceeded`). Resend and
+SES (on AWS's own endpoints, including VPC interface endpoints, but not an
+emulator) refuse reserved documentation and test domains (RFC 2606, RFC 6761)
+without contacting the provider and log one warning, with
+`reservedRecipientDomain: true` and without the address.
 Operator-disabled delivery (`delivery_disabled`) is configured behaviour and is
 not logged.
+
+A signed-out password reset or verification email request, and an email
+sign-up when verification is required, is answered before the account is
+looked up and completed in the background
+(`apps/api/src/auth/managed-auth-deferred-email.ts`), so its delivery failures
+are logged after the HTTP request has completed. Each such request counts
+once in
+`opengeni_managed_auth_deferred_email_requests_total{endpoint,outcome}`
+(`endpoint`: `request_password_reset`, `send_verification_email` or
+`sign_up_email`;
+`outcome`: `completed`, `failed` or `refused`). A `failed` send also logs
+`Deferred managed auth email request failed`. A `refused` request (1,000 of
+its endpoint already in flight in one API process) was answered 503
+`EMAIL_REQUESTS_BUSY`
+with `Retry-After: 5` before any lookup, and logs
+`Deferred managed auth email request refused: too many in flight`. Both
+warnings keep only `endpoint` and a bounded `errorClass`, never the address or
+a link.
+`failed` means the replayed request itself failed; an email the provider did
+not deliver is logged by the transport as above and counts as `completed`.
 
 ### Temporal SDK logs
 
@@ -203,8 +233,21 @@ the wall time of each sub-read and write by fixed phase name (`git_status`,
 adds its call count and longest call (`file_read=5300ms/42max2100ms`), and a
 phase still in flight is marked `(running)`, such as the read that held a
 capture to its deadline. The working and branch diffs run concurrently, so
-their times overlap. The lists carry only durations and counts, never paths,
-refs or content.
+their times overlap. These lines and the `workspace capture degraded — … reason=…`
+line then add content-free diagnostics: `host[…]` with the box's pressure
+stall averages (`cpuSome10`, `ioSome10`, `memorySome10`, …), `memAvailableMiB`,
+`load1`, `load5` and `cpus` when the capture started (`host[unavailable]` where
+`/proc` does not expose them), `discovery=ok` or the bounded discovery degraded
+reason, and per repository, by position (`repo1[…]`; the first 8 and the 8
+slowest of the rest, then `repos+Nmore`), which index status read
+(`index=user`; `index=private` when another Git process held the index lock and
+status and the diffs shared a private copy; or why no copy was made under a
+held lock, such as `split_index`) and Git's own trace timings: `statusRead`, `statusRefresh`, `statusWorktrees`,
+`statusIndex` and `statusUntracked`, whether status saved its refresh
+(`statusIndexWritten`), and `tracked`, `changed` and `untracked` counts. A capture that failed at its
+deadline logs a second `workspace capture reads settled after its deadline`
+line once the reads that held it finish, with their final timings. The lists
+carry only durations, counts and fixed labels, never paths, refs or content.
 `opengeni_workspace_archive_object_bytes_total{backend,purpose}` counts
 workspace archive bytes moved to or from object storage (`upload`,
 `upload_readback`, `reuse_verify`, `restore`; `backend` is the storage
@@ -260,6 +303,18 @@ symlinked search path whose sibling search path is indexed is not shown to the
 model and logs `Repository skill folder skipped`). The `not_found` rule is
 shared with the routed metric and applies to every setup `purpose`; for
 purposes other than `repository_skills` a miss may still matter to its caller.
+
+The routed metric, `opengeni_sandbox_operations_total{backend,op,outcome}`, also
+has `outcome="rejected"`: the caller asked for something that cannot be done, and
+the sandbox did not fail. That is a file path the SDK or the box refused, or an
+edit (`editor.createFile`, `editor.updateFile`, `editor.deleteFile`) whose patch
+does not fit the file, whose target file is missing, or that creates a file that
+already exists. Like `not_found`, it counts in neither side of the failure-ratio
+alert. Only typed or coded answers count, never message text, so a timeout, a
+lost connection, a permission error or a vanished sandbox stays `failed`. So does
+a missing edit target where the provider's answer could also mean a vanished
+sandbox (Blaxel, Cloudflare, Runloop, Vercel) or is only command output (an edit
+run as another user on a remote provider).
 
 `opengeni_sandbox_checkpoint_staleness{kind}` (`dirty`, `stale_4h`,
 `stale_12h`) and `opengeni_sandbox_checkpoint_age_max_seconds` are a fresh,
@@ -673,6 +728,27 @@ the final gateway catalog (including paths and metadata) for `catalog_*`.
 Look for `tool_catalog_degraded` in worker logs; strict discovery can reject
 the entire list in the API instead. Recheck missing tools with the original
 permissions. A name collision or invalid definition is not a capacity hit.
+
+### Lost tool lists
+
+`opengeni_mcp_tool_list_failures_total{reason,origin}` counts MCP servers that
+connected but whose whole tool list was unavailable, at most once per server and
+turn attempt, required servers included. `reason` is one of `auth_needed`,
+`destination_blocked`, `too_large`, `timeout`, `unreachable`, `invalid_result`,
+`server_error` or `other`; a list that fails after its first page can count as
+`other`, because the Agents SDK drops the cause. `origin` is `platform` or
+`customer`. A failure to connect is `mcp_connect_failed`, not a lost list.
+
+Each count has one `mcp tool list unavailable` log line with `reason`,
+`mcpServerOrigin`, `mcpServerKey` and `turnKey`. Both keys are one-way hashes and
+never metric labels. `turnKey` is the same for every attempt of one turn;
+`mcpServerKey` is the same on every turn for one server in one workspace. The turns
+a server affected are the distinct `turnKey` values within its `mcpServerKey`.
+Neither signal names the server, connection or person.
+
+Two related warnings do not mean a lost list: `mcp_tools_list_malformed_tools`
+(some entries were left out; counts only) and error code `mcp_tool_name_overlap`
+(Google Drive now lists a name Opengeni also defines, and Opengeni's was kept).
 
 ### Our tool servers versus customers'
 

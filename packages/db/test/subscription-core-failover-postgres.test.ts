@@ -926,26 +926,6 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
     }
   });
 
-  test("D-39 refusal count includes held providers without registry filtering", async () => {
-    const { countSubscriptionCoreTurnRefusalsAcrossProviders: count } =
-      await import("../src/subscription-core/failover");
-    const org = await fixture.organization();
-    const source = await fixture.connection(org, home);
-    const destination = await fixture.connection(org, target);
-    const work = await fixture.turn(org);
-    for (const [provider, connectionId, refusals] of [
-      [home.adapter.provider, source, 2],
-      [target.adapter.provider, destination, 1],
-    ] as const)
-      await fixture.admin`insert into subscription_turn_failures(account_id, workspace_id, session_id, turn_id, connection_id, provider, failure_kind, recovery_evidence)
-        values (${org.accountId}::uuid, ${org.workspaceId}::uuid, ${work.identity.sessionId}::uuid, ${work.identity.turnId}::uuid,
-          ${connectionId}::uuid, ${provider}, 'exhausted', ${fixture.admin.json({ refusals })}::jsonb)`;
-    expect(await count(fixture.client.db, work.identity)).toBe(3);
-    expect(
-      await count(fixture.client.db, { ...work.identity, workspaceId: crypto.randomUUID() }),
-    ).toBeNull();
-  });
-
   test("D-53 own subscriptions turned on here come first; failover reaches only own turned-on targets", async () => {
     const org = await fixture.organization();
     const source = await fixture.connection(org, home);
@@ -993,9 +973,11 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
       kind: "run",
       connectionId: sharedTarget,
     });
+    // Nor does a used-up shared account make them serve.
+    await fixture.exhausted(org.accountId, sharedTarget);
+    expect(await evaluate(fixture.client.db, home, next)).toMatchObject({ kind: "wait" });
     // The Personal workspace needs no switch (D-28).
     const personal = await fixture.turn(org, { workspaceId: org.personalWorkspaceId });
-    await fixture.exhausted(org.accountId, sharedTarget);
     expect(await place(fixture.client.db, home, personal)).toMatchObject({
       kind: "run",
       connectionId: ownTarget,

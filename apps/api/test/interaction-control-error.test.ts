@@ -10,8 +10,8 @@ import { testSettings } from "@opengeni/testing/settings";
 import { HTTPException } from "hono/http-exception";
 import { createApp } from "../src/app";
 import { ApiHttpError } from "../src/http/api-error";
-import { browserRouteError } from "../src/routes/browser-sessions";
-import { computerRouteError } from "../src/routes/computer-sessions";
+import { browserRouteError } from "../src/routes/browser-sessions/errors";
+import { computerRouteError } from "../src/routes/computer-sessions/requests";
 import {
   AGENT_UNSUPPORTED_DETAIL_KEY,
   AGENT_UNSUPPORTED_PLATFORM,

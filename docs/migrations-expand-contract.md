@@ -13,6 +13,32 @@ Published migration files remain byte-for-byte immutable: the
 fails any change to an existing file under `packages/db/drizzle/` other than
 adding a new one. Fix a shipped migration with a new forward migration.
 
+### Superseded migrations
+
+A forward migration comes too late when the defect is in what the shipped file
+itself does on a database that has not applied it yet, such as a long lock. For
+that case `SUPERSEDED_MIGRATIONS` in `packages/db/src/migrate.ts` maps the
+shipped file to a later shipped replacement. When the superseded file is
+pending and its replacement ships in the same directory, the runner (and
+`planMigrations`) uses the replacement's body in its place, at its position,
+and records it under the superseded name; the replacement then runs again at
+its own position. A directory without the replacement, such as an older
+release's package, still runs the original.
+
+The replacement must therefore:
+
+- reproduce the superseded file's schema, so files between the two find what
+  they expect, and be idempotent, so its second run changes nothing;
+- leave a database that applied the original and one that ran the replacement
+  in its place in the same end state, with the data work done by later files
+  that are safe on both (normally a batched backfill and a separate check);
+- be tested on both paths, including an interrupted backfill.
+
+Use it only for a shipped file whose own body is the problem; everything else
+is a forward migration. `2088_app_data_audience_and_server_grants.sql`
+(replaced by `2092_app_data_audience_schema.sql`, backfilled by 2100 and checked
+by 2101) is the first entry.
+
 ## Why rolling is the default
 
 Rolling migrations can run while the previous release's API, control workers
@@ -410,7 +436,7 @@ compatibility never permits relaxing an old object's RLS or widening its grants.
 **Writer-protocol changes** (for example a trigger that rejects writes without
 a new advisory fence, as in 0345). First ship binaries that follow the old and
 the new protocol together, taking locks in application order (see the lock-order
-rule in `AGENTS.md`). Install the enforcing trigger in a later release, marked
+rule in `docs/rules/migrations.md`). Install the enforcing trigger in a later release, marked
 `-- contract-step:` with the release that first followed the new protocol. A
 trigger that rejects old writers in the same release as the code that satisfies
 it is a maintenance migration.
@@ -422,6 +448,14 @@ until commit, so use that window only for small tables. For large or hot tables,
 add a GUC-gated owner policy arm in the expand migration, run the backfill with
 `-- opengeni:batched-backfill` and give it a closed, per-file transaction-local setting in the batched-backfill
 path of `packages/db/src/migrate.ts`, then validate in a separate migration.
+
+**Routines in an installation's own schema.** The application's tables are in
+`public` only by default; an installation can keep them in a schema of its own.
+Never write `public` in a routine's `search_path` or body. Build the routine in a
+`DO` block from `current_schema()`, with `format()` and `%I`, and leave everything
+else pinned: `SET search_path = pg_catalog, %I, pg_temp`. The check in
+`packages/db/test/schema-isolation.test.ts` migrates into a schema of its own and
+fails for a routine that looks in `public` instead.
 
 ## When maintenance is justified
 
@@ -456,9 +490,10 @@ steps (drain, roles, image pinning) in `docs/deployment.md` or a note under
 
 `RETIRING_FEATURE_TABLES` in `packages/db/src/runtime-posture.ts` is the explicit
 release-N inventory for the removed Variable Sets, subscription pools, first
-automation API, PR Review and resumable-transcription features, and for
+automation API, PR Review and resumable-transcription features, for
 migration 2011's GitHub webhook delivery state (`github_webhook_delivery_states`,
-replaced by 2023). (The agents
+replaced by 2023), and for the first Knowledge store (`scopedKnowledge`, unread
+since 2152). (The agents
 legacy drop removed `bot_templates` and `slack_agents`, and with them their
 `agentsLegacy` entry.) Readiness permits
 those tables to be absent but retains their exact ownership, grants and RLS

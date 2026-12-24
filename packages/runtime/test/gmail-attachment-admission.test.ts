@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { GmailRestMcpServer, type GmailRestMcpServerOptions } from "../src/gmail-rest-mcp";
+import { GmailRestMcpServer } from "../src/gmail-rest-mcp";
+import { type GmailRestMcpServerOptions } from "../src/gmail-rest-mcp/types";
 
 function fixture(read: NonNullable<GmailRestMcpServerOptions["readGmailFile"]>) {
   const requests: unknown[] = [];

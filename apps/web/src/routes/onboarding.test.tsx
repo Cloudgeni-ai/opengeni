@@ -184,6 +184,17 @@ async function flush(): Promise<void> {
   await act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
 }
 
+/** Engineering's first question, before the model: a job's card, or Skip (null). */
+async function pickFirstAgent(container: HTMLElement, templateKey: string | null): Promise<void> {
+  expect(container.querySelector("h1")!.textContent).toBe("What should your first agent do?");
+  if (templateKey === null) await clickButton(container, "Skip");
+  else
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>(`[data-first-agent='${templateKey}']`)!.click(),
+    );
+  await flush();
+}
+
 const baseModel = {
   api: "responses",
   credentialReadiness: {
@@ -496,6 +507,7 @@ describe("organization onboarding UI", () => {
       ).toMatchObject({ organizationName: "Anna Berg", useCase: "cloud" });
       expect(container.querySelector("#organization-onboarding-name")).toBeNull();
       expect(container.textContent).not.toContain("Create your organization");
+      await pickFirstAgent(container, null);
       expect(container.textContent).toContain("Choose how to power your chats");
     } finally {
       await act(async () => root.unmount());
@@ -532,6 +544,7 @@ describe("organization onboarding UI", () => {
       await act(async () => container.querySelector<HTMLFormElement>("form")!.requestSubmit());
       await flush();
       expect(completeSelfServiceSetup).toHaveBeenCalledTimes(2);
+      await pickFirstAgent(container, null);
       expect(container.textContent).toContain("Choose how to power your chats");
     } finally {
       await act(async () => root.unmount());
@@ -562,6 +575,8 @@ describe("organization onboarding UI", () => {
       );
       await flush();
       expect(completeSelfServiceSetup).not.toHaveBeenCalled();
+      // Engineering first asks what the first agent should do; one is picked.
+      await pickFirstAgent(container, "optimizer");
       expect(container.textContent).toContain("Choose how to power your chats");
       expect(providerRow(container, "Codex")).not.toBeNull();
       expect(providerRow(container, "SuperGrok")).not.toBeNull();
@@ -581,6 +596,10 @@ describe("organization onboarding UI", () => {
           .click(),
       );
       expect(onComplete).toHaveBeenCalledTimes(1);
+      // The picked agent's guided setup opens, even without a model yet.
+      expect(onComplete.mock.calls[0]).toEqual([
+        { workspaceId: "preview-workspace", agentSetup: "optimizer" },
+      ] as never);
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -604,6 +623,7 @@ describe("organization onboarding UI", () => {
         ),
       );
       await flush();
+      await pickFirstAgent(container, null);
       expect(container.textContent).toContain("Choose how to power your chats");
       expect(providerRow(container, "Codex")).toBeNull();
       expect(providerRow(container, "SuperGrok")).toBeNull();
@@ -1356,6 +1376,7 @@ describe("organization onboarding UI", () => {
         await flush();
         await flush();
         await flush();
+        await pickFirstAgent(container, null);
         const created = (await completeSelfServiceSetup.mock.results.at(-1)!.value) as {
           personalWorkspaceId: string;
         };
@@ -1531,6 +1552,7 @@ describe("organization onboarding UI", () => {
       );
       await flush();
       await flush();
+      await pickFirstAgent(container, null);
       expect(container.querySelector("h1")!.textContent).toBe("Choose how to power your chats");
       expect(container.textContent).not.toContain("$10 in free credits every month");
       expect(refreshes).toHaveLength(1);
@@ -1691,6 +1713,7 @@ describe("organization onboarding UI", () => {
         await flush();
         await flush();
         await flush();
+        await pickFirstAgent(container, null);
         const created = (await completeSelfServiceSetup.mock.results.at(-1)!.value) as {
           organizationId: string;
           personalWorkspaceId: string;
@@ -1807,7 +1830,7 @@ describe("organization onboarding UI", () => {
     }
   });
 
-  test("signup asks what the person does first, and the engineer path ends at the guided setups", async () => {
+  test("signup asks what the person does first, and the engineer path then asks for a first agent, before the model", async () => {
     const onComplete = mock((_destination?: unknown) => undefined);
     const createOrganizationApiKey = mock(async () => {
       throw new Error("the cloud path creates no key");
@@ -1847,16 +1870,116 @@ describe("organization onboarding UI", () => {
       // No organization form: one named after the person is created right away.
       expect(container.querySelector("#organization-onboarding-name")).toBeNull();
       await flush();
+      // First and optional: the three jobs, each a ready-made agent's guided setup.
+      expect(container.querySelector("h1")!.textContent).toBe("What should your first agent do?");
+      const cards = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button[data-first-agent]"),
+      );
+      expect(cards.map((card) => card.dataset.firstAgent)).toEqual([
+        "incident-responder",
+        "optimizer",
+        "pr-reviewer",
+      ]);
+      await act(async () => cards[2]!.click());
+      // Picking one adds nothing yet: the model step comes next.
+      expect(onComplete).not.toHaveBeenCalled();
+      expect(container.querySelector("h1")!.textContent).not.toBe(
+        "What should your first agent do?",
+      );
+      // Its guided setup follows, so the model step says Continue, not Start chatting.
+      expect(
+        Array.from(container.querySelectorAll("button")).some((button) =>
+          button.textContent?.trim().startsWith("Start chatting"),
+        ),
+      ).toBe(false);
+      await clickButton(container, "Continue");
+      expect(onComplete).toHaveBeenCalledTimes(1);
+      expect(onComplete.mock.calls[0]).toEqual([
+        { workspaceId: "preview-workspace", agentSetup: "pr-reviewer" },
+      ]);
+      expect(createOrganizationApiKey).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("Skip on the first agent question goes on to the model step, then the new workspace's New session", async () => {
+    const onComplete = mock((_destination?: unknown) => undefined);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <OrganizationOnboardingPanel
+            client={setupClient as never}
+            previewState="required"
+            includedModel={{ id: "free-model", label: "Free Model", free: true }}
+            activeName="Northwind Research"
+            onComplete={onComplete}
+          />,
+        ),
+      );
+      await act(async () =>
+        Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+          .find((button) => button.textContent?.includes("For engineering"))!
+          .click(),
+      );
+      await flush();
+      await pickFirstAgent(container, null);
+      expect(onComplete).not.toHaveBeenCalled();
+      // Nothing follows the model step now, so it starts chatting.
+      expect(
+        Array.from(container.querySelectorAll("button")).some(
+          (button) => button.textContent?.trim() === "Continue",
+        ),
+      ).toBe(false);
       await act(async () =>
         Array.from(container.querySelectorAll("button"))
-          .find((button) => button.textContent?.trim() === "Start chatting for free")!
+          .find((button) => button.textContent?.trim().startsWith("Start chatting"))!
           .click(),
       );
       expect(onComplete).toHaveBeenCalledTimes(1);
-      expect(onComplete.mock.calls[0]).toEqual([
-        { workspaceId: "preview-workspace", page: "get-started" },
+      expect(onComplete.mock.calls[0]).toEqual([{ workspaceId: "preview-workspace" }]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("the picked job survives the model step's Back, and can be changed or skipped", async () => {
+    const onComplete = mock((_destination?: unknown) => undefined);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <OrganizationOnboardingPanel
+            client={setupClient as never}
+            previewState="required"
+            includedModel={{ id: "free-model", label: "Free Model", free: true }}
+            activeName="Northwind Research"
+            onComplete={onComplete}
+          />,
+        ),
+      );
+      await act(async () =>
+        Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+          .find((button) => button.textContent?.includes("For engineering"))!
+          .click(),
+      );
+      await flush();
+      await pickFirstAgent(container, "incident-responder");
+      // Back from the model step asks the job again; nothing was finished.
+      await clickButton(container, "Back");
+      expect(onComplete).not.toHaveBeenCalled();
+      await pickFirstAgent(container, "optimizer");
+      await clickButton(container, "Continue");
+      expect(onComplete.mock.calls).toEqual([
+        [{ workspaceId: "preview-workspace", agentSetup: "optimizer" }],
       ]);
-      expect(createOrganizationApiKey).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -1894,11 +2017,15 @@ describe("organization onboarding UI", () => {
       await flush();
       await flush();
       expect(completeSelfServiceSetup).toHaveBeenCalledTimes(1);
+      await pickFirstAgent(container, null);
       expect(container.textContent).toContain("Choose how to power your chats");
       // The person is told what their organization is called and that it can change.
       expect(container.textContent).toContain(
         "Your organization is called Anna Berg. You can rename it any time in Organization settings.",
       );
+      await clickButton(container, "Back");
+      // Back from the model step asks the job again; Back from there asks the use case.
+      expect(container.querySelector("h1")!.textContent).toBe("What should your first agent do?");
       await clickButton(container, "Back");
       expect(container.querySelector("h1")!.textContent).toBe("How will you use Opengeni?");
       // Choosing the developer path now skips its name form: the organization exists.
@@ -2295,6 +2422,7 @@ describe("organization onboarding UI", () => {
         ),
       );
       await flush();
+      await pickFirstAgent(container, "pr-reviewer");
       expect(container.querySelector("h1")!.textContent).toBe("You got $10 in free credits");
       expect(container.querySelector("[data-slot=credits-prize]")).not.toBeNull();
       await act(async () =>
@@ -2330,7 +2458,7 @@ describe("organization onboarding UI", () => {
       expect(container.textContent).toContain("Coupon redeemed");
       expect(saveNewSessionDraft).toHaveBeenCalledTimes(1);
       const start = Array.from(container.querySelectorAll("button")).find(
-        (button) => button.textContent?.trim() === "Start chatting",
+        (button) => button.textContent?.trim() === "Continue",
       )!;
       expect(start.disabled).toBe(true);
       await act(async () => start.click());
@@ -2342,6 +2470,9 @@ describe("organization onboarding UI", () => {
       await clickButton(container, "Try again");
       expect(saveNewSessionDraft).toHaveBeenCalledTimes(2);
       expect(onComplete).toHaveBeenCalledTimes(1);
+      expect(onComplete.mock.calls[0]).toEqual([
+        { workspaceId: "preview-workspace", agentSetup: "pr-reviewer" },
+      ] as never);
     } finally {
       window.open = originalOpen;
       await act(async () => root.unmount());
@@ -3245,32 +3376,152 @@ describe("onboarding leads with Pro where plans are sold", () => {
     plan: null,
   };
 
-  async function renderChoice(client: Record<string, unknown>) {
+  async function renderChoice(client: Record<string, unknown>, checkoutReturnPath?: string) {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
-    await act(async () =>
-      root.render(
-        <ModelAccessOnboardingPanel
-          client={client as never}
-          organizationId="organization-a"
-          workspaceId="personal-workspace"
-          billingMode="stripe"
-          codexEnabled
-          supergrokEnabled
-          onComplete={() => undefined}
-        />,
-      ),
-    );
+    const render = (path: string | undefined) =>
+      act(async () =>
+        root.render(
+          <ModelAccessOnboardingPanel
+            client={client as never}
+            organizationId="organization-a"
+            workspaceId="personal-workspace"
+            billingMode="stripe"
+            codexEnabled
+            supergrokEnabled
+            checkoutReturnPath={path}
+            onComplete={() => undefined}
+          />,
+        ),
+      );
+    await render(checkoutReturnPath);
     await flush();
     return {
       container,
+      rerender: render,
       unmount: async () => {
         await act(async () => root.unmount());
         container.remove();
       },
     };
   }
+
+  test("with a first agent picked, checkout returns to its guided setup, with the same return keys", async () => {
+    const setupPath = (key: string) =>
+      `/workspaces/personal-workspace/agents/setup?template=${key}`;
+    const getWorkspaceModelCatalog = mock(async () => ({
+      models: [],
+      creditsSelection: { source: "credits", model: "gpt-6-luna", reasoningEffort: "xhigh" },
+    }));
+    const createSubscriptionCheckout = mock(async (_request: Record<string, unknown>) => {
+      throw new Error("Stripe is unavailable in this test");
+    });
+    const { container, rerender, unmount } = await renderChoice(
+      {
+        getBillingSubscriptionPlans: mock(async () => catalog),
+        createSubscriptionCheckout,
+        getWorkspaceModelCatalog,
+      },
+      setupPath("optimizer"),
+    );
+    try {
+      const page = window as unknown as { happyDOM: { setURL(url: string): void } };
+      page.happyDOM.setURL("https://app.example.test/onboarding");
+      await clickButton(container, "Get Pro");
+      await flush();
+      const first = createSubscriptionCheckout.mock.calls[0]![0];
+      const success = new URL(String(first.successUrl));
+      expect(success.pathname).toBe("/workspaces/personal-workspace/agents/setup");
+      expect(success.searchParams.get("template")).toBe("optimizer");
+      // The app confirms the plan from these keys on whatever page it returns to.
+      expect(success.searchParams.get("checkoutReturn")).toBe("success");
+      expect(success.searchParams.get("checkoutAccount")).toBe("organization-a");
+      expect(success.searchParams.get("checkoutPlan")).toBe("pro");
+      // Cancelled: the same setup, as Skip for now opens it (onboarding won't show
+      // again once the organization exists), with no return keys or model.
+      expect(String(first.cancelUrl)).toBe(
+        "https://app.example.test/workspaces/personal-workspace/agents/setup?template=optimizer",
+      );
+      // The setup chat starts on the credits model the plan pays for, as New session would.
+      expect(success.searchParams.get("model")).toBe("gpt-6-luna");
+      expect(success.searchParams.get("effort")).toBe("xhigh");
+      expect(success.searchParams.has("modelSource")).toBe(false);
+      // Another job picked after Back is another checkout: never the old return.
+      await rerender(setupPath("pr-reviewer"));
+      await clickButton(container, "Get Pro");
+      await flush();
+      const second = createSubscriptionCheckout.mock.calls[1]![0];
+      expect(new URL(String(second.successUrl)).searchParams.get("template")).toBe("pr-reviewer");
+      expect(new URL(String(second.cancelUrl)).searchParams.get("template")).toBe("pr-reviewer");
+      expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
+      // Skipped: New session, as before.
+      await rerender(undefined);
+      await clickButton(container, "Get Pro");
+      await flush();
+      const skipped = createSubscriptionCheckout.mock.calls[2]![0];
+      expect(new URL(String(skipped.successUrl)).pathname).toBe(
+        "/workspaces/personal-workspace/sessions",
+      );
+      expect(String(skipped.cancelUrl)).toBe("https://app.example.test/onboarding");
+      expect(skipped.idempotencyKey).not.toBe(first.idempotencyKey);
+    } finally {
+      await unmount();
+    }
+  });
+
+  test("with a first agent picked, a credit purchase returns to its guided setup", async () => {
+    const createBillingCheckout = mock(async (_request: Record<string, unknown>) => {
+      throw new Error("Stripe is unavailable in this test");
+    });
+    const { container, rerender, unmount } = await renderChoice(
+      {
+        getBillingSubscriptionPlans: mock(async () => {
+          throw Object.assign(new Error("subscription plans are not enabled"), { status: 404 });
+        }),
+        createBillingCheckout,
+        getWorkspaceModelCatalog: mock(async () => ({ models: [] })),
+      },
+      "/workspaces/personal-workspace/agents/setup?template=incident-responder",
+    );
+    try {
+      const page = window as unknown as { happyDOM: { setURL(url: string): void } };
+      page.happyDOM.setURL("https://app.example.test/onboarding");
+      const buy = () =>
+        act(async () =>
+          Array.from(container.querySelectorAll("button"))
+            .find((button) => button.textContent?.includes("in credits"))!
+            .click(),
+        );
+      await buy();
+      await flush();
+      const request = createBillingCheckout.mock.calls[0]![0];
+      expect(request).toMatchObject({ accountId: "organization-a", amountUsd: 25 });
+      const success = String(request.successUrl);
+      expect(success).toStartWith(
+        "https://app.example.test/workspaces/personal-workspace/agents/setup?template=incident-responder&checkoutReturn=success&checkoutAccount=organization-a",
+      );
+      // No credits model in this catalog: the setup chat keeps its own choice.
+      expect(new URL(success).searchParams.has("model")).toBe(false);
+      // Stripe fills in the session; the app confirms the credits from it.
+      expect(success).toEndWith("&checkoutSession={CHECKOUT_SESSION_ID}");
+      expect(String(request.cancelUrl)).toBe(
+        "https://app.example.test/workspaces/personal-workspace/agents/setup?template=incident-responder",
+      );
+      // Skipped: New session with the credits model, as before.
+      await rerender(undefined);
+      await buy();
+      await flush();
+      expect(String(createBillingCheckout.mock.calls[1]![0].successUrl)).toStartWith(
+        "https://app.example.test/workspaces/personal-workspace/sessions",
+      );
+      expect(String(createBillingCheckout.mock.calls[1]![0].cancelUrl)).toBe(
+        "https://app.example.test/onboarding",
+      );
+    } finally {
+      await unmount();
+    }
+  });
 
   test("Pro is the primary action with its price and what it includes; top-up is not prompted", async () => {
     const getBillingSubscriptionPlans = mock(async () => catalog);

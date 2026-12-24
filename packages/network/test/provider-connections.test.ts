@@ -5,11 +5,13 @@ import http2 from "node:http2";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import tls from "node:tls";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 
 import {
+  HTTP2_CONNECTION_LOST_CODES,
   configureModelProviderConnections,
   createModelProviderConnectionPool,
   modelProviderFetch,
@@ -620,4 +622,182 @@ test("reconfiguring with the same settings keeps the process-wide warm connectio
   } finally {
     configureModelProviderConnections({});
   }
+});
+
+// node:http2 cannot send every frame a provider can (an error GOAWAY while the
+// socket stays up, a refused stream), so these tests write the frames.
+function http2Frame(type: number, flags: number, streamId: number, payload = Buffer.alloc(0)) {
+  const header = Buffer.alloc(9);
+  header.writeUIntBE(payload.length, 0, 3);
+  header[3] = type;
+  header[4] = flags;
+  header.writeUInt32BE(streamId, 5);
+  return Buffer.concat([header, payload]);
+}
+function uint32(...values: number[]) {
+  const buffer = Buffer.alloc(4 * values.length);
+  values.forEach((value, index) => buffer.writeUInt32BE(value, 4 * index));
+  return buffer;
+}
+const NO_ERROR = 0;
+const INTERNAL_ERROR = 2;
+const REFUSED_STREAM = 7;
+const CANCEL = 8;
+const resetStream = (id: number, code: number) => http2Frame(3, 0, id, uint32(code));
+const goAway = (lastId: number, code: number) => http2Frame(7, 0, 0, uint32(lastId, code));
+/** `:status: 200`, from the HPACK static table. */
+const okHeaders = (id: number) => http2Frame(1, 4, id, Buffer.from([0x88]));
+const bodyData = (id: number, text: string, end: boolean) =>
+  http2Frame(0, end ? 1 : 0, id, Buffer.from(text));
+
+/** A TLS server that hands each complete HTTP/2 request to `onRequest`. */
+async function withFrameServer(
+  onRequest: (socket: tls.TLSSocket, streamId: number, requestNumber: number) => void,
+  run: (origin: string, state: { connections: number; requests: number }) => Promise<void>,
+) {
+  const state = { connections: 0, requests: 0 };
+  const sockets = new Set<tls.TLSSocket>();
+  const server = tls.createServer({ key, cert, ALPNProtocols: ["h2"] }, (socket) => {
+    state.connections += 1;
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => undefined);
+    socket.write(http2Frame(4, 0, 0));
+    let pending = Buffer.alloc(0);
+    let prefaceRead = false;
+    socket.on("data", (chunk: Buffer) => {
+      pending = Buffer.concat([pending, chunk]);
+      if (!prefaceRead) {
+        if (pending.length < 24) return;
+        pending = pending.subarray(24);
+        prefaceRead = true;
+      }
+      while (pending.length >= 9) {
+        const length = pending.readUIntBE(0, 3);
+        if (pending.length < 9 + length) return;
+        const type = pending[3]!;
+        const flags = pending[4]!;
+        const streamId = pending.readUInt32BE(5) & 0x7fffffff;
+        const payload = Buffer.from(pending.subarray(9, 9 + length));
+        pending = pending.subarray(9 + length);
+        if (type === 4 && !(flags & 1)) socket.write(http2Frame(4, 1, 0));
+        if (type === 6 && !(flags & 1)) socket.write(http2Frame(6, 1, 0, payload));
+        // The end of a request: HEADERS or DATA with END_STREAM.
+        if ((type === 0 || type === 1) && flags & 1) {
+          state.requests += 1;
+          onRequest(socket, streamId, state.requests);
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    await run(`https://localhost:${(server.address() as AddressInfo).port}`, state);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  }
+}
+
+async function until(condition: () => boolean) {
+  for (let wait = 0; wait < 200 && !condition(); wait += 1) await Bun.sleep(5);
+  expect(condition()).toBe(true);
+}
+
+/** The body text, or the code of the error that ended the call. */
+async function bodyOrCode(connections: ModelProviderConnectionPool, url: string) {
+  try {
+    return await (await connections.fetch(url, { method: "POST", body: "{}" })).text();
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    // Consumers recognize a lost call by this list, so it must match Bun.
+    expect(HTTP2_CONNECTION_LOST_CODES as readonly unknown[]).toContain(code);
+    return code;
+  }
+}
+
+for (const midResponse of [false, true]) {
+  const when = midResponse ? "midway through the response" : "before the response starts";
+
+  for (const [name, code] of [
+    ["NO_ERROR", NO_ERROR],
+    ["INTERNAL_ERROR", INTERNAL_ERROR],
+    ["CANCEL", CANCEL],
+  ] as const) {
+    test(`a stream reset with ${name} ${when} ends that call once and spares its sibling`, async () => {
+      let first = 0;
+      await withFrameServer(
+        (socket, id, request) => {
+          if (request === 1) {
+            first = id;
+            return;
+          }
+          if (midResponse) socket.write(okHeaders(first));
+          if (midResponse) socket.write(bodyData(first, "partial", false));
+          setTimeout(() => {
+            socket.write(resetStream(first, code));
+            socket.write(Buffer.concat([okHeaders(id), bodyData(id, "whole", true)]));
+          }, 20);
+        },
+        async (origin, state) => {
+          await withPool({ keepWarmIntervalMs: 0 }, async (connections) => {
+            const reset = bodyOrCode(connections, `${origin}/reset`);
+            await until(() => state.requests === 1);
+            const sibling = bodyOrCode(connections, `${origin}/sibling`);
+            expect(await Promise.all([reset, sibling])).toEqual(["HTTP2StreamReset", "whole"]);
+            // The provider may have processed it, so the transport never resends.
+            expect(state).toEqual({ connections: 1, requests: 2 });
+          });
+        },
+      );
+    });
+  }
+
+  test(`an error GOAWAY ${when} ends every call on the connection, each sent once`, async () => {
+    const open: number[] = [];
+    await withFrameServer(
+      (socket, id) => {
+        open.push(id);
+        if (open.length < 2) return;
+        if (midResponse) {
+          for (const stream of open) {
+            socket.write(Buffer.concat([okHeaders(stream), bodyData(stream, "partial", false)]));
+          }
+        }
+        setTimeout(() => socket.write(goAway(id, INTERNAL_ERROR)), 20);
+      },
+      async (origin, state) => {
+        await withPool({ keepWarmIntervalMs: 0 }, async (connections) => {
+          const first = bodyOrCode(connections, `${origin}/a`);
+          await until(() => state.requests === 1);
+          const second = bodyOrCode(connections, `${origin}/b`);
+          expect(await Promise.all([first, second])).toEqual(["HTTP2GoAway", "HTTP2GoAway"]);
+          expect(state).toEqual({ connections: 1, requests: 2 });
+        });
+      },
+    );
+  });
+}
+
+test("a stream refused before the response is resent by the runtime, one refused midway is not", async () => {
+  await withFrameServer(
+    (socket, id, request) => {
+      if (request === 1) {
+        socket.write(resetStream(id, REFUSED_STREAM));
+      } else if (request === 2) {
+        socket.write(Buffer.concat([okHeaders(id), bodyData(id, "resent", true)]));
+      } else {
+        socket.write(Buffer.concat([okHeaders(id), bodyData(id, "partial", false)]));
+        setTimeout(() => socket.write(resetStream(id, REFUSED_STREAM)), 20);
+      }
+    },
+    async (origin, state) => {
+      await withPool({ keepWarmIntervalMs: 0 }, async (connections) => {
+        expect(await bodyOrCode(connections, `${origin}/refused`)).toBe("resent");
+        expect(state.requests).toBe(2);
+        expect(await bodyOrCode(connections, `${origin}/midway`)).toBe("HTTP2RefusedStream");
+        expect(state.requests).toBe(3);
+      });
+    },
+  );
 });

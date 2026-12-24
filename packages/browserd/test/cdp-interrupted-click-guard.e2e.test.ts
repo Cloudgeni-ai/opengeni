@@ -6,7 +6,7 @@ import type { BrowserAction, BrowserActionCommand } from "@opengeni/contracts";
 import { BrowserInteractionController } from "@opengeni/interaction";
 import { AgentBrowserDriver, ManagedBrowserRunner } from "../src";
 import { CdpConnection } from "../src/cdp";
-import type { BrowserCdpConnection } from "../src/cdp-driver";
+import type { BrowserCdpConnection } from "../src/cdp-driver/types";
 
 // A click's hit-target guard must not outlive the click by much: once the
 // agent's click is over, the person's own clicks on the page go through.

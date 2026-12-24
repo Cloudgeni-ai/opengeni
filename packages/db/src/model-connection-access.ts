@@ -21,6 +21,7 @@ import {
 import {
   listSubscriptionCoreAdministeredWorkspaceIds,
   type SubscriptionCoreAccess,
+  type SubscriptionCoreAccessAudit,
 } from "./subscription-core/access";
 
 // The policy shape, its errors and the route scope are shared with the
@@ -57,21 +58,6 @@ export function connectionModelAllowed(
 ): boolean {
   // A model listed under any of its id forms is the same model.
   return allowedModels == null || modelIdListIncludes(allowedModels, modelId);
-}
-
-/**
- * Replace a default only when it is outside the assigned pool. An assigned
- * paused/unhealthy default remains explicit intent: rotation-off must wait,
- * not silently change the billed subscription. Allocation checks health later.
- */
-export function assignedConnectionDefault(
-  preferred: string | null,
-  accounts: readonly { id: string; status: string; allocatorEnabled: boolean }[],
-): string | null {
-  return accounts.some((account) => account.id === preferred)
-    ? preferred
-    : (accounts.find((account) => account.status === "active" && account.allocatorEnabled)?.id ??
-        null);
 }
 
 function relation(target: ModelConnectionTarget): { table: SQLWrapper; condition: SQL } {
@@ -187,10 +173,11 @@ export async function updateSubscriptionCoreProviderModelConnectionAccess(
   db: Database,
   target: ModelConnectionTarget,
   policy: ModelConnectionAccess,
+  options: SubscriptionCoreAccessAudit = {},
 ): Promise<ModelConnectionAccess | null> {
   const provider = subscriptionCoreProviderOfKind(target.kind);
   if (!provider) throw new Error("This connection kind is not written to the core");
-  return await updateSubscriptionCoreModelConnectionAccess(db, provider, target, policy);
+  return await updateSubscriptionCoreModelConnectionAccess(db, provider, target, policy, options);
 }
 
 /**
@@ -201,10 +188,11 @@ export async function updateSubscriptionCoreProviderModelConnectionAccess(
 export async function removeSubscriptionCoreProviderModelConnectionFromWorkspace(
   db: Database,
   target: ModelConnectionTarget & { workspaceId: string },
+  options: SubscriptionCoreAccessAudit = {},
 ): Promise<true | null> {
   const provider = subscriptionCoreProviderOfKind(target.kind);
   if (!provider) throw new Error("This connection kind is not written to the core");
-  return await removeSubscriptionCoreModelConnectionFromWorkspace(db, provider, target);
+  return await removeSubscriptionCoreModelConnectionFromWorkspace(db, provider, target, options);
 }
 
 /**
@@ -244,12 +232,13 @@ export async function updateSubscriptionCoreCodexModelConnectionAccess(
   db: Database,
   target: ModelConnectionTarget,
   policy: ModelConnectionAccess,
+  options: SubscriptionCoreAccessAudit = {},
 ): Promise<ModelConnectionAccess | null> {
   if (target.kind !== "codex") throw new Error("Only Codex connections are written to the core");
-  return await updateSubscriptionCoreProviderModelConnectionAccess(db, target, policy);
+  return await updateSubscriptionCoreProviderModelConnectionAccess(db, target, policy, options);
 }
 
-export async function updateModelConnectionAccess(
+export async function writeModelConnectionAccess(
   db: Database,
   target: ModelConnectionTarget,
   policy: ModelConnectionAccess,

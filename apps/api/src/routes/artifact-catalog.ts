@@ -59,7 +59,7 @@ import {
   isInvisibleListCandidate,
   type EditableArtifactRouteDependencies,
 } from "./editable-artifacts";
-import { fileAuthoritySubjectIdForGrant } from "./files";
+import { fileAuthoritySubjectIdForGrant } from "../file-authority";
 import { parseRequestQuery, requestValidationError } from "../http/request-body";
 
 type Dependencies = ApiRouteDeps & EditableArtifactRouteDependencies;
@@ -362,7 +362,7 @@ export function registerArtifactCatalogRoutes(app: Hono, deps: Dependencies): vo
       // Sites and documents list the workspace's and this person's own Only me ones.
       const siteViewer = kinds.some((kind) => kind === "site" || editableKinds.has(kind))
         ? await siteViewerForGrant(deps.db, grant)
-        : { subjectId: null };
+        : { privateSubject: null };
       for (let batch = 0; batch < MAX_BATCHES; batch++) {
         const candidates = await listArtifactCatalogCandidates(
           deps.db,

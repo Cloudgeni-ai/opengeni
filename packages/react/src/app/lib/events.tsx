@@ -85,6 +85,8 @@ export type SessionFailureSummary = {
   recordedDetail?: string | null | undefined;
   /** Recorded failure code, when the worker classified the failure. */
   failureCode?: string | null | undefined;
+  /** Who owns the failure (`customer_provider`, `platform`, ...), when the worker recorded it. */
+  failureOrigin?: string | null | undefined;
   /** Closed exhausted-provider-quota marker (`daily`, `monthly`, `credits`, `quota`). */
   quotaScope?: string | null | undefined;
   /** Spent automatic same-turn recovery: the affected model/provider and condition. */
@@ -95,6 +97,7 @@ export type SessionFailureSummary = {
 function recordedFailureFacts(payload: Record<string, unknown>): {
   recordedDetail?: string | undefined;
   failureCode?: string | undefined;
+  failureOrigin?: string | undefined;
   quotaScope?: string | undefined;
   providerRecovery?: ProviderRecoveryFacts | undefined;
 } {
@@ -107,6 +110,7 @@ function recordedFailureFacts(payload: Record<string, unknown>): {
     (part, index): part is string => part !== null && parts.indexOf(part) === index,
   );
   const code = text("code")?.trim();
+  const failureOrigin = text("failureOrigin")?.trim();
   const quotaScope = text("quotaScope")?.trim();
   const providerRecovery =
     payload.recoveryExhausted === true ? parseProviderRecovery(payload) : null;
@@ -114,6 +118,7 @@ function recordedFailureFacts(payload: Record<string, unknown>): {
     ...(providerRecovery ? { providerRecovery } : {}),
     ...(recorded.length > 0 ? { recordedDetail: recorded.join("\n") } : {}),
     ...(code ? { failureCode: code } : {}),
+    ...(failureOrigin ? { failureOrigin } : {}),
     ...(quotaScope ? { quotaScope } : {}),
   };
 }
@@ -260,42 +265,6 @@ function sandboxFailureFacts(
 function failureRecoveryStreak(payload: Record<string, unknown>): number | null {
   const value = payload.providerRecoveryCount;
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
-
-export function reasoningSummaryText(payload: unknown): string {
-  if (!payload || typeof payload !== "object") {
-    return "";
-  }
-  const directText = (payload as { text?: unknown }).text;
-  if (typeof directText === "string") {
-    return directText;
-  }
-  const item = (payload as { item?: unknown }).item;
-  const rawItem =
-    item && typeof item === "object" ? (item as { rawItem?: unknown }).rawItem : undefined;
-  const content =
-    rawItem && typeof rawItem === "object" ? (rawItem as { content?: unknown }).content : undefined;
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  return content
-    .map((part) =>
-      part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
-        ? (part as { text: string }).text
-        : "",
-    )
-    .filter(Boolean)
-    .join("");
-}
-
-export function failurePayloadMessage(payload: Record<string, unknown>): string | undefined {
-  if (typeof payload.error === "string" && payload.error.trim().length > 0) {
-    return payload.error;
-  }
-  if (typeof payload.message === "string" && payload.message.trim().length > 0) {
-    return payload.message;
-  }
-  return undefined;
 }
 
 // Human labels for NAMED sandbox operations (the op `name` on a

@@ -31,7 +31,19 @@ import {
   recordOrchestratorCutoverMarker,
   recordOrchestratorTemporalEngineSeen,
 } from "@opengeni/orchestrator";
-import { bootstrapWorkspace, createSession } from "@opengeni/db";
+import {
+  appendSessionEvents,
+  applySessionTurnSettlement,
+  bootstrapWorkspace,
+  claimSessionWorkForAttempt,
+  createSession,
+  failSessionWorkBeforeAttemptClaim,
+  initializeSessionStartAtomically,
+  peekSessionWork,
+  steerAgentSessionInTransaction,
+  submitHumanPromptInTransaction,
+  withWorkspaceSubjectSessionActivityRls,
+} from "@opengeni/db";
 import { ApplicationFailure } from "@temporalio/activity";
 import { waitFor } from "@opengeni/testing/process";
 import { rawRows } from "../../packages/db/src/database";
@@ -2522,6 +2534,190 @@ describe("Postgres orchestrator", () => {
           db,
           sql`delete from orchestrator_turn_dispatches where session_id = ${sessionId}::uuid returning id`,
         );
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a person's message runs in a failed chat whose Agent Steer is held, without repeated claims",
+    async () => {
+      const { db } = database;
+      const externalId = crypto.randomUUID();
+      const subjectId = `user:${externalId}`;
+      const access = await bootstrapWorkspace(db, {
+        accountExternalSource: "held-steer",
+        accountExternalId: externalId,
+        accountName: "Held Steer",
+        workspaceExternalSource: "held-steer",
+        workspaceExternalId: externalId,
+        workspaceName: "Held Steer",
+        subjectId,
+      });
+      const grant = access.workspaceGrants[0]!;
+      const { accountId } = grant;
+      const workspaceId = grant.workspaceId!;
+      const openChat = async () => {
+        const { id: sessionId } = await createSession(db, {
+          accountId,
+          workspaceId,
+          initialMessage: "Start",
+          createdBy: { kind: "subject", subjectId },
+          resources: [],
+          metadata: {},
+          model: "default-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          sandboxBackend: "none",
+        });
+        await initializeSessionStartAtomically(db, {
+          accountId,
+          workspaceId,
+          sessionId,
+          clientEventId: `initial:${sessionId}`,
+          reasoningEffortFallback: "medium",
+          createdEventPayload: {},
+          goal: null,
+        });
+        return sessionId;
+      };
+      const claim = async (sessionId: string, attemptId: string) => {
+        const claimed = await claimSessionWorkForAttempt(db, workspaceId, {
+          sessionId,
+          workflowId: `session-${sessionId}`,
+          workflowRunId: crypto.randomUUID(),
+          attemptId,
+          dispatchId: crypto.randomUUID(),
+          trigger: { kind: "next" },
+        });
+        if (claimed.action === "claimed")
+          await appendSessionEvents(db, workspaceId, sessionId, [
+            { type: "turn.started", turnId: claimed.turn.id, payload: {} },
+          ]);
+        return claimed;
+      };
+      const finish = async (
+        sessionId: string,
+        attemptId: string,
+        turn: { id: string; triggerEventId: string },
+      ) =>
+        await applySessionTurnSettlement(db, workspaceId, {
+          sessionId,
+          turnId: turn.id,
+          triggerEventId: turn.triggerEventId,
+          attemptId,
+          turnStatus: "completed",
+          sessionStatus: "idle",
+          activeTurnId: null,
+          events: [{ type: "turn.completed", payload: { output: "Done" } }],
+        });
+      type Transaction = Parameters<typeof submitHumanPromptInTransaction>[0];
+      const transaction = async <T>(run: (tx: Transaction) => Promise<T>): Promise<T> =>
+        await withWorkspaceSubjectSessionActivityRls(db, workspaceId, subjectId, (scoped) =>
+          scoped.transaction((tx) => run(tx as unknown as Transaction)),
+        );
+
+      // The chat rests, an agent Steers it, and a refusal that names no update
+      // fails it: the Steer is held until a person writes.
+      const sessionId = await openChat();
+      const firstAttempt = crypto.randomUUID();
+      const first = await claim(sessionId, firstAttempt);
+      if (first.action !== "claimed") throw new Error("The first message was not claimed");
+      await finish(sessionId, firstAttempt, first.turn);
+      const callerSessionId = await openChat();
+      const callerAttempt = crypto.randomUUID();
+      const caller = await claim(callerSessionId, callerAttempt);
+      if (caller.action !== "claimed") throw new Error("The calling agent has no turn");
+      await transaction((tx) =>
+        steerAgentSessionInTransaction(tx, {
+          accountId,
+          workspaceId,
+          targetSessionId: sessionId,
+          actor: {
+            type: "agent_attempt",
+            sessionId: callerSessionId,
+            turnId: caller.turn.id,
+            attemptId: callerAttempt,
+            executionGeneration: caller.turn.executionGeneration,
+          },
+          operationKey: crypto.randomUUID(),
+          instruction: "Go on",
+        }),
+      );
+      const workflowId = `session-${sessionId}`;
+      expect(
+        await failSessionWorkBeforeAttemptClaim(db, workspaceId, {
+          accountId,
+          sessionId,
+          workflowId,
+          trigger: { kind: "next" },
+          error: "Agent turn admission failed before attempt claim.",
+          admissionFailure: {
+            disposition: "permanent",
+            code: "claim_invariant",
+            errorClass: "TestFailure",
+          },
+        }),
+      ).toMatchObject({ action: "failed" });
+      const { turnId } = await transaction((tx) =>
+        submitHumanPromptInTransaction(tx, {
+          accountId,
+          workspaceId,
+          sessionId,
+          subjectId,
+          actor: { type: "human", subjectId },
+          personalConnectionDelegations: [],
+          operationKey: crypto.randomUUID(),
+          delivery: "send",
+          text: "Hello",
+          resources: [],
+          reasoningEffortFallback: "medium",
+          source: "user",
+        }),
+      );
+
+      const ran: string[] = [];
+      let claims = 0;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const worker = postgresTestWorker(database, taskQueue, {
+        peekSessionWork: async (input: { includeAdmissionFence?: boolean }) =>
+          // A chat that never rests would keep this loop running for good.
+          claims >= 20
+            ? { kind: "idle" }
+            : await peekSessionWork(
+                db,
+                workspaceId,
+                sessionId,
+                input.includeAdmissionFence,
+                accountId,
+              ),
+        markSessionIdle: async () => undefined,
+        settleSessionInterruptions: async () => ({ action: "continue" }),
+        failSessionAttempt: async () => ({ action: "failed" }),
+        runAgentTurn: async ({ attemptId }: { attemptId: string }) => {
+          claims += 1;
+          const claimed = await claim(sessionId, attemptId);
+          if (claimed.action !== "claimed") return { status: "unclaimed", reason: claimed.reason };
+          ran.push(claimed.turn.id);
+          await finish(sessionId, attemptId, claimed.turn);
+          return { status: "idle", turnId: claimed.turn.id, attemptId };
+        },
+      });
+      const run = worker.run();
+      try {
+        const handle = await postgresSessionClient(db).workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [{ accountId, workspaceId, sessionId }],
+        });
+        await handle.result();
+        // The person's message, then the Steer that waited: one claim each.
+        expect(ran).toHaveLength(2);
+        expect(ran[0]).toBe(turnId);
+        expect(claims).toBe(2);
+      } finally {
+        worker.shutdown();
+        await run;
       }
     },
     testTimeoutMs,

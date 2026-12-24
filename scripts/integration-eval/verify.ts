@@ -597,10 +597,6 @@ const VERIFIERS: Record<string, Verifier> = {
   },
 };
 
-export function verifierNames(): string[] {
-  return Object.keys(VERIFIERS);
-}
-
 export async function verify(
   name: string | undefined,
   run: string,

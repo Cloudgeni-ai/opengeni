@@ -54,6 +54,7 @@ import type {
   ToolGatewaySiteSetupItem,
   ToolGatewaySiteSetupResponse,
 } from "@opengeni/sdk";
+import { guardConfirm } from "./confirm-guard";
 import {
   SITE_GATEWAY_HUMAN_PATH,
   SITE_HUMAN_CHECK_REQUIRED,
@@ -522,7 +523,6 @@ function createSyncOptIn() {
       const join = element("button", "Join");
       join.type = "button";
       join.className = "og-sync-join";
-      join.disabled = review.blocked !== null;
       actions.append(cancel, join);
       dialog.append(note, actions);
       overlay.append(dialog);
@@ -538,6 +538,7 @@ function createSyncOptIn() {
       overlay.addEventListener("keydown", (event) => {
         if (event.key === "Escape") done(false);
       });
+      guardConfirm({ overlay, confirm: join, blocked: review.blocked !== null });
       join.addEventListener("click", () => {
         join.disabled = true;
         cancel.disabled = true;
@@ -556,7 +557,7 @@ function createSyncOptIn() {
         );
       });
       document.body.append(overlay);
-      (join.disabled ? cancel : join).focus();
+      cancel.focus();
     });
   const confirm = async (syncId: string, signal: AbortSignal): Promise<boolean> => {
     const review = await timedTool<AppSyncOptInReview>("sync-review", { syncId }, signal);

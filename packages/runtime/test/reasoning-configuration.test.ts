@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { expect, test } from "bun:test";
 import OpenAI from "openai";
 import { OpenAIResponsesModel } from "@openai/agents";
@@ -59,7 +60,9 @@ test("the real SDK sends only configuration_update protocol fields", async () =>
 });
 test("replay retains the original update position and suppresses updates for unsupported providers", () => {
   const history = [update, user, { type: "message", role: "assistant", content: "OK" }];
-  expect(sanitizeHistoryItemsForModel(history)).toEqual(history);
+  expect(
+    sanitizeHistoryItemsForModel(history, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+  ).toEqual(history);
   const wireHistory = projectReasoningConfigurations(history, true);
   expect(wireHistory[0]).toEqual({ type: "unknown", providerData: update.providerData });
   expect(wireHistory.slice(1)).toEqual(history.slice(1));

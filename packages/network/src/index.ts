@@ -10,6 +10,7 @@ import { AsyncResource } from "node:async_hooks";
 import { lookup as nodeLookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { isIP } from "node:net";
+import { trackConnectingSockets } from "./connecting-sockets";
 
 export * from "./json-base64";
 export * from "./mcp-oauth-discovery";
@@ -92,6 +93,14 @@ export type PinnedFetchOptions = {
   dnsRetryDelaysMs?: readonly number[];
   /** See {@link ResolvePinnedDestinationOptions.signal}. */
   signal?: AbortSignal | null;
+  /**
+   * Keep the connection open for the next request instead of closing it, for
+   * a caller that reads from one server again and again. Only GET and HEAD
+   * requests use it: they may be sent again when the server closed a kept
+   * connection meanwhile. Every request still resolves and checks its
+   * destination, and reuses only a connection to those same addresses.
+   */
+  reuseConnections?: boolean;
 };
 
 /**
@@ -112,6 +121,10 @@ export type LocalhostReroute = {
 };
 
 const DISPATCHER_CLOSE_TIMEOUT_MS = 100;
+/** How long a connection kept for reuse stays open unused. */
+export const REUSED_CONNECTION_IDLE_MS = 30_000;
+/** Connections kept open and unused per server; more are closed as usual. */
+const REUSED_CONNECTIONS_PER_SERVER = 16;
 
 export const OAUTH_MAX_RESPONSE_BYTES = 1024 * 1024;
 
@@ -891,19 +904,59 @@ export async function pinnedFetch(
   options: PinnedFetchOptions = {},
 ): Promise<Response> {
   const rawUrl = input instanceof Request ? input.url : input;
+  const signal = options.signal ?? init?.signal ?? (input instanceof Request ? input.signal : null);
   const destination = await resolvePinnedDestination(rawUrl, settings, {
     ...options,
-    signal: options.signal ?? init?.signal ?? (input instanceof Request ? input.signal : null),
+    signal,
   });
   const fetchImpl = options.fetchImpl ?? pinnedRequestFetch;
+  const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+  const reuseKey =
+    options.reuseConnections &&
+    !options.agentFactory &&
+    !destination.localhostReroute &&
+    (method === "GET" || method === "HEAD")
+      ? reusedConnectionKey(destination)
+      : null;
   const send = async (
     request: string | URL | Request,
     addresses: readonly DnsAddress[],
     dialPinnedAddress: boolean,
     body?: BodyInit,
   ): Promise<[Response, DispatcherLifecycle]> => {
-    const dispatcher =
-      options.agentFactory?.(addresses) ?? createPinnedAgent(addresses, dialPinnedAddress);
+    signal?.throwIfAborted();
+    if (reuseKey === null) {
+      return dispatch(
+        options.agentFactory?.(addresses) ?? createPinnedAgent(addresses, dialPinnedAddress),
+        request,
+        body,
+      );
+    }
+    const kept = takeIdleDispatcher(reuseKey);
+    if (kept) {
+      try {
+        return await dispatch(kept, request, body);
+      } catch (error) {
+        if (signal?.aborted || !isClosedConnectionFailure(error)) throw error;
+        // The server closed the kept connection: read again over a new one.
+      }
+    }
+    return dispatch(reusedDispatcher(reuseKey, addresses), request, body);
+  };
+  const dispatch = async (
+    dispatcher: DispatcherLifecycle,
+    request: string | URL | Request,
+    body?: BodyInit,
+  ): Promise<[Response, DispatcherLifecycle]> => {
+    // Undici's request() acts on an abort only once its socket has connected,
+    // so a connect that hangs (an unreachable host) would outlive the abort
+    // until undici's own connect timeout. This one-shot dispatcher is ours:
+    // destroying it ends the connect, and the request fails with the reason.
+    let abandoned: Promise<void> | undefined;
+    const abandon = () => {
+      abandoned = destroyDispatcher(dispatcher, signal?.reason);
+    };
+    signal?.addEventListener("abort", abandon, { once: true });
     try {
       const response = await fetchImpl(request, {
         ...init,
@@ -913,8 +966,18 @@ export async function pinnedFetch(
       } as RequestInit & { dispatcher: DispatcherLifecycle });
       return [response, dispatcher];
     } catch (error) {
+      if (abandoned) {
+        await abandoned;
+        // The destroy surfaces as undici's own error; reject with the abort
+        // reason, as fetch does, whatever its type.
+        throw signal!.reason;
+      }
       await destroyDispatcher(dispatcher, error);
       throw error;
+    } finally {
+      // Once headers arrived the response body owns the dispatcher, and an
+      // abort reaches it through the request as before.
+      signal?.removeEventListener("abort", abandon);
     }
   };
   const [response, dispatcher] = await sendPinned(
@@ -1074,17 +1137,21 @@ export const isPrivateAddress = isNonPublicAddress;
 function createPinnedAgent(
   addresses: readonly DnsAddress[],
   dialPinnedAddress = false,
+  keepAliveMs?: number,
 ): DispatcherLifecycle {
   const lookup = pinnedLookup(addresses);
-  const connector = dialPinnedAddress ? buildConnector({ lookup } as never) : undefined;
+  // The same connector undici builds from `{ lookup }` by default, tracked so
+  // that destroying this one-shot dispatcher also ends a connect in progress.
+  const connector = trackConnectingSockets(buildConnector({ lookup } as never) as never);
   const agent = new Agent({
-    connect: connector
-      ? (((options: Record<string, unknown>, callback: unknown) =>
-          connector(
-            { ...options, hostname: addresses[0]!.address } as never,
-            callback as never,
-          )) as never)
-      : { lookup },
+    // A kept agent serves one request at a time: the next one waits for the
+    // socket to finish the last response instead of opening another.
+    ...(keepAliveMs === undefined ? {} : { keepAliveTimeout: keepAliveMs, connections: 1 }),
+    connect: ((options: Record<string, unknown>, callback: never) =>
+      connector.connect(
+        dialPinnedAddress ? { ...options, hostname: addresses[0]!.address } : options,
+        callback,
+      )) as never,
   });
   return {
     dispatcher: agent,
@@ -1092,9 +1159,67 @@ function createPinnedAgent(
       await agent.close();
     },
     destroy: async (error) => {
+      connector.abandon(
+        error instanceof Error ? error : new Error("The pinned request was abandoned"),
+      );
       await agent.destroy(error instanceof Error ? error : null);
     },
   };
+}
+
+/**
+ * Open connections waiting for the next request, per server and vetted
+ * addresses. A request takes one for itself, so an abort or a failure ends
+ * its own connection only, and gives it back after a complete response.
+ */
+const idleDispatchers = new Map<
+  string,
+  { dispatcher: DispatcherLifecycle; expiry: ReturnType<typeof setTimeout> }[]
+>();
+
+function reusedConnectionKey(destination: PinnedDestination): string {
+  const addresses = destination.addresses.map((entry) => entry.address).sort();
+  return `${destination.url.origin} ${addresses.join(" ")}`;
+}
+
+function takeIdleDispatcher(key: string): DispatcherLifecycle | undefined {
+  const idle = idleDispatchers.get(key);
+  const entry = idle?.pop();
+  if (idle?.length === 0) idleDispatchers.delete(key);
+  if (entry) clearTimeout(entry.expiry);
+  return entry?.dispatcher;
+}
+
+/** A pinned agent whose close, after a complete response, keeps it for the next request. */
+function reusedDispatcher(key: string, addresses: readonly DnsAddress[]): DispatcherLifecycle {
+  const agent = createPinnedAgent(addresses, false, REUSED_CONNECTION_IDLE_MS);
+  const dispatcher: DispatcherLifecycle = {
+    ...agent,
+    close: async () => {
+      const idle = idleDispatchers.get(key) ?? [];
+      if (idle.length >= REUSED_CONNECTIONS_PER_SERVER) return agent.close();
+      // The timer must not hold on to the caller's async context.
+      const expiry = outsideCallerContext(() =>
+        setTimeout(() => {
+          const rest = (idleDispatchers.get(key) ?? []).filter((entry) => entry.expiry !== expiry);
+          if (rest.length > 0) idleDispatchers.set(key, rest);
+          else idleDispatchers.delete(key);
+          void closeDispatcher(agent, DISPATCHER_CLOSE_TIMEOUT_MS);
+        }, REUSED_CONNECTION_IDLE_MS),
+      );
+      expiry.unref?.();
+      idleDispatchers.set(key, [...idle, { dispatcher, expiry }]);
+    },
+  };
+  return dispatcher;
+}
+
+const CLOSED_CONNECTION_CODES = new Set(["UND_ERR_SOCKET", "ECONNRESET", "EPIPE"]);
+
+/** Whether a kept connection turned out to be closed by the server. */
+function isClosedConnectionFailure(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && CLOSED_CONNECTION_CODES.has(code);
 }
 
 /** A DNS lookup that answers only with the pinned addresses. */

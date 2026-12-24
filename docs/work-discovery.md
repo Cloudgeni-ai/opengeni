@@ -20,11 +20,11 @@ Canonical implementation:
 - persistence, exact-attempt mutation, and lifecycle settlement:
   `packages/db/src/work-claims.ts`, `packages/db/src/work-claims-schema.ts`, and
   the work-claim migrations in `packages/db/drizzle/`;
-- permission-first discovery query: `packages/db/src/index.ts`;
+- permission-first discovery query: `packages/db/src/sessions/discovery.ts`;
 - first-party MCP and HTTP topology surfaces: `apps/api/src/mcp/server.ts` and
   `apps/api/src/routes/sessions.ts`;
 - client surface: `OpenGeniClient.listAgentTopology` in
-  `packages/sdk/src/client.ts`.
+  `packages/sdk/src/client/sessions.ts`.
 
 The stock web app no longer renders these advisories: its Agents page (the only
 human presentation) was retired, and the topology API and the presentation
