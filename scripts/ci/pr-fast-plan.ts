@@ -459,10 +459,10 @@ export const PR_SOURCE_TREE_TESTS: readonly { test: string; areas: readonly stri
   ...sourceTreeTests(
     [
       "packages/db/src/",
-      "apps/api/src/http/",
-      "apps/api/src/mcp/",
-      "apps/worker/src/activities/agent-turn/",
-      "apps/worker/src/activities/sandbox-lease/",
+      "packages/observability/src/",
+      "packages/storage/src/",
+      "apps/api/src/",
+      "apps/worker/src/activities/",
       "packages/runtime/src/compaction/",
       "packages/runtime/src/sandbox/selfhosted/",
     ],
