@@ -308,6 +308,69 @@ test("a custom diff command without headers does not add its lines to another fi
   }
 }, 60_000);
 
+test("a small file keeps its lines after a large one shown by a custom diff command", async () => {
+  const files = (content: string) => [
+    ...Array.from({ length: 110 }, (_, index) => ({
+      path: `a${String(index).padStart(3, "0")}.txt`,
+      content: `${content} ${index}\n`,
+    })),
+    { path: "k.txt", content: lines(5_000, content) },
+    { path: "l.lock", content: `${content} lock\n` },
+    { path: "m.txt", content: `${content} last\n` },
+  ];
+  const repo = repository(files("old"), files("new"));
+  writeFileSync(join(repo, ".git/info/attributes"), "*.lock diff=lock\n");
+  const script = join(temporary("bin"), "diff");
+  writeFileSync(script, '#!/bin/sh\ndiff -u "$2" "$5"\nexit 0\n');
+  chmodSync(script, 0o755);
+  Bun.spawnSync(["git", "config", "diff.lock.command", script], { cwd: repo });
+  const shown = (await viewer(repo).show({ maxBytesPerFile: 5_000 })).files.slice(-3);
+  const texts = shown.map((file) =>
+    file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.text)),
+  );
+  expect(shown.map((file) => file.truncated)).toEqual([true, false, false]);
+  expect(texts).toEqual([[], ["old lock", "new lock"], ["old last", "new last"]]);
+}, 60_000);
+
+test("a submodule does not get the lines of a file that became a symlink", async () => {
+  const repo = repository([{ path: "z-link", content: "was a file\n" }]);
+  const run = (args: string[]) =>
+    Bun.spawnSync(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", ...args], {
+      cwd: repo,
+    })
+      .stdout.toString()
+      .trim();
+  const target = join(temporary("target"), "target");
+  writeFileSync(target, "target");
+  const blob = run(["hash-object", "-w", target]);
+  run(["read-tree", "HEAD"]);
+  run(["update-index", "--add", "--cacheinfo", `160000,${run(["rev-parse", "HEAD"])},module`]);
+  run(["update-index", "--cacheinfo", `120000,${blob},z-link`]);
+  run(["update-ref", "HEAD", run(["commit-tree", run(["write-tree"]), "-p", "HEAD", "-m", "x"])]);
+  run(["config", "diff.submodule", "log"]);
+  const [module, link] = (await viewer(repo).show()).files;
+  expect(module).toMatchObject({ path: "module", hunks: [] });
+  expect(link!.path).toBe("z-link");
+  expect(link!.hunks.flatMap((hunk) => hunk.lines.map((line) => line.text))).toEqual(
+    expect.arrayContaining(["was a file", "target"]),
+  );
+});
+
+test("a stopped Git leaves none of its temporary files", async () => {
+  const bin = temporary("bin");
+  const script = join(bin, "diff");
+  writeFileSync(script, `#!/bin/sh\ntouch '${bin}/started'\nsleep 600\n`);
+  chmodSync(script, 0o755);
+  const repo = repository([{ path: "a", content: "old\n" }], [{ path: "a", content: "new\n" }]);
+  Bun.spawnSync(["git", "config", "diff.external", script], { cwd: repo });
+  const { owner, show, spool } = viewer(repo);
+  const outcome = show().catch((error: unknown) => error);
+  while (!existsSync(join(bin, "started"))) await Bun.sleep(10);
+  owner.abort("closed");
+  expect(await outcome).toBeInstanceOf(TurnSandboxCommandCancelledError);
+  expect(readdirSync(spool)).toEqual([]);
+}, 20_000);
+
 test("a commit opens where child-exit signals are ignored", async () => {
   const result = Bun.spawnSync(
     [

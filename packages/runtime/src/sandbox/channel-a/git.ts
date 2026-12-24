@@ -66,6 +66,7 @@ import {
   matchSectionsToFiles,
   parseNameStatusZ,
   sectionWithinLimit,
+  sectionsAreInFileOrder,
   trackedFileDiff,
   wholeNulRecords,
 } from "./git-tracked-files";
@@ -392,7 +393,11 @@ export class ChannelAGit extends ChannelATransfers {
           : splitUnifiedPatchFiles(combinedPatch.bytes.toString("utf8"));
       if (combinedPatch.partialEnd) sections?.pop();
       const cut = combinedPatch.truncated || numstat.truncated;
-      if (sections && !cut && sections.length === stats.length) {
+      const paired =
+        sections &&
+        !cut &&
+        (limits ? sectionsAreInFileOrder(stats, sections) : sections.length === stats.length);
+      if (paired) {
         return stats.map((stat, index) =>
           trackedFileDiff(stat, sectionWithinLimit(sections[index] ?? "", req.maxBytesPerFile)),
         );

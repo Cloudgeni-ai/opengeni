@@ -34,6 +34,22 @@ export function sectionWithinLimit(section: string, maxBytes: number): string | 
   return Buffer.byteLength(section, "utf8") > maxBytes ? null : section;
 }
 
+/** The first line of a file's section, with Git's standard prefixes. */
+function sectionHeader(stat: NumstatEntry): string {
+  return `diff --git ${gitQuotedPath(`a/${stat.oldPath ?? stat.newPath}`)} ${gitQuotedPath(`b/${stat.newPath}`)}`;
+}
+
+/** Whether each file has exactly one section, in the same order. */
+export function sectionsAreInFileOrder(
+  stats: readonly NumstatEntry[],
+  sections: readonly string[],
+): boolean {
+  return (
+    sections.length === stats.length &&
+    stats.every((stat, index) => sections[index]!.startsWith(`${sectionHeader(stat)}\n`))
+  );
+}
+
 /** The files of a patch that may lack some of the listed files, found by their
  * header. Expects Git's standard `a/` and `b/` prefixes. Null means the file
  * must be read alone: the patch is complete, but has no lines for the file or
@@ -54,9 +70,9 @@ export function matchSectionsToFiles(input: {
     if (same) same.push(section);
     else byHeader.set(header, [section]);
   }
-  return input.stats.map((stat) => {
-    const header = `diff --git ${gitQuotedPath(`a/${stat.oldPath ?? stat.newPath}`)} ${gitQuotedPath(`b/${stat.newPath}`)}`;
-    const own = byHeader.get(header);
+  const ownSections = input.stats.map((stat) => byHeader.get(sectionHeader(stat)));
+  return input.stats.map((stat, index) => {
+    const own = ownSections[index];
     const status = input.statuses.get(stat.newPath) ?? "modified";
     if (!own) {
       if (input.patchCut) return trackedFileDiff(stat, null, status);
@@ -71,21 +87,34 @@ export function matchSectionsToFiles(input: {
       whole === null ? null : sectionWithinLimit(whole, input.maxBytesPerFile),
       status,
     );
-    if (file.truncated || file.isBinary || hasCountedLines(stat, own)) return file;
+    if (file.isBinary) return file;
+    if (file.truncated) {
+      // It may be over the limit only because the next file came without a header.
+      const nextIsMissing = index + 1 < input.stats.length && !ownSections[index + 1];
+      return nextIsMissing && !input.patchCut ? null : file;
+    }
+    // Sections are counted one at a time: joined, the second header would count
+    // as changed lines.
+    const hunks =
+      own.length === 1 ? file.hunks : own.flatMap((section) => parseUnifiedPatch(section).hunks);
+    if (hasCountedLines(stat, hunks)) return file;
     return input.patchCut ? trackedFileDiff(stat, null, status) : null;
   });
 }
 
-/** Whether the sections hold exactly the lines Git counted for the file. They hold
+/** Whether the hunks hold exactly the lines Git counted for the file. They hold
  * fewer when half of a type change was cut, and more when a custom diff command
  * printed the next file without a header. */
-function hasCountedLines(stat: NumstatEntry, sections: readonly string[]): boolean {
+function hasCountedLines(stat: NumstatEntry, hunks: readonly GitDiffHunk[]): boolean {
   let additions = 0;
   let deletions = 0;
-  // One at a time: joined, the second header would count as changed lines.
-  for (const hunk of sections.flatMap((section) => parseUnifiedPatch(section).hunks)) {
-    const added = hunk.lines.filter((line) => line.type === "add").length;
-    const deleted = hunk.lines.filter((line) => line.type === "del").length;
+  for (const hunk of hunks) {
+    let added = 0;
+    let deleted = 0;
+    for (const { type } of hunk.lines) {
+      if (type === "add") added += 1;
+      else if (type === "del") deleted += 1;
+    }
     const context = hunk.lines.length - added - deleted;
     if (context + added > hunk.newLines || context + deleted > hunk.oldLines) return false;
     additions += added;

@@ -80,6 +80,16 @@ const BOUNDED_PRODUCER = [
   "    try: os.stat(request['name'] + '.cancel', dir_fd=parent, follow_symlinks=False)",
   "    except FileNotFoundError: return False",
   "    return True",
+  // Asked first, so that Git can remove its own temporary files.
+  "def stop(child):",
+  "    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(number, signal.SIG_IGN)",
+  "    try:",
+  "        os.killpg(child.pid, signal.SIGTERM)",
+  "        until = time.monotonic() + 1",
+  "        while time.monotonic() < until: child.poll(); os.killpg(child.pid, 0); time.sleep(0.01)",
+  "        os.killpg(child.pid, signal.SIGKILL)",
+  "    except (ProcessLookupError, PermissionError): pass",
+  "    child.wait()",
   "def produce(output):",
   "    bounds = request['bounded']",
   "    deadline = time.monotonic() + bounds['seconds']",
@@ -118,10 +128,7 @@ const BOUNDED_PRODUCER = [
   "        running = False",
   "        return status, None if status or kept.finish() else 'size'",
   "    finally:",
-  "        if running and child is not None:",
-  "            try: os.killpg(child.pid, signal.SIGKILL)",
-  "            except (ProcessLookupError, PermissionError): pass",
-  "            child.wait()",
+  "        if running and child is not None: stop(child)",
   "        if watcher: os.kill(watcher, signal.SIGKILL); os.waitpid(watcher, 0)",
 ];
 
