@@ -84,10 +84,11 @@ untrusted bytes / agent commands / browser edits
   ceilings are independently probed alongside the hard deadline and output quota.
   Today that production isolation launcher is Linux-only (`bwrap` + `prlimit`)
   and fails closed on macOS and Windows.
-- The API reads an uploaded Office file in a separate process with no inherited
-  environment variables and with time, memory and output limits. That process keeps
-  a large file from slowing or stopping the API. It is not the sandbox above: it has
-  the API's own file and network access, so the package checks still apply first.
+- The API reads an uploaded Office file in a separate process with time, output and,
+  on Linux, memory limits. The process gets none of the API's environment variables
+  except `PATH` (and `SystemRoot` on Windows). It keeps a large file from slowing or
+  stopping the API. It is not the sandbox above: it has the API's own file and
+  network access, so the package checks still apply first.
 - Office libraries never receive paths or URLs from model content. They receive
   bounded owned bytes and write to owned buffers or pre-opened scratch handles.
 - Object-store identifiers and signed URLs are platform metadata, never artifact

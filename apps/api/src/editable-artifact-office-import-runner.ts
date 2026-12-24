@@ -30,7 +30,7 @@ export type PrepareOfficeImport = (
 
 /**
  * Imports an Office file in its own process, so a large file neither holds up
- * the API's other requests nor takes their memory. A host that can't start one
+ * the API's other requests nor takes their memory. A host known not to have one
  * (compiled, or bundled without the entrypoint) imports in this process.
  */
 export function officeImportPreparation(
@@ -38,7 +38,12 @@ export function officeImportPreparation(
   options: Readonly<{ limits?: Partial<IsolatedProcessLimits>; entry?: URL }> = {},
 ): PrepareOfficeImport {
   const entry = options.entry ?? defaultProcessUrl();
-  if (!canRun(entry)) return prepareArtifactOfficeImport;
+  if (!canRun(entry)) {
+    console.warn(
+      "[office-import] no separate import process on this host; a large Office file will hold up other requests while it is imported",
+    );
+    return prepareArtifactOfficeImport;
+  }
   return async ({ facade: _loadedAgainByTheProcess, bytes, signal, ...input }) => {
     const args: OfficeImportProcessArgs = { facade: pathToFileURL(facadeEntrypoint).href, input };
     const result = await runIsolatedProcess({

@@ -22,12 +22,16 @@ export function documentReadingBytes(
  */
 export const apiFileTurns = new FairTurns(1);
 
+/** The longest a file read or import that holds its request waits for that turn. */
+const REQUEST_WAIT_MS = 45_000;
+
 /** An API that includes the parser reads one file at a time, in turn with its imports. */
 export function apiDocumentParserOptions(): LiteParseOptions {
   return {
     oneAtATime: true,
     memory: {
       totalBytes: documentReadingBytes(),
+      waitMilliseconds: REQUEST_WAIT_MS,
       take: (_bytes, signal) =>
         new Promise((granted, refused) => {
           apiFileTurns
@@ -46,4 +50,4 @@ export const API_INDEXING_WAIT = {
 };
 
 /** An Office import holds its request too, and an import and its wait must end before that does. */
-export const API_IMPORT_WAIT = { milliseconds: 45_000, inLine: 50, inLinePerKey: 20 };
+export const API_IMPORT_WAIT = { milliseconds: REQUEST_WAIT_MS, inLine: 50, inLinePerKey: 20 };

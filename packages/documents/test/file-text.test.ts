@@ -91,6 +91,23 @@ describe("reading a file in its own process", () => {
     ).rejects.toThrow("cancelled");
   }, 60_000);
 
+  test("a read without its own wait stops waiting when its memory says so", async () => {
+    const memory: DocumentParserMemory = {
+      totalBytes: 2_048 * MIB,
+      waitMilliseconds: 50,
+      take: (_bytes, signal) =>
+        new Promise((_granted, refused) => {
+          signal?.addEventListener("abort", () => refused(signal.reason), { once: true });
+        }),
+    };
+    await expect(
+      new LiteParseDocumentParser({ memory }).parse(
+        pdf(["Text"]),
+        file("a.pdf", "application/pdf"),
+      ),
+    ).rejects.toBeInstanceOf(DocumentReadWaitingError);
+  }, 10_000);
+
   test("reads a file again with more memory only when it ran out of memory", async () => {
     const share = budget(1_408 * MIB);
     const limits: number[] = [];
