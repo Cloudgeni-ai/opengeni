@@ -9,9 +9,12 @@ import {
   getScheduledTask,
   getVisibleSessionTenancyVisibility,
   listPrivateScheduledTaskSummaries,
+  ownPrivateSubject,
   pausePrivateScheduledTask,
   scheduledTaskViewerSubject,
+  type AudienceSubjects,
   type Database,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { hasPermission } from "../access";
@@ -24,13 +27,13 @@ import {
 import { creationInitiatorForGrant } from "./sessions/initiator";
 
 /**
- * Who is reading schedules: the person (or the person an agent acts for),
- * whether they administer the workspace, and whether, as an admin, they see
- * that other people's Only me schedules exist. The organization can turn that
- * last part off; a deployment can require it.
+ * Who is reading schedules: the person (or the person an agent acts for) and
+ * whose Only me ones they see (null once an agent goes on after that person
+ * left), whether they administer the workspace, and whether, as an admin, they
+ * see that other people's Only me schedules exist. The organization can turn
+ * that last part off; a deployment can require it.
  */
-export type ScheduledTaskViewer = {
-  subjectId: string | null;
+export type ScheduledTaskViewer = AudienceSubjects & {
   admin: boolean;
   seesPrivateSummaries: boolean;
 };
@@ -47,10 +50,10 @@ export async function scheduledTaskViewerForGrant(
   grant: AccessGrant,
   settings: PrivacySettings,
 ): Promise<ScheduledTaskViewer> {
-  const { subjectId } = await scheduledTaskFullViewerForGrant(db, grant);
+  const subjects = await audienceSubjectsForGrant(db, grant);
   const admin = hasPermission(grant.permissions, "workspace:admin", grant.permissionMode);
   return {
-    subjectId,
+    ...subjects,
     admin,
     seesPrivateSummaries:
       admin &&
@@ -67,22 +70,44 @@ async function scheduledTaskFullViewerForGrant(
   db: Database,
   grant: AccessGrant,
 ): Promise<ScheduledTaskViewer> {
-  const subjectId = await scheduledTaskViewerSubjectForGrant(db, grant);
-  return { subjectId, admin: false, seesPrivateSummaries: false };
+  const subjects = await audienceSubjectsForGrant(db, grant);
+  return { ...subjects, admin: false, seesPrivateSummaries: false };
 }
 
-/** The person a grant reads schedules as, or null for keys and services. */
+/**
+ * The person a grant acts for, or null for keys and services: whom their
+ * limits, permissions and ownership follow. It opens nothing Only me; that is
+ * {@link privateSubjectForGrant}.
+ */
 export async function scheduledTaskViewerSubjectForGrant(
   db: Database,
   grant: AccessGrant,
 ): Promise<string | null> {
+  return (await audienceSubjectsForGrant(db, grant)).subjectId;
+}
+
+/** Whose Only me things a grant may read, or null: keys, services, someone who left. */
+export async function privateSubjectForGrant(
+  db: Database,
+  grant: AccessGrant,
+): Promise<PrivateSubjectId | null> {
+  return (await audienceSubjectsForGrant(db, grant)).privateSubject;
+}
+
+/** The person a grant acts for, and whose Only me things it may read. */
+export async function audienceSubjectsForGrant(
+  db: Database,
+  grant: AccessGrant,
+): Promise<AudienceSubjects> {
   const creator = creationInitiatorForGrant(grant);
   if (!creator.actor) {
     // This is a projection of the already authenticated grant, not resource
     // authorization. The non-agent DB path only copied this immutable initiator;
     // actual Site/schedule reads still enforce their ordinary tenant boundary.
     const subject = creator.initiator?.kind === "subject" ? creator.initiator.subjectId : null;
-    return subject && !subject.startsWith("api_key:") ? subject : null;
+    return subject && !subject.startsWith("api_key:")
+      ? { subjectId: subject, privateSubject: ownPrivateSubject(subject) }
+      : { subjectId: null, privateSubject: null };
   }
   // An agent's audience comes from its live durable attempt: retain the exact
   // verification and ownership locks, never infer its human from token claims.
@@ -99,7 +124,8 @@ export function scheduledTaskAccess(
   task: Pick<ScheduledTask, "visibility" | "ownerSubjectId">,
 ): ScheduledTaskAccess {
   if (task.visibility !== "private") return "full";
-  if (viewer.subjectId !== null && task.ownerSubjectId === viewer.subjectId) return "full";
+  if (viewer.privateSubject !== null && task.ownerSubjectId === viewer.privateSubject)
+    return "full";
   return viewer.seesPrivateSummaries ? "summary" : "none";
 }
 

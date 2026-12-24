@@ -123,6 +123,7 @@ import { registerAppSyncRoutes } from "./routes/app-sync";
 import { registerAppTemplateRoutes } from "./routes/app-templates";
 import { registerAppWebhookRoutes } from "./routes/app-webhooks";
 import { registerAppearanceRoutes } from "./routes/appearance";
+import { registerKeyboardShortcutRoutes } from "./routes/keyboard-shortcuts";
 import { registerArtifactCatalogRoutes } from "./routes/artifact-catalog";
 import { registerAutomationTemplateRoutes } from "./routes/automation-templates";
 import { registerBillingRoutes } from "./routes/billing";
@@ -883,6 +884,8 @@ export function createAppComposition(
   registerAiProcessingConsentRoutes(app, routeDeps);
 
   registerAppearanceRoutes(app, routeDeps);
+
+  registerKeyboardShortcutRoutes(app, routeDeps);
 
   registerModelPickerPreferencesRoutes(app, routeDeps);
 

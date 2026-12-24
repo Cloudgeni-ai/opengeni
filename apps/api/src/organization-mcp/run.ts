@@ -163,7 +163,10 @@ export async function runOrganizationAction(
           permissions: context.caller.access.permissions,
           workspaceScope: context.caller.access.workspaceScope,
         },
-        context.outsideAgent ? { outsideAgent: context.outsideAgent } : {},
+        {
+          ...(context.outsideAgent ? { outsideAgent: context.outsideAgent } : {}),
+          ...(context.personInChat ? { personInChat: true } : {}),
+        },
       );
     }
     if (context.auditProvenance) stampActionAuditProvenance(request, context.auditProvenance);

@@ -18,6 +18,9 @@ import {
   isDatabaseConnectionLoss,
   SessionUsageLimitUnavailableError,
   nestedPostgresSqlState,
+  safeDatabaseErrorFacts,
+  SessionCommandIdempotencyError,
+  SessionControlConflictError,
   SessionApprovalForbiddenError,
   SessionMissingFromWorkspaceError,
   WorkspaceControlBusyError,
@@ -584,5 +587,42 @@ export function connectionAccountSelectionHttpError(error: unknown): ApiHttpErro
     retryable: false,
     outcomeUnknown: false,
     details: { code: "connection_account_selection_unavailable", ...error.diagnostic },
+  });
+}
+
+/**
+ * A session command that lost a race with another change, or reused an
+ * operation key with different input. Repeating it unchanged is refused again,
+ * so it is the caller's 409. Routes that answer these themselves are unaffected.
+ */
+export function sessionCommandConflictHttpError(error: unknown): ApiHttpError | null {
+  if (
+    !(error instanceof SessionControlConflictError) &&
+    !(error instanceof SessionCommandIdempotencyError)
+  )
+    return null;
+  return new ApiHttpError(409, {
+    code: "conflict",
+    message: error.message,
+    retryable: false,
+    outcomeUnknown: false,
+    details: { code: error.code },
+  });
+}
+
+/**
+ * Interaction operation ids are unique across workspaces, while the check for
+ * an earlier use reads only the caller's own. An id taken elsewhere therefore
+ * fails on the insert, which is the same conflict as one taken here.
+ */
+export function interactionOperationIdHttpError(error: unknown): ApiHttpError | null {
+  if (error instanceof ApiHttpError) return null;
+  if (safeDatabaseErrorFacts(error).constraint !== "interaction_resource_operations_pkey")
+    return null;
+  return new ApiHttpError(409, {
+    code: "conflict",
+    message: "Operation id is already bound to another interaction request",
+    retryable: false,
+    outcomeUnknown: false,
   });
 }

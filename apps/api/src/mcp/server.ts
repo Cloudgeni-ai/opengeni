@@ -14,7 +14,7 @@ import {
   type ApiRouteDeps,
   decisionCardsReplaceNotices,
   hasPermission,
-  scheduledTaskViewerForGrant,
+  privateSubjectForGrant,
   sessionListsDecisionCards,
   siteViewerForGrant,
 } from "@opengeni/core";
@@ -286,7 +286,8 @@ export function buildOpenGeniMcpServer(
       wake: () => sessionLinkWake,
       wakeTarget: async (link) =>
         await sessionLinkGitHubWakeTarget(deps, grant.workspaceId, link, async () => {
-          const { subjectId } = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
+          // A personal GitHub connection is its owner's alone.
+          const subjectId = await privateSubjectForGrant(deps.db, grant);
           return subjectId ? { accountId: grant.accountId, subjectId } : null;
         }),
       json,

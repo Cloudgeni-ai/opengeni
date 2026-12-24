@@ -940,10 +940,15 @@ describe("what the tool returns and refuses", () => {
     const post = (change: Record<string, unknown>) => () =>
       release.tool({ action: "post", key: "r", card: card("Ship?", change) });
     const { cardId } = await post({})();
-    expect(await whileSettling(cardId, "answered", post({ body: "Tested." }))).toContain(
-      "They already answered this card. Say in card.changed",
-    );
-    expect((await stack())[0]).toMatchObject({ body: "The build is green.", revision: 1 });
+    // Not even with a change to tell of, which was written before the answer.
+    for (const change of [{ body: "Tested." }, { changed: "Tested." }]) {
+      expect(await whileSettling(cardId, "answered", post(change))).toContain(
+        "Someone already answered this card. Read the answer with action list.",
+      );
+      expect((await stack())[0]).toMatchObject({ body: "The build is green.", revision: 1 });
+      await shared!.admin`update decision_cards
+        set state = 'waiting', settled_at = null, answer_id = null where id = ${cardId}`;
+    }
     // One that a call took back at that moment is posted again.
     await post({ changed: "Tested." })();
     expect(
@@ -966,7 +971,7 @@ describe("what the tool returns and refuses", () => {
     const { cardId } = await post("Send Ada's report?");
     await report.worksFor(bea);
     await expect(post("Send Bea's report?")).rejects.toThrow(
-      /report is a card for someone else in this chat.*take it from the people it asks now/,
+      /report is a card for someone else in this chat.*away from the people it asks now/,
     );
     expect(await stack()).toEqual([
       expect.objectContaining({ title: "Send Ada's report?", state: "waiting", revision: 1 }),
@@ -1241,7 +1246,7 @@ describe("notify_user in a chat whose cards replace it", () => {
     expect(await titles(bea)).toEqual(["Ada's report is ready"]);
     // A question isn't put to Ada in her place either, though Ada's card is settled.
     const question = { action: "post", key: "report", card: card("Send the report?") };
-    await expect(report.tool(question)).rejects.toThrow(/take it from the people it asks now/);
+    await expect(report.tool(question)).rejects.toThrow(/away from the people it asks now/);
     // Naming her is how the agent gives her the card itself.
     await report.tool({
       action: "post",

@@ -289,8 +289,10 @@ export function registerDecisionCardTool(input: {
       }
       return await explained(async () => {
         switch (args.action) {
-          case "post":
-            return json(await asItIsNow(() => post(owner.subjectId, args)));
+          case "post": {
+            const read: AnswersRead = {};
+            return json(await asItIsNow(() => post(owner.subjectId, args, read)));
+          }
           case "withdraw":
             return json(await asItIsNow(() => withdraw(args.key)));
           case "list":
@@ -400,14 +402,26 @@ export function registerDecisionCardTool(input: {
     }
   };
 
-  const post = async (subjectId: string, args: Args, isNotice = false) => {
+  /** How many answers the card had when a call first read it. */
+  type AnswersRead = { answers?: number };
+
+  /** `read` is null for a notice, which asks nothing and may replace one they have read. */
+  const post = async (subjectId: string, args: Args, read: AnswersRead | null) => {
     const { key, card: draft } = args;
     if (!key || !draft) throw new ToolArgumentError("post needs key and card");
     const previous = await ownCard(key);
     if (previous && !args.deciders && !previous.deciders.includes(subjectId)) {
       throw new ToolArgumentError(
-        `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key. Naming someone in deciders would move that card to them and take it from the people it asks now.`,
+        `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key. Naming people in deciders here moves that card to them and away from the people it asks now.`,
       );
+    }
+    // One given since then the agent can't know of, whatever it wrote in card.changed.
+    if (read) {
+      const answers = previous?.answersTotal ?? 0;
+      read.answers ??= answers;
+      if (previous && answers > read.answers) {
+        throw new DecisionCardConflictError("answered", previous.id);
+      }
     }
     const deciders = args.deciders
       ? (await Promise.all(args.deciders.map((each) => requireMember(deps, grant, each)))).map(
@@ -436,7 +450,7 @@ export function registerDecisionCardTool(input: {
         );
       }
     }
-    if (!isNotice && previous && previous.answers.length > 0 && !draft.changed) {
+    if (read && previous && previous.answers.length > 0 && !draft.changed) {
       throw new ToolArgumentError(
         "They already answered this card. Say in card.changed what is different since then, or use a new key for a new question.",
       );
@@ -685,7 +699,7 @@ export function registerDecisionCardTool(input: {
         if (previous && read && stableJson(draftOf(previous)) === stableJson(comparable(card))) {
           return "still_dismissed";
         }
-        await post(subjectId, { key, card }, true);
+        await post(subjectId, { key, card }, null);
         return previous?.state === "waiting" ? "updated" : "posted";
       };
       return explained(() => asItIsNow(once));
