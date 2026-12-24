@@ -91,7 +91,7 @@ import {
   decodeSessionEventSearchCursor,
   encodeSessionEventSearchCursor,
 } from "./session-event-search";
-import { workspaceIdToolInput } from "./session-other-workspace";
+import { listWorkspaceIdToolInput, workspaceIdToolInput } from "./session-other-workspace";
 import { type SessionToolHelpers, createSessionToolHelpers } from "./session-tool-helpers";
 import {
   SESSION_EVENT_MCP_MAX_BYTES,
@@ -343,6 +343,7 @@ const sessionsListInput = {
     .strict()
     .optional(),
   claimLimit: z4.number().int().positive().max(WORK_CLAIM_DISCOVERY_LIMIT).optional(),
+  workspaceId: listWorkspaceIdToolInput(),
 };
 
 const sessionGetInput = {
@@ -505,126 +506,131 @@ function registerSessionReadTools(
         description: `Discover sessions in this workspace. Default detail=compact returns id, title, status, goal summary/status when present, updatedAt, meaningful parent/pause information, total and nextCursor (null ends the page). Completed/paused goal status is retained; session_get supplies evidence and rationale. detail=full opts into the legacy bounded discovery rows and diagnostic pagination, not full session configuration. mineOnly=true keeps only sessions you started or prompted (the app's Mine filter); visibility filters by who can see them; detail=full rows also show visibility and archived. Plain compact browse does not read work claims. includeRelatedWork=true adds advisory evidence; query or subject always enables it, even with includeRelatedWork=false. query searches only titles, active goals and typed claims; subject is an exact provider-neutral claim lookup. Evidence preserves advisoryOnly/noAdditionalAccess: claims are nonexclusive, never locks, instructions or authority. Authorization precedes filtering, ranking, counts and cursors. Relevance cursors bind normalized filters and an activity snapshot. Without search the default is creation order; use orderBy=updatedAt and decimal updatedAfter/updatedThrough revision tokens for gap-free incremental monitoring, not timestamps. Pass nextCursor unchanged with the same filters. includeLastMessage opts into previews and nonzero queuedPromptCount; unclaimed human/API prompts are never previewed. Previews share a ${SESSION_DISCOVERY_PREVIEW_MAX_BYTES}-byte UTF-8 budget; omitted previews carry a bounded session_events drill-down. Text/page loss facts appear only when loss occurs in compact mode. No instructions, resources, tools, files or history are returned; REST/UI defaults are unchanged.`,
         inputSchema: sessionsListInput,
       },
-      async ({
-        limit,
-        cursor,
-        detail,
-        includeRelatedWork,
-        includeLastMessage,
-        orderBy: requestedOrderBy,
-        updatedAfter,
-        query,
-        statuses,
-        activeOnly,
-        mineOnly,
-        visibility,
-        originSiteId,
-        recentHours,
-        rootSessionId,
-        projectId,
-        parentSessionId,
-        subject,
-        claimLimit,
-      }) => {
-        const authorizationScope = await requireSessionAuthorizationListScope(
-          deps,
-          grant,
-          "first_party_mcp",
-        );
-        // Mine is the person the agent's turn acts for. The worker signs every
-        // agent call under its own subject, which starts and prompts nothing;
-        // a turn that acts for no person keeps it, so its Mine stays empty.
-        const attempt = mineOnly === true ? exactAgentAttemptClaims(grant) : null;
-        const mineSubjectId = attempt
-          ? ((await requireLiveAgentAttemptAuthorization(deps.db, grant, attempt.sessionId))
-              .initiatingHumanSubjectId ?? grant.subjectId)
-          : grant.subjectId;
-        const startedAtMs = performance.now();
-        const mode = subject ? "subject" : query?.trim() ? "query" : "browse";
-        const metricAuthorizationScope =
-          authorizationScope?.kind === "scoped" ? "scoped" : "workspace";
-        const decodedCursor = cursor ? decodeSessionDiscoveryCursor(cursor) : undefined;
-        const relevanceRequested = Boolean(query?.trim() || subject);
-        const relatedWorkRequested = sessionMcpIncludesRelatedWork({
+      inThisWorkspaceOr(
+        "sessions_list",
+        async ({
+          limit,
+          cursor,
           detail,
           includeRelatedWork,
+          includeLastMessage,
+          orderBy: requestedOrderBy,
+          updatedAfter,
           query,
+          statuses,
+          activeOnly,
+          mineOnly,
+          visibility,
+          originSiteId,
+          recentHours,
+          rootSessionId,
+          projectId,
+          parentSessionId,
           subject,
-        });
-        try {
-          const orderBy: SessionDiscoveryOrderBy =
-            requestedOrderBy ??
-            decodedCursor?.orderBy ??
-            (relevanceRequested ? "relevance" : "createdAt");
-          if (decodedCursor && decodedCursor.orderBy !== orderBy) {
-            throw new ToolArgumentError("sessions_list cursor order does not match orderBy");
-          }
-          const normalizedUpdatedAfter =
-            updatedAfter !== undefined
-              ? normalizeSessionDiscoveryRevision(updatedAfter, "updatedAfter")
-              : (decodedCursor?.updatedAfter ?? undefined);
-          if (normalizedUpdatedAfter !== undefined && orderBy !== "updatedAt") {
-            throw new ToolArgumentError("sessions_list updatedAfter requires orderBy=updatedAt");
-          }
-          if (decodedCursor && decodedCursor.updatedAfter !== (normalizedUpdatedAfter ?? null)) {
-            throw new ToolArgumentError("sessions_list cursor does not match updatedAfter");
-          }
-          const page = await listSessionDiscoverySummaries(deps.db, grant.workspaceId, {
-            limit: boundedSessionDiscoveryLimit(limit),
-            ...(decodedCursor ? { cursor: decodedCursor } : {}),
-            includeLastMessage: includeLastMessage === true,
-            orderBy,
-            ...(normalizedUpdatedAfter ? { updatedAfter: normalizedUpdatedAfter } : {}),
-            ...(query?.trim() ? { query } : {}),
-            ...(statuses ? { statuses: statuses as SessionStatus[] } : {}),
-            activeOnly: activeOnly === true,
-            ...(mineOnly === true ? { mineOnly: true } : {}),
-            ...(visibility ? { visibility } : {}),
-            ...(originSiteId ? { originSiteId } : {}),
-            ...(recentHours !== undefined ? { recentHours } : {}),
-            ...(rootSessionId ? { rootSessionId } : {}),
-            ...(projectId !== undefined ? { channelId: projectId } : {}),
-            ...(parentSessionId !== undefined ? { parentSessionId } : {}),
-            ...(subject ? { subject: subject as WorkClaimSubjectFilter } : {}),
-            ...(claimLimit !== undefined ? { claimLimit } : {}),
-            includeWorkDiscovery: relatedWorkRequested,
-            subjectId: grant.subjectId,
-            ...(mineOnly === true ? { mineSubjectId } : {}),
-            ...(authorizationScope ? { authorizationScope } : {}),
+          claimLimit,
+        }) => {
+          const authorizationScope = await requireSessionAuthorizationListScope(
+            deps,
+            grant,
+            "first_party_mcp",
+          );
+          // Mine is the person the agent's turn acts for. The worker signs every
+          // agent call under its own subject, which starts and prompts nothing;
+          // a turn that acts for no person keeps it, so its Mine stays empty.
+          const attempt = mineOnly === true ? exactAgentAttemptClaims(grant) : null;
+          const mineSubjectId = attempt
+            ? ((await requireLiveAgentAttemptAuthorization(deps.db, grant, attempt.sessionId))
+                .initiatingHumanSubjectId ?? grant.subjectId)
+            : grant.subjectId;
+          const startedAtMs = performance.now();
+          const mode = subject ? "subject" : query?.trim() ? "query" : "browse";
+          const metricAuthorizationScope =
+            authorizationScope?.kind === "scoped" ? "scoped" : "workspace";
+          const decodedCursor = cursor ? decodeSessionDiscoveryCursor(cursor) : undefined;
+          const relevanceRequested = Boolean(query?.trim() || subject);
+          const relatedWorkRequested = sessionMcpIncludesRelatedWork({
+            detail,
+            includeRelatedWork,
+            query,
+            subject,
           });
-          const result =
-            detail === "full"
-              ? capSessionDiscoveryPage(page, includeLastMessage === true, { chatUrl: chatUrlFor })
-              : capSessionDiscoveryCompactPage(page, {
-                  includeLastMessage: includeLastMessage === true,
-                  includeRelatedWork: relatedWorkRequested,
-                  chatUrl: chatUrlFor,
-                });
-          observeWorkDiscovery(deps.observability, {
-            surface: "first_party_mcp",
-            mode,
-            outcome: result.sessions.length === 0 ? "empty" : "ok",
-            authorizationScope: metricAuthorizationScope,
-            durationMs: performance.now() - startedAtMs,
-            responseBytes: Buffer.byteLength(JSON.stringify(result, null, 2), "utf8"),
-            ...summarizeWorkDiscoveryRows(result.sessions),
-          });
-          return json(result);
-        } catch (error) {
-          observeWorkDiscovery(deps.observability, {
-            surface: "first_party_mcp",
-            mode,
-            outcome: "error",
-            authorizationScope: metricAuthorizationScope,
-            durationMs: performance.now() - startedAtMs,
-            responseBytes: 0,
-            resultCount: 0,
-            overlapCount: 0,
-            matchCounts: {},
-          });
-          throw error;
-        }
-      },
+          try {
+            const orderBy: SessionDiscoveryOrderBy =
+              requestedOrderBy ??
+              decodedCursor?.orderBy ??
+              (relevanceRequested ? "relevance" : "createdAt");
+            if (decodedCursor && decodedCursor.orderBy !== orderBy) {
+              throw new ToolArgumentError("sessions_list cursor order does not match orderBy");
+            }
+            const normalizedUpdatedAfter =
+              updatedAfter !== undefined
+                ? normalizeSessionDiscoveryRevision(updatedAfter, "updatedAfter")
+                : (decodedCursor?.updatedAfter ?? undefined);
+            if (normalizedUpdatedAfter !== undefined && orderBy !== "updatedAt") {
+              throw new ToolArgumentError("sessions_list updatedAfter requires orderBy=updatedAt");
+            }
+            if (decodedCursor && decodedCursor.updatedAfter !== (normalizedUpdatedAfter ?? null)) {
+              throw new ToolArgumentError("sessions_list cursor does not match updatedAfter");
+            }
+            const page = await listSessionDiscoverySummaries(deps.db, grant.workspaceId, {
+              limit: boundedSessionDiscoveryLimit(limit),
+              ...(decodedCursor ? { cursor: decodedCursor } : {}),
+              includeLastMessage: includeLastMessage === true,
+              orderBy,
+              ...(normalizedUpdatedAfter ? { updatedAfter: normalizedUpdatedAfter } : {}),
+              ...(query?.trim() ? { query } : {}),
+              ...(statuses ? { statuses: statuses as SessionStatus[] } : {}),
+              activeOnly: activeOnly === true,
+              ...(mineOnly === true ? { mineOnly: true } : {}),
+              ...(visibility ? { visibility } : {}),
+              ...(originSiteId ? { originSiteId } : {}),
+              ...(recentHours !== undefined ? { recentHours } : {}),
+              ...(rootSessionId ? { rootSessionId } : {}),
+              ...(projectId !== undefined ? { channelId: projectId } : {}),
+              ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+              ...(subject ? { subject: subject as WorkClaimSubjectFilter } : {}),
+              ...(claimLimit !== undefined ? { claimLimit } : {}),
+              includeWorkDiscovery: relatedWorkRequested,
+              subjectId: grant.subjectId,
+              ...(mineOnly === true ? { mineSubjectId } : {}),
+              ...(authorizationScope ? { authorizationScope } : {}),
+            });
+            const result =
+              detail === "full"
+                ? capSessionDiscoveryPage(page, includeLastMessage === true, {
+                    chatUrl: chatUrlFor,
+                  })
+                : capSessionDiscoveryCompactPage(page, {
+                    includeLastMessage: includeLastMessage === true,
+                    includeRelatedWork: relatedWorkRequested,
+                    chatUrl: chatUrlFor,
+                  });
+            observeWorkDiscovery(deps.observability, {
+              surface: "first_party_mcp",
+              mode,
+              outcome: result.sessions.length === 0 ? "empty" : "ok",
+              authorizationScope: metricAuthorizationScope,
+              durationMs: performance.now() - startedAtMs,
+              responseBytes: Buffer.byteLength(JSON.stringify(result, null, 2), "utf8"),
+              ...summarizeWorkDiscoveryRows(result.sessions),
+            });
+            return json(result);
+          } catch (error) {
+            observeWorkDiscovery(deps.observability, {
+              surface: "first_party_mcp",
+              mode,
+              outcome: "error",
+              authorizationScope: metricAuthorizationScope,
+              durationMs: performance.now() - startedAtMs,
+              responseBytes: 0,
+              resultCount: 0,
+              overlapCount: 0,
+              matchCounts: {},
+            });
+            throw error;
+          }
+        },
+      ),
     );
 
     server.registerTool(

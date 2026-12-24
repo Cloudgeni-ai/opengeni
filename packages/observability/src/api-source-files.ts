@@ -124,6 +124,7 @@ export const API_SOURCE_FILES = [
   "apps/api/src/mcp/tool-refusal.ts",
   "apps/api/src/mcp/tool-support.ts",
   "apps/api/src/mcp/transport.ts",
+  "apps/api/src/mcp/undeclared-arguments.ts",
   "apps/api/src/mcp/user-setup-card.ts",
   "apps/api/src/mcp/workspace-artifact-tools.ts",
   "apps/api/src/mcp/workspace-content-flow.ts",
