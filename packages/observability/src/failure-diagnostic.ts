@@ -70,6 +70,7 @@ const ERROR_NAMES = new Set([
   "AggregateError",
   "PostgresError",
   "DrizzleQueryError",
+  "RuntimeDatabasePostureError",
   "SessionEventPersistenceError",
   "SandboxWorkspaceMutationFencedError",
   "SandboxRetainedProcessTerminalError",
@@ -281,6 +282,23 @@ const FATAL_CAUSE_CODES = new Set([
   "57P03",
 ]);
 
+/** A closed runtime/driver code or the driver's SQLSTATE, from the error or what
+ * it wraps (a query builder's error has none of its own). Never text. */
+function fatalDriverCode(error: unknown): string | undefined {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (current && typeof current === "object" && !seen.has(current) && seen.size < 4) {
+    seen.add(current);
+    const code = own(current, "code");
+    if (typeof code === "string") {
+      if (FATAL_CAUSE_CODES.has(code)) return code;
+      if (errorKind(current) === "PostgresError" && /^[0-9A-Z]{5}$/.test(code)) return code;
+    }
+    current = own(current, "cause");
+  }
+  return undefined;
+}
+
 /** Only the top-level class, a reviewed code and up to three reviewed locations.
  * Additional locations must come from trusted deployment artifacts, never the error. */
 export function fatalErrorLogCause(
@@ -293,11 +311,9 @@ export function fatalErrorLogCause(
 } {
   const rawCode = own(error, "code");
   const code =
-    typeof rawCode === "string" && FATAL_CAUSE_CODES.has(rawCode)
-      ? rawCode
-      : typeof rawCode === "number" && Number.isInteger(rawCode) && rawCode >= 0 && rawCode <= 16
-        ? String(rawCode)
-        : "unknown";
+    typeof rawCode === "number" && Number.isInteger(rawCode) && rawCode >= 0 && rawCode <= 16
+      ? String(rawCode)
+      : (fatalDriverCode(error) ?? "unknown");
   const frames: string[] = [];
   for (const { location, source, line, column } of stackLocations(error)) {
     const reviewed = source ?? bundleSources.get(location);

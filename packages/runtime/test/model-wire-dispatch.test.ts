@@ -6,7 +6,8 @@ import {
   isModelEndpointTransportFailure,
   modelEndpointTransportFailureOf,
 } from "../src/model-provider-client";
-import { withModelCallLifecycle, withModelRequestCapture } from "../src/model-request-capture";
+import { withModelCallLifecycle } from "../src/model-call-lifecycle";
+import { withModelRequestCapture } from "../src/model-request-capture";
 import { withPromptCacheFingerprintObserver } from "../src/prompt-cache-fingerprint";
 import { withClaudeUsageObserver } from "../src/claude-subscription-usage";
 import {

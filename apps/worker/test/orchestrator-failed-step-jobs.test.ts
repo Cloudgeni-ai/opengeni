@@ -17,6 +17,7 @@ async function runWorkflow(options: {
   const warnings: string[] = [];
   let step = options.firstStep;
   let state: unknown = null;
+  let policy: Extract<JobStepOutcome, { kind: "next" }>["policy"] | undefined;
   for (let count = 0; count < 50; count++) {
     const definition = JOB_WORKFLOW_DEFINITIONS[options.workflowType]![step]!;
     const context: JobStepContext = {
@@ -46,9 +47,10 @@ async function runWorkflow(options: {
       outcome = await definition.onFailure(context, failure);
     }
     if (outcome.kind === "done") {
-      return { calls, warnings, status: outcome.status, error: outcome.error };
+      return { calls, warnings, status: outcome.status, error: outcome.error, policy };
     }
     step = outcome.step;
+    policy = outcome.policy;
     state = outcome.state ?? null;
   }
   throw new Error("The workflow did not end");
@@ -112,6 +114,8 @@ describe("workflows with a step that fails for good", () => {
         input: { operationId: "operation-1", status: "failed", remainingDeferred: 0 },
       });
       expect(run).toMatchObject({ status: "failed", error: "database unreachable" });
+      // The last step is tried until it lands, however long the database is away.
+      expect(run.policy).toMatchObject({ maximumAttempts: 0 });
       expect(run.warnings).toHaveLength(1);
     },
   );

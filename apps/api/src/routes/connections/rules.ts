@@ -16,6 +16,7 @@ import {
   CUSTOM_API_OAUTH_CREDENTIAL_ROLE,
   OPENROUTER_CREDENTIAL_OPERATION_DIGEST_METADATA_KEY,
   OPENROUTER_CREDENTIAL_OPERATION_ID_METADATA_KEY,
+  type AccessGrant,
   OPPER_CREDENTIAL_OPERATION_DIGEST_METADATA_KEY,
   OPPER_CREDENTIAL_OPERATION_ID_METADATA_KEY,
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_DIGEST_METADATA_KEY,
@@ -30,6 +31,7 @@ import {
   GOOGLE_DRIVE_PROVIDER_DOMAIN,
   GoogleDriveConnectionMetadata,
 } from "@opengeni/contracts/google-drive";
+import { PERSONAL_INTEGRATION_SETUP_PERMISSION } from "@opengeni/contracts/personal-integration-setup";
 import {
   PERSONAL_GITHUB_PROVIDER_DOMAIN,
   hasReservedPersonalGitHubMetadata,
@@ -42,6 +44,7 @@ import {
   hasPermission,
   hasReservedFikenMetadata,
   hasReservedOpenGeniSlackBotMetadata,
+  requirePermission,
 } from "@opengeni/core";
 import {
   type WorkspaceProviderApiKeyConnectionKind,
@@ -271,6 +274,18 @@ export function requireWorkspaceIntegrationAdministration(grant: {
 }): void {
   if (!hasPermission(grant.permissions, "capabilities:manage", grant.permissionMode))
     throw new MissingPermissionRefusal("capabilities:manage");
+}
+
+/**
+ * Whose connections this grant may write: `connections:write` the shared ones
+ * and the caller's own, the narrow personal permission only their own.
+ */
+export function connectionWriteReach(grant: AccessGrant): "all" | "own" {
+  if (hasPermission(grant.permissions, "connections:write", grant.permissionMode)) return "all";
+  if (hasPermission(grant.permissions, PERSONAL_INTEGRATION_SETUP_PERMISSION, grant.permissionMode))
+    return "own";
+  requirePermission(grant, "connections:write");
+  throw new MissingPermissionRefusal("connections:write");
 }
 
 export function writableSubjectId(

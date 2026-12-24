@@ -1,4 +1,4 @@
-import { afterAll, expect, mock, test } from "bun:test";
+import { afterAll, expect, mock, spyOn, test } from "bun:test";
 
 const realDb = await import("@opengeni/db");
 // mock.module is process-wide and survives mock.restore(), so the replacement
@@ -50,6 +50,7 @@ mock.module("@opengeni/db", () => ({
         ),
 }));
 const { createTurnHistorySink } = await import("../src/activities/agent-turn/history-sink");
+const { TurnAttemptFencedError } = await import("../src/activities/turn-attempt-fenced");
 type Deps = import("../src/activities/agent-turn/history-sink").TurnHistorySinkDeps;
 afterAll(() => mock.restore());
 
@@ -508,4 +509,50 @@ test("a reply whose response write is refused is not carried", async () => {
   await sink.reconcileConversationTruth({ requireDurable: true });
   expect(append).toHaveBeenCalledTimes(0);
   expect(sink.persistedHistoryCount).toBe(1);
+});
+
+test("a failed history write logs which error stopped it, never its text", async () => {
+  const timeout = Object.assign(new Error("canceling statement: secret"), {
+    name: "PostgresError",
+    code: "57014",
+  });
+  const closed = Object.assign(new Error("write CONNECTION_CLOSED secret:5432"), {
+    code: "CONNECTION_CLOSED",
+    errno: "CONNECTION_CLOSED",
+    address: "secret",
+  });
+  const query = Object.assign(new Error("Failed query: secret", { cause: timeout }), {
+    name: "DrizzleQueryError",
+  });
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const failure of [
+      query,
+      closed,
+      new TurnAttemptFencedError("secret"),
+      Object.assign(new Error("secret"), { name: "secret name" }),
+    ]) {
+      append.mockImplementationOnce(async () => {
+        throw failure;
+      });
+      await expect(
+        fixture().sink.reconcileConversationTruth({ requireDurable: true }),
+      ).rejects.toThrow();
+    }
+    const base = {
+      errorClass: "WorkerOperationError",
+      errorCode: "worker_operation_failed",
+      origin: "worker",
+      historyPersistenceStage: "history_append",
+    };
+    expect(logged.mock.calls.map(([, facts]) => facts)).toEqual([
+      { ...base, causeClass: "DrizzleQueryError", causeSqlState: "57014" },
+      { ...base, causeClass: "Error", databaseConnectionLost: true },
+      { ...base, causeClass: "TurnAttemptFencedError" },
+      base,
+    ]);
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("secret");
+  } finally {
+    logged.mockRestore();
+  }
 });
