@@ -570,7 +570,7 @@ export const sessions = pgTable(
     //
     // Keep updated_at, activity_xid, status, active_turn_id and
     // last_input_tokens out of every index here, also out of its condition
-    // (2209 to 2213). A turn changes them many times, and PostgreSQL can only
+    // (2145, 2209 to 2212). A turn changes them many times, and PostgreSQL can only
     // update the row in place, without an entry in every index of the table,
     // while no index contains a changed column. New pages keep a quarter free
     // for those updates (fillfactor 75).

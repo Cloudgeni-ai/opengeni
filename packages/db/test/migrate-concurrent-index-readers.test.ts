@@ -171,6 +171,43 @@ describe("concurrent index snapshot waits", () => {
     }
   }, 180_000);
 
+  test("finishes a drop that was interrupted", async () => {
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    const reader = postgres(blank.databaseUrl, { max: 1 });
+    const readerReady = Promise.withResolvers<void>();
+    const releaseReader = Promise.withResolvers<void>();
+    let reading: Promise<unknown> | undefined;
+    try {
+      await runner.unsafe(`CREATE TABLE interrupted_target (id integer);
+        CREATE INDEX interrupted_probe ON interrupted_target (id);`);
+      reading = reader.begin(async (tx) => {
+        await tx`select * from interrupted_target`;
+        readerReady.resolve();
+        await releaseReader.promise;
+      });
+      await readerReady.promise;
+      const statement = `${header}DROP INDEX CONCURRENTLY IF EXISTS interrupted_probe;`;
+      const left = async () =>
+        await runner`
+        select indisvalid from pg_index where indexrelid = to_regclass('interrupted_probe')`;
+      await runner`set statement_timeout = '1s'`;
+      await expect(
+        executeMigrationFile(runner, "interrupted_probe.sql", statement),
+      ).rejects.toMatchObject({ code: "57014" });
+      expect(await left()).toMatchObject([{ indisvalid: false }]);
+
+      releaseReader.resolve();
+      await reading;
+      await runner`set statement_timeout = 0`;
+      await executeMigrationFile(runner, "interrupted_probe.sql", statement);
+      expect(await left()).toHaveLength(0);
+    } finally {
+      releaseReader.resolve();
+      await reading?.catch(() => undefined);
+      await Promise.all([runner.end(), reader.end()]);
+    }
+  }, 180_000);
+
   test("a repeated drop leaves another installation's index alone", async () => {
     const runner = postgres(blank.databaseUrl, { max: 1 });
     try {
