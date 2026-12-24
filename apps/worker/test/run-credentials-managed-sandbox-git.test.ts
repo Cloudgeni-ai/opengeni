@@ -543,6 +543,62 @@ describe("a managed-sandbox turn without the person's GitHub access", () => {
     }
   }, 60_000);
 
+  test("attaching during an outage keeps a closed repository closed, and renewal restores the other", async () => {
+    const broker = personalBroker();
+    broker.state.refused = [SECOND_URI];
+    const { session, files, remove } = renewalBox();
+    const { prepared, context, close } = await prepare({
+      resources: [personalRepo, secondRepo],
+      personal: broker.credentials,
+    });
+    try {
+      const before = await prepared.startRunGitCredentialsMint();
+      const { closed, transport } = before!.bindings[0]!;
+      broker.state.error = "personal GitHub Git connection is unavailable";
+      attached = [personalRepo, secondRepo, otherRepo];
+      const minted = await prepared.mintGitCredentialsForAttachedRepository(otherRepo);
+      const personal = minted!.bindings[0]!;
+      expect(personal.unavailable).toContain("connection needs to be reconnected");
+      expect(personal.closed).toEqual(closed!);
+      expect(personal.transport).toEqual(transport!);
+
+      await prepared.attachGitCredentialRenewal(session as never, minted, {} as never);
+      broker.state.error = null;
+      broker.state.refused = [];
+      broker.state.pass = "person-pass-2";
+      await Promise.all(
+        context.renewals.gitCredentialRenewals.map(async (loop) => await loop.refreshNow()),
+      );
+      expect(files()).toContainEqual(["token", "person-pass-2"]);
+    } finally {
+      await close();
+      remove();
+    }
+  }, 60_000);
+
+  test("partial access back after an outage keeps the routes that worked before it", async () => {
+    const broker = personalBroker();
+    const { prepared, close } = await prepare({
+      resources: [personalRepo, secondRepo],
+      personal: broker.credentials,
+    });
+    try {
+      const before = await prepared.startRunGitCredentialsMint();
+      broker.state.error = "personal GitHub Git connection is unavailable";
+      attached = [personalRepo, secondRepo, otherRepo];
+      await prepared.mintGitCredentialsForAttachedRepository(otherRepo);
+      broker.state.error = null;
+      broker.state.refused = [SECOND_URI];
+      const minted = await prepared.mintGitCredentialsForAttachedRepository(otherRepo);
+      const personal = minted!.bindings[0]!;
+      expect(personal.token).toBe("person-pass");
+      expect(personal.closed).toBeUndefined();
+      expect(personal.transport).toEqual(before!.bindings[0]!.transport!);
+    } finally {
+      await close();
+    }
+  });
+
   test("attaching a repository the person's access doesn't cover changes nothing", async () => {
     const broker = personalBroker();
     broker.state.refused = [SECOND_URI];

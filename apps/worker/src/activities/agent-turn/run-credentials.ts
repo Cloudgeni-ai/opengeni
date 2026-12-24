@@ -807,14 +807,22 @@ async function prepareRunCredentialsObserved(
       const bindings = credentials.bindings.map((binding) => {
         if (!binding.unavailable && !binding.closed) return binding;
         const key = heldGitBindingKey(binding);
-        const earlier = held?.bindings.find((candidate) => heldGitBindingKey(candidate) === key);
+        // One that never had a pass has no real routes to keep.
+        const earlier = held?.bindings.find(
+          (candidate) =>
+            heldGitBindingKey(candidate) === key &&
+            (!candidate.unavailable || heldGitBindings.has(key)),
+        );
         if (!binding.unavailable) return withEarlierGitRoutes(binding, earlier);
-        if (!earlier?.transport || (earlier.unavailable && !heldGitBindings.has(key))) {
-          return binding;
-        }
-        // Its access is gone just now: keep its real routes for the renewal.
+        if (!earlier?.transport) return binding;
+        // Its access is gone just now: keep its routes for the renewal, with
+        // the ones that were closed.
         heldGitBindings.add(key);
-        return { ...binding, transport: earlier.transport };
+        return {
+          ...binding,
+          transport: earlier.transport,
+          ...(earlier.closed ? { closed: earlier.closed } : {}),
+        };
       });
       return { ...credentials, bindings };
     });
@@ -1219,13 +1227,11 @@ async function prepareRunCredentialsObserved(
  * new mint closes it: the box may already use that route, and the broker
  * refuses it for as long as the person's access is gone.
  */
-export function withEarlierGitRoutes(
+function withEarlierGitRoutes(
   binding: MintedRunGitCredentials["bindings"][number],
   earlier: MintedRunGitCredentials["bindings"][number] | undefined,
 ): MintedRunGitCredentials["bindings"][number] {
-  if (!binding.closed || !binding.transport || !earlier?.transport || earlier.unavailable) {
-    return binding;
-  }
+  if (!binding.closed || !binding.transport || !earlier?.transport) return binding;
   const earlierClosed = new Set(earlier.closed?.repositoryUris);
   const earlierRoutes = new Map(
     earlier.transport.repositories

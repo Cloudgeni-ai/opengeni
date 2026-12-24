@@ -85,8 +85,8 @@ export function narrowedPersonalGitHubOwner(
 
 /**
  * The delegations with the chat's own one for the same person (see
- * `ownPersonalGitHubDelegation`) where that covers more of the chat's
- * repositories.
+ * `ownPersonalGitHubDelegation`) where that is better for the chat's
+ * repositories (see `isBetterFit`).
  */
 export function withOwnPersonalGitHubDelegation(
   delegations: McpPersonalConnectionDelegation[],
@@ -94,8 +94,28 @@ export function withOwnPersonalGitHubDelegation(
 ): McpPersonalConnectionDelegation[] {
   if (!own) return delegations;
   const current = delegations.find(isPersonalGitHubDelegation);
-  if (current && coveredRepositories(current) >= coveredRepositories(own)) return delegations;
+  if (current && !isBetterFit(own, current)) return delegations;
   return [...delegations.filter((delegation) => delegation !== current), own];
+}
+
+/**
+ * On the same connection the newer selection wins: the authority check refuses
+ * every repository of an outdated one, however many it lists. Otherwise the one
+ * that covers more of the chat's repositories.
+ */
+function isBetterFit(
+  candidate: McpPersonalConnectionDelegation,
+  current: McpPersonalConnectionDelegation,
+): boolean {
+  const next = candidate.personalGitHubRepositorySelection;
+  const held = current.personalGitHubRepositorySelection;
+  if (next && held && candidate.connectionId === current.connectionId) {
+    const newer =
+      next.connectionAuthorityGeneration - held.connectionAuthorityGeneration ||
+      next.selectionGeneration - held.selectionGeneration;
+    if (newer !== 0) return newer > 0;
+  }
+  return coveredRepositories(candidate) > coveredRepositories(current);
 }
 
 function isPersonalGitHubDelegation(delegation: McpPersonalConnectionDelegation): boolean {
@@ -147,8 +167,8 @@ export function lacksPersonalGitHubForResources(
  * The receiving session's own Your GitHub delegation for the same person,
  * fitted to its repositories: what that person already gave this chat, so a
  * message from a session with fewer repositories doesn't take this chat's
- * GitHub away. The newest that covers every repository, otherwise the newest
- * that covers any; null when none does.
+ * GitHub away. The best fit (see `isBetterFit`), the newest among equals; null
+ * when none covers any repository.
  */
 export function ownPersonalGitHubDelegation(
   history: readonly (readonly McpPersonalConnectionDelegation[])[],
@@ -156,7 +176,7 @@ export function ownPersonalGitHubDelegation(
   resources: readonly unknown[],
   partialAccess: boolean,
 ): McpPersonalConnectionDelegation | null {
-  let partial: McpPersonalConnectionDelegation | null = null;
+  let best: McpPersonalConnectionDelegation | null = null;
   for (const delegations of history) {
     const own = delegations.find(
       (delegation) =>
@@ -164,11 +184,9 @@ export function ownPersonalGitHubDelegation(
     );
     if (!own) continue;
     const [fitted] = projectPersonalGitHubDelegationsOntoResources([own], resources, partialAccess);
-    if (!fitted) continue;
-    if (coversEveryRepository(fitted, resources)) return fitted;
-    partial ??= fitted;
+    if (fitted && (!best || isBetterFit(fitted, best))) best = fitted;
   }
-  return partial;
+  return best;
 }
 
 function gitHubFullName(uri: string): string | null {

@@ -227,3 +227,30 @@ test("partial access prefers what covers the most of the chat's repositories", (
   expect(withOwnPersonalGitHubDelegation(fitted, null)).toEqual(fitted);
   expect(ownPersonalGitHubDelegation([all], "user:other", resources, true)).toBeNull();
 });
+
+test("a newer selection wins over an outdated one that lists more repositories", () => {
+  const resources = [repository("opengeni", "1", "write"), repository("cloudgeni", "2", "write")];
+  const first = { ...held, ref: "main" };
+  // The person has since taken the second repository out of their selection:
+  // the outdated selection would be refused for the first one too.
+  const outdated = [delegation({ repositories: [first, second] })];
+  const newer = [
+    [delegation({ selectionGeneration: 4, repositories: [first] })],
+    [
+      delegation({
+        connectionAuthorityGeneration: 2,
+        selectionGeneration: 1,
+        repositories: [first],
+      }),
+    ],
+  ];
+  for (const sender of newer) {
+    const own = ownPersonalGitHubDelegation([outdated], "user:bendik", resources, true);
+    expect(names(own)).toHaveLength(2);
+    expect(withOwnPersonalGitHubDelegation(sender, own)).toEqual(sender);
+    // And within the chat's own messages, and when the sender's is the outdated one.
+    const newest = ownPersonalGitHubDelegation([sender, outdated], "user:bendik", resources, true);
+    expect(newest).toEqual(sender[0]!);
+    expect(withOwnPersonalGitHubDelegation(outdated, newest)).toEqual(sender);
+  }
+});
