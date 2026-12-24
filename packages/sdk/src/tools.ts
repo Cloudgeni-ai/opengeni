@@ -314,6 +314,8 @@ export class OpenGeniToolsClient implements OpenGeniToolsFacade {
         if (!isCatalogStaleApiError(error)) throw error;
       }
       const refreshed = await catalogAfterStale(initial.digest, options.signal);
+      // A removed tool has no account to ask about: say that it is gone.
+      requireCatalogIdentity(refreshed, identity);
       // Approve again by itself only for the account the person was shown. A
       // server that never named one can't be checked, and works as before.
       if (account !== undefined && refreshed.accounts?.[identity.serverId] !== account)

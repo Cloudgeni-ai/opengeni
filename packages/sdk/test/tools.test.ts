@@ -457,6 +457,17 @@ describe("OpenGeniClient tools", () => {
       expect(server.approvals[1]!.url.searchParams.get("account")).toBe(otherAccount);
     });
 
+    test("says a removed tool is gone rather than asking about its account", async () => {
+      const server = approvalServer(
+        [withAccount(catalog, shownAccount), { ...refreshedCatalog, entries: [], accounts: {} }],
+        1,
+      );
+      await expect(server.tools.$approve(identity, { query: "approve" })).rejects.toThrow(
+        "Tool is not present in the workspace catalog",
+      );
+      expect(server.approvals).toHaveLength(1);
+    });
+
     test("approves again when only the catalog changed", async () => {
       const server = approvalServer(
         [withAccount(catalog, shownAccount), withAccount(refreshedCatalog, shownAccount)],

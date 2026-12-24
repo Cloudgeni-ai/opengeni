@@ -1357,7 +1357,8 @@ catalog this client last loaded, which may be newer than the screen. When a
 different account is connected in between, nothing is approved and `$approve()`
 throws `OpenGeniToolReapprovalRequiredError` with `reason: "account_changed"`:
 show the tool with its current account and ask again. Renewing the same sign-in
-keeps the value. An API without `accounts` works as before. Use
+keeps the value. For tools that choose their account while running, the value
+doesn't change. An API without `accounts` works as before. Use
 `$approveTarget()` for new code.
 
 ```ts

@@ -719,7 +719,7 @@ export const SITE_BROWSER_RUNTIME: string = [
   "catch(error){",
   "if(!isCatalogStaleApiError(error))throw error}",
   "let refreshed=await catalogAfterStale(initial.digest,options.signal);",
-  "if(account!==void 0&&refreshed.accounts?.[identity.serverId]!==account)throw new OpenGeniToolReapprovalRequiredError(operationId,initial.digest,refreshed.digest,identity,\"account_changed\");",
+  "if(requireCatalogIdentity(refreshed,identity),account!==void 0&&refreshed.accounts?.[identity.serverId]!==account)throw new OpenGeniToolReapprovalRequiredError(operationId,initial.digest,refreshed.digest,identity,\"account_changed\");",
   "return await approve(refreshed)}",
   ",invokePath=async(path,argumentsValue={",
   "}",
