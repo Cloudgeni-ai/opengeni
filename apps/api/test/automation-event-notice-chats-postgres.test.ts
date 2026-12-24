@@ -366,9 +366,9 @@ test("deleting the automation settles its notices, and opens no new one", async 
 
 /** Until `request` waits for the backend with this pid, or is done. */
 async function whileHeld(pid: number, request: Promise<unknown>) {
-  let done = false;
-  void request.finally(() => (done = true)).catch(() => undefined);
-  for (let waits = false; !waits && !done; await Bun.sleep(20)) {
+  const progress = { done: false };
+  void request.finally(() => (progress.done = true)).catch(() => undefined);
+  for (let waits = false; !waits && !progress.done; await Bun.sleep(20)) {
     const [row] = await shared.admin`
       with recursive behind(pid) as (
         select ${pid}::int
@@ -413,7 +413,6 @@ test("a notice written while its automation is being deleted never stays open", 
     })
     .catch((error: Error) => expect(error.message).toBe("let go"));
   await Promise.all([notice, deletion]);
-  expect(await open(noticeFirst.taskId)).toEqual([]);
 
   // The deletion has settled the notices and is about to commit.
   const deletionFirst = await automation(room, "user_private");
@@ -424,7 +423,10 @@ test("a notice written while its automation is being deleted never stays open", 
     await whileHeld(await backend(tx), notice);
   });
   await notice;
-  expect(await open(deletionFirst.taskId)).toEqual([]);
+  expect({
+    noticeFirst: await open(noticeFirst.taskId),
+    deletionFirst: await open(deletionFirst.taskId),
+  }).toEqual({ noticeFirst: [], deletionFirst: [] });
 });
 
 test("a trigger that works again settles its notice when the automation's chat is gone", async () => {
