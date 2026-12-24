@@ -138,6 +138,8 @@ function Flag(props: { side: "right" | "left"; swipe: SwipeSide; ready: boolean 
 export type DecisionCardViewProps = {
   card: DecisionCard;
   mode: CardMode;
+  /** Something else stands in its place, so it takes nothing. */
+  covered: boolean;
   /** Where it goes when it leaves. */
   way: DecisionCardWay | null;
   /** Where it comes back from after an undo. */
@@ -276,7 +278,10 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   }, [mode]);
 
   /** Whether a press counts now, and whether the swipe going on began when it did. */
-  const still = useStandsStill(mode === "current", `${card.revision}:${card.request?.round ?? 0}`);
+  const still = useStandsStill(
+    mode === "current" && !props.covered,
+    `${card.revision}:${card.request?.round ?? 0}`,
+  );
   const takes = useSharedValue(false);
   const counts = useSharedValue(false);
   useEffect(() => {

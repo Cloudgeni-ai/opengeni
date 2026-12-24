@@ -13,7 +13,14 @@ import {
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard } from "@opengeni/sdk";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
+import {
+  Pressable,
+  ScrollView,
+  Text,
+  useWindowDimensions,
+  View,
+  type ViewStyle,
+} from "react-native";
 import Animated, {
   createAnimatedComponent,
   Easing,
@@ -228,6 +235,9 @@ export function LostLine(props: { lost: DecisionCardLost; onClose: () => void })
   );
 }
 
+/** From this screen width "Copy my words" fits on half a line. */
+const BESIDE_FROM = 350;
+
 /** How long "Copied" stands on the button. */
 const COPIED_MS = 1_600;
 
@@ -246,6 +256,7 @@ export function LostAnswer(props: {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  const { width } = useWindowDimensions();
   const { did, instead, words } = decisionCardLostWords(lost, t);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -307,7 +318,7 @@ export function LostAnswer(props: {
           </ScrollView>
         ) : null}
         <DecisionActions
-          pair
+          pair={width >= BESIDE_FROM}
           style={{ marginTop: 12 }}
           primary={<DecisionButton label={t("decisionCards.dismiss")} onPress={onDismiss} />}
           secondary={
@@ -383,7 +394,16 @@ export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClos
 }
 
 /** Opens and closes without a jump; the card's buttons stay where they are. */
-export function LineSlot({ children, tall = false }: { children: ReactNode; tall?: boolean }) {
+export function LineSlot({
+  children,
+  tall = false,
+  onHeight,
+}: {
+  children: ReactNode;
+  tall?: boolean;
+  /** How much room it takes once it is open. */
+  onHeight?: ((height: number) => void) | undefined;
+}) {
   const kept = useRef<ReactNode>(null);
   const on = Boolean(children);
   if (on) kept.current = children;
@@ -411,6 +431,7 @@ export function LineSlot({ children, tall = false }: { children: ReactNode; tall
         <View
           onLayout={({ nativeEvent: { layout } }) => {
             high.value = layout.height;
+            onHeight?.(layout.height);
           }}
           style={{ position: "absolute", top: 0, right: 0, left: 0, paddingBottom: LINE_GAP }}
         >

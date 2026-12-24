@@ -12,11 +12,13 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from "react";
 
 import { answeredOnCard, knownRequest } from "../../../decision-card-open-request";
 import { isRequestCard, requestWordsMove, type RequestMove } from "../../../decision-card-requests";
 import {
+  DECISION_CARD_MIN_HEIGHT,
   decisionCardChoice,
   decisionCardNo,
   decisionCardSwipeHint,
@@ -92,6 +94,29 @@ function layerOpen(): boolean {
   return document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]') !== null;
 }
 
+/** Whether the notice above the cards leaves a card too little to be read. */
+function useNoRoom(both: RefObject<HTMLDivElement | null>, notice: string | undefined): boolean {
+  const [none, setNone] = useState(false);
+  useLayoutEffect(() => {
+    const node = both.current;
+    if (!node || notice === undefined) return setNone(false);
+    const told = node.querySelector<HTMLElement>("[data-lost-answer]");
+    const measure = () => {
+      const { clientHeight } = node;
+      // A page nobody sees has no height.
+      const left = clientHeight - (told?.offsetHeight ?? 0);
+      setNone(clientHeight > 0 && left < DECISION_CARD_MIN_HEIGHT);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(node);
+    if (told) watch.observe(told);
+    return () => watch.disconnect();
+  }, [both, notice]);
+  return none;
+}
+
 export function DecisionDeck(props: DecisionDeckProps) {
   const { askedCardId, onAsked, store, subjectId } = props;
   const t = useOpenGeniText();
@@ -102,6 +127,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
 
   const page = useRef<HTMLDivElement>(null);
   const deck = useRef<HTMLDivElement>(null);
+  /** The cards, and an answer that didn't count above them. */
+  const both = useRef<HTMLDivElement>(null);
   /** Undo, and what became of a card. */
   const bar = useRef<HTMLDivElement>(null);
   const top = useRef<HTMLElement>(null);
@@ -305,6 +332,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (!radio && isTextEntryTarget(target)) return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     const browse = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[key];
+    if (covered && key !== "u" && key !== "z") return;
     if (browse !== undefined) {
       // On a choice, up and down go through the choices.
       if (radio && event.key.startsWith("Arrow")) return;
@@ -414,6 +442,18 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const lostHere = roomy
     ? undefined
     : stack.lost.filter((each) => each.cardId === currentId).at(-1);
+  // Without room for both, the answer that didn't count comes before the next
+  // card: never buttons whose question can't be seen.
+  const covered = useNoRoom(both, lost?.id) && lost !== undefined;
+  const put = useRef(false);
+  useEffect(() => {
+    if (!covered) inPlace.begin();
+  }, [covered, inPlace]);
+  useEffect(() => {
+    // Where they put the notice away, the card is next.
+    if (put.current) top.current?.focus({ preventScroll: true });
+    put.current = false;
+  }, [covered, lost?.id]);
   const told = lostHere ? (
     <LostLine key={lostHere.id} lost={lostHere} onClose={() => store.dismissLost(lostHere.id)} />
   ) : news ? (
@@ -583,7 +623,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
               </div>
             )}
             {/* It takes its room from the card's text: the buttons stay where they are. */}
-            <div className="flex min-h-0 flex-col">
+            <div ref={both} className="flex min-h-0 flex-col">
               <LineSlot>
                 {lost ? (
                   <LostAnswer
@@ -591,12 +631,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
                     lost={lost}
                     onDismiss={() => {
                       store.dismissLost(lost.id);
-                      top.current?.focus({ preventScroll: true });
+                      put.current = true;
                     }}
                   />
                 ) : null}
               </LineSlot>
-              <div ref={deck} className="relative min-h-0 flex-1">
+              <div
+                ref={deck}
+                {...inertProps(covered)}
+                className={cn("relative min-h-0 flex-1", covered && "invisible")}
+              >
                 {current ? (
                   <>
                     <Edge className="inset-x-5 -bottom-[11px]" shown={under > 1} />
@@ -712,7 +756,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
             >
               {unsent ? <p className="truncate">{unsent}</p> : null}
               {/* A card doesn't swipe while you write, speak or pick a date. */}
-              {swipeHint && !unsent ? (
+              {swipeHint && !unsent && !covered ? (
                 <p
                   className={cn(
                     "hidden truncate pointer-coarse:block",
@@ -722,7 +766,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                   {swipeHint}
                 </p>
               ) : null}
-              {wide && current && !unsent ? (
+              {wide && current && !unsent && !covered ? (
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
                   {panel === "none" ? (
                     <>

@@ -52,6 +52,8 @@ export const DECISION_CARD_ARRIVES_MS = 280;
  * this long: the second half of a double press never answers the next card.
  */
 export const DECISION_CARD_IN_PLACE_MS = 600;
+/** A card lower than this shows its buttons and not what they are about. */
+export const DECISION_CARD_MIN_HEIGHT = 320;
 
 /** Waits between tries of an answer the network lost; the last one repeats. */
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;

@@ -47,7 +47,10 @@ type HostProps = {
   accessibilityElementsHidden?: boolean;
   pointerEvents?: string;
   style?: unknown;
+  onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
 };
+/** What asked how large it became. */
+const layouts = new WeakMap<Element, NonNullable<HostProps["onLayout"]>>();
 
 /** The gesture of each card on screen, by the element around it. */
 const pans = new WeakMap<Element, Pan>();
@@ -63,6 +66,9 @@ function host(tag: string) {
     return createElement(
       tag,
       {
+        ref: (node: Element | null) => {
+          if (node && props.onLayout) layouts.set(node, props.onLayout);
+        },
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
         "aria-hidden": props.accessibilityElementsHidden ? "true" : undefined,
@@ -897,6 +903,34 @@ describe("the stack of decision cards on a phone", () => {
     expect(text()).not.toContain(LOST);
   });
 
+  test("without room for both, the next card waits until the notice is put away", async () => {
+    await open("answered-elsewhere");
+    await tap("Merge");
+    await flush(6_000);
+    const measured = (from: Element, height: number) =>
+      actRun(() => {
+        let node: Element | null = from;
+        while (node && !layouts.has(node)) node = node.parentElement;
+        layouts.get(node!)!({ nativeEvent: { layout: { width: 366, height } } });
+      });
+    const notice = () => mounted.container.querySelector(`[aria-label="${LOST}"]`)!;
+    const cards = mounted.container.querySelector("[data-card]")!.parentElement!;
+    await measured(notice(), 230);
+    await measured(cards, 560);
+    expect(button("Pick What's left")).toBeDefined();
+    await measured(cards, 540);
+    // Its buttons would stand there without what they are about.
+    expect(button("Pick What's left")).toBeUndefined();
+    expect(text()).toContain(LOST);
+    await tap("Dismiss");
+    await flush(300);
+    // What comes up takes no press yet, as any card.
+    await tapNow("Pick What's left");
+    expect(topCard().textContent).toContain(USAGE);
+    await tap("Pick What's left");
+    expect(topCard().textContent).not.toContain(USAGE);
+  });
+
   test("a press or a swipe that comes too early does nothing, and counts a moment later", async () => {
     await open();
     await tap("Merge");
@@ -924,7 +958,9 @@ describe("the stack of decision cards on a phone", () => {
     await open();
     await settled();
     fixture.change("merge", { yesLabel: "Delete it" });
-    await actRun(async () => void (await store.refresh()));
+    await actRun(() => void store.refresh());
+    // As long as reading takes.
+    await flush(300);
     await tapNow("Delete it");
     expect(store.getSnapshot().undoable).toBeNull();
     await tap("Delete it");

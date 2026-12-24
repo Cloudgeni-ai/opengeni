@@ -84,7 +84,7 @@ const key = (name: string) =>
 const title = () => card().querySelector("h2")?.textContent ?? "";
 const chat = () => card().textContent ?? "";
 
-async function open(scenario: "stack" | "approvals") {
+async function open(scenario: "stack" | "approvals" | "answered-elsewhere") {
   const fixture = createDecisionCardsFixture({ scenario, pictures: {} });
   const context = {
     client: fixture.client,
@@ -192,4 +192,45 @@ test("a card the agent has just changed takes no press meant for the one before"
   clock += IN_PLACE;
   await press(button("Delete it"));
   expect(store.getSnapshot().undoable?.cardId).toBe(id);
+});
+
+test("on a short screen a notice stands alone, and no key answers the card behind it", async () => {
+  // The notice takes 230 pixels of 540.
+  const heights = { clientHeight: 540, offsetHeight: 230 };
+  const before = Object.keys(heights).map(
+    (name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)] as const,
+  );
+  for (const [name, value] of Object.entries(heights)) {
+    Object.defineProperty(HTMLElement.prototype, name, { configurable: true, value });
+  }
+  try {
+    const { store } = await open("answered-elsewhere");
+    clock += IN_PLACE;
+    await key("ArrowRight");
+    await actRun(() => store.flush());
+    await until(() => document.querySelector("section[data-lost-answer]") !== null);
+    const id = store.getSnapshot().current!.id;
+    clock += IN_PLACE;
+    for (const name of ["ArrowRight", "ArrowDown", "l"]) await key(name);
+    expect(store.getSnapshot().current!.id).toBe(id);
+    expect(store.getSnapshot().undoable).toBeNull();
+    expect(card().closest("[inert]")).not.toBeNull();
+
+    const dismiss = [
+      ...document.querySelectorAll<HTMLElement>("section[data-lost-answer] button"),
+    ].find((each) => each.textContent === "Dismiss")!;
+    await press(dismiss);
+    expect(card().closest("[inert]")).toBeNull();
+    // It has just come up, so it takes no answer yet.
+    await key("ArrowRight");
+    expect(store.getSnapshot().undoable).toBeNull();
+    clock += IN_PLACE;
+    await key("ArrowRight");
+    expect(store.getSnapshot().undoable?.cardId).toBe(id);
+  } finally {
+    for (const [name, descriptor] of before) {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+    }
+  }
 });
