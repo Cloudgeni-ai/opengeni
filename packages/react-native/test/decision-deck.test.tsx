@@ -1025,17 +1025,17 @@ describe("questions and approvals in the stack on a phone", () => {
   test("what an agent went on without can still be changed, or left as it is", async () => {
     await open("assumed");
     const chosen = store.getSnapshot().settled.find((each) => each.state === "assumed")!;
-    const change = async () => {
+    const changeIt = async () => {
       await tap("1 card is waiting. Show all cards");
       await tap(`Change, ${chosen.title}`);
       expect(topCard().textContent).toContain(chosen.assumed!.pick);
     };
-    await change();
+    await changeIt();
     await tap("Leave it");
     expect(topCard().textContent).toContain(MERGE);
     expect(fixture.answers).toEqual([]);
 
-    await change();
+    await changeIt();
     await tap("Session");
     await tap("Pick Session");
     expect(topCard().textContent).toContain(MERGE);

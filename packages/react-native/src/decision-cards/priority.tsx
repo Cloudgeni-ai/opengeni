@@ -35,7 +35,7 @@ export function DecisionCardPriorityButton({ card }: { card: DecisionCard }) {
         style={({ pressed }) => ({
           minHeight: 36,
           flexShrink: 0,
-          maxWidth: "50%",
+          maxWidth: "60%",
           marginRight: -8,
           flexDirection: "row",
           alignItems: "center",
