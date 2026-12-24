@@ -39,6 +39,9 @@ import { registerDecisionCardTool } from "../src/mcp/decision-card-tool";
 const PERSON: Permission[] = ["workspace:read", "sessions:read", "sessions:control"];
 setDefaultTimeout(60_000);
 
+/** Lists the cards whose time has come; a later release grants it (2233). */
+const LIST = "opengeni_private.list_due_decision_cards_v1(integer)";
+
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;
 let app: ReturnType<typeof createApp>;
@@ -60,6 +63,7 @@ const workflowClient: SessionWorkflowClient = {
 beforeAll(async () => {
   shared = await acquireSharedTestDatabase("api-decision-cards");
   if (!shared) throw new Error("Real PostgreSQL is required");
+  await shared.admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
   client = createDb(shared.appUrl, { max: 8 });
   deps = {
     settings: testSettings({
@@ -778,6 +782,28 @@ describe("who may see and answer", () => {
     ]);
   });
 
+  test("a reason written for one person is not told to another", async () => {
+    const { ada, bea, agent, stack, accountId, main } = await team();
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: ada,
+      allowed: true,
+    });
+    const [ship, keeper] = [await agent(), await agent()];
+    await ship.worksFor(bea);
+    const both = { deciders: [ada, bea] };
+    const { cardId } = await ship.tool({ action: "post", key: "a", card: card("A?"), ...both });
+    const because = "Ada: after her holiday";
+    await keeper.tool({ action: "priority", cardId, priority: 1, because });
+    const seen = async () => (await ship.tool({ action: "list" })).stack[0];
+    expect(await seen()).toMatchObject({ title: "A?", priority: 2 });
+    expect(await seen()).not.toHaveProperty("priorityBecause");
+    expect((await stack(bea))[0]).toMatchObject({ priority: 2, priorityReason: null });
+    await ship.worksFor(ada);
+    expect(await seen()).toMatchObject({ title: "A?", priority: 1, priorityBecause: because });
+  });
+
   test("a shared chat's agent isn't told a reason written in a private chat", async () => {
     const { ada, agent, stack } = await team();
     const secret = await agent({ visibility: "user_private" });
@@ -1209,10 +1235,12 @@ describe("what the tool returns and refuses", () => {
     const release = await agent();
     await release.tool({ action: "post", key: "a", card: card("A?") });
     await release.tool({ action: "post", key: "b", card: card("B?") });
+    const other = await (await agent()).tool({ action: "post", key: "c", card: card("C?") });
     release.replace();
     for (const call of [
       { action: "answer", key: "a", answer: { answer: "yes", theirWords: "Yes" } },
       { action: "priority", key: "b", priority: 5 },
+      { action: "priority", cardId: other.cardId, priority: 5, because: "It can't wait" },
       { action: "post", key: "b", card: card("B?"), priority: 5 },
       { action: "post", key: "b", card: card("B, reworded?") },
       { action: "withdraw", key: "a" },
@@ -1222,6 +1250,7 @@ describe("what the tool returns and refuses", () => {
     expect((await stack()).map((each) => [each.title, each.state])).toEqual([
       ["A?", "waiting"],
       ["B?", "waiting"],
+      ["C?", "waiting"],
     ]);
   });
 
@@ -1281,7 +1310,6 @@ describe("what the tool returns and refuses", () => {
 });
 
 describe("a card that says what its agent goes on with", () => {
-  const LIST = "opengeni_private.list_due_decision_cards_v1(integer)";
   const soon = () => new Date(Date.now() + 60 * 60_000).toISOString();
   const boxes = (change: Record<string, unknown> = {}) =>
     card("Which box?", {
@@ -1297,7 +1325,6 @@ describe("a card that says what its agent goes on with", () => {
     });
   /** The card's time comes, and the job that closes it runs. */
   const timePasses = async (of: { workspaceId: string; session: { id: string } }, id: string) => {
-    await shared!.admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
     await shared!.admin`
       update decision_cards set assume_at = now() - interval '1 second' where id = ${id}`;
     const due = (await listDueDecisionCards(client.db, 100)).filter((each) => each.cardId === id);
@@ -1350,6 +1377,27 @@ describe("a card that says what its agent goes on with", () => {
     });
     // The first answer still wins over the next one.
     expect((await answer(release, cardId, { answer: "choice", choiceId: "s" })).status).toBe(409);
+  });
+
+  test("a time is refused while nothing here can keep it", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const { admin } = shared!;
+    await admin.unsafe(`revoke execute on function ${LIST} from opengeni_app`);
+    try {
+      await expect(release.tool({ action: "post", key: "box", card: boxes() })).rejects.toThrow(
+        "Post it again with assume but without at",
+      );
+      expect(await stack()).toEqual([]);
+      const { cardId } = await release.tool({
+        action: "post",
+        key: "box",
+        card: boxes({ assume: { pick: "The small box" } }),
+      });
+      expect((await stack())[0]).toMatchObject({ id: cardId, state: "waiting" });
+    } finally {
+      await admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
+    }
   });
 
   test("the agent goes on early with something else, and the person can still answer", async () => {
@@ -1884,6 +1932,14 @@ describe("questions and approvals in the stack", () => {
         response: { outcome: "answered", answers: [{ questionId: "box", values: ["s"] }] },
       },
     });
+    expect(await access(gmail.key)).toBe(true);
+    // Only their own answer says where they are.
+    const answeredBy = async (subjectId: string) =>
+      await admin`update session_human_input_requests set responded_by = ${subjectId}
+        where id = ${requestId}`;
+    await answeredBy(bea);
+    expect(await access(gmail.key)).toBe(false);
+    await answeredBy(ada);
     expect(await access(gmail.key)).toBe(true);
     await longAgo("answers");
     expect(await access(gmail.key)).toBe(false);

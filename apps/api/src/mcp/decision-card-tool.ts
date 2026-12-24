@@ -29,6 +29,7 @@ import {
   DecisionCardConflictError,
   DecisionCardNotFoundError,
   type DecisionCardRow,
+  decisionCardAssumptionsAvailable,
   decisionCardChatAudience,
   getFilesForSubject,
   getMemberNotificationsAllowed,
@@ -369,6 +370,11 @@ export function registerDecisionCardTool(input: {
     if (draft.assume?.at && Date.parse(draft.assume.at) <= Date.now()) {
       throw new ToolArgumentError(
         "card.assume.at has passed already. Give a time that leaves them a chance to answer, or go on without a card.",
+      );
+    }
+    if (draft.assume?.at && !(await decisionCardAssumptionsAvailable(db))) {
+      throw new ToolArgumentError(
+        "Cards can't close by themselves at a time here yet. Post it again with assume but without at, and close it yourself with withdraw and chose when you go on.",
       );
     }
     const previous = await ownCard(key);

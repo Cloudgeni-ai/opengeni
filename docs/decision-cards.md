@@ -75,13 +75,15 @@ ordinary message whose `modelContext` also says what the agent had gone on with.
 
 Time never gives permission. A card with a `draft` can't have `assume`, and the
 agent can't pass `chose` for one. An archived chat's cards wait until it is
-restored; a cancelled chat's close without waking anything.
+restored; a cancelled chat's close without waking anything. When the person has
+stopped the chat, the update waits and reaches the agent with its next turn.
 
 The worker asks for the cards that are due every ten seconds
 (`decision-card-assumptions`). The routine that lists them is installed without
 permission to run it, because the release before it would not start next to one
-that can run. Until a later release grants it, a card closes this way only when
-its agent says so.
+that can run. Until a later release grants it, `post` refuses a card with `at`,
+so none promises a time that nothing keeps. The agent then leaves `at` out and
+closes the card itself.
 
 ## The order
 
@@ -160,8 +162,9 @@ back, and when a new version of it has a higher priority: once per revision
 (`decisionCardAlerts`). Everything else waits quietly in the stack, also when it
 lands first. A card the person put away alerts when it returns, whatever its
 priority. Changing only the priority alerts nobody. Answering, withdrawing or putting the
-card away drops an alert no phone has received, and rewording the card changes
-what that alert says. Just before it is sent, the alert is checked once more as
+card away drops an alert no phone has received. So does a priority that no longer
+calls for one, but not the alert of a card the person put away. Rewording the
+card changes what the alert says. Just before it is sent, the alert is checked once more as
 its person: a deleted chat, a workspace they left, or one that turned cards off
 sends nothing. An FYI never alerts. Something that can't wait for the person to
 look needs a call.
