@@ -1,5 +1,6 @@
 ---
 "@opengeni/db": patch
+"@opengeni/observability": patch
 "@opengeni/runtime": patch
 "@opengeni/worker-bundle": patch
 ---
