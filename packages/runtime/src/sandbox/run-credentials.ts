@@ -1125,13 +1125,26 @@ async function materializeRunCredentialsUnscoped(
   );
 }
 
-const REMAINING_MARKER = "__OPENGENI_RUN_CREDENTIALS_REMAIN__";
+const NONE_REMAIN_MARKER = "__OPENGENI_RUN_CREDENTIALS_NONE_REMAIN__";
+
+/**
+ * Give this user back the folders a clear must open. A command could have
+ * taken its own access away, which would hide the files from the check and
+ * make every later removal fail. Another user's folder stays as it is.
+ */
+function reopenCredentialFolders(root: string): string[] {
+  return [
+    `if [ -O ${RUN_CREDENTIALS_DIRECTORY} ] && [ ! -x ${RUN_CREDENTIALS_DIRECTORY} ]; then chmod u+rwx ${RUN_CREDENTIALS_DIRECTORY}; fi`,
+    `if [ -d ${shellQuote(root)} ]; then find ${shellQuote(root)} -type d ! -perm -700 -exec chmod u+rwx {} \\; 2>/dev/null || :; fi`,
+  ];
+}
 
 /**
  * Whether any attempt's credential files, or an Azure CLI sign-in made with
  * them, are in this session's folder. Read-only and without the pointer lock.
- * A folder that can't be listed counts as holding some. The CLI wrappers and
- * pointers hold no credential and don't count.
+ * A folder that can't be opened or listed counts as holding some, and so does
+ * any answer that doesn't say none remain. The CLI wrappers and pointers hold no
+ * credential and don't count.
  */
 export async function runCredentialFilesRemain(
   session: RunCredentialCommandSession,
@@ -1139,21 +1152,25 @@ export async function runCredentialFilesRemain(
   commandRunner?: RunCredentialCommandRunner,
 ): Promise<boolean> {
   const root = runCredentialRoot(sessionId);
+  const folder = shellQuote(root);
   const versions = shellQuote(`${root}/versions`);
   const output = await runCredentialCommand(
     session,
     [
       "remain=",
+      // A parent that belongs to another user never held files of ours.
+      `if [ -O ${RUN_CREDENTIALS_DIRECTORY} ] && [ ! -x ${RUN_CREDENTIALS_DIRECTORY} ]; then remain=1; fi`,
+      `if [ -d ${folder} ] && [ ! -x ${folder} ]; then remain=1; fi`,
       `if [ -d ${versions} ]; then`,
       `  entries=$(ls -A -- ${versions} 2>/dev/null) || remain=1`,
       '  [ -z "$entries" ] || remain=1',
       "fi",
       `[ ! -e ${shellQuote(azureCliConfigDirectory(root))} ] || remain=1`,
-      `[ -z "$remain" ] || printf '\\n%s\\n' ${REMAINING_MARKER}`,
+      `[ -n "$remain" ] || printf '\\n%s\\n' ${NONE_REMAIN_MARKER}`,
     ].join("\n"),
     commandRunner,
   );
-  return output.split(/\r?\n/u).includes(REMAINING_MARKER);
+  return !output.split(/\r?\n/u).includes(NONE_REMAIN_MARKER);
 }
 
 export async function clearRunCredentials(
@@ -1165,6 +1182,7 @@ export async function clearRunCredentials(
   await runCredentialCommand(
     session,
     [
+      ...reopenCredentialFolders(root),
       `if [ -d ${shellQuote(root)} ]; then`,
       ...pointerLockAcquireCommands(root).map((line) => `  ${line}`),
       `  rm -f -- ${shellQuote(`${root}/current`)} ${shellQuote(`${root}/.next`)} ${shellQuote(`${root}/live`)} ${shellQuote(`${root}/.live-next`)}`,
@@ -1194,6 +1212,7 @@ export async function clearRunCredentialsExceptLive(
   await runCredentialCommand(
     session,
     [
+      ...reopenCredentialFolders(root),
       `if [ -d ${shellQuote(root)} ]; then`,
       `  root=${shellQuote(root)}`,
       ...pointerLockAcquireCommands(root).map((line) => `  ${line}`),

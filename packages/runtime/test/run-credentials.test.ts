@@ -423,6 +423,34 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(await remain()).toBe(false);
   });
 
+  test("an answer that does not say none remain counts as files remaining", async () => {
+    const echoing = {
+      exec: async (args: { cmd: string }) => ({ exitCode: 1, output: `failed: ${args.cmd}` }),
+    };
+    expect(await runCredentialFilesRemain(echoing as never, crypto.randomUUID())).toBe(true);
+  });
+
+  // Root opens every folder whatever its mode.
+  test.skipIf(process.getuid?.() === 0)(
+    "finds and removes files in folders a command closed to its own user",
+    async () => {
+      const session = await makeBox();
+      const material = normalizeRunCredentialsResolution(resolution(), expected);
+      for (const closed of ["", "/versions", "/versions/*", "/versions/*/files"]) {
+        for (const clear of [clearRunCredentials, clearRunCredentialsExceptLive]) {
+          const sessionId = crypto.randomUUID();
+          const root = runCredentialRoot(sessionId);
+          const attempt = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+          await materializeRunCredentials(session as never, material, attempt);
+          await session.exec({ cmd: `rm -f ${root}/live; chmod 000 ${root}${closed}` });
+          expect(await runCredentialFilesRemain(session as never, sessionId)).toBe(true);
+          await clear(session as never, sessionId);
+          expect(await runCredentialFilesRemain(session as never, sessionId)).toBe(false);
+        }
+      }
+    },
+  );
+
   test("clearing for a running command keeps only what `live` names", async () => {
     const session = await makeBox();
     const sessionId = crypto.randomUUID();

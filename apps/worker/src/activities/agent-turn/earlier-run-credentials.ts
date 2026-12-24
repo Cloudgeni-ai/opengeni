@@ -47,9 +47,9 @@ export type WithdrawEarlierRunCredentials = (
  * command of this session runs on the box, the files such a command keeps
  * after a normal turn end stay (clearRunCredentialsExceptLive), unless
  * `keepForRunningCommands` is false. Every failure is thrown, so the turn never
- * runs commands beside files it could not remove. Once per box: an attempt
- * repeats its setup for each model stream, and nothing writes older files in
- * between.
+ * runs commands beside files it could not remove. An attempt repeats its setup
+ * for each model stream; a box is checked once, or until the files kept for a
+ * running command are gone too.
  */
 export function createEarlierRunCredentialWithdrawal(deps: {
   db: Database;
@@ -68,6 +68,7 @@ export function createEarlierRunCredentialWithdrawal(deps: {
   hasRunningCommand?: typeof sessionHasRunningBackgroundCommandOnBox;
 }): WithdrawEarlierRunCredentials {
   let settledBox: string | null = null;
+  let keptBox: string | null = null;
   return async (session, sandbox) => {
     const { instanceId, backendId } = sandbox.established;
     // A Connected Machine holds no credential files of ours.
@@ -92,7 +93,12 @@ export function createEarlierRunCredentialWithdrawal(deps: {
         await deps.runWorkspaceMutation(sandbox, "runCredentialClear", () =>
           clear(session, deps.sessionId, deps.commandRunner()),
         );
-        deps.onOutcome(inUse ? "kept_for_command" : "removed");
+        if (inUse) {
+          if (keptBox !== box) deps.onOutcome("kept_for_command");
+          keptBox = box;
+          return;
+        }
+        deps.onOutcome("removed");
       }
     } catch (error) {
       if (!(error instanceof RunCredentialCommandFailedError)) throw error;

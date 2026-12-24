@@ -67,7 +67,7 @@ const versionsOf = async (box: LiveLocalSession, sessionId: string) =>
 function withdrawal(
   sessionId: string,
   options: {
-    running?: boolean | Error;
+    running?: boolean | Error | (() => boolean);
     keepForRunningCommands?: boolean;
     mutationError?: Error;
   } = {},
@@ -94,7 +94,7 @@ function withdrawal(
     hasRunningCommand: async (_db, query) => {
       queries.push(query);
       if (options.running instanceof Error) throw options.running;
-      return options.running ?? false;
+      return typeof options.running === "function" ? options.running() : (options.running ?? false);
     },
   });
   return { withdraw, queries, mutations, outcomes };
@@ -163,6 +163,21 @@ describe("withdrawing the credential files an earlier turn left", () => {
     // Once the command has ended, the next turn removes the rest.
     await withdrawal(sessionId).withdraw(box as never, sandboxOf(box));
     expect(await runCredentialFilesRemain(box as never, sessionId)).toBe(false);
+  });
+
+  test("removes kept files at the turn's next setup once the command has ended", async () => {
+    const sessionId = crypto.randomUUID();
+    const box = await makeBox();
+    await leaveFiles(box, sessionId);
+    let running = true;
+    const { withdraw, outcomes } = withdrawal(sessionId, { running: () => running });
+    await withdraw(box as never, sandboxOf(box));
+    await withdraw(box as never, sandboxOf(box));
+    expect(await liveToken(box, sessionId)).toBe("earlier-token");
+    running = false;
+    await withdraw(box as never, sandboxOf(box));
+    expect(await runCredentialFilesRemain(box as never, sessionId)).toBe(false);
+    expect(outcomes).toEqual(["kept_for_command", "removed"]);
   });
 
   test("a renewal of the earlier attempt cannot bring its files back", async () => {

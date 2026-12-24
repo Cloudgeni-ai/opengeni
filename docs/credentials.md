@@ -391,7 +391,12 @@ outcomes (`removed`, `kept_for_command`, `refused`). Limits that remain:
 - While a background command of the same chat runs on that box, the files of the
   attempt that `live` names stay, because the command may be reading them. After
   a failed cleanup these can include files that are never renewed. Environment
-  values and every other attempt's files go.
+  values and every other attempt's files go. The turn checks again each time it
+  prepares the sandbox, and otherwise the next turn removes the rest. A command
+  on Opengeni compute keeps no files after its turn, here as at a normal turn end.
+- Until that next turn, a person's own terminal and file access to the sandbox
+  can still use the files.
+- Only this folder is checked, not copies a command made elsewhere.
 - Chats that share a sandbox clean up only their own files.
 - Files in a sandbox that no turn uses again stay until the sandbox goes.
 - With `OPENGENI_SANDBOX_OWNERSHIP_ENABLED=false`, a turn without credentials
