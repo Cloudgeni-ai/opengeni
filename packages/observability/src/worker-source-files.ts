@@ -131,6 +131,7 @@ export const WORKER_SOURCE_FILES = [
   "apps/worker/src/activities/agent-turn/sandbox-startup-phase.ts",
   "apps/worker/src/activities/agent-turn/secret-output-redaction.ts",
   "apps/worker/src/activities/agent-turn/secret-resolver.ts",
+  "apps/worker/src/activities/agent-turn/segment.ts",
   "apps/worker/src/activities/agent-turn/session-repository-authority.ts",
   "apps/worker/src/activities/agent-turn/session-title.ts",
   "apps/worker/src/activities/agent-turn/session-usage-custody.ts",
