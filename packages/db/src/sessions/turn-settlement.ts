@@ -15,7 +15,7 @@ import {
   stableJson,
   turnFailureRecoveryHint,
 } from "@opengeni/contracts";
-import { and, asc, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import {
   type InteractionRequestCurrentTarget,
@@ -685,6 +685,22 @@ export async function applySessionTurnSettlement(
             if (persistedRequest.inserted) newHumanInputRequestIds.push(persistedRequest.id);
           }
         }
+        // A resume that settled only some of the step's calls pauses again
+        // without listing its other questions. They stay open under this pause,
+        // so its generation owns them; an older one could never be answered.
+        await tx
+          .update(schema.sessionHumanInputRequests)
+          .set({ turnGeneration: turn.executionGeneration, updatedAt: new Date() })
+          .where(
+            and(
+              eq(schema.sessionHumanInputRequests.workspaceId, workspaceId),
+              eq(schema.sessionHumanInputRequests.sessionId, input.sessionId),
+              eq(schema.sessionHumanInputRequests.turnId, input.turnId),
+              eq(schema.sessionHumanInputRequests.status, "pending"),
+              eq(schema.sessionHumanInputRequests.origin, "tool_call"),
+              lt(schema.sessionHumanInputRequests.turnGeneration, turn.executionGeneration),
+            ),
+          );
         for (const request of interactionInterventionRequests) {
           try {
             // A savepoint, so a refused request leaves nothing behind.
