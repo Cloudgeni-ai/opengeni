@@ -9,12 +9,12 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use compute_control::e2b::lifecycle::{OnTimeout, Record, State};
-use compute_control::store::SlotClaims as _;
 use compute_control::store::{
     Admission, AgentRef, Arriving, Collector, Found, Gone, HostRow, Import, Imported, Inserted,
     LifecycleRow, Linked, MemoryStore, PointerRow, PostgresStore, RequestRow, SandboxRow, Spec,
     Store, TEMPLATE_PREFIX, TemplateRow, Write, replace_lifecycle,
 };
+use compute_control::store::{PlacementStore as _, SlotClaims as _};
 use compute_fleet::{
     AnsweredAt, Demand, HostId, HostState, Offers, OwnerEpoch, Ownership, Prefer, SandboxId, Sends,
     Stamp,
@@ -1022,15 +1022,14 @@ async fn the_leaders_drain_is_noted_with_when_it_began() {
     each(leader_drained, leader_drained).await;
 }
 
-/// A place for a sandbox of its own, asked for by the wake `by`.
-fn place(by: u64) -> Arriving {
+/// A place for a sandbox of its own.
+fn place() -> Arriving {
     Arriving {
         sandbox: Id(SandboxId(u128::from(random()))),
         memory_mib: 0,
         cpu_millis: 0,
         disk_mib: 0,
         until_ms: now_ms() + 60_000,
-        by,
     }
 }
 
@@ -1047,7 +1046,7 @@ async fn places_kept<S: Store>(store: S) {
         reach: Offers::NONE,
         prefer: Prefer::Any,
     };
-    let (first, second, third) = (place(1), place(2), place(3));
+    let (first, second, third) = (place(), place(), place());
     let keep =
         async |place: &Arriving, now: u64| store.keep_place(host, &demand, *place, now).await;
     // Asked for at once, as through several replicas: as many as fit.
@@ -1074,13 +1073,30 @@ async fn places_kept<S: Store>(store: S) {
         })
         .unwrap();
 
-    // One asked for again by another wake is that wake's to give up.
-    let again = Arriving { by: 7, ..held };
-    let changed = keep(&again, now_ms()).await.unwrap().unwrap().changed;
+    // One asked for again is kept for longer, also by a wake whose clock
+    // is behind, and then only who asked last gives it up.
+    let until_ms = |row: &HostRow| {
+        let places = row.arriving.iter();
+        (places.filter(|place| place.sandbox == held.sandbox))
+            .map(|place| place.until_ms)
+            .next()
+    };
+    let mut last = held.until_ms;
+    for asked in [last + 5000, last + 5000, last - 5000] {
+        let again = Arriving {
+            until_ms: asked,
+            ..held
+        };
+        let row = keep(&again, now_ms()).await.unwrap().unwrap();
+        let kept = until_ms(&row).unwrap();
+        assert!(kept >= asked && kept > last, "{kept} after {last}");
+        store.give_up_place(held.sandbox, last).await.unwrap();
+        assert_eq!(until_ms(&row_of(&store, host).await), Some(kept));
+        last = kept;
+    }
+    let changed = row_of(&store, host).await.changed;
     assert!(changed > row.changed, "replicas read it");
-    store.give_up_place(held.sandbox, held.by).await.unwrap();
-    assert_eq!(row_of(&store, host).await.arriving.len(), 2);
-    store.give_up_place(held.sandbox, 7).await.unwrap();
+    store.give_up_place(held.sandbox, last).await.unwrap();
     let row = row_of(&store, host).await;
     assert_eq!(row.arriving, [other]);
     assert!(row.changed > changed);
@@ -1111,6 +1127,46 @@ async fn places_kept<S: Store>(store: S) {
 #[tokio::test]
 async fn a_host_keeps_no_more_places_than_it_has_room_for() {
     each(places_kept, places_kept).await;
+}
+
+/// A build from before a place was its sandbox's, still running during a
+/// rollout, stored with each which wake asked for it last, and reads no
+/// host's row that lacks that. Rows with and without it are read here.
+#[tokio::test]
+async fn an_older_build_reads_the_places_kept_and_its_own_are_read() {
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let store = PostgresStore::connect(&url, None, 2).await.unwrap();
+    let (host, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let at = i64::try_from(host.0).unwrap();
+    let demand = Demand {
+        memory_mib: 256,
+        memory_max_mib: 256,
+        cpu_millis: 100,
+        vcpus: 1,
+        disk_mib: 100,
+        reach: Offers::NONE,
+        prefer: Prefer::Any,
+    };
+    let kept = store.keep_place(host, &demand, place(), now_ms()).await;
+    let kept = kept.unwrap().unwrap().arriving;
+    let stored = "select (arriving->0->>'by')::bigint from compute_hosts where id = $1";
+    let by: Option<i64> = client.query_one(stored, &[&at]).await.unwrap().get(0);
+    assert_eq!(by, Some(0));
+
+    for change in [
+        "jsonb_set(arriving, '{0,by}', '18446744073709551615')",
+        "arriving #- '{0,by}'",
+    ] {
+        let change = format!("update compute_hosts set arriving = {change} where id = $1");
+        assert_eq!(client.execute(&change, &[&at]).await.unwrap(), 1);
+        assert_eq!(row_of(&store, host).await.arriving, kept);
+    }
 }
 
 async fn taken_back_slow<S: Store>(store: S) {

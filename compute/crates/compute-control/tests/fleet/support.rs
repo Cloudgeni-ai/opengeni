@@ -1150,6 +1150,7 @@ pub fn op_name(request: &Request) -> &'static str {
         Request::Capture { .. } => "capture",
         Request::Restart { .. } => "restart",
         Request::GrowDisk { .. } => "grow_disk",
+        Request::Stay => "stay",
         _ => "other",
     }
 }
