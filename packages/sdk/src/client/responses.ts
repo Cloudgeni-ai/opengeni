@@ -27,6 +27,15 @@ export function assertApiContractResponse(response: FetchResponse, strict: boole
 
 const API_ERROR_MAX_BYTES = 16 * 1024;
 
+/** Browsers refuse a `keepalive` request once 64 KiB of them are under way. */
+const KEEPALIVE_BODY_MAX_BYTES = 60_000;
+
+export function fitsKeepalive(body: string | undefined): boolean {
+  return (
+    body === undefined || new TextEncoder().encode(body).byteLength <= KEEPALIVE_BODY_MAX_BYTES
+  );
+}
+
 export function requestAbortSignal(options: OpenGeniRequestOptions): {
   signal: AbortSignal | undefined;
   dispose: () => void;

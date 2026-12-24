@@ -14,11 +14,16 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     app: "src/app.ts",
+    "stripe-sdk": "src/stripe-sdk.ts",
   },
   format: ["esm"],
   target: "es2022",
   dts: true,
   sourcemap: true,
   clean: true,
-  external: [/^@opengeni\//, /^@temporalio\//, "hono"],
+  // stripe-sdk-loader requires its wrapper on first use, also under Node.
+  banner: {
+    js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+  },
+  external: [/^@opengeni\//, /^@temporalio\//, "hono", /^\.\/stripe-sdk\.js$/],
 });

@@ -95,9 +95,8 @@ the page's workspaces are read, so the request costs the same however many
 workspaces the caller has. Without any of them the route returns the
 historical complete array for older clients. SDK: `listWorkspacesPage({ limit,
 cursor })` returns one page (an older API's array is a single last page), and
-`listWorkspaces()` still reads the complete array in one request: until the
-database grants the bounded organization page (migration 1917), each
-organization page reads the organization's whole inventory.
+`listWorkspaces()` follows the pages and returns every workspace, newest
+first. An older API's array, on any of its requests, is the whole answer.
 
 `GET /v1/workspaces/:workspaceId/sessions?view=page&sessionIds=<id>,<id>`
 selects up to 200 known sessions (SDK: `listSessionSummaryPage(workspaceId,

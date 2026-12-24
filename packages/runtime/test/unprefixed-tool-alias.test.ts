@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { ScriptedModel, functionCall } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import type { FirstPartyMcpToolName, ToolRef } from "@opengeni/contracts";
-import { buildOpenGeniAgent, prepareAgentTools, runAgentStream } from "../src/index";
+import {
+  buildOpenGeniAgent,
+  invokePreparedAgentTool,
+  prepareAgentTools,
+  runAgentStream,
+} from "../src/index";
 
 // Claude has called first-party tools by the bare names the agent instructions
 // use (`command_wait` instead of `opengeni__command_wait`). These tests drive
@@ -283,6 +288,21 @@ describe("first-party tool aliases at dispatch", () => {
       const run = await runCall(f, undefined, "opengeni__site_data_query");
       expect(run.resultText).toContain("opengeni:app_data_query ran");
       expect(run.historyCallName).toBe("opengeni__app_data_query");
+    } finally {
+      await f.prepared.close();
+    }
+  });
+
+  test("a stored call by a former name runs the current tool", async () => {
+    const f = await fixture(["lookup"]);
+    try {
+      const { output } = await invokePreparedAgentTool({
+        agent: buildOpenGeniAgent(f.settings, [], { mcpServers: f.prepared.mcpServers }),
+        toolName: "opengeni__site_data_query",
+        argumentsJson: JSON.stringify({ commandId: "cmd-1" }),
+        callId: "stored-call",
+      });
+      expect(JSON.stringify(output)).toContain("opengeni:app_data_query ran");
     } finally {
       await f.prepared.close();
     }

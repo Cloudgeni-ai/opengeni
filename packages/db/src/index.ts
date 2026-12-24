@@ -566,6 +566,7 @@ export * from "./managed-human-provisioning";
 export * from "./managed-user-setup";
 export * from "./signup-heedeo";
 export * from "./signup-network";
+export { replayStoredSignups, type SignupReplayReport } from "./signup-replay";
 export * from "./verified-signup-trial-switch";
 export * from "./managed-auth-new-signups-switch";
 export * from "./nango-integrations";
