@@ -649,6 +649,31 @@ test("chats are counted here only while hints name the ones that change", async 
   expect((await counts()).at(-1)).toBe("all");
 }, 30_000);
 
+test("a hint's chats, also those inside a Site, are the ones counted again", async () => {
+  await openActive("?hints=1&counts=1");
+  await page.waitForFunction(() =>
+    window.sessionSidebarQa.listCalls.some((call) => call.options.counts === "all"),
+  );
+  const changedId = "00000000-0000-4000-9000-000000000201";
+  const insideSiteId = "00000000-0000-4000-9000-00000000ffff";
+  const beforeHint = (await listCalls()).length;
+  await page.evaluate(
+    ([id, siteChatId]) => window.sessionSidebarQa.hintRemotely([id!], [siteChatId!]),
+    [changedId, insideSiteId],
+  );
+  await page.waitForFunction(
+    (count) =>
+      window.sessionSidebarQa.listCalls
+        .slice(count)
+        .some((call) => call.options.counts !== undefined),
+    beforeHint,
+  );
+  const counted = (await listCalls())
+    .slice(beforeHint)
+    .flatMap((call) => (call.options.counts ? [call.options.counts] : []));
+  expect(counted[0]).toEqual({ after: "preview", changed: [changedId, insideSiteId], trees: [] });
+}, 30_000);
+
 test("a commit hint while Retry is shown rereads the loaded window once Retry succeeds", async () => {
   await openActive("?hints=1");
   const bugfixes = group("Bugfixes");

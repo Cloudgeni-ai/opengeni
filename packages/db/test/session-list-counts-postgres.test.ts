@@ -27,6 +27,7 @@ import {
   type DbClient,
 } from "../src/index";
 import { nestedPostgresSqlState } from "../src/persistence-errors";
+import { ownPrivateSubject } from "../src/private-subject";
 import { sessionListCountsApply } from "../src/sessions/list-counts";
 import type { ListSessionsForSubjectOptions } from "../src/sessions/personal-state";
 
@@ -664,7 +665,7 @@ const changes: Record<
     await setSiteSidebarState(client.db, {
       workspaceId: org.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: random.pick(org.sites),
       ...random.pick([{ archived: true }, { archived: false }, { pinned: true }]),
     });
@@ -993,7 +994,7 @@ describe("a chat list's totals from the chats that changed", () => {
       setSiteSidebarState(client.db, {
         workspaceId: org.workspaceId,
         subjectId: org.owner,
-        viewer: { subjectId: org.owner },
+        viewer: { privateSubject: ownPrivateSubject(org.owner) },
         siteId: siteId!,
         archived,
       });
