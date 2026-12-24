@@ -1,7 +1,6 @@
 import type {
   GitChangedPayload,
   GitCommit,
-  GitDiffHunk,
   GitDiffRequest,
   GitDiffResponse,
   GitFileDiff,
@@ -52,7 +51,6 @@ import {
   parseCombinedUntrackedSnapshots,
   parseNumstatZ,
   parsePorcelainV2,
-  parseUnifiedPatch,
   splitUnifiedPatchFiles,
 } from "./git-parsing";
 import {
@@ -63,6 +61,15 @@ import {
   REPOSITORY_DISCOVERY_TRUNCATED_SENTINEL,
   type RepositoryDiscoveryResult,
 } from "./git-types";
+import { startGitReadLimits } from "./git-limits";
+import {
+  matchSectionsToFiles,
+  parseNameStatusZ,
+  sectionWithinLimit,
+  sectionsAreInFileOrder,
+  trackedFileDiff,
+  wholeNulRecords,
+} from "./git-tracked-files";
 import { MAC_HOME_GUARD_DETECT } from "./mac-home";
 import {
   GIT_STATUS_COMMAND,
@@ -74,6 +81,9 @@ import {
 } from "./shell-functions";
 import { ChannelATransfers } from "./transfers";
 import { assertSafeRelPathOrRoot, dirnameAbs, stripDotSlash } from "./workspace-paths";
+
+/** With limits, only a commit up to this size may still read each file alone. */
+const LIMITED_PER_FILE_READS = 100;
 
 /** Large Git captures fall back to individual files. Admit those reads lazily:
  * eager Promise construction dispatches one physical command per file before
@@ -276,7 +286,11 @@ export class ChannelAGit extends ChannelATransfers {
     };
   }
 
-  async gitDiff(req: GitDiffRequest, options?: GitCaptureReadOptions): Promise<GitDiffResponse> {
+  /** `filesTruncated` is only set for a read with limits. */
+  async gitDiff(
+    req: GitDiffRequest,
+    options?: GitCaptureReadOptions,
+  ): Promise<GitDiffResponse & { filesTruncated?: true }> {
     if (req.fromRef) assertGitRevision(req.fromRef);
     if (req.toRef) assertGitRevision(req.toRef);
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
@@ -313,6 +327,12 @@ export class ChannelAGit extends ChannelATransfers {
     // read as a file path.
     const gitCommand = (command: string) => scoped(`${rangeSetup}${command}`);
 
+    const limits = options?.limits;
+    const bounded = limits && { limits };
+    // Sections are found by their header, so its prefixes must not depend on
+    // the repository's configuration.
+    const prefixes = limits ? " --src-prefix=a/ --dst-prefix=b/" : "";
+
     // Capture tracked metadata, the complete ordinary patch, and all untracked
     // after-images concurrently. A normal review now completes in one provider
     // round; oversized captures retain the exact per-file fallback below.
@@ -323,13 +343,15 @@ export class ChannelAGit extends ChannelATransfers {
           `git -c core.quotePath=false diff --no-color -z --numstat ${range}${pathspec || " --"}`,
         ),
         GIT_METADATA_MAX_BYTES,
+        bounded,
       ),
       this.readConfinedCommandBytes(
         repo,
         gitCommand(
-          `git -c core.quotePath=false diff --no-color -U${ctx} ${range}${pathspec || " --"}`,
+          `git -c core.quotePath=false diff --no-color${prefixes} -U${ctx} ${range}${pathspec || " --"}`,
         ),
         GIT_COMBINED_DIFF_MAX_BYTES,
+        limits && { limits, sectionBytes: req.maxBytesPerFile },
       ),
       req.includeUntracked
         ? this.readConfinedCommandBytes(
@@ -341,91 +363,81 @@ export class ChannelAGit extends ChannelATransfers {
           )
         : Promise.resolve(null),
     ]);
-    if (numstat.truncated) {
+    if (numstat.truncated && !limits) {
       throw new ChannelAUnavailableError(
         "Workspace Git metadata exceeded the safe capture limit. Retry with a narrower path.",
       );
     }
-    const stats = parseNumstatZ(decodeGitMetadataUtf8(numstat.bytes));
+    const stats = parseNumstatZ(
+      decodeGitMetadataUtf8(numstat.truncated ? wholeNulRecords(numstat.bytes) : numstat.bytes),
+      // A rename cut between its two paths has no new path.
+    ).filter((stat) => stat.newPath !== "");
 
     const readTrackedFile = async (stat: NumstatEntry): Promise<GitFileDiff> => {
-      const target = stat.newPath;
-      if (stat.binary) {
-        return {
-          path: target,
-          oldPath: stat.oldPath,
-          status: "modified",
-          isBinary: true,
-          isImage: isImagePath(target),
-          additions: 0,
-          deletions: 0,
-          hunks: [],
-          truncated: false,
-        };
-      }
+      if (stat.binary) return trackedFileDiff(stat, "");
       const patch = await this.readConfinedCommandBytes(
         repo,
         gitCommand(
-          `git -c core.quotePath=false diff --no-color -U${ctx} ${range} -- ${shellQuote(target)}`.trim(),
+          `git -c core.quotePath=false diff --no-color -U${ctx} ${range} -- ${shellQuote(stat.newPath)}`.trim(),
         ),
         req.maxBytesPerFile,
+        bounded,
       );
-      const parsed = patch.truncated
-        ? { hunks: [] as GitDiffHunk[], status: "modified" as GitFileStatusCode }
-        : parseUnifiedPatch(patch.bytes.toString("utf8"));
-      return {
-        path: target,
-        oldPath: stat.oldPath,
-        status: parsed.status,
-        isBinary: false,
-        isImage: isImagePath(target),
-        additions: stat.additions,
-        deletions: stat.deletions,
-        hunks: parsed.hunks,
-        truncated: patch.truncated,
-      };
+      return trackedFileDiff(stat, patch.truncated ? null : patch.bytes.toString("utf8"));
     };
 
-    const combinedSections = combinedPatch.truncated
-      ? null
-      : splitUnifiedPatchFiles(combinedPatch.bytes.toString("utf8"));
-    const trackedFilesPromise: Promise<GitFileDiff[]> =
-      combinedSections && combinedSections.length === stats.length
-        ? Promise.resolve(
-            stats.map((stat, index): GitFileDiff => {
-              const target = stat.newPath;
-              if (stat.binary) {
-                return {
-                  path: target,
-                  oldPath: stat.oldPath,
-                  status: "modified",
-                  isBinary: true,
-                  isImage: isImagePath(target),
-                  additions: 0,
-                  deletions: 0,
-                  hunks: [],
-                  truncated: false,
-                };
-              }
-              const section = combinedSections[index] ?? "";
-              const truncated = Buffer.byteLength(section, "utf8") > req.maxBytesPerFile;
-              const parsed = truncated
-                ? { hunks: [] as GitDiffHunk[], status: "modified" as GitFileStatusCode }
-                : parseUnifiedPatch(section);
-              return {
-                path: target,
-                oldPath: stat.oldPath,
-                status: parsed.status,
-                isBinary: false,
-                isImage: isImagePath(target),
-                additions: stat.additions,
-                deletions: stat.deletions,
-                hunks: parsed.hunks,
-                truncated,
-              };
-            }),
-          )
-        : readGitFiles(stats, readTrackedFile);
+    const readTrackedFiles = async (): Promise<GitFileDiff[]> => {
+      const sections =
+        combinedPatch.truncated && !limits
+          ? null
+          : splitUnifiedPatchFiles(combinedPatch.bytes.toString("utf8"));
+      if (combinedPatch.partialEnd) sections?.pop();
+      const cut = combinedPatch.truncated || numstat.truncated;
+      const paired =
+        sections &&
+        !cut &&
+        (limits ? sectionsAreInFileOrder(stats, sections) : sections.length === stats.length);
+      if (paired) {
+        return stats.map((stat, index) =>
+          trackedFileDiff(stat, sectionWithinLimit(sections[index] ?? "", req.maxBytesPerFile)),
+        );
+      }
+      const readEach =
+        !cut && sections?.length !== stats.length && stats.length <= LIMITED_PER_FILE_READS;
+      if (!limits || !sections || readEach) {
+        return await readGitFiles(stats, readTrackedFile);
+      }
+      const matched = matchSectionsToFiles({
+        stats,
+        sections,
+        patchCut: combinedPatch.truncated,
+        statuses: combinedPatch.truncated ? await readStatuses() : new Map(),
+        maxBytesPerFile: req.maxBytesPerFile,
+      });
+      const alone = stats.filter((_, index) => matched[index] === null);
+      const read = (await readGitFiles(alone, readTrackedFile)).values();
+      return matched.map((file) => file ?? read.next().value!);
+    };
+
+    /** How each file changed, for those whose patch was not read. */
+    const readStatuses = async (): Promise<Map<string, GitFileStatusCode>> => {
+      try {
+        const listing = await this.readConfinedCommandBytes(
+          repo,
+          gitCommand(
+            `git -c core.quotePath=false diff --no-color -z --name-status ${range}${pathspec || " --"}`,
+          ),
+          GIT_METADATA_MAX_BYTES,
+          bounded && { ...bounded, step: "status" },
+        );
+        return parseNameStatusZ(decodeGitMetadataUtf8(wholeNulRecords(listing.bytes)));
+      } catch (error) {
+        // Without it the files are still listed, as modified.
+        if (error instanceof ChannelAUnavailableError) return new Map();
+        throw error;
+      }
+    };
+    const trackedFilesPromise = readTrackedFiles();
 
     const shapeUntrackedSnapshot = (snapshot: CombinedUntrackedSnapshot): GitFileDiff => {
       let { sampled, sizeBytes, lineCount } = snapshot;
@@ -572,7 +584,11 @@ export class ChannelAGit extends ChannelATransfers {
       untrackedFilesPromise,
     ]);
     files.push(...untrackedFiles);
-    return { files, revision: this.revision };
+    return {
+      files,
+      revision: this.revision,
+      ...(numstat.truncated ? { filesTruncated: true as const } : {}),
+    };
   }
 
   async gitLog(req: GitLogRequest): Promise<GitLogResponse> {
@@ -608,7 +624,7 @@ export class ChannelAGit extends ChannelATransfers {
     return { commits, hasMore: records.length > req.maxCount };
   }
 
-  async gitShow(req: GitShowRequest): Promise<GitShowResponse> {
+  async gitShow(req: GitShowRequest, options?: { timeLimitMs?: number }): Promise<GitShowResponse> {
     assertGitRevision(req.ref);
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
     if (req.filePath) {
@@ -636,7 +652,11 @@ export class ChannelAGit extends ChannelATransfers {
         revision: this.revision,
       };
     }
-    // Commit mode: metadata + diff vs first parent.
+    // Commit mode: metadata + diff vs first parent. A commit can touch any
+    // number of files, so the whole read shares one time limit and shows what
+    // fits; a caller that left stops it. Looking up the commit itself reads one
+    // object, so it stays a plain command.
+    const limits = startGitReadLimits(options?.timeLimitMs);
     const log = await this.gitLog({
       path: req.path,
       ref: req.ref,
@@ -652,17 +672,26 @@ export class ChannelAGit extends ChannelATransfers {
       commit && commit.parents.length === 0
         ? { fromRef: await this.firstCommitBase(repo, commit.sha), toRef: commit.sha }
         : { fromRef: `${req.ref}^`, toRef: req.ref };
-    const diff = await this.gitDiff({
-      path: req.path,
-      staged: false,
-      includeUntracked: false,
-      ...range,
-      mergeBase: false,
-      pathspec: [],
-      contextLines: 3,
-      maxBytesPerFile: req.maxBytesPerFile,
-    });
-    return { commit, files: diff.files, blob: null, revision: this.revision };
+    const diff = await this.gitDiff(
+      {
+        path: req.path,
+        staged: false,
+        includeUntracked: false,
+        ...range,
+        mergeBase: false,
+        pathspec: [],
+        contextLines: 3,
+        maxBytesPerFile: req.maxBytesPerFile,
+      },
+      { limits },
+    );
+    return {
+      commit,
+      files: diff.files,
+      ...(diff.filesTruncated ? { filesTruncated: true } : {}),
+      blob: null,
+      revision: this.revision,
+    };
   }
 
   /**

@@ -247,6 +247,47 @@ export const questionsMessages = {
   "toolActionReview.details": "Details",
   "toolActionReview.detailsUnavailable": "Details unavailable",
   "toolActionReview.expired": "Expired",
+  "toolActionReview.edit": "Edit",
+  "toolActionReview.edit.done": "Done",
+  "toolActionReview.edit.to": "To",
+  "toolActionReview.edit.cc": "Cc",
+  "toolActionReview.edit.bcc": "Bcc",
+  "toolActionReview.edit.subject": "Subject",
+  "toolActionReview.edit.body": "Message",
+  "toolActionReview.edit.addCcBcc": "Add Cc or Bcc",
+  "toolActionReview.edit.changed": "You changed this email. Your version is used when you approve.",
+  "toolActionReview.edit.undo": "Undo my changes",
+  "toolActionReview.edit.losesFormatting":
+    "Your message goes out as plain text, without the formatting it had.",
+  "toolActionReview.edit.keepsReference": "Filled in from saved secrets when it runs:",
+  "toolActionReview.edit.plainReference":
+    "Your text has a reference to a secret that is sent as you see it, not filled in.",
+  "toolActionReview.edit.recipientInvalid": "“{value}” isn't an email address.",
+  "toolActionReview.edit.noRecipient": "Add at least one recipient.",
+  "toolActionReview.edit.subjectTooLong": "The subject is too long.",
+  "toolActionReview.edit.messageTooLong": "The message is too long.",
+  "toolActionReview.edit.subjectInvalidCharacter":
+    "The subject has an invisible character that can't be sent. Delete the text you pasted and type it.",
+  "toolActionReview.edit.messageInvalidCharacter":
+    "The message has an invisible character that can't be sent. Delete the text you pasted and type it.",
+  "toolActionReview.edit.referenceUnknown":
+    "A reference to a secret can't be used there. Undo your changes and try again.",
+  "toolActionReview.edit.earlier":
+    "You changed an earlier version of this email, and those changes didn't go out.",
+  "toolActionReview.edit.useMine": "Use my changes",
+  "toolActionReview.edit.dismiss": "Dismiss",
+  "toolActionReview.edit.detailsAreOriginal":
+    "These are the values before your changes. Your version is used when you approve.",
+  "toolActionReview.edit.wasEdited": "The email was edited before it was approved.",
+  "toolActionReview.unsent.notSent": "Your version of this email wasn't sent",
+  "toolActionReview.unsent.notSaved": "Your version of this draft wasn't saved",
+  "toolActionReview.unsent.edited":
+    "Another version was approved first. This is the one that was approved:",
+  "toolActionReview.unsent.original":
+    "The agent's version was approved first. This is the one that was approved:",
+  "toolActionReview.unsent.declined": "It was declined first.",
+  "toolActionReview.unsent.copyMine": "Copy my version",
+  "toolActionReview.unsent.changed": "It had already been decided, changed or withdrawn.",
   "toolActionReview.failed": "Failed",
   "toolActionReview.hidden": "Hidden",
   "toolActionReview.hiddenfieldsMoreValues": "{hiddenFields} more values",

@@ -5,15 +5,17 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useMemo,
   useState,
 } from "react";
 import { useChannels } from "../../../../hooks/use-channels";
-import { useWorkspaceSessions } from "../../../../hooks/use-workspace-sessions";
+import { useSessionPages } from "../../../../hooks/use-workspace-sessions";
 import type { AppContextValue } from "../../../app-context";
 import { isPersonalWorkspace } from "../../../lib/managed-self-context";
 import type { SessionBranchPage } from "../../../lib/session-branch-cache";
 import type { SessionPaginationGroup } from "../../../lib/session-group-pagination";
 import { SESSION_GROUP_VISIBLE_STEP } from "../../../lib/session-group-window";
+import { SessionListCountsReader } from "../../../lib/session-list-counts";
 import {
   type SessionListDirtyScopes,
   invalidateSessionListScopes,
@@ -85,8 +87,17 @@ export function useRailPages({
   } = browsing;
 
   const [archivedSiteIds, setArchivedSiteIds] = useState<ReadonlySet<string>>(() => new Set());
-  const rootPage = useWorkspaceSessions({
-    projection: "summary",
+  const { client } = context;
+  const listReader = useMemo(
+    () =>
+      new SessionListCountsReader((query) =>
+        client.listSessionSummaryPage(rail.workspaceId, query),
+      ),
+    [client, rail.workspaceId],
+  );
+  // Before the pages below read, whose effects follow this one.
+  useEffect(() => listReader.setHinted(listHintsAvailable), [listReader, listHintsAvailable]);
+  const rootPage = useSessionPages(listReader.readRootPage, rail.workspaceId, {
     // Project windows are fetched independently. Keep discovery to one display
     // step instead of hydrating hidden workstreams a second time.
     limit:
@@ -115,8 +126,7 @@ export function useRailPages({
   // complete global section separately from the root-only hierarchy page; a
   // pinned child must never make either it or its descendants disappear from
   // the actual tree.
-  const globalPinPage = useWorkspaceSessions({
-    projection: "summary",
+  const globalPinPage = useSessionPages(listReader.readPage, rail.workspaceId, {
     limit: 1,
     pinsOnly: true,
     siteConversations: "include",
@@ -177,8 +187,11 @@ export function useRailPages({
   // The hierarchy and its global pinned shortcuts come from separate queries.
   // Every invalidation must refresh both or a pin changed in another tab/device
   // can disappear from the shortcut section until the next polling interval.
+  // `countedIds` names the chats behind a refresh of every page, so that the
+  // totals need not be counted from all chats again.
   const refreshSessionPages = useCallback(
-    async (sessionIds: string[] | null = null) => {
+    async (sessionIds: string[] | null = null, countedIds = sessionIds) => {
+      listReader.changed(countedIds);
       // Cross-document invalidations must not restart suspended list polling.
       // Visibility/focus reconciliation below re-reads durable state on return.
       if (document.visibilityState === "hidden") return;
@@ -191,7 +204,7 @@ export function useRailPages({
         ...(sessionIds === null ? [refreshChannels()] : []),
       ]);
     },
-    [refresh, refreshGlobalPins, refreshChannels, setDirtyScopes, knownListSessions],
+    [listReader, refresh, refreshGlobalPins, refreshChannels, setDirtyScopes, knownListSessions],
   );
   // Opening a Site moves its row: only the grouped root page carries Site rows.
   const refreshSiteRows = useCallback(
@@ -219,11 +232,12 @@ export function useRailPages({
     // A Site conversation the rail has not loaded sits in a collapsed Site
     // row, whose summary arrives with the root page this always re-reads.
     // Only loaded ones dirty their own branch; none forces a full reload.
-    void refreshSessionPages(
-      sessionIds === null
-        ? null
-        : [...sessionIds, ...siteSessionIds.filter((id) => knownListSessions.current.has(id))],
-    );
+    if (sessionIds === null) void refreshSessionPages();
+    else
+      void refreshSessionPages(
+        [...sessionIds, ...siteSessionIds.filter((id) => knownListSessions.current.has(id))],
+        [...sessionIds, ...siteSessionIds],
+      );
   }, [workspaceSessionListEvent, rail.workspaceId, refreshSessionPages, knownListSessions]);
   useEffect(() => {
     if (workspaceControlEvent) void refreshSessionPages();
@@ -247,6 +261,7 @@ export function useRailPages({
   );
 
   return {
+    listReader,
     archivedSiteIds,
     setArchivedSiteIds,
     rootPage,

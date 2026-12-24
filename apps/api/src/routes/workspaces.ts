@@ -58,6 +58,7 @@ import {
   WorkspacePageCursorError,
   type WorkspacePageSource,
   WorkspacePauseTimerInputError,
+  WorkspaceSlugConflictError,
   allWorkspacePermissions,
   clearWorkspaceMemberExecutionDefault,
   createWorkspace,
@@ -152,6 +153,17 @@ async function markProductManagedWorkspace(
       error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+/** The clear answer for a workspace write the database refused; other errors pass through. */
+function workspaceWriteHttpError(error: unknown): unknown {
+  if (error instanceof WorkspaceExternalIdentityConflictError)
+    return new HTTPException(409, { message: "external workspace identity is already in use" });
+  if (error instanceof WorkspaceSlugConflictError)
+    return new HTTPException(409, { message: "workspace slug is already in use" });
+  if (error instanceof WorkspaceLimitExceededError)
+    return new HTTPException(429, { message: error.message });
+  return error;
 }
 
 function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void {
@@ -313,15 +325,7 @@ function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void 
       }
       return result.created ? c.json(response, 201) : c.json(response);
     } catch (error) {
-      if (error instanceof WorkspaceExternalIdentityConflictError) {
-        throw new HTTPException(409, {
-          message: "external workspace identity is already in use",
-        });
-      }
-      if (error instanceof WorkspaceLimitExceededError) {
-        throw new HTTPException(429, { message: error.message });
-      }
-      throw error;
+      throw workspaceWriteHttpError(error);
     }
   });
 
@@ -373,10 +377,7 @@ function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void 
       }
       return c.json(Workspace.parse(workspace), 201);
     } catch (error) {
-      if (error instanceof WorkspaceLimitExceededError) {
-        throw new HTTPException(429, { message: error.message });
-      }
-      throw error;
+      throw workspaceWriteHttpError(error);
     }
   });
 
@@ -443,6 +444,8 @@ function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void 
             agentInstructions: normalizeAgentInstructions(payload.agentInstructions),
           }
         : {}),
+    }).catch((error: unknown) => {
+      throw workspaceWriteHttpError(error);
     });
     return c.json(Workspace.parse(workspace));
   });

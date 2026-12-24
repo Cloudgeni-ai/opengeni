@@ -4,6 +4,8 @@ import {
   apnsEnvironment,
   pushRegistrationIsStale,
   pushRegistrationProblem,
+  refreshPushRegistration,
+  type CurrentPushDevice,
 } from "./push-registration";
 
 // The server's answer when it can't push to this app build (an app ID it
@@ -72,4 +74,86 @@ test("a stored registration for the wrong APNs environment is sent again", () =>
   // No call rules: the VoIP token doesn't matter.
   expect(pushRegistrationIsStale(stored, { ...current, voipToken: null })).toBe(false);
   expect(pushRegistrationIsStale(stored, { ...current, appId: "ai.opengeni.app.dev" })).toBe(true);
+});
+
+const registered = {
+  platform: "ios",
+  appId: "ai.opengeni.app",
+  environment: "production",
+  token: "apns-1",
+  voipToken: "voip-1",
+  rules: ["reply_ready", "call"],
+  updatedAt: "2026-12-24T00:00:00.000Z",
+};
+const phone = (patch: Partial<CurrentPushDevice> = {}): CurrentPushDevice => ({
+  platform: "ios",
+  appId: "ai.opengeni.app",
+  voipToken: "voip-1",
+  token: async () => "apns-2",
+  environment: async () => "production",
+  granted: async () => true,
+  isCallRule: (rule) => rule === "call",
+  ...patch,
+});
+function server(device: object | null) {
+  const sent: object[] = [];
+  const client = {
+    getNativePushDevice: async () => device,
+    registerNativePushDevice: async (input: object) => {
+      sent.push(input);
+      return input;
+    },
+  } as never;
+  return { client, sent };
+}
+
+test("a changed token is sent with the choices the account already has", async () => {
+  const { client, sent } = server(registered);
+  await refreshPushRegistration(client, phone(), () => true);
+  expect(sent).toEqual([
+    {
+      platform: "ios",
+      appId: "ai.opengeni.app",
+      environment: "production",
+      token: "apns-2",
+      rules: ["reply_ready", "call"],
+      voipToken: "voip-1",
+    },
+  ]);
+});
+
+test("nothing is sent for an unchanged token, no choices, no permission or a signed-out account", async () => {
+  const cases: Array<[object | null, Partial<CurrentPushDevice>, boolean]> = [
+    [registered, { token: async () => "apns-1" }, true],
+    [null, {}, true],
+    [{ ...registered, rules: [] }, {}, true],
+    [registered, { granted: async () => false }, true],
+    [registered, { token: async () => null }, true],
+    [registered, {}, false],
+  ];
+  for (const [device, patch, wanted] of cases) {
+    const { client, sent } = server(device);
+    await refreshPushRegistration(client, phone(patch), () => wanted);
+    expect(sent).toEqual([]);
+  }
+});
+
+test("an account that signs out while the token is read is not registered", async () => {
+  const { client, sent } = server(registered);
+  let wanted = true;
+  const token = async () => {
+    wanted = false;
+    return "apns-2";
+  };
+  await refreshPushRegistration(client, phone({ token }), () => wanted);
+  expect(sent).toEqual([]);
+});
+
+test("a server that refuses the account's sign-in doesn't fail the others", async () => {
+  const client = {
+    getNativePushDevice: async () => {
+      throw new OpenGeniApiError(401, "");
+    },
+  } as never;
+  await refreshPushRegistration(client, phone(), () => true);
 });

@@ -31,6 +31,8 @@ export type PreparedWorkspaceToolGateway = Pick<
   unreachable?: ReadonlySet<string>;
   /** The account a server's tools use in this preparation; null without one. */
   connectedAccount?: (serverId: string) => WorkspaceToolGatewayAccount | null;
+  /** That account's name for the person approving a call; null when it has none. */
+  accountName?: (serverId: string) => string | null;
   /**
    * The provider's own review of exact arguments (for Gmail, the message as it
    * would be sent), read through the same fenced connection. Empty when the

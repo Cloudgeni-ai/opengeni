@@ -95,6 +95,18 @@ export function meetingPhotoQueue(scope?: string): MeetingPhotoQueue {
   return queue;
 }
 
+/**
+ * How many photos an account still has only on this phone: waiting, refused by
+ * the server, or with details that can't be read now.
+ */
+export function unsentMeetingPhotos(scope?: string): number {
+  const directory = photosDirectory(scope);
+  if (!directory.exists) return 0;
+  return directory
+    .list()
+    .filter((entry) => entry instanceof File && /\.(?:jpg|png|webp)$/u.test(entry.name)).length;
+}
+
 /** Delete the photos an account that signed out still had waiting. */
 export function forgetMeetingPhotos(scope?: string): void {
   queues.delete(scope ?? "");

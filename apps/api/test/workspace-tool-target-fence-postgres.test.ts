@@ -40,8 +40,11 @@ import {
   type Database,
   type DbClient,
   type InstallApiIntegrationInput,
+  updateConnection,
 } from "@opengeni/db";
 import * as schema from "@opengeni/db/schema";
+import { OpenGeniApiError } from "@opengeni/sdk";
+import { createSiteToolBridge } from "@opengeni/sdk/site";
 import { ToolGatewayApprovalRequiredError } from "@opengeni/tool-gateway";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
@@ -1042,6 +1045,125 @@ describe("targeted tool fence on PostgreSQL", () => {
       provider.server.close();
     }
   }, 120_000);
+
+  // The frame's real bridge against the real routes: a Site declares the
+  // connector, and its viewer confirms on one of two accounts with one name.
+  for (const during of ["nothing changes", "another account is connected"] as const)
+    test(`the Opengeni frame confirms a Site's call to a declared connector while ${during}`, async () => {
+      if (!shared) return;
+      const provider = startProvider();
+      try {
+        const settings = providerSettings(provider, { productAccessMode: "local" });
+        const access = await bootstrapWorkspace(seed!.db, {
+          accountExternalSource: "opengeni:local",
+          accountExternalId: "default",
+          accountName: "Local",
+          workspaceExternalSource: "opengeni:local",
+          workspaceExternalId: "default",
+          workspaceName: "Local",
+          subjectId: "dev",
+          subjectLabel: "Local dev",
+        });
+        const grant = access.workspaceGrants[0]!;
+        const account = {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          providerDomain: "127.0.0.1",
+          kind: "api_key" as const,
+          credentialEncrypted: providerCredential(settings),
+          metadata: { displayName: "Consent Grafana" },
+          createdBySubjectId: grant.subjectId,
+        };
+        await createConnection(seed!.db, account);
+        const connection = await createConnection(seed!.db, account);
+        const route = {
+          serverId: mcpAccountRouteId("grafana", connection.id),
+          toolName: "search_documents",
+        };
+        await updateConnectorToolPermissionPolicies(seed!.db, {
+          ...grant,
+          connectionId: connection.id,
+          serverId: "grafana",
+          toolNames: [route.toolName],
+          policy: "ask",
+        });
+        const declared = { serverId: "grafana", toolName: route.toolName };
+        const site = await siteFixture({ grant, identity: declared }, 0);
+        const replica = createApp({
+          settings,
+          db,
+          bus: {} as never,
+          workflowClient: {} as never,
+          objectStorage: null,
+        });
+        const requests: string[] = [];
+        const send = async (path: string, init: RequestInit) => {
+          requests.push(path.split("/").at(-1)!);
+          return await replica.request(`http://localhost${path}`, init);
+        };
+        const json = async (operation: string, body: unknown) => {
+          const response = await send(`/v1/workspaces/${grant.workspaceId}/tools/${operation}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const text = await response.text();
+          if (!response.ok) throw new OpenGeniApiError(response.status, text);
+          return JSON.parse(text);
+        };
+        const unused = async () => {
+          throw new Error("unused");
+        };
+        let prompts = 0;
+        const bridge = createSiteToolBridge({
+          workspaceId: grant.workspaceId,
+          artifactId: site.siteArtifactId,
+          siteVersionId: site.siteVersionId,
+          requestedTools: [declared],
+          workspaceTools: {
+            $targetProtocol: 1,
+            $catalog: unused,
+            $manifest: unused,
+            $resolve: async (target, options) =>
+              await json("resolve", {
+                target,
+                siteArtifactId: options?.siteArtifactId,
+                siteVersionId: options?.siteVersionId,
+              }),
+            $invoke: async (request) => await json("invoke", request),
+          },
+          fetchResponse: send,
+          confirmToolCall: async () => {
+            prompts++;
+            if (prompts === 1 && during === "another account is connected")
+              await updateConnection(seed!.db, {
+                workspaceId: grant.workspaceId,
+                connectionId: connection.id,
+                visibleToSubjectId: grant.subjectId,
+                credentialEncrypted: providerCredential(settings),
+                updatedBySubjectId: grant.subjectId,
+              });
+            // Cancelling a repeated question ends the call instead of looping.
+            return prompts > 4 ? null : { identity: route };
+          },
+          callTool: unused,
+        });
+        provider.reset();
+        await bridge.invoke!(
+          {
+            target: { identity: declared },
+            operationId: crypto.randomUUID(),
+            arguments: { query: "vector(1)" },
+          },
+          { signal: new AbortController().signal },
+        );
+        expect(prompts).toBe(during === "nothing changes" ? 1 : 2);
+        expect(requests.filter((path) => path === "target-approvals")).toHaveLength(1);
+        expect(provider.server.calls).toHaveLength(1);
+      } finally {
+        provider.server.close();
+      }
+    }, 120_000);
 
   test("a Site's call to an API integration runs although the call's own credential resolve stamps the connection's last use between the fence's reads", async () => {
     if (!shared) return;

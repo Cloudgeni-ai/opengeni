@@ -69,6 +69,11 @@ import {
   withoutPinnedSessions,
 } from "./list-filters";
 import type { ListSessionsOptions } from "./list-options";
+import {
+  sessionListCountsApply,
+  sessionListCountsInScope,
+  sessionListSiteRowsInScope,
+} from "./list-counts";
 import { sessionListTotalsInScope } from "./list-totals";
 import { sessionMcpServerMetadataForSessions } from "./mcp-servers";
 import {
@@ -290,6 +295,8 @@ const PLAN_FAMILY_OPTIONS: ReadonlySet<string> = new Set<keyof ListSessionsForSu
   "pinsOnly",
   "includePinned",
   "includeTotals",
+  "counts",
+  "treeStats",
   "parentSessionId",
   "channelId",
   "siteConversations",
@@ -349,9 +356,18 @@ async function readSessionListForSubject(
           throw new SessionListCursorError("App rows require an ordinary, non-archived root page");
         // Site rows are a complete section like pins: read once, with page one.
         const siteGroupsRequested = groupSites && !options.cursor;
+        const countsRequested =
+          options.counts && sessionListCountsApply(options) ? options.counts : undefined;
         // Sent first; the page below doesn't wait for it.
+        const countsRead = countsRequested
+          ? start(sessionListCountsInScope(tx, workspaceId, options, countsRequested))
+          : undefined;
+        const siteRowsRead =
+          countsRequested && siteGroupsRequested
+            ? start(sessionListSiteRowsInScope(tx, workspaceId, options))
+            : undefined;
         const completeTotalsRead =
-          options.includeTotals || siteGroupsRequested
+          !countsRequested && (options.includeTotals || siteGroupsRequested)
             ? start(
                 sessionListTotalsInScope(
                   tx,
@@ -893,6 +909,12 @@ async function readSessionListForSubject(
         ];
         // Facts about the selected rows; none needs another's result.
         const rowSessions = [...pinnedRows, ...pageRows].map((row) => row.session);
+        // A page whose counts can't be given keeps them, as from an older server.
+        const withoutTreeStats = new Set(
+          options.treeStats === "children" && (!options.counts || countsRequested)
+            ? rowSessions.filter((session) => !session.parentSessionId).map((session) => session.id)
+            : [],
+        );
         const taskIdByRow = new Map<string, string>();
         if (foldRuns) {
           for (const row of pageRows) {
@@ -914,6 +936,8 @@ async function readSessionListForSubject(
           treeStats,
           runCounts,
           completeTotals,
+          counts,
+          siteRows,
         ] = await Promise.all([
           start(canonicalSessionRowsFromEventCursors(tx, workspaceId, rowSessions, false)),
           // Every list page names each row's model with two fixed index probes
@@ -940,7 +964,12 @@ async function readSessionListForSubject(
             : new Map<string, SessionListLatestTurn>(),
           start(
             rootRelatedRead.then((covered) =>
-              sessionTreeStatsForSessions(tx, workspaceId, [...covered], options.subjectId),
+              sessionTreeStatsForSessions(
+                tx,
+                workspaceId,
+                [...covered].filter((id) => !withoutTreeStats.has(id)),
+                options.subjectId,
+              ),
             ),
           ),
           foldRuns
@@ -961,13 +990,16 @@ async function readSessionListForSubject(
               )
             : undefined,
           completeTotalsRead,
+          countsRead,
+          siteRowsRead,
         ]);
         const totals =
           options.includeTotals && completeTotals
             ? { needsYouCount: completeTotals.needsYouCount, groups: completeTotals.groups }
             : undefined;
-        const siteGroups = siteGroupsRequested ? (completeTotals?.sites ?? []) : undefined;
-        const siteGroupsTruncated = siteGroupsRequested && completeTotals?.sitesTruncated === true;
+        const listedSites = siteRows ?? completeTotals;
+        const siteGroups = siteGroupsRequested ? (listedSites?.sites ?? []) : undefined;
+        const siteGroupsTruncated = siteGroupsRequested && listedSites?.sitesTruncated === true;
         // Pins are never folded; only an ordinary row stands for its runs.
         const scheduledRunsBySessionId = new Map<string, { count: number; truncated?: true }>();
         for (const [sessionId, taskId] of taskIdByRow)
@@ -1019,7 +1051,9 @@ async function readSessionListForSubject(
                 ...(sortBy === "createdAt" && exactOrdinaryTimestamps.has(session.id)
                   ? { createdAt: exactOrdinaryTimestamps.get(session.id)! }
                   : {}),
-                treeStats: treeStats.get(session.id) ?? EMPTY_SESSION_TREE_STATS,
+                ...(withoutTreeStats.has(session.id)
+                  ? {}
+                  : { treeStats: treeStats.get(session.id) ?? EMPTY_SESSION_TREE_STATS }),
                 ...(scheduledRunsBySessionId.has(session.id)
                   ? { scheduledRuns: scheduledRunsBySessionId.get(session.id)! }
                   : {}),
@@ -1040,6 +1074,7 @@ async function readSessionListForSubject(
           return {
             projection: "summary",
             ...(totals ? { totals } : {}),
+            ...(counts ? { counts } : {}),
             ...(options.needsYouOnly ? { needsYouOnly: true as const } : {}),
             ...(options.contentArchivedOnly ? { contentArchivedOnly: true as const } : {}),
             ...(options.mineOnly ? { mineOnly: true as const } : {}),
@@ -1057,6 +1092,7 @@ async function readSessionListForSubject(
           };
         return {
           ...(totals ? { totals } : {}),
+          ...(counts ? { counts } : {}),
           ...(options.needsYouOnly ? { needsYouOnly: true as const } : {}),
           ...(options.contentArchivedOnly ? { contentArchivedOnly: true as const } : {}),
           ...(options.mineOnly ? { mineOnly: true as const } : {}),

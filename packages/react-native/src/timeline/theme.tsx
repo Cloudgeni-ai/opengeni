@@ -99,6 +99,25 @@ export function NativeTimelineThemeProvider({
   return <ThemeContext.Provider value={theme}>{children}</ThemeContext.Provider>;
 }
 
+/** Other text sizes and corners for what is inside; the colors and fonts stay. */
+export function NativeTimelineSizes(props: {
+  size: Partial<NativeTimelineTheme["size"]>;
+  radius: Partial<NativeTimelineTheme["radius"]>;
+  children: ReactNode;
+}) {
+  const { children, radius, size } = props;
+  const around = useContext(ThemeContext);
+  const theme = useMemo(
+    () => ({
+      ...around,
+      size: { ...around.size, ...size },
+      radius: { ...around.radius, ...radius },
+    }),
+    [around, radius, size],
+  );
+  return <ThemeContext.Provider value={theme}>{children}</ThemeContext.Provider>;
+}
+
 export function useNativeTimelineTheme(): NativeTimelineTheme {
   return useContext(ThemeContext);
 }

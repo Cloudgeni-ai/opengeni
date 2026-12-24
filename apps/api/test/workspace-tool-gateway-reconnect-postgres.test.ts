@@ -32,6 +32,7 @@ import {
   upsertSocialOAuthConnection,
   type DbClient,
 } from "@opengeni/db";
+import { digestToolGatewayDefinition } from "@opengeni/tool-gateway";
 import { sessionMcpApprovalConnectionId } from "@opengeni/runtime/workspace-tool-gateway";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -46,6 +47,9 @@ import { prepareWorkspaceToolGatewayForGrant } from "../src/workspace-tool-gatew
 import {
   approveWorkspaceToolTarget,
   invokeWorkspaceToolTarget,
+  resolveWorkspaceToolManifest,
+  resolveWorkspaceToolTarget,
+  reviewWorkspaceToolApproval,
 } from "../src/workspace-tool-target";
 
 const CALENDAR_URL = "https://calendarmcp.googleapis.com/mcp/v1";
@@ -387,6 +391,201 @@ describe("a reconnect between an approval and its call", () => {
           }
         }, 60_000);
 });
+
+// The approval page shows a tool and its account; the person approves what it
+// shows. A caller that pins what it resolved holds the same digest.
+describe("a reconnect between showing a call and approving it", () => {
+  for (const owner of ["workspace", "person"] as const)
+    for (const reconnect of ["another account", "the same account"] as const)
+      test(`${owner} connection, ${reconnect}`, async () => {
+        if (!client) return;
+        const db = client.db;
+        const sent: string[] = [];
+        const remote = startTestMcpServer({
+          validateAuthorization: (header) => {
+            if (remote.requests.at(-1)?.jsonRpcMethod === "tools/call") sent.push(header ?? "none");
+            return true;
+          },
+        });
+        const mcpUrl = remote.url;
+        const domain = new URL(mcpUrl).hostname;
+        const key = randomBytes(32);
+        const userId = `gateway-shown-${crypto.randomUUID()}`;
+        const access = await ensureManagedAccessForUser(db, {
+          userId,
+          email: `${userId}@example.test`,
+          name: "Person",
+        });
+        const grant = access.workspaceGrants[0]!;
+        const authorization = accessGrantAuthorizationFromContext(access, grant);
+        authorization.canonicalManagedHumanSession = true;
+        const credential = (token: string) =>
+          encryptEnvironmentValue(
+            key,
+            JSON.stringify({ access_token: token, token_type: "Bearer", mcp_url: mcpUrl }),
+          );
+        const connection = await createConnection(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          subjectId: owner === "person" ? grant.subjectId : null,
+          providerDomain: domain,
+          kind: "oauth2",
+          credentialEncrypted: credential("first-token"),
+          grantedScopes: SCOPES,
+          accountIdentityKey: "1".repeat(64),
+          expiresAt: new Date(Date.now() + 3_600_000),
+          metadata: { mcpUrl, email: "ada@example.test" },
+          createdBySubjectId: grant.subjectId,
+        });
+        const settings = testSettings({
+          environmentsEncryptionKey: key.toString("base64"),
+          mcpServers: [
+            {
+              id: "documents",
+              url: mcpUrl,
+              cacheToolsList: false,
+              connectionRef: {
+                providerDomain: domain,
+                kind: "oauth2",
+                accountSelection: "all_eligible",
+              },
+            },
+          ],
+        }) as Settings;
+        const deps = { db, settings } as ApiRouteDeps;
+        const identity = {
+          serverId: mcpAccountRouteId("documents", connection.id),
+          toolName: "search_documents",
+        };
+        const live = { reauthorize: async () => undefined };
+        const request = {
+          identity,
+          operationId: crypto.randomUUID(),
+          arguments: { query: "test" },
+        };
+        const review = async () =>
+          await reviewWorkspaceToolApproval(deps, authorization, { identity }, live);
+        const approve = async (expectedDefinitionDigest: string) =>
+          await approveWorkspaceToolTarget(
+            deps,
+            authorization,
+            { ...request, expectedDefinitionDigest },
+            live,
+          );
+        const invoke = async (input: { approvalToken?: string; digest?: string }) =>
+          await invokeWorkspaceToolTarget(
+            deps,
+            authorization,
+            {
+              target: { identity },
+              operationId: request.operationId,
+              arguments: request.arguments,
+              ...(input.approvalToken ? { approvalToken: input.approvalToken } : {}),
+              ...(input.digest ? { expectedDefinitionDigest: input.digest } : {}),
+            },
+            live,
+          );
+        const stale = { status: 409, details: { code: "tool_definition_stale" } };
+        try {
+          await updateConnectorToolPermissionPolicies(db, {
+            ...grant,
+            connectionId: connection.id,
+            serverId: "documents",
+            toolNames: [identity.toolName],
+            policy: "ask",
+          });
+          const shown = await review();
+          expect(shown.account).toContain("ada@example.test");
+          const resolved = await resolveWorkspaceToolTarget(
+            deps,
+            authorization,
+            { target: { identity } },
+            live,
+          );
+          expect(resolved).toEqual(shown.tool);
+          const manifest = await resolveWorkspaceToolManifest(
+            deps,
+            authorization,
+            { identities: [identity] },
+            live,
+          );
+          expect(manifest.tools[0]?.definitionDigest).toBe(shown.tool.definitionDigest);
+
+          const same = reconnect === "the same account";
+          await updateConnection(db, {
+            workspaceId: grant.workspaceId,
+            connectionId: connection.id,
+            visibleToSubjectId: grant.subjectId,
+            credentialEncrypted: credential("second-token"),
+            grantedScopes: SCOPES,
+            accountIdentityKey: same ? "1".repeat(64) : "2".repeat(64),
+            metadata: {
+              mcpUrl,
+              email: same ? "ada@example.test" : "grace@example.test",
+            },
+            updatedBySubjectId: grant.subjectId,
+          });
+
+          if (same) {
+            const { approvalToken } = await approve(shown.tool.definitionDigest);
+            const response = await invoke({ approvalToken, digest: shown.tool.definitionDigest });
+            expect(response.result.isError).not.toBe(true);
+            expect(response.tool).toEqual(shown.tool);
+            expect(sent).toEqual(["Bearer second-token"]);
+            return;
+          }
+
+          await expect(approve(shown.tool.definitionDigest)).rejects.toMatchObject(stale);
+          // Nothing was approved, and the pinned call doesn't run either.
+          await expect(invoke({})).rejects.toMatchObject({
+            status: 409,
+            details: { code: "tool_gateway_approval_required" },
+          });
+          await expect(invoke({ digest: shown.tool.definitionDigest })).rejects.toMatchObject(
+            stale,
+          );
+          expect(sent).toEqual([]);
+
+          // The page shows the new account, and approving that works.
+          const next = await review();
+          expect(next.account).toContain("grace@example.test");
+          expect(next.account).not.toContain("ada@example.test");
+          expect(next.tool.definitionDigest).not.toBe(shown.tool.definitionDigest);
+          const { approvalToken, tool } = await approve(next.tool.definitionDigest);
+          expect(tool.definitionDigest).toBe(next.tool.definitionDigest);
+          // A digest kept from an older server names the definition alone. It
+          // still works for a call, where the approval itself names the account.
+          const plain = await withPlainDigest(deps, grant, identity);
+          expect(plain).not.toBe(next.tool.definitionDigest);
+          await expect(approve(plain)).rejects.toMatchObject(stale);
+          const response = await invoke({ approvalToken, digest: plain });
+          expect(response.result.isError).not.toBe(true);
+          expect(response.tool.definitionDigest).toBe(plain);
+          expect(sent).toEqual(["Bearer second-token"]);
+        } finally {
+          remote.close();
+          await deleteWorkspace(db, grant.workspaceId);
+        }
+      }, 60_000);
+});
+
+async function withPlainDigest(
+  deps: ApiRouteDeps,
+  grant: Parameters<typeof prepareWorkspaceToolGatewayForGrant>[1],
+  identity: { serverId: string; toolName: string },
+): Promise<string> {
+  const prepared = await prepareWorkspaceToolGatewayForGrant(deps, grant, [identity]);
+  try {
+    return digestToolGatewayDefinition(
+      prepared.toolGatewayCatalog,
+      prepared.toolGatewayCatalog.entries.find(
+        (entry) => entry.identity.toolName === identity.toolName,
+      )!,
+    );
+  } finally {
+    await prepared.close();
+  }
+}
 
 // A sync reads each page with its own tool call. All of one run's pages come
 // from one account.

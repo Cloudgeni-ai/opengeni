@@ -297,7 +297,12 @@ export function toolReviewFields(
     const original = toolReviewFields(args, { ...context, email: undefined });
     const fields = [
       ...email,
-      ...original.fields.filter((field) => !EMAIL_ARGUMENT_PATHS.has(field.path)),
+      ...original.fields.filter(
+        (field) =>
+          !EMAIL_ARGUMENT_PATHS.has(field.path) &&
+          // A review saved before the prepared email named it still shows the call's own.
+          (field.path !== "/replyTo" || !context.email?.replyTo?.trim()),
+      ),
     ];
     return {
       fields: fields.slice(0, 16),
@@ -805,6 +810,13 @@ function differingHtmlMessage(email: {
 
 type ReviewEmail = NonNullable<ToolReviewContext["email"]>;
 
+/** Everything an HTML message says as plain text, or undefined when it is too long to read whole. */
+export function emailMessageText(html: string): string | undefined {
+  if (html.length > HTML_READ_LIMIT) return undefined;
+  const reading = plainText(html, "html", true, HTML_READ_LIMIT);
+  return reading.truncated === true ? undefined : reading.text;
+}
+
 /** Enough for almost any email whole: its text is what a person approves. */
 const EMAIL_TEXT_PREVIEW = 20_000;
 /** Everyone who gets the email, not only the first few. */
@@ -862,6 +874,7 @@ function emailReviewFields(email: ReviewEmail): ToolActionReview["fields"] {
     ...field("to", "To", email.to),
     ...field("cc", "Cc", email.cc),
     ...field("bcc", "Bcc", email.bcc),
+    ...field("replyTo", "Reply to", email.replyTo ?? ""),
     ...field("subject", "Subject", email.subject),
     ...field(
       "inReplyTo",

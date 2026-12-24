@@ -1,4 +1,4 @@
-import type { McpElicitationAnswer } from "@opengeni/sdk";
+import type { McpElicitationAnswer, ToolReviewEdits } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { approvalCardTitle, approvalReviewTitle } from "../../../components/approval-surface";
 import { type PendingApproval, approvalsDecidable } from "../../../session";
@@ -182,7 +182,12 @@ export function usePaneApprovals({
   // in-flight fence is a ref: one request per approval, however fast.
   const approvalInFlightRef = useRef(new Set<string>());
   const decideApproval = useCallback(
-    async (approvalId: string, decision: "approve" | "reject", answer?: McpElicitationAnswer) => {
+    async (
+      approvalId: string,
+      decision: "approve" | "reject",
+      answer?: McpElicitationAnswer,
+      edits?: ToolReviewEdits,
+    ) => {
       const approval = props.approvals.find((candidate) => candidate.id === approvalId);
       const key = approval ? approvalDecisionKey(approval) : approvalId;
       if (approvalInFlightRef.current.has(key) || approvalPending[key] || approvalSettled[key]) {
@@ -194,7 +199,7 @@ export function usePaneApprovals({
       // the buttons stay live for a retry.
       try {
         await (decision === "approve"
-          ? props.onApprove(approvalId, answer)
+          ? props.onApprove(approvalId, answer, edits)
           : props.onReject(approvalId));
         setApprovalSettled((current) => ({
           ...current,

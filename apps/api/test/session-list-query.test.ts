@@ -167,6 +167,39 @@ describe("session list sorting and archive query", () => {
     expect(() => sessionListQuery({ sessionIds: id(1) }, false)).toThrow();
   });
 
+  test("reads counts of all chats or of the named ones, only beside totals", () => {
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const root = { parentSessionId: "null", includeTotals: "true" };
+    expect(sessionListQuery(root)).toMatchObject({ counts: undefined, treeStats: undefined });
+    expect(sessionListQuery({ ...root, counts: "all", treeStats: "children" })).toMatchObject({
+      counts: "all",
+      treeStats: "children",
+      includeTotals: true,
+    });
+    const after = "2026-01-01T00:00:00.123456Z";
+    const changed = { ...root, counts: "changed", countsAfter: after };
+    expect(sessionListQuery(changed).counts).toEqual({ after, changed: [], trees: [] });
+    expect(
+      sessionListQuery({
+        ...changed,
+        countsChanged: `${id(1)},${id(2)},${id(1)}`,
+        countsTrees: id(3),
+      }).counts,
+    ).toEqual({ after, changed: [id(1), id(2)], trees: [id(3)] });
+    const ids = (count: number) => Array.from({ length: count }, (_, n) => id(n)).join(",");
+    expect(sessionListQuery({ ...changed, countsChanged: ids(200) }).counts).toBeDefined();
+    for (const query of [
+      { parentSessionId: "null", counts: "all" },
+      { ...root, counts: "some" },
+      { ...root, counts: "changed" },
+      { ...changed, countsAfter: "yesterday" },
+      { ...changed, countsChanged: "not-a-session" },
+      { ...changed, countsChanged: ids(200), countsTrees: id(300) },
+      { ...root, treeStats: "all" },
+    ])
+      expect(() => sessionListQuery(query)).toThrow();
+  });
+
   test("accepts each sorting/archive mode and retains legacy defaults", () => {
     for (const sortBy of ["name", "createdAt", "updatedAt"]) {
       for (const archiveStatus of ["active", "archived", "all"]) {

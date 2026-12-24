@@ -690,7 +690,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..cf5dbda36ffec15e9cd5c21aab4e7f3d
    }
  
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d143aee1e 100644
+index f09c61c7e998f411560b95c9a8e1ed6a97972c11..ce40eeb4e7621fb165d96eef23d679b6a4ddc1b4 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -885,7 +885,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
          c.queue === full
            ? queries.push(q)
            : c.execute(q) || move(c, full)
-@@ -298,13 +370,49 @@ function Postgres(a, b) {
+@@ -298,11 +370,47 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
@@ -917,9 +917,9 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
 +
 +    function openingFailed(e) {
 +      openingError || (openingError = e || Errors.generic('OPENING_FAILED', 'The opening callback failed'))
-     }
-   }
- 
++    }
++  }
++
 +  function transactionEnded() {
 +    return Errors.generic('TRANSACTION_ENDED', 'The transaction has ended, so this statement was not sent')
 +  }
@@ -931,13 +931,11 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
 +      const query = waiting.shift()
 +      if (!query.cancelled)
 +        return c.execute(query)
-+    }
+     }
 +    move(c, reserved)
-+  }
-+
+   }
+ 
    function move(c, queue) {
-     c.queue.remove(c)
-     queue.push(c)
 @@ -330,8 +438,21 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
@@ -996,7 +994,41 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
          : (
            queries.remove(query),
            query.cancelled = true,
-@@ -407,8 +541,11 @@ function Postgres(a, b) {
+@@ -368,13 +502,17 @@ function Postgres(a, b) {
+ 
+     await 1
+     let timer
+-    return ending = Promise.race([
++    ending = Promise.race([
+       new Promise(r => timeout !== null && (timer = setTimeout(destroy, timeout * 1000, r))),
+       Promise.all(connections.map(c => c.end()).concat(
+         listen.sql ? listen.sql.end({ timeout: 0 }) : [],
+         subscribe.sql ? subscribe.sql.end({ timeout: 0 }) : []
+       ))
+     ]).then(() => clearTimeout(timer))
++    // The connections in use may all finish before the timer runs. One that
++    // closes then would open again for a query that was still waiting.
++    timeout === 0 && rejectWaiting()
++    return ending
+   }
+ 
+   async function close() {
+@@ -383,9 +521,13 @@ function Postgres(a, b) {
+ 
+   async function destroy(resolve) {
+     await Promise.all(connections.map(c => c.terminate()))
++    rejectWaiting()
++    resolve()
++  }
++
++  function rejectWaiting() {
+     while (queries.length)
+       queries.shift().reject(Errors.connection('CONNECTION_DESTROYED', options))
+-    resolve()
+   }
+ 
+   function connect(c, query) {
+@@ -407,8 +549,11 @@ function Postgres(a, b) {
  
      while (ready && queries.length && max-- > 0) {
        const query = queries.shift()
@@ -1009,7 +1041,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
  
        ready = c.execute(query)
      }
-@@ -492,10 +629,11 @@ function parseOptions(a, b) {
+@@ -492,10 +637,11 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -1780,7 +1812,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..c98f02227f0e5b2a6d2d42e9feddb32c
    }
  
 diff --git a/src/index.js b/src/index.js
-index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4ee6ca3d8 100644
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..2201dc41331709f9117af8f406f5e4a8aabe7a62 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -1975,7 +2007,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
          c.queue === full
            ? queries.push(q)
            : c.execute(q) || move(c, full)
-@@ -298,13 +370,49 @@ function Postgres(a, b) {
+@@ -298,11 +370,47 @@ function Postgres(a, b) {
  
      function onexecute(c) {
        connection = c
@@ -2007,9 +2039,9 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
 +
 +    function openingFailed(e) {
 +      openingError || (openingError = e || Errors.generic('OPENING_FAILED', 'The opening callback failed'))
-     }
-   }
- 
++    }
++  }
++
 +  function transactionEnded() {
 +    return Errors.generic('TRANSACTION_ENDED', 'The transaction has ended, so this statement was not sent')
 +  }
@@ -2021,13 +2053,11 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
 +      const query = waiting.shift()
 +      if (!query.cancelled)
 +        return c.execute(query)
-+    }
+     }
 +    move(c, reserved)
-+  }
-+
+   }
+ 
    function move(c, queue) {
-     c.queue.remove(c)
-     queue.push(c)
 @@ -330,8 +438,21 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
@@ -2086,7 +2116,41 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
          : (
            queries.remove(query),
            query.cancelled = true,
-@@ -407,8 +541,11 @@ function Postgres(a, b) {
+@@ -368,13 +502,17 @@ function Postgres(a, b) {
+ 
+     await 1
+     let timer
+-    return ending = Promise.race([
++    ending = Promise.race([
+       new Promise(r => timeout !== null && (timer = setTimeout(destroy, timeout * 1000, r))),
+       Promise.all(connections.map(c => c.end()).concat(
+         listen.sql ? listen.sql.end({ timeout: 0 }) : [],
+         subscribe.sql ? subscribe.sql.end({ timeout: 0 }) : []
+       ))
+     ]).then(() => clearTimeout(timer))
++    // The connections in use may all finish before the timer runs. One that
++    // closes then would open again for a query that was still waiting.
++    timeout === 0 && rejectWaiting()
++    return ending
+   }
+ 
+   async function close() {
+@@ -383,9 +521,13 @@ function Postgres(a, b) {
+ 
+   async function destroy(resolve) {
+     await Promise.all(connections.map(c => c.terminate()))
++    rejectWaiting()
++    resolve()
++  }
++
++  function rejectWaiting() {
+     while (queries.length)
+       queries.shift().reject(Errors.connection('CONNECTION_DESTROYED', options))
+-    resolve()
+   }
+ 
+   function connect(c, query) {
+@@ -407,8 +549,11 @@ function Postgres(a, b) {
  
      while (ready && queries.length && max-- > 0) {
        const query = queries.shift()
@@ -2099,7 +2163,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
  
        ready = c.execute(query)
      }
-@@ -492,10 +629,11 @@ function parseOptions(a, b) {
+@@ -492,10 +637,11 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
