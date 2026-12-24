@@ -363,8 +363,8 @@ export function createModelProviderConnectionPool(
   return {
     fetch: ((input, init) => providerFetch(currentFetch, input, init)) as typeof globalThis.fetch,
     fetchVia: (base) => {
-      const send = withoutHeldText(base);
-      return ((input, init) => providerFetch(send, input, init)) as typeof globalThis.fetch;
+      const streamed = withoutHeldText(base);
+      return ((input, init) => providerFetch(streamed, input, init)) as typeof globalThis.fetch;
     },
     origins: () =>
       [...entries.values()].map(({ origin, protocol, keepWarmRequests, http1Fallbacks }) => ({
