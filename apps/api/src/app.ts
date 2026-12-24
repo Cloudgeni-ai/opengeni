@@ -935,7 +935,9 @@ export function createAppComposition(
   });
 
   if (publicListenerServesMetrics(deps.settings)) {
-    registerPrometheusMetricsRoute(app, observability, () =>
+    registerPrometheusMetricsRoute(
+      app,
+      observability,
       automationRunMetrics(deps.db, deps.settings),
     );
   }

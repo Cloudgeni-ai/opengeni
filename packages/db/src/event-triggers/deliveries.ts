@@ -329,9 +329,9 @@ export async function recordEventDeliveryInTransaction(
   // Near the end, so the automations' settings rows stay locked against a
   // dispatcher's claim only from here to the commit.
   await moveEventDispatchDue(tx, input.workspaceId, matched, settleMs);
-  // After the settings rows: a claim locks an automation's settings row and
-  // then its task row (the occurrence's foreign key), so taking the task rows
-  // first here could deadlock with it.
+  // After the settings rows: a claim that refuses a run holds the automation's
+  // settings row and then locks its task row (guard_scheduled_admission_refusal),
+  // so marking the task rows first here could deadlock with it.
   if (input.billingOrigin === "api" && matched.length > 0) {
     // Every delivery that matched the task already shares a lock on its row
     // (the inbox row's foreign key). NO KEY UPDATE, all this write needs,

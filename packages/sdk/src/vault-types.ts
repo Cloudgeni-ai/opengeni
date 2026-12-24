@@ -81,6 +81,8 @@ export type VaultSummary = {
   freshness?: VaultProviderFreshness | undefined;
   availability: VaultAvailability | null;
   isDefault: boolean;
+  /** The connected vault its owner chose for the secrets their agents save. */
+  takesNewSecrets?: boolean | undefined;
   itemCount: number;
   canWrite: boolean;
   canManage: boolean;
@@ -190,6 +192,8 @@ export type UpdateVaultRequest = {
   name?: string | undefined;
   description?: string | null | undefined;
   availability?: VaultAvailability | undefined;
+  /** Your own writable connected vault: agents save new secrets there instead of Private. */
+  takesNewSecrets?: boolean | undefined;
 };
 
 export type VaultFieldInput = {
