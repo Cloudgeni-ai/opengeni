@@ -130,6 +130,7 @@ export class EditableArtifactOfficeImportAdapter implements EditableArtifactOffi
         byteSize: prepared.source.byteSize,
         contentHash: editableArtifactContentHash(prepared.source.contentHash),
         mimeType: expectedMimeType,
+        ...(prepared.leftOut ? { leftOut: prepared.leftOut } : {}),
       }),
       snapshot:
         prepared.snapshot.modality === "spreadsheet"

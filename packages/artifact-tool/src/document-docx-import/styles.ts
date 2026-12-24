@@ -185,21 +185,7 @@ function parseDefaultRunProperties(
   element: XmlElement | undefined,
   theme: DocxTheme | undefined,
 ): ImportedRunStyle {
-  // The language a document is proofread in changes nothing on the page.
-  assertAllowedAttributes(
-    singletonChild(element, "lang", "style defaults"),
-    new Set(["val", "eastAsia", "bidi"]),
-    "default language",
-  );
-  const run = parseRunProperties(
-    element && {
-      ...element,
-      children: element.children.filter(
-        (child) => child.type !== "element" || child.localName !== "lang",
-      ),
-    },
-    theme,
-  );
+  const { language, dropped, ...run } = parseRunProperties(element, theme);
   if (run.bold || run.italic || run.strike || run.boldComplexScript || run.italicComplexScript) {
     // Word combines these with the styles above them instead of replacing them.
     throw new DocxImportError(
@@ -208,5 +194,9 @@ function parseDefaultRunProperties(
       "word/styles.xml",
     );
   }
-  return Object.keys(run).length > 0 ? { ...run, strictFonts: true } : run;
+  const left =
+    language !== undefined || dropped
+      ? { dropped: { ...dropped, ...(language !== undefined ? { language } : {}) } }
+      : {};
+  return Object.keys(run).length > 0 ? { ...run, strictFonts: true, ...left } : left;
 }

@@ -28,6 +28,7 @@ import { ownedArrayBuffer, ptToTwip } from "./document-docx-codec/values";
 import {
   DocxImportError,
   type ImportedDocument,
+  hasDefaultFormatting,
   importDocx as importDocxDto,
 } from "./document-docx-import";
 import { packDocxWithBoundedCompression } from "./document-docx-packer";
@@ -224,12 +225,17 @@ async function documentModelDigest(document: Document): Promise<string> {
 
 async function semanticNamespace(value: ImportedDocument): Promise<string> {
   const { opaqueContent: _opaqueContent, ...semanticValue } = value;
-  // The fonts of single scripts are left out so that block ids stay what they
-  // were before the importer read them. Why a definition is unsupported is not
-  // part of the document.
+  const { docDefaults } = value;
+  // The fonts of single scripts and settings the model cannot hold are left out
+  // so that block ids stay what they were before the importer read them. Why a
+  // definition is unsupported is not part of the document.
+  const ignored = new Set(["scriptFonts", "strictFonts", "unsupported", "dropped"]);
   const canonicalBytes = new TextEncoder().encode(
     JSON.stringify(semanticValue, (key, entry: unknown) =>
-      key === "scriptFonts" || key === "strictFonts" || key === "unsupported" ? undefined : entry,
+      ignored.has(key) ||
+      (key === "docDefaults" && entry === docDefaults && !hasDefaultFormatting(docDefaults))
+        ? undefined
+        : entry,
     ),
   );
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", canonicalBytes));

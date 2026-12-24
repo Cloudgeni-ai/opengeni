@@ -159,11 +159,15 @@ export function importedTable(
         const runStyle = resolveImportedStyle(inline.styleId, styles, "character").run;
         return new DocumentTextRun(
           inline.text,
-          mapImportedRunStyle(mergeRunStyles(inherited.run, runStyle, inline.style), inline.text),
+          mapImportedRunStyle(
+            mergeRunStyles(inherited.run, runStyle, inline.style),
+            inline.text,
+            styles.leftOut,
+          ),
         );
       });
-      if (runs.length === 0 && styles.docDefaults)
-        runs.push(new DocumentTextRun("", mapImportedRunStyle(inherited.run, "")));
+      if (runs.length === 0 && styles.hasDefaultFormatting)
+        runs.push(new DocumentTextRun("", mapImportedRunStyle(inherited.run, "", styles.leftOut)));
       return runs;
     }),
   );

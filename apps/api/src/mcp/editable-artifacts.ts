@@ -238,18 +238,39 @@ export function registerEditableArtifactAgentTools(
     },
     async ({ fileId, modality, title }, extra) => {
       const invocation = context("editable_artifact_import", extra);
-      return await execute(
-        async () =>
-          await application().import({
-            ...invocation,
-            idempotencyKey: editableArtifactClientTransactionId(invocation.operationKey),
-            fileId,
-            modality,
-            title,
-            resolveAudience: resolveAudience(),
-            signal: extra.signal,
-          }),
-      );
+      await input.authorize();
+      const { importLeftOut, ...artifact } = await application().import({
+        ...invocation,
+        idempotencyKey: editableArtifactClientTransactionId(invocation.operationKey),
+        fileId,
+        modality,
+        title,
+        resolveAudience: resolveAudience(),
+        signal: extra.signal,
+      });
+      const result = jsonResult(artifact);
+      if (!importLeftOut) return result;
+      const lost = importLeftOut.filter((kind) => kind !== "hidden_state");
+      const kinds = lost.map((kind) => kind.replaceAll("_", " ")).join(", ");
+      const sentences = [
+        ...(lost.length > 0
+          ? [`Left out on import: ${kinds}. The source file still has them.`]
+          : []),
+        // Not lost but uncovered: the hidden content itself was imported.
+        ...(lost.length < importLeftOut.length
+          ? ["Hidden rows, columns and sheets are now visible."]
+          : []),
+      ];
+      return {
+        ...result,
+        content: [
+          ...result.content,
+          {
+            type: "text" as const,
+            text: sentences.join(" "),
+          },
+        ],
+      };
     },
   );
 
