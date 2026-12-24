@@ -371,10 +371,9 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     resolveReference: (raw: string) => Promise<string>,
     generated: string[],
   ): Promise<VaultFieldWrite> {
-    const name = current?.name ?? input.name;
-    const write: VaultFieldWrite = { name };
+    // With an id, the routine renames the field when the name differs.
+    const write: VaultFieldWrite = { name: input.name };
     if (current) write.fieldId = current.id;
-    if (current && current.name !== input.name) write.newName = input.name;
     if (input.remove) return { ...write, remove: true };
     if (input.restoreVersion !== undefined)
       return { ...write, restoreVersion: input.restoreVersion };

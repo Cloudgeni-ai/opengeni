@@ -342,6 +342,25 @@ test.each(["opengeni", "host"])(
       ]),
     ).toEqual({ values: { a: "last", b: "old-b" }, code: undefined });
 
+    // Repeating a rename keeps the new name and the last value.
+    if (source === "opengeni") {
+      expect(
+        await save(({ a }) => [
+          { fieldId: a, name: "c", value: "first" },
+          { fieldId: a, name: "c", value: "last" },
+          { name: "a", value: "new" },
+        ]),
+      ).toEqual({ values: { a: "new", b: "old-b", c: "last" }, code: undefined });
+    }
+    // A field that ends up with its own name again does not free it.
+    expect(
+      await save(({ a }) => [
+        { fieldId: a, name: "c", value: "first" },
+        { fieldId: a, name: "a", value: "last" },
+        { name: "c", value: "new" },
+      ]),
+    ).toEqual({ values: { a: "last", b: "old-b", c: "new" }, code: undefined });
+
     // Changes that contradict each other are refused with nothing changed.
     const untouched = { a: "old-a", b: "old-b" };
     expect(

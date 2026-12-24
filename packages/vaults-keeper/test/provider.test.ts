@@ -926,6 +926,32 @@ describe("writes", () => {
     }
   });
 
+  test("removing one field twice leaves the fields after it", async () => {
+    const { fake, provider, rw, login } = await world();
+    const custom = fake.records.get(login)!.data.custom as Array<Record<string, unknown>>;
+    custom.push(
+      { type: "secret", label: "one", value: ["1"] },
+      { type: "secret", label: "two", value: ["2"] },
+    );
+    const listed = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === login,
+    )!;
+    const { externalFieldId } = listed.fields.find((field) => field.name === "one")!;
+    const removal = { externalFieldId, name: "one", kind: "concealed", remove: true } as const;
+    await provider.writeItem(ctx(), rw, {
+      externalItemId: login,
+      name: "Test Login",
+      type: "login",
+      websites: listed.websites,
+      fields: [removal, removal],
+    });
+    const labels = (fake.records.get(login)!.data.custom as Array<{ label?: string }>).map(
+      (field) => field.label,
+    );
+    expect(labels).not.toContain("one");
+    expect(labels).toContain("two");
+  });
+
   test("updates by field patch with revision checks", async () => {
     const { fake, provider, rw, login } = await world();
     const before = (await provider.listItems(ctx(), rw)).find(

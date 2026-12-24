@@ -792,7 +792,7 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   const title = item.name;
   const marker = markerForPatch(data, item);
   const mapped = mapRecord(record).fields;
-  const removals: number[] = [];
+  const removals = new Set<number>();
   const changedById = new Set(item.fields.map((field) => field.externalFieldId));
   for (const field of item.fields) {
     const standard = standardVaultFieldName(item.type, field.name);
@@ -831,13 +831,13 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
     const entry = data[source.list]![source.index]!;
     if (field.remove) {
       if (source.prop) setStructuredPart(entry, source.prop, source.part, "");
-      else if (source.list === "custom") removals.push(source.index);
+      else if (source.list === "custom") removals.add(source.index);
       else entry.value = [];
       continue;
     }
     setEntryValue(entry, source, field, title);
   }
-  for (const index of removals.sort((a, b) => b - a)) data.custom.splice(index, 1);
+  for (const index of [...removals].sort((a, b) => b - a)) data.custom.splice(index, 1);
   setMarker(data, marker);
   data.title = title;
   const websites = item.websites.filter((url) => url.trim().length > 0);
