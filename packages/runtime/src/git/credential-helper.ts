@@ -19,6 +19,7 @@ import {
 } from "./credential-bindings";
 import type { GitCredentialBindingSeed, StagedGitCredentialBindingSeed } from "./credential-seeds";
 import { CLI_WRAPPER_EXEC_REAL_TOOL_LINES, GH_GATEWAY_KIT_FILE_NAME } from "./gh-gateway";
+import { ghNamedRepositoryCommandLines } from "./gh-named-repository";
 import { gitHttpBrokerConfigCommandLines } from "./global-config";
 import { personalGitHubGatewayDescriptor } from "./personal-github";
 import {
@@ -156,6 +157,7 @@ export function gitCredentialHelperCommandLines(
       (binding) =>
         `    ${shellQuote(`${binding.provider}|${gitCredentialBindingHash(binding.credentialBindingId)}`)}) stop_without_pass ${gitCredentialBindingHash(binding.credentialBindingId)}; return 0 ;;`,
     );
+  const namedRepositoryLines = ghNamedRepositoryCommandLines(resources, bindings);
   const providerBindingKinds = new Map<
     GitCredentialProvider,
     { direct: number; brokered: number }
@@ -395,6 +397,7 @@ export function gitCredentialHelperCommandLines(
     "}",
     `multi_binding_providers=${shellQuote(multiWrapperProviders.join(" "))}`,
     `broker_only_providers=${shellQuote(brokerOnlyProviders.join(" "))}`,
+    ...namedRepositoryLines,
     // `gh` as the person, only when this session has a personal GitHub gateway.
     ...(personalGateway
       ? [
@@ -411,7 +414,9 @@ export function gitCredentialHelperCommandLines(
     '    binding_hash_is_brokered "$binding_hash" && { printf \'%s\\n\' "$tool provider API authentication is host-brokered for OPENGENI_GIT_BINDING; use the configured provider MCP tools" >&2; exit 2; }',
     '    binding_hash_allowed "$binding_hash" || { printf \'%s\\n\' "OPENGENI_GIT_BINDING does not select a $provider credential attached to this session" >&2; exit 2; }',
     "  elif command -v git >/dev/null 2>&1; then",
-    '    origin="$(git config --get remote.origin.url 2>/dev/null || true)"',
+    ...(namedRepositoryLines.length > 0
+      ? ['    origin="${named_origin:-$(git config --get remote.origin.url 2>/dev/null || true)}"']
+      : ['    origin="$(git config --get remote.origin.url 2>/dev/null || true)"']),
     '    [ -z "$origin" ] || ! origin_is_brokered "$origin" || { printf \'%s\\n\' "$tool provider API authentication is host-brokered for this repository; use the configured provider MCP tools" >&2; exit 2; }',
     '    [ -z "$origin" ] || binding_hash="$(binding_hash_for_origin "$origin" 2>/dev/null || true)"',
     "  fi",

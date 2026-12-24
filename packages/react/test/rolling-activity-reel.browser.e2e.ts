@@ -87,6 +87,9 @@ beforeAll(async () => {
     ...(executablePath ? { executablePath } : {}),
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
+  // The browser's first page is slow to open on a busy machine. Open one here,
+  // so that it does not count against the first test's five seconds.
+  await (await browser.newPage()).close();
 }, 60_000);
 
 afterAll(async () => {

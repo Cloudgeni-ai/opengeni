@@ -89,6 +89,7 @@ import {
   sandboxSettingsForRoute,
 } from "./sandbox-route";
 import type { ClaimTurnOk } from "./claim";
+import { createEarlierRunCredentialWithdrawal } from "./earlier-run-credentials";
 import { turnCredentialRestriction } from "./credential-restriction";
 import type { GovernanceModelOk } from "./governance-model";
 import type { SandboxTurnRuntime } from "./sandbox-runtime";
@@ -267,9 +268,9 @@ async function prepareRunCredentialsObserved(
     bindings: turn.mcpAccountBindings,
   });
 
-  // Set when this turn binds no credentials but must still withdraw the Azure
-  // and GCP files an earlier turn left for its background commands (the
-  // session switched to a paused identity, for instance).
+  // Set when this turn binds no credentials and must withdraw even the Azure
+  // and GCP files an earlier turn left for its running background commands
+  // (the session switched to a paused identity, for instance).
   let withdrawEarlierCloudFiles = false;
   const runCredentialResolver =
     effectiveRunCredentialBackend === "none" || effectiveRunCredentialBackend === "selfhosted"
@@ -682,17 +683,25 @@ async function prepareRunCredentialsObserved(
             pendingBinding = { ...withoutExpiry, token: "", unavailable: binding.unavailable };
             return { bindings: [pendingBinding], gitTokens: {}, expiresAt: {} };
           }
-          if (binding) {
-            assertGitCredentialRenewalTransportUnchanged(initialBinding, binding);
+          if (!binding) {
+            pendingBinding = undefined;
+            return undefined;
           }
-          pendingBinding = binding;
-          return binding
-            ? {
-                bindings: [binding],
-                gitTokens: { [binding.provider]: binding.token },
-                expiresAt: binding.expiresAt ? { [binding.provider]: binding.expiresAt } : {},
-              }
-            : undefined;
+          assertGitCredentialRenewalTransportUnchanged(initialBinding, binding);
+          // The box keeps the routes it was set up with. The broker refuses a
+          // repository the person lost since; one closed then stays closed
+          // until the next turn.
+          const { closed: _closed, ...renewed } = binding;
+          pendingBinding = {
+            ...renewed,
+            ...(initialBinding.transport ? { transport: initialBinding.transport } : {}),
+            ...(initialBinding.closed ? { closed: initialBinding.closed } : {}),
+          };
+          return {
+            bindings: [pendingBinding],
+            gitTokens: { [binding.provider]: binding.token },
+            expiresAt: binding.expiresAt ? { [binding.provider]: binding.expiresAt } : {},
+          };
         },
         write: async () => {
           if (!pendingBinding) {
@@ -791,20 +800,30 @@ async function prepareRunCredentialsObserved(
       // Without access to this repository the turn keeps what it has.
       const denied = credentials?.bindings.some(
         (binding) =>
-          binding.unavailable &&
-          binding.transport?.repositories.some((route) => route.repositoryUri === resource.uri),
+          binding.closed?.repositoryUris.includes(resource.uri) ||
+          (binding.unavailable &&
+            binding.transport?.repositories.some((route) => route.repositoryUri === resource.uri)),
       );
       if (!credentials || denied) return undefined;
       const bindings = credentials.bindings.map((binding) => {
-        if (!binding.unavailable) return binding;
+        if (!binding.unavailable && !binding.closed) return binding;
         const key = heldGitBindingKey(binding);
-        const earlier = held?.bindings.find((candidate) => heldGitBindingKey(candidate) === key);
-        if (!earlier?.transport || (earlier.unavailable && !heldGitBindings.has(key))) {
-          return binding;
-        }
-        // Its access is gone just now: keep its real routes for the renewal.
+        // One that never had a pass has no real routes to keep.
+        const earlier = held?.bindings.find(
+          (candidate) =>
+            heldGitBindingKey(candidate) === key &&
+            (!candidate.unavailable || heldGitBindings.has(key)),
+        );
+        if (!binding.unavailable) return withEarlierGitRoutes(binding, earlier);
+        if (!earlier?.transport) return binding;
+        // Its access is gone just now: keep its routes for the renewal, with
+        // the ones that were closed.
         heldGitBindings.add(key);
-        return { ...binding, transport: earlier.transport };
+        return {
+          ...binding,
+          transport: earlier.transport,
+          ...(earlier.closed ? { closed: earlier.closed } : {}),
+        };
       });
       return { ...credentials, bindings };
     });
@@ -947,46 +966,51 @@ async function prepareRunCredentialsObserved(
     await attachCodemodeTokenRenewal();
   }
 
+  if (!runCredentialResolver && activeSandboxBackend !== "selfhosted") {
+    sandboxState.withdrawEarlierRunCredentials = createEarlierRunCredentialWithdrawal({
+      db,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      sandboxGroupId: () => sandboxState.sandboxGroupId,
+      keepForRunningCommands: !withdrawEarlierCloudFiles,
+      runWorkspaceMutation: runWorkspaceMutationForSandbox,
+      onOutcome: (outcome) => {
+        observability.incrementCounter({
+          name: "opengeni_run_credential_leftover_removals_total",
+          help: "Credential files an earlier turn left in a sandbox, by what the next turn did with them.",
+          labels: { outcome },
+        });
+        if (outcome === "refused" || outcome === "check_failed") {
+          observability.warn(
+            "Credential files of an earlier turn could not be checked or removed",
+            {
+              outcome,
+              sessionId: input.sessionId,
+              turnId: attempt.turnId,
+            },
+          );
+        }
+      },
+      commandRunner: () => {
+        const fence = eventing.toolCancellationFenceRef.current;
+        return fence ? fence.runSandboxCommand.bind(fence) : undefined;
+      },
+    });
+  }
+
   const attachRunCredentialRenewal = async (
     credentialSession: RunCredentialCommandSession | undefined,
     initialMaterial: NormalizedRunCredentialMaterial | null,
     initialSandbox?: ResumedTurnSandbox,
   ): Promise<SoftSetupFailure | null> => {
     if (!runCredentialResolver) {
-      // One identity per cloud: files an earlier turn left for its background
-      // commands go once this turn's selection has none (their renewal sees
-      // its generation is gone and stops).
-      if (withdrawEarlierCloudFiles && credentialSession && !renewals.runCredentialRenewalClosed) {
+      if (credentialSession && !renewals.runCredentialRenewalClosed) {
         const targetSandbox = sandboxState.resolvedSandbox ?? initialSandbox;
         if (!targetSandbox) {
           throw new Error("Run credential mutation has no exact sandbox lease target");
         }
-        // The turn itself needs nothing from this: a failure is logged, and
-        // the earlier files still go when their commands end or their
-        // identity is paused or removed.
-        try {
-          await runWorkspaceMutationForSandbox(
-            targetSandbox,
-            "runCredentialClear",
-            async () =>
-              await clearRunCredentials(
-                credentialSession,
-                input.sessionId,
-                eventing.toolCancellationFenceRef.current
-                  ? eventing.toolCancellationFenceRef.current.runSandboxCommand.bind(
-                      eventing.toolCancellationFenceRef.current,
-                    )
-                  : undefined,
-              ),
-          );
-        } catch (error) {
-          throwIfTurnOperationCancelled(cancellationSignal);
-          observability.warn("Earlier cloud identity files could not be withdrawn", {
-            sessionId: input.sessionId,
-            turnId: attempt.turnId,
-            error: error instanceof Error ? error.name : "unknown",
-          });
-        }
+        await sandboxState.withdrawEarlierRunCredentials?.(credentialSession, targetSandbox);
       }
       return null;
     }
@@ -1201,5 +1225,38 @@ async function prepareRunCredentialsObserved(
     prepareCodemodeTokenSeed,
     attachCodemodeTokenRenewal,
     attachRunCredentialRenewal,
+  };
+}
+
+/**
+ * A repository that had a real route earlier in this attempt keeps it when a
+ * new mint closes it: the box may already use that route, and the broker
+ * refuses it for as long as the person's access is gone.
+ */
+function withEarlierGitRoutes(
+  binding: MintedRunGitCredentials["bindings"][number],
+  earlier: MintedRunGitCredentials["bindings"][number] | undefined,
+): MintedRunGitCredentials["bindings"][number] {
+  if (!binding.closed || !binding.transport || !earlier?.transport) return binding;
+  const earlierClosed = new Set(earlier.closed?.repositoryUris);
+  const earlierRoutes = new Map(
+    earlier.transport.repositories
+      .filter((route) => !earlierClosed.has(route.repositoryUri))
+      .map((route) => [route.repositoryUri, route]),
+  );
+  const closedUris = new Set(binding.closed.repositoryUris);
+  const stillClosed = binding.closed.repositoryUris.filter((uri) => !earlierRoutes.has(uri));
+  const { closed, ...rest } = binding;
+  return {
+    ...rest,
+    transport: {
+      ...binding.transport,
+      repositories: binding.transport.repositories.map((route) =>
+        closedUris.has(route.repositoryUri)
+          ? (earlierRoutes.get(route.repositoryUri) ?? route)
+          : route,
+      ),
+    },
+    ...(stillClosed.length > 0 ? { closed: { ...closed, repositoryUris: stillClosed } } : {}),
   };
 }

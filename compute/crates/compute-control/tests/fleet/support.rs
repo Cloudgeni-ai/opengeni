@@ -68,6 +68,17 @@ pub fn terms() -> LeaseTerms {
     terms.validate().expect("valid test terms")
 }
 
+/// Gives the service terms under which no host falls silent, for tests of
+/// something else. Under [`terms`], placement passes over a host whose
+/// renewal is 600 ms late, and a fake host renews on the thread the
+/// service and the test run on, so on a busy machine a create was refused
+/// for want of room. Hosts still renew as often as [`terms`] says.
+pub fn steady(settings: &mut Settings) {
+    settings.terms.term = Duration::from_secs(600);
+    settings.terms.renew_every = Duration::from_secs(200);
+    settings.terms.margin = settings.terms.needed_margin();
+}
+
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
@@ -635,6 +646,7 @@ pub fn roomy() -> Capacity {
         disk_free_mib: 1 << 20,
         disk_available_mib: None,
         disk_reclaimable_mib: 0,
+        disk_from_checkpoints_mib: 0,
         ready: Vec::new(),
         awake: 0,
         sandboxes: 0,
@@ -1150,6 +1162,7 @@ pub fn op_name(request: &Request) -> &'static str {
         Request::Capture { .. } => "capture",
         Request::Restart { .. } => "restart",
         Request::GrowDisk { .. } => "grow_disk",
+        Request::Stay => "stay",
         _ => "other",
     }
 }

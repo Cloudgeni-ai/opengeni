@@ -110,6 +110,9 @@ export const scheduledTasks = pgTable(
     // may change, run, resume or delete the task; agent attempts never may.
     // Mutation authority, not execution configuration: excluded from the digest.
     creatorLocked: boolean("creator_locked").notNull().default(false),
+    // With overlap_policy 'steer': runs reach the chat at its next model step
+    // whoever started its turn (migration 2184). Excluded from the digest.
+    steersAnyTurn: boolean("steers_any_turn").notNull().default(false),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -311,6 +314,9 @@ export const scheduledTaskRuns = pgTable(
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
     firedAt: timestamp("fired_at", { withTimezone: true }).notNull().defaultNow(),
     sessionId: uuid("session_id").references(() => sessions.id),
+    // The chat this run worked in, once it was deleted (2173). Only the run
+    // fence sets it; the chat's deletion record decides who sees the run.
+    deletedSessionId: uuid("deleted_session_id"),
     triggerEventId: uuid("trigger_event_id"),
     actionKind: text("action_kind").notNull().default("agent_turn"),
     knowledgeSyncRunId: uuid("knowledge_sync_run_id"),
@@ -333,6 +339,9 @@ export const scheduledTaskRuns = pgTable(
     // the turn settles the run (2074). Null for other runs and for runs
     // settled before 2074; `error` stays the generic `scheduled_turn_failed`.
     turnFailure: jsonb("turn_failure").$type<unknown>(),
+    // Decided once at dispatch for a task that steers any turn (2184); see
+    // `ScheduledTaskRunSteerOutcome`. Null for every other run.
+    steerOutcome: text("steer_outcome"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

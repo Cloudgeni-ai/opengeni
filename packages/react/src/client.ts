@@ -191,7 +191,12 @@ type SessionClientMethods<Client extends ChatClient = OpenGeniClient> = Pick<
  */
 export type SessionClientLike<Client extends ChatClient = OpenGeniClient> =
   SessionClientMethods<Client> &
-    Partial<Pick<Client, "listSessionSummaryPage" | "findGoal" | "updateSessionAttention">>;
+    Partial<
+      Pick<
+        Client,
+        "listSessionSummaryPage" | "findGoal" | "updateSessionAttention" | "renewViewerStreams"
+      >
+    >;
 
 /**
  * Tenant-safe client surface required by the session-only React entry.

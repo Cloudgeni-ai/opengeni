@@ -17,7 +17,6 @@ import {
   subscriptionCoreProvider,
   subscriptionCoreProviderIds,
 } from "./subscription-core-providers";
-import { subscriptionCoreConnectionKind } from "./subscription-core/provider";
 import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 
 /**
@@ -639,78 +638,35 @@ export async function acquireSubscriptionTurnLease(
 }
 
 /**
- * Persist one successful token refresh through the private database seam.
- * Call only inside withSubscriptionCoreRefreshLock for the same provider,
- * immediately after the provider returns. SQL consumes the one-shot
- * authorization that begin_subscription_core_refresh minted in the same
- * transaction and writes
- * under the refresh lock and refresh-generation compare-and-swap, so a caller
- * cannot turn the helper into a general credential update API, and a rotated
- * token is not discarded because the lease or visibility changed meanwhile.
+ * Store one rotated credential, and the plan it reports, on the lease the
+ * caller claimed (`subscription-core/refresh-lease.ts`). Only inside the
+ * settling transaction that names that lease: SQL checks it and writes under
+ * the refresh-generation compare-and-swap, so this is no general credential
+ * update, and a rotated token is not discarded because access changed
+ * meanwhile. A NULL plan keeps the recorded plan; a changed plan clears the
+ * connection's model cooldowns.
  */
-export async function persistSubscriptionCoreRefresh(
+export async function persistSubscriptionCoreRefreshWithPlan(
   db: Database,
   input: {
     provider: ProviderId;
     accountId: string;
     workspaceId: string;
-    sessionId: string;
-    turnId: string;
     connectionId: string;
     expectedRefreshGeneration: number;
     credentialEncrypted: string;
     expiresAt: Date | null;
     lastRefreshAt: Date;
-  },
-): Promise<boolean> {
-  subscriptionCoreProvider(input.provider);
-  assertPositiveGeneration(input.expectedRefreshGeneration);
-  const [row] = await rawRows<{ persisted: boolean }>(
-    db,
-    sql`select opengeni_private.persist_subscription_core_refresh(${input.provider},
-      ${input.accountId}::uuid, ${input.workspaceId}::uuid,
-      ${input.sessionId}::uuid, ${input.turnId}::uuid,
-      ${input.connectionId}::uuid, ${input.expectedRefreshGeneration}::bigint,
-      ${input.credentialEncrypted}, ${input.expiresAt?.toISOString() ?? null}::timestamptz,
-      ${input.lastRefreshAt.toISOString()}::timestamptz
-    ) as persisted`,
-  );
-  return row?.persisted === true;
-}
-
-/**
- * persistSubscriptionCoreRefresh plus the plan the rotated credential reports
- * (M3 PR 2a). Same one-shot authorization, advisory lock and
- * refresh-generation compare-and-swap; a NULL plan keeps the recorded plan,
- * and a changed plan clears the connection's model cooldowns.
- *
- * Every refresh path persists through it (migration 1367): a chat turn's
- * refresh names its session and turn and consumes the authorization
- * begin_subscription_core_refresh minted; a refresh outside a turn
- * (operations, usage reads, administered connections) passes null for both
- * and consumes the one begin_subscription_core_connection_refresh or
- * begin_subscription_core_owned_connection_refresh minted.
- */
-export async function persistSubscriptionCoreRefreshWithPlan(
-  db: Database,
-  input: Omit<Parameters<typeof persistSubscriptionCoreRefresh>[1], "sessionId" | "turnId"> & {
-    /** The chat turn's session and turn; both null for a refresh outside a turn. */
-    sessionId: string | null;
-    turnId: string | null;
     planType: string | null;
   },
 ): Promise<boolean> {
   subscriptionCoreProvider(input.provider);
   assertPositiveGeneration(input.expectedRefreshGeneration);
-  if ((input.sessionId === null) !== (input.turnId === null)) {
-    throw new Error("A subscription refresh names both its session and turn, or neither");
-  }
   const planType = subscriptionRefreshPlanValue(input.planType);
   const [row] = await rawRows<{ persisted: boolean }>(
     db,
     sql`select opengeni_private.persist_subscription_core_refresh_with_plan(${input.provider},
-      ${input.accountId}::uuid, ${input.workspaceId}::uuid,
-      ${input.sessionId}::uuid, ${input.turnId}::uuid,
+      ${input.accountId}::uuid, ${input.workspaceId}::uuid, null::uuid, null::uuid,
       ${input.connectionId}::uuid, ${input.expectedRefreshGeneration}::bigint,
       ${input.credentialEncrypted}, ${input.expiresAt?.toISOString() ?? null}::timestamptz,
       ${input.lastRefreshAt.toISOString()}::timestamptz, ${planType}
@@ -720,41 +676,41 @@ export async function persistSubscriptionCoreRefreshWithPlan(
 }
 
 /**
- * An organization administrator's refresh of an organization-managed
- * connection (an organization usage read). The same refresh write as
- * persistSubscriptionCoreRefreshWithPlan (migration 1515): the rotated
- * credential, the plan it reports (null keeps the recorded plan), the
- * refresh-generation compare-and-swap and the model-cooldown reset on a plan
- * change. The routine runs with the caller's rights, so the organization
- * update policy decides whether the write is admitted; the caller holds the
- * per-connection refresh lock and has locked the row it may refresh.
+ * Give a refresh lease back after an attempt that stored nothing (migration
+ * 2162): the same routine without a credential, in a transaction that names
+ * the lease (`opengeni.subscription_refresh_settle`).
  */
-export async function persistSubscriptionCoreAdministratorRefresh(
+export async function releaseSubscriptionCoreRefresh(
   db: Database,
-  input: {
-    provider: ProviderId;
-    accountId: string;
-    connectionId: string;
-    expectedRefreshGeneration: number;
-    credentialEncrypted: string;
-    expiresAt: Date | null;
-    lastRefreshAt: Date;
-    planType: string | null;
-  },
+  input: { provider: ProviderId; accountId: string; workspaceId: string; connectionId: string },
+): Promise<void> {
+  await settleWithoutCredential(db, input);
+}
+
+/**
+ * Extend a refresh lease while its holder works, in a transaction whose
+ * `opengeni.subscription_refresh_settle` ends in `:renew`; false once the
+ * connection no longer carries that lease.
+ */
+export async function renewSubscriptionCoreRefresh(
+  db: Database,
+  input: Parameters<typeof releaseSubscriptionCoreRefresh>[1],
 ): Promise<boolean> {
-  const kind = subscriptionCoreConnectionKind(subscriptionCoreProvider(input.provider));
-  assertPositiveGeneration(input.expectedRefreshGeneration);
-  const [row] = await rawRows<{ persisted: boolean }>(
+  return await settleWithoutCredential(db, input);
+}
+
+async function settleWithoutCredential(
+  db: Database,
+  input: Parameters<typeof releaseSubscriptionCoreRefresh>[1],
+): Promise<boolean> {
+  const [row] = await rawRows<{ settled: boolean }>(
     db,
-    sql`select opengeni_private.write_subscription_connection_refresh(${input.provider}, ${kind},
-      ${input.accountId}::uuid, ${input.connectionId}::uuid,
-      ${input.expectedRefreshGeneration}::bigint, ${input.credentialEncrypted},
-      ${input.expiresAt?.toISOString() ?? null}::timestamptz,
-      ${input.lastRefreshAt.toISOString()}::timestamptz,
-      ${subscriptionRefreshPlanValue(input.planType)}
-    ) as persisted`,
+    sql`select opengeni_private.persist_subscription_core_refresh_with_plan(${input.provider},
+      ${input.accountId}::uuid, ${input.workspaceId}::uuid, null::uuid, null::uuid,
+      ${input.connectionId}::uuid, null::bigint, null, null::timestamptz, null::timestamptz, null
+    ) as settled`,
   );
-  return row?.persisted === true;
+  return row?.settled === true;
 }
 
 /** A plan the refresh writer accepts, or null (keep the recorded plan). */

@@ -17,6 +17,7 @@ import {
   appendSessionEventsWithLockedSessionUpdate,
   type Database,
   type OrgAgentMoveSessionMcpServerRow,
+  type OrgAgentRuntimeVersion,
 } from "@opengeni/db";
 import { publishDurableSessionEvents, type EventBus } from "@opengeni/events";
 import { planOrgAgentSessionMove } from "./org-agent-config";
@@ -52,8 +53,15 @@ export async function moveSessionToOrgAgentVersion(
     sessionId: string;
     agentId: string;
     to: OrgAgentMoveVersion;
-    /** The version config a chat runs now (cached by the caller), or null if unknown. */
-    fromConfig: (version: number) => Promise<OrgAgentVersionConfig | null>;
+    /**
+     * The version config a chat runs now (cached by the caller), or null if
+     * unknown. Asked for in the chat's own transaction: read it only with
+     * `read`, which uses that transaction, never on another connection.
+     */
+    fromConfig: (
+      version: number,
+      read: (version: number) => Promise<OrgAgentRuntimeVersion | null>,
+    ) => Promise<OrgAgentVersionConfig | null>;
     toolServers: ReadonlyMap<string, { key: string; name: string; url: string }>;
   },
 ): Promise<OrgAgentSessionMoveOutcome> {
@@ -76,7 +84,7 @@ export async function moveSessionToOrgAgentVersion(
       const plan = planOrgAgentSessionMove<OrgAgentMoveSessionMcpServerRow>({
         currentServers,
         currentTools: session.tools,
-        fromConfig: await input.fromConfig(state.version),
+        fromConfig: await input.fromConfig(state.version, context.readOrgAgentVersion),
         toConfig: input.to.config,
         toToolCatalog: input.to.toolCatalog,
         toolServers: input.toolServers,

@@ -76,6 +76,7 @@ beforeAll(async () => {
       publicBaseUrl: origin,
       sandboxBackend: "none",
       onePasswordFakeTokens: true,
+      mcpOauthEnabled: true,
       orgAgentsAccountIds: ["*"],
     }),
     db: client.db,
@@ -172,7 +173,7 @@ function agent(
   };
   return async (method, path, body) => {
     // Not an organization MCP action, so sent as the person's own request.
-    if (path.endsWith("/tool-servers")) {
+    if (path.endsWith("/tool-servers") || path === "/v1/workspaces/external") {
       const text = JSON.stringify(body);
       const request = new Request(`${origin}${path}`, {
         method,
@@ -199,6 +200,7 @@ function agent(
       webhooks: "webhookId",
       members: "membershipId",
       "api-keys": "apiKeyId",
+      "mcp-trusted-issuers": "trustedIssuerId",
     };
     const pathParameters: Record<string, string> = {};
     const pattern = path
@@ -270,6 +272,133 @@ const provider = (
 });
 
 describe("credentials limited to selected workspaces", () => {
+  test("a product's workspace is returned only to a credential that may use it", async () => {
+    const ensure = (caller: Caller, externalId: string) =>
+      caller("PUT", "/v1/workspaces/external", {
+        accountId: organizationId,
+        externalSource: "acme-product",
+        externalId,
+        name: `Product ${externalId}`,
+      });
+    const usable = (await ensure(signedIn, "usable")).body.workspace.id;
+    const other = (await ensure(signedIn, "other")).body.workspace.id;
+    const scope = selected(inside, usable);
+
+    for (const [index, limited] of [await personalKey(scope), agent(scope)].entries()) {
+      const allowed = await ensure(limited, "usable");
+      expect([allowed.status, allowed.body.created, allowed.body.workspace?.id]).toEqual([
+        200,
+        false,
+        usable,
+      ]);
+      const refused = await ensure(limited, "other");
+      expect(outcome(refused)).toEqual(OUT_OF_SCOPE);
+      expect(refused.body.workspace).toBeUndefined();
+      // Creating works; the new workspace is then outside the selected ones.
+      const made = await ensure(limited, `made-${index}`);
+      expect([made.status, made.body.created]).toEqual([201, true]);
+      expect(outcome(await ensure(limited, `made-${index}`))).toEqual(OUT_OF_SCOPE);
+    }
+
+    // Organization keys keep their own refusal.
+    const key = await organizationKey(FULL, scope);
+    expect((await ensure(key, "usable")).status).toBe(200);
+    expect(outcome(await ensure(key, "other"))).toEqual([
+      403,
+      "workspace is outside organization key scope",
+    ]);
+
+    const everywhere = { kind: "all" } as const;
+    for (const [index, caller] of [
+      await personalKey(everywhere),
+      agent(everywhere),
+      agent(scope, { inChat: true }),
+      await organizationKey(FULL, everywhere),
+      signedIn,
+    ].entries()) {
+      const found = await ensure(caller, "other");
+      expect([found.status, found.body.workspace?.id]).toEqual([200, other]);
+      const made = await ensure(caller, `everywhere-${index}`);
+      expect([made.status, made.body.created]).toEqual([201, true]);
+      const again = await ensure(caller, `everywhere-${index}`);
+      expect([again.status, again.body.created, again.body.workspace?.id]).toEqual([
+        200,
+        false,
+        made.body.workspace.id,
+      ]);
+    }
+  }, 120_000);
+
+  test("a product's workspace created by someone else during the call stays outside the limit", async () => {
+    const limited = await personalKey(selected(inside));
+    const id = crypto.randomUUID();
+    let answer!: Promise<Result>;
+    await shared.admin.begin(async (other) => {
+      await other`
+        insert into workspaces (id, account_id, name, external_source, external_id)
+        values (${id}, ${organizationId}, 'Raced', 'acme-product', 'raced')`;
+      await other`
+        insert into workspace_inference_controls (workspace_id, account_id)
+        values (${id}, ${organizationId})`;
+      // The call finds no workspace yet, then waits for this one to be saved.
+      answer = limited("PUT", "/v1/workspaces/external", {
+        accountId: organizationId,
+        externalSource: "acme-product",
+        externalId: "raced",
+        name: "Raced",
+      });
+      const deadline = Date.now() + 30_000;
+      for (let waiting = 0; waiting === 0;) {
+        if (Date.now() > deadline) throw new Error("the call never waited for the other create");
+        await Bun.sleep(50);
+        const [row] = await shared.admin<{ waiting: number }[]>`
+          select count(*)::int as waiting from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+            and query ilike 'insert into "workspaces"%'`;
+        waiting = row!.waiting;
+      }
+    });
+    expect(outcome(await answer)).toEqual(OUT_OF_SCOPE);
+  }, 60_000);
+
+  test("only a credential for every workspace changes who the organization trusts to sign people in", async () => {
+    const issuers = `${base()}/mcp-trusted-issuers`;
+    const issuer = (workspaceScope: OrganizationWorkspaceScope) => ({
+      name: "Identity",
+      provider: "other",
+      issuer: `https://${crypto.randomUUID()}.example.test`,
+      jwksUri: "https://identity.example.test/jwks",
+      access: { preset: "custom", permissions: ["workspace:read"], workspaceScope },
+    });
+    const kept = await signedIn("POST", issuers, issuer(selected(inside)));
+    expect(kept.status, JSON.stringify(kept.body)).toBe(201);
+    const one = `${issuers}/${kept.body.id}`;
+    for (const limited of [await personalKey(selected(inside)), agent(selected(inside))]) {
+      for (const [method, path, body] of [
+        ["POST", issuers, issuer({ kind: "all" })],
+        // Even here it signs in as any member, not only the credential's person.
+        ["POST", issuers, issuer(selected(inside))],
+        ["PATCH", one, { jwksUri: "https://elsewhere.example.test/jwks" }],
+        ["DELETE", one, undefined],
+        ["POST", `${base()}/identity/rotate`, undefined],
+      ] as const)
+        expect(outcome(await limited(method, path, body)), `${method} ${path}`).toEqual(LIMITED);
+      expect((await limited("GET", issuers)).body.trustedIssuers).toEqual([kept.body]);
+    }
+    for (const everywhere of [
+      await personalKey({ kind: "all" }),
+      agent({ kind: "all" }),
+      agent(selected(inside), { inChat: true }),
+      signedIn,
+    ]) {
+      const made = await everywhere("POST", issuers, issuer({ kind: "all" }));
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      const path = `${issuers}/${made.body.id}`;
+      expect((await everywhere("PATCH", path, { status: "disabled" })).status).toBe(200);
+      expect((await everywhere("DELETE", path)).status).toBe(204);
+    }
+  }, 120_000);
+
   test("a vault connection changes only when every vault it links stays in its workspaces", async () => {
     const limited = await personalKey(selected(inside));
     const at = `/v1/workspaces/${inside}`;

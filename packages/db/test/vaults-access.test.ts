@@ -26,6 +26,7 @@ import {
   listVaultItems,
   listVaultItemsUseOnly,
   listOrganizationVaults,
+  linkProviderVault,
   listVaultsForSubject,
   moveVaultItem,
   readVaultFieldCiphertext,
@@ -935,6 +936,53 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         "orgNoPersonal",
         "task",
       ]);
+    });
+
+    test("the vault chosen for new secrets says whether the workspace or the chat's own list leaves it out", async () => {
+      if (!client) return;
+      const asMember = world.subject(world.member.subjectId);
+      const chosen = await linkProviderVault(world.db, asMember, {
+        ownerKind: "user",
+        name: "Chosen",
+        source: "host",
+        providerVaultRef: "chosen",
+        mode: "read_write",
+      });
+      const turn = await startTurn(world, {
+        createdBy: { kind: "subject", subjectId: world.member.subjectId },
+      });
+      const answer = async () => {
+        const row = await ensureDefaultVault(
+          world.db,
+          { kind: "principal", principal: turn.principal },
+          { workspaceId: world.workspaceId, ownerKind: "user" },
+        );
+        return row.newSecretsVault;
+      };
+      expect(await answer()).toBeNull();
+      await updateVault(world.db, asMember, {
+        vaultId: chosen.id,
+        expectedGeneration: chosen.generation,
+        takesNewSecrets: true,
+      });
+      const row = { id: chosen.id, name: "Chosen" };
+      expect(await answer()).toEqual({ ...row, availableHere: true, reachable: true });
+      await setSessionVaultPolicy(world.db, asMember, {
+        sessionId: turn.sessionId,
+        policy: { mode: "selected", vaultIds: [world.vaults.workspace.id] },
+      });
+      expect(await answer()).toEqual({ ...row, availableHere: true, reachable: false });
+      await setSessionVaultPolicy(world.db, asMember, {
+        sessionId: turn.sessionId,
+        policy: { mode: "all" },
+      });
+      const [other] = await world.admin<{ id: string }[]>`
+        insert into workspaces (account_id, name) values (${world.accountId}::uuid, 'Elsewhere')
+        returning id::text as id`;
+      await world.admin`update vaults set workspace_id = ${other!.id}::uuid,
+        allowed_workspace_ids = '{}' where id = ${chosen.id}::uuid`;
+      expect(await answer()).toEqual({ ...row, availableHere: false, reachable: false });
+      await world.admin`delete from vaults where id = ${chosen.id}::uuid`;
     });
 
     test("DM-7: shape checks, unique names and the root-session cascade", async () => {

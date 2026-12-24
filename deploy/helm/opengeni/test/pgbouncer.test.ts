@@ -133,6 +133,11 @@ describe("connection pooler", () => {
     );
     expect(pod.terminationGracePeriodSeconds).toBe(120);
     expect(pod.containers[0]!.lifecycle?.preStop?.exec?.command).toEqual(["sleep", "110"]);
+    // Of the 120 s, 90 are for another pod to answer at the clients' address.
+    expect(environment(pod.containers[1]!)).toMatchObject({
+      OPENGENI_POOLER_SERVICE_ADDRESS: "pool-test-opengeni-pgbouncer:6432",
+      OPENGENI_POOLER_NEXT_POOLER_WAIT_MS: "90000",
+    });
     const short = await render({ pgbouncer: { enabled: true, terminationGracePeriodSeconds: 30 } });
     expect(short.exitCode).not.toBe(0);
     expect(short.stderr).toContain("terminationGracePeriodSeconds must be at least 60");
@@ -154,11 +159,28 @@ describe("connection pooler", () => {
       [{ args: ["-c", "max_connections=400"] }, {}, 0],
       [{ args: ["-c", "max_connections=200"] }, {}, 1],
       [{}, { poolSize: 40 }, 0],
+      // Two pods, and a third during a rollout.
+      [{ parameters: { max_connections: 323 } }, { replicas: 2 }, 1],
+      [{ parameters: { max_connections: 324 } }, { replicas: 2 }, 0],
       // Another server's limit is not known here.
       [{ enabled: false }, {}, 0],
     ] as const) {
       expect((await room(postgres, pgbouncer)).exitCode).toBe(exitCode);
     }
+  });
+
+  test.skipIf(!helm)("one of two pods stays through a node drain", async () => {
+    const budgets = (all: Manifest[]) =>
+      all.filter((item) => item.kind === "PodDisruptionBudget" && component(item) === "pgbouncer");
+    // A budget for a single pod would block the drain instead.
+    expect(budgets(await manifests(enabled))).toEqual([]);
+    const two = await manifests({ pgbouncer: { enabled: true, replicas: 2 } });
+    expect(budgets(two)[0]!.spec).toMatchObject({ maxUnavailable: 1 });
+    const deployment = two.find(
+      (item) => item.kind === "Deployment" && component(item) === "pgbouncer",
+    )!;
+    expect(deployment.spec?.replicas).toBe(2);
+    expect(JSON.stringify(pooler(two))).toContain('"topologyKey":"kubernetes.io/hostname"');
   });
 
   test.skipIf(!helm)("gives both containers the certificates they need", async () => {
@@ -186,16 +208,20 @@ describe("connection pooler", () => {
     expect(environment(pod.containers[1]!).OPENGENI_DATABASE_PASSWORD_FILE).toBeString();
   });
 
-  test.skipIf(!helm)("admits only the api, the workers and monitoring", async () => {
-    const all = await manifests({ ...enabled, networkPolicy: { enabled: true } });
-    const policy = all.find(
-      (item) => item.kind === "NetworkPolicy" && component(item) === "pgbouncer",
-    )!;
-    const clients = policy.spec!.ingress!.find((rule) => rule.ports?.[0]?.port === 6432)!;
-    expect(JSON.stringify(clients.from)).toContain('"app.kubernetes.io/component":"api"');
-    expect(JSON.stringify(clients.from)).toContain("opengeni.ai/worker-role");
-    expect(clients.from).toHaveLength(2);
-  });
+  test.skipIf(!helm)(
+    "admits only the api, the workers, a stopping pooler and monitoring",
+    async () => {
+      const all = await manifests({ ...enabled, networkPolicy: { enabled: true } });
+      const policy = all.find(
+        (item) => item.kind === "NetworkPolicy" && component(item) === "pgbouncer",
+      )!;
+      const clients = policy.spec!.ingress!.find((rule) => rule.ports?.[0]?.port === 6432)!;
+      expect(JSON.stringify(clients.from)).toContain('"app.kubernetes.io/component":"api"');
+      expect(JSON.stringify(clients.from)).toContain("opengeni.ai/worker-role");
+      expect(JSON.stringify(clients.from)).toContain('"app.kubernetes.io/component":"pgbouncer"');
+      expect(clients.from).toHaveLength(3);
+    },
+  );
 
   test.skipIf(!helm)("keeps serving old pods while new ones connect directly", async () => {
     const all = await manifests({ pgbouncer: { enabled: true, connect: false } });

@@ -1,34 +1,28 @@
 // The session-header account control for every subscription provider: the
 // provider's mark opens one menu with the account the chat uses, its usage,
 // and the accounts that can serve the next turn. The control and its content
-// are provider-neutral (`subscription-account.ts`); only where the data comes
+// are provider-neutral (`subscription-account-model.ts`); only where the data comes
 // from differs. Codex still reads its session endpoint, which alone reports a
 // turn waiting for capacity and offers a live usage check.
 import { useState, type ReactNode } from "react";
-import type {
-  CodexAccount,
-  CodexUsageMap,
-  ModelAccountChoiceOption,
-  SessionEvent,
-  SessionModelAccountChoiceResponse,
-} from "@opengeni/sdk";
+import type { SessionEvent } from "@opengeni/sdk";
 
-import { useCodexAccounts, type UseCodexAccountsResult } from "../../../hooks/use-codex-accounts";
+import { useCodexAccounts } from "../../../hooks/use-codex-accounts";
+import { useSessionModelAccount } from "../../../hooks/use-session-model-account";
+import { useOpenGeniText } from "../../../messages/runtime";
 import {
-  useSessionModelAccount,
-  type UseSessionModelAccountResult,
-} from "../../../hooks/use-session-model-account";
-import { Skeleton } from "../../../ui/skeleton";
-import { codexWindowInputs } from "../../lib/subscription-accounts";
-import { BillingClassMark } from "../billing-class-mark";
-import {
+  CODEX_AUTOMATIC_TARGET,
+  codexAccountState,
+  sharedAccountState,
   showsSubscriptionAccountMenu,
+  subscriptionAccountChoiceIsNoop,
+  subscriptionAccountLeft,
   subscriptionAccountMenuContent,
   subscriptionProviderPresentation,
-  type SubscriptionAccount,
   type SubscriptionAccountState,
-  type SubscriptionAccountUsage,
-} from "./subscription-account";
+} from "../../../subscription-account-model";
+import { Skeleton } from "../../../ui/skeleton";
+import { BillingClassMark } from "../billing-class-mark";
 import { SubscriptionAccountMenu } from "./subscription-account-menu";
 
 type IndicatorProps = {
@@ -57,14 +51,7 @@ export function SubscriptionAccountIndicator(props: IndicatorProps) {
  * isn't known. The same readings the account menu shows.
  */
 export function subscriptionUsageLeft(state: SubscriptionAccountState): number | null {
-  const usage = state.current?.usage;
-  if (!usage) return null;
-  if (usage.exhaustedUntil) return 0;
-  const used = usage.windows
-    .map((window) => window.usedPercent)
-    .filter((value): value is number => typeof value === "number");
-  if (used.length === 0) return null;
-  return Math.max(0, Math.min(100, Math.round(100 - Math.max(...used))));
+  return subscriptionAccountLeft(state.current);
 }
 
 /** Renders `children` with the chat's subscription usage left (see `subscriptionUsageLeft`). */
@@ -111,6 +98,7 @@ export function SubscriptionAccountControl({
   onChoose: (accountId: string | null) => void;
   onOpenChange?: ((open: boolean) => void) | undefined;
 }) {
+  const t = useOpenGeniText();
   const { name, billingClass } = subscriptionProviderPresentation(state.provider);
   if (state.loading) {
     return (
@@ -134,7 +122,7 @@ export function SubscriptionAccountControl({
   }
   return (
     <SubscriptionAccountMenu
-      {...subscriptionAccountMenuContent(state)}
+      {...subscriptionAccountMenuContent(state, Date.now(), t)}
       triggerMark={
         <BillingClassMark
           billingClass={billingClass}
@@ -149,67 +137,6 @@ export function SubscriptionAccountControl({
       onOpenChange={onOpenChange}
     />
   );
-}
-
-// ── Shared subscription core (Claude, SuperGrok, …) ─────────────────────────
-
-export function sharedAccount(option: ModelAccountChoiceOption): SubscriptionAccount {
-  return {
-    id: option.connectionId,
-    label: option.label,
-    email: option.accountEmail,
-    plan: option.planType,
-    source: option.personal ? "personal" : option.source,
-    status: option.status,
-    refusal: option.refusal,
-    choosable: option.choosable,
-    usage: option.usage,
-  };
-}
-
-/** The shared subscription core's session choice as the neutral state. */
-export function sharedAccountState(
-  provider: string,
-  account: Pick<
-    UseSessionModelAccountResult,
-    "loading" | "choosing" | "choosingTarget" | "appliedTo" | "mutationError"
-  > & { choice: SessionModelAccountChoiceResponse | null },
-  servingTurnId: string | undefined,
-): SubscriptionAccountState {
-  const choice = account.choice;
-  const options = (choice?.accounts ?? []).filter((each) => each.provider === provider);
-  const binding =
-    choice?.bindings?.find((each) => each.provider === provider) ??
-    (choice?.binding?.provider === provider ? choice.binding : null);
-  const explicit = binding?.choice === "explicit";
-  const serving =
-    choice?.serving &&
-    choice.serving.turnId === servingTurnId &&
-    choice.serving.provider === provider
-      ? choice.serving
-      : null;
-  const currentId = serving ? serving.connectionId : binding?.connectionId;
-  const current = currentId
-    ? (options.find((each) => each.connectionId === currentId) ?? null)
-    : null;
-  return {
-    provider,
-    loading: account.loading && !choice,
-    unavailable: !choice,
-    accounts: options.map(sharedAccount),
-    current: current ? sharedAccount(current) : null,
-    currentHidden: !current && (explicit || serving !== null),
-    serving: serving !== null,
-    automatic: !explicit,
-    chosenId: explicit ? (binding?.connectionId ?? null) : null,
-    waiting: false,
-    // Only the authorized stored reading; opening the menu never probes a provider.
-    usageCheck: "idle",
-    choosing: account.choosing,
-    choosingTarget: account.choosingTarget,
-    appliedTo: account.appliedTo,
-    mutationError: account.mutationError?.message ?? null,
-  };
 }
 
 function SharedAccountSource(props: IndicatorProps) {
@@ -228,12 +155,7 @@ function SharedAccountSource(props: IndicatorProps) {
       state={state}
       onChoose={(id) => {
         // After a failed read the selection is unknown, so Automatic is sent.
-        if (
-          !state.unavailable &&
-          (id === null ? state.automatic : !state.automatic && state.chosenId === id)
-        ) {
-          return;
-        }
+        if (subscriptionAccountChoiceIsNoop(state, id)) return;
         void account.choose(id);
       }}
     />
@@ -242,113 +164,9 @@ function SharedAccountSource(props: IndicatorProps) {
 
 // ── Codex ───────────────────────────────────────────────────────────────────
 
-const AUTO = "auto";
 // Reopening the menu reuses live readings this recent instead of asking the
 // provider again; older ones stay on screen while the menu re-checks.
 const LIVE_USAGE_REUSE_MS = 30_000;
-
-export function codexUsage(
-  account: CodexAccount,
-  live: CodexUsageMap[string] | undefined,
-  now = Date.now(),
-): SubscriptionAccountUsage | null {
-  // Only the windows the endpoint reported: a Pro plan without a 5-hour limit has none.
-  const windows: SubscriptionAccountUsage["windows"] = codexWindowInputs(account).map((input) => ({
-    id: input.id,
-    usedPercent: input.usedPercent,
-    resetsAt:
-      typeof input.resetsAt === "number" ? new Date(input.resetsAt).toISOString() : input.resetsAt,
-    status:
-      input.usedPercent === null
-        ? "unknown"
-        : input.usedPercent >= 100
-          ? "exhausted"
-          : input.usedPercent >= 90
-            ? "warning"
-            : "ok",
-  }));
-  // The endpoint reports a cooldown even after it ended; only a future one applies.
-  const exhaustedUntil =
-    account.exhaustedUntil && Date.parse(account.exhaustedUntil) > now
-      ? account.exhaustedUntil
-      : null;
-  if (windows.length === 0 && !exhaustedUntil) return null;
-  return {
-    observedAt: live?.usage?.fetchedAt ?? account.usageCheckedAt ?? null,
-    windows,
-    exhaustedUntil,
-    exhaustedKind: exhaustedUntil ? "quota" : null,
-  };
-}
-
-/** The Codex session endpoint as the neutral state. */
-export function codexAccountState(
-  codex: Pick<
-    UseCodexAccountsResult,
-    | "accounts"
-    | "pinnedAccountId"
-    | "currentSelection"
-    | "currentAccount"
-    | "switchAppliedTo"
-    | "loading"
-    | "error"
-    | "liveUsage"
-    | "liveUsageUpdatedAt"
-    | "pinning"
-    | "pinningTarget"
-    | "mutationError"
-  >,
-  check: { checking: boolean; checked: boolean; failed: boolean },
-): SubscriptionAccountState {
-  // Live readings from an earlier check (this menu, another session's, or
-  // Settings) stay visible while a new check runs instead of flashing away.
-  const awaitingFirstUsage = check.checking && codex.liveUsageUpdatedAt === null;
-  const selection = codex.currentSelection;
-  const effective =
-    (selection ? codex.currentAccount : null) ??
-    codex.accounts.find(
-      (account) => account.id === (selection ? selection.credentialId : codex.pinnedAccountId),
-    ) ??
-    null;
-  // A live check that returned nothing for an account hides its older reading.
-  const liveMissing = (id: string) => {
-    const status = codex.liveUsage[id]?.status;
-    return check.failed || (check.checked && !status) || status === "error" || status === "no-data";
-  };
-  const account = (each: CodexAccount): SubscriptionAccount => ({
-    id: each.id,
-    // The ChatGPT account id names an account only when nothing else does.
-    label: each.label ?? (each.email || each.plan ? null : (each.chatgptAccountId ?? null)),
-    email: each.email ?? null,
-    plan: each.plan ?? null,
-    source: each.source ?? null,
-    status: each.status,
-    refusal: null,
-    choosable: true,
-    usage: liveMissing(each.id) ? null : codexUsage(each, codex.liveUsage[each.id]),
-  });
-  return {
-    provider: "codex",
-    loading: codex.loading && !effective,
-    unavailable: Boolean(codex.error),
-    accounts: codex.accounts.map(account),
-    current: effective ? account(effective) : null,
-    currentHidden: !effective && Boolean(selection?.credentialId ?? codex.pinnedAccountId),
-    serving: selection !== null,
-    automatic: codex.pinnedAccountId === null,
-    chosenId: codex.pinnedAccountId,
-    waiting: selection?.waiting === true,
-    usageCheck: awaitingFirstUsage
-      ? "checking"
-      : effective && liveMissing(effective.id)
-        ? "failed"
-        : "idle",
-    choosing: codex.pinning,
-    choosingTarget: codex.pinningTarget === AUTO ? null : (codex.pinningTarget ?? undefined),
-    appliedTo: codex.switchAppliedTo,
-    mutationError: codex.mutationError?.message ?? null,
-  };
-}
 
 function CodexAccountSource(props: IndicatorProps) {
   const codex = useCodexAccounts({
@@ -364,15 +182,14 @@ function CodexAccountSource(props: IndicatorProps) {
     checked: usageChecked,
     failed: usageCheckFailed,
   });
-  const waiting = state.waiting;
   return (
     <SubscriptionAccountControl
       state={state}
       onChoose={(id) => {
         // Choosing again while a turn waits retries it on that account.
         // After a failed read the selection is unknown, so the choice is sent.
-        if (codex.pinnedAccountId === id && !waiting && !state.unavailable) return;
-        void codex.pin(id ?? AUTO);
+        if (subscriptionAccountChoiceIsNoop(state, id)) return;
+        void codex.pin(id ?? CODEX_AUTOMATIC_TARGET);
       }}
       onOpenChange={(open) => {
         if (!open) return;
@@ -394,3 +211,10 @@ function CodexAccountSource(props: IndicatorProps) {
     />
   );
 }
+
+export {
+  codexAccountState,
+  codexUsage,
+  sharedAccount,
+  sharedAccountState,
+} from "../../../subscription-account-model";

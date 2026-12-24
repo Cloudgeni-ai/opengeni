@@ -13,6 +13,7 @@ import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { apiErrorDetails, userErrorTextWithoutReference } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { hasAccountPermission, hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
 import { formatBudget, formatCredits, ordinalDay } from "@/lib/usage-allowances";
 import { BudgetForm } from "./budget-form";
@@ -120,7 +121,7 @@ export function WorkspaceBudgetPage({
             <ErrorMessage
               variant="inline"
               title="Couldn't load the budget"
-              action={<RowButton onClick={() => void budget.reload()}>Try again</RowButton>}
+              action={<RetryButton onRetry={() => budget.reload()} />}
               {...apiErrorDetails(budget.allowance.error)}
             >
               {userErrorTextWithoutReference(budget.allowance.error)}

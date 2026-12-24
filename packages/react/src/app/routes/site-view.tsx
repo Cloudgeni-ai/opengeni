@@ -65,6 +65,7 @@ import {
   useSiteFullScreen,
 } from "../components/artifacts/site-header-controls";
 import { ResizeHandle } from "../../ui/resize-handle";
+import { RetryLink } from "../../ui/retry-button";
 import { Skeleton } from "../../ui/skeleton";
 import { useAppContext, type SessionCreationHandoff } from "../app-context";
 import {
@@ -1495,7 +1496,7 @@ function SiteChatPanel({
       <div className="flex min-h-0 flex-1 flex-col">
         {!list.loaded && !conversation ? (
           list.error ? (
-            <Retry message="Couldn’t load conversations." onRetry={() => void list.refresh()} />
+            <Retry message="Couldn’t load conversations." onRetry={() => list.refresh()} />
           ) : (
             <PanelLoading label="Loading conversations" />
           )
@@ -1763,13 +1764,10 @@ function PanelLoading({ label }: { label: string }) {
   );
 }
 
-function Retry({ message, onRetry }: { message: string; onRetry: () => void }) {
+function Retry({ message, onRetry }: { message: string; onRetry: () => unknown }) {
   return (
     <p className="px-4 py-4 text-sm text-og-fg-muted">
-      {message}{" "}
-      <button type="button" className="og-link" onClick={onRetry}>
-        Try again
-      </button>
+      {message} <RetryLink onRetry={onRetry} />
     </p>
   );
 }

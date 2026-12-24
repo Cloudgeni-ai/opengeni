@@ -198,6 +198,22 @@ export async function applyCreditDebitAfterUse(
 }
 
 /**
+ * The same charge (organization, workspace, type and source) is already
+ * recorded under this key with another amount. Nothing was written.
+ */
+export class CreditDebitAmountConflictError extends Error {
+  override readonly name = "CreditDebitAmountConflictError";
+  constructor(
+    readonly debitType: string,
+    readonly sourceId: string,
+    readonly chargedMicros: number,
+    readonly requestedMicros: number,
+  ) {
+    super("post-use credit debit idempotency key conflicts with a different charge");
+  }
+}
+
+/**
  * Insert an already-consumed charge once. A replay of the same idempotency
  * key must be the same charge. Returns the new row's id, or null on replay.
  * A model response settled by an earlier release, which capped the debit at
@@ -259,12 +275,21 @@ async function insertPostUseDebit(
     prior.accountId !== input.accountId ||
     prior.workspaceId !== (input.workspaceId ?? null) ||
     prior.type !== input.type ||
-    (prior.amountMicros !== -input.amountMicros &&
-      prior.requestedAmountMicros !== String(input.amountMicros)) ||
     prior.sourceType !== input.sourceType ||
     prior.sourceId !== input.sourceId
   ) {
     throw new Error("post-use credit debit idempotency key conflicts with a different charge");
+  }
+  if (
+    prior.amountMicros !== -input.amountMicros &&
+    prior.requestedAmountMicros !== String(input.amountMicros)
+  ) {
+    throw new CreditDebitAmountConflictError(
+      input.type,
+      input.sourceId,
+      -prior.amountMicros,
+      input.amountMicros,
+    );
   }
   return null;
 }

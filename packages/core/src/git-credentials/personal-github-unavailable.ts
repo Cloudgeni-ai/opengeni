@@ -18,6 +18,17 @@ import { createHash } from "node:crypto";
  */
 export class PersonalGitHubUnavailableError extends Error {
   override readonly name = "PersonalGitHubUnavailableError";
+
+  constructor(
+    message: string,
+    /**
+     * The refused repositories, when the identity is fine for the others.
+     * Absent: it can't be used for any of them.
+     */
+    readonly repositoryUris?: readonly string[],
+  ) {
+    super(message);
+  }
 }
 
 /**

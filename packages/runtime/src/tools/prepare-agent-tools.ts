@@ -1,4 +1,4 @@
-import { type MCPServer, MCPServerStreamableHttp } from "@openai/agents";
+import type { MCPServer } from "@openai/agents";
 import { createLocalMcpBridgeFromAdapters } from "@opengeni/capabilities";
 import type { AttemptToolEnvironment } from "@opengeni/codemode";
 import { CODEX_APPS_MCP_SERVER_ID, codexAppsSanitizingFetch } from "@opengeni/codex";
@@ -19,7 +19,7 @@ import {
 } from "../codex-tool-search";
 import { InputWaitYield } from "../input-wait-yield";
 import { mcpAccountParametersFor } from "../mcp-account-parameters";
-import { mcpStreamableHttpClientOptions } from "../mcp-client";
+import { SharedToolsMcpServer, mcpStreamableHttpClientOptions } from "../mcp-client";
 import {
   MCP_MAX_CONCURRENT_SERVER_OPERATIONS,
   MCP_MAX_SELECTED_SERVERS,
@@ -468,7 +468,7 @@ export async function prepareAgentTools(
         const bestEffort = isCodexAppsMcpServer(config) || optional || !!config.connectionRef;
         const remoteRequestInit = await mcpServerRequestInit(settings, config);
         const createRemoteServer = () =>
-          new MCPServerStreamableHttp({
+          new SharedToolsMcpServer({
             url,
             name: config.name ?? config.id,
             cacheToolsList: config.cacheToolsList,
@@ -508,8 +508,8 @@ export async function prepareAgentTools(
             workspaceId: options.workspaceId ?? "",
             ...(options.credentialSubjectId ? { subjectId: options.credentialSubjectId } : {}),
             serverId: config.id,
-            resolveCredential: async (request) =>
-              await resolveConnectionForRequest(
+            resolveCredential: async (request) => {
+              const credential = await resolveConnectionForRequest(
                 options,
                 request.serverId,
                 request.connectionRef,
@@ -517,7 +517,16 @@ export async function prepareAgentTools(
                 request.toolName,
                 request.forceRefresh === true,
                 "acceptedTransports" in request ? request.acceptedTransports : undefined,
-              ),
+              );
+              // Setup names no tool. Keep why it got no credential, as
+              // `connectionBrokerFetch` does, so the model hears the cause.
+              if (!request.toolName) {
+                if (credential.status === "auth_needed")
+                  setupAuthNeededReasons.set(config.id, credential.reason);
+                else setupAuthNeededReasons.delete(config.id);
+              }
+              return credential;
+            },
             ...(options.recordNangoUsage ? { recordNangoUsage: options.recordNangoUsage } : {}),
             ...(options.nangoIntegrationDefinitions
               ? { nangoIntegrationDefinitions: options.nangoIntegrationDefinitions }
@@ -681,12 +690,14 @@ export async function prepareAgentTools(
           !setupAuthNeededReasons.has(failed.registryId) && isMcpServerUnreachableError(error);
         unavailableMcpServers.set(
           failed.registryId,
-          mcpUnavailableReason(error, "connect", setupAuthNeededReasons.get(failed.registryId), {
-            ...(failed.destinationPolicyFailure?.reason
-              ? { destinationPolicyReason: failed.destinationPolicyFailure.reason }
-              : {}),
-            unreachable,
-          }),
+          failed.namingAccount(
+            mcpUnavailableReason(error, "connect", setupAuthNeededReasons.get(failed.registryId), {
+              ...(failed.destinationPolicyFailure?.reason
+                ? { destinationPolicyReason: failed.destinationPolicyFailure.reason }
+                : {}),
+              unreachable,
+            }),
+          ),
         );
         if (unreachable) unreachableMcpServers.add(failed.registryId);
       }

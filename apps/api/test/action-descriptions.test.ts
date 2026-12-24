@@ -17,6 +17,15 @@ describe("action descriptions", () => {
     expect(actionDescription({ method: "GET", path: `${entry.path}/:sessionId` })).toBeUndefined();
   });
 
+  // The archive refusal names these fields, so an agent must see both.
+  test("describing the chat archive action shows the fields its refusal names", () => {
+    const entry = ACTION_CATALOG.find((candidate) => candidate.id === "updateSessionArchive")!;
+    const described = JSON.stringify(describeAction(entry));
+    expect(described).toContain('"confirmKeepLive"');
+    expect(described).toContain('"confirmActiveSubChats"');
+    expect(described).toContain("Only when a person asked to archive these kept chats: their ids.");
+  });
+
   test("every subscription, model and vault connection action has a description", () => {
     // Agents never see a browser-only action, so it needs none.
     const missing = ACTION_CATALOG.filter(
@@ -59,6 +68,16 @@ describe("action descriptions", () => {
     expect(actionDescription(status)).toContain("billing portal is not a verified card");
     const portal = ACTION_CATALOG.find((entry) => entry.id === "createBillingPortalSession")!;
     expect(actionDescription(portal)).toContain("createBillingCardVerificationSession");
+  });
+
+  test("choosing where new secrets are saved is found in the words people use", () => {
+    for (const query of ["new secrets vault", "vault for new secrets", "change vault"]) {
+      const found = searchActions({ query, limit: 20, offset: 0 }).actions;
+      expect([
+        query,
+        found.find((action) => action.description?.includes("takesNewSecrets"))?.description,
+      ]).toEqual([query, expect.stringContaining("instead of Private")]);
+    }
   });
 
   test("descriptions name the provider and the scope", () => {

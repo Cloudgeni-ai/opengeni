@@ -31,6 +31,12 @@ export type RuntimeDatabasePostureOptions = {
    * every other helper.
    */
   targetRoutinesCreatedByLaterMigrations?: readonly string[];
+  /**
+   * The same, for the owner-only routines of `opengeni_subscription_internal` (named without
+   * their argument list): one a later migration creates may be absent. When one is present it is
+   * checked like every other owner-only routine.
+   */
+  subscriptionRoutinesCreatedByLaterMigrations?: readonly string[];
 };
 
 export type RuntimeDatabaseIdentity = {

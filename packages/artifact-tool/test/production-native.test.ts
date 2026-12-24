@@ -553,6 +553,24 @@ describe("production facade over the real native addon", () => {
     disposeArtifact(restored);
   });
 
+  test("says why a document that is too long for the engine is refused", async () => {
+    const source = ReferenceDocument.create();
+    for (let index = 0; index < 4_000; index += 1) source.blocks.addParagraph("a");
+    const allowed = await DocumentFile.importDocx(await ReferenceDocumentFile.exportDocx(source));
+    expect(allowed.blocks.items).toHaveLength(4_000);
+    disposeArtifact(allowed);
+
+    for (let index = 0; index < 100; index += 1) source.blocks.addParagraph("a");
+    const refused = await DocumentFile.importDocx(
+      await ReferenceDocumentFile.exportDocx(source),
+    ).catch((error: unknown) => error);
+    expect(refused).toMatchObject({
+      name: "DocxImportError",
+      message:
+        "The editor cannot hold this document: a document can have at most 4096 paragraphs, tables and other items",
+    });
+  });
+
   test("projects template scenes and immutable raster references into native authority", () => {
     const presentation = Presentation.create();
     const master = presentation.masters.add({

@@ -12,18 +12,27 @@ import { normalizeConfigRecord } from "./snapshot-config";
 import { snapshotLimit } from "./snapshot-values";
 import type { Worksheet } from "./worksheet";
 
+function rangeKey(range: RangeAddress): string {
+  return `${range.row}:${range.col}:${range.rowCount}:${range.colCount}`;
+}
+
 export class DataValidationCollection {
   private readonly entries: Array<{
     range: RangeAddress;
     config: DataValidationConfig;
   }> = [];
+  /** Ranges in `entries`, so adding a new one doesn't search them all. */
+  private readonly ranges = new Set<string>();
   constructor(private readonly worksheet: Worksheet) {}
   add(input: { range: string; rule: Record<string, unknown> }): void {
     const range = parseRangeAddress(input.range);
     const config = Object.freeze({
       rule: normalizeConfigRecord(input.rule, "data validation rule"),
     });
-    const index = this.entries.findIndex((entry) => sameRange(entry.range, range));
+    const key = rangeKey(range);
+    const index = this.ranges.has(key)
+      ? this.entries.findIndex((entry) => sameRange(entry.range, range))
+      : -1;
     if (index < 0) {
       snapshotLimit(
         "worksheet data validation count",
@@ -32,6 +41,7 @@ export class DataValidationCollection {
       );
       this.worksheet.workbook[RESERVE_WORKBOOK_RESOURCE]("dataValidations");
       this.entries.push({ range: Object.freeze({ ...range }), config });
+      this.ranges.add(key);
     } else {
       this.entries[index] = { range: Object.freeze({ ...range }), config };
     }
@@ -45,6 +55,10 @@ export class DataValidationCollection {
     const index = this.entries.findIndex((entry) => sameRange(entry.range, range));
     if (index >= 0) {
       this.entries.splice(index, 1);
+      // A restored snapshot may hold the same range twice.
+      if (!this.entries.some((entry) => sameRange(entry.range, range))) {
+        this.ranges.delete(rangeKey(range));
+      }
       this.worksheet.workbook[RELEASE_WORKBOOK_RESOURCE]("dataValidations");
       this.worksheet.workbook.markChanged(this.worksheet.id, "structure");
     }
@@ -64,6 +78,7 @@ export class DataValidationCollection {
   restore(entries: readonly SerializedDataValidation[]): void {
     this.worksheet.workbook[RESERVE_WORKBOOK_RESOURCE]("dataValidations", entries.length);
     for (const entry of entries) {
+      this.ranges.add(rangeKey(entry.range));
       this.entries.push({
         range: Object.freeze({ ...entry.range }),
         config: Object.freeze({

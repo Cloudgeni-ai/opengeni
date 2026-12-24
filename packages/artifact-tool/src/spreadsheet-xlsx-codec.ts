@@ -1,5 +1,6 @@
 import { sha256Hex } from "@opengeni/contracts/values";
 import { FileBlob } from "./file-blob";
+import { modelOfficeSource } from "./office-model-refusal";
 import type { Workbook } from "./spreadsheet";
 import {
   SpreadsheetFidelityError,
@@ -24,9 +25,9 @@ import {
 import { toBytes } from "./spreadsheet-xlsx-codec/package-parts";
 import { preflightXlsx } from "./spreadsheet-xlsx-codec/preflight";
 import {
-  createExcelWorkbook,
   exportWorkbook,
   importWorkbook,
+  loadExcelWorkbook,
   workbookModelDigest,
 } from "./spreadsheet-xlsx-codec/workbook";
 import {
@@ -56,13 +57,17 @@ export class SpreadsheetXlsxCodec {
       );
     }
 
-    const excelWorkbook = await createExcelWorkbook();
     // toBytes always returns an owned, full-span Uint8Array. Hand that buffer to ExcelJS directly;
     // retaining unsupported OOXML then needs only this one canonical package copy.
-    await excelWorkbook.xlsx.load(
-      sourceBytes.buffer as Parameters<typeof excelWorkbook.xlsx.load>[0],
+    const excelWorkbook = await loadExcelWorkbook(sourceBytes, preflight.relationships);
+    const workbook = modelOfficeSource(
+      () => importWorkbook(excelWorkbook, preflight.comments),
+      (detail) =>
+        new SpreadsheetSecurityError(
+          `The workbook contains an invalid or unsupported value${detail}`,
+          "invalid-package",
+        ),
     );
-    const workbook = importWorkbook(excelWorkbook, preflight.comments);
     LOSS_PRESERVATION.set(workbook, {
       sourceBytes,
       sourceDigest: await sha256Hex(sourceBytes),
@@ -144,10 +149,7 @@ export class SpreadsheetXlsxCodec {
         "invalid-package",
       );
     }
-    const projectedSource = await createExcelWorkbook();
-    await projectedSource.xlsx.load(
-      sourceBytes.buffer as Parameters<typeof projectedSource.xlsx.load>[0],
-    );
+    const projectedSource = await loadExcelWorkbook(sourceBytes, preflight.relationships);
     const projectedDigest = await workbookModelDigest(
       importWorkbook(projectedSource, preflight.comments),
     );

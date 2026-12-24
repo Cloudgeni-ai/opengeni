@@ -60,6 +60,16 @@ impl View {
             .map(|(host, _)| *host)
     }
 
+    /// Whether `host` was heard renewing within the view's `silent_after`,
+    /// by host rows no older than that.
+    #[must_use]
+    pub fn heard(&self, host: HostId) -> bool {
+        let inner = self.read();
+        let lately = |at: std::time::Instant| at.elapsed() <= self.silent_after;
+        inner.read_at.is_some_and(lately)
+            && (inner.heard.get(&host)).is_some_and(|(_, at)| lately(*at))
+    }
+
     /// A host outside `exclude` that could take `demand`, reaching `reach`,
     /// at once by what it last reported and the places it keeps, booking
     /// nothing: where to ask for a place to be kept.

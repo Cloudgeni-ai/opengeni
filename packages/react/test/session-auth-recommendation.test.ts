@@ -42,6 +42,9 @@ test("a bare notice for a lapsed account resolves to a card that reconnects that
   const resolved = sessionAuthRecommendation(englishText, item, catalog);
   expect(resolved?.capability?.id).toBe("mail-capability");
   expect(capabilityReconnectConnectionId(resolved!)).toBe("account");
+  expect(resolved?.capability?.rationale).toBe(
+    "The sign-in for this account stopped working. Sign in again so the agent can use it.",
+  );
 });
 
 test("personal alias recovery uses explicit canonical identity with hidden connection ids", () => {

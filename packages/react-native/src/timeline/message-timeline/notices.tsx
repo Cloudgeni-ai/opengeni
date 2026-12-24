@@ -309,21 +309,33 @@ export function OlderHistoryRow({ loading, onPress }: { loading: boolean; onPres
   const m = useNativeTimelineMessages();
   return (
     <View style={{ alignItems: "center", paddingVertical: 8 }}>
+      {/* The words keep their room under the spinner, so loading never moves the messages below. */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityElementsHidden={loading}
+        importantForAccessibility={loading ? "no-hide-descendants" : "auto"}
+        disabled={loading}
+        hitSlop={TEXT_CONTROL_SLOP}
+        onPress={onPress}
+        style={{ opacity: loading ? 0 : 1 }}
+      >
+        <Text
+          style={{
+            ...fontStyle(theme, 500),
+            fontSize: theme.size.sm,
+            color: theme.colors["fg-muted"],
+          }}
+        >
+          {t("native.timeline.messageTimeline.loadEarlierMessages")}
+        </Text>
+      </Pressable>
       {loading ? (
-        <ActivityIndicator color={theme.colors["fg-muted"]} accessibilityLabel={m.loadingEarlier} />
-      ) : (
-        <Pressable accessibilityRole="button" hitSlop={TEXT_CONTROL_SLOP} onPress={onPress}>
-          <Text
-            style={{
-              ...fontStyle(theme, 500),
-              fontSize: theme.size.sm,
-              color: theme.colors["fg-muted"],
-            }}
-          >
-            {t("native.timeline.messageTimeline.loadEarlierMessages")}
-          </Text>
-        </Pressable>
-      )}
+        <ActivityIndicator
+          color={theme.colors["fg-muted"]}
+          accessibilityLabel={m.loadingEarlier}
+          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}
+        />
+      ) : null}
     </View>
   );
 }

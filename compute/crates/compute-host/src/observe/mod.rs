@@ -23,6 +23,7 @@ mod export;
 mod metrics;
 pub(crate) mod notes;
 mod otlp;
+mod refused;
 pub(crate) mod served;
 mod trace;
 

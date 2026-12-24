@@ -34,6 +34,7 @@ mock.module("../../../ui/dropdown-menu", () => ({
   DropdownMenuShortcut: ({ children }: { children: ReactNode }) => (
     <span aria-hidden>{children}</span>
   ),
+  DropdownMenuCheckboxItem: () => null,
   DropdownMenuItem: ({
     children,
     onSelect,
