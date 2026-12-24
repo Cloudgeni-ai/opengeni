@@ -1020,6 +1020,43 @@ describe("writes", () => {
     expect(labels).toContain("two");
   });
 
+  test("two new fields never share one emptied field", async () => {
+    const { fake, provider, rw, login } = await world();
+    const card = await provider.writeItem(ctx(), rw, {
+      name: "Card",
+      type: "card",
+      websites: [],
+      fields: [
+        { name: "number", kind: "concealed", value: "4111111111111111" },
+        { name: "security code", kind: "concealed", value: "123" },
+      ],
+    });
+    for (const [id, name, other] of [
+      [card.externalItemId, "security code", "cvv"],
+      [login, "username", "username"],
+    ] as const) {
+      const item = (await provider.listItems(ctx(), rw)).find(
+        (candidate) => candidate.externalItemId === id,
+      )!;
+      const { externalFieldId, kind } = item.fields.find((field) => field.name === name)!;
+      const before = JSON.stringify(fake.records.get(id)!.data);
+      await expect(
+        provider.writeItem(ctx(), rw, {
+          externalItemId: id,
+          name: item.name,
+          type: item.type,
+          websites: item.websites,
+          fields: [
+            { externalFieldId, name, kind, remove: true },
+            { name, kind, value: "1" },
+            { name: other, kind, value: "2" },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: "provider_conflict" });
+      expect(JSON.stringify(fake.records.get(id)!.data)).toBe(before);
+    }
+  });
+
   test("updates by field patch with revision checks", async () => {
     const { fake, provider, rw, login } = await world();
     const before = (await provider.listItems(ctx(), rw)).find(

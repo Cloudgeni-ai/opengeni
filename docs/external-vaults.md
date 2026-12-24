@@ -60,13 +60,14 @@ precisely what it is:
   with its private key: they are worked out from the private key whenever it
   is written, and a public key that belongs to another key is refused. A
   passphrase-protected PEM key cannot be read without its passphrase, so its
-  public key must be given; the fingerprint is then derived from it. 1Password
-  and Proton Pass work both out themselves and have no place for another
-  value: one that does not belong to the saved private key is refused before
-  anything is saved. They therefore take a passphrase-protected PEM key only
-  without its public key. `generateKey` (`{"algorithm": "ed25519"}` or
-  `"rsa4096"`) on the `private key` field makes a new key pair inside
-  Opengeni; only the public key and fingerprint ever reach the agent.
+  public key must be given; the fingerprint is then derived from it. A
+  fingerprint sent together with a private key is replaced by the key's real
+  one. 1Password and Proton Pass work both out themselves and have no place
+  for another value: one that does not belong to the saved private key is
+  refused before anything is saved. They therefore take a passphrase-protected
+  PEM key only without its public key. `generateKey` (`{"algorithm":
+  "ed25519"}` or `"rsa4096"`) on the `private key` field makes a new key pair
+  inside Opengeni; only the public key and fingerprint ever reach the agent.
 - **Passkeys** are fully usable in hosted vaults, where Opengeni holds the
   private key and signs for agents' browsers; a passkey an agent registers is
   always saved there. A passkey held in a connected password manager is
@@ -361,7 +362,8 @@ field is meant, and the name is used only when no field has that id.
 In hosted and connected vaults, when a save renames a field by id or removes
 it, that field's old name means a new field in the same save, in any order.
 Where a provider cannot do that in one save, or a field would be renamed to a
-name the save also adds, the save is refused and nothing changes.
+name the save also adds, the save is refused and nothing changes. Bitwarden
+also refuses it while another custom field of the item has the same label.
 
 PostgreSQL cannot store the NUL character or half of an emoji. Where a
 provider sends one, the mirrored name, website or passkey user name shows `�`

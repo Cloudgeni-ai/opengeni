@@ -935,6 +935,21 @@ export function updateRequest(
     if (field.value !== undefined) entry.value = encryptString(field.value, key);
   }
 
+  // A custom field's id is its label and its place among those with the same
+  // label. A field given a label that another one keeps would swap ids with it,
+  // and a reference to one would read the other.
+  const before = [...custom.values()].map((field) => field.name);
+  const labels = fields.map((field) => decryptOptional(field.name, key) ?? "");
+  labels.forEach((label, index) => {
+    if (removed.has(index) || label === before[index]) return;
+    if (labels.some((other, at) => at !== index && other === label && !removed.has(at))) {
+      throw new WriteRefused(
+        "provider_conflict",
+        `The item has another field labelled "${label}" in Bitwarden; use another name`,
+      );
+    }
+  });
+
   // The item's type and category, where its cipher type does not say them.
   const marker = markerFor(write);
   if (mapped.markerIndex >= 0) {

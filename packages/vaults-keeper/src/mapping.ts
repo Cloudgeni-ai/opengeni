@@ -783,8 +783,8 @@ function setEntryValue(
  * preserved; custom fields can be removed, standard fields are emptied.
  * A field without an id is new: it fills an empty field of its name, or a
  * standard one that this write removes by its id. It never changes one that
- * keeps its value (that can be another mirrored field) or that this write also
- * changes by its id.
+ * keeps its value (that can be another mirrored field), that this write also
+ * changes by its id, or that another new field of this write already fills.
  */
 export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void {
   const data = recordData(record);
@@ -794,6 +794,7 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   const marker = markerForPatch(data, item);
   const mapped = mapRecord(record).fields;
   const removals = new Set<number>();
+  const filled = new Set<string>();
   // Per field this write names by its id: whether its last change removes it.
   const changedById = new Map<string, boolean>();
   for (const field of item.fields) {
@@ -838,6 +839,15 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
         "provider_conflict",
         `The Keeper record already has a field named "${target.name}"; sync the vault and change that field, or use another name`,
       );
+    }
+    if (!field.externalFieldId && !field.remove) {
+      if (filled.has(target.externalFieldId)) {
+        throw new VaultProviderError(
+          "provider_conflict",
+          `Two new fields would both be saved as the Keeper field "${target.name}"; give one of them another name`,
+        );
+      }
+      filled.add(target.externalFieldId);
     }
     if (source.kind === "notes") {
       data.notes = field.remove ? "" : textValue(field);
