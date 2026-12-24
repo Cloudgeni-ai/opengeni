@@ -545,10 +545,10 @@ function parseImage(
   const cropElement = pptxXmlDescendants(pptxXmlChild(element, "blipFill"), "srcRect")[0];
   const crop = cropElement
     ? {
-        left: cropPercent(pptxXmlAttribute(cropElement, "l"), partName),
-        top: cropPercent(pptxXmlAttribute(cropElement, "t"), partName),
-        right: cropPercent(pptxXmlAttribute(cropElement, "r"), partName),
-        bottom: cropPercent(pptxXmlAttribute(cropElement, "b"), partName),
+        left: cropFraction(pptxXmlAttribute(cropElement, "l"), partName),
+        top: cropFraction(pptxXmlAttribute(cropElement, "t"), partName),
+        right: cropFraction(pptxXmlAttribute(cropElement, "r"), partName),
+        bottom: cropFraction(pptxXmlAttribute(cropElement, "b"), partName),
       }
     : undefined;
   const geometry = mapImageGeometry(
@@ -586,11 +586,19 @@ function rasterContentType(
   return "image/webp";
 }
 
-function cropPercent(value: string | undefined, partName: string): number {
+/** The editor can't show a crop, so only one too small to notice is accepted. */
+const LARGEST_UNNOTICED_CROP = 0.01;
+
+/** Reads one side's crop, stored in thousandths of a percent, as a share of the picture. */
+function cropFraction(value: string | undefined, partName: string): number {
   if (value === undefined) return 0;
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) {
     throw pptxSecurity("Picture crop percentage is invalid", "invalid-package", partName);
   }
-  return parsed / 1_000;
+  const fraction = parsed / 100_000;
+  if (fraction > LARGEST_UNNOTICED_CROP) {
+    throw pptxSecurity("Cropped pictures are not supported", "invalid-package", partName);
+  }
+  return fraction;
 }

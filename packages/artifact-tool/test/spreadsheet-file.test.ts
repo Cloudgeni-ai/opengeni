@@ -62,6 +62,55 @@ describe("XLSX codec", () => {
     }
   });
 
+  test("limits the bytes of all cell text", async () => {
+    const workbookOf = async (cells: number): Promise<Uint8Array> => {
+      const source = new ExcelJS.Workbook();
+      const sheet = source.addWorksheet("S");
+      const text = "\u6f22".repeat(30_000);
+      for (let row = 1; row <= cells; row += 1) sheet.getCell(row, 1).value = text;
+      return new Uint8Array(await source.xlsx.writeBuffer({ useSharedStrings: true } as never));
+    };
+    const imported = await SpreadsheetFile.importXlsx(await workbookOf(300));
+    expect(imported.worksheets.getItem("S").getRange("A300").values).toEqual([
+      ["\u6f22".repeat(30_000)],
+    ]);
+    // Below the limit on repeated characters.
+    await expect(SpreadsheetFile.importXlsx(await workbookOf(760))).rejects.toMatchObject({
+      code: "limit-exceeded",
+      message: "This workbook is too large: its cells hold too much text",
+    });
+  });
+
+  test("limits the rule text that validated cells repeat", async () => {
+    const workbookOf = async (cells: number): Promise<Uint8Array> => {
+      const source = new ExcelJS.Workbook();
+      const sheet = source.addWorksheet("S");
+      const rule = {
+        type: "list" as const,
+        formulae: ['"Yes,No"'],
+        prompt: "p".repeat(20_000),
+        error: "e".repeat(20_000),
+      };
+      for (let row = 1; row <= cells; row += 1) {
+        sheet.getCell(row, 1).value = row;
+        sheet.getCell(row, 1).dataValidation = rule;
+      }
+      return new Uint8Array(await source.xlsx.writeBuffer());
+    };
+    const imported = await SpreadsheetFile.importXlsx(await workbookOf(20));
+    const rules = imported.worksheets.getItem("S").dataValidations.all();
+    expect(rules).toHaveLength(20);
+    expect(rules[19]!.config.rule).toMatchObject({
+      type: "list",
+      values: ["Yes", "No"],
+      prompt: "p".repeat(20_000),
+    });
+    await expect(SpreadsheetFile.importXlsx(await workbookOf(900))).rejects.toMatchObject({
+      code: "limit-exceeded",
+      message: "This workbook is too large: its cells repeat too much text",
+    });
+  });
+
   test("imports a sheet without a saved view", async () => {
     const source = new ExcelJS.Workbook();
     const sheet = source.addWorksheet("S");

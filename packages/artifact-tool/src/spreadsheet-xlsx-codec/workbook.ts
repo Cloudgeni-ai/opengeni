@@ -10,10 +10,11 @@ import {
   exportConditionalFormattings,
   importConditionalFormattings,
 } from "./conditional-formatting";
-import { exportDataValidations, importDataValidation } from "./data-validation";
+import { dataValidationReader, exportDataValidations } from "./data-validation";
 import { exportImages, importImages } from "./images";
 import { assertSafeFormula, securityError } from "./package-parts";
 import { exportTables, importTables } from "./tables";
+import { ImportedTextLimits } from "./text-limits";
 import type { InspectedRelationship } from "./xml-inspection";
 
 export async function createExcelWorkbook(): Promise<ExcelJS.Workbook> {
@@ -157,17 +158,10 @@ export type ImportedLegacyComment = {
   text: string;
 };
 
-/**
- * The editor holds a copy of a text for each cell that shows it. This caps the
- * characters of all copies after the first, whether the file shares them or not.
- */
-const MAX_REPEATED_CELL_TEXT_CHARACTERS = 32_000_000;
-
-/** Reads cell values, joining each shared rich text once and counting repeated text. */
-function cellValueReader(): (value: ExcelJS.CellValue) => CellValue {
+/** Reads cell values, joining each shared rich text once and counting all text. */
+function cellValueReader(limits: ImportedTextLimits): (value: ExcelJS.CellValue) => CellValue {
   const richTexts = new Map<object, string>();
-  const seen = new Set<string>();
-  let repeated = 0;
+  const seen = new Map<string, number>();
   return (source) => {
     const shared = source !== null && typeof source === "object" && "richText" in source;
     let value = shared ? richTexts.get(source) : undefined;
@@ -177,17 +171,13 @@ function cellValueReader(): (value: ExcelJS.CellValue) => CellValue {
       value = imported;
       if (shared) richTexts.set(source, value);
     }
-    if (!seen.has(value)) {
-      seen.add(value);
-      return value;
+    let bytes = seen.get(value);
+    const repeated = bytes !== undefined;
+    if (bytes === undefined) {
+      bytes = limits.bytesOf(value);
+      seen.set(value, bytes);
     }
-    repeated += value.length;
-    if (repeated > MAX_REPEATED_CELL_TEXT_CHARACTERS) {
-      throw securityError(
-        "This workbook is too large: its cells repeat too much text",
-        "limit-exceeded",
-      );
-    }
+    limits.add(repeated ? value.length : 0, bytes);
     return value;
   };
 }
@@ -222,7 +212,9 @@ export function importWorkbook(
   legacyComments: readonly ImportedLegacyComment[] = [],
 ): Workbook {
   const workbook = Workbook.create();
-  const readCellValue = cellValueReader();
+  const textLimits = new ImportedTextLimits();
+  const readCellValue = cellValueReader(textLimits);
+  const addDataValidation = dataValidationReader(textLimits);
   workbook.transact(() => {
     for (const sourceSheet of source.worksheets) {
       const worksheet = workbook.worksheets.add(sourceSheet.name);
@@ -258,7 +250,7 @@ export function importWorkbook(
             },
             "content",
           );
-          importDataValidation(worksheet, rowIndex, columnIndex, cell.dataValidation);
+          addDataValidation(worksheet, rowIndex, columnIndex, cell.dataValidation);
         }
       }
 

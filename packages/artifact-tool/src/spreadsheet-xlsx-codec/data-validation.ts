@@ -2,18 +2,45 @@ import type ExcelJS from "exceljs";
 import type { Worksheet } from "../spreadsheet";
 import { formatCellAddress } from "../spreadsheet-address";
 import { forEachCell } from "./cell-values";
+import type { ImportedTextLimits, TextSize } from "./text-limits";
 
-export function importDataValidation(
-  worksheet: Worksheet,
-  row: number,
-  col: number,
-  validation: ExcelJS.DataValidation,
-): void {
-  if (!validation?.type) return;
-  worksheet.dataValidations.add({
-    range: formatCellAddress({ row, col }),
-    rule: importDataValidationRule(validation),
-  });
+/** Imports each shared rule once and counts the copy every covered cell gets. */
+export function dataValidationReader(
+  limits: ImportedTextLimits,
+): (worksheet: Worksheet, row: number, col: number, validation: ExcelJS.DataValidation) => void {
+  const rules = new Map<object, { rule: Record<string, unknown>; size: TextSize }>();
+  return (worksheet, row, col, validation) => {
+    if (!validation?.type) return;
+    let imported = rules.get(validation);
+    const repeated = imported !== undefined;
+    if (!imported) {
+      const rule = importDataValidationRule(validation);
+      imported = { rule, size: ruleSize(rule, limits) };
+      rules.set(validation, imported);
+    }
+    limits.add(repeated ? imported.size.characters : 0, imported.size.bytes);
+    worksheet.dataValidations.add({
+      range: formatCellAddress({ row, col }),
+      rule: imported.rule,
+    });
+  };
+}
+
+/** What each setting or list entry of a rule costs beyond its characters. */
+const RULE_ENTRY_CHARACTERS = 16;
+
+function ruleSize(rule: Record<string, unknown>, limits: ImportedTextLimits): TextSize {
+  const size = { characters: 0, bytes: 0 };
+  for (const value of Object.values(rule)) {
+    const entries = Array.isArray(value) ? value : [value];
+    for (const entry of entries) {
+      size.characters += RULE_ENTRY_CHARACTERS;
+      if (typeof entry !== "string") continue;
+      size.characters += entry.length;
+      size.bytes += limits.bytesOf(entry);
+    }
+  }
+  return size;
 }
 
 export function exportDataValidations(worksheet: Worksheet, target: ExcelJS.Worksheet): void {

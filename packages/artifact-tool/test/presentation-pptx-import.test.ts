@@ -526,6 +526,45 @@ describe("bounded PPTX import and regeneration", () => {
     expect(await bytesOf(imported)).toEqual(source);
   });
 
+  test("reads a barely visible picture crop and names a larger one", async () => {
+    const deck = Presentation.create();
+    deck.slides.add().images.add({
+      dataUrl: TINY_PNG_DATA_URL,
+      name: "Photo",
+      alt: "Photo",
+      position: { left: 1, top: 2, width: 3, height: 4 },
+    });
+    const source = await bytesOf(deck);
+    const cropped = async (attributes: string) =>
+      await rewriteZipText(source, "ppt/slides/slide1.xml", (xml) => {
+        const rewritten = xml
+          .replace(/<a:srcRect[^>]*\/>|<a:srcRect[\s\S]*?<\/a:srcRect>/g, "")
+          .replace("<a:stretch", `<a:srcRect ${attributes}/><a:stretch`);
+        expect(rewritten).not.toBe(xml);
+        return rewritten;
+      });
+    const cropOf = async (attributes: string) =>
+      (await PresentationFile.importPptx(await cropped(attributes))).slides.items[0]!.images
+        .items[0]!.crop;
+
+    expect(await cropOf('l="0" t="0" r="0" b="0"')).toEqual({
+      left: 0,
+      top: 0,
+      right: 0,
+      bottom: 0,
+    });
+    expect(await cropOf('l="500" b="1000"')).toEqual({
+      left: 0.005,
+      top: 0,
+      right: 0,
+      bottom: 0.01,
+    });
+    await expect(cropOf('t="12500"')).rejects.toMatchObject({
+      name: "PresentationSecurityError",
+      message: expect.stringContaining("Cropped pictures are not supported"),
+    });
+  });
+
   test("places a picture that takes its position from the layout", async () => {
     const deck = Presentation.create();
     deck.slides.add().images.add({
