@@ -14,6 +14,7 @@
  * digest of the credential so two connections never share one.
  */
 import { createHash } from "node:crypto";
+import { cutText } from "@opengeni/vaults";
 import { VaultProviderError } from "./contract";
 
 export type BitwardenFetch = (input: string, init: RequestInit) => Promise<Response>;
@@ -542,16 +543,16 @@ export function serverMessage(json: unknown): string | null {
   const body = record(json);
   if (!body) return null;
   const direct = body.message ?? body.Message;
-  if (typeof direct === "string" && direct.trim()) return direct.trim().slice(0, 300);
+  if (typeof direct === "string" && direct.trim()) return cutText(direct.trim(), 300);
   const model = record(body.validationErrors ?? body.ValidationErrors);
   if (model) {
     for (const value of Object.values(model)) {
-      if (Array.isArray(value) && typeof value[0] === "string") return value[0].slice(0, 300);
+      if (Array.isArray(value) && typeof value[0] === "string") return cutText(value[0], 300);
     }
   }
   const errorModel = record(body.errorModel ?? body.ErrorModel);
   const nested = errorModel?.message ?? errorModel?.Message;
-  return typeof nested === "string" && nested.trim() ? nested.trim().slice(0, 300) : null;
+  return typeof nested === "string" && nested.trim() ? cutText(nested.trim(), 300) : null;
 }
 
 export function statusError(

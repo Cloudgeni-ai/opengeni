@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   isValidSecretName,
   VAULT_DEFAULT_PRIMARY_FIELD,
@@ -19,11 +20,13 @@ import {
   type VaultDbContext,
 } from "@opengeni/db";
 import {
+  cutText,
   isVaultProviderError,
   providerOperations,
   providerUsernameHint,
   readProviderItemInventory,
   readProviderVaultInventory,
+  storableText,
   VaultProviderError,
   type ProviderItemMeta,
   type ProviderPasskeyMeta,
@@ -211,10 +214,25 @@ function truncateChars(value: string, max: number): string {
   return chars.length > max ? chars.slice(0, max).join("") : value;
 }
 
+/**
+ * A provider id as the mirror stores it. One PostgreSQL cannot store (NUL or
+ * half a surrogate pair) becomes a stable stand-in, so its item or field is
+ * listed next to the others; reading it reports it as not found.
+ */
+export function storableProviderRef(ref: string): string {
+  if (storableText(ref) === ref) return ref;
+  return `unstorable:${createHash("sha256").update(Buffer.from(ref, "utf16le")).digest("hex")}`;
+}
+
+/** A provider version the mirror can store; any other is unknown (null). */
+export function storableVersion(version: string | null): string | null {
+  return version === null || storableText(version) === version ? version : null;
+}
+
 /** Map a provider item name onto a valid secret name (Q-10). */
 export function providerSecretName(raw: string, fallback = "Untitled"): string {
   let name = truncateChars(
-    raw.normalize("NFC").replace(FORBIDDEN_NAME_CHARACTERS, "-").trim(),
+    storableText(raw.normalize("NFC").replace(FORBIDDEN_NAME_CHARACTERS, "-")).trim(),
     VAULT_LIMITS.nameMaxChars,
   ).trim();
   if (!name) name = fallback;
@@ -296,30 +314,31 @@ export function planProviderMirror(
       );
       if (nameKey(fieldName) === "otp") fieldName = "otp code";
       return {
-        externalFieldId: field.externalFieldId,
+        externalFieldId: storableProviderRef(field.externalFieldId),
         name: uniqueProviderName(fieldName, takenFields),
         kind: field.kind,
         position,
       };
     });
+    const primaryFieldId = providerPrimaryFieldId({ type: item.type, fields: item.fields });
     return {
-      externalItemId: item.externalItemId,
+      externalItemId: storableProviderRef(item.externalItemId),
       name,
       providerName: item.name,
       type: item.type,
       username: providerUsernameHint(item.username),
       category: normalizedCategory(item.category),
-      websites: [...item.websites],
+      websites: item.websites.map(storableText),
       fields,
-      primaryExternalFieldId: providerPrimaryFieldId({ type: item.type, fields: item.fields }),
+      primaryExternalFieldId: primaryFieldId === null ? null : storableProviderRef(primaryFieldId),
       hasTotp: item.fields.some((field) => field.kind === "totp"),
-      version: item.version,
+      version: storableVersion(item.version),
       updatedAt: item.updatedAt,
       archivedAt: normalizedArchivedAt(item.archivedAt),
       ...(item.passkeys !== undefined ? { passkeys: mirrorPasskeys(item.passkeys) } : {}),
     };
   });
-  return { contentVersion, items: mirrored, truncated: 0 };
+  return { contentVersion: storableVersion(contentVersion), items: mirrored, truncated: 0 };
 }
 
 /** At most this many passkeys per item are mirrored (0986). */
@@ -332,12 +351,21 @@ function mirrorPasskeys(passkeys: readonly ProviderPasskeyMeta[]): ProviderPassk
   for (const passkey of passkeys) {
     const credentialId = passkey.credentialId.replace(/=+$/u, "");
     const rpId = passkey.rpId.trim().toLowerCase();
-    if (!/^[A-Za-z0-9_-]{1,1366}$/u.test(credentialId) || rpId === "" || rpId.length > 253) {
+    if (
+      !/^[A-Za-z0-9_-]{1,1366}$/u.test(credentialId) ||
+      rpId === "" ||
+      rpId.length > 253 ||
+      storableText(rpId) !== rpId
+    ) {
       continue;
     }
     if (seen.has(credentialId)) continue;
     seen.add(credentialId);
-    kept.push({ credentialId, rpId, userName: passkey.userName?.slice(0, 512) || null });
+    kept.push({
+      credentialId,
+      rpId,
+      userName: cutText(storableText(passkey.userName ?? ""), 512) || null,
+    });
     if (kept.length === MIRRORED_PASSKEYS_PER_ITEM) break;
   }
   return kept;
@@ -406,7 +434,7 @@ export function providerSyncFailure(
     ? error.code
     : "provider_unavailable";
   const message = isVaultProviderError(error)
-    ? error.message
+    ? storableText(error.message)
     : "the vault provider could not be reached";
   if (code === "provider_rate_limited") {
     const retryAfterMs =

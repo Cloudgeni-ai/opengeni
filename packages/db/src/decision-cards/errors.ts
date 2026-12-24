@@ -32,8 +32,3 @@ export class DecisionCardNotFoundError extends Error {
     super("Decision card not found");
   }
 }
-
-/** A place named a card that is not in the person's stack, or sits in the other half of it. */
-export class DecisionCardPlaceError extends Error {
-  readonly name = "DecisionCardPlaceError";
-}

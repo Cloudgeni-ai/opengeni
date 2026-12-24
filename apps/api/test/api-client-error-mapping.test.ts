@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ErrorEnvelope } from "@opengeni/contracts";
 import type { Settings } from "@opengeni/config";
+import { PersonalGitHubAccountUnavailableError } from "@opengeni/core";
 import { testSettings } from "@opengeni/testing/settings";
 import { z } from "zod";
 import { createApp, type AppDependencies } from "../src/app";
@@ -72,6 +73,24 @@ describe("unknown routes and methods", () => {
       { method: "OPTIONS" },
     );
     expect(response.status).not.toBe(405);
+  });
+});
+
+describe("personal GitHub repositories", () => {
+  test("one the sender can't use is a 422 that says what to do, never a 500", async () => {
+    const app = appFor();
+    app.post("/v1/test/personal-github", () => {
+      throw new PersonalGitHubAccountUnavailableError("account_inactive");
+    });
+    const response = await app.request("/v1/test/personal-github", { method: "POST" });
+    expect(response.status).toBe(422);
+    expect(await envelope(response)).toMatchObject({
+      status: 422,
+      code: "validation_failed",
+      message:
+        "A personal repository here was added with a GitHub account that isn't connected. Connect it, or leave the repository out.",
+      retryable: false,
+    });
   });
 });
 

@@ -346,7 +346,8 @@ Owners and admins manage issuers at
 issuer URL's keys before it is saved; `events` lists recent attempts with
 their refusal reason (`McpAutoConnectRefusalReason`, for example
 `no_matching_member` or `wrong_audience`) so an admin can fix a setup without
-logs. The web app shows them under Organization settings → Connected agents →
+logs. A personal key or connected agent limited to selected workspaces can read
+issuers but not change them. The web app shows them under Organization settings → Connected agents →
 Auto-connect. The routes answer `404` unless MCP OAuth and a public base URL
 are configured. Migrations `1263`, `1264` and `1265` are rolling.
 
@@ -737,7 +738,9 @@ sessions keep their own model; see [scheduled-task update semantics](scheduled-t
 For an **existing session**, use
 `session_set_model({ sessionId, model, reasoningEffort, idempotencyKey })`.
 Both model and reasoning are explicit; latency and all unrelated settings stay
-unchanged. The tool uses `sessions:control`, the caller's exact tool selection,
+unchanged. An effort the model does not offer is refused with the ones it does, as
+in every request that names one; an effort nobody chose for that model is
+brought down instead (`packages/core/src/default-session-model.ts`). The tool uses `sessions:control`, the caller's exact tool selection,
 live-attempt fencing, private-session ownership and the host's
 `session.model.write` decision. It adds no permission or approval layer.
 The response identifies the durable receipt and effective defaults; reuse the

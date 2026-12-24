@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { cutText } from "@opengeni/vaults";
 import {
   VAULT_LIMITS,
   VaultProviderError,
@@ -1225,7 +1226,7 @@ export function createBitwardenVaultProvider(
         const label = multipleOrgs && orgName ? `${name} (${orgName})` : name;
         vaults.push({
           externalVaultId: id,
-          name: label.replace(/[/\\{}#]/g, "-").slice(0, VAULT_LIMITS.nameMaxChars) || "Collection",
+          name: cutText(label.replace(/[/\\{}#]/g, "-"), VAULT_LIMITS.nameMaxChars) || "Collection",
           ...fingerprint(id, label),
           writeAccess: collection.readOnly === true ? "read_only" : "read_write",
           ...(vaultOperations ? { operations: vaultOperations } : {}),

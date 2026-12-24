@@ -736,6 +736,7 @@ describe("job engine on PostgreSQL", () => {
       "reconcileRecentModelCallFacts",
       "recordRecentTurnTimingProfiles",
       "sweepUnusedNangoConnections",
+      "settleEndedRigVerifications",
     ]) {
       activities[name] = recorder(
         calls,

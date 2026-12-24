@@ -4,6 +4,7 @@ import { HTTPException } from "hono/http-exception";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
 import { createNativeExternalVaultFactories } from "../integrations/external-vault-providers";
 import {
+  ConnectionResponse,
   CreateManagedProviderVaultRequest,
   DisconnectOnePasswordResponse,
   InstallOnePasswordRequest,
@@ -384,6 +385,84 @@ export async function requireOnePasswordDisconnectAuthority(
   if (metadata?.ownership !== "organization") return;
   requireManageOnePasswordConnection(authorization, connection, metadata);
   await requireLinkedVaultsWithinLimit(deps.db, authorization, workspaceId, connection.id);
+}
+
+/**
+ * Unlinks the vaults this workspace reaches through the connection and revokes
+ * its stored credential, together or not at all. An organization vault that
+ * excludes this workspace stays listed, but its values can't be read. Nothing
+ * changes at the provider. A vault linked meanwhile refuses the disconnect, so
+ * a retry takes it along.
+ */
+async function disconnectVaultConnection(
+  c: Context,
+  deps: ApiRouteDeps,
+  authorization: AccessGrantAuthorization,
+  workspaceId: string,
+  connection: ConnectionMetadata,
+  conflictMessage: string,
+): Promise<{ connection: ConnectionMetadata; unlinkedVaultIds: string[] }> {
+  const { grant } = authorization;
+  const context = vaultContextFor(authorization, workspaceId);
+  return deps.db.transaction(async (tx) => {
+    const linkedVaults = async () =>
+      (await listVaultsForSubject(tx, context, { workspaceId }))
+        .filter((row) => row.providerConnectionId === connection.id)
+        // A write locks a connection's vaults by id (set_vault_sync_status): the same order here.
+        .sort((a, b) => (a.id < b.id ? -1 : 1));
+    const unlinkedVaultIds: string[] = [];
+    for (const row of await linkedVaults()) {
+      await deleteVault(tx, context, {
+        vaultId: row.id,
+        confirmName: row.name,
+        allowOrganization: isAccountAdmin(authorization),
+      });
+      unlinkedVaultIds.push(row.id);
+    }
+    const revoked = await revokeConnection(
+      tx,
+      workspaceId,
+      connection.id,
+      grant.subjectId,
+      connection.version,
+      { audit: disconnectAuditActor(c, { subjectId: grant.subjectId, grant }) },
+    );
+    if (!revoked) throw new HTTPException(409, { message: conflictMessage });
+    // Linking holds the connection row, so the revoke above waited for it.
+    if ((await linkedVaults()).length > 0)
+      throw new HTTPException(409, { message: conflictMessage });
+    return { connection: revoked, unlinkedVaultIds };
+  });
+}
+
+/**
+ * The general connection route's 1Password disconnect. Null when the caller
+ * may remove the connection but not change its vaults: that route then only
+ * revokes, as it always has.
+ */
+export async function disconnectOnePasswordVaults(
+  c: Context,
+  deps: ApiRouteDeps,
+  authorization: AccessGrantAuthorization,
+  workspaceId: string,
+  connection: OnePasswordConnectionRow,
+): Promise<Response | null> {
+  const metadata = onePasswordConnectionMetadata(connection.metadata);
+  if (!metadata || !canManageOnePasswordConnection(authorization, connection, metadata))
+    return null;
+  try {
+    const { connection: revoked } = await disconnectVaultConnection(
+      c,
+      deps,
+      authorization,
+      workspaceId,
+      connection,
+      "connection changed during disconnect; try again",
+    );
+    return c.json(ConnectionResponse.parse({ connection: revoked }));
+  } catch (error) {
+    return vaultRouteError(c, error);
+  }
 }
 
 async function vaultSummaryFor(
@@ -962,10 +1041,8 @@ export function registerVaultProviderRoutes(
     );
   });
 
-  // Disconnect: unlink every vault linked through the connection (nothing is
-  // deleted in 1Password), then revoke the stored token. Vault removal runs
-  // first, so a refusal leaves the connection intact and the request can be
-  // retried.
+  // Disconnect: unlink the vaults this workspace reaches through the connection
+  // (nothing is deleted in 1Password) and revoke the stored token.
   app.delete("/v1/workspaces/:workspaceId/connections/:connectionId/1password", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const requestedConnectionId = c.req.param("connectionId");
@@ -975,44 +1052,27 @@ export function registerVaultProviderRoutes(
       workspaceId,
       "connections:write",
     );
-    const grant = authorization.grant;
     const { connection, metadata } = await requireOnePasswordConnection(
       deps,
       authorization,
       workspaceId,
       requestedConnectionId,
     );
-    const connectionId = connection.id;
     requireManageOnePasswordConnection(authorization, connection, metadata);
-    await requireLinkedVaultsWithinLimit(db, authorization, workspaceId, connectionId);
-    const context = vaultContextFor(authorization, workspaceId);
-    const unlinkedVaultIds: string[] = [];
+    await requireLinkedVaultsWithinLimit(db, authorization, workspaceId, connection.id);
     try {
-      for (const row of await linkedVaultRows(context, workspaceId, connectionId)) {
-        await deleteVault(db, context, {
-          vaultId: row.id,
-          confirmName: row.name,
-          allowOrganization: isAccountAdmin(authorization),
-        });
-        unlinkedVaultIds.push(row.id);
-      }
+      const { unlinkedVaultIds } = await disconnectVaultConnection(
+        c,
+        deps,
+        authorization,
+        workspaceId,
+        connection,
+        "This 1Password connection changed while you were disconnecting it. Try again.",
+      );
+      return c.json(DisconnectOnePasswordResponse.parse({ unlinkedVaultIds }));
     } catch (error) {
       return vaultRouteError(c, error);
     }
-    const revoked = await revokeConnection(
-      db,
-      workspaceId,
-      connectionId,
-      grant.subjectId,
-      connection.version,
-      { audit: disconnectAuditActor(c, { subjectId: grant.subjectId, grant }) },
-    );
-    if (!revoked) {
-      throw new HTTPException(409, {
-        message: "This 1Password connection changed while you were disconnecting it. Try again.",
-      });
-    }
-    return c.json(DisconnectOnePasswordResponse.parse({ unlinkedVaultIds }));
   });
 
   /** Metadata-only unified catalog; listing never decrypts a provider token. */
@@ -1295,35 +1355,14 @@ export function registerVaultProviderRoutes(
     }
     await requireLinkedVaultsWithinLimit(db, authorization, workspaceId, connectionId);
     try {
-      // Local unlink and credential revocation commit together; no vendor mutation.
-      const unlinkedVaultIds = await db.transaction(async (tx) => {
-        const context = vaultContextFor(authorization, workspaceId);
-        const rows = await listVaultsForSubject(tx, context, { workspaceId });
-        const unlinked: string[] = [];
-        for (const row of inLockOrder(
-          rows.filter((candidate) => candidate.providerConnectionId === connectionId),
-        )) {
-          await deleteVault(tx, context, {
-            vaultId: row.id,
-            confirmName: row.name,
-            allowOrganization: isAccountAdmin(authorization),
-          });
-          unlinked.push(row.id);
-        }
-        const revoked = await revokeConnection(
-          tx,
-          workspaceId,
-          connectionId,
-          grant.subjectId,
-          connection.version,
-          { audit: disconnectAuditActor(c, { subjectId: grant.subjectId, grant }) },
-        );
-        if (!revoked)
-          throw new HTTPException(409, {
-            message: "This vault connection changed. Reload it before disconnecting.",
-          });
-        return unlinked;
-      });
+      const { unlinkedVaultIds } = await disconnectVaultConnection(
+        c,
+        deps,
+        authorization,
+        workspaceId,
+        connection,
+        "This vault connection changed. Reload it before disconnecting.",
+      );
       return c.json(DisconnectVaultProviderResponse.parse({ unlinkedVaultIds }));
     } catch (error) {
       return vaultRouteError(c, error);
@@ -1662,18 +1701,11 @@ export function registerVaultProviderRoutes(
     connectionId: string,
   ): Promise<(VaultRow & { providerVaultRef: string })[]> {
     const rows = await listVaultsForSubject(db, context, { workspaceId });
-    return inLockOrder(
-      rows.filter(
-        (row): row is VaultRow & { providerVaultRef: string } =>
-          row.source !== "opengeni" &&
-          row.providerConnectionId === connectionId &&
-          row.providerVaultRef !== null,
-      ),
+    return rows.filter(
+      (row): row is VaultRow & { providerVaultRef: string } =>
+        row.source !== "opengeni" &&
+        row.providerConnectionId === connectionId &&
+        row.providerVaultRef !== null,
     );
   }
-}
-
-/** A write locks a connection's vaults by id (set_vault_sync_status); deleting them does the same. */
-function inLockOrder<Row extends { id: string }>(rows: Row[]): Row[] {
-  return rows.sort((a, b) => (a.id < b.id ? -1 : 1));
 }

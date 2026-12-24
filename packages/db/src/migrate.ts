@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { databaseServiceName, plainApplicationName } from "./application-name";
 import {
+  assertDatabaseUrl,
   assertSandboxBackendNotRetired,
   assertUpgradeWorkloadsSandboxBackendNotRetired,
 } from "@opengeni/config";
@@ -137,11 +138,15 @@ async function pendingMigrationSource(
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =
   /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:(IF\s+NOT\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\s+(?:ONLY\s+)?(?:(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s*\.\s*)?/is;
+const concurrentIndexDropStatement =
+  /^DROP\s+INDEX\s+CONCURRENTLY\s+(?:(IF\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))$/is;
 export interface ConcurrentIndexMigration {
+  action: "create" | "drop";
   indexName: string;
   /**
    * The schema the table is qualified with (an index lives in its table's
    * schema); null for an unqualified table, which is in the current schema.
+   * A drop names no table and is always in the current schema.
    */
   tableSchema: string | null;
   /** Historical directive metadata; concurrent builds must wait for old snapshots. */
@@ -214,16 +219,20 @@ function assertIdentifier(name: string, value: string): string {
 
 /**
  * Most migration files intentionally execute as one implicit transaction.
- * PostgreSQL forbids CREATE INDEX CONCURRENTLY there, so a migration may opt
- * into one narrowly validated transactionless statement with:
+ * PostgreSQL forbids CREATE and DROP INDEX CONCURRENTLY there, so a migration
+ * may opt into one narrowly validated transactionless statement with:
  *
  *   -- opengeni:concurrent-index lock-timeout=5s
  *   CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS ...;
  *
+ * or, instead of the CREATE:
+ *
+ *   DROP INDEX CONCURRENTLY IF EXISTS ...;
+ *
  * The directive is deliberately not a generic "no transaction" escape hatch:
  * only one idempotent concurrent-index statement is accepted, and an invalid
- * artifact left by a failed concurrent build
- * is removed before retry. This keeps additive large-table indexes online
+ * artifact left by a failed concurrent build or drop
+ * is removed on retry. This keeps additive large-table indexes online
  * without making arbitrary partially-applied migration scripts possible.
  * The historical lock-timeout directive is parsed without rewriting shipped
  * files, but is no longer applied: PostgreSQL also uses lock_timeout for its
@@ -261,16 +270,30 @@ export function parseConcurrentIndexMigration(
   const withoutTrailingSemicolon = statement.endsWith(";")
     ? statement.slice(0, -1).trimEnd()
     : statement;
+  const drop = concurrentIndexDropStatement.exec(withoutTrailingSemicolon);
+  if (drop) {
+    if (drop[1] === undefined) {
+      throw new Error(`${file}: opengeni:concurrent-index requires IF EXISTS for a drop`);
+    }
+    return {
+      action: "drop",
+      indexName: drop[2]?.replaceAll('""', '"') ?? drop[3]!.toLowerCase(),
+      tableSchema: null,
+      lockTimeout,
+      statement,
+    };
+  }
   const parsedStatement = concurrentIndexStatement.exec(withoutTrailingSemicolon);
   if (!parsedStatement || withoutTrailingSemicolon.includes(";")) {
     throw new Error(
-      `${file}: opengeni:concurrent-index requires exactly one CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS statement with an unqualified index name`,
+      `${file}: opengeni:concurrent-index requires exactly one CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or DROP INDEX CONCURRENTLY IF EXISTS statement with an unqualified index name`,
     );
   }
   if (parsedStatement[1] === undefined) {
     throw new Error(`${file}: opengeni:concurrent-index requires IF NOT EXISTS`);
   }
   return {
+    action: "create",
     indexName: (parsedStatement[2] ?? parsedStatement[3]!).replaceAll('""', '"'),
     tableSchema:
       parsedStatement[4] !== undefined
@@ -490,20 +513,29 @@ export async function executeMigrationFile(
     select current_setting('lock_timeout') as lock_timeout
   `;
   // CONCURRENTLY is the online lock strategy. Its virtual-xid waits are part
-  // of completing a valid index, not failure to acquire an exclusive DDL lock.
+  // of completing a valid index (or of retiring one that open transactions may
+  // still read), not failure to acquire an exclusive DDL lock.
   // Aborting those waits rebuilds the same index on every deploy retry.
   const work = async (): Promise<void> => {
     await sql`select set_config('lock_timeout', '0', false)`;
     // A failed build leaves an invalid index in its table's schema, which is
     // not always the current one (opengeni_private's tables).
-    const [existing] = await sql<Array<{ valid: boolean; ready: boolean }>>`
-      select i.indisvalid as valid, i.indisready as ready
+    const [existing] = await sql<Array<{ name: string; valid: boolean; ready: boolean }>>`
+      select pg_catalog.format('%I.%I', n.nspname, c.relname) as name,
+        i.indisvalid as valid, i.indisready as ready
       from pg_catalog.pg_class c
       join pg_catalog.pg_namespace n on n.oid = c.relnamespace
       join pg_catalog.pg_index i on i.indexrelid = c.oid
       where n.nspname = coalesce(${concurrentIndex.tableSchema}::text, current_schema())
         and c.relname = ${concurrentIndex.indexName}
     `;
+    // An interrupted drop leaves an invalid index, or none if only the ledger
+    // row is missing. Name the schema: once this installation's index is gone,
+    // the bare name could find another one's further along the search_path.
+    if (concurrentIndex.action === "drop") {
+      if (existing) await sql.unsafe(`DROP INDEX CONCURRENTLY IF EXISTS ${existing.name}`);
+      return;
+    }
     if (existing && (!existing.valid || !existing.ready)) {
       const quotedIndexName = `"${concurrentIndex.indexName.replaceAll('"', '""')}"`;
       const quotedSchema =
@@ -740,6 +772,7 @@ export async function migrate(
   schema: string | undefined = process.env.OPENGENI_DB_SCHEMA?.trim() || undefined,
   runtimeOptions?: MigrationRuntimeOptions,
 ): Promise<void> {
+  assertDatabaseUrl(databaseUrl, migrationDatabaseUrlName(databaseUrl));
   const phase = parseMigrationPhase(runtimeOptions?.phase);
   const migrationsDir = runtimeOptions?.migrationsDirectory ?? SHIPPED_MIGRATIONS_DIRECTORY;
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
@@ -871,6 +904,15 @@ export async function migrate(
   }
 }
 
+/** The setting a migration URL came from; a host passes its own admin connection. */
+function migrationDatabaseUrlName(databaseUrl: string): string {
+  const name =
+    process.env.OPENGENI_MIGRATIONS_DATABASE_URL === undefined
+      ? "OPENGENI_DATABASE_URL"
+      : "OPENGENI_MIGRATIONS_DATABASE_URL";
+  return process.env[name] === databaseUrl ? name : "The migration database URL";
+}
+
 /**
  * SDK entry point (Step I): run the migration chain over a host-supplied admin
  * connection string against an explicit target schema. This is the embedded
@@ -959,6 +1001,7 @@ export async function planMigrations(
   schema: string | undefined = process.env.OPENGENI_DB_SCHEMA?.trim() || undefined,
   migrationsDir = SHIPPED_MIGRATIONS_DIRECTORY,
 ): Promise<MigrationPlan> {
+  assertDatabaseUrl(databaseUrl, migrationDatabaseUrlName(databaseUrl));
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
   const sql = postgres(databaseUrl, {
     max: 1,

@@ -56,14 +56,18 @@ precisely what it is:
   as written and moves between providers without losing its type. In the
   provider's own app it shows as an ordinary custom field; deleting it there
   only makes the item read as the provider's own type.
-- **SSH keys.** Opengeni keeps an SSH key's public key and fingerprint in
-  step with its private key: they are worked out from the private key
-  whenever it is written, and a public key that belongs to another key is
-  refused. A passphrase-protected PEM key cannot be read without its
-  passphrase, so its public key must be given; the fingerprint is then
-  derived from it. `generateKey` (`{"algorithm": "ed25519"}` or `"rsa4096"`)
-  on the `private key` field makes a new key pair inside Opengeni; only the
-  public key and fingerprint ever reach the agent.
+- **SSH keys.** Opengeni keeps an SSH key's public key and fingerprint in step
+  with its private key: they are worked out from the private key whenever it
+  is written, and a public key that belongs to another key is refused. A
+  passphrase-protected PEM key cannot be read without its passphrase, so its
+  public key must be given; the fingerprint is then derived from it. A
+  fingerprint sent together with a private key is replaced by the key's real
+  one. 1Password and Proton Pass work both out themselves and have no place
+  for another value: one that does not belong to the saved private key is
+  refused before anything is saved. They therefore take a passphrase-protected
+  PEM key only without its public key. `generateKey` (`{"algorithm":
+  "ed25519"}` or `"rsa4096"`) on the `private key` field makes a new key pair
+  inside Opengeni; only the public key and fingerprint ever reach the agent.
 - **Passkeys** are fully usable in hosted vaults, where Opengeni holds the
   private key and signs for agents' browsers; a passkey an agent registers is
   always saved there. A passkey held in a connected password manager is
@@ -107,7 +111,7 @@ precisely what it is:
 | Provider | Created as its own kind | Notes |
 |---|---|---|
 | Hosted | every type | Categories are stored with the item. |
-| 1Password | every type and category except passkeys | Each category is 1Password's own (an `identity` with category `person` is a Person, a `note` with `bank_account` a Bank Account); a category 1Password lacks is kept in `opengeni.type` on the plain form. An SSH key's public key and fingerprint are 1Password's own derived values. |
+| 1Password | every type and category except passkeys | Each category is 1Password's own (an `identity` with category `person` is a Person, a `note` with `bank_account` a Bank Account); a category 1Password lacks is kept in `opengeni.type` on the plain form. An SSH key's public key and fingerprint are 1Password's own derived values; another value is refused. |
 | Bitwarden | login, note, card, identity, SSH key | API keys and files are secure notes with `opengeni.type`; files are attachments. |
 | Keeper | login, note, card (`bankCard`), identity (`contact`, `address`), SSH key (`sshKeys`), API key categories `server` (`serverCredentials`) and `database` (`databaseCredentials`) | Other API keys are `encryptedNotes` records with `opengeni.type`. A record's type cannot change once created. |
 | Proton Pass | login, note, card, identity, SSH key, Wi-Fi | Other API keys and notes with a category are custom items with `opengeni.type`. Logins, cards, identities and SSH keys cannot carry a category in Proton, and the CLI cannot set a card's brand. |
@@ -359,6 +363,27 @@ does not tell them apart. Two things follow:
   that. A reference to a deleted duplicate, or to another of these fields, can
   then read this field, and its old name can go to another field, new or
   existing.
+
+When an item or field of a hosted vault is changed, a field id decides which
+field is meant, and the name is used only when no field has that id.
+
+When a save removes a field and adds one with its name, in any order, the added
+one is a new field. In a hosted vault the same holds for a field renamed by id;
+a connected vault refuses that, so save the rename first. Where a provider
+cannot do it in one save, or a field would be renamed to a name the save also
+adds, the save is refused and nothing changes. Bitwarden also refuses it when
+another listed custom field with the same label would take the old field's
+place.
+
+A built-in place keeps its own kind. Removing a username, or notes in
+Bitwarden, and adding the same name back as `concealed` or `totp` puts the
+value back there, where it is readable `text`. Give a secret a name of its own.
+
+PostgreSQL cannot store the NUL character or half of an emoji. Where a
+provider sends one, the mirrored name, website or passkey user name shows `�`
+instead, and names are never cut through an emoji. An item or field whose
+provider id contains one is listed, but reading it reports it as not found.
+The rest of the vault syncs as usual.
 
 Otherwise this is as good as the provider's field ids:
 

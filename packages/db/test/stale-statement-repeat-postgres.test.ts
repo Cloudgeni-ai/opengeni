@@ -36,7 +36,7 @@ beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("stale-statement-repeat");
   if (!acquired) throw new Error("PostgreSQL test database unavailable");
   shared = acquired;
-  await shared.admin`create table stale_repeat (id int primary key, note text)`;
+  await createStaleRepeat();
   await shared.admin`
     create table stale_values (
       id int primary key, yes boolean, no boolean, bytes bytea, document jsonb,
@@ -61,6 +61,10 @@ beforeEach(async () => {
   await shared.admin`truncate stale_repeat`;
   await shared.admin`insert into stale_repeat (id, note) values (0, 'first')`;
 });
+
+async function createStaleRepeat() {
+  await shared.admin`create table stale_repeat (id int primary key, note text)`;
+}
 
 /** Makes every prepared statement that returns `stale_repeat.*` stale. */
 async function changeResultType() {
@@ -524,10 +528,13 @@ describe("many callers while columns are added", () => {
     "each get their own answer, %s, %d connection(s)",
     async (_name, max, postgres, url) => {
       const sql = postgres(url(), { max, prepare: true, onnotice: () => {} });
-      await shared.admin`truncate stale_repeat`;
+      // A table holds 1,600 columns, counting every one added before.
+      await shared.admin`drop table stale_repeat`;
+      await createStaleRepeat();
       const expected = new Map<number, string>();
       const callers = 12;
       const steps = 40;
+      let finished = 0;
 
       const caller = async (who: number) => {
         const pick = seeded(9498 * max + who);
@@ -571,17 +578,19 @@ describe("many callers while columns are added", () => {
             const wanted = mine[pick(mine.length || 1)] ?? 0;
             const rows = await sql`select * from stale_repeat where id = ${wanted}`;
             expect(rows.map((row) => row.note)).toEqual(wanted ? [expected.get(wanted)] : []);
-            continue;
           }
-          expected.set(id, note);
+          if (kind < 4) expected.set(id, note);
+          finished += 1;
         }
       };
 
       const changes = { going: true };
       const changing = (async () => {
-        while (changes.going) {
+        // One change for each finished step at most, however slow the machine is.
+        for (let seen = -1; changes.going; await Bun.sleep(4)) {
+          if (finished === seen) continue;
+          seen = finished;
           await changeResultType();
-          await Bun.sleep(4);
         }
       })();
       try {

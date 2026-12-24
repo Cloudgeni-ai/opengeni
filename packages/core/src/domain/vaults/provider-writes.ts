@@ -28,6 +28,7 @@ import {
   type VaultProviderContext,
   type VaultProviderRegistry,
 } from "@opengeni/vaults";
+import { matchFieldChanges } from "./field-changes";
 import {
   intersectProviderOperations,
   providerOperationsForMode,
@@ -35,7 +36,12 @@ import {
   withoutProviderWrites,
 } from "./mapping";
 import { vaultErrorCodeForProvider } from "./provider-registry";
-import { syncLinkedProviderVault, type ProviderVaultSyncResult } from "./provider-sync";
+import {
+  storableProviderRef,
+  storableVersion,
+  syncLinkedProviderVault,
+  type ProviderVaultSyncResult,
+} from "./provider-sync";
 import { prepareTypedFields, standardFieldKind } from "./typed-fields";
 
 /**
@@ -231,10 +237,12 @@ function planFieldWrites(
   fields: readonly ProviderFieldChange[],
   existing: readonly VaultFieldRow[],
 ): PlannedField[] {
-  return fields.map((input) => {
+  const matches = matchFieldChanges(fields, existing);
+  const removed = new Set(matches.map(({ input, current }) => (input.remove ? current?.id : null)));
+  return matches.map(({ input, current: matched }) => {
     const named = existing.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
     const byId = !creating && input.fieldId !== undefined;
-    const current = byId ? existing.find((field) => field.id === input.fieldId) : named;
+    const current = byId && matched?.id !== input.fieldId ? undefined : matched;
     // An id names the field to change; its name never picks another one.
     if (byId && !current) {
       throw new VaultError(
@@ -250,10 +258,24 @@ function planFieldWrites(
         { field: input.name, fieldId: input.fieldId, vaultId: vault.id },
       );
     }
-    const kind: VaultFieldKind = input.kind ?? current?.kind ?? defaultKind(type, input.name);
+    // The mirror keeps a field's name through a rename that changes only its
+    // number, or that a provider does not make, so the old name could go on
+    // reading the renamed field.
+    if (!creating && !matched && named && !removed.has(named.id)) {
+      throw new VaultError(
+        "vault_name_conflict",
+        `${named.name} is renamed in the same save; save the rename first, then add the new field`,
+        { field: input.name, vaultId: vault.id },
+      );
+    }
+    // A new field under a name this save frees keeps the kind that name had.
+    const freedKind = !creating && named && named.kind !== "file" ? named.kind : undefined;
+    const kind: VaultFieldKind =
+      input.kind ?? current?.kind ?? freedKind ?? defaultKind(type, input.name);
     const base: ProviderWriteField = {
       ...(current?.providerFieldRef ? { externalFieldId: current.providerFieldRef } : {}),
-      name: input.name,
+      // A removal names the field as the mirror does, whatever the caller sent.
+      name: input.remove && current ? current.name : input.name,
       ...(byId && !named ? { renamed: true as const } : {}),
       kind,
     };
@@ -582,7 +604,7 @@ export async function writeProviderVaultItemOutcome(
       existing ? `the change to ${name}` : `saving ${name}`,
     );
   }
-  return await refreshAndFind(deps, vault, written.externalItemId);
+  return await refreshAndFind(deps, vault, storableProviderRef(written.externalItemId));
 }
 
 /** Thrown when a confirmed provider write is not listed yet: it must not be saved again. */
@@ -724,12 +746,17 @@ export async function observeProviderItemVersion(
       },
       vault.providerVaultRef ?? "",
     );
-    const item = inventory.items.find((meta) => meta.externalItemId === input.providerItemRef);
+    const item = inventory.items.find(
+      (meta) => storableProviderRef(meta.externalItemId) === input.providerItemRef,
+    );
     // An item the connected account archived is not one a move may copy from.
     if (!item || item.archivedAt) return { listed: false, consistent: inventory.consistent };
     return {
       listed: true,
-      version: typeof item.version === "string" && item.version.length > 0 ? item.version : null,
+      version:
+        typeof item.version === "string" && item.version.length > 0
+          ? storableVersion(item.version)
+          : null,
     };
   } catch (error) {
     if (isVaultProviderError(error)) {

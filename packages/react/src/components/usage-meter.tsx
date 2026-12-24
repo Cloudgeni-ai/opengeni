@@ -16,6 +16,7 @@ import {
   type UsageSummary,
 } from "../usage/summary";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { RetryLink } from "../ui/retry-button";
 
 export type UsageMeterLabels = AllowanceLabels & {
   /** Heading for the member's own ceiling. */
@@ -141,7 +142,7 @@ function LoadingUsageMeter({
       summary={state.summary}
       loading={state.loading && !state.summary}
       error={state.summary ? null : state.error}
-      onRetry={() => void state.refresh()}
+      onRetry={() => state.refresh()}
     />
   );
 }
@@ -150,7 +151,8 @@ export type UsageMeterViewProps = UsageMeterBaseProps & {
   summary: UsageSummary | null;
   loading?: boolean | undefined;
   error?: Error | null | undefined;
-  onRetry?: (() => void) | undefined;
+  /** Return the read's promise to keep the retry busy until it settles. */
+  onRetry?: (() => void | Promise<unknown>) | undefined;
 };
 
 const FILL: Record<UsageReading["status"], string> = {
@@ -197,13 +199,12 @@ export function UsageMeterView({
           <p className="flex flex-wrap items-center gap-x-2 text-og-fg-muted" role="alert">
             {labels.error}
             {onRetry ? (
-              <button
-                type="button"
-                onClick={onRetry}
-                className="rounded-og-sm og-link focus-visible:outline-2 focus-visible:outline-og-accent"
+              <RetryLink
+                onRetry={onRetry}
+                className="focus-visible:outline-2 focus-visible:outline-og-accent"
               >
                 {labels.retry}
-              </button>
+              </RetryLink>
             ) : null}
           </p>
         ) : (

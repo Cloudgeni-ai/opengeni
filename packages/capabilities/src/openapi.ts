@@ -1,5 +1,4 @@
 import type { CallToolResultContent, MCPCallToolOptions, MCPServer } from "@openai/agents";
-import { ResponseBodyLimitError } from "@opengeni/network";
 import { load as parseYaml } from "js-yaml";
 
 import { applyCredentialPlacements } from "./auth";
@@ -588,22 +587,16 @@ async function sendReviewedOperation(
       signal,
     );
   }
-  let payload: Awaited<ReturnType<typeof readIntegrationResponse>>;
-  try {
-    payload = await readIntegrationResponse(
-      response,
-      options.maxResponseBytes ?? DEFAULT_INTEGRATION_RESPONSE_BYTES,
-    );
-  } catch (error) {
-    if (!(error instanceof ResponseBodyLimitError)) throw error;
-    throw new IntegrationInvocationError(
-      "response_too_large",
-      `The provider's response is larger than the ${error.maxBytes}-byte limit; ask for less, for example a smaller page or fewer fields`,
-      binding.method === "get" || binding.method === "head" ? "failed" : "unknown",
-      false,
-      response.status,
-    );
-  }
+  const payload = await readIntegrationResponse(
+    response,
+    options.maxResponseBytes ?? DEFAULT_INTEGRATION_RESPONSE_BYTES,
+    {
+      mutates: !isReplaySafeMethod(binding.method),
+      headersOnly: binding.method === "head",
+      ...(options.timeoutMs !== undefined ? { idleTimeoutMs: options.timeoutMs } : {}),
+      signal,
+    },
+  );
   const result = {
     ok: response.ok,
     status: response.status,

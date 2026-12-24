@@ -34,11 +34,7 @@ export function buildDraftMime(args: Record<string, unknown>, reply: GmailMessag
   const replyMessageId = replyHeaders["message-id"];
   if (replyMessageId) {
     headers.push(`In-Reply-To: ${safeHeaderValue(replyMessageId)}`);
-    headers.push(
-      `References: ${safeHeaderValue(
-        [replyHeaders.references, replyMessageId].filter(Boolean).join(" "),
-      )}`,
-    );
+    headers.push(`References: ${replyReferences(replyHeaders.references, replyMessageId)}`);
   }
   const bodyEntity = mimeBody(body, htmlBody);
   if (attachments.length === 0) return `${headers.join("\r\n")}\r\n${bodyEntity}`;
@@ -56,6 +52,22 @@ export function buildDraftMime(args: Record<string, unknown>, reply: GmailMessag
   }
   parts.push(`--${boundary}--`);
   return `${headers.join("\r\n")}\r\n\r\n${parts.join("\r\n")}`;
+}
+
+const MAX_REPLY_REFERENCES = 100;
+
+/**
+ * The conversation's message IDs, one per folded line so none passes the
+ * 998-character line limit. A very long conversation keeps its first ID and
+ * its newest ones, which mail clients thread by.
+ */
+function replyReferences(references: string | undefined, messageId: string): string {
+  const ids = `${references ?? ""} ${messageId}`
+    .split(/\s+/u)
+    .filter((id) => id && id.length <= 900);
+  const kept =
+    ids.length > MAX_REPLY_REFERENCES ? [ids[0]!, ...ids.slice(1 - MAX_REPLY_REFERENCES)] : ids;
+  return kept.join("\r\n ");
 }
 
 function mimeBody(plain: string, html: string | undefined): string {
