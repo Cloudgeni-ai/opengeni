@@ -4,7 +4,7 @@ import {
   RunToolCallOutputItem,
   ToolCallError,
 } from "@openai/agents-core";
-import { type SessionEventMutation } from "@opengeni/db";
+import { type SessionEventMutation, sessionEventMutationsInOrder } from "@opengeni/db";
 import { recordBatchFlush } from "../../observability-metrics/streaming";
 import { createRuntimeBatcher, nextStreamEvent } from "../streaming";
 import type { RunAgentTurnResult } from "../types";
@@ -113,14 +113,7 @@ async function runStreamAttempt(
       await eventing.publish!(
         events,
         false,
-        mutations.length === 0
-          ? undefined
-          : async (tx, fence) => {
-              for (const mutate of mutations) {
-                if (!(await mutate(tx, fence))) return false;
-              }
-              return true;
-            },
+        mutations.length === 0 ? undefined : sessionEventMutationsInOrder(mutations),
       );
     },
     {

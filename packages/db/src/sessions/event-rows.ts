@@ -3,7 +3,26 @@ import type * as schema from "../schema";
 import { fromPostgresLosslessJson } from "../lossless-json";
 import type { SessionEventProjectionRow } from "./event-projection";
 
-export function mapEvent(row: typeof schema.sessionEvents.$inferSelect): SessionEvent {
+export function mapEvent(
+  row: Pick<
+    typeof schema.sessionEvents.$inferSelect,
+    | "id"
+    | "workspaceId"
+    | "sessionId"
+    | "sequence"
+    | "type"
+    | "payload"
+    | "payloadCodecVersion"
+    | "occurredAt"
+    | "clientEventId"
+    | "turnId"
+    | "turnGeneration"
+    | "turnAttemptId"
+    | "turnAssociation"
+    | "duplicateOfEventId"
+    | "duplicateReason"
+  >,
+): SessionEvent {
   return {
     id: row.id,
     workspaceId: row.workspaceId,

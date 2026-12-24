@@ -318,9 +318,11 @@ const CRASH_POINTS = [
   "response_end",
   // Usage settlement started (lease renewed); the combined commit has not.
   "settlement_started",
-  // Inside the combined transaction (usage event, history, call receipts and
-  // created events written, not committed).
+  // Inside the combined transaction: the call receipts are written, usage
+  // event, history and created events have not left.
   "combined_write_during",
+  // All of the combined transaction is written and its COMMIT is on its way.
+  "combined_commit_sent",
   // The combined transaction committed; the deferred ledger writes (usage
   // events, credit debit) have not run.
   "combined_committed",
@@ -504,6 +506,14 @@ for (const { point, recovery } of CRASH_CASES) {
       expect(crashLog.some((entry) => entry.kind === "in_combined_write")).toBe(true);
       expect(call1Usage(atCrash)).toHaveLength(0);
       expect(atCrash.created.map((row) => row.id)).toEqual(["call-0"]);
+    }
+    if (point === "combined_commit_sent") {
+      // Whether the commit made it or not, usage and the call are together.
+      expect(crashLog.some((entry) => entry.kind === "in_combined_write")).toBe(true);
+      const committed = call1Usage(atCrash).length === 1;
+      expect(atCrash.created.map((row) => row.id)).toEqual(
+        committed ? ["call-0", "call-1"] : ["call-0"],
+      );
     }
     if (point === "combined_committed") {
       // Usage and the call are durable together; the ledger is still owed.

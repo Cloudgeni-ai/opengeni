@@ -23,6 +23,7 @@ import {
   type TurnAttemptEventFenceResult,
   lockTurnAttemptWriteFenceTx,
 } from "../session-attempt-fence";
+import { type LaterAnswers, sent } from "../sent-together";
 import { liveSessionHistoryItem } from "../session-history-live";
 import { stopHoldSequenceTx } from "../session-input-hold";
 import {
@@ -32,6 +33,7 @@ import {
 import {
   assertPendingToolCallCheckpointScope,
   clearDurablePendingSessionToolCallsInTransaction,
+  sendDurablePendingSessionToolCallReads,
 } from "./pending-tool-calls";
 
 /** Build the canonical user row with stable attachment refs, never inline bytes. */
@@ -139,6 +141,8 @@ export async function appendSessionHistoryItemsInTransaction(
   tx: Database,
   input: Omit<Parameters<typeof appendSessionHistoryItems>[1], "onAppendedFootprint">,
   allowed: Extract<TurnAttemptEventFenceResult, { allowed: true }>,
+  /** Without it, every answer is read before this returns. */
+  later?: LaterAnswers,
 ): Promise<ActiveSessionHistoryFootprint> {
   assertPendingToolCallCheckpointScope(
     {
@@ -148,51 +152,67 @@ export async function appendSessionHistoryItemsInTransaction(
     },
     allowed,
   );
-  const inserted =
+  const inserting =
     input.items.length === 0
-      ? []
-      : await tx
-          .insert(schema.sessionHistoryItems)
-          .values(
-            withLosslessContentWriteVersion(
-              input.items.map((entry) => ({
-                accountId: input.accountId,
-                workspaceId: input.workspaceId,
-                sessionId: input.sessionId,
-                turnId: input.turnId,
-                position: entry.position,
-                // This is the canonical model-memory boundary. The pending-call
-                // ledger and audit event may retain their separate raw/preview
-                // forms, but conversation truth is always the bounded Codex form
-                // without Responses output-only fields such as `status`.
-                item: canonicalizePersistedHistoryItem(
-                  entry.item,
-                  input.modelToolOutputTruncationTokens,
-                ),
-              })),
-              "item",
-              "itemCodecVersion",
-            ),
-          )
-          .onConflictDoNothing({
-            target: [
-              schema.sessionHistoryItems.workspaceId,
-              schema.sessionHistoryItems.sessionId,
-              schema.sessionHistoryItems.position,
-            ],
-          })
-          .returning({
-            position: schema.sessionHistoryItems.position,
-            turnId: schema.sessionHistoryItems.turnId,
-            item: schema.sessionHistoryItems.item,
-            itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
-            // Measured exactly as the active-history guard measures:
-            // bytes of the ordered JSON text, shape of the jsonb projection
-            // the insert trigger maintains.
-            jsonBytes: sql<string>`octet_length(${schema.sessionHistoryItems.item}::text)`,
-            jsonNodes: jsonbNodeCountSql(sql`session_history_items.item`),
-            jsonProperties: jsonbPropertyCountSql(sql`session_history_items.item`),
-          });
+      ? undefined
+      : sent(
+          tx
+            .insert(schema.sessionHistoryItems)
+            .values(
+              withLosslessContentWriteVersion(
+                input.items.map((entry) => ({
+                  accountId: input.accountId,
+                  workspaceId: input.workspaceId,
+                  sessionId: input.sessionId,
+                  turnId: input.turnId,
+                  position: entry.position,
+                  // This is the canonical model-memory boundary. The pending-call
+                  // ledger and audit event may retain their separate raw/preview
+                  // forms, but conversation truth is always the bounded Codex form
+                  // without Responses output-only fields such as `status`.
+                  item: canonicalizePersistedHistoryItem(
+                    entry.item,
+                    input.modelToolOutputTruncationTokens,
+                  ),
+                })),
+                "item",
+                "itemCodecVersion",
+              ),
+            )
+            .onConflictDoNothing({
+              target: [
+                schema.sessionHistoryItems.workspaceId,
+                schema.sessionHistoryItems.sessionId,
+                schema.sessionHistoryItems.position,
+              ],
+            })
+            .returning({
+              position: schema.sessionHistoryItems.position,
+              turnId: schema.sessionHistoryItems.turnId,
+              item: schema.sessionHistoryItems.item,
+              itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
+              // Measured exactly as the active-history guard measures:
+              // bytes of the ordered JSON text, shape of the jsonb projection
+              // the insert trigger maintains.
+              jsonBytes: sql<string>`octet_length(${schema.sessionHistoryItems.item}::text)`,
+              jsonNodes: jsonbNodeCountSql(sql`session_history_items.item`),
+              jsonProperties: jsonbPropertyCountSql(sql`session_history_items.item`),
+            }),
+        );
+  const completed = input.completedToolCallIds?.length
+    ? {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        executionGeneration: input.expectedExecutionGeneration,
+        attemptId: input.expectedAttemptId,
+        callIds: input.completedToolCallIds,
+      }
+    : undefined;
+  // Sent behind the insert, so they see its rows.
+  const completedReads = completed && sendDurablePendingSessionToolCallReads(tx, completed);
+  const inserted = (await inserting) ?? [];
   // Rows skipped by ON CONFLICT were already stored, so only fresh inserts
   // add to the active footprint.
   const appendedFootprint = inserted.reduce<ActiveSessionHistoryFootprint>(
@@ -251,19 +271,13 @@ export async function appendSessionHistoryItemsInTransaction(
       throw new Error(`Conversation history persistence conflict at position ${entry.position}`);
     }
   }
-  if (input.completedToolCallIds?.length) {
+  if (completed) {
     await clearDurablePendingSessionToolCallsInTransaction(
       tx,
-      {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        executionGeneration: input.expectedExecutionGeneration,
-        attemptId: input.expectedAttemptId,
-        callIds: input.completedToolCallIds,
-      },
+      completed,
       allowed,
+      completedReads,
+      later,
     );
   }
   return appendedFootprint;

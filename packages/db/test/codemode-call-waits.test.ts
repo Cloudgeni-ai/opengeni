@@ -171,7 +171,7 @@ test("one Code Mode call waits for PostgreSQL a fixed number of times", async ()
       "created event": 2,
       effect: 4,
       start: 5,
-      settle: 4,
+      settle: 3,
     });
   } finally {
     await client.close();

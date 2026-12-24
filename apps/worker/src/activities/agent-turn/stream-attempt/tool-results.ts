@@ -4,6 +4,8 @@ import type { RetainedArtifactMetadata } from "@opengeni/contracts";
 import {
   recordPendingSessionToolCallResultInTransaction,
   registerPendingSessionToolCallInTransaction,
+  sendPendingSessionToolCallResultLocks,
+  type SessionEventMutation,
 } from "@opengeni/db";
 import { normalizeSdkEvent, withoutAppendedCommandCompletions } from "@opengeni/runtime";
 import {
@@ -33,7 +35,7 @@ export function startToolCall(
   pendingToolCall: NonNullable<ReturnType<typeof pendingToolCallFromSdkEvent>>,
 ): void {
   const { input, attempt, eventing, media } = record.modelStream.run.deps;
-  record.toolCheckpoint = async (tx, fence) => {
+  record.toolCheckpoint = async (tx, fence, later) => {
     if (!fence.allowed) {
       throw new TurnAttemptFencedError("turn attempt ended while recording an in-flight tool call");
     }
@@ -52,6 +54,7 @@ export function startToolCall(
         callItem: pendingToolCall.callItem as Record<string, unknown>,
       },
       fence,
+      later,
     );
     if (!registered.accepted) {
       throw new TurnAttemptFencedError("turn attempt ended while recording an in-flight tool call");
@@ -248,32 +251,38 @@ export async function recordToolResult(
   // non-monotonic while parallel calls complete (a later call may
   // appear before an earlier persisted pair), so reconciling a
   // partial batch through a scalar watermark can create an orphan.
-  record.toolCheckpoint = async (tx, fence) => {
+  const result = (): Parameters<typeof recordPendingSessionToolCallResultInTransaction>[1] => ({
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    turnId: record.modelStream.run.activeTurnId,
+    executionGeneration: attempt.executionGeneration,
+    attemptId: input.attemptId,
+    callId: completedToolCall.callId,
+    modelToolOutputTruncationTokens: eventing.modelRunSettings.modelToolOutputTruncationTokens,
+    resultItem: durableResultItem as Record<string, unknown>,
+    eventOutput: normalizedToolOutput.output,
+    ...(videoGenerationAcceptancesByCallId.has(completedToolCall.callId)
+      ? {
+          videoGenerationAcceptance: videoGenerationAcceptancesByCallId.get(
+            completedToolCall.callId,
+          )!,
+        }
+      : {}),
+  });
+  let locks: ReturnType<typeof sendPendingSessionToolCallResultLocks> | undefined;
+  const checkpoint: SessionEventMutation<"event"> = async (tx, fence, later) => {
     if (!fence.allowed) {
       throw new TurnAttemptFencedError("turn attempt ended while recording a tool-call result");
     }
+    const sentLocks = locks;
+    locks = undefined;
     const recorded = await recordPendingSessionToolCallResultInTransaction(
       tx,
-      {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        turnId: record.modelStream.run.activeTurnId,
-        executionGeneration: attempt.executionGeneration,
-        attemptId: input.attemptId,
-        callId: completedToolCall.callId,
-        modelToolOutputTruncationTokens: eventing.modelRunSettings.modelToolOutputTruncationTokens,
-        resultItem: durableResultItem as Record<string, unknown>,
-        eventOutput: normalizedToolOutput.output,
-        ...(videoGenerationAcceptancesByCallId.has(completedToolCall.callId)
-          ? {
-              videoGenerationAcceptance: videoGenerationAcceptancesByCallId.get(
-                completedToolCall.callId,
-              )!,
-            }
-          : {}),
-      },
+      result(),
       fence,
+      sentLocks,
+      later,
     );
     if (!recorded.accepted) {
       throw new TurnAttemptFencedError("turn attempt ended while recording a tool-call result");
@@ -281,6 +290,10 @@ export async function recordToolResult(
     record.newlyDurableToolCallId = recorded.recorded ? completedToolCall.callId : null;
     return true;
   };
+  checkpoint.sendFirst = (opening) => {
+    locks = sendPendingSessionToolCallResultLocks(opening, result());
+  };
+  record.toolCheckpoint = checkpoint;
   const belongsToCurrentBatch = record.modelStream.currentToolBatchCallIds.has(
     completedToolCall.callId,
   );

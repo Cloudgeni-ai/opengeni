@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { startPgWireProxy } from "@opengeni/testing/pg-wire-proxy";
 import { sql as statement } from "drizzle-orm";
 import esm from "postgres";
 import { createDb, withDatabaseQueryCancellation } from "../src/index";
@@ -669,6 +670,99 @@ describe.each(variants)("%s driver over %s", (_build, transport, postgres) => {
         return settled(tx`select count(*)::int from driver_queue_nested`);
       });
       expect(count).toEqual({ value: 0 });
+    });
+  }, 10_000);
+});
+
+describe.each([
+  ["esm", esm],
+  ["cjs", cjs],
+] as const)("%s driver sends what does not wait for an answer together", (_build, postgres) => {
+  /** The waits of `run` in one transaction whose statements the connection already knows. */
+  async function waits(run: (tx: esm.TransactionSql) => Promise<unknown>, opening?: string) {
+    const proxy = await startPgWireProxy(shared.adminUrl);
+    const sql = postgres(proxy.url, { max: 1, onnotice() {} });
+    const begin = () =>
+      (sql.begin as (...args: unknown[]) => Promise<unknown>)("", run, {
+        opening: (first: esm.TransactionSql) => {
+          if (opening) void first.unsafe(opening).execute();
+        },
+      });
+    try {
+      await begin();
+      proxy.setDelayMs(40);
+      proxy.reset();
+      await begin();
+      return proxy.serialWaits();
+    } finally {
+      await sql.end({ timeout: 0 });
+      await proxy.close();
+    }
+  }
+  const three = (tx: esm.TransactionSql) =>
+    Promise.all([tx`select ${1}::int`, tx`select ${2}::int`, tx`select ${3}::int`]);
+
+  test("statements that waited behind the opening of their transaction", async () => {
+    // BEGIN with its opening, the three, COMMIT.
+    expect(await waits(three, "select 1 from pg_sleep(0.05)")).toBe(3);
+  });
+
+  test("a savepoint and the first statements inside it", async () => {
+    // BEGIN, the savepoint with the three, COMMIT.
+    expect(await waits((tx) => tx.savepoint(three))).toBe(3);
+  });
+
+  async function withSql(run: (sql: Sql) => Promise<void>) {
+    const sql = postgres(shared.adminUrl, { max: 1, onnotice() {} });
+    try {
+      await run(sql);
+    } finally {
+      await sql.end({ timeout: 0 });
+    }
+  }
+
+  test("a savepoint whose first statement fails is undone alone", async () => {
+    await withSql(async (sql) => {
+      const kept = await sql.begin(async (tx) => {
+        await tx`create temporary table kept (value int) on commit drop`;
+        await tx`insert into kept values (1)`;
+        const inner = await tx
+          .savepoint((sp) => Promise.all([sp`insert into kept values (2)`, sp`select 1 / 0`]))
+          .catch((error: { code?: string }) => error.code);
+        return [inner, ...(await tx`select value from kept`).map((row) => row.value)];
+      });
+      expect(kept).toEqual(["22012", 1]);
+    });
+  });
+
+  test("a savepoint in a transaction that already failed reports the first failure", async () => {
+    await withSql(async (sql) => {
+      const inner: unknown[] = [];
+      const outcome = sql.begin(async (tx) => {
+        await tx`select 1 / 0`.catch(() => undefined);
+        await tx
+          .savepoint((sp) => sp`select 1`)
+          .catch((error: { code?: string }) => {
+            inner.push(error.code);
+            throw error;
+          });
+      });
+      await expect(outcome).rejects.toMatchObject({ code: "22012" });
+      expect(inner).toEqual(["25P02"]);
+      expect(await settled(sql`select 2`)).toEqual({ value: 2 });
+      expect(await settled(sql`savepoint left_open`)).toEqual({ code: "25P01" });
+    });
+  });
+
+  test("a savepoint settles when its connection dies", async () => {
+    await withSql(async (sql) => {
+      const outcome = sql.begin((tx) =>
+        tx.savepoint(async (sp) => {
+          await sp`select pg_terminate_backend(pg_backend_pid())`;
+        }),
+      );
+      await expect(outcome).rejects.toBeInstanceOf(Error);
+      expect(await settled(sql`select 2`)).toEqual({ value: 2 });
     });
   }, 10_000);
 });
