@@ -1,11 +1,19 @@
 import { booleanAttribute, valueOf } from "./attribute-values";
 import { limitError } from "./context";
-import { DocxImportError, type DocxImportLimits, type ImportedStyle } from "./contract";
+import {
+  DocxImportError,
+  type DocxImportLimits,
+  type ImportedRunStyle,
+  type ImportedStyle,
+  type ImportedStyleDefaults,
+} from "./contract";
 import { parseParagraphProperties, parseRunProperties } from "./properties";
+import type { DocxTheme } from "./theme";
 import {
   assertAllowedAttributes,
   assertAllowedContentChildren,
   assertAllowedPropertyChildren,
+  parseOrReason,
   rejectUnsupportedContent,
 } from "./unsupported";
 import { stripUndefined } from "./values";
@@ -20,7 +28,11 @@ import {
   singletonChild,
 } from "./xml";
 
-export function parseStyles(root: XmlElement, limits: DocxImportLimits): ImportedStyle[] {
+export function parseStyles(
+  root: XmlElement,
+  limits: DocxImportLimits,
+  theme: DocxTheme | undefined,
+): { styles: ImportedStyle[]; defaults?: ImportedStyleDefaults } {
   requireLocalName(root, "styles", "word/styles.xml");
   requireWordNamespace(root, "word/styles.xml");
   rejectUnsupportedContent(root, "word/styles.xml");
@@ -32,7 +44,7 @@ export function parseStyles(root: XmlElement, limits: DocxImportLimits): Importe
   const defaults = children(root, "docDefaults");
   if (defaults.length > 1)
     throw new DocxImportError("invalid_package", "Styles repeats docDefaults", "word/styles.xml");
-  if (defaults[0]) validateEmptyStyleDefaults(defaults[0]);
+  const documentDefaults = defaults[0] ? parseStyleDefaults(defaults[0], theme) : undefined;
   const styles: ImportedStyle[] = [];
   const styleIds = new Set<string>();
   for (const element of children(root, "style")) {
@@ -43,40 +55,17 @@ export function parseStyles(root: XmlElement, limits: DocxImportLimits): Importe
       throw new DocxImportError("invalid_package", "Duplicate style id", "word/styles.xml");
     styleIds.add(styleId);
     const kind = attribute(element, "type") ?? "paragraph";
-    if (kind !== "paragraph" && kind !== "character") {
+    if (!STYLE_KINDS.has(kind)) {
       throw new DocxImportError(
         "unsupported_feature",
         `Style type ${kind} is not represented`,
         "word/styles.xml",
       );
     }
-    assertAllowedAttributes(
-      element,
-      new Set(["styleId", "type", "default", "customStyle"]),
-      "style",
-    );
-    assertAllowedPropertyChildren(
-      element,
-      new Set([
-        "name",
-        "aliases",
-        "basedOn",
-        "next",
-        "link",
-        "uiPriority",
-        "semiHidden",
-        "unhideWhenUsed",
-        "qFormat",
-        "locked",
-        "personal",
-        "personalCompose",
-        "personalReply",
-        "rsid",
-        "pPr",
-        "rPr",
-      ]),
-      "style definition",
-    );
+    const isDefault = booleanAttribute(element, "default", false);
+    // Files carry a gallery of styles that their text never uses, so a style
+    // the model cannot hold is refused only when something uses it.
+    const properties = parseOrReason(() => parseStyleProperties(element, kind, isDefault, theme));
     styles.push(
       stripUndefined({
         styleId,
@@ -84,9 +73,10 @@ export function parseStyles(root: XmlElement, limits: DocxImportLimits): Importe
         name: valueOf(firstChild(element, "name")),
         basedOn: valueOf(firstChild(element, "basedOn")),
         next: valueOf(firstChild(element, "next")),
-        isDefault: booleanAttribute(element, "default", false),
-        paragraph: parseParagraphProperties(singletonChild(element, "pPr", "style definition")),
-        run: parseRunProperties(singletonChild(element, "rPr", "style definition")),
+        isDefault,
+        paragraph: properties.value?.paragraph ?? {},
+        run: properties.value?.run ?? {},
+        unsupported: properties.reason,
       }),
     );
   }
@@ -110,15 +100,70 @@ export function parseStyles(root: XmlElement, limits: DocxImportLimits): Importe
       current = styleById.get(current.basedOn);
     }
   }
-  return styles;
+  return { styles, ...(documentDefaults ? { defaults: documentDefaults } : {}) };
 }
 
-function validateEmptyStyleDefaults(defaults: XmlElement): void {
+const STYLE_KINDS = new Set(["paragraph", "character", "table", "numbering"]);
+
+const STYLE_METADATA = [
+  "name",
+  "aliases",
+  "basedOn",
+  "next",
+  "link",
+  "uiPriority",
+  "semiHidden",
+  "unhideWhenUsed",
+  "qFormat",
+  "locked",
+  "personal",
+  "personalCompose",
+  "personalReply",
+  "rsid",
+] as const;
+
+function parseStyleProperties(
+  element: XmlElement,
+  kind: string,
+  isDefault: boolean,
+  theme: DocxTheme | undefined,
+): ImportedStyleDefaults {
+  if (kind === "table" || kind === "numbering") {
+    // Text cannot use these kinds, and a table or list that names one is
+    // refused. Only the default table style applies without being named: it may
+    // hold the indent and cell margins, which every imported table sets itself.
+    if (kind === "table" && isDefault) {
+      assertAllowedPropertyChildren(
+        element,
+        new Set([...STYLE_METADATA, "tblPr"]),
+        "default table style",
+      );
+      assertAllowedPropertyChildren(
+        singletonChild(element, "tblPr", "default table style"),
+        new Set(["tblInd", "tblCellMar"]),
+        "default table style",
+      );
+    }
+    return { paragraph: {}, run: {} };
+  }
+  assertAllowedAttributes(element, new Set(["styleId", "type", "default", "customStyle"]), "style");
+  assertAllowedPropertyChildren(
+    element,
+    new Set([...STYLE_METADATA, "pPr", "rPr"]),
+    "style definition",
+  );
+  return {
+    paragraph: parseParagraphProperties(singletonChild(element, "pPr", "style definition")),
+    run: parseRunProperties(singletonChild(element, "rPr", "style definition"), theme),
+  };
+}
+
+function parseStyleDefaults(
+  defaults: XmlElement,
+  theme: DocxTheme | undefined,
+): ImportedStyleDefaults | undefined {
   assertAllowedPropertyChildren(defaults, new Set(["pPrDefault", "rPrDefault"]), "style defaults");
-  for (const [wrapperName, propertyName, parse] of [
-    ["pPrDefault", "pPr", parseParagraphProperties],
-    ["rPrDefault", "rPr", parseRunProperties],
-  ] as const) {
+  const properties = (wrapperName: string, propertyName: string): XmlElement | undefined => {
     const wrappers = children(defaults, wrapperName);
     if (wrappers.length > 1)
       throw new DocxImportError(
@@ -128,13 +173,40 @@ function validateEmptyStyleDefaults(defaults: XmlElement): void {
       );
     const wrapper = wrappers[0];
     assertAllowedPropertyChildren(wrapper, new Set([propertyName]), "style defaults");
-    const properties = singletonChild(wrapper, propertyName, "style defaults");
-    if (properties && Object.keys(parse(properties)).length > 0) {
-      throw new DocxImportError(
-        "unsupported_feature",
-        "Non-empty document style defaults are not yet represented",
-        "word/styles.xml",
-      );
-    }
+    return singletonChild(wrapper, propertyName, "style defaults");
+  };
+  const paragraph = parseParagraphProperties(properties("pPrDefault", "pPr"));
+  const run = parseDefaultRunProperties(properties("rPrDefault", "rPr"), theme);
+  if (Object.keys(paragraph).length === 0 && Object.keys(run).length === 0) return undefined;
+  return { paragraph, run };
+}
+
+function parseDefaultRunProperties(
+  element: XmlElement | undefined,
+  theme: DocxTheme | undefined,
+): ImportedRunStyle {
+  // The language a document is proofread in changes nothing on the page.
+  assertAllowedAttributes(
+    singletonChild(element, "lang", "style defaults"),
+    new Set(["val", "eastAsia", "bidi"]),
+    "default language",
+  );
+  const run = parseRunProperties(
+    element && {
+      ...element,
+      children: element.children.filter(
+        (child) => child.type !== "element" || child.localName !== "lang",
+      ),
+    },
+    theme,
+  );
+  if (run.bold || run.italic || run.strike || run.boldComplexScript || run.italicComplexScript) {
+    // Word combines these with the styles above them instead of replacing them.
+    throw new DocxImportError(
+      "unsupported_feature",
+      "Bold, italic or strikethrough document defaults are not represented",
+      "word/styles.xml",
+    );
   }
+  return Object.keys(run).length > 0 ? { ...run, strictFonts: true } : run;
 }

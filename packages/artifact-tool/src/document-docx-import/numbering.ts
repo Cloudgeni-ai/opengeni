@@ -7,10 +7,12 @@ import {
   type ImportedListLevel,
 } from "./contract";
 import { parseParagraphProperties, parseRunProperties } from "./properties";
+import type { DocxTheme } from "./theme";
 import {
   assertAllowedAttributes,
   assertAllowedContentChildren,
   assertAllowedPropertyChildren,
+  parseOrReason,
   rejectUnsupportedContent,
 } from "./unsupported";
 import { parseBooleanLexical, stripUndefined } from "./values";
@@ -23,21 +25,27 @@ import {
   requireLocalName,
   requireWordNamespace,
   requiredAttribute,
+  requireLeafElement,
   singletonChild,
 } from "./xml";
 
 export function parseNumbering(
   root: XmlElement,
   limits: DocxImportLimits,
+  theme: DocxTheme | undefined,
 ): ImportedListDefinition[] {
   requireLocalName(root, "numbering", "word/numbering.xml");
   requireWordNamespace(root, "word/numbering.xml");
   rejectUnsupportedContent(root, "word/numbering.xml");
   assertAllowedContentChildren(
     root,
-    new Set(["numPicBullet", "abstractNum", "num"]),
+    new Set(["numPicBullet", "abstractNum", "num", "numIdMacAtCleanup"]),
     "numbering root",
   );
+  // Bookkeeping Word keeps about ids it has removed.
+  const cleanup = singletonChild(root, "numIdMacAtCleanup", "numbering root");
+  assertAllowedAttributes(cleanup, new Set(["val"]), "numbering cleanup mark");
+  if (cleanup) requireLeafElement(cleanup, "word/numbering.xml");
   if (children(root, "numPicBullet").length > 0) {
     throw new DocxImportError(
       "unsupported_feature",
@@ -45,39 +53,28 @@ export function parseNumbering(
       "word/numbering.xml",
     );
   }
-  const abstract = new Map<string, ImportedListLevel[]>();
+  const abstract = new Map<string, ParsedLevels>();
   for (const definition of children(root, "abstractNum")) {
     if (abstract.size >= limits.maxNumberingDefinitions) {
       throw limitError("DOCX exceeds maxNumberingDefinitions", "word/numbering.xml");
     }
     const id = requiredAttribute(definition, "abstractNumId", "word/numbering.xml");
-    assertAllowedAttributes(
-      definition,
-      new Set(["abstractNumId", "w15:restartNumberingAfterBreak"]),
-      "abstract numbering definition",
-    );
-    const restartAfterBreak = prefixedAttribute(definition, "w15", "restartNumberingAfterBreak");
-    if (restartAfterBreak !== undefined && parseBooleanLexical(restartAfterBreak)) {
-      throw new DocxImportError(
-        "unsupported_feature",
-        "Restarting numbering after section breaks is not represented",
-        "word/numbering.xml",
-      );
-    }
-    assertAllowedPropertyChildren(
-      definition,
-      new Set(["nsid", "multiLevelType", "tmpl", "name", "lvl"]),
-      "abstract numbering definition",
-    );
     if (abstract.has(id))
       throw new DocxImportError(
         "invalid_package",
         "Duplicate abstract numbering id",
         "word/numbering.xml",
       );
-    const levels = children(definition, "lvl").map(parseListLevel);
+    // Files carry list definitions that no paragraph uses, so a definition the
+    // model cannot hold is refused only when something uses it.
+    const { reason } = parseOrReason(() => validateAbstractDefinition(definition));
+    const parsed = children(definition, "lvl").map((level) => parseListLevel(level, theme));
+    const levels = parsed.map(({ level }) => level);
     validateListLevels(levels, "abstract numbering definition");
-    abstract.set(id, levels);
+    abstract.set(id, {
+      levels,
+      unsupported: reason ?? parsed.find((level) => level.unsupported)?.unsupported,
+    });
   }
   const numIds = new Set<string>();
   const nums = children(root, "num");
@@ -85,30 +82,42 @@ export function parseNumbering(
     throw limitError("DOCX exceeds maxNumberingDefinitions", "word/numbering.xml");
   }
   return nums.map((numbering): ImportedListDefinition => {
-    assertAllowedAttributes(numbering, new Set(["numId"]), "numbering definition");
-    assertAllowedPropertyChildren(
-      numbering,
-      new Set(["abstractNumId", "lvlOverride"]),
-      "numbering definition",
-    );
+    let { reason: unsupported } = parseOrReason(() => {
+      assertAllowedAttributes(
+        numbering,
+        new Set(["numId", "w16cid:durableId"]),
+        "numbering definition",
+      );
+      assertAllowedPropertyChildren(
+        numbering,
+        new Set(["abstractNumId", "lvlOverride"]),
+        "numbering definition",
+      );
+    });
     const numId = requiredAttribute(numbering, "numId", "word/numbering.xml");
     if (numIds.has(numId))
       throw new DocxImportError("invalid_package", "Duplicate numbering id", "word/numbering.xml");
     numIds.add(numId);
     const abstractNumId = valueOf(firstChild(numbering, "abstractNumId"));
-    if (!abstractNumId || !abstract.has(abstractNumId))
+    const definition = abstractNumId ? abstract.get(abstractNumId) : undefined;
+    if (!abstractNumId || !definition)
       throw new DocxImportError(
         "invalid_package",
         "Numbering references a missing abstract definition",
         "word/numbering.xml",
       );
     const overrides = children(numbering, "lvlOverride").map((override) => {
-      assertAllowedAttributes(override, new Set(["ilvl"]), "numbering override");
-      assertAllowedPropertyChildren(
-        override,
-        new Set(["startOverride", "lvl"]),
-        "numbering override",
-      );
+      const { reason } = parseOrReason(() => {
+        assertAllowedAttributes(override, new Set(["ilvl"]), "numbering override");
+        assertAllowedPropertyChildren(
+          override,
+          new Set(["startOverride", "lvl"]),
+          "numbering override",
+        );
+      });
+      const levelElement = firstChild(override, "lvl");
+      const level = levelElement ? parseListLevel(levelElement, theme) : undefined;
+      unsupported ??= reason ?? level?.unsupported;
       return stripUndefined<{
         level: number;
         start?: number;
@@ -116,22 +125,61 @@ export function parseNumbering(
       }>({
         level: parseLevelIndex(override),
         start: numberValue(firstChild(override, "startOverride")),
-        definition: firstChild(override, "lvl")
-          ? parseListLevel(firstChild(override, "lvl") as XmlElement)
-          : undefined,
+        definition: level?.level,
       });
     });
     validateOverrideLevels(overrides);
-    return {
+    return stripUndefined({
       numId,
       abstractNumId,
-      levels: (abstract.get(abstractNumId) ?? []).map((level) => ({ ...level })),
+      levels: definition.levels.map((level) => ({ ...level })),
       overrides,
-    };
+      unsupported: unsupported ?? definition.unsupported,
+    });
   });
 }
 
-function parseListLevel(level: XmlElement): ImportedListLevel {
+type ParsedLevels = { levels: ImportedListLevel[]; unsupported: string | undefined };
+
+function validateAbstractDefinition(definition: XmlElement): void {
+  assertAllowedAttributes(
+    definition,
+    new Set(["abstractNumId", "w15:restartNumberingAfterBreak"]),
+    "abstract numbering definition",
+  );
+  const restartAfterBreak = prefixedAttribute(definition, "w15", "restartNumberingAfterBreak");
+  if (restartAfterBreak !== undefined && parseBooleanLexical(restartAfterBreak)) {
+    throw new DocxImportError(
+      "unsupported_feature",
+      "Restarting numbering after section breaks is not represented",
+      "word/numbering.xml",
+    );
+  }
+  assertAllowedPropertyChildren(
+    definition,
+    new Set(["nsid", "multiLevelType", "tmpl", "name", "lvl"]),
+    "abstract numbering definition",
+  );
+}
+
+function parseListLevel(
+  element: XmlElement,
+  theme: DocxTheme | undefined,
+): { level: ImportedListLevel; unsupported?: string } {
+  const index = parseLevelIndex(element);
+  const { value, reason } = parseOrReason(() => parseLevelDefinition(element, index, theme));
+  if (value) return { level: value };
+  return {
+    level: { level: index, start: 1, paragraph: {}, run: {} },
+    ...(reason !== undefined ? { unsupported: reason } : {}),
+  };
+}
+
+function parseLevelDefinition(
+  level: XmlElement,
+  index: number,
+  theme: DocxTheme | undefined,
+): ImportedListLevel {
   assertAllowedAttributes(level, new Set(["ilvl", "tplc", "w15:tentative"]), "numbering level");
   assertAllowedPropertyChildren(
     level,
@@ -172,7 +220,7 @@ function parseListLevel(level: XmlElement): ImportedListLevel {
     );
   }
   return stripUndefined({
-    level: parseLevelIndex(level),
+    level: index,
     start: integerValue(firstChild(level, "start"), 1),
     restart,
     legal: optionalBoolean(firstChild(level, "isLgl")),
@@ -182,7 +230,7 @@ function parseListLevel(level: XmlElement): ImportedListLevel {
     suffix: valueOf(firstChild(level, "suff")),
     paragraphStyleId: valueOf(firstChild(level, "pStyle")),
     paragraph: parseParagraphProperties(singletonChild(level, "pPr", "numbering level")),
-    run: parseRunProperties(singletonChild(level, "rPr", "numbering level")),
+    run: parseRunProperties(singletonChild(level, "rPr", "numbering level"), theme),
   });
 }
 

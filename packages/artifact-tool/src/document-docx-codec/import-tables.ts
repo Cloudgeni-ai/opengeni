@@ -3,11 +3,13 @@ import type {
   ImportedBorder,
   ImportedBoxMeasures,
   ImportedParagraphStyle,
-  ImportedStyle,
   ImportedTable,
 } from "../document-docx-import";
 import { UnsupportedArtifactFeatureError } from "../errors";
+import { mergeRunStyles } from "./import-fonts";
 import {
+  type ImportedStyleMap,
+  canonicalStyleId,
   mapImportedParagraphStyle,
   mapImportedRunStyle,
   resolveImportedStyle,
@@ -16,7 +18,7 @@ import { normalizeHex } from "./values";
 
 export function importedTable(
   source: ImportedTable,
-  styles: ReadonlyMap<string, ImportedStyle>,
+  styles: ImportedStyleMap,
   listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
   page: DocumentPageGeometry,
 ): {
@@ -29,6 +31,16 @@ export function importedTable(
     throw new UnsupportedArtifactFeatureError(
       "document",
       `table style ${source.styleId}`,
+      "DOCX import",
+    );
+  }
+  const defaultStyle = [...styles.values()].find(
+    (style) => style.kind === "table" && style.isDefault,
+  );
+  if (defaultStyle?.unsupported !== undefined) {
+    throw new UnsupportedArtifactFeatureError(
+      "document",
+      `default table style ${defaultStyle.styleId}`,
       "DOCX import",
     );
   }
@@ -118,7 +130,7 @@ export function importedTable(
       const inherited = resolveImportedStyle(paragraph.styleId, styles, "paragraph");
       assertRepresentableTableCellParagraph(
         { ...inherited.paragraph, ...paragraph.style },
-        paragraph.styleId,
+        canonicalStyleId(paragraph.styleId, styles),
         listKinds,
       );
       if (cell.width) {
@@ -135,7 +147,7 @@ export function importedTable(
           );
         }
       }
-      return paragraph.inlines.map((inline) => {
+      const runs = paragraph.inlines.map((inline) => {
         if (inline.kind !== "run") throw new Error("Unexpected non-run in imported table cell");
         if (inline.changeId)
           throw new UnsupportedArtifactFeatureError(
@@ -146,9 +158,12 @@ export function importedTable(
         const runStyle = resolveImportedStyle(inline.styleId, styles, "character").run;
         return new DocumentTextRun(
           inline.text,
-          mapImportedRunStyle({ ...inherited.run, ...runStyle, ...inline.style }),
+          mapImportedRunStyle(mergeRunStyles(inherited.run, runStyle, inline.style), inline.text),
         );
       });
+      if (runs.length === 0 && styles.docDefaults)
+        runs.push(new DocumentTextRun("", mapImportedRunStyle(inherited.run, "")));
+      return runs;
     }),
   );
   if (filledHeaderCells > 0 && unfilledHeaderCells > 0) {

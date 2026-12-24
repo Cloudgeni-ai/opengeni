@@ -52,6 +52,7 @@ import {
 } from "./document-docx-import/sections";
 import { type ImportedSettings, validateSettings } from "./document-docx-import/settings";
 import { parseStyles } from "./document-docx-import/styles";
+import { type DocxTheme, parseTheme } from "./document-docx-import/theme";
 import { compareStrings } from "./document-docx-import/values";
 import {
   type XmlElement,
@@ -80,6 +81,9 @@ export {
   type ImportedParagraphStyle,
   type ImportedRunStyle,
   type ImportedStyle,
+  type ImportedStyleDefaults,
+  type ImportedFontSlot,
+  type ImportedScriptFonts,
   type ImportedListLevel,
   type ImportedListDefinition,
   type ImportedSection,
@@ -143,12 +147,16 @@ export async function importDocx(
     return parseXmlPart(value, partName, budget);
   };
 
-  // Validate ignored metadata/theme/config one part at a time, without retaining
+  // Validate ignored metadata/config one part at a time, without retaining
   // either its expanded bytes or parsed tree. Ignored semantics cannot become a
-  // budget or entity-expansion bypass.
+  // budget or entity-expansion bypass. Only a theme's fonts and colors are kept.
+  const themes = new Map<string, DocxTheme>();
   for (const partName of partNames) {
-    if (isSyntaxOnlyXmlPart(partName) || (opaqueParts.has(partName) && partName.endsWith(".xml")))
-      await readXml(partName);
+    if (!isSyntaxOnlyXmlPart(partName) && !(opaqueParts.has(partName) && partName.endsWith(".xml")))
+      continue;
+    const root = await readXml(partName);
+    const parsedTheme = partName.startsWith("word/theme/") ? parseTheme(root) : undefined;
+    if (parsedTheme) themes.set(partName, parsedTheme);
   }
 
   const contentTypes = await readXml("[Content_Types].xml");
@@ -236,14 +244,21 @@ export async function importDocx(
     documentRelationships.map((relationship) => [relationship.id, relationship]),
   );
 
-  const styles = partNames.has("word/styles.xml")
-    ? parseStyles(await readXml("word/styles.xml"), limits)
-    : [];
+  const themeRelationships = documentRelationships.filter(
+    (relationship) => relationship.type === `${WORD_RELATIONSHIP_BASE}theme`,
+  );
+  const theme =
+    themeRelationships.length === 1 && themeRelationships[0]
+      ? themes.get(themeRelationships[0].partName)
+      : undefined;
+  const { styles, defaults: docDefaults } = partNames.has("word/styles.xml")
+    ? parseStyles(await readXml("word/styles.xml"), limits, theme)
+    : { styles: [] };
   const lists = partNames.has("word/numbering.xml")
-    ? parseNumbering(await readXml("word/numbering.xml"), limits)
+    ? parseNumbering(await readXml("word/numbering.xml"), limits, theme)
     : [];
   const trackedChanges: ImportedTrackedChange[] = [];
-  const mainContext: ParseContext = { budget, trackedChanges, idPrefix: "body" };
+  const mainContext: ParseContext = { budget, trackedChanges, idPrefix: "body", theme };
   const main = parseMainDocument(await readXml("word/document.xml"), mainContext, relationshipById);
   resolveSectionStoryInheritance(main.sections);
 
@@ -267,6 +282,7 @@ export async function importDocx(
       budget,
       trackedChanges,
       idPrefix: `${kind}:${relationship.partName}`,
+      theme,
     };
     const blocks = parseBlockContainer(root, context);
     (kind === "header" ? headers : footers).push({ kind, partName: relationship.partName, blocks });
@@ -285,7 +301,7 @@ export async function importDocx(
   const comments = partNames.has("word/comments.xml")
     ? parseComments(
         await readXml("word/comments.xml"),
-        { budget, trackedChanges, idPrefix: "comment" },
+        { budget, trackedChanges, idPrefix: "comment", theme },
         commentsExtended,
         limits.maxComments,
       )
@@ -324,6 +340,7 @@ export async function importDocx(
     blocks: main.blocks,
     sections: main.sections,
     styles,
+    ...(docDefaults ? { docDefaults } : {}),
     lists,
     headers,
     footers,

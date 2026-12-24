@@ -215,7 +215,13 @@ async function documentModelDigest(document: Document): Promise<string> {
 
 async function semanticNamespace(value: ImportedDocument): Promise<string> {
   const { opaqueContent: _opaqueContent, ...semanticValue } = value;
-  const canonicalBytes = new TextEncoder().encode(JSON.stringify(semanticValue));
+  // The fonts of single scripts are left out so that block ids stay what they
+  // were before the importer read them.
+  const canonicalBytes = new TextEncoder().encode(
+    JSON.stringify(semanticValue, (key, entry: unknown) =>
+      key === "scriptFonts" || key === "strictFonts" ? undefined : entry,
+    ),
+  );
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", canonicalBytes));
   return [...digest.subarray(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
