@@ -460,7 +460,14 @@ describe("social connector end-to-end flow", () => {
         { workspaceId: workspace.workspaceId, connectionId: connection!.id },
       );
       if (secondsLeft) {
-        expect((await refreshed).bundle.accessToken).toBe("x-access-1");
+        const access = await refreshed;
+        expect(access.bundle.accessToken).toBe("x-access-1");
+        const stored = await loadSocialConnectionCredential(
+          client.db,
+          workspace.workspaceId,
+          connection!.id,
+        );
+        expect(access.credentialEncrypted).toBe(stored!.credentialEncrypted!);
       } else {
         await expect(refreshed).rejects.toThrow("retry later");
       }

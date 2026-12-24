@@ -663,7 +663,11 @@ export async function freshSocialAccessToken(
       // The refresh starts a little early: until the token really expires, a
       // provider that can't refresh it right now must not fail the call.
       if (bundle.expiresAt && new Date(bundle.expiresAt).getTime() > Date.now()) {
-        return { connection: loaded.connection, bundle };
+        return {
+          connection: loaded.connection,
+          bundle,
+          credentialEncrypted: loaded.credentialEncrypted,
+        };
       }
       // The stored grant may be fine. Fail this call without poisoning
       // durable status.
