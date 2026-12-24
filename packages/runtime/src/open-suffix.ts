@@ -161,17 +161,15 @@ export type PreparedAgentToolResult = {
  */
 function missingResumedToolMessage(input: {
   toolName: string;
-  mcpInputAnswer?: McpInputAnswer;
+  answersServerQuestion?: boolean;
 }): string {
   const gone = `${input.toolName} is no longer available: its connector or account changed, or could not be used, while the call waited for the person's answer.`;
-  return input.mcpInputAnswer
+  return input.answersServerQuestion
     ? `This call could not continue. ${gone} Check what it did before trying again.`
     : `This call was not run, so nothing was sent or changed. ${gone} To still do it, find the tool again and make a new call; the approval does not carry over.`;
 }
 
-export async function invokePreparedAgentTool(input: {
-  agent: Agent<any, any>;
-  toolName: string;
+export type PreparedAgentToolCall = {
   argumentsJson: string;
   callId: string;
   /**
@@ -180,7 +178,33 @@ export async function invokePreparedAgentTool(input: {
    * (`mcpInputRequestOf`) when the server asks again.
    */
   mcpInputAnswer?: McpInputAnswer;
-}): Promise<PreparedAgentToolResult> {
+};
+
+/** Find the tool, then run it: `prepareAgentToolInvocation` and its call in one step. */
+export async function invokePreparedAgentTool(
+  input: { agent: Agent<any, any>; toolName: string } & PreparedAgentToolCall,
+): Promise<PreparedAgentToolResult> {
+  const { agent, toolName, ...call } = input;
+  return await (
+    await prepareAgentToolInvocation({
+      agent,
+      toolName,
+      answersServerQuestion: call.mcpInputAnswer !== undefined,
+    })
+  )(call);
+}
+
+/**
+ * Find the agent's tool, listing its MCP servers' tools, and return the
+ * function that runs it. Nothing takes effect until that function is called,
+ * so a caller can record the call's start in between.
+ */
+export async function prepareAgentToolInvocation(input: {
+  agent: Agent<any, any>;
+  toolName: string;
+  /** The call's server already ran up to a question that the person has answered or declined. */
+  answersServerQuestion?: boolean;
+}): Promise<(call: PreparedAgentToolCall) => Promise<PreparedAgentToolResult>> {
   const hosted = input.agent.tools.find(
     (tool) => tool.type === "function" && tool.name === input.toolName,
   );
@@ -215,19 +239,21 @@ export async function invokePreparedAgentTool(input: {
   if (!tool || tool.type !== "function") {
     throw new OpenSuffixUnresumableError(missingResumedToolMessage(input));
   }
-  const invoke = async () =>
-    await tool.invoke(new RunContext(), input.argumentsJson, {
-      toolCall: {
-        type: "function_call",
-        callId: input.callId,
-        name: input.toolName,
-        arguments: input.argumentsJson,
-      },
-    });
-  const output: unknown = input.mcpInputAnswer
-    ? await runWithMcpInputAnswer({ callId: input.callId, answer: input.mcpInputAnswer }, invoke)
-    : await invoke();
-  return { output, eventOutput: failed ? failedToolCallEventOutput(output) : output };
+  return async (call) => {
+    const invoke = async () =>
+      await tool.invoke(new RunContext(), call.argumentsJson, {
+        toolCall: {
+          type: "function_call",
+          callId: call.callId,
+          name: input.toolName,
+          arguments: call.argumentsJson,
+        },
+      });
+    const output: unknown = call.mcpInputAnswer
+      ? await runWithMcpInputAnswer({ callId: call.callId, answer: call.mcpInputAnswer }, invoke)
+      : await invoke();
+    return { output, eventOutput: failed ? failedToolCallEventOutput(output) : output };
+  };
 }
 
 /**

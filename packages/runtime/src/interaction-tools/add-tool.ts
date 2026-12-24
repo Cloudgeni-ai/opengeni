@@ -4,6 +4,7 @@ import type {
   AttemptToolResult as AttemptToolResultValue,
 } from "@opengeni/contracts";
 import { OpenGeniApiError } from "@opengeni/sdk";
+import { sharedJson } from "@opengeni/tool-gateway";
 import { z } from "zod";
 import { BrowserTargetResolutionError } from "../browser-current-tab";
 import { ComputerTargetResolutionError } from "../computer-current-window";
@@ -59,9 +60,9 @@ export function add<TInput extends z.ZodType, TOutput extends z.ZodType>(
     codemodePath: options.codemodePath,
     title: options.title,
     description: options.description,
-    inputSchema: (options.modelInputSchema ?? ((schema) => schema))(
-      modelInputJsonSchema(options.input),
-    ),
+    inputSchema: options.modelInputSchema
+      ? sharedJson(options.modelInputSchema(modelInputJsonSchema(options.input)))
+      : modelInputJsonSchema(options.input),
     outputSchema: outputJsonSchema(options.output),
     annotations: {
       title: options.title,

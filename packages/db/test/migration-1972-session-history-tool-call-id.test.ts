@@ -49,6 +49,8 @@ beforeAll(async () => {
   await owned.admin`alter table session_realtime_modes add column if not exists video_intervals jsonb`;
   // And it counts visible background commands, which 2075's purpose marks.
   await owned.admin`alter table session_background_commands add column if not exists purpose text`;
+  // And it registers pending calls, whose resume_started_at 2154 adds.
+  await owned.admin`alter table session_pending_tool_calls add column if not exists resume_started_at timestamptz`;
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";

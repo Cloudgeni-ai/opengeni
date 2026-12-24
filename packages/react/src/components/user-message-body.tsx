@@ -452,7 +452,12 @@ export function UserMessageBody({
         ref={clipRef}
         id={contentId}
         data-og-user-message-clip=""
-        className={cn("relative min-w-0", collapsed && "max-h-56 overflow-hidden sm:max-h-72")}
+        // List numbers stand to the left of the text, so the box that hides the
+        // overflow starts further left than the text does.
+        className={cn(
+          "relative -ml-4 min-w-0 pl-4",
+          collapsed && "max-h-56 overflow-hidden sm:max-h-72",
+        )}
       >
         <div
           ref={contentRef}

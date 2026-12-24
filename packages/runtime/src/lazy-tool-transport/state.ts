@@ -45,6 +45,8 @@ export abstract class LazyToolState {
   protected readonly repositorySkillReaderSearchable: boolean;
   /** Whether a search this turn already named the person's connected accounts. */
   protected connectedAccountsNamed = false;
+  /** Tools whose missing access a result has said this turn. */
+  protected readonly missingAccessNamed = new Set<string>();
   /**
    * This turn's search memory: tools earlier searches loaded, and tools they
    * showed as alternatives. A repeated search tells the selector what it

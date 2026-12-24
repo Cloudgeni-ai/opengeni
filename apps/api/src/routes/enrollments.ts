@@ -50,6 +50,7 @@ import {
 } from "@opengeni/contracts";
 import {
   getWorkspace,
+  getEnrollment,
   listEnrollments,
   MachineRemovalIdempotencyError,
   MachineRemovalRevisionConflictError,
@@ -615,9 +616,7 @@ export function registerEnrollmentRoutes(app: Hono, deps: ApiRouteDeps): void {
       parsed.idempotencyKey?.trim() || c.req.header("idempotency-key")?.trim() || randomUUID();
     try {
       const enrollmentId = c.req.param("enrollmentId");
-      const enrollment = (await listEnrollments(db, grant, { status: "active" })).find(
-        (candidate) => candidate.id === enrollmentId,
-      );
+      const enrollment = await getEnrollment(db, grant, enrollmentId);
       if (!enrollment) {
         throw new HTTPException(404, {
           message: "machine enrollment not found",

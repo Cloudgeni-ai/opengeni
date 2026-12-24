@@ -1,9 +1,9 @@
 import type { WorkspaceModelCatalogModel } from "@opengeni/sdk";
 import { useId, useMemo, useState } from "react";
-import { Button } from "@opengeni/react/ui/button";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { TextInput } from "@opengeni/react/ui/field";
 import { Notice } from "@opengeni/react/ui/notice";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { useWorkspaceModelCatalog } from "@opengeni/react/app/lib/use-workspace-model-catalog";
 import {
@@ -132,16 +132,7 @@ export function ModelCompactionPage({
     body = (
       <ErrorMessage
         title={`Couldn’t load ${organizationLabel}’s limits.`}
-        action={
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => void organizationDefaults.reload()}
-          >
-            Try again
-          </Button>
-        }
+        action={<RetryButton onRetry={() => organizationDefaults.reload()} />}
       >
         Nothing was changed.
       </ErrorMessage>
@@ -150,11 +141,7 @@ export function ModelCompactionPage({
     body = (
       <ErrorMessage
         title="Couldn’t load this workspace’s models."
-        action={
-          <Button type="button" size="sm" variant="outline" onClick={() => void catalog.refresh()}>
-            Try again
-          </Button>
-        }
+        action={<RetryButton onRetry={() => catalog.refresh()} />}
       >
         Nothing was changed.
       </ErrorMessage>

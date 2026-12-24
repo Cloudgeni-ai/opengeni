@@ -153,6 +153,7 @@ export type { PendingApproval } from "./approvals";
 export { humanInputRequestFromEvent, projectPendingHumanInputRequests } from "./human-input";
 export type { PendingHumanInputRequest } from "./human-input";
 export { isHumanInputEvent, useHumanInputRequests } from "./hooks/use-human-input";
+export { ANSWER_NOT_USED_MESSAGE, AnswerNotUsedError } from "./answer-not-used";
 export type {
   UseHumanInputRequestsOptions,
   UseHumanInputRequestsResult,

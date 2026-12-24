@@ -56,6 +56,7 @@ import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Section } from "@opengeni/react/ui/section";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 
 /* ----------------------------------------------------------------------------
    Organization settings > Connected agents > Auto-connect.
@@ -318,7 +319,7 @@ export function AutoConnectSection({
         variant="inline"
         title="Couldn't load auto-connect."
         announce
-        action={<RowButton onClick={() => void issuers.refresh()}>Try again</RowButton>}
+        action={<RetryButton onRetry={() => issuers.refresh()} />}
         {...apiErrorDetails(issuers.error)}
       >
         {userErrorTextWithoutReference(issuers.error)}
@@ -1184,7 +1185,7 @@ function LoadedTrustedIssuerPage({
             events={events.events}
             error={events.error}
             organizationName={organizationName}
-            onRetry={() => void events.refresh()}
+            onRetry={() => events.refresh()}
           />
         </DetailSection>
       </DetailPageBody>
@@ -1221,7 +1222,7 @@ export function IssuerEvents({
   events: McpTrustedIssuerEvent[] | null;
   error: Error | null;
   organizationName: string;
-  onRetry: () => void;
+  onRetry: () => Promise<unknown>;
 }) {
   if (error && events === null)
     return (
@@ -1229,7 +1230,7 @@ export function IssuerEvents({
         variant="inline"
         title="Couldn't load recent attempts."
         announce
-        action={<RowButton onClick={onRetry}>Try again</RowButton>}
+        action={<RetryButton onRetry={onRetry} />}
       >
         {userErrorTextWithoutReference(error)}
       </ErrorMessage>

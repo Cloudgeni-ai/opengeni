@@ -1,10 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createDb, dedicatedDatabasePoolFor, type DbClient } from "@opengeni/db";
+import {
+  createDb,
+  createReadinessPool,
+  dedicatedDatabasePoolFor,
+  runtimeDatabaseReadyCheck,
+  type DbClient,
+} from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { startSilentProxy } from "@opengeni/testing/silent-proxy";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { sql } from "drizzle-orm";
 import { createApp, passCachedReadinessCheck } from "../src/app";
+import { READINESS_PROBE_TIMEOUT_MS } from "../src/http/readiness";
 import {
   databaseCatalogSettings,
   withDatabaseModelCatalog,
@@ -129,6 +137,44 @@ describe("readiness with a saturated shared pool", () => {
     expect(await response.json()).toMatchObject({ ok: false, checks: { db: { ok: false } } });
   }, 30_000);
 });
+
+// A socket whose peer goes silent never settles its query, and every later probe
+// shared that query: the replica stayed out of the load balancer for as long as
+// the socket stayed open, although new connections worked.
+test("a silent readiness connection costs one probe, not the replica", async () => {
+  await withDatabaseModelCatalog(shared.admin, async () => {
+    const proxy = await startSilentProxy(shared.appUrl);
+    const readinessPool = createReadinessPool(() => createDb(proxy.url, { max: 1 }), {
+      probeTimeoutMs: READINESS_PROBE_TIMEOUT_MS,
+    });
+    try {
+      const api = createApp({
+        settings: testSettings(databaseCatalogSettings),
+        db: db.db,
+        readinessPool,
+        readinessChecks: {
+          db: readinessPool.check((handle) =>
+            runtimeDatabaseReadyCheck(handle, { rlsStrategy: "scoped" }),
+          ),
+        },
+        bus: new MemoryEventBus(),
+        workflowClient: {} as never,
+        managedAuth: null,
+      });
+      const probe = async () => (await api.request("/traffic-readyz")).status;
+      expect(await probe()).toBe(200);
+      proxy.silence();
+      // The kubelet and the Service probe at the same time.
+      expect(await Promise.all([probe(), probe()])).toEqual([503, 503]);
+      await Bun.sleep(20);
+      expect(await Promise.all([probe(), probe()])).toEqual([200, 200]);
+      expect((await api.request("/healthz")).status).toBe(200);
+    } finally {
+      await readinessPool.close();
+      await proxy.close();
+    }
+  });
+}, 30_000);
 
 describe("passCachedReadinessCheck", () => {
   test("a pass stands for the TTL from when the check started, then runs again", async () => {
