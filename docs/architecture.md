@@ -1693,8 +1693,15 @@ Queued, withdrawn and admission-rejected prompts remain hidden until consumed.
 The turn does not wait for that boundary on its own schedule. A Steer watch
 per attempt (`steer-watch.ts`) subscribes to the session's live events
 (`session.control.steer_requested`, `session.queue.changed`,
-`system.update.pending`), re-reads the same predicate on each one, and rechecks
-every 10 seconds in case a live event is lost. Admission's own Steer read runs
+`system.update.pending`) and re-reads the same predicate on each one. In case a
+live event is lost, each turn worker reads every 3 seconds, once per workspace
+for all its running turns there (`running-turn-checks.ts`), whether an attempt was
+interrupted and whether something waits that may be a Steer; the watch then
+reads its own predicate, at most every 10 seconds. While that shared read is
+not up to date, the watch rechecks alone every 10 seconds. The turn heartbeat
+(`turn-heartbeat.ts`) uses the same read: with live events and the read both up
+to date it beats every 15 seconds, only to show that the worker is alive, and
+otherwise every 3 seconds or faster. Admission's own Steer read runs
 alongside its slower checks, so when the watch has already fired, a negative
 admission read is read again before the watch is re-armed as withdrawn, and a
 re-armed watch reads at once (events that arrived while it was tripped were
