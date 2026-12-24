@@ -1272,10 +1272,10 @@ describe("XLSX security preflight", () => {
 
   test("lets one sheet use the whole package's attribute budget", async () => {
     const rows = 5_100;
-    const body = Array.from({ length: rows }, (_, row) => {
+    const body = Array.from({ length: rows }, (_row, row) => {
       const cells = Array.from(
         { length: 20 },
-        (_, column) =>
+        (_cell, column) =>
           `<c r="${String.fromCharCode(65 + column)}${row + 1}"><v>${row * 20 + column}</v></c>`,
       );
       return `<row r="${row + 1}">${cells.join("")}</row>`;
