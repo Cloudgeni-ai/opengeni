@@ -105,6 +105,40 @@ realTest("a refused role change does not print the role's password", async () =>
   }
 });
 
+realTest("a connection lost during a role change does not keep the password", async () => {
+  const connection = await fixture!.admin.reserve();
+  let failure: Promise<unknown>;
+  try {
+    // Holding the role's row keeps the role change running until it is ended.
+    await connection`begin`;
+    await connection`select 1 from pg_authid where rolname = ${appRole} for update`;
+    failure = provisionRoles(fixture!.adminUrl, {
+      targetSchema: schema,
+      rlsStrategy: "force",
+      appRole,
+      appPassword: "never-print-this-password",
+      temporalPassword: "",
+    }).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    for (let ended = false; !ended; await Bun.sleep(20)) {
+      const rows = await fixture!.admin`
+        select pg_terminate_backend(pid) from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'
+          and query like '%ALTER ROLE%' and pid <> pg_backend_pid()
+      `;
+      ended = rows.length > 0;
+    }
+  } finally {
+    await connection`rollback`;
+    connection.release();
+  }
+  const error = await failure;
+  expect(error).toBeInstanceOf(Error);
+  expect(inspect(error, { depth: 9, showHidden: true })).not.toContain("never-print-this");
+});
+
 realTest("a password containing $$ is set as written", async () => {
   const provision = (suffix: string) =>
     provisionRoles(fixture!.adminUrl, {

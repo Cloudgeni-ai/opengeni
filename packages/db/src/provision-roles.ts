@@ -397,14 +397,15 @@ function isRetryableConcurrentRoleMutation(error: unknown): boolean {
 }
 
 /**
- * PostgreSQL reports the statement it was running, and these statements hold
- * the role's password. Keep only the fields that cannot repeat it.
+ * PostgreSQL reports the statement it was running, and the driver attaches it
+ * to every failed query, a lost connection included. These statements hold the
+ * role's password, so keep only the fields that cannot repeat it.
  */
 function withoutStatement(error: unknown): unknown {
-  if (!(error instanceof postgres.PostgresError)) return error;
-  const { message, code, detail, hint } = error;
+  if (!(error instanceof Error)) return error;
+  const { message, code, detail, hint } = error as Partial<postgres.PostgresError>;
   return Object.assign(new Error(message), {
-    code,
+    ...(code ? { code } : {}),
     ...(detail ? { detail } : {}),
     ...(hint ? { hint } : {}),
   });
