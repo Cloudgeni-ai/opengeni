@@ -1107,6 +1107,93 @@ describe("Claude full-history Messages adapter", () => {
     }
   });
 
+  test("arguments that are no JSON object reach the model as an error, and replay the same every time", async () => {
+    const written = ['{"key": "hel', '["hello"]', '"hello"'];
+    const sent: any[] = [];
+    let executions = 0;
+    const call = (raw: string, index: number) => [
+      { type: "message_start", message: response([], null as any) },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", id: `toolu_${index}`, name: "lookup", input: {} },
+      },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "input_json_delta", partial_json: raw },
+      },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 10 } },
+      { type: "message_stop" },
+    ];
+    const model = new AnthropicMessagesModel(provider, "claude", (async (_url, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      const raw = written[sent.length - 1];
+      return stream(
+        raw === undefined
+          ? events([{ type: "text", text: "Done" }], "end_turn")
+          : call(raw, sent.length),
+      );
+    }) as typeof fetch);
+    const agent = new Agent({
+      name: "Test",
+      model,
+      tools: [
+        tool({
+          name: "lookup",
+          description: "Lookup",
+          parameters: z.object({ key: z.string() }),
+          execute: async () => {
+            executions++;
+            return "result";
+          },
+        }),
+      ],
+    });
+    const result = await new Runner({ tracingDisabled: true }).run(agent, "Look it up", {
+      stream: true,
+    });
+    await result.completed;
+    expect(result.finalOutput).toBe("Done");
+    expect(executions).toBe(0);
+    // The stored call keeps what the model wrote.
+    expect(
+      result.history.flatMap((item: any) => (item.type === "function_call" ? item.arguments : [])),
+    ).toEqual(written);
+    const calls = (body: any) =>
+      body.messages.flatMap((message: any) =>
+        message.content.flatMap((block: any) => (block.type === "tool_use" ? [block.input] : [])),
+      );
+    const inputs = written.map((raw) => ({ _invalid_arguments: raw }));
+    // Only the cache markers move from one request to the next.
+    const messages = sent.map((body) =>
+      JSON.parse(
+        JSON.stringify(body.messages, (key, value) =>
+          key === "cache_control" ? undefined : value,
+        ),
+      ),
+    );
+    for (const [index, body] of sent.entries()) {
+      expect(calls(body)).toEqual(inputs.slice(0, index));
+      if (index > 0)
+        expect(messages[index].slice(0, messages[index - 1].length)).toEqual(messages[index - 1]);
+    }
+    expect(JSON.stringify(sent.at(-1).messages.at(-1))).toContain("valid JSON");
+  });
+
+  test("arguments cut off by the output limit are refused as before, not run or answered", async () => {
+    const wire = events([{ type: "tool_use", id: "x", name: "run", input: {} }], "max_tokens");
+    wire.splice(2, 0, {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: '{"cmd": "ls' },
+    } as never);
+    const model = new AnthropicMessagesModel(provider, "claude", (async () =>
+      stream(wire)) as typeof fetch);
+    await expect(collect(model)).rejects.toThrow("Claude tool call did not finish with tool_use");
+  });
+
   test("uses separate key/bearer headers; abort propagates; HTTP failures never retry", async () => {
     for (const auth of ["api-key", "oauth"] as const) {
       let calls = 0;

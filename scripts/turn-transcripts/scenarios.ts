@@ -295,12 +295,8 @@ export const SCENARIOS: readonly Scenario[] = [
   {
     name: "arguments that don't parse",
     apis: every,
-    script: (_chat, api) => ({
-      replies: [
-        { calls: [{ id: "c1", name: "step", args: '{"a": ' }] },
-        // A Claude response is read as a whole, so its turn ends there.
-        ...(api === "anthropic-messages" ? [] : [done]),
-      ],
+    script: () => ({
+      replies: [{ calls: [{ id: "c1", name: "step", args: '{"a": ' }] }, done],
       tools: { step },
     }),
   },

@@ -58,7 +58,13 @@ import {
   sentThinkingFingerprints,
   withReplayTransformations,
 } from "./anthropic-messages/thinking-replay";
-import { type Json, type Message, object, text } from "./anthropic-messages/values";
+import {
+  type Json,
+  type Message,
+  object,
+  text,
+  toolArgumentsObject,
+} from "./anthropic-messages/values";
 import { AnthropicRequestError } from "./anthropic-request-error";
 import {
   ANTHROPIC_IMAGE_MAX_ENCODED_BYTES,
@@ -814,11 +820,14 @@ export class AnthropicMessagesModel implements Model {
           const state = blocks.get(event.index);
           if (!state || state.stopped)
             throw new AnthropicProtocolError("Invalid Claude block stop");
-          if (
-            (state.block.type === "tool_use" || state.block.type === "server_tool_use") &&
-            state.json
-          )
-            state.block.input = object(JSON.parse(state.json));
+          if (state.json) {
+            // Arguments that are no JSON object stay as Claude wrote them: the
+            // tool step answers such a call with an error, as on every provider.
+            if (state.block.type === "tool_use")
+              state.block.input = toolArgumentsObject(state.json) ?? state.json;
+            else if (state.block.type === "server_tool_use")
+              state.block.input = object(JSON.parse(state.json));
+          }
           state.stopped = true;
           break;
         }
