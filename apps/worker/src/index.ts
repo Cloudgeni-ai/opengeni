@@ -35,6 +35,8 @@ import {
   installCpuSamplingSignal,
   installEventLoopBlockLog,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
+  type StartupDependencyWaitingEvent,
   type Observability,
 } from "@opengeni/observability";
 import {
@@ -370,6 +372,7 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
       {
         ...startupRetryOptions(settings),
         onRetry: (event) => logStartupDependencyRetry(observability, event),
+        onWaiting: (event) => logStartupDependencyWaiting(observability, event),
       },
     );
   }
@@ -394,6 +397,7 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         {
           ...startupRetryOptions(settings),
           onRetry: (event) => logStartupDependencyRetry(observability, event),
+          onWaiting: (event) => logStartupDependencyWaiting(observability, event),
         },
       ),
     async (connection) => {
@@ -880,7 +884,11 @@ export async function createOpenGeniWorkerService(
   const observability =
     options.activityDependencies.observability ??
     createObservability(settings, { component: `worker-${options.role}` });
-  const retryOptions = startupRetryOptions(settings);
+  const retryOptions = {
+    ...startupRetryOptions(settings),
+    onWaiting: (event: StartupDependencyWaitingEvent) =>
+      logStartupDependencyWaiting(observability, event),
+  };
   const onRetry = (event: Parameters<typeof logStartupDependencyRetry>[1]) =>
     logStartupDependencyRetry(observability, event);
   let lifecycle: WorkerServiceLifecycle | undefined;
@@ -1485,7 +1493,11 @@ export async function startWorker() {
   // activity boundaries own failures, while process exit causes cross-session
   // lease loss for every turn assigned to this shared worker pod.
   const disposeUnhandledRejectionBoundary = installWorkerUnhandledRejectionBoundary();
-  const retryOptions = startupRetryOptions(settings);
+  const retryOptions = {
+    ...startupRetryOptions(settings),
+    onWaiting: (event: StartupDependencyWaitingEvent) =>
+      logStartupDependencyWaiting(observability, event),
+  };
   const onRetry = (event: Parameters<typeof logStartupDependencyRetry>[1]) =>
     logStartupDependencyRetry(observability, event);
   const searchPath = dbSearchPath(settings);

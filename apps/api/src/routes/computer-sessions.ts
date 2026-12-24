@@ -49,6 +49,7 @@ import {
   listComputerSessions,
   prepareComputerSessionCreate,
   prepareComputerSessionEnd,
+  recordBrowserSignIn,
   recordLeaseControllerDataPlaneUrl,
 } from "@opengeni/db";
 import {
@@ -107,6 +108,7 @@ import {
   type InteractionSecretsPort,
   collectStringsDeep,
   resolveInteractionSecretValues,
+  usesSecretValues,
 } from "../interaction-secrets";
 import {
   sandboxActingPerson,
@@ -782,6 +784,14 @@ function registerComputerActionRoutes(
               record.session.placement,
             ),
           });
+          if (usesSecretValues(secretValues)) {
+            // Typed into whatever has focus: it may sign in a browser on this desktop.
+            await recordBrowserSignIn(deps.db, {
+              accountId: grant.accountId,
+              workspaceId,
+              computerSessionId,
+            });
+          }
           return await sessionClient.nativeCall(
             ComputerNativeCommand.parse({
               ...commandFields,
@@ -858,6 +868,14 @@ function registerComputerActionRoutes(
                   record.session.placement,
                 ),
               });
+              if (usesSecretValues(secretValues)) {
+                // Typed into whatever has focus: it may sign in a browser on this desktop.
+                await recordBrowserSignIn(deps.db, {
+                  accountId: grant.accountId,
+                  workspaceId,
+                  computerSessionId,
+                });
+              }
               return await sessionClient.action(
                 ComputerActionCommand.parse({
                   ...commandFields,
