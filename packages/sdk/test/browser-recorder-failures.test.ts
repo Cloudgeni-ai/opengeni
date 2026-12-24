@@ -1,0 +1,266 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  createBrowserRecorder,
+  type RecordingChunk,
+  type RecordingTransport,
+  type RecordingUploader,
+  type RecordingUploadStatus,
+} from "../src/recordings";
+
+// What the recorder does when the browser or this device's storage lets it down.
+
+class FakeTrack extends EventTarget {
+  stopped = false;
+  label = "Microphone";
+  stop() {
+    this.stopped = true;
+  }
+}
+
+class FakeMediaRecorder extends EventTarget {
+  static instances: FakeMediaRecorder[] = [];
+  static failure: "construct" | "start" | null = null;
+  static isTypeSupported(type: string) {
+    return type.startsWith("audio/webm");
+  }
+  state: "inactive" | "recording" | "paused" = "inactive";
+  mimeType = "audio/webm";
+  ondataavailable: ((event: { data: Blob }) => void) | null = null;
+  /** What stopping does: report it, never report it, or throw. */
+  stopping: "reports" | "silent" | "throws" = "reports";
+  constructor(readonly stream: MediaStream) {
+    super();
+    if (FakeMediaRecorder.failure === "construct") throw new Error("Not supported here");
+    FakeMediaRecorder.instances.push(this);
+  }
+  start() {
+    if (FakeMediaRecorder.failure === "start") throw new Error("Could not start");
+    this.state = "recording";
+  }
+  requestData() {}
+  slice() {
+    this.ondataavailable?.({ data: new Blob([new Uint8Array(4)]) });
+  }
+  stop() {
+    if (this.stopping === "throws") throw new Error("Already stopped");
+    this.state = "inactive";
+    if (this.stopping === "silent") return;
+    setTimeout(() => {
+      this.slice();
+      this.dispatchEvent(new Event("stop"));
+    }, 5);
+  }
+}
+
+function fakeUploader(overrides: Record<string, unknown> = {}) {
+  const chunks: RecordingChunk[] = [];
+  const discarded: string[] = [];
+  const begun: string[] = [];
+  const uploader = {
+    subscribe: () => () => undefined,
+    begin: async ({ recordingId }: { recordingId: string }) => void begun.push(recordingId),
+    addChunk: async (chunk: RecordingChunk) => void chunks.push(chunk),
+    finish: async (recordingId: string) =>
+      ({ recordingId, failed: null }) as unknown as RecordingUploadStatus,
+    discard: async (recordingId: string) => void discarded.push(recordingId),
+    ...overrides,
+  } as unknown as RecordingUploader;
+  return { uploader, chunks, discarded, begun };
+}
+
+let opened: FakeTrack[] = [];
+/** Holds the microphone prompt open until called. */
+let answerPrompt: (() => void) | null = null;
+let holdPrompt = false;
+const replaced = new Map<object, Map<string, PropertyDescriptor | undefined>>();
+
+function replace(owner: object, name: string, value: unknown) {
+  const names = replaced.get(owner) ?? new Map<string, PropertyDescriptor | undefined>();
+  if (!names.has(name)) names.set(name, Object.getOwnPropertyDescriptor(owner, name));
+  replaced.set(owner, names);
+  Object.defineProperty(owner, name, { configurable: true, writable: true, value });
+}
+
+beforeEach(() => {
+  opened = [];
+  answerPrompt = null;
+  holdPrompt = false;
+  FakeMediaRecorder.instances = [];
+  FakeMediaRecorder.failure = null;
+  replace(navigator, "mediaDevices", {
+    getUserMedia: async () => {
+      if (holdPrompt) await new Promise<void>((done) => (answerPrompt = done));
+      const track = new FakeTrack();
+      opened.push(track);
+      return { getAudioTracks: () => [track], getTracks: () => [track] };
+    },
+  });
+  replace(globalThis, "MediaRecorder", FakeMediaRecorder);
+});
+
+afterEach(() => {
+  for (const [owner, names] of replaced) {
+    for (const [name, descriptor] of names) {
+      if (descriptor) Object.defineProperty(owner, name, descriptor);
+      else Reflect.deleteProperty(owner, name);
+    }
+  }
+  replaced.clear();
+});
+
+const tick = (milliseconds = 20) => new Promise((done) => setTimeout(done, milliseconds));
+
+function recorderWith(uploader: RecordingUploader) {
+  return createBrowserRecorder({
+    client: {} as RecordingTransport,
+    workspaceId: "workspace",
+    uploader,
+    keepAwake: false,
+  });
+}
+
+describe("a recording that can't start", () => {
+  test("says so and lets the microphone go when this device can't store it", async () => {
+    let full = true;
+    const { uploader } = fakeUploader({
+      begin: async () => {
+        if (full) throw new Error("The storage is full");
+      },
+    });
+    const recorder = recorderWith(uploader);
+    await recorder.start().catch(() => undefined);
+    expect(recorder.snapshot).toMatchObject({
+      state: "failed",
+      recordingId: null,
+      error: { code: "capture_failed", message: "The storage is full" },
+    });
+    expect(opened[0]!.stopped).toBe(true);
+    // It can be tried again.
+    full = false;
+    await recorder.start();
+    expect(recorder.snapshot.state).toBe("recording");
+    await recorder.stop();
+  });
+
+  for (const failure of ["construct", "start"] as const) {
+    test(`says so and lets the microphone go when the browser's recorder fails to ${failure}`, async () => {
+      FakeMediaRecorder.failure = failure;
+      const { uploader, begun, discarded } = fakeUploader();
+      const recorder = recorderWith(uploader);
+      await recorder.start().catch(() => undefined);
+      expect(recorder.snapshot.state).toBe("failed");
+      expect(recorder.snapshot.error?.code).toBe("capture_failed");
+      expect(opened[0]!.stopped).toBe(true);
+      await tick();
+      // Nothing was recorded, so no empty recording is left behind.
+      expect(begun.filter((id) => !discarded.includes(id))).toEqual([]);
+    });
+  }
+});
+
+describe("discarding while it starts", () => {
+  test("lets the microphone go once the prompt is answered", async () => {
+    holdPrompt = true;
+    const { uploader, begun } = fakeUploader();
+    const recorder = recorderWith(uploader);
+    const starting = recorder.start();
+    await tick();
+    await recorder.discard();
+    answerPrompt!();
+    await starting;
+    expect(recorder.snapshot.state).toBe("idle");
+    expect(opened[0]!.stopped).toBe(true);
+    expect(begun).toEqual([]);
+  });
+
+  test("does not go on to record when storing it was slow", async () => {
+    let stored!: () => void;
+    const slow = new Promise<void>((done) => (stored = done));
+    const { uploader, discarded } = fakeUploader({ begin: () => slow });
+    const recorder = recorderWith(uploader);
+    const starting = recorder.start();
+    await tick();
+    const recordingId = recorder.snapshot.recordingId!;
+    await recorder.discard();
+    stored();
+    await starting;
+    expect(recorder.snapshot.state).toBe("idle");
+    expect(FakeMediaRecorder.instances[0]!.state).toBe("inactive");
+    expect(new Set(discarded)).toEqual(new Set([recordingId]));
+  });
+
+  test("leaves a recording started after it alone", async () => {
+    holdPrompt = true;
+    const { uploader } = fakeUploader();
+    const recorder = recorderWith(uploader);
+    const first = recorder.start();
+    await tick();
+    const answerFirst = answerPrompt!;
+    await recorder.discard();
+    holdPrompt = false;
+    await recorder.start();
+    answerFirst();
+    await first;
+    expect(recorder.snapshot.state).toBe("recording");
+    // The second recording's microphone opened first; the late one is let go.
+    expect(opened.map((track) => track.stopped)).toEqual([false, true]);
+    await recorder.stop();
+  });
+});
+
+describe("a recording that can't stop cleanly", () => {
+  test("finishes when the browser's recorder never reports that it stopped", async () => {
+    const { uploader } = fakeUploader();
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    FakeMediaRecorder.instances[0]!.stopping = "silent";
+    const status = await recorder.stop();
+    expect(status).not.toBeNull();
+    expect(recorder.snapshot.state).toBe("stopped");
+    expect(opened[0]!.stopped).toBe(true);
+  }, 9_000);
+
+  test("finishes when the browser's recorder refuses to stop", async () => {
+    const { uploader } = fakeUploader();
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    FakeMediaRecorder.instances[0]!.stopping = "throws";
+    await recorder.stop().catch(() => undefined);
+    expect(recorder.snapshot.state).toBe("stopped");
+    expect(opened[0]!.stopped).toBe(true);
+  }, 9_000);
+
+  test("says so when finishing the upload fails, and keeps the recording", async () => {
+    const { uploader, discarded } = fakeUploader({
+      finish: async () => {
+        throw new Error("This device's storage failed");
+      },
+    });
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    await expect(recorder.stop()).rejects.toThrow("This device's storage failed");
+    expect(recorder.snapshot).toMatchObject({
+      state: "failed",
+      error: { code: "upload_failed", message: "This device's storage failed" },
+    });
+    expect(discarded).toEqual([]);
+  });
+
+  test("is stopped, not failed, when the caller stops waiting for the upload", async () => {
+    const { uploader } = fakeUploader({
+      finish: (_id: string, { signal }: { signal: AbortSignal }) =>
+        new Promise((_done, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason)),
+        ),
+    });
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    const waiting = new AbortController();
+    const stopping = recorder.stop({ signal: waiting.signal });
+    await tick(40);
+    waiting.abort();
+    await expect(stopping).rejects.toThrow();
+    expect(recorder.snapshot.state).toBe("stopped");
+    expect(recorder.snapshot.error).toBeNull();
+  });
+});
