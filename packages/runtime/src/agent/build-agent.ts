@@ -18,6 +18,7 @@ import {
   UNATTENDED_PERSON_REFUSAL_TEXT,
   resolveAgentMediaToolSurface,
   resolveAgentToolFamilies,
+  humanInputAnswerToolResult,
 } from "@opengeni/contracts";
 import { z } from "zod";
 import { installCommandCompletionDelivery } from "../command-completion-delivery";
@@ -95,7 +96,6 @@ import {
 import type { BuildAgentOptions } from "./build-options";
 import { buildAgentCapabilitiesFromComposition } from "./capabilities";
 import {
-  HUMAN_INPUT_AGENT_DECIDES_NOTE,
   HUMAN_INPUT_PARENT_DESCRIPTION,
   HUMAN_INPUT_SECRET_DESCRIPTION,
   HUMAN_INPUT_TOOL_DESCRIPTION,
@@ -370,13 +370,7 @@ export function buildOpenGeniAgent(
             if (resumedCallId && resumedCallId !== settled.toolCallId) {
               throw new Error("Human-input response does not belong to the resumed tool call");
             }
-            return JSON.stringify({
-              requestId: settled.requestId,
-              ...settled.response,
-              ...(settled.response.outcome === "skipped" && settled.response.agentDecides
-                ? { note: HUMAN_INPUT_AGENT_DECIDES_NOTE }
-                : {}),
-            });
+            return humanInputAnswerToolResult(settled);
           },
         }),
       );

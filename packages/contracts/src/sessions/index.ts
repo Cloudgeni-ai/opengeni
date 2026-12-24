@@ -153,6 +153,8 @@ export {
   normalizeSecretQuestion,
   HumanInputAnswer,
   HumanInputResponse,
+  HUMAN_INPUT_AGENT_DECIDES_NOTE,
+  humanInputAnswerToolResult,
   SubmitHumanInputResponseRequest,
   SessionHumanInputRequest,
   approvalIdentifier,

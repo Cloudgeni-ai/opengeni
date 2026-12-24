@@ -8,9 +8,9 @@ export { hasCanonicalEditableArtifactToolSurface } from "./artifact-runtime";
 export { buildOpenGeniAgent } from "./build-agent";
 export type { ComputerToolMode, BuildAgentOptions } from "./build-options";
 export { buildAgentCapabilities } from "./capabilities";
+export { HUMAN_INPUT_AGENT_DECIDES_NOTE } from "@opengeni/contracts";
 export {
   humanInputArgumentsRejection,
-  HUMAN_INPUT_AGENT_DECIDES_NOTE,
   secretApprovalQuestionRejection,
   secretQuestionRejection,
 } from "./human-input-tool";
