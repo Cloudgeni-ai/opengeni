@@ -9,79 +9,18 @@
  * read per workspace is shared by every row. Display only.
  */
 import { useCallback, useEffect, useState } from "react";
-import type { WorkspaceMember } from "@opengeni/sdk";
 
 import { useOptionalAppContext } from "../app-context";
-import { creatorType, type CreatorRef } from "./creator-initials";
+import type { CreatorRef } from "./creator-initials";
+import {
+  creatorNeedsLabel,
+  forgetCreatorLabels,
+  memberLabels,
+  resolveCreatorLabel,
+  type MemberLabels,
+} from "./creator-names";
 
-type MembersClient = { listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> };
-
-type MemberLabels = ReadonlyMap<string, string>;
-
-// One read per workspace, shared by every row; an entry belongs to the
-// client that read it, so another account or access key reads again.
-const MEMBER_READ_RETRY_MS = 60_000;
-
-const memberLabelCache = new Map<string, { client: object; pending: Promise<MemberLabels> }>();
-
-/** Forget cached member names (tests; a later read fetches them again). */
-export function forgetCreatorLabels(): void {
-  memberLabelCache.clear();
-}
-
-function memberLabels(client: MembersClient, workspaceId: string): Promise<MemberLabels> {
-  const cached = memberLabelCache.get(workspaceId);
-  if (cached && cached.client === client) return cached.pending;
-  const pending = client.listWorkspaceMembers(workspaceId).then(
-    (members) => {
-      const labels = new Map<string, string>();
-      for (const member of members) {
-        const label = member.subjectLabel?.trim();
-        if (label) labels.set(member.subjectId, label);
-      }
-      return labels as MemberLabels;
-    },
-    () => {
-      // Unreadable now: no names. Every row shares this answer for a while,
-      // then a later row asks again.
-      setTimeout(() => {
-        if (memberLabelCache.get(workspaceId)?.pending === pending) {
-          memberLabelCache.delete(workspaceId);
-        }
-      }, MEMBER_READ_RETRY_MS);
-      return new Map() as MemberLabels;
-    },
-  );
-  memberLabelCache.set(workspaceId, { client, pending });
-  return pending;
-}
-
-/** Whether a creator is a person the app has no frozen name for. */
-export function creatorNeedsLabel(createdBy: CreatorRef | null | undefined): boolean {
-  return Boolean(
-    createdBy &&
-    createdBy.kind === "subject" &&
-    creatorType(createdBy) === "person" &&
-    !createdBy.label?.trim(),
-  );
-}
-
-/**
- * The creator with a name filled in when it was frozen without one: the
- * signed-in person's own label, else the member's name once members load.
- * Unchanged otherwise, and unchanged while no name is known.
- */
-export function resolveCreatorLabel(
-  createdBy: CreatorRef | null,
-  self: { subjectId: string; subjectLabel?: string | undefined } | null,
-  members: MemberLabels | null,
-): CreatorRef | null {
-  if (!createdBy || !creatorNeedsLabel(createdBy)) return createdBy;
-  const own =
-    self && self.subjectId === createdBy.subjectId ? self.subjectLabel?.trim() || null : null;
-  const label = own ?? members?.get(createdBy.subjectId) ?? null;
-  return label ? { ...createdBy, label } : createdBy;
-}
+export { creatorNeedsLabel, forgetCreatorLabels, resolveCreatorLabel };
 
 /**
  * Names for many creators at once, for views over a list (such as grouping

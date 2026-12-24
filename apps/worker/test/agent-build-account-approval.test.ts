@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { Settings } from "@opengeni/config";
 import * as db from "@opengeni/db";
+import type { OpenSuffixPendingToolCall } from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../src/activities/agent-turn/agent-build";
 import { plainAgentBuildReads } from "./fixtures/early-answers";
@@ -26,7 +27,7 @@ async function buildWorkerAgent(
   prepared: Awaited<ReturnType<typeof prepareAgentTools>>,
   hooks: ConnectorActionPolicyHooks,
   model: ScriptedModel,
-  approvedToolCallId?: string,
+  approvedCall?: OpenSuffixPendingToolCall,
 ) {
   const context = createTurnContext({ settings: modelRunSettings, cancellationRequestedAt: null });
   context.eventing.preparedTools = prepared;
@@ -44,6 +45,7 @@ async function buildWorkerAgent(
       governance: input.governance,
       layout: input.layout,
     })),
+    spyOn(db, "listTurnOpenSuffixToolCalls").mockResolvedValue(approvedCall ? [approvedCall] : []),
   ];
   const builtSettings: Settings[] = [];
   try {
@@ -93,10 +95,10 @@ async function buildWorkerAgent(
       preparationIndependentToolNames: [],
       groupBoxBackend: "none",
       postToolPreparationStartedAt: performance.now(),
-      trigger: (approvedToolCallId
+      trigger: (approvedCall
         ? {
             type: "user.approvalDecision",
-            payload: { decision: "approve", approvalId: approvedToolCallId },
+            payload: { decision: "approve", approvalId: approvedCall.callId },
           }
         : { type: "user.message", payload: {} }) as BuildTurnAgentDeps["trigger"],
     };
@@ -233,30 +235,32 @@ test.each(["approve", "reject", "legacy approve", "legacy reject"] as const)(
           subjectId: "worker:mcp-model",
         }),
       ).rejects.toMatchObject({ code: "approval_required" });
+      const row: OpenSuffixPendingToolCall = {
+        callId,
+        callType: member.callType,
+        callItem,
+        interruptionKind: "approval",
+        tiedReasoningItems: member.reasoningItems,
+        resultItem: null,
+        modelToolOutputTruncationTokens: null,
+      };
       const resumedAgent = await buildWorkerAgent(
         settings,
         routed.mcpServers,
         prepared,
         hooks,
         new ScriptedModel("done"),
-        approve ? callId : undefined,
+        approve ? row : undefined,
       );
       const outcome = await resultItemForOpenSuffixMember({
         agent: resumedAgent,
-        row: {
-          callId,
-          callType: member.callType,
-          callItem,
-          interruptionKind: "approval",
-          tiedReasoningItems: member.reasoningItems,
-          resultItem: null,
-          modelToolOutputTruncationTokens: null,
-        },
+        row,
         trigger: {
           type: "user.approvalDecision",
           payload: { approvalId: callId, decision: approve ? "approve" : "reject" },
         },
         humanInputResume: null,
+        recordStart: async () => ({ accepted: true, started: true }),
       });
       if (!("resultItem" in outcome)) throw new Error("expected a finished call");
       expect(JSON.stringify(outcome.resultItem)).toContain(

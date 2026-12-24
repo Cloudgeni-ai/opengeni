@@ -414,6 +414,7 @@ export {
   turnHasPendingToolCalls,
   listRecordedInteractionToolCallIds,
   replacePendingToolCallMcpInputRequest,
+  startPausedToolCall,
   clearDurablePendingSessionToolCallsInTransaction,
   clearDurablePendingSessionToolCalls,
 } from "./pending-tool-calls";

@@ -88,6 +88,7 @@ import {
   type VaultDbContext,
   type VaultFieldCiphertext,
   type VaultFieldWrite,
+  type VaultFieldRow,
   type VaultItemRow,
   type VaultItemWrite,
   type VaultRow,
@@ -108,6 +109,7 @@ import {
   vaultWriteAuthority,
   type VaultCallerAuthority,
 } from "./mapping";
+import { matchFieldChanges } from "./field-changes";
 import { vaultErrorCodeForProvider } from "./provider-registry";
 import { noteSecretReferencesSavedSinceItemCreated } from "./saved-references";
 import {
@@ -406,20 +408,14 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
   /** Encrypt one field input into the routine's write shape. */
   async function fieldWrite(
     input: FieldSource,
-    existing: VaultItemRow | null,
+    current: VaultFieldRow | undefined,
     type: VaultItemType,
     resolveReference: (raw: string) => Promise<string>,
     generated: string[],
   ): Promise<VaultFieldWrite> {
-    const current = existing?.fields.find(
-      (field) =>
-        (input.fieldId !== undefined && field.id === input.fieldId) ||
-        secretNameKey(field.name) === secretNameKey(input.name),
-    );
-    const name = current?.name ?? input.name;
-    const write: VaultFieldWrite = { name };
+    // With an id, the routine renames the field when the name differs.
+    const write: VaultFieldWrite = { name: input.name };
     if (current) write.fieldId = current.id;
-    if (current && current.name !== input.name) write.newName = input.name;
     if (input.remove) return { ...write, remove: true };
     if (input.restoreVersion !== undefined)
       return { ...write, restoreVersion: input.restoreVersion };
@@ -557,8 +553,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       const type = req.type ?? existing?.type ?? "login";
       const fields = await prepareTypedFields(type, req.fields, resolveReference, generated);
       write.fields = [];
-      for (const field of fields) {
-        write.fields.push(await fieldWrite(field, existing, type, resolveReference, generated));
+      for (const { input, current } of matchFieldChanges(fields, existing?.fields ?? [])) {
+        write.fields.push(await fieldWrite(input, current, type, resolveReference, generated));
       }
     }
     return write;

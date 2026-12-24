@@ -3,7 +3,7 @@ import type { ResolvedModelProvider } from "@opengeni/config";
 import {
   AnthropicStreamInterruptedError,
   CompactionProviderResponseError,
-  IncompleteChatCompletionError,
+  IncompleteModelResponseError,
 } from "@opengeni/runtime";
 import { AnthropicMessagesModel } from "../../../packages/runtime/src/anthropic-messages";
 import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
@@ -74,13 +74,13 @@ describe("Claude stream failures", () => {
     });
   });
 
-  test("a stream without message_stop stops with its own code", async () => {
-    const { payload } = await stream(finished);
-    expect(payload).toEqual({
-      error: "Claude's response was cut off before it finished.",
-      code: "anthropic_stream_interrupted",
-      retryable: false,
-      detail: "Claude stream ended without message_stop",
+  test("a stream without message_stop recovers the same turn", async () => {
+    const { error, payload } = await stream(finished);
+    expect(error).toBeInstanceOf(AnthropicStreamInterruptedError);
+    expect(payload).toMatchObject({
+      error: "Claude stream ended without message_stop",
+      code: "provider_unavailable",
+      retryable: true,
     });
   });
 
@@ -115,7 +115,7 @@ describe("Claude stream failures", () => {
   test("a checkpoint whose stream broke is sent again", () => {
     for (const cause of [
       new AnthropicStreamInterruptedError("Claude stream ended without message_stop"),
-      new IncompleteChatCompletionError(),
+      new IncompleteModelResponseError(),
     ])
       expect(
         agentRunFailurePayload(new CompactionProviderResponseError({ code: cause.code }, cause)),

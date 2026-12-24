@@ -281,6 +281,8 @@ export const sessionPendingToolCalls = pgTable(
     resultRecordedAt: timestamp("result_recorded_at", { withTimezone: true }),
     /** Private state of an MCP server question that paused this call; never in events. */
     mcpInputRequest: jsonb("mcp_input_request").$type<Record<string, unknown>>(),
+    /** When a resume started the paused call, set before it runs: it never starts again. */
+    resumeStartedAt: timestamp("resume_started_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({

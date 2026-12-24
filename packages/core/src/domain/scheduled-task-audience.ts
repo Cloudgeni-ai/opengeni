@@ -7,6 +7,7 @@ import type {
 import {
   getPrivateSessionCreatePolicy,
   getScheduledTask,
+  getSessionAuthorityProjections,
   getVisibleSessionTenancyVisibility,
   listPrivateScheduledTaskSummaries,
   ownPrivateSubject,
@@ -129,6 +130,29 @@ export function scheduledTaskAccess(
   return viewer.seesPrivateSummaries ? "summary" : "none";
 }
 
+/**
+ * Each automation with the audience it has now. One whose runs go into an
+ * Only me chat is hidden with that chat, also when the chat became Only me
+ * after the automation was made, so it reads as Only me here. This is what a
+ * person is shown and what an edit starts from; who may open the automation is
+ * still decided by its stored audience together with the chat's.
+ */
+export async function withScheduledTaskAudience(
+  db: Database,
+  tasks: ScheduledTask[],
+): Promise<ScheduledTask[]> {
+  const chatOf = (task: ScheduledTask) =>
+    task.visibility === "private" ? null : (task.targetSessionId ?? task.reusableSessionId);
+  const chats = tasks.flatMap((task) => chatOf(task) ?? []);
+  if (chats.length === 0) return tasks;
+  const projections = await getSessionAuthorityProjections(db, tasks[0]!.workspaceId, chats);
+  return tasks.map((task) =>
+    projections.get(chatOf(task) ?? "")?.visibility === "user_private"
+      ? { ...task, visibility: "private" }
+      : task,
+  );
+}
+
 function scheduledTaskNotFound(): HTTPException {
   return new HTTPException(404, { message: "scheduled task not found" });
 }
@@ -242,8 +266,10 @@ export async function mayStartOnlyMe(
 
 /**
  * The audience to store for a created or edited schedule. A schedule that
- * posts into an Only me chat is always Only me. Choosing Only me needs a human owner who may create Only me
- * chats in this workspace.
+ * posts into an Only me chat is always Only me, and an edit that takes it out
+ * of that chat keeps it Only me unless the same edit chooses the workspace:
+ * `current` is its audience as `withScheduledTaskAudience` reads it. Choosing
+ * Only me needs a human owner who may create Only me chats in this workspace.
  */
 export async function resolveScheduledTaskVisibility(input: {
   db: Database;

@@ -16,6 +16,7 @@ import {
   refreshOAuthConnectionCredential,
   type ConnectionCredentialForBroker,
 } from "../src/connection-token-resolver";
+import { isPermanentRefreshError } from "../src/connection-token-resolver/oauth-refresh";
 
 // A refresh authenticates as the client the connection is bound to
 // (connection-oauth-client.ts). These cases pin which secret a token request
@@ -712,5 +713,55 @@ describe("a custom API sign-in bound to its workspace's app", () => {
         connectionGrantTokenEndpoint(settings, { ...atGoogle, oauthClient: null }),
       ),
     ).toBeUndefined();
+  });
+});
+
+describe("which 4xx refusals end a connection", () => {
+  const slackBinding = {
+    source: "operator" as const,
+    key: "slack",
+    clientId: SLACK_CLIENT_ID,
+    tokenEndpoint: SLACK_TOKEN_ENDPOINT,
+  };
+  async function refusal(code: string, client: "deployment" | "own", status = 400) {
+    const error = await refreshOAuthConnectionCredential(
+      client === "deployment"
+        ? credential(
+            { token_endpoint: SLACK_TOKEN_ENDPOINT, client_id: SLACK_CLIENT_ID },
+            { oauthClient: slackBinding },
+          )
+        : credential(
+            { token_endpoint: FOREIGN_TOKEN_ENDPOINT, client_id: "dcr-client" },
+            { oauthClient: { source: "connection" } },
+          ),
+      ref,
+      settingsWith(),
+      {
+        ...fakeTokenEndpoint().transport,
+        fetchImpl: (async () =>
+          Response.json({ error: code }, { status })) as unknown as typeof fetch,
+      },
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ConnectionRefreshHttpError);
+    expect((error as ConnectionRefreshHttpError).oauthErrorCode).toBe(code);
+    return isPermanentRefreshError(error) ? "ended" : "kept";
+  }
+
+  test.each(["temporarily_unavailable", "server_error", "slow_down"])(
+    "a busy provider answering %s with a 4xx keeps the connection",
+    async (code) => {
+      expect(await refusal(code, "own")).toBe("kept");
+      expect(await refusal(code, "deployment", 401)).toBe("kept");
+    },
+  );
+
+  test("a deployment client's wrong secret signs nobody out", async () => {
+    expect(await refusal("invalid_client", "deployment", 401)).toBe("kept");
+  });
+
+  test("a refused grant, or a connection's own refused client, still needs a new sign-in", async () => {
+    expect(await refusal("invalid_grant", "deployment")).toBe("ended");
+    expect(await refusal("invalid_grant", "own")).toBe("ended");
+    expect(await refusal("invalid_client", "own", 401)).toBe("ended");
   });
 });

@@ -34,6 +34,7 @@ import {
   RigChangeTransitionError,
   updateScopedRig,
   type Database,
+  type RigVerificationRunIdentity,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { assertOrganizationNotSuspended } from "../access/index";
@@ -305,6 +306,24 @@ export async function proposeRigChangeForApi(
   return change;
 }
 
+/** The run that verifies one attempt of a change; starting it twice is one run. */
+export function rigChangeVerificationWorkflowId(
+  changeId: string,
+  attempt: number | string,
+): string {
+  return `rig-verification-change-${changeId}-attempt-${attempt}`;
+}
+
+/** The attempt a run was started for, or null if it is not a run of this change. */
+export function rigChangeVerificationAttemptOf(
+  changeId: string,
+  workflowId: string,
+): number | null {
+  const prefix = rigChangeVerificationWorkflowId(changeId, "");
+  const attempt = workflowId.startsWith(prefix) ? workflowId.slice(prefix.length) : "";
+  return /^\d+$/.test(attempt) ? Number(attempt) : null;
+}
+
 export type RigVerificationClassification =
   | { status: "merged"; action: "auto_promote" }
   | { status: "proposed"; action: "await_manage_promote" }
@@ -363,6 +382,7 @@ export async function promoteSetupAppendChange(
   grant: AccessGrant,
   rig: Rig,
   change: RigChange,
+  expectedRun?: RigVerificationRunIdentity,
 ): Promise<{ change: RigChange; version: RigVersion }> {
   if (change.kind !== "setup_append") {
     throw new HTTPException(422, {
@@ -400,6 +420,7 @@ export async function promoteSetupAppendChange(
     change.id,
     {
       expectedActiveVersionId: change.baseVersionId,
+      ...(expectedRun ? { expectedRun } : {}),
       ...nextDefinition,
       changelog:
         typeof payload.note === "string" && payload.note.trim()

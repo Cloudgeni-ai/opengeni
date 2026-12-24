@@ -2,9 +2,7 @@ export {
   DecisionCardAnswerIdError,
   DecisionCardConflictError,
   DecisionCardNotFoundError,
-  DecisionCardPlaceError,
 } from "./errors";
-export { type DecisionCardPlacement } from "./order";
 export {
   type DecisionCardAnswerRow,
   type DecisionCardKeeper,
@@ -20,6 +18,7 @@ export {
   listDecisionCardPlaces,
   listSessionDecisionCards,
   listWorkspacesWithDecisionCards,
+  listSharedChats,
   readDecisionStack,
   readPlacedDecisionCards,
   setDecisionCardKeeper,
@@ -29,6 +28,8 @@ export {
   type SettleDecisionCardInput,
   postDecisionCardInTransaction,
   reopenDecisionCardForRemovedTurn,
+  setDecisionCardPriorityForPersonInTransaction,
+  setDecisionCardPriorityInTransaction,
   setDecisionCardsArchivedInTransaction,
   settleDecisionCardInTransaction,
   updateDecisionCardPlace,
