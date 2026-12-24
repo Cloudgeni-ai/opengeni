@@ -6,7 +6,9 @@ import {
 
 /** The system alerts shown, and the button each is answered with. */
 const alerts: Array<{ title: string; message: string }> = [];
-let answer = "Wait for upload";
+/** The first button of each: what keeps the person signed in. */
+const stays: string[] = [];
+let answer: "stay" | "discard" = "stay";
 mock.module("react-native", () => ({
   Alert: {
     alert: (
@@ -15,7 +17,9 @@ mock.module("react-native", () => ({
       buttons: Array<{ text: string; onPress: () => void }>,
     ) => {
       alerts.push({ title, message });
-      buttons.find((button) => button.text === answer)?.onPress();
+      stays.push(buttons[0]!.text);
+      expect(buttons[1]!.text).toBe("Discard and sign out");
+      buttons[answer === "stay" ? 0 : 1]!.onPress();
     },
   },
 }));
@@ -39,7 +43,8 @@ const record = (recordingId: string) =>
 
 beforeEach(() => {
   alerts.length = 0;
-  answer = "Wait for upload";
+  stays.length = 0;
+  answer = "stay";
   photos = 0;
   store = createMemoryRecordingChunkStore();
 });
@@ -58,7 +63,9 @@ test("unsent photos are asked about before they are deleted", async () => {
       message: "2 meeting photos are only on this device. Signing out now deletes them.",
     },
   ]);
-  answer = "Discard and sign out";
+  // The server may have refused them, so no upload is promised.
+  expect(stays).toEqual(["Stay signed in"]);
+  answer = "discard";
   expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(true);
 });
 
@@ -67,7 +74,7 @@ test("recordings and photos are asked about together, once", async () => {
   await record("rec");
   expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(false);
   expect(await store.listRecordings()).toHaveLength(1);
-  answer = "Discard and sign out";
+  answer = "discard";
   expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(true);
   expect(alerts.map((alert) => alert.title)).toEqual([
     "Recordings and photos haven't been uploaded",
@@ -80,12 +87,13 @@ test("recordings alone keep their question", async () => {
   await record("rec");
   expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(false);
   expect(alerts.map((alert) => alert.title)).toEqual(["Recordings are still uploading"]);
+  expect(stays).toEqual(["Wait for upload"]);
 });
 
 test("photos that can't be counted are asked about too", async () => {
   photos = -1;
   expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(false);
-  answer = "Discard and sign out";
+  answer = "discard";
   expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(true);
   await record("rec");
   expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(true);

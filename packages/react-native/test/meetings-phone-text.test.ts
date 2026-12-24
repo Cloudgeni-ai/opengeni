@@ -98,6 +98,10 @@ describe("phone recorder wording", () => {
     expect(
       phoneRecorderErrorText(msg, { code: "capture_failed", message: "boom" } as never),
     ).toEqual({ title: "Recording stopped", body: "boom" });
+    // It ended by itself after recording something.
+    expect(
+      phoneRecorderErrorText(msg, { code: "capture_failed", message: "boom" }, true, true).body,
+    ).toBe("This device couldn't go on recording. What was recorded before that is kept.");
   });
 
   test("the live preview's status and cost", () => {

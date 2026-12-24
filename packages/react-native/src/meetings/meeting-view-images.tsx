@@ -135,7 +135,7 @@ export function MeetingImageRow({
       </View>
       <Pressable
         accessibilityRole={onOpen ? "imagebutton" : "image"}
-        accessibilityLabel={label}
+        accessibilityLabel={failed ? `${label}. ${msg("native.presentation.uploadFailed")}` : label}
         accessibilityState={{ busy: uploading }}
         disabled={!onOpen}
         onPress={onOpen ?? undefined}
@@ -184,10 +184,12 @@ export function MeetingImageRow({
         <View style={{ flexDirection: "row", gap: 8 }}>
           <Button
             label={msg("native.timeline.messages.retry")}
+            accessibilityLabel={`${msg("native.timeline.messages.retry")}: ${label}`}
             onPress={() => onRetry(failed.imageId)}
           />
           <Button
             label={msg("native.presentation.remove")}
+            accessibilityLabel={`${msg("native.presentation.remove")}: ${label}`}
             variant="ghost"
             onPress={() => askToRemove(failed.imageId)}
           />

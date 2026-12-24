@@ -361,9 +361,90 @@ describe("a recording this device can't save", () => {
     await tick();
     expect(discarded).toHaveLength(1);
   });
+
+  for (const when of ["while", "after"] as const) {
+    test(`a stop ${when} it ends returns the upload of what was saved`, async () => {
+      const { uploader } = fakeUploader({
+        addChunk: async () => {
+          throw new Error("The storage is full");
+        },
+      });
+      const recorder = recorderWith(uploader);
+      await recorder.start();
+      const recordingId = recorder.snapshot.recordingId!;
+      FakeMediaRecorder.instances[0]!.slice();
+      await tick(when === "while" ? 1 : 40);
+      expect(recorder.snapshot.state).toBe(when === "while" ? "stopping" : "failed");
+      expect(await recorder.stop()).toMatchObject({ recordingId, failed: null });
+      expect(recorder.snapshot).toMatchObject({
+        state: "failed",
+        error: { code: "capture_failed" },
+      });
+    });
+  }
+});
+
+describe("a discard the server doesn't answer", () => {
+  const offline = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+
+  test("while stopping says so and leaves the recorder ready for the next one", async () => {
+    let uploaded!: () => void;
+    const slow = new Promise<void>((done) => (uploaded = done));
+    const { uploader } = fakeUploader({
+      discard: offline,
+      finish: async (recordingId: string) => {
+        await slow;
+        return { recordingId, failed: null } as unknown as RecordingUploadStatus;
+      },
+    });
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    const stopping = recorder.stop();
+    await tick(40);
+    await expect(recorder.discard()).rejects.toThrow("Failed to fetch");
+    uploaded();
+    await stopping;
+    expect(recorder.snapshot.state).toBe("stopped");
+    await recorder.start();
+    expect(recorder.snapshot.state).toBe("recording");
+    await recorder.stop();
+  });
+
+  test("while starting leaves nothing recording", async () => {
+    let stored!: () => void;
+    const slow = new Promise<void>((done) => (stored = done));
+    const { uploader } = fakeUploader({ begin: () => slow, discard: offline });
+    const recorder = recorderWith(uploader);
+    const starting = recorder.start();
+    await tick();
+    await expect(recorder.discard()).rejects.toThrow("Failed to fetch");
+    stored();
+    await starting;
+    expect(recorder.snapshot).toMatchObject({ state: "idle", recordingId: null });
+    expect(opened[0]!.stopped).toBe(true);
+  });
 });
 
 describe("a recorder used again", () => {
+  test("a slow discard leaves the next recording alone", async () => {
+    let deleted!: () => void;
+    const slow = new Promise<void>((done) => (deleted = done));
+    const { uploader } = fakeUploader({ discard: () => slow });
+    const recorder = recorderWith(uploader);
+    await recorder.start();
+    await recorder.stop();
+    const discarding = recorder.discard();
+    await recorder.start();
+    const recordingId = recorder.snapshot.recordingId!;
+    deleted();
+    await discarding;
+    expect(recorder.snapshot).toMatchObject({ state: "recording", recordingId });
+    expect(await recorder.stop()).toMatchObject({ recordingId });
+    expect(opened[1]!.stopped).toBe(true);
+  });
+
   test("an old stop leaves the next recording alone", async () => {
     shortenWaits();
     const { uploader } = fakeUploader();

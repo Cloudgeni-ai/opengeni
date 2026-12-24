@@ -180,7 +180,12 @@ export function RecorderErrorNote({
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const error = recorder.error
-    ? phoneRecorderErrorText(msg, recorder.error, showTranscriptionModels)
+    ? phoneRecorderErrorText(
+        msg,
+        recorder.error,
+        showTranscriptionModels,
+        Boolean(recorder.recordingId),
+      )
     : null;
   if (!error) return null;
   return (

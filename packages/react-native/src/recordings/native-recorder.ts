@@ -159,6 +159,9 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
   // Between native.start() and the stop, discard or failure that ends it.
   let capturing = false;
   let ending: Promise<void> | null = null;
+  // Raised by each start and discard, so what an earlier recording still waits
+  // on leaves a later one alone.
+  let attempt = 0;
   // Chunks already handed to the uploader, so the final one is saved once
   // whether its event or stop()'s result arrives first.
   const seen = new Set<number>();
@@ -188,15 +191,20 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
    * later recording. What was captured stays saved for recovery.
    */
   const captureFailed = (text: string) => {
-    fail("capture_failed", text);
-    if (!capturing) return;
+    if (!capturing) {
+      fail("capture_failed", text);
+      return;
+    }
     capturing = false;
+    let ended!: () => void;
+    ending = new Promise((done) => (ended = done));
+    fail("capture_failed", text);
     const recordingId = snapshot.recordingId;
     // At once: by the time the last chunk is saved, the feed may be the next recording's.
     native.setLivePcm?.(false);
     // It waits on the server, so discarding or starting again doesn't wait on it.
     void live?.close().catch(() => undefined);
-    ending = (async () => {
+    void (async () => {
       try {
         const last = await native.stop();
         if (last && last.recordingId === recordingId) record(last);
@@ -205,8 +213,20 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       }
       await writes;
       stopListening();
+      ended();
     })();
   };
+
+  const emitIdle = () =>
+    emit({
+      state: "idle",
+      recordingId: null,
+      pauseReason: null,
+      elapsedMilliseconds: 0,
+      tracks: [],
+      upload: null,
+      live: null,
+    });
 
   /** Stream the microphone to the live transcript. Recording never waits on it. */
   const startLive = (recordingId: string) => {
@@ -270,6 +290,7 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         fail("unsupported", "Phones record the microphone; there is nothing else to record.");
         return;
       }
+      attempt += 1;
       emit({
         state: "starting",
         // Discarding while this one starts must not reach the previous recording.
@@ -329,6 +350,7 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         });
       } catch (error) {
         await uploader.discard(recordingId).catch(() => undefined);
+        emit({ recordingId: null });
         fail("capture_failed", message(error));
         return;
       }
@@ -374,6 +396,7 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       } catch (error) {
         release();
         await uploader.discard(recordingId).catch(() => undefined);
+        emit({ recordingId: null });
         fail("microphone_unavailable", message(error) || "No microphone could be opened.");
         return;
       }
@@ -414,6 +437,13 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
 
     async stop(stopOptions = {}) {
       const recordingId = snapshot.recordingId;
+      const stopped = attempt;
+      if (recordingId && ending && snapshot.state === "failed") {
+        // It ended by itself; the caller still gets what was saved.
+        await ending;
+        if (stopped !== attempt) return null;
+        return await uploader.finish(recordingId, stopOptions);
+      }
       if (!recordingId || (snapshot.state !== "recording" && snapshot.state !== "paused")) {
         return snapshot.upload;
       }
@@ -426,6 +456,8 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         // What was written is kept; recovery saves a chunk the stop could not finish.
       }
       await writes;
+      // Discarded meanwhile, which already closed it.
+      if (stopped !== attempt) return null;
       release();
       // The live transcript finishes its last words while the upload completes.
       const liveClosed = live?.close();
@@ -434,11 +466,14 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
         status = await uploader.finish(recordingId, { ...stopOptions, endedAt: new Date() });
       } catch (error) {
         // The audio stays saved for recovery; the recorder must not stay "stopping".
-        if (stopOptions.signal?.aborted) emit({ state: "stopped", pauseReason: null });
-        else fail("upload_failed", message(error));
+        if (stopped === attempt) {
+          if (stopOptions.signal?.aborted) emit({ state: "stopped", pauseReason: null });
+          else fail("upload_failed", message(error));
+        }
         throw error;
       }
       await liveClosed?.catch(() => undefined);
+      if (stopped !== attempt) return status;
       emit({
         state: status.failed ? "failed" : "stopped",
         pauseReason: null,
@@ -451,7 +486,8 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
     },
 
     async discard() {
-      const recordingId = snapshot.recordingId;
+      const { recordingId, state } = snapshot;
+      const discarded = ++attempt;
       capturing = false;
       release();
       live?.abort();
@@ -465,16 +501,18 @@ export function createNativeRecorder(options: NativeRecorderOptions): Recorder {
       if ((active && active === recordingId) || (!active && !ended))
         await native.cancel().catch(() => undefined);
       await writes;
-      if (recordingId) await uploader.discard(recordingId);
-      emit({
-        state: "idle",
-        recordingId: null,
-        pauseReason: null,
-        elapsedMilliseconds: 0,
-        tracks: [],
-        upload: null,
-        live: null,
-      });
+      try {
+        if (recordingId) await uploader.discard(recordingId);
+      } catch (error) {
+        // Nothing records any more, so the recorder must not stay busy.
+        if (discarded === attempt) {
+          if (state === "starting") emitIdle();
+          else if (state !== "failed") emit({ state: "stopped", pauseReason: null });
+        }
+        throw error;
+      }
+      // A recording started meanwhile goes on.
+      if (discarded === attempt) emitIdle();
     },
 
     async rename(title: string) {

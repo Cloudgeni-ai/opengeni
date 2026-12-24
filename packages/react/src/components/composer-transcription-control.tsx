@@ -103,6 +103,8 @@ export type ComposerTranscriptionMessages = {
   errorNoSound: string;
   /** The microphone worked, but no words were heard in what it recorded. */
   errorNoSpeech: string;
+  /** Recording ended by itself; what was heard before that is inserted. */
+  errorCutShort: string;
   /** While recording: the microphone sends no sound at all. */
   microphoneSilent: string;
   errorUnknown: string;
@@ -147,6 +149,7 @@ const defaultMessages = (t: OpenGeniText): ComposerTranscriptionMessages => ({
   errorHandoffUncertain: t("composerTranscriptionControl.transcriptSavedCheckYourDraft"),
   errorNoSound: t("composerTranscriptionControl.noSoundFromMicrophone"),
   errorNoSpeech: t("composerTranscriptionControl.noSpeechHeard"),
+  errorCutShort: t("composerTranscriptionControl.recordingCutShort"),
   microphoneSilent: t("composerTranscriptionControl.microphoneSendsNoSound"),
   errorUnknown: t("composerTranscriptionControl.voiceInputCouldNotStart"),
 });
@@ -825,6 +828,8 @@ function transcriptionErrorMessage(code: string, messages: ComposerTranscription
       return messages.errorNoSound;
     case "no_speech":
       return messages.errorNoSpeech;
+    case "recording_cut_short":
+      return messages.errorCutShort;
     case "unknown":
       return messages.errorUnknown;
     default:

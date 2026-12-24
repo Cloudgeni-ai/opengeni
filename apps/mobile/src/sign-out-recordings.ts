@@ -45,7 +45,10 @@ function question({ recordings, photos }: Unsent): [title: string, message: stri
   ];
 }
 
-/** The question, as the system alert: wait for the upload, or discard and sign out. */
+/**
+ * The question, as the system alert: stay signed in, or discard and sign out.
+ * Waiting is only promised for recordings: the server may have refused a photo.
+ */
 export function askAboutUnsent(unsent: Unsent): Promise<SignOutRecordingsChoice> {
   return new Promise((resolve) => {
     const [title, message] = question(unsent);
@@ -53,7 +56,11 @@ export function askAboutUnsent(unsent: Unsent): Promise<SignOutRecordingsChoice>
       title,
       message,
       [
-        { text: "Wait for upload", style: "cancel", onPress: () => resolve("wait") },
+        {
+          text: unsent.photos === 0 ? "Wait for upload" : "Stay signed in",
+          style: "cancel",
+          onPress: () => resolve("wait"),
+        },
         {
           text: "Discard and sign out",
           style: "destructive",

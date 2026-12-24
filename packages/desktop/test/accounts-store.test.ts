@@ -571,6 +571,21 @@ describe("signing out while the list can't be saved", () => {
     expect(credentials()).toEqual([`${back.id}.bin`]);
   });
 
+  test("a later sign-in made in an older version is kept", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    mkdirSync(join(blocker(), "in-the-way"), { recursive: true });
+    store.remove(bob.id);
+    rmSync(blocker(), { recursive: true });
+    const credential = join(directory, "credentials", `${bob.id}.bin`);
+    // Older versions still list the account, use its id again and don't know the note.
+    writeFileSync(credential, "a later sign-in");
+
+    expect(ids(open())).toEqual([ann.id, bob.id]);
+    expect(credentials()).toEqual([`${ann.id}.bin`, `${bob.id}.bin`].sort());
+  });
+
   test("an account that only lost its credential is still listed, to sign in again", () => {
     const ann = signIn(open(), "ann");
     const credential = join(directory, "credentials", `${ann.id}.bin`);

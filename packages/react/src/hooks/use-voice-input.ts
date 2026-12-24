@@ -284,6 +284,8 @@ type Dictation = {
   stoppedAtMs?: number;
   /** The microphone sent no sound at all up to Stop. */
   noSound?: boolean;
+  /** The recorder ended by itself, so some of what was said may be missing. */
+  cutShort?: boolean;
 };
 
 async function reportDictationTimings(
@@ -354,6 +356,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const generationRef = useRef(0);
   const dictationRef = useRef<Dictation | null>(null);
   const recorderRef = useRef<Recorder | null>(null);
+  /** The recorder whose dictation is already being finished. */
+  const finishingRef = useRef<Recorder | null>(null);
   const oneShotRef = useRef<OneShotCapture | null>(null);
   /** The language the in-memory dictation was started in. */
   const oneShotLanguage = useRef<string | null>(null);
@@ -650,6 +654,11 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
         });
       }
       settleIdle();
+      if (insert && dictation.cutShort) {
+        setStatus("error");
+        setError("recording_cut_short");
+        return;
+      }
       if (insert && !heard && dictation.stoppedAtMs !== undefined) {
         // Said plainly rather than nothing happening: the microphone sent no
         // sound, or it did and no words were in it.
@@ -813,6 +822,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       }
       const recorder = recorderRef.current;
       if (!recorder) return;
+      finishingRef.current = recorder;
       const id = recorder.snapshot.recordingId;
       const elapsed = recorder.snapshot.elapsedMilliseconds;
       setStatus(autoInsert ? "saving" : "recovered");
@@ -825,11 +835,16 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       } catch {
         upload = null;
       }
+      const cutShort = recorder.snapshot.error?.code === "capture_failed";
       recorderRef.current = null;
       const audio = id ? takeCopy(audioCopies.current, id) : null;
       if (generation !== generationRef.current || !id) return;
       if (!upload || upload.discarded) {
         settleIdle();
+        if (cutShort) {
+          setStatus("error");
+          setError("recording_cut_short");
+        }
         return;
       }
       if (audio && latest.current.onAudio && !upload.failed) {
@@ -855,7 +870,11 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       const versionId = uploader().finalized.get(id)?.transcript.id ?? null;
       if (dictation.autoInsert) setStatus("transcribing");
       else hold(dictation, "recovered");
-      await watch({ ...dictation, stoppedAtMs, noSound: silentAtStop }, versionId, generation);
+      await watch(
+        { ...dictation, stoppedAtMs, noSound: silentAtStop, ...(cutShort ? { cutShort } : {}) },
+        versionId,
+        generation,
+      );
     },
     [finishOneShot, giveAudio, hold, settleIdle, uploader, watch],
   );
@@ -966,6 +985,16 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
         if (snapshot.state === "recording" && statusRef.current === "recording" && microphone) {
           setStream(recorder.inputStream?.(microphone.trackNumber) ?? null);
         }
+        // The recorder ended by itself: what it saved is used as if stopped here.
+        if (
+          (snapshot.state === "stopping" || snapshot.state === "failed") &&
+          snapshot.error &&
+          statusRef.current === "recording" &&
+          finishingRef.current !== recorder
+        ) {
+          void finishCapture(true);
+          return;
+        }
         // The server refused the dictation (voice input turned off, no credits).
         if (snapshot.state === "recording" && snapshot.upload?.failed) {
           const code = voiceInputCode(snapshot.upload.failed.code);
@@ -999,7 +1028,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     };
     beginCapture(recorder.inputStream?.(0) ?? null, snapshot.recordingId);
     return true;
-  }, [beginCapture, settleIdle, transport, uploader]);
+  }, [beginCapture, finishCapture, settleIdle, transport, uploader]);
 
   const discard = useCallback(async (): Promise<void> => {
     const generation = ++generationRef.current;

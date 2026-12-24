@@ -181,6 +181,8 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     timeslice > 0 ? RECORDER_STOP_WAIT_MILLISECONDS : RECORDER_STOP_WAIT_WHOLE_MILLISECONDS;
   /** Goes up with every start and discard, so a start that was discarded meanwhile gives up. */
   let attempt = 0;
+  // Set while, and after, a recording this device couldn't save ends by itself.
+  let selfEnding: Promise<"saved" | "slow" | "discarded"> | null = null;
   const elapsed = () => Math.max(0, (pausedAt ?? performance.now()) - startedAt - pausedTotal);
   const onHidden = () => {
     if (globalThis.document?.visibilityState === "hidden") {
@@ -654,15 +656,27 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     if (snapshot.state === "stopping") emit({ error });
     if (!recording(recordingId)) return;
     const stoppedAtMs = performance.now();
+    let ended!: (result: "saved" | "slow" | "discarded") => void;
+    selfEnding = new Promise((done) => (ended = done));
     emit({ state: "stopping", elapsedMilliseconds: elapsed(), error });
     void endCapture(recordingId, stoppedAtMs).then(({ result }) => {
-      if (result === "discarded") return;
       if (result === "saved") {
         void uploader.finish(recordingId, { stoppedAtMs }).catch(() => undefined);
       }
-      emit({ state: "failed", error });
+      if (result !== "discarded") emit({ state: "failed", error });
+      ended(result);
     });
   };
+
+  const emitIdle = () =>
+    emit({
+      state: "idle",
+      recordingId: null,
+      elapsedMilliseconds: 0,
+      tracks: [],
+      upload: null,
+      live: null,
+    });
 
   return {
     get snapshot() {
@@ -693,6 +707,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
         live: null,
       });
       const started = ++attempt;
+      selfEnding = null;
       let streams: Awaited<ReturnType<typeof openStreams>>;
       try {
         streams = await openStreams();
@@ -872,6 +887,19 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
 
     async stop(stopOptions = {}) {
       const recordingId = snapshot.recordingId;
+      if (
+        recordingId &&
+        selfEnding &&
+        (snapshot.state === "stopping" || snapshot.state === "failed")
+      ) {
+        // It ends by itself; the caller still gets what was saved.
+        const stopped = attempt;
+        const result = await selfEnding;
+        if (stopped !== attempt) return null;
+        return result === "saved"
+          ? await uploader.finish(recordingId, stopOptions)
+          : snapshot.upload;
+      }
       if (!recordingId || (snapshot.state !== "recording" && snapshot.state !== "paused")) {
         return snapshot.upload;
       }
@@ -918,8 +946,9 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     },
 
     async discard() {
-      const recordingId = snapshot.recordingId;
-      attempt += 1;
+      const { recordingId, state } = snapshot;
+      const discarded = ++attempt;
+      selfEnding = null;
       for (const capture of captures) {
         capture.recorder.ondataavailable = null;
         if (capture.recorder.state !== "inactive") capture.recorder.stop();
@@ -928,15 +957,18 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       cleanupMedia();
       lock?.release();
       lock = null;
-      if (recordingId) await uploader.discard(recordingId);
-      emit({
-        state: "idle",
-        recordingId: null,
-        elapsedMilliseconds: 0,
-        tracks: [],
-        upload: null,
-        live: null,
-      });
+      try {
+        if (recordingId) await uploader.discard(recordingId);
+      } catch (error) {
+        // Nothing records any more, so the recorder must not stay busy.
+        if (discarded === attempt) {
+          if (state === "starting") emitIdle();
+          else if (state !== "failed") emit({ state: "stopped" });
+        }
+        throw error;
+      }
+      // A recording started meanwhile goes on.
+      if (discarded === attempt) emitIdle();
     },
 
     async rename(title: string) {

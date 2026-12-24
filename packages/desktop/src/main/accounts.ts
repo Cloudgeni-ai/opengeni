@@ -390,13 +390,28 @@ export class AccountStore {
     }
   }
 
-  /** Removed while the list couldn't be saved (see `remove`). */
+  /**
+   * Removed while the list couldn't be saved (see `remove`). A credential next
+   * to the note is a later sign-in, made in an older version that doesn't know
+   * the note: the account is back.
+   */
   private wasRemoved(id: string): boolean {
     try {
-      return existsSync(this.removedPath(id));
+      if (!existsSync(this.removedPath(id))) return false;
     } catch {
       return false;
     }
+    try {
+      if (statSync(this.tokenPath(id)).size === 0) return true;
+    } catch {
+      return true;
+    }
+    try {
+      rmSync(this.removedPath(id), { force: true });
+    } catch {
+      // Ignored as long as the credential is there.
+    }
+    return false;
   }
 
   /**

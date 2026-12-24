@@ -152,6 +152,32 @@ describe("useVoiceInput: dictations as recordings", () => {
     await hook.unmount();
   });
 
+  test("a dictation the device can't go on saving ends, and says some may be missing", async () => {
+    for (const nothingSaved of [false, true]) {
+      const server = new FakeServer();
+      const { platform, recorders } = fakePlatform(server);
+      const { hook, draft } = await renderDurable(server, platform);
+      await act(async () => {
+        await hook.result.current.start();
+      });
+      await act(async () => {
+        recorders[0]!.cutShort(nothingSaved);
+        await settle();
+      });
+      await waitFor(() => hook.result.current.status === "error");
+      expect(hook.result.current.status).toBe("error");
+      expect(hook.result.current.error).toBe("recording_cut_short");
+      expect(recorders[0]!.stopped).toBe(true);
+      expect(draft.value).toBe(nothingSaved ? "" : "hello voice");
+      await act(async () => {
+        expect(await hook.result.current.start()).toBe(true);
+      });
+      expect(hook.result.current.status).toBe("recording");
+      expect(hook.result.current.error).toBeNull();
+      await hook.unmount();
+    }
+  });
+
   test("waits for a dictation the server is still hearing", async () => {
     const server = new FakeServer();
     const timings = mock(

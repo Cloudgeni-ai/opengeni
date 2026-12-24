@@ -3126,6 +3126,15 @@ describe("Live transcript", () => {
     ).toContain("The server refused the audio: Chunk index out of range.");
   });
 
+  test("a recording that ended by itself says that the earlier audio is kept", async () => {
+    const { recorderErrorText } = await import("./recorder-panel");
+    const error = { code: "capture_failed", message: "boom" } as const;
+    expect(recorderErrorText(error, "display", undefined, true, true).body).toBe(
+      "This device couldn't go on recording. What was recorded before that is kept.",
+    );
+    expect(recorderErrorText(error).body).toBe("boom");
+  });
+
   test("turns from one track read as one turn, in time order", async () => {
     const { groupLiveTurns } = await import("./live-transcript");
     const turns = groupLiveTurns([

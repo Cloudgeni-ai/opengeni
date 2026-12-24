@@ -572,6 +572,17 @@ describe("a photo taken on this phone", () => {
     await view.unmount();
   });
 
+  test("a screen reader hears that it failed, and which photo each button is for", async () => {
+    const { view } = await renderPhoto(true);
+    const labels = [...view.container.querySelectorAll("[aria-label]")].map((element) =>
+      element.getAttribute("aria-label"),
+    );
+    expect(labels).toContain("Photo at 1:00. Upload failed");
+    expect(labels).toContain("Retry: Photo at 1:00");
+    expect(labels).toContain("Remove: Photo at 1:00");
+    await view.unmount();
+  });
+
   test("a failed one can be sent again, or removed after asking", async () => {
     const { view, asked, tap, text } = await renderPhoto(true);
     expect(text()).toContain("Upload failed");
