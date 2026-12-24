@@ -229,6 +229,11 @@ test("a copy, an answer address or a sender never stands in for the recipient", 
     ["send_whatsapp", { contact: "7", text: "Hi" }],
     ["send_notification", { team: "Web", text: "Hi" }],
     ["reply_to_message", { inboxId: "agent@example.com", messageId: "1", text: "Hi" }],
+    ["reply_to_email", { email_id: "1", to: "a@example.com", body: "Hi" }],
+    ["create_message_reply", { message_id: "1", text: "Hi" }],
+    ["send_email", { user_id: "primary", template_id: "7" }],
+    ["send_email", { from: { email: "a@example.com" }, contact_id: "7" }],
+    ["send_money_request", { payer_email: "a@example.com" }],
   ] as const) {
     expect([toolName, args, reaches(toolName, args).complete]).toEqual([toolName, args, false]);
   }
@@ -255,10 +260,47 @@ test("a sending tool shows every field that isn't known to name nobody", () => {
     ["/chat_id", "42"],
     ["/to", "a@example.com"],
   ]);
+  // A request sent to a person is a message too, and a flag can name everyone.
+  expect(shown("send_signature_request", { signers: ["a@example.com"] })).toEqual([
+    ["/signers", "a@example.com"],
+  ]);
+  expect(shown("send_friend_request", { user_id: "42" })).toEqual([["/user_id", "42"]]);
+  expect(
+    shown("send_message", { channel: "C1", notify_everyone: true, track_opens: true }).map(
+      ([path]) => path,
+    ),
+  ).toEqual(["/channel", "/notify_everyone"]);
+  expect(
+    shown("send_email", { to: "a@example.com", bcc: { account_id: "5" }, label_ids: ["VIP"] }).map(
+      ([path]) => path,
+    ),
+  ).toEqual(["/to", "/bcc/account_id", "/label_ids"]);
+});
+
+test("a cut field that may name somebody withholds Approve", () => {
+  const ids = Array.from({ length: 4 }, (_, index) => `${"x".repeat(70)}${index}`);
+  for (const key of ["list_ids", "cc_names", "also_send_to"])
+    expect([key, reaches("send_email", { to: "a@example.com", [key]: ids }).complete]).toEqual([
+      key,
+      false,
+    ]);
+  const long = "Long ".repeat(80);
+  expect(reaches("send_email", { to: "a@example.com", subject: long, body: long }).complete).toBe(
+    true,
+  );
 });
 
 test("tools that send nobody a message keep Approve", () => {
   for (const toolName of [
+    "send_http_request",
+    "create_draft_reply",
+    "draft_reply",
+    "create_reply_draft",
+    "create_draft_reply_all",
+    "update_message_reply",
+    "delete_message_reply",
+    "cancel_send_message",
+    "undo_send_email",
     "port_forward",
     "kubectl_port_forward",
     "fast_forward",

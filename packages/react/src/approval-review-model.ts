@@ -158,7 +158,7 @@ export function reviewUndecidable(
 const PERSON_SUFFIX = "(e?mails?|address(es)?|e?mailaddress(es)?|recipients?|list|ids?|userids?)?";
 /** A field naming who gets the action, whatever a tool calls it: "to", "toRecipients", "attendees". */
 const MAIN_PEOPLE_FIELD = new RegExp(
-  `^((send|e?mail)?to|(add|remove|optional|required|additional|to|e?mail)?(recipient|attendee|invitee|guest|participant)s?)${PERSON_SUFFIX}$`,
+  `^((send|e?mail)?to|(add|remove|optional|required|additional|to|e?mail)?(recipient|attendee|invitee|guest|participant|signer)s?)${PERSON_SUFFIX}$`,
 );
 /** A field naming who gets a copy or the answer. It never says who the action is for. */
 const OTHER_PEOPLE_FIELD = new RegExp(
@@ -172,6 +172,9 @@ const DELIVERY_KIND = /^(e?mail|sms|text|push|whatsapp|voice|in[ _-]?app|none)$/
 const DESTINATION_FIELD = /^(chat|room|conversation|session|user|phone|phonenumber)(id|name)?$/;
 /** What the people named are sent or invited to. */
 const SUBJECT_FIELDS = new Set(["subject", "title", "start", "end"]);
+const SENDER_FIELD =
+  "(from|sender|mailfrom|sendas|onbehalfof|account|mailbox|inbox)(id|name|user|e?mail|address|e?mailaddress)?";
+const SENDER = new RegExp(`^(${SENDER_FIELD})$`);
 /**
  * Fields of a sending tool that name nobody it reaches: its sender, its text,
  * its files and what it answers. Every other field is shown, so an unusual
@@ -179,19 +182,28 @@ const SUBJECT_FIELDS = new Set(["subject", "title", "start", "end"]);
  */
 const QUIET_FIELD = new RegExp(
   [
-    "(from|sender|mailfrom|sendas|onbehalfof|account|mailbox|inbox)(id|name|user|e?mail|address|e?mailaddress)?",
+    SENDER_FIELD,
     "usergooglee?mail",
     "(e?mail|message|text|html|plain|rich)?(message|text|body|content|html|markdown|comment)(text|html|type|format|plain)?",
-    "(attachment|file|image|label|tag|block)s?(ids?)?",
+    "(attachment|file|image|block)s?(ids?)?",
     "(message|thread|draft|inreplyto|replyto(message)?|parent)(id|ts)",
     "inreplyto|savetosentitems|unfurl(links|media)|parsemode|format|timezone",
+    "(is)?html|priority|importance|templateid|idempotencykey|track(opens|clicks)|(send|scheduled)at",
   ]
     .map((part) => `^(${part})$`)
     .join("|"),
 );
 /** What a tool can send that is no message to anyone. */
 const NOT_A_MESSAGE =
-  /^(requests?|webhooks?|inputs?|keys?|keystrokes?|commands?|events?|signals?|transactions?|query|http|undo|cancel)$/;
+  /^(webhooks?|inputs?|keys?|keystrokes?|commands?|events?|signals?|transactions?|query|http)$/;
+/** "send request", "send http request": a request to a server, unlike a signature or friend request. */
+const SERVER_REQUEST =
+  /(^| )(re)?send( (https?|api|raw|rest|rpc|graphql|web|get|post))* requests?$/;
+/** "undo send email", "cancel send message": the opposite of sending. */
+const TAKES_BACK = /(^| )(undo|cancel|stop|abort) (re)?send( |$)/;
+/** "draft reply", "create reply draft", "delete message reply": works on an answer without sending it. */
+const KEEPS_ANSWER =
+  /(^| )drafts?( |$)|(^| )(update|edit|delete|remove|save|get|list|read|search)( .*)? (reply|forward)( |$)/;
 
 type ToolReach = { sends: boolean; invites: boolean; replies: boolean; repliesToAll: boolean };
 
@@ -204,14 +216,17 @@ function toolReach(toolName: string): ToolReach {
     .filter(Boolean);
   const has = (pattern: RegExp) => words.some((word) => pattern.test(word));
   const message = has(/^(g?mail|e?mail|message|draft|invit(e|ation)|sms|dm|whatsapp)s?$/);
-  const repliesToAll = has(/^replyall$/) || /(^| )reply all( |$)/.test(words.join(" "));
-  const replies = repliesToAll || (message && has(/^reply$/));
+  const phrase = words.join(" ");
+  const send = has(/^(re)?send$/) && !TAKES_BACK.test(phrase);
+  const answers = send || has(/^and$/) || !KEEPS_ANSWER.test(phrase);
+  const repliesToAll = answers && (has(/^replyall$/) || /(^| )reply all( |$)/.test(phrase));
+  const replies = repliesToAll || (answers && message && has(/^reply$/));
   return {
     sends:
       replies ||
       has(/^sendmail$/) ||
-      (message && has(/^forward$/)) ||
-      (has(/^(re)?send$/) && (message || !has(NOT_A_MESSAGE))),
+      (answers && message && has(/^forward$/)) ||
+      (send && (message || !(has(NOT_A_MESSAGE) || SERVER_REQUEST.test(phrase)))),
     invites: has(/^(invite|event|meeting|calendar)s?$/),
     replies,
     repliesToAll,
@@ -230,7 +245,7 @@ export type ApprovalReachFact = {
 type ReviewField = ToolActionReview["fields"][number];
 const ADDRESS = /^([^@]*<[^\s@<>]+@[^\s@<>]+>|[^\s@]+@[^\s@]+\.[^\s@]+)$/;
 /** Lists of a message that never hold a recipient. */
-const HARMLESS_LIST = /^(attachment|file|image|label|tag|block)s?(ids?)?$/;
+const HARMLESS_LIST = /^(attachment|file|image|block)s?(ids?)?$/;
 
 /** A list or object the review only counts ("9 items", "3 fields"), so its content isn't known. */
 function unreadable(field: { preview: string; truncated: boolean }): boolean {
@@ -251,8 +266,20 @@ export function approvalReach(
   const { fields, toolName, moreFields } = wordedToolActionReview(review, t);
   // An app action's title already asks its whole question.
   if (toolName === APP_ACTION_TOOL_NAME) return { facts: [], complete: true };
+  const plain = (part: string) => part.toLowerCase().replace(/[^a-z]/g, "");
   const name = (field: { path: string; key?: string | undefined }) =>
-    (field.key ?? field.path.split("/").pop() ?? "").toLowerCase().replace(/[^a-z]/g, "");
+    plain(field.key ?? field.path.split("/").pop() ?? "");
+  const within = (field: ReviewField, pattern: RegExp) =>
+    field.path
+      .split("/")
+      .slice(0, -1)
+      .some((part) => pattern.test(plain(part)));
+  // "account_id" says who sends, but not inside a "bcc".
+  const quiet = (field: ReviewField) =>
+    within(field, SENDER) ||
+    (QUIET_FIELD.test(name(field)) &&
+      !within(field, MAIN_PEOPLE_FIELD) &&
+      !within(field, OTHER_PEOPLE_FIELD));
   const email = fields.some((field) => field.path.startsWith("/$email/"));
   const target = fields.some((field) => field.path.startsWith("/$target/"));
   const reach = toolReach(toolName ?? "");
@@ -265,10 +292,10 @@ export function approvalReach(
     const key = name(field);
     if (field.booleanValue !== undefined || field.path.startsWith("/$target/")) return false;
     if (MAIN_PEOPLE_FIELD.test(key) || OTHER_PEOPLE_FIELD.test(key)) return true;
-    if (!sends && !reach.invites) return false;
+    if ((!sends && !reach.invites) || within(field, SENDER)) return false;
     return (
       EMAIL_FIELD.test(key) ||
-      (!QUIET_FIELD.test(key) &&
+      (!quiet(field) &&
         !SUBJECT_FIELDS.has(key) &&
         !DESTINATION_FIELD.test(key) &&
         field.preview.includes("@") &&
@@ -283,7 +310,7 @@ export function approvalReach(
       DESTINATION_FIELD.test(name(field)) &&
       !empty(field) &&
       // "me" and an account's own address say who sends it.
-      !/^me$|@/i.test(field.preview.trim()));
+      !/^(me|primary|default)$|@/i.test(field.preview.trim()));
   const channel = fields.some(isChannel);
   const people = fields.some((field) => namesPeople(field) && !empty(field));
   let complete = true;
@@ -307,19 +334,25 @@ export function approvalReach(
         field.count !== undefined && field.count !== listed.length ? [field.preview] : listed;
       return values.length > 0 ? [{ ...text, values, people: true }] : [];
     }
-    if (isDestination(field) || (people && SUBJECT_FIELDS.has(key))) return [text];
+    if (isDestination(field)) {
+      if (field.truncated) complete = false;
+      return [text];
+    }
+    if (people && SUBJECT_FIELDS.has(key)) return [text];
     if (channel && !people && (key === "message" || key === "text")) return [text];
     if (!sends || empty(field)) return [];
     if (field.booleanValue !== undefined) {
       // "Reply all" reaches people the call doesn't name.
       if (field.booleanValue && /all$/.test(key)) complete = false;
-      return field.booleanValue && /^(b?cc|copy|reply)/.test(key) ? [text] : [];
+      // "Notify everyone" does say who gets it.
+      return field.booleanValue && !quiet(field) ? [text] : [];
     }
-    if (QUIET_FIELD.test(key)) {
+    if (quiet(field)) {
       if (unreadable(field) && !HARMLESS_LIST.test(key)) complete = false;
       return [];
     }
-    if (unreadable(field) || (field.truncated && field.preview.includes("@"))) complete = false;
+    // A cut subject still hides nobody; any other cut field may.
+    if (field.truncated && !SUBJECT_FIELDS.has(key)) complete = false;
     return [text];
   });
   // Any call but a prepared email, which lists its recipients first, may name
@@ -335,7 +368,7 @@ export function approvalReach(
     );
     if (!main && !destination) complete = false;
     // A reply also goes to whoever wrote the message, which only its ID says.
-    const answers = fields.some((field) => /^(message|thread)id$/.test(name(field)));
+    const answers = fields.some((field) => /^(message|thread|e?mail)id$/.test(name(field)));
     if (reach.repliesToAll || (reach.replies && answers && !destination)) complete = false;
   }
   return { facts, complete };
