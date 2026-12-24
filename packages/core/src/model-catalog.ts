@@ -50,6 +50,7 @@ import {
   type Settings,
 } from "@opengeni/config";
 import {
+  directModelConnectionSpec,
   evaluateWorkspaceModelPolicy,
   type ModelAvailabilityV1,
   type ModelCredentialReadinessV1,
@@ -713,13 +714,28 @@ export async function resolveWorkspaceCatalogSettings(
     },
     claudeConnections,
     workspaceClaudeConnections,
-    directConnections,
+    directConnections: directConnections.flatMap(directCatalogConnection),
   };
   const settings = workspaceCatalogs.derive(resolved.settings, overlay, () =>
     withWorkspaceCatalogOverlay(resolved.settings, overlay),
   );
   return { ...resolved, settings: { ...settings } };
 }
+
+/**
+ * What the catalog takes from a connection, and nothing from one that isn't a
+ * model key: each use of a connection is recorded on its row, and would
+ * otherwise count as a changed catalog.
+ */
+function directCatalogConnection(
+  connection: DirectCatalogConnection,
+): WorkspaceCatalogOverlay["directConnections"] {
+  if (!directModelConnectionSpec(connection)) return [];
+  const { id, version, subjectId, kind, status, providerDomain, metadata, listPrice } = connection;
+  return [{ id, version, subjectId, kind, status, providerDomain, metadata, listPrice }];
+}
+
+type DirectCatalogConnection = Parameters<typeof withDirectModelProviders>[1][number];
 
 /** Everything a workspace and its organization add to the deployment catalog. */
 type WorkspaceCatalogOverlay = {
@@ -733,7 +749,7 @@ type WorkspaceCatalogOverlay = {
   organizationDirect: Parameters<typeof withOrganizationDirectCatalogProviders>[1];
   claudeConnections: ClaudeConnectionCatalog;
   workspaceClaudeConnections: ClaudeConnectionCatalog;
-  directConnections: Parameters<typeof withDirectModelProviders>[1];
+  directConnections: Omit<DirectCatalogConnection, "apiKey">[];
 };
 
 /** Depends on its arguments alone, so equal arguments give equal settings. */

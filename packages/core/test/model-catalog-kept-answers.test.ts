@@ -51,6 +51,69 @@ function inputs(customModels: readonly string[]): CatalogInputs {
   } as unknown as CatalogInputs;
 }
 
+const directConnection = {
+  id: "33333333-3333-4333-8333-333333333333",
+  version: 1,
+  subjectId: null as string | null,
+  kind: "api_key",
+  status: "active",
+  providerDomain: "api.openai.com",
+  metadata: {
+    credentialRole: "direct_openai",
+    directModelProvider: { provider: "openai", model: "gpt-direct" },
+  } as Record<string, unknown>,
+  listPrice: null as unknown,
+  lastUsedAt: new Date(0),
+  updatedAt: new Date(0),
+};
+const chatConnection = {
+  ...directConnection,
+  id: "44444444-4444-4444-8444-444444444444",
+  providerDomain: "slack.com",
+  metadata: {},
+};
+const compatibleEndpoint = {
+  id: "55555555-5555-4555-8555-555555555555",
+  baseUrl: "https://models.example.com/v1",
+  api: "chat",
+  label: null,
+  models: [{ upstreamModelId: "served", label: null }],
+};
+
+/** One model of every kind the overlay knows, with one of them changed. */
+function everyKind(change: { at?: string; model?: string; connection?: object } = {}) {
+  const models = (at: string) => {
+    const upstreamModelId = change.at === at ? change.model! : "claude-opus-5-5";
+    return [{ id: at, upstreamModelId, label: null, definition: null }];
+  };
+  const connection = { ...directConnection, ...change.connection };
+  return {
+    workspaceConnections: [connection, chatConnection],
+    workspaceCustomModels: {
+      vercel_gateway: models("workspace-gateway/"),
+      openrouter: models("workspace-openrouter/"),
+      opper: models("workspace-opper/"),
+      anthropic: models("workspace-anthropic/"),
+      claude_subscription: models("workspace-claude-subscription/"),
+    },
+    organizationProviders: {
+      vercel_gateway: { models: models("organization-gateway/") },
+      openrouter: { models: models("organization-openrouter/") },
+      opper: { models: models("organization-opper/") },
+      openai: { models: models("organization-openai/") },
+      azure_openai: {
+        endpoint: "https://fixture.openai.azure.com",
+        models: models("organization-azure-openai/"),
+      },
+      anthropic: { models: models("organization-anthropic/") },
+      claude_subscription: { models: models("organization-claude-subscription/") },
+    },
+    organizationCompatibleEndpoints: [
+      { ...compatibleEndpoint, models: [{ ...models("compatible")[0], reasoning: null }] },
+    ],
+  } as unknown as CatalogInputs;
+}
+
 const modelIds = (resolved: ResolvedCatalogSettings) =>
   config.configuredModels(resolved.settings).map((model) => model.id);
 
@@ -150,6 +213,136 @@ describe("kept model catalog answers", () => {
     await expect(resolveCatalogSettings(db, env)).rejects.toThrow("singleton row is missing");
     row = good;
     expect((await resolveCatalogSettings(db, env)).modelNotes).toEqual({ "gpt-5.6-luna": "first" });
+  });
+
+  describe("every part of a workspace's catalog", () => {
+    const env = () =>
+      testSettings({ modelCatalogSource: "database", claudeSubscriptionEnabled: true });
+    /** The answer to the changed rows, asked right after the unchanged ones. */
+    async function answers(catalogInputs: CatalogInputs) {
+      const settings = env();
+      const before = await resolveWorkspaceCatalogSettings(db, settings, {
+        ...workspace,
+        catalogInputs: everyKind(),
+      });
+      const input = { ...workspace, catalogInputs };
+      const after = await resolveWorkspaceCatalogSettings(db, settings, input);
+      const keeping = spyOn(SettingsDerivation.prototype, "derive").mockImplementation(
+        (_settings, _rows, compute) => compute(),
+      );
+      const fresh = await resolveWorkspaceCatalogSettings(db, settings, input);
+      keeping.mockRestore();
+      expect(after).toEqual(fresh);
+      return { before, after };
+    }
+
+    test("lists each kind under its own name", async () => {
+      const { before } = await answers(everyKind());
+      const listed = modelIds(before).filter((id) => /^(workspace|organization)-|claude/.test(id));
+      expect(listed.sort()).toMatchInlineSnapshot(`
+        [
+          "organization-anthropic/claude-opus-5-5",
+          "organization-azure-openai/claude-opus-5-5",
+          "organization-claude-subscription/claude-opus-5-5",
+          "organization-compatible-55555555-5555-4555-8555-555555555555/claude-opus-5-5",
+          "organization-gateway/claude-opus-5-5",
+          "organization-openai/claude-opus-5-5",
+          "organization-openrouter/claude-opus-5-5",
+          "organization-opper/claude-opus-5-5",
+          "workspace-anthropic/claude-opus-5-5",
+          "workspace-claude-subscription/claude-opus-5-5",
+          "workspace-gateway/claude-opus-5-5",
+          "workspace-openai-33333333-3333-4333-8333-333333333333/1/gpt-direct",
+          "workspace-openrouter/claude-opus-5-5",
+          "workspace-opper/claude-opus-5-5",
+        ]
+      `);
+    });
+
+    test.each([
+      "compatible",
+      "workspace-gateway/",
+      "workspace-openrouter/",
+      "workspace-opper/",
+      "workspace-anthropic/",
+      "workspace-claude-subscription/",
+      "organization-gateway/",
+      "organization-openrouter/",
+      "organization-opper/",
+      "organization-openai/",
+      "organization-azure-openai/",
+      "organization-anthropic/",
+      "organization-claude-subscription/",
+    ])("a changed model of %s changes the answer", async (at) => {
+      const { before, after } = await answers(everyKind({ at, model: "claude-changed" }));
+      const added = modelIds(after).filter((id) => !modelIds(before).includes(id));
+      expect(added).toHaveLength(1);
+      expect(added[0]).toEndWith("claude-changed");
+    });
+
+    test.each([
+      ["id", { id: "66666666-6666-4666-8666-666666666666" }],
+      ["version", { version: 2 }],
+      ["owner", { subjectId: "user:someone" }],
+      ["kind", { kind: "oauth" }],
+      ["status", { status: "revoked" }],
+      ["domain", { providerDomain: "other.example.com" }],
+      [
+        "model",
+        {
+          metadata: {
+            ...directConnection.metadata,
+            directModelProvider: { provider: "openai", model: "gpt-other" },
+          },
+        },
+      ],
+      ["price", { listPrice: { basis: "model", modelId: "gpt-5.6-luna" } }],
+    ])("a workspace model key with another %s changes the answer", async (_field, connection) => {
+      const { before, after } = await answers(everyKind({ connection }));
+      expect(after.settings.modelProvidersJson).not.toBe(before.settings.modelProvidersJson);
+    });
+
+    test("using a connection keeps the answer", async () => {
+      const settings = env();
+      const resolve = async (usedAt: Date) => {
+        const catalogInputs = everyKind({ connection: { lastUsedAt: usedAt, updatedAt: usedAt } });
+        const chat = { ...chatConnection, lastUsedAt: usedAt, updatedAt: usedAt };
+        catalogInputs.workspaceConnections[1] = chat as never;
+        return await resolveWorkspaceCatalogSettings(db, settings, { ...workspace, catalogInputs });
+      };
+      const first = await resolve(new Date(1));
+      overlaid.mockClear();
+      expect(await resolve(new Date(2))).toEqual(first);
+      expect(overlaid).not.toHaveBeenCalled();
+    });
+  });
+
+  test("a model Bedrock no longer offers is refused on the next read", async () => {
+    const offered = { upstreamModelId: "eu.anthropic.claude-opus-5-5" };
+    const note = { [`bedrock/${offered.upstreamModelId}`]: "offered" };
+    const env = testSettings({
+      modelCatalogSource: "code",
+      bedrockRegion: "eu-west-1",
+      modelNotesJson: JSON.stringify(note),
+    });
+    config.setBedrockDiscoveredModels([offered]);
+    try {
+      expect((await resolveCatalogSettings(db, env)).modelNotes).toEqual(note);
+      config.setBedrockDiscoveredModels([]);
+      await expect(resolveCatalogSettings(db, env)).rejects.toThrow("unknown catalog model");
+      config.setBedrockDiscoveredModels([offered]);
+      expect((await resolveCatalogSettings(db, env)).modelNotes).toEqual(note);
+    } finally {
+      config.setBedrockDiscoveredModels([]);
+    }
+  });
+
+  test("settings the catalog can't run with are refused from either source", async () => {
+    for (const modelCatalogSource of ["database", "code"] as const) {
+      const env = testSettings({ modelCatalogSource, opperApiKey: "op-mak-management" });
+      await expect(resolveCatalogSettings(db, env)).rejects.toThrow("OPENGENI_OPPER_API_KEY");
+      await expect(resolveCatalogSettings(db, env)).rejects.toThrow("OPENGENI_OPPER_API_KEY");
+    }
   });
 
   test("keeps a bounded number of answers, the most recently used ones", () => {
