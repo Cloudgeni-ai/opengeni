@@ -14,6 +14,7 @@ import {
   pagesToSave,
   previewPosition,
   withEndRereadFailed,
+  withPreviewRead,
   projectChatCounts,
   projectChatSections,
   projectChatsQuery,
@@ -1072,6 +1073,21 @@ test("one failed request leaves the other projects' chats, and its own offer Ret
   const page = { cursor: null, read: 29, loading: false, failed: false };
   expect(projectReadFailed("project-44", page, unread)).toBe(false);
   expect(projectReadFailed("project-0", { ...page, failed: true }, unread)).toBe(true);
+});
+
+test("a refresh that reads a project's chats settles a Retry that failed before it", () => {
+  const page = { cursor: undefined, read: 0, loading: false, failed: true };
+  const pages = new Map<string, ProjectPage>([
+    ["retried", page],
+    ["loading", { ...page, loading: true, failed: false }],
+    ["further", { ...page, cursor: "next", read: 29 }],
+  ]);
+  expect(projectReadFailed("retried", pages.get("retried"), new Set())).toBe(true);
+  const next = withPreviewRead(pages, "retried");
+  expect(projectReadFailed("retried", next.get("retried"), new Set())).toBe(false);
+  expect([...next.keys()]).toEqual(["loading", "further"]);
+  // Reads still loading, projects read further and unknown ones are left alone.
+  for (const key of ["loading", "further", "none"]) expect(withPreviewRead(pages, key)).toBe(pages);
 });
 
 test("many projects cost one request per forty, not one each", async () => {

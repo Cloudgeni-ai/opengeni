@@ -513,6 +513,22 @@ export function pagesToSave(
 }
 
 /**
+ * The pages after a refresh read a project's newest chats: a first Show more
+ * that failed before it is settled, so the project offers Show more again,
+ * not Retry. Projects read further, and reads still loading, stay.
+ */
+export function withPreviewRead(
+  pages: ReadonlyMap<string, ProjectPage>,
+  key: string,
+): ReadonlyMap<string, ProjectPage> {
+  const page = pages.get(key);
+  if (!page || page.cursor !== undefined || page.loading) return pages;
+  const next = new Map(pages);
+  next.delete(key);
+  return next;
+}
+
+/**
  * Runs `read` one at a time. A call while it runs reads once more after it,
  * however many calls came, and a read that returns false (what it read was
  * changed meanwhile) reads again. A failed read doesn't drop the one queued

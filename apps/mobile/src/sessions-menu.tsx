@@ -52,6 +52,7 @@ import {
   readProjectWindow,
   workspaceReads,
   withProjectChats,
+  withPreviewRead,
   readShowMore,
   withSavedPages,
   withEndRereadFailed,
@@ -252,6 +253,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
   const loadOnce = useCallback(async (): Promise<boolean> => {
     if (!workspaceId || !mounted.current) return true;
     const started = changes.current;
+    const signal = reads.current?.signal;
     // A closed menu or a workspace switch ends this read, writing nothing
     // (`ended`); a change in this one reads again.
     const ended = () => !mounted.current || workspaceRef.current !== workspaceId;
@@ -315,9 +317,10 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
       client,
       workspaceId,
       previews.map((section) => section.channelId),
-      reads.current?.signal,
+      signal,
     );
-    if (superseded()) return ended();
+    // Left and came back meanwhile: its projects' read was ended, not failed.
+    if (superseded() || signal?.aborted) return ended();
     next = withProjectChats(
       next,
       // One that failed to read keeps the rows it showed, too.
@@ -343,6 +346,9 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
             failed: false,
           });
         } else updated = withEndRereadFailed(updated, key);
+      });
+      previews.forEach(({ key }, index) => {
+        if (previewed[index]) updated = withPreviewRead(updated, key);
       });
       return updated;
     });
