@@ -45,6 +45,7 @@ import { copySelectedResources } from "./destinations";
 import {
   ConnectionNotRefreshableError,
   ConnectionRefreshHttpError,
+  REFRESH_WINDOW_MS,
   isPermanentRefreshError,
   refreshRefusal,
   stringRecord,
@@ -57,7 +58,6 @@ import {
   type ConnectionTokenRefreshInput,
   type ConnectionTokenResolverOptions,
   type CredentialReferenceResolution,
-  REFRESH_WINDOW_MS,
   type ResolveConnectionCredentialInput,
   type ResolveConnectionCredentialResult,
   inflight,

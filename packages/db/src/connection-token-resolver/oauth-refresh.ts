@@ -31,7 +31,8 @@ import type { CustomApiAppRefreshClient } from "../custom-api-oauth-apps";
 import type { ConnectionKind, ConnectionStatus } from "@opengeni/contracts";
 import type { DnsLookup, FetchLike } from "@opengeni/network";
 import type { ConnectionOAuthClient } from "../connection-oauth-client";
-import { REFRESH_WINDOW_MS } from "./types";
+
+export const REFRESH_WINDOW_MS = 60_000;
 
 export class ConnectionRefreshHttpError extends Error {
   readonly httpStatus: number;
