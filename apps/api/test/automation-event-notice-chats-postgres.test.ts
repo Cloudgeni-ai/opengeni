@@ -364,44 +364,67 @@ test("deleting the automation settles its notices, and opens no new one", async 
   expect(await inInbox(taskId)).toMatchObject([{ status: "resolved" }]);
 });
 
+/** Until `request` waits for the backend with this pid, or is done. */
+async function whileHeld(pid: number, request: Promise<unknown>) {
+  let done = false;
+  void request.finally(() => (done = true)).catch(() => undefined);
+  for (let waits = false; !waits && !done; await Bun.sleep(20)) {
+    const [row] = await shared.admin`
+      with recursive behind(pid) as (
+        select ${pid}::int
+        union
+        select activity.pid from pg_stat_activity activity, behind
+        where behind.pid = any (pg_blocking_pids(activity.pid))
+      ) select count(*) > 1 as waits from behind`;
+    waits = row!.waits;
+  }
+}
+
+async function backend(tx: { unsafe: typeof shared.admin.unsafe }): Promise<number> {
+  const [row] = await tx.unsafe("select pg_backend_pid() as pid");
+  return row!.pid as number;
+}
+
 test("a notice written while its automation is being deleted never stays open", async () => {
   await mayTellInInbox(true);
-  for (const first of ["notice", "deletion"] as const) {
-    const room = await chat();
-    const { taskId } = await automation(room, "user_private");
-    const notice = () => triggerNotice(taskId, room, true);
-    const deletion = () => deleteScheduledTask(client.db, space.workspaceId, taskId);
-    // The first one is held up just before it writes to the inbox, or just
-    // before it commits; the second one starts meanwhile.
-    let running!: Promise<unknown>[];
-    await shared.admin.begin(async (tx) => {
-      const [{ pid }] = (await tx`select pg_backend_pid() as pid`) as unknown as [{ pid: number }];
-      await tx`lock table opengeni_private.inbox_items in access exclusive mode`;
-      const waiting = async (count: number) => {
-        for (let seen = 0; seen < count; await Bun.sleep(20)) {
-          const [row] = await shared.admin`
-            with recursive behind(pid) as (
-              select ${pid}::int
-              union
-              select activity.pid from pg_stat_activity activity, behind
-              where behind.pid = any (pg_blocking_pids(activity.pid))
-            ) select count(*)::int - 1 as seen from behind`;
-          seen = row!.seen;
-        }
-      };
-      running = [first === "notice" ? notice() : deletion()];
-      await waiting(1);
-      running.push(first === "notice" ? deletion() : notice());
-      await waiting(2);
-    });
-    await Promise.all(running);
-    expect(
-      (await inInbox(taskId)).filter((item) => item.status === "open"),
-      `${first} first`,
-    ).toEqual([]);
-    const [task] = await shared.admin`select deleted_at from scheduled_tasks where id = ${taskId}`;
-    expect(task!.deleted_at).not.toBeNull();
-  }
+  const room = await chat();
+  const open = async (taskId: string) =>
+    (await inInbox(taskId)).filter((item) => item.status === "open");
+
+  // The notice has read the automation and is about to write; the deletion
+  // starts. An uncommitted item under its key holds the notice there.
+  const noticeFirst = await automation(room, "user_private");
+  let notice!: Promise<unknown>;
+  let deletion!: Promise<unknown>;
+  await shared.admin
+    .begin(async (tx) => {
+      await tx`insert into opengeni_private.inbox_items (account_id, workspace_id,
+          recipient_subject_id, kind, source_key, title, subtitle, body, link, urgency)
+        values (${space.accountId}, ${space.workspaceId}, ${space.subjectId}, 'notification',
+          ${`automation-trigger-${noticeFirst.taskId}`}, 'Held', '', '',
+          '{"url":"/","label":"Open"}'::jsonb, 'normal')`;
+      const pid = await backend(tx);
+      notice = triggerNotice(noticeFirst.taskId, room, true);
+      await whileHeld(pid, notice);
+      deletion = deleteScheduledTask(client.db, space.workspaceId, noticeFirst.taskId);
+      // Behind the notice, or, were the automation not locked, done.
+      await Promise.race([deletion, Bun.sleep(1_000)]);
+      throw new Error("let go");
+    })
+    .catch((error: Error) => expect(error.message).toBe("let go"));
+  await Promise.all([notice, deletion]);
+  expect(await open(noticeFirst.taskId)).toEqual([]);
+
+  // The deletion has settled the notices and is about to commit.
+  const deletionFirst = await automation(room, "user_private");
+  await shared.admin.begin(async (tx) => {
+    await tx`update scheduled_tasks set status = 'paused', deleted_at = now()
+      where id = ${deletionFirst.taskId}`;
+    notice = triggerNotice(deletionFirst.taskId, room, true);
+    await whileHeld(await backend(tx), notice);
+  });
+  await notice;
+  expect(await open(deletionFirst.taskId)).toEqual([]);
 });
 
 test("a trigger that works again settles its notice when the automation's chat is gone", async () => {
