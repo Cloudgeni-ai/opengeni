@@ -69,9 +69,12 @@ const PERMISSION_ACTIONS: Readonly<Record<Permission, string>> = {
 
 /**
  * What an agent reads when its own credential would allow a call, but the
- * person its turn works for may not do it.
+ * person its turn works for may not do it. For somebody who `left` the
+ * workspace no permission would help: the work goes on for whoever writes next.
  */
-export function turnPersonRefusalMessage(permission: Permission): string {
+export function turnPersonRefusalMessage(permission: Permission, left: boolean): string {
+  if (left)
+    return "The person this turn works for no longer has access to this workspace, so nothing was done. Someone who has access must send a message in this chat to continue the work. Don't retry it in this turn.";
   const action = PERMISSION_ACTIONS[permission].replace("your own", "their own");
   return `The person this turn works for doesn't have permission to ${action} in this workspace, so nothing was done. A workspace admin can change that. Don't retry it in this turn.`;
 }

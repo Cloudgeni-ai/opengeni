@@ -211,3 +211,154 @@ own chat or of another chat in the workspace. The answer is kept as the
 person's, with the chat it came through. Tool approvals are not cards and no
 agent can answer them. Reading and answering cards are no app actions either
 (`admin_action_call`), where an agent's answer would count as the person's own.
+
+## One stack for everything that needs the person
+
+Status: designed, not built. Everything here applies only where
+`decisionCardsEnabled` is on. Where it is off, the tools, instructions, model
+requests, events, API answers and packaged chat stay as they are. An embedding
+product that wants the stack asks for it in its own code; the packaged chat never
+shows it by itself.
+
+**The rule.** Whatever needs the person is in the stack once and stays where it
+belongs in its chat. An answer in either place settles both, and nothing is
+asked twice.
+
+### What is in the stack
+
+| What | Stored as | Answered with |
+| --- | --- | --- |
+| A question the agent can work past | a decision card | a message into the chat |
+| A question the turn waits on (`request_human_input`), also a secret | the request, as today | `user.humanInputResponse` |
+| A tool call that needs approval, also an email | the approval, as today | `user.approvalDecision` |
+| Access an agent waits for | its connection card, as today | connecting |
+| A goal paused for the person | the inbox item, as today, for people who show paused goals | the chat |
+
+Finished replies, notes from schedules and billing notices stay in the inbox
+list below the stack.
+
+Only the first row is a decision card. The others are already inbox items
+(`needsYou`), and stay the only record of themselves: the stack reads them and
+shows them as cards. `GET /v1/decision-cards` returns them in the same list and
+order as cards, with `request` set:
+
+```ts
+request: {
+  kind: "question" | "approval" | "access" | "goal_paused";
+  /** The request or approval to answer, through the chat's own route. */
+  sourceKey: string;
+  /** Which of the call's questions this is, when an MCP server asks. */
+  round: number | null;
+} | null
+```
+
+The app reads the rest where the chat reads it: the question from
+`getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws
+the frame, the order and Undo; the middle and the buttons are the same component
+as in the chat, so the two never say different things. An item leaves the stack
+when its record settles, whoever settled it and wherever: app, chat, Slack, a
+phone notification, voice or expiry.
+
+A chat that has another item in the stack doesn't show its paused goal as well.
+
+### Which question to use
+
+The agent chooses, and both tools say when:
+
+- **It can go on:** a card. `assume` says what it goes with if nobody answers, and
+  when: `{ pick, choiceId?, at? }`. The card shows "Otherwise: A, today at 15:00".
+- **It must wait:** `request_human_input`. The turn stands still, as today.
+- **It no longer matters:** `withdraw` with `because`, one line the person can
+  read under Earlier.
+
+At `at` the server closes the card as `assumed` and wakes the agent with an
+update that says what to go with. If the agent goes on earlier, it closes the card
+itself: `withdraw` with `chose`. Either way the card moves to Earlier with "Went
+with A" and a Change button. An answer given there reaches the chat as one message
+that says both what the agent had gone on with and what the person now chose.
+
+Time never gives permission. A card with a `draft` can't have `assume`, a tool
+call that needs approval still asks when the agent makes it, and an approval that
+runs out of time is a no.
+
+### Approvals and email
+
+The approval is the card. The agent makes the call and posts no card about it,
+so the person is asked once, about the exact content. Where they set the tool to
+Allow nothing asks: they chose that, and an agent that still wants a yes posts a
+card with the draft.
+
+- Only the person approves: with a button that says what happens ("Send"), never
+  by swiping, by expiry or through another agent.
+- After the button the app holds the decision for five seconds and shows Undo.
+  Nothing has been released until then. Leaving the app sends it at once. If the
+  app is killed within the five seconds, nothing was sent and the card still waits.
+  An approval that didn't get through is not kept for later, because the world
+  may have changed: the card waits again and says so.
+- A message into the waiting chat replaces the turn, which lets go of its
+  approvals and questions, as today. They leave the stack at the same moment.
+
+**Edited text.** A review names the fields the person may edit. The decision
+carries the edits and the review's `actionDigest`. In the transaction that
+accepts it, the server checks both, writes the new arguments and their
+fingerprint on the stored action and keeps the original beside them. The gateway
+runs the stored arguments, so what the person saw is what goes out, character for
+character. The tool result tells the agent that the text was changed and what was
+sent. The call the model wrote is never rewritten. A decision with edits for a
+field that isn't named, or for an older digest, is refused.
+
+What the person types is literal: a secret reference they write goes out as
+written and is never looked up. A reference the agent wrote stays one, and the
+card shows it as a reference, never the value behind it.
+
+### Answered in the chat
+
+A person may just write their answer in the chat. When a message of theirs starts
+a turn in a chat with waiting cards, the agent is told which they are (key and
+title only, after everything already sent to the model). It records the answer with their own
+words (`answer`, `theirWords`), and the card shows "Answered for you" with the quote and Take back. Take back makes
+the card wait again and tells the agent. No model reads replies to find questions:
+the tool text says that a decision belongs on a card, with a short mention in
+the reply.
+
+### Order, alerts and the count
+
+Approvals, waiting questions and access start at priority 3: work stands still. The
+person can choose another. An agent can too, with a reason they see: on the
+question itself, and with `action priority` for another chat's item. The number is
+kept on the inbox item.
+
+One rule alerts phones for all of them (`decisionCardAlerts`): priority 5 or 4, when
+it is new, comes back or got more pressing. An approval, or a question the turn
+waits on, also alerts at 3 when the person wrote in that chat during the last 30
+minutes: they are working with it, and it stands still. One item alerts once,
+whichever way it is shown.
+
+The badge counts what waits in the stack and needs an answer.
+
+### What the person sees when something else happens
+
+| What happens | On the card | The agent |
+| --- | --- | --- |
+| Two places answer at the same moment | The first counts. The other shows what was answered, and by whom | gets one answer |
+| Someone else it asks answers first | "Bea answered: Ship it" | gets one answer |
+| A question expires | It leaves, with "It went on without an answer" | gets `expired`, as today |
+| The chat is stopped, or a message replaces the turn | The items leave | gets nothing more |
+| The chat is archived | Its items leave; restoring brings cards back, not a turn's questions | |
+| The agent takes a card back | "No longer needed", with the reason | |
+| The turn moves to another machine | Nothing changes | keeps the same request |
+| Offline | Answers to cards and questions are kept and sent later; an approval can't be decided | |
+
+### How each part is proven
+
+- **One item, two places:** the same request answered from the stack and the chat
+  at once, 20 rounds on real PostgreSQL: one decision, one wake, no item left.
+- **Assume:** the time passes with the app closed; an answer in the same second;
+  a correction afterwards; the server restarted across the moment.
+- **Approval:** Undo within five seconds sends nothing; an agent's token, a swipe
+  and expiry can't approve; the same decision twice releases once.
+- **Edited text:** the bytes the provider got equal what the card showed.
+- **Off means unchanged:** tool definitions, instructions, a whole model request,
+  the events and API answers of a chat with a question and an approval, and the
+  packaged chat's markup, compared byte for byte with the version before cards.
+

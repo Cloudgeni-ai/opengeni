@@ -27,6 +27,7 @@ import {
   delegatedHumanInputRequestIds,
   humanInputDelegationMessage,
 } from "../../../human-input-delegation";
+import { secretAnswerRefusalText } from "../../../human-input-model";
 import { useOpenGeniText } from "../../../messages/runtime";
 import {
   ApprovalSurface,
@@ -435,7 +436,10 @@ function DescendantRequestItem({
               loadSkillReview={loadSkillReview}
               allowedSaveTo={allowedSaveTo}
               respondingRequestId={humanInput.respondingRequestId}
-              error={humanInput.mutationError?.message}
+              error={
+                secretAnswerRefusalText(humanInput.mutationError) ??
+                humanInput.mutationError?.message
+              }
               // Never take the caret from the parent's composer.
               autoFocus={false}
               defaultCollapsed={compact}

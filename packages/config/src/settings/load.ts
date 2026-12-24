@@ -792,6 +792,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     githubPersonalAllRepositoriesEnabled: optional(
       "OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED",
     ),
+    githubPersonalPartialAccessEnabled: optional("OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED"),
     githubPersonalOauthClientId: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID"),
     githubPersonalOauthClientSecret: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET"),
     githubPersonalOauthScopes: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES"),

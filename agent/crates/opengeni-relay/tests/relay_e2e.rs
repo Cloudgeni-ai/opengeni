@@ -437,6 +437,37 @@ async fn different_replicas_share_pairing_replay_and_epoch_fences_without_affini
 
 struct RelayProcess(std::process::Child);
 
+// A machine decides that its connection is lost when pings go unanswered, so an
+// idle channel must answer them, also when another replica owns it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_channel_answers_pings_directly_and_through_another_replica() {
+    let advertise = |c: &mut RelayConfig| c.advertise_ip = Some("127.0.0.1".parse().unwrap());
+    let (owner, _owner_shutdown, _) = start_relay(advertise).await;
+    let (edge, _edge_shutdown, edge_metrics) = start_relay(advertise).await;
+    let producer = RelayChannel::register(producer_config(&owner, PTY_PORT))
+        .await
+        .unwrap();
+    let route = producer.channel().relay_route.clone().unwrap();
+    for base in [&owner, &edge] {
+        let (mut viewer, ack) = Viewer::connect_routed(base, PTY_PORT, 5, 0, Some(&route))
+            .await
+            .unwrap();
+        assert!(ack.accepted);
+        for _ in 0..2 {
+            viewer
+                .socket
+                .send(WsMessage::Ping(b"alive".to_vec()))
+                .await
+                .unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(5), viewer.socket.next())
+                .await
+                .expect("the relay answers a ping");
+            assert_eq!(answer.unwrap().unwrap(), WsMessage::Pong(b"alive".to_vec()));
+        }
+    }
+    assert_eq!(edge_metrics.live_channels(), 0, "the edge only forwards");
+}
+
 impl Drop for RelayProcess {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -969,6 +1000,79 @@ async fn a_slow_terminal_viewer_receives_every_byte() {
         producer_next(&mut producer, Duration::from_secs(5)).await,
         Some(RelayMessage::Frame(_))
     ));
+}
+
+/// An agent whose viewer is slow is not read, so its own pings go unanswered. It
+/// must still hear from the relay, or it takes the relay for dead and redials.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_held_back_by_a_slow_viewer_still_hears_from_the_relay() {
+    let (base, _shutdown, _m) = start_relay(|c| {
+        unmetered(c);
+        c.stall_timeout_secs = 120;
+    })
+    .await;
+    let config = producer_config(&base, PTY_PORT);
+    let channel_id = config.channel.channel_id.clone();
+    let url = format!("{base}?ws={WORKSPACE}&agent={AGENT}&port={PTY_PORT}&channel={channel_id}");
+    let (mut agent, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let open = RelayMessage::Open(v1::StreamOpen {
+        channel: Some(config.channel),
+        role: v1::StreamRole::Agent as i32,
+        token: agent_token(),
+        resume_from_seq: 0,
+    });
+    agent.send(WsMessage::Binary(open.encode())).await.unwrap();
+    assert!(matches!(agent.next().await, Some(Ok(WsMessage::Binary(_)))));
+    let (_viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+
+    let (mut tx, mut rx) = agent.split();
+    let burst = async move {
+        for seq in 0..BULK_FRAMES {
+            let frame = RelayMessage::Frame(v1::StreamFrame {
+                channel_id: channel_id.clone(),
+                seq,
+                data: vec![b'x'; 8_192].into(),
+                produced_at_ms: 0,
+            });
+            tx.send(WsMessage::Binary(frame.encode())).await.unwrap();
+        }
+    };
+    let heard = async {
+        for _ in 0..2 {
+            let heard = tokio::time::timeout(Duration::from_secs(25), rx.next())
+                .await
+                .expect("the relay pings");
+            assert!(matches!(heard, Some(Ok(WsMessage::Ping(_)))));
+        }
+    };
+    tokio::select! {
+        () = burst => panic!("the relay must hold the agent back"),
+        () = heard => {}
+    }
+}
+
+/// At this pace the relay takes nothing from the producer for over a minute at a
+/// time, longer than the producer waits for a relay that is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_very_slow_terminal_viewer_does_not_cost_the_producer_its_connection() {
+    let (base, _shutdown, _m) = start_relay(|c| {
+        unmetered(c);
+        c.stall_timeout_secs = 120;
+    })
+    .await;
+    let producer = RelayChannel::register(producer_config(&base, PTY_PORT))
+        .await
+        .unwrap();
+    let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    let bulk = produce_bulk(producer);
+    let started = tokio::time::Instant::now();
+    let mut next = 0;
+    while started.elapsed() < Duration::from_secs(80) {
+        assert_eq!(viewer.recv_frame().await.unwrap().seq, next);
+        next += 1;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!bulk.is_finished(), "the producer waits for the viewer");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

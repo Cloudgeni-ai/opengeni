@@ -1,6 +1,7 @@
 import type { SpreadsheetOpaqueContentType } from "../spreadsheet-xlsx-api";
 import {
   type ZipEntry,
+  inertBinaryContentType,
   isCanonicalPartName,
   isInspectableXml,
   isMediaPart,
@@ -67,6 +68,14 @@ export function resolveContentTypes(
       if (contentType !== mediaTypes.get(entry.name.toLowerCase())) {
         throw securityError(
           "Spreadsheet media content type is MIME-confused",
+          "active-content",
+          entry.name,
+        );
+      }
+    } else if (inertBinaryContentType(entry.name)) {
+      if (contentType !== inertBinaryContentType(entry.name)) {
+        throw securityError(
+          "Inert part content type is inconsistent",
           "active-content",
           entry.name,
         );

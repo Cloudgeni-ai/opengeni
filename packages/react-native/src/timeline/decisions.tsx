@@ -3,8 +3,11 @@ import {
   mcpElicitationKind,
 } from "@opengeni/contracts/mcp-elicitation-model";
 import {
+  type ApprovalAccessNeeded,
   type ApprovalReviewOutcome,
   REVIEW_CLAMP_LINES,
+  accessAlreadyAllowed,
+  accessNeededWording,
   approvalAnswerLabels,
   approvalArgumentsText,
   approvalToolName,
@@ -71,6 +74,13 @@ export {
 export * from "./decisions/question-card";
 export { useApprovalStripCollapse } from "./decisions/strip-parts";
 
+/** One request on screen: a call its server asks about again is another one. */
+const keyOf = (approval: PendingApproval) =>
+  approval.elicitation ? `${approval.id}:${JSON.stringify(approval.elicitation)}` : approval.id;
+
+/** Access to ask an account's provider for before approving, and who asks. */
+type AccessFirst = { needed: ApprovalAccessNeeded; consent: string };
+
 /**
  * The live decision strip: the readable review card of a pending tool
  * approval, as the web approval surface shows it. With several waiting it
@@ -84,6 +94,7 @@ export { useApprovalStripCollapse } from "./decisions/strip-parts";
 export function ApprovalStrip({
   approvals,
   onDecide,
+  onAllowAccess,
   messages: overrides,
   loadReview,
   showArgumentsWhileLoading = true,
@@ -118,8 +129,27 @@ export function ApprovalStrip({
   // owner can approve): its card says why and can send the same decision
   // again.
   const [failures, setFailures] = useState<
-    Record<string, { message: string; decision: "approve" | "reject"; retry: () => void }>
+    Record<
+      string,
+      {
+        message: string;
+        decision: "approve" | "reject";
+        /** The access was not allowed: nothing was sent, and `message` says so itself. */
+        access?: boolean | undefined;
+        retry: () => void;
+      }
+    >
   >({});
+  // The provider's page open before an approval; Decline on that card ends it.
+  const consentRef = useRef<{ key: string; controller: AbortController } | null>(null);
+  const [consentPending, setConsentPending] = useState<{ key: string; consent: string } | null>(
+    null,
+  );
+  // Scopes allowed here per account, so one consent covers every waiting action.
+  const allowedRef = useRef<Readonly<Record<string, readonly string[]>>>({});
+  const [, setAllowedCount] = useState(0);
+  const accessAllowed = (access: ApprovalAccessNeeded) =>
+    accessAlreadyAllowed(access, allowedRef.current);
   // Answers in progress, each tied to the question it answers: a server that
   // asks again on the same call starts a fresh answer and a live card.
   const [answers, setAnswers] = useState<
@@ -137,47 +167,103 @@ export function ApprovalStrip({
   const latest = useRef(approvals);
   latest.current = approvals;
   // Taps land before the busy state re-renders: one request per card, however fast.
-  const inFlight = useRef(new Set<string>());
+  const inFlight = useRef(new Map<string, object>());
   // A bulk run stops starting decisions once the strip has gone.
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      consentRef.current?.controller.abort();
     };
   }, []);
+  useEffect(() => {
+    // Decided elsewhere or gone: stop waiting on its provider's page.
+    const waiting = consentRef.current;
+    if (waiting && !approvals.some((approval) => keyOf(approval) === waiting.key))
+      waiting.controller.abort();
+  }, [approvals]);
   if (approvals.length === 0) return null;
-  const keyOf = (approval: PendingApproval) =>
-    approval.elicitation ? `${approval.id}:${JSON.stringify(approval.elicitation)}` : approval.id;
   const decide = async (
     id: string,
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
     key = id,
+    access?: AccessFirst & { approval: PendingApproval },
   ): Promise<boolean> => {
+    // Declining while the provider's page is open ends that wait.
+    if (decision === "reject" && consentRef.current?.key === key) {
+      consentRef.current.controller.abort();
+      consentRef.current = null;
+      setConsentPending(null);
+      inFlight.current.delete(key);
+    }
     if (inFlight.current.has(key) || !mounted.current) return false;
-    inFlight.current.add(key);
+    const run = {};
+    inFlight.current.set(key, run);
     setPending((current) => ({ ...current, [key]: decision }));
     setFailures((current) => {
       const next = { ...current };
       delete next[key];
       return next;
     });
+    const askFirst =
+      decision === "approve" && access && onAllowAccess && !accessAllowed(access.needed)
+        ? access
+        : undefined;
+    let asking = false;
+    let consentSignal: AbortSignal | undefined;
     try {
+      if (askFirst) {
+        // One sign-in browser at a time.
+        consentRef.current?.controller.abort();
+        const consent = { key, controller: new AbortController() };
+        consentSignal = consent.controller.signal;
+        consentRef.current = consent;
+        setConsentPending({ key, consent: askFirst.consent });
+        asking = true;
+        const release = () => {
+          if (consentRef.current !== consent) return;
+          consentRef.current = null;
+          if (mounted.current) setConsentPending(null);
+        };
+        const allowed = await onAllowAccess!(
+          askFirst.needed,
+          askFirst.approval,
+          consent.controller.signal,
+        ).finally(release);
+        // Declined, replaced or gone meanwhile: nothing more to do here.
+        if (consent.controller.signal.aborted) return false;
+        if (!allowed) return false;
+        asking = false;
+        const { connectionId, scopes } = askFirst.needed;
+        allowedRef.current = {
+          ...allowedRef.current,
+          [connectionId]: [...new Set([...(allowedRef.current[connectionId] ?? []), ...scopes])],
+        };
+        setAllowedCount((count) => count + 1);
+      }
       await (answer ? onDecide(id, decision, answer) : onDecide(id, decision));
       if (mounted.current) setSettled((current) => ({ ...current, [key]: decision }));
       return true;
     } catch (error) {
-      if (!mounted.current) return false;
+      if (!mounted.current || consentSignal?.aborted) return false;
       const message = error instanceof Error && error.message ? error.message : String(error);
       setFailures((current) => ({
         ...current,
-        [key]: { message, decision, retry: () => void decide(id, decision, answer, key) },
+        [key]: {
+          message,
+          decision,
+          access: asking,
+          retry: () => void decide(id, decision, answer, key, access),
+        },
       }));
       return false;
     } finally {
-      inFlight.current.delete(key);
-      if (mounted.current)
+      // A decline that ended this wait owns the card now.
+      const owned = inFlight.current.get(key) === run;
+      if (owned) inFlight.current.delete(key);
+      if (owned && mounted.current)
         setPending((current) => {
           const next = { ...current };
           delete next[key];
@@ -194,7 +280,11 @@ export function ApprovalStrip({
     if (pending[key] || settled[key]) continue;
     const outcome = bulkOutcome(reviews.state(approval));
     waitingOutcomes.push(outcome);
-    const decisions = bulkApprovalDecisions(approval, { loader: Boolean(loadReview), outcome });
+    const decisions = bulkApprovalDecisions(
+      approval,
+      { loader: Boolean(loadReview), outcome },
+      accessAllowed,
+    );
     if (decisions.approve) eligible.approve.push(approval);
     if (decisions.reject) eligible.reject.push(approval);
   }
@@ -294,6 +384,11 @@ export function ApprovalStrip({
       />
     );
   }
+  const asking = consentPending?.key === key ? consentPending : null;
+  const access =
+    review.accessNeeded && !accessAllowed(review.accessNeeded)
+      ? { needed: review.accessNeeded, ...accessNeededWording(t, review.accessNeeded) }
+      : undefined;
   const busy = Boolean(pending[key]) || Boolean(settled[key]) || bulk !== null;
   const facts = reviewFacts(review);
   const consequence = review.consequence?.trim() || undefined;
@@ -338,7 +433,14 @@ export function ApprovalStrip({
         })()
       : null;
   const send = () => {
-    if (!answering) return void decide(approval.id, "approve");
+    if (!answering)
+      return void decide(
+        approval.id,
+        "approve",
+        undefined,
+        key,
+        access ? { needed: access.needed, consent: access.consent, approval } : undefined,
+      );
     const resolved = mcpQuestionAnswer(answering.elicitation, answering.draft);
     if (!resolved.ok) return answering.update(answering.draft, resolved.problem);
     answering.update(answering.draft);
@@ -699,16 +801,24 @@ export function ApprovalStrip({
             </View>
           ) : null}
         </ReviewBody>
+        {access && canApprove && !failure ? (
+          // Said before the press: approving opens the provider's own page.
+          <Text style={{ ...small, color: c["fg-muted"] }}>
+            {onAllowAccess ? access.line : access.missingLine}
+          </Text>
+        ) : null}
         {failure ? (
           // Pinned above the buttons, so it is seen with them.
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
             <Text accessibilityRole="alert" style={{ ...small, color: c["status-failed"] }}>
-              {t(
-                failure.decision === "approve"
-                  ? "approvalSurface.couldntSendApproval"
-                  : "approvalSurface.couldntSendDecline",
-                { error: failure.message },
-              )}{" "}
+              {failure.access
+                ? failure.message
+                : t(
+                    failure.decision === "approve"
+                      ? "approvalSurface.couldntSendApproval"
+                      : "approvalSurface.couldntSendDecline",
+                    { error: failure.message },
+                  )}{" "}
             </Text>
             <DecisionLink
               label={t("approvalSurface.tryAgain")}
@@ -725,13 +835,21 @@ export function ApprovalStrip({
               <DecisionButton
                 kind="primary"
                 label={
-                  settled[key] === "approve"
-                    ? messages.approved
-                    : answering
-                      ? answering.kind === "form"
-                        ? t("approvalSurface.sendAnswer")
-                        : t("approvalSurface.allow")
-                      : approveLabel
+                  asking
+                    ? // Half a phone wide: the provider's name only fits when read aloud.
+                      t("timeline.toolPresentation.waiting")
+                    : settled[key] === "approve"
+                      ? messages.approved
+                      : answering
+                        ? answering.kind === "form"
+                          ? t("approvalSurface.sendAnswer")
+                          : t("approvalSurface.allow")
+                        : approveLabel
+                }
+                accessibilityLabel={
+                  asking
+                    ? t("messageTimeline.waitingForConsent", { consent: asking.consent })
+                    : undefined
                 }
                 busy={pending[key] === "approve"}
                 disabled={busy || loading}
@@ -749,7 +867,7 @@ export function ApprovalStrip({
                     : rejectLabel
               }
               busy={pending[key] === "reject"}
-              disabled={busy}
+              disabled={busy && !asking}
               onPress={() => void decide(approval.id, "reject", undefined, key)}
             />
           }

@@ -310,6 +310,11 @@ pub(crate) mod conn {
     /// How long a machine that was sent a `StreamClose` may take to hang up.
     const CLOSE_GRACE: Duration = Duration::from_secs(2);
 
+    /// How often an agent hears from the relay. While its viewer is slow the relay
+    /// stops reading the agent's socket, so the agent's own pings go unanswered; without
+    /// these it would take the relay for dead, redial, and lose what is still buffered.
+    const AGENT_PING_INTERVAL: Duration = Duration::from_secs(15);
+
     /// How long a machine's socket must have nothing to read before the relay counts
     /// everything the machine sent earlier as read. Longer than a round trip: after a
     /// full receive buffer the machine first has to learn that there is room again.
@@ -513,8 +518,23 @@ pub(crate) mod conn {
                 }
                 peer_rx.progressed();
             }
-            // Ends when the registry dropped our queue (channel closed or replaced).
-            while let Some(msg) = peer_rx.recv().await {
+            let mut ping = tokio::time::interval_at(
+                tokio::time::Instant::now() + AGENT_PING_INTERVAL,
+                AGENT_PING_INTERVAL,
+            );
+            ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                let next = tokio::select! {
+                    next = peer_rx.recv() => next,
+                    _ = ping.tick(), if role == Role::Agent => {
+                        if ws_tx.send(WsMessage::Ping(Vec::new())).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                // Ends when the registry dropped our queue (channel closed or replaced).
+                let Some(msg) = next else { return };
                 if write_pinged(ws_tx, &msg, &mut unpinged).await.is_err() {
                     return;
                 }

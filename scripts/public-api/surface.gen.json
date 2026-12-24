@@ -20499,6 +20499,7 @@
         "$|1.runMode": "enum?=[\"\\\"existing_session\\\"\",\"\\\"new_session_per_run\\\"\",\"\\\"reusable_session\\\"\"]",
         "$|1.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$|1.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
+        "$|1.steersAnyTurn": "boolean?",
         "$|1.targetSessionId": "string? null",
         "$|1.vaultPolicy": "ref(VaultPolicy)?",
         "$|1.visibility": "ref(SessionVisibility)?",
@@ -20746,6 +20747,7 @@
         "$.runMode": "const?=[\"\\\"existing_session\\\"\"]",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
+        "$.steersAnyTurn": "boolean?",
         "$.targetSessionId": "string!",
         "$.visibility": "ref(SessionVisibility)?"
       }
@@ -23650,6 +23652,18 @@
         "$.secret": "ref(HumanInputSecretAnswerResult)?",
         "$.values": "array!",
         "$.values[]": "string"
+      }
+    },
+    "HumanInputNewSecretsVault": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.name": "string!",
+        "$.problem": "enum! null=[\"\\\"needs_sign_in\\\"\",\"\\\"not_available_here\\\"\",\"\\\"not_in_chat_list\\\"\",\"\\\"read_only\\\"\"]",
+        "$.questionIds": "array!",
+        "$.questionIds[]": "string"
       }
     },
     "HumanInputOption": {
@@ -32619,6 +32633,7 @@
         "$.runSummary": "ref(ScheduledTaskRunSummary)? null",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$.status": "ref(ScheduledTaskStatus)!",
+        "$.steersAnyTurn": "const?=[\"true\"]",
         "$.targetSessionId": "string! null",
         "$.temporalScheduleId": "string!",
         "$.updatedAt": "string!",
@@ -32964,6 +32979,7 @@
         "$.sessionDeleted": "const?=[\"true\"]",
         "$.sessionId": "string! null",
         "$.status": "ref(ScheduledTaskRunStatus)!",
+        "$.steerOutcome": "ref(ScheduledTaskRunSteerOutcome)?",
         "$.syncSummary": "ref(AppSyncRunSummary)? null",
         "$.taskAuthorityRevision": "integer! null",
         "$.taskExecutionDigest": "string! null",
@@ -33034,6 +33050,14 @@
       ],
       "shape": {
         "$": "enum=[\"\\\"dispatched\\\"\",\"\\\"failed\\\"\",\"\\\"queued\\\"\",\"\\\"skipped\\\"\",\"\\\"succeeded\\\"\"]"
+      }
+    },
+    "ScheduledTaskRunSteerOutcome": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"interrupts\\\"\",\"\\\"waits_no_access\\\"\",\"\\\"waits_own_event\\\"\",\"\\\"waits_personal_machine\\\"\"]"
       }
     },
     "ScheduledTaskRunSummary": {
@@ -33887,6 +33911,7 @@
         "$.creationAttemptId": "string!",
         "$.expiresAt": "string! null",
         "$.id": "string!",
+        "$.newSecretsVault": "ref(HumanInputNewSecretsVault)?",
         "$.origin": "enum?=[\"\\\"secret_use_approval\\\"\",\"\\\"tool_call\\\"\"]",
         "$.questions": "array!",
         "$.questions[]": "ref(HumanInputQuestion)",
@@ -38981,6 +39006,7 @@
         "$.runMode": "ref(ScheduledTaskRunMode)?",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)?",
         "$.status": "ref(ScheduledTaskStatus)?",
+        "$.steersAnyTurn": "boolean?",
         "$.targetSessionId": "string? null",
         "$.vaultPolicy": "ref(VaultPolicy)?",
         "$.visibility": "ref(SessionVisibility)?"
@@ -43019,6 +43045,7 @@
       "GrantSessionAdminAccessRequest": "type",
       "GrantWorkspaceCreditsRequest": "type",
       "HumanInputAnswer": "type",
+      "HumanInputNewSecretsVault": "type",
       "HumanInputOption": "type",
       "HumanInputQuestion": "type",
       "HumanInputQuestionKind": "type",
@@ -43807,6 +43834,7 @@
       "ScheduledTaskRunEventOccurrence": "type",
       "ScheduledTaskRunMode": "type",
       "ScheduledTaskRunStatus": "type",
+      "ScheduledTaskRunSteerOutcome": "type",
       "ScheduledTaskRunSummary": "type",
       "ScheduledTaskRunSummaryRun": "type",
       "ScheduledTaskScheduleSpec": "type",
@@ -47111,6 +47139,9 @@
       "ApprovalAccessNeeded": "type",
       "approvalAnswerLabels": "value",
       "approvalArgumentsText": "value",
+      "approvalReach": "value",
+      "ApprovalReachFact": "type",
+      "approvalReviewOutcome": "value",
       "ApprovalReviewOutcome": "type",
       "approvalToolName": "value",
       "approveAllOffered": "value",
@@ -47124,6 +47155,8 @@
       "reviewFieldLines": "value",
       "reviewSampleIcon": "value",
       "ReviewSampleIcon": "type",
+      "reviewUndecidable": "value",
+      "splitRecipients": "value",
       "unchangedApproval": "value",
       "VISIBLE_REVIEW_FIELDS": "value",
       "VISIBLE_REVIEW_SAMPLES": "value"
@@ -47829,16 +47862,21 @@
       "AuthNeededPresentation": "type",
       "canFinishPreparedMcpSetup": "value",
       "capabilityReconnectConnectionId": "value",
+      "CardStepUpOutcome": "type",
       "ConnectAttempt": "type",
       "ConnectAttemptHints": "type",
       "ConnectController": "type",
       "connectionCardSubtitle": "value",
+      "ConnectionStepUpNotFinishedError": "value",
       "ConnectNavigation": "type",
+      "ConnectPopupClosedError": "value",
       "ConnectSetupFlow": "type",
       "ConnectSetupFlowOptions": "type",
       "connectSetupStatus": "value",
       "ConnectView": "type",
       "ConnectWindowHost": "type",
+      "findConnectRecoveryAccount": "value",
+      "findConnectRecoveryTarget": "value",
       "inChatConnectDecision": "value",
       "InChatConnectDecision": "type",
       "InChatConnectSource": "type",
@@ -47855,6 +47893,7 @@
       "providerLabel": "value",
       "reconnectCandidate": "value",
       "showsMcpServerLabel": "value",
+      "stepUpFromCard": "value",
       "useChatConnectionsAllowed": "value",
       "useConnect": "value",
       "useConnectSetupFlow": "value",
@@ -48437,6 +48476,7 @@
       "automationRunOutcomesOnly": "value",
       "buildTimeline": "value",
       "ClientOverride": "type",
+      "CodexAccountsClientLike": "type",
       "ComposerBusySend": "type",
       "ComposerControllerState": "type",
       "ComposerDraftMapContext": "type",
@@ -48473,10 +48513,12 @@
       "humanInputRequestFromEvent": "value",
       "HumanInputSessionClientLike": "type",
       "InitialComposerDraft": "type",
+      "isCodexAccountEvent": "value",
       "isGoalEvent": "value",
       "isHumanInputEvent": "value",
       "isLineageRefreshEvent": "value",
       "isMachineComputeSelectable": "value",
+      "isModelAccountEvent": "value",
       "isSessionMcpApprovalPolicyEvent": "value",
       "isStoredImage": "value",
       "isTitleEvent": "value",
@@ -48486,6 +48528,7 @@
       "MachineInputBatchItem": "type",
       "MachineInputMember": "type",
       "MemoryItem": "type",
+      "ModelAccountClientLike": "type",
       "NewConversationController": "type",
       "NewConversationCreateOptions": "type",
       "newConversationErrorMessage": "value",
@@ -48559,6 +48602,9 @@
       "TurnStepsItem": "type",
       "TurnStepsState": "type",
       "uploadScopeForSession": "value",
+      "useCodexAccounts": "value",
+      "UseCodexAccountsOptions": "type",
+      "UseCodexAccountsResult": "type",
       "useComposer": "value",
       "UseComposerOptions": "type",
       "useConversationSend": "value",
@@ -48591,6 +48637,9 @@
       "useSessionMcpApprovalPolicy": "value",
       "UseSessionMcpApprovalPolicyOptions": "type",
       "UseSessionMcpApprovalPolicyResult": "type",
+      "useSessionModelAccount": "value",
+      "UseSessionModelAccountOptions": "type",
+      "UseSessionModelAccountResult": "type",
       "UseSessionOptions": "type",
       "useSessionReadAcknowledgement": "value",
       "UseSessionReadAcknowledgementInput": "type",
@@ -48938,6 +48987,28 @@
     "@opengeni/react/styles.css": {
       "default": "value"
     },
+    "@opengeni/react/subscription-account-model": {
+      "accountLabel": "value",
+      "accountStatus": "value",
+      "CODEX_AUTOMATIC_TARGET": "value",
+      "codexAccountState": "value",
+      "codexUsage": "value",
+      "sharedAccount": "value",
+      "sharedAccountState": "value",
+      "showsSubscriptionAccountMenu": "value",
+      "SubscriptionAccount": "type",
+      "subscriptionAccountChoiceIsNoop": "value",
+      "subscriptionAccountLeft": "value",
+      "subscriptionAccountMenuContent": "value",
+      "SubscriptionAccountMenuRow": "type",
+      "SubscriptionAccountMenuUsage": "type",
+      "subscriptionAccountProvider": "value",
+      "SubscriptionAccountState": "type",
+      "subscriptionAccountUsage": "value",
+      "SubscriptionAccountUsage": "type",
+      "SubscriptionAccountUsageView": "type",
+      "subscriptionProviderPresentation": "value"
+    },
     "@opengeni/react/terminal": {
       "enableSandboxTerminal": "value",
       "registerSandboxTerminal": "value",
@@ -49028,6 +49099,7 @@
       "formatExactTime": "value",
       "formatRelativeTime": "value",
       "formatShortTime": "value",
+      "formatWrittenTime": "value",
       "inSentence": "value",
       "MINUTE": "value",
       "RELATIVE_DAYS_LIMIT": "value",
@@ -49178,6 +49250,7 @@
       "SECRET_SAVE_TO_ORDER": "value",
       "secretAnswerFromReading": "value",
       "secretAnswerLabel": "value",
+      "secretAnswerRefusalText": "value",
       "secretAutocomplete": "value",
       "SecretAutocomplete": "type",
       "secretCanGenerate": "value",
@@ -49185,6 +49258,9 @@
       "secretFieldLabel": "value",
       "SecretFieldReading": "type",
       "secretInputMode": "value",
+      "secretNewVaultDescriptionText": "value",
+      "secretNewVaultFor": "value",
+      "secretNewVaultProblemText": "value",
       "secretPatternMismatch": "value",
       "secretReferenceLabel": "value",
       "SecretReferenceLabel": "type",
@@ -49458,6 +49534,9 @@
       "copyText": "value",
       "truncateMiddle": "value",
       "useCopyToClipboard": "value"
+    },
+    "@opengeni/react/ui/decision-row-button": {
+      "DecisionRowButton": "value"
     },
     "@opengeni/react/ui/detail-page": {
       "BackLink": "value",

@@ -1,7 +1,9 @@
+import { environmentsEncryptionKeyBytes } from "@opengeni/config";
 import {
   type AccessGrant,
   ClientSessionEvent,
   HumanInputRequestStatus,
+  SECRET_ANSWER_NOT_SAVED_CODE,
   SessionControlRequest,
   SessionRetryRequest,
   SteerSessionMessageRequest,
@@ -44,7 +46,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { recordAcceptedApiAdmission } from "../../admission-trace";
-import { approvalForbiddenHttpError } from "../../http/api-error";
+import { ApiHttpError, approvalForbiddenHttpError } from "../../http/api-error";
 import {
   SESSION_SEQUENCE_HEADER,
   assertSessionExists,
@@ -56,11 +58,14 @@ import {
   humanSecretWriteContext,
   isSignedInSecretAnswerer,
   prepareSecretAnswers,
+  refusedAfterSaveMessage,
   projectSecretAnswerTargets,
+  saveAnswersInChosenVault,
   splitSecretAnswers,
 } from "../../secret-answers";
 import { withOptionalSiteCommandOrigin } from "../../site-session-origin";
 import { requireAiProcessingConsent } from "../ai-processing-consent";
+import { vaultProviderRegistryFor } from "../vault-providers";
 import { commandConflictResponse, sessionAuthorizationHttpError } from "./http-responses";
 import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
 
@@ -391,8 +396,25 @@ export function registerSessionCommandRoutes(
         event.payload.secretAnswers,
       );
       let accepted;
+      let saved: Awaited<ReturnType<typeof saveAnswersInChosenVault>>["saved"] = [];
+      let done = async () => {};
       try {
-        const secretAnswers = prepareSecretAnswers(settings, rawSecretAnswers, "human");
+        // Answers for the connected vault this person chose are saved there first.
+        const chosenVault = await saveAnswersInChosenVault(
+          {
+            db,
+            encryptionKey: environmentsEncryptionKeyBytes(settings) ?? null,
+            providers: vaultProviderRegistryFor(deps, { workspaceId, subjectId: grant.subjectId }),
+          },
+          authorization,
+          { sessionId, requestId: event.payload.requestId, response, answers: rawSecretAnswers },
+        );
+        ({ saved, done } = chosenVault);
+        const order = rawSecretAnswers.map((answer) => answer.questionId);
+        const secretAnswers = [
+          ...saved,
+          ...prepareSecretAnswers(settings, chosenVault.remaining, "human"),
+        ].sort((a, b) => order.indexOf(a.questionId) - order.indexOf(b.questionId));
         accepted = await acceptSessionHumanInputResponse(db, {
           accountId: grant.accountId,
           workspaceId,
@@ -448,12 +470,20 @@ export function registerSessionCommandRoutes(
         if (vaultError) {
           const body: VaultApiError = {
             error: vaultError.code,
-            message: vaultError.message,
-            ...(vaultError.details ? { details: vaultError.details } : {}),
+            message: saved.length
+              ? refusedAfterSaveMessage(saved, vaultError.message)
+              : vaultError.message,
+            ...(saved.length
+              ? { details: { ...vaultError.details, code: SECRET_ANSWER_NOT_SAVED_CODE } }
+              : vaultError.details
+                ? { details: vaultError.details }
+                : {}),
           };
           return c.json(body, VAULT_ERROR_HTTP_STATUS[vaultError.code] as ContentfulStatusCode);
         }
         throw error;
+      } finally {
+        await done();
       }
       if (accepted.action === "not_found") {
         throw new HTTPException(404, {
@@ -472,6 +502,13 @@ export function registerSessionCommandRoutes(
         });
       }
       if (accepted.action === "conflict") {
+        if (saved.length)
+          throw new ApiHttpError(409, {
+            code: "conflict",
+            message: refusedAfterSaveMessage(saved, "this question can't be answered right now"),
+            retryable: false,
+            details: { code: SECRET_ANSWER_NOT_SAVED_CODE },
+          });
         throw new HTTPException(409, {
           message: "human-input request is not currently actionable",
         });

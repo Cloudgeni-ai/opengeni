@@ -19,6 +19,7 @@ import {
 import {
   changeKnowledgeEntryReach,
   KnowledgeFileRefusedError,
+  KnowledgeFileRetryableError,
   prepareKnowledgeFile,
   prepareKnowledgeSave,
   searchKnowledgeEntries,
@@ -114,6 +115,14 @@ function knowledgeHttpError(error: unknown): never {
     throw new ApiHttpError(422, {
       code: "validation_failed",
       message: error.message,
+      details: { code: error.code },
+    });
+  if (error instanceof KnowledgeFileRetryableError)
+    throw new ApiHttpError(503, {
+      code: "upstream_unavailable",
+      message: error.message,
+      retryable: true,
+      outcomeUnknown: false,
       details: { code: error.code },
     });
   if (error instanceof z.ZodError) throw requestValidationError(error, "body", KNOWLEDGE_REQUEST);

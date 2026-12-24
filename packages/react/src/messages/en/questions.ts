@@ -14,6 +14,13 @@ export const questionsMessages = {
     "{consent} will ask you to allow {product} more access to {provider} (one time).",
   "approvalSurface.accessStillMissing":
     "{provider} hasn't given {product} access for this yet; you'll be asked to allow it.",
+  /** The person closed or declined the provider's page; {consent} as "Google". */
+  "approvalSurface.accessNotAllowed":
+    "{consent} didn't give {product} the access, so nothing was done. You can try again.",
+  "approvalSurface.accessCouldNotBeAsked":
+    "{product} couldn't ask {consent} for the access. Try again.",
+  "approvalSurface.accessNeedsWeb":
+    "This access can't be allowed here. Open the chat on a computer to allow it.",
   "approvalSurface.approveAction": "Approve action",
   /** Approves every waiting action the person may approve, one decision each. */
   "approvalSurface.approveAll": "Approve all {length}",
@@ -126,6 +133,16 @@ export const questionsMessages = {
   "humanInputModel.onlyMe": "Only me",
   "humanInputModel.onlyMeDescription":
     "Your private vault. Your agents can reuse it in other chats.",
+  "humanInputModel.onlyMeVaultDescription":
+    "Your {vault} vault. Your agents can reuse it in other chats.",
+  "humanInputModel.newSecretsVaultNeedsSignIn":
+    "You save new secrets in {vault}, but it needs to be connected again. Reconnect it, or choose another place here.",
+  "humanInputModel.newSecretsVaultNotAvailableHere":
+    "You save new secrets in {vault}, but it isn't available in this workspace. Add this workspace on the vault's page, or choose another place here.",
+  "humanInputModel.newSecretsVaultNotInChatList":
+    "You save new secrets in {vault}, but this chat's own list of vaults leaves it out. Choose another place here.",
+  "humanInputModel.newSecretsVaultReadOnly":
+    "You save new secrets in {vault}, but it is read-only. Choose another place here.",
   "humanInputModel.optional": "Optional",
   "humanInputModel.other": "Other",
   "humanInputModel.password": "Password",
