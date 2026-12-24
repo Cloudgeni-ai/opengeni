@@ -276,6 +276,22 @@ test("where cards are off, the inbox stays the list it was", async () => {
   }
 });
 
+test("someone who had cards last time never sees the old list first", async () => {
+  localStorage.setItem(`opengeni:decision-cards:enabled:${DECISION_CARDS_FIXTURE_SUBJECT}`, "1");
+  const { context } = fixture({ items: [question] });
+  const shown: string[] = [];
+  const watch = new MutationObserver(() => shown.push(document.body.textContent ?? ""));
+  watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    await until(() => current() === MERGE);
+    expect(shown.filter((text) => text.includes(question.title))).toEqual([]);
+  } finally {
+    watch.disconnect();
+    await view.unmount();
+  }
+});
+
 test("cards are the inbox, and what isn't a card stays one click away", async () => {
   const view = await open({ items: [question] });
   try {
@@ -721,15 +737,19 @@ test("a swipe answers the card the finger took hold of, not what became of it", 
 
 test("signed in anew, the earlier session's stack sends nothing more", async () => {
   const { context, sent } = fixture();
-  const before = inboxStoreFor(context).cards!;
-  await before.start();
+  const stackOf = async (session: AppContextValue) => {
+    const inbox = inboxStoreFor(session);
+    inbox.startCards();
+    await until(() => inbox.cards?.getSnapshot().loaded === true);
+    return inbox.cards!;
+  };
+  const before = await stackOf(context);
   expect(before.move(before.getSnapshot().current!, { kind: "answer", answer: "yes" })).toBe(true);
-  const after = inboxStoreFor({ ...context, accessKeyVersion: 1 }).cards!;
+  const after = await stackOf({ ...context, accessKeyVersion: 1 });
   expect(after).not.toBe(before);
   before.flush();
   expect(sent()).toBe(0);
   // The answer isn't lost: the new one has it.
-  await after.start();
   expect(after.getSnapshot().unsent.size).toBe(1);
   after.stop();
 });

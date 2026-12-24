@@ -18,11 +18,8 @@ import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalS
 import { toast } from "./toast";
 
 import { useAppContext, type AppContextValue } from "../app-context";
-import {
-  DecisionStackStore,
-  decisionCardsNeedingYou,
-  type DecisionStackSnapshot,
-} from "../../decision-cards-model";
+import { decisionCardsNeedingYou } from "../../decision-cards-known";
+import type { DecisionStackSnapshot, DecisionStackStore } from "../../decision-cards-model";
 import { OpenGeniContext } from "../../session-context";
 import { userErrorText } from "../../ui/api-error";
 import {
@@ -32,6 +29,7 @@ import {
   inboxBillingAccountIds,
   type BillingNoticeGroup,
 } from "./inbox-billing";
+import { InboxCardsLoader, NO_INBOX_CARDS, type InboxCards } from "./inbox-cards";
 import { desktopBridge } from "./desktop";
 import { MOUNT_READ_REUSE_MS } from "../../lib/mount-read-reuse";
 import { appViewerKey } from "./viewer-key";
@@ -125,8 +123,13 @@ export class InboxStore {
   constructor(
     private readonly client: InboxClient,
     /** Their stack of decision cards, read at the same moments; null where nothing serves it. */
-    readonly cards: DecisionStackStore | null = null,
+    readonly cardsLoader: InboxCardsLoader | null = null,
   ) {}
+
+  /** Their stack, once its code is here; null for someone without cards. */
+  get cards(): DecisionStackStore | null {
+    return this.cardsLoader?.getSnapshot().store ?? null;
+  }
 
   get snapshot(): InboxState {
     return this.state;
@@ -221,19 +224,23 @@ export class InboxStore {
   }
 
   private readCards(hinted: boolean): void {
-    const { cards } = this;
-    if (!cards) return;
-    const first = this.cardsReadAt === null;
+    const { cardsLoader } = this;
+    if (!cardsLoader) return;
     if (!hinted && this.cardsReadAt !== null) {
       if (Date.now() - this.cardsReadAt < MOUNT_READ_REUSE_MS) return;
     }
     this.cardsReadAt = Date.now();
-    void (first ? cards.start() : hinted ? cards.refresh() : cards.poll());
+    void cardsLoader.read(hinted);
   }
 
   /** The first read of the cards, where no inbox is on screen to make it (Settings). */
   startCards = (): void => {
     if (this.active && this.cardsReadAt === null) this.readCards(true);
+  };
+
+  /** Read the cards again: they were just turned on or off here. */
+  refreshCards = (): void => {
+    if (this.active) this.readCards(true);
   };
 
   /**
@@ -286,7 +293,7 @@ export class InboxStore {
   /** Retire the old viewer's cache and pending responses before exposing a new viewer. */
   retire() {
     this.active = false;
-    this.cards?.stop();
+    this.cardsLoader?.stop();
     this.generation++;
     this.state = EMPTY;
   }
@@ -423,7 +430,7 @@ function withCounts(data: InboxView, items: InboxEntry[], now: number): InboxVie
 /** Only a person has a stack, and only a server that knows decision cards serves it. */
 function cardsFor(
   context: Pick<AppContextValue, "client" | "accessContext">,
-): DecisionStackStore | null {
+): InboxCardsLoader | null {
   const { accessContext, client } = context;
   if (!hasInbox(accessContext) || typeof client.listDecisionCards !== "function") return null;
   let storage: Storage | null = null;
@@ -432,7 +439,7 @@ function cardsFor(
   } catch {
     // Blocked storage: an unsent answer lives as long as the page.
   }
-  return new DecisionStackStore({ client, subjectId: accessContext.subjectId, storage });
+  return new InboxCardsLoader({ client, subjectId: accessContext.subjectId, storage });
 }
 
 const stores = new WeakMap<InboxClient, { identity: string; store: InboxStore }>();
@@ -498,22 +505,23 @@ export function useInbox(
     };
   }, [enabled, pollMs, store]);
 
-  const { cards } = store;
   useEffect(() => {
-    if (!enabled || !cards) return;
+    if (!enabled) return;
+    const flush = () => store.cards?.flush();
+    const retry = () => store.cards?.retry();
     // Leaving the page is the end of the time to undo; back online, waiting answers go out.
     const leave = () => {
-      if (document.visibilityState === "hidden") cards.flush();
+      if (document.visibilityState === "hidden") flush();
     };
-    window.addEventListener("pagehide", cards.flush);
-    window.addEventListener("online", cards.retry);
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("online", retry);
     document.addEventListener("visibilitychange", leave);
     return () => {
-      window.removeEventListener("pagehide", cards.flush);
-      window.removeEventListener("online", cards.retry);
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("online", retry);
       document.removeEventListener("visibilitychange", leave);
     };
-  }, [cards, enabled]);
+  }, [enabled, store]);
 
   const refresh = useCallback(() => store.refresh(), [store]);
   const patchItems = useCallback(
@@ -551,27 +559,23 @@ export function useInbox(
   };
 }
 
-const NO_STACK_SUBSCRIPTION = () => () => undefined;
-const NO_STACK = () => null;
+const NO_CARDS_SUBSCRIPTION = () => () => undefined;
+const NO_CARDS = () => NO_INBOX_CARDS;
 
 /** The person's stack of decision cards, kept up to date while {@link useInbox} is on screen. */
-export function useDecisionCards(): {
-  store: DecisionStackStore | null;
-  stack: DecisionStackSnapshot | null;
-} {
+export function useDecisionCards(): InboxCards {
   const context = useAppContext();
   const inbox = inboxStoreFor(context);
-  const { cards } = inbox;
+  const { cardsLoader } = inbox;
   const person = hasInbox(context.accessContext);
   useEffect(() => {
     if (person) inbox.startCards();
   }, [inbox, person]);
-  const stack = useSyncExternalStore<DecisionStackSnapshot | null>(
-    cards?.subscribe ?? NO_STACK_SUBSCRIPTION,
-    cards?.getSnapshot ?? NO_STACK,
-    NO_STACK,
+  return useSyncExternalStore(
+    cardsLoader?.subscribe ?? NO_CARDS_SUBSCRIPTION,
+    cardsLoader?.getSnapshot ?? NO_CARDS,
+    NO_CARDS,
   );
-  return { store: cards, stack };
 }
 
 /** Questions, approvals and paused goals wait on the person; notes and replies don't. */

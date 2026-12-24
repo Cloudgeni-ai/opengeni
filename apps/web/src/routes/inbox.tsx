@@ -241,8 +241,10 @@ export type InboxSearch = {
 };
 
 export function InboxRoute({ workspaceId, card, view }: InboxSearch & { workspaceId: string }) {
-  const { stack, store } = useDecisionCards();
+  const { stack, store, coming } = useDecisionCards();
   const cards = store !== null && stack?.enabled === true;
+  // Their code is a moment away: don't show the list in between.
+  if (coming && view !== "more") return null;
   return cards && view !== "more" ? (
     <CardsInbox workspaceId={workspaceId} store={store} askedCardId={card} />
   ) : (

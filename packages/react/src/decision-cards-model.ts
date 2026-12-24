@@ -9,25 +9,29 @@ import {
   type DecisionCardAnswer,
   type DecisionCardConflict,
   type DecisionCardPicture,
+  type ListDecisionCardsResponse,
   type OpenGeniClient,
 } from "@opengeni/sdk";
+import {
+  DECISION_CARDS_DRAFTS_PREFIX,
+  DECISION_CARDS_ENABLED_PREFIX,
+  DECISION_CARDS_OFF_RECHECK_MS,
+  DECISION_CARDS_UNSENT_PREFIX,
+  decisionCardsRemembered,
+} from "./decision-cards-known";
 import type { OpenGeniText } from "./messages/runtime";
+
+export {
+  DECISION_CARDS_DRAFTS_PREFIX,
+  DECISION_CARDS_UNSENT_PREFIX,
+  decisionCardsNeedingYou,
+} from "./decision-cards-known";
 
 /** How long an answer waits on the device before it is sent, so it can be undone. */
 export const DECISION_CARD_UNDO_MS = 5_000;
 
 /** Waits between tries of an answer the network lost; the last one repeats. */
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
-
-/** Where an app keeps answers that have not reached the server, one entry per person. */
-export const DECISION_CARDS_UNSENT_PREFIX = "opengeni:decision-cards:unsent:";
-/** Where an app keeps what the person wrote on cards and has not sent, one entry per person. */
-export const DECISION_CARDS_DRAFTS_PREFIX = "opengeni:decision-cards:drafts:";
-/** Whether the person had decision cards last time, so an app opens on the right screen. */
-const ENABLED_PREFIX = "opengeni:decision-cards:enabled:";
-
-/** How often someone without decision cards is asked about again when nothing hints at a change. */
-const CARDS_OFF_RECHECK_MS = 5 * 60_000;
 
 export type DecisionCardsClient = Pick<
   OpenGeniClient,
@@ -136,13 +140,6 @@ export function nextDecisionCard(
   return others.find((card) => !passed.has(card.id)) ?? others[0] ?? null;
 }
 
-/** How many cards wait on the person: what an app's badge counts. Things to know don't. */
-export function decisionCardsNeedingYou(
-  stack: Pick<DecisionStackSnapshot, "enabled" | "waiting"> | null,
-): number {
-  return stack?.enabled ? stack.waiting.filter((card) => card.kind === "decision").length : 0;
-}
-
 /** What is selected on a card: the person's pick on this version of it, else what the agent suggests. */
 export function decisionCardChoice(
   card: DecisionCard,
@@ -236,6 +233,8 @@ export type DecisionStackOptions = {
   /** The signed-in person: their unsent answers are kept apart from anyone else's. */
   subjectId: string;
   storage?: DecisionCardStorage | null | undefined;
+  /** What the server just said, when the app asked before it made the store. */
+  first?: ListDecisionCardsResponse | undefined;
 };
 
 /** One person's stack in one app. Every screen that shows it shares one store. */
@@ -275,23 +274,17 @@ export class DecisionStackStore {
   private readonly enabledKey: string;
   private remembered: boolean | null;
 
+  private first: ListDecisionCardsResponse | undefined;
+
   constructor(private readonly options: DecisionStackOptions) {
+    this.first = options.first;
     this.storageKey = `${DECISION_CARDS_UNSENT_PREFIX}${options.subjectId}`;
     this.storing = Boolean(options.storage);
     this.moves = this.readStored();
     this.draftsKey = `${DECISION_CARDS_DRAFTS_PREFIX}${options.subjectId}`;
     this.drafts = new Map(Object.entries(this.readDrafts()));
-    this.enabledKey = `${ENABLED_PREFIX}${options.subjectId}`;
-    this.remembered = this.recall();
-  }
-
-  private recall(): boolean | null {
-    try {
-      const known = this.options.storage?.getItem(this.enabledKey) ?? null;
-      return known === null ? null : known === "1";
-    } catch {
-      return null;
-    }
+    this.enabledKey = `${DECISION_CARDS_ENABLED_PREFIX}${options.subjectId}`;
+    this.remembered = decisionCardsRemembered(options.storage, options.subjectId);
   }
 
   private remember(enabled: boolean): void {
@@ -426,7 +419,7 @@ export class DecisionStackStore {
   poll = async (): Promise<void> => {
     const { enabled } = this.getSnapshot();
     const age = this.readAt === null ? Number.POSITIVE_INFINITY : Date.now() - this.readAt;
-    if (enabled === false && age < CARDS_OFF_RECHECK_MS) return;
+    if (enabled === false && age < DECISION_CARDS_OFF_RECHECK_MS) return;
     return await this.refresh();
   };
 
@@ -450,7 +443,9 @@ export class DecisionStackStore {
     this.readAgain = false;
     const read = ++this.reads;
     try {
-      const { enabled, cards } = await this.options.client.listDecisionCards();
+      const { first } = this;
+      this.first = undefined;
+      const { enabled, cards } = first ?? (await this.options.client.listDecisionCards());
       if (this.outdated(read)) return;
       const shown = this.getSnapshot().current;
       this.loaded = { enabled: enabled === true, cards: Array.isArray(cards) ? cards : [] };

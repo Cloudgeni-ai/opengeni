@@ -826,7 +826,7 @@ export function DecisionCardsPreferenceRow({
   const context = useAppContext();
   const workspace = context.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
   const [saving, setSaving] = useState(false);
-  const { cards } = inboxStoreFor(context);
+  const inbox = inboxStoreFor(context);
 
   async function change(on: boolean) {
     const accepted = context.captureWorkspaceInvocation(workspaceId);
@@ -837,7 +837,7 @@ export function DecisionCardsPreferenceRow({
         decisionCardsEnabled: on,
       });
       // The Inbox becomes the stack, or the list again, at once.
-      if (updated) void cards?.refresh();
+      if (updated) inbox.refreshCards();
     } catch (error) {
       if (context.ownsWorkspaceInvocation(workspaceId, accepted))
         toast.error(userErrorText(error, "Couldn't save that. Try again."));
