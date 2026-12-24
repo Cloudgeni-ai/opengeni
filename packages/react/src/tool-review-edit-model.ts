@@ -364,6 +364,15 @@ export function toolReviewProblemField(problem: ToolReviewEditProblem): ToolRevi
   return problem.code === "no_recipient" ? "to" : problem.field;
 }
 
+/** Written out, so the catalog's check for unused text finds them. */
+const EMAIL_LABEL_KEYS = {
+  to: "toolActionReview.edit.to",
+  cc: "toolActionReview.edit.cc",
+  bcc: "toolActionReview.edit.bcc",
+  subject: "toolActionReview.edit.subject",
+  body: "toolActionReview.edit.body",
+} as const satisfies Record<ToolReviewEmailField, string>;
+
 /** The label of an email field: the host's, the review's own, then the catalog's. */
 export function toolReviewEmailLabel(
   t: OpenGeniText,
@@ -374,7 +383,7 @@ export function toolReviewEmailLabel(
   return (
     review.fields.find((entry) => entry.path === `/$email/${key}`)?.label ??
     toolActionFieldLabel(t, review.toolName, key) ??
-    t(`toolActionReview.edit.${field}`)
+    t(EMAIL_LABEL_KEYS[field])
   );
 }
 
