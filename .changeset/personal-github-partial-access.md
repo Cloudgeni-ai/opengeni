@@ -2,7 +2,6 @@
 "@opengeni/config": patch
 "@opengeni/core": patch
 "@opengeni/db": patch
-"@opengeni/deployment": patch
 "@opengeni/runtime": patch
 ---
 

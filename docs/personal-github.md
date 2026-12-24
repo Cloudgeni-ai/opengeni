@@ -483,8 +483,9 @@ and a compaction whose accounts could not be resolved logs its own warning.
 A compaction checkpoint normally carries the person's current delegation, like
 the turn it compacts after, and goes without it when that turn could not lend
 it or its accounts could not be resolved (see `docs/context-compaction.md`). A goal continuation with no earlier
-turn to copy from also goes without. A delegation that only partly matches, or
-more than one, still fails closed.
+turn to copy from also goes without. A repository the delegation doesn't cover
+only loses its tools; access that contradicts the chat's repository, or more
+than one delegation, still fails closed.
 Writes use the attempt-frozen connector Allow/Ask/Block policy. When no explicit
 policy exists, the accepted repository write capability is authoritative and
 the action proceeds without manufacturing an approval requirement. Mutations

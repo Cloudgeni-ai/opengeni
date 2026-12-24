@@ -436,6 +436,17 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
       );
       expect((await run(secondFolder, "gh pr list")).stderr).toContain(reason);
       expect((await run(folder, "gh pr list")).stdout).toBe("GH=opengeni-gateway\n");
+      // The repository a command names decides, whichever folder it runs in.
+      for (const cmd of ["gh pr list -R octocat/second", "gh api repos/octocat/second"]) {
+        for (const cwd of [folder, box.workspace]) {
+          const stopped = await run(cwd, cmd);
+          expect([cmd, stopped.exitCode, stopped.stdout]).toEqual([cmd, 2, ""]);
+          expect(stopped.stderr).toContain(reason);
+        }
+      }
+      expect((await run(secondFolder, "gh pr list -R octocat/private")).stdout).toBe(
+        "GH=opengeni-gateway\n",
+      );
     });
   }, 120_000);
 
