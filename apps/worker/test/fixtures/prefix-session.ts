@@ -1358,6 +1358,7 @@ export function prefixChat(
       sandboxBackend: "none",
       mcpServers: state.connectors.map((id) => ({ id })),
       nestedAgentDepth: 0,
+      parentSessionId: null,
       effectiveMaxNestedAgentDepth: 3,
     } as unknown as BuildTurnAgentDeps["session"];
     const human =
