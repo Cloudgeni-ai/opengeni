@@ -2325,8 +2325,11 @@ Turning it on again gives no chat its own permission back, while allowing one
 chat after "off" is a new permission and works. Until then the owner's next
 message in such a chat waits, with **Allow for this chat**. Messages already
 waiting there run, in order, once the chat is allowed or the machine is turned
-on again. Other people's messages never run on it. The list and switches use
-the same own-resources reach routes as personal logins (see
+on again. A permission for a private chat still counts after its owner shares
+the chat; making a shared chat private ends it. If the machine is removed, the
+chat no longer has one, and a message that waited for it starts without it.
+Other people's messages never run on it. The list and switches use the same
+own-resources reach routes as personal logins (see
 `docs/remote-mcp-credentials.md`).
 
 ### Zero-click token (fleet / headless)

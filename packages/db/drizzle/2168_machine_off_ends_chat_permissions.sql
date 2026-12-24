@@ -315,6 +315,19 @@ $old$,
 $new$
 );
 
+-- What the owner allowed a private chat also counts once they share it, as when
+-- the turn is admitted. Making a shared chat private still ends it.
+SELECT pg_temp.patch_machine_routine_2168(
+  'assert_session_attempt_personal_machine(uuid, uuid, uuid, uuid, uuid, integer, uuid, boolean)'::regprocedure,
+  $old$        AND grant_value.context = authorization_row.session_visibility
+$old$,
+  $new$        AND (grant_value.context = authorization_row.session_visibility OR (
+          grant_value.context = 'user_private'
+          AND authorization_row.session_visibility = 'workspace_shared'
+          AND grant_value.mode = 'session' AND grant_value.session_id = p_session_id))
+$new$
+);
+
 SELECT pg_temp.patch_machine_routine_2168(
   'assert_session_attempt_personal_machine(uuid, uuid, uuid, uuid, uuid, integer, uuid, boolean)'::regprocedure,
   $old$  IF authorization_row.attempt_id IS NULL THEN
