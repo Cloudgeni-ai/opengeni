@@ -267,6 +267,29 @@ describe("XLSX codec", () => {
     }
   });
 
+  test("imports a picture stored with the shorter JPEG extension", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    const imageId = source.addImage({ base64: ONE_PIXEL_JPEG, extension: "jpeg" });
+    sheet.addImage(imageId, { tl: { col: 1, row: 1 }, ext: { width: 4, height: 4 } });
+    const imported = await SpreadsheetFile.importXlsx(
+      await editXlsx(
+        new Uint8Array(await source.xlsx.writeBuffer()),
+        {
+          "[Content_Types].xml": (xml) =>
+            xml
+              .replace(/<Default Extension="jpe?g"[^>]*>/g, "")
+              .replace("</Types>", '<Default Extension="jpg" ContentType="image/jpeg"/></Types>'),
+          "xl/drawings/_rels/drawing1.xml.rels": (xml) => xml.replace("image1.jpeg", "image1.jpg"),
+        },
+        { "xl/media/image1.jpeg": "xl/media/image1.jpg" },
+      ),
+    );
+    expect(
+      imported.worksheets.getItem("S").images.items.map((image) => image.config.contentType),
+    ).toEqual(["image/jpeg"]);
+  });
+
   test("imports a merged value once", async () => {
     const source = new ExcelJS.Workbook();
     const sheet = source.addWorksheet("S");
@@ -1110,6 +1133,8 @@ describe("XLSX security preflight", () => {
   });
 });
 
+const ONE_PIXEL_JPEG =
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCOiiigD//Z";
 const ONE_PIXEL_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
