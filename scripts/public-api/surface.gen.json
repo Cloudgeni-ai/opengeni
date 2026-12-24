@@ -23654,6 +23654,18 @@
         "$.values[]": "string"
       }
     },
+    "HumanInputNewSecretsVault": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.name": "string!",
+        "$.problem": "enum! null=[\"\\\"needs_sign_in\\\"\",\"\\\"not_available_here\\\"\",\"\\\"not_in_chat_list\\\"\",\"\\\"read_only\\\"\"]",
+        "$.questionIds": "array!",
+        "$.questionIds[]": "string"
+      }
+    },
     "HumanInputOption": {
       "io": [
         "input"
@@ -33899,6 +33911,7 @@
         "$.creationAttemptId": "string!",
         "$.expiresAt": "string! null",
         "$.id": "string!",
+        "$.newSecretsVault": "ref(HumanInputNewSecretsVault)?",
         "$.origin": "enum?=[\"\\\"secret_use_approval\\\"\",\"\\\"tool_call\\\"\"]",
         "$.questions": "array!",
         "$.questions[]": "ref(HumanInputQuestion)",
@@ -43032,6 +43045,7 @@
       "GrantSessionAdminAccessRequest": "type",
       "GrantWorkspaceCreditsRequest": "type",
       "HumanInputAnswer": "type",
+      "HumanInputNewSecretsVault": "type",
       "HumanInputOption": "type",
       "HumanInputQuestion": "type",
       "HumanInputQuestionKind": "type",
@@ -48462,6 +48476,7 @@
       "automationRunOutcomesOnly": "value",
       "buildTimeline": "value",
       "ClientOverride": "type",
+      "CodexAccountsClientLike": "type",
       "ComposerBusySend": "type",
       "ComposerControllerState": "type",
       "ComposerDraftMapContext": "type",
@@ -48498,10 +48513,12 @@
       "humanInputRequestFromEvent": "value",
       "HumanInputSessionClientLike": "type",
       "InitialComposerDraft": "type",
+      "isCodexAccountEvent": "value",
       "isGoalEvent": "value",
       "isHumanInputEvent": "value",
       "isLineageRefreshEvent": "value",
       "isMachineComputeSelectable": "value",
+      "isModelAccountEvent": "value",
       "isSessionMcpApprovalPolicyEvent": "value",
       "isStoredImage": "value",
       "isTitleEvent": "value",
@@ -48511,6 +48528,7 @@
       "MachineInputBatchItem": "type",
       "MachineInputMember": "type",
       "MemoryItem": "type",
+      "ModelAccountClientLike": "type",
       "NewConversationController": "type",
       "NewConversationCreateOptions": "type",
       "newConversationErrorMessage": "value",
@@ -48584,6 +48602,9 @@
       "TurnStepsItem": "type",
       "TurnStepsState": "type",
       "uploadScopeForSession": "value",
+      "useCodexAccounts": "value",
+      "UseCodexAccountsOptions": "type",
+      "UseCodexAccountsResult": "type",
       "useComposer": "value",
       "UseComposerOptions": "type",
       "useConversationSend": "value",
@@ -48616,6 +48637,9 @@
       "useSessionMcpApprovalPolicy": "value",
       "UseSessionMcpApprovalPolicyOptions": "type",
       "UseSessionMcpApprovalPolicyResult": "type",
+      "useSessionModelAccount": "value",
+      "UseSessionModelAccountOptions": "type",
+      "UseSessionModelAccountResult": "type",
       "UseSessionOptions": "type",
       "useSessionReadAcknowledgement": "value",
       "UseSessionReadAcknowledgementInput": "type",
@@ -48963,6 +48987,28 @@
     "@opengeni/react/styles.css": {
       "default": "value"
     },
+    "@opengeni/react/subscription-account-model": {
+      "accountLabel": "value",
+      "accountStatus": "value",
+      "CODEX_AUTOMATIC_TARGET": "value",
+      "codexAccountState": "value",
+      "codexUsage": "value",
+      "sharedAccount": "value",
+      "sharedAccountState": "value",
+      "showsSubscriptionAccountMenu": "value",
+      "SubscriptionAccount": "type",
+      "subscriptionAccountChoiceIsNoop": "value",
+      "subscriptionAccountLeft": "value",
+      "subscriptionAccountMenuContent": "value",
+      "SubscriptionAccountMenuRow": "type",
+      "SubscriptionAccountMenuUsage": "type",
+      "subscriptionAccountProvider": "value",
+      "SubscriptionAccountState": "type",
+      "subscriptionAccountUsage": "value",
+      "SubscriptionAccountUsage": "type",
+      "SubscriptionAccountUsageView": "type",
+      "subscriptionProviderPresentation": "value"
+    },
     "@opengeni/react/terminal": {
       "enableSandboxTerminal": "value",
       "registerSandboxTerminal": "value",
@@ -49203,6 +49249,7 @@
       "SECRET_SAVE_TO_ORDER": "value",
       "secretAnswerFromReading": "value",
       "secretAnswerLabel": "value",
+      "secretAnswerRefusalText": "value",
       "secretAutocomplete": "value",
       "SecretAutocomplete": "type",
       "secretCanGenerate": "value",
@@ -49210,6 +49257,9 @@
       "secretFieldLabel": "value",
       "SecretFieldReading": "type",
       "secretInputMode": "value",
+      "secretNewVaultDescriptionText": "value",
+      "secretNewVaultFor": "value",
+      "secretNewVaultProblemText": "value",
       "secretPatternMismatch": "value",
       "secretReferenceLabel": "value",
       "SecretReferenceLabel": "type",

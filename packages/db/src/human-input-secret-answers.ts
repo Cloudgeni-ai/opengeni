@@ -24,6 +24,17 @@ import {
 /** One encrypted value plus its plaintext byte size (checked against vault limits). */
 export type PreparedSecretValue = { valueEncrypted: string; valueSize: number };
 
+/**
+ * An answer the API already saved in the connected vault the person chose for
+ * new secrets. That vault takes no part in the accept transaction, so only the
+ * reference is left to write.
+ */
+export type SavedSecretAnswer = {
+  questionId: string;
+  saveTo: "user";
+  saved: { vaultName: string; itemName: string; username: string | null };
+};
+
 /** A secret answer after the API validated, generated and encrypted it. */
 export type PreparedSecretAnswer = {
   questionId: string;
@@ -101,17 +112,36 @@ export async function applyPreparedSecretAnswersInTransaction(
     sessionId: string;
     turnId: string;
     questions: readonly HumanInputQuestion[];
-    answers: readonly PreparedSecretAnswer[];
+    answers: readonly (PreparedSecretAnswer | SavedSecretAnswer)[];
   },
 ): Promise<Map<string, SecretAnswerResult>> {
   const results = new Map<string, SecretAnswerResult>();
   if (input.answers.length === 0) return results;
   const questions = new Map(input.questions.map((question) => [question.id, question]));
-  const writes = input.answers.map((answer) => {
+  const writes: Array<{
+    question: HumanInputQuestion;
+    answer: PreparedSecretAnswer;
+    write: SecretAnswerWrite;
+  }> = [];
+  for (const answer of input.answers) {
     const question = questions.get(answer.questionId);
-    if (!question) throw new Error(`Unknown secret question: ${answer.questionId}`);
-    return { question, answer, write: secretAnswerWrite(question, answer) };
-  });
+    if (!question?.secret) throw new Error(`Unknown secret question: ${answer.questionId}`);
+    if ("saved" in answer) {
+      const { vaultName, itemName, username } = answer.saved;
+      results.set(answer.questionId, {
+        reference: formatSecretReference({
+          vault: vaultName,
+          item: itemName,
+          field: question.secret.field,
+        }),
+        username,
+        vaultName,
+        itemName,
+        saveTo: answer.saveTo,
+      });
+    } else writes.push({ question, answer, write: secretAnswerWrite(question, answer) });
+  }
+  if (writes.length === 0) return results;
   const saved = await applySecretAnswersInTransaction(tx, context, {
     sessionId: input.sessionId,
     turnId: input.turnId,
