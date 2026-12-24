@@ -1,9 +1,10 @@
 import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-presentation";
+import { OpenGeniMessagesProvider } from "@opengeni/react/messages";
 import { useRetainedReads } from "@opengeni/react/session";
 import { OpenGeniNativePendingSends, OpenGeniReactNativeProvider } from "@opengeni/react-native";
 import { Stack, router, usePathname } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Platform, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -19,6 +20,7 @@ import { AppKeyboardProvider } from "@/keyboard-frame";
 import { MeetingRecorderProvider } from "@/meetings";
 import { SessionsDrawerBackdrop, SessionsDrawerHost } from "@/sessions-drawer";
 import { NotificationRouting, notifyUnsentMessage } from "@/notifications";
+import { phoneLocale } from "@/phone-locale";
 import { settleNotedRequest, subscribeRequested, whileSigningIn } from "@/sign-in-return";
 import { canOpenLabRoutes } from "@/store-review";
 
@@ -124,6 +126,11 @@ function AppStack() {
       <Stack.Protected guard={canOpenLabRoutes(__DEV__)}>
         <Stack.Screen name="lab" />
         <Stack.Screen name="lab-call" />
+        {/* As the Inbox: its own title row, and a swipe right belongs to the card. */}
+        <Stack.Screen
+          name="lab-cards"
+          options={{ headerShown: false, gestureEnabled: false, animation: "none" }}
+        />
         <Stack.Screen name="lab-meeting" />
         <Stack.Screen name="lab-app-review" />
       </Stack.Protected>
@@ -150,6 +157,7 @@ function AppStack() {
             page is for links straight to it, and leaves with the back swipe. */}
         <Stack.Screen name="sessions" options={{ title: "Sessions" }} />
         <Stack.Screen name="inbox" options={{ title: "Inbox", animation: "none" }} />
+        <Stack.Screen name="inbox-more" options={{ title: "Also in your inbox" }} />
         {/* The bottom bar's places sit above Home and swap in place, like
             tabs, so they appear without a slide. */}
         <Stack.Screen name="artifacts" options={{ title: "Artifacts", animation: "none" }} />
@@ -191,40 +199,44 @@ function AppStack() {
 }
 
 export default function RootLayout() {
+  // iOS restarts the app when the person changes their language or region.
+  const [locale] = useState(phoneLocale);
   return (
     // The iOS app never offers purchases: chats and errors say what is
     // missing without a way to buy it, as hosted pages opened with client=ios do.
     <PurchasePresentationProvider showPurchasePrompts={Platform.OS !== "ios"}>
-      <GestureHandlerRootView style={{ flex: 1 }}>
-        <SafeAreaProvider>
-          <AppKeyboardProvider>
-            <AccountProvider>
-              <NativeEnvironment>
-                <AiConsentProvider>
-                  <MeetingRecorderProvider>
-                    <AppInboxProvider>
-                      <CallProvider>
-                        {/* oxlint-disable-next-line react/style-prop-object -- expo-status-bar takes a string */}
-                        <StatusBar style="auto" />
-                        <NotificationRouting />
-                        <AppLinkRouting />
-                        <SignInReturn />
-                        <FeedbackHost />
-                        <PendingSends />
-                        <SessionsDrawerBackdrop>
-                          <AppStack />
-                        </SessionsDrawerBackdrop>
-                        {/* After the navigator, so the drawer covers its header. */}
-                        <SessionsDrawerHost />
-                      </CallProvider>
-                    </AppInboxProvider>
-                  </MeetingRecorderProvider>
-                </AiConsentProvider>
-              </NativeEnvironment>
-            </AccountProvider>
-          </AppKeyboardProvider>
-        </SafeAreaProvider>
-      </GestureHandlerRootView>
+      <OpenGeniMessagesProvider locale={locale}>
+        <GestureHandlerRootView style={{ flex: 1 }}>
+          <SafeAreaProvider>
+            <AppKeyboardProvider>
+              <AccountProvider>
+                <NativeEnvironment>
+                  <AiConsentProvider>
+                    <MeetingRecorderProvider>
+                      <AppInboxProvider>
+                        <CallProvider>
+                          {/* oxlint-disable-next-line react/style-prop-object -- expo-status-bar takes a string */}
+                          <StatusBar style="auto" />
+                          <NotificationRouting />
+                          <AppLinkRouting />
+                          <SignInReturn />
+                          <FeedbackHost />
+                          <PendingSends />
+                          <SessionsDrawerBackdrop>
+                            <AppStack />
+                          </SessionsDrawerBackdrop>
+                          {/* After the navigator, so the drawer covers its header. */}
+                          <SessionsDrawerHost />
+                        </CallProvider>
+                      </AppInboxProvider>
+                    </MeetingRecorderProvider>
+                  </AiConsentProvider>
+                </NativeEnvironment>
+              </AccountProvider>
+            </AppKeyboardProvider>
+          </SafeAreaProvider>
+        </GestureHandlerRootView>
+      </OpenGeniMessagesProvider>
     </PurchasePresentationProvider>
   );
 }

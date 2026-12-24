@@ -4,7 +4,14 @@ import {
   SESSION_STATUS_PRESENTATION,
   type SessionDisplayStatus,
 } from "@opengeni/react/timeline-model";
+import {
+  creatorAnnouncement,
+  creatorHue,
+  creatorInitials,
+  type CreatorRef,
+} from "@opengeni/react/app/lib/creator-initials";
 import { MODEL_MARK_PATHS, modelMarkVendor } from "@opengeni/react/model-mark-paths";
+import { oklchToHex } from "@opengeni/react/session-avatar-model";
 import { projectClientModelRows } from "@opengeni/react/model-policy";
 import {
   recentSessionModelPresentation,
@@ -44,6 +51,7 @@ import { withAlpha } from "./primitives";
 import { SessionAvatar, type SessionAvatarClient, type SessionAvatarProps } from "./session-avatar";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme, type WebColorToken } from "./theme";
 import { LabelText } from "./label-text";
+import { MIN_TOUCH_TARGET } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    The web app's session list rows at phone width (Recent sessions on the
@@ -131,6 +139,44 @@ export function ModelMark({
   );
 }
 
+/**
+ * The round chip saying who started a chat, as the web sidebar draws it.
+ * Nothing for automations, API keys and people without a name. Its row says
+ * the name to screen readers.
+ */
+function CreatorChip({ creator }: { creator: CreatorRef }) {
+  const theme = useNativeTimelineTheme();
+  const initials = creatorInitials(creator);
+  if (!initials) return null;
+  return (
+    <View
+      testID="session-creator"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={{
+        width: 16,
+        height: 16,
+        borderRadius: 8,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: oklchToHex(0.45, 0.06, creatorHue(creator.subjectId)),
+      }}
+    >
+      <Text
+        allowFontScaling={false}
+        style={{
+          ...fontStyle(theme, 600),
+          fontSize: 8,
+          lineHeight: 10,
+          color: withAlpha("#ffffff", 0.9),
+        }}
+      >
+        {initials}
+      </Text>
+    </View>
+  );
+}
+
 // A restored title can open a chat before a fresh row with live status arrives.
 type RowData =
   | SessionListRow
@@ -191,6 +237,8 @@ export interface SessionRowProps<Row extends RowData = Session> {
    * image avatar shows its initials; emoji, icon and letter avatars need none.
    */
   avatarClient?: SessionAvatarClient | null | undefined;
+  /** Who started the chat: their initials show before its time, as in the web sidebar. */
+  creator?: CreatorRef | null | undefined;
   /** `plain`: a sidebar row, with room between its text and its pressed fill. */
   variant?: SessionRowVariant | undefined;
   now?: Date | undefined;
@@ -207,6 +255,7 @@ export function SessionRow({
   parentTitle,
   attention,
   avatarClient,
+  creator,
   variant = "divided",
   now,
 }: SessionRowProps<RowData>) {
@@ -214,6 +263,7 @@ export function SessionRow({
   const m = useNativeTimelineMessages();
   const c = theme.colors;
   const t = useOpenGeniText();
+  const scaled = useTextScale();
   const rows = useMemo(() => projectClientModelRows(t, [...models]), [t, models]);
   const title = "displayTitle" in session ? session.displayTitle : sessionDisplayTitle(session);
   const recent = "status" in session ? recentSessionStatus(session) : null;
@@ -241,6 +291,7 @@ export function SessionRow({
   const parentLabel = parentTitle
     ? t("native.timeline.sessionList.inParent", { parent: parentTitle })
     : null;
+  const creatorName = creatorAnnouncement(creator ?? null);
   const pinLabel = pinned ? m.unpin : m.pin;
   const showRunsLabel = t("native.timeline.sessionList.showRuns");
   const actions = [
@@ -280,6 +331,7 @@ export function SessionRow({
         pinned ? m.pinned : null,
         archived ? t("native.timeline.sessionList.archived") : null,
         workspaceName ?? null,
+        creatorName ? t("native.timeline.sessionList.createdBy", { name: creatorName }) : null,
       ]
         .concat(attention ? [attention.word] : [])
         .filter(Boolean)
@@ -300,6 +352,7 @@ export function SessionRow({
         gap: 12,
         paddingHorizontal: variant === "plain" ? 8 : 4,
         paddingVertical: variant === "plain" ? 8 : 10,
+        ...(variant === "plain" ? { minHeight: MIN_TOUCH_TARGET } : null),
         borderRadius: theme.radius.md,
         backgroundColor: pressed ? c.hover : "transparent",
       })}
@@ -367,8 +420,11 @@ export function SessionRow({
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
         {pinned ? <Icon scaleWithText name="pin" size={11} color={c["fg-subtle"]} /> : null}
+        {creator && creatorName ? <CreatorChip creator={creator} /> : null}
         <Text
           style={{
+            // Room for the usual times, so the chips line up down the list.
+            ...(creatorName ? { minWidth: scaled(26), textAlign: "right" as const } : null),
             ...fontStyle(theme, attention ? 500 : 400),
             fontSize: 11,
             lineHeight: 16,
@@ -428,6 +484,8 @@ export function SessionRowList<Row extends RowData = Session>(props: {
   parentTitleOf?: ((session: Row) => string | undefined) | undefined;
   /** Loads image avatars with the person's own access (see {@link SessionRowProps.avatarClient}). */
   avatarClient?: SessionAvatarClient | null | undefined;
+  /** Who started each chat (`useSessionCreators`); omitted, rows show no initials. */
+  creatorOf?: ((session: Row) => CreatorRef | null) | undefined;
   /** How rows are set apart; hairlines unless `plain`. */
   variant?: SessionRowVariant | undefined;
 }) {
@@ -460,6 +518,7 @@ export function SessionRowList<Row extends RowData = Session>(props: {
             workspaceName={props.workspaceNameOf?.(session)}
             parentTitle={props.parentTitleOf?.(session)}
             avatarClient={props.avatarClient}
+            creator={props.creatorOf?.(session)}
             variant={props.variant}
           />
         </View>

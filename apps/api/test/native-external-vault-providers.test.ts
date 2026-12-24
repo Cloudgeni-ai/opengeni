@@ -106,6 +106,48 @@ describe("native external vault factories", () => {
     expect(fake.requests).toHaveLength(0);
   });
 
+  test("Bitwarden's refusals are kept for one version of one connection; a check without one asks", async () => {
+    const fake = await FakeBitwarden.create();
+    let refused = 0;
+    let refusing = false;
+    const { bitwarden } = createNativeExternalVaultFactories(testSettings(), {
+      bitwarden: {
+        fetch: async (url: string, init: RequestInit) => {
+          if (!refusing) return fake.fetch(url, init);
+          refused += 1;
+          return new Response("{}", { status: 429, headers: { "retry-after": "600" } });
+        },
+      },
+    });
+    const { credentials } = await bitwarden!({
+      credentials: {
+        provider: "bitwarden",
+        serverUrl: FAKE_SERVER,
+        clientId: FAKE_CLIENT_ID,
+        clientSecret: FAKE_CLIENT_SECRET,
+        masterPassword: FAKE_MASTER_PASSWORD,
+      },
+    });
+    const ask = async (connectionId: string, connectionVersion?: number) => {
+      const { provider } = await bitwarden!({
+        credentials,
+        connectionId,
+        ...(connectionVersion === undefined ? {} : { connectionVersion }),
+      });
+      const before = refused;
+      await rejection(provider.listVaults(ctx()));
+      return refused - before;
+    };
+    refusing = true;
+    expect(await ask("one", 1)).toBeGreaterThan(0);
+    expect(await ask("one", 1)).toBe(0);
+    expect(await ask("one", 2)).toBeGreaterThan(0);
+    expect(await ask("two", 1)).toBeGreaterThan(0);
+    // "Verify connection": before and after its own refusal.
+    expect(await ask("one")).toBeGreaterThan(0);
+    expect(await ask("one")).toBeGreaterThan(0);
+  });
+
   test("Bitwarden setup stores the account key, never the master password, and reopens from it", async () => {
     const fake = await FakeBitwarden.create();
     fake.addCipher(fake.login("Deploy", { username: "deploy", password: "pw" }));

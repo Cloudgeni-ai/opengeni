@@ -684,7 +684,14 @@ can use the same session; private visibility prevents access by other users.
 Use `chatBySessionId` for existing and legacy user-namespaced conversations.
 A user is added to the workspace on their first request (see
 [External users](#external-users-asuser)). Without a `user`, the host must name the conversation
-from `resolve`. The Vercel and OpenAI adapters send only the latest user
+from `resolve`.
+
+When several people share a conversation, the first answer to a question counts. For a
+different, later answer `respond` still returns the agent's reply, with
+`reply.answerNotUsed` set to `"answered"`, or to `"closed"` if the question expired or was
+withdrawn. Tell the person their answer wasn't used. Sending the same answer again doesn't set it.
+
+The Vercel and OpenAI adapters send only the latest user
 message; the earlier messages in that request are imported once, as context on
 the first message of a conversation, after which Opengeni owns the history.
 
@@ -2006,7 +2013,17 @@ visibility permission; it never re-runs a search. Secret/write-only fields stay
 hidden. A missing legacy snapshot may return 404; other authorization or transport
 failures must not be interpreted as permission to execute. Responses are private
 and non-cacheable. Review states distinguish waiting, execution, cancellation,
-failure and uncertain outcome. Exact stored arguments are never client-editable.
+failure and uncertain outcome. The arguments the agent wrote are never changed.
+
+In a workspace with decision cards, a person signed in to the app may change an
+email before approving it. The review's `editable` then holds the whole current
+recipients, subject and message. Send the changed fields as
+`edits: { actionDigest: review.actionDigest, fields }` with the approval, and
+exactly that version is sent: `{ text }` character for character, `{ reference }`
+for a secret reference the agent wrote and the person kept. The agent reads in
+the result what was changed. A 409 means the action changed after the review was
+read; a 422 says what can't be sent. Nothing is decided in either case. After
+the approval the review shows the person's version, with `edited: true`.
 
 ## Stateless decisions
 

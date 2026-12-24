@@ -149,6 +149,7 @@ export const SECTION_KEYS = [
   "page-meetings",
   "page-meeting-reminders",
   "page-dictation",
+  "page-decision-cards",
   "page-knowledge",
   "page-personal-instructions",
   "page-org-people",
@@ -1160,6 +1161,14 @@ export const SECTIONS: readonly SectionMeta[] = [
     purpose: "Dictate into any app with a shortcut, and find recent dictations again.",
     usedOn: "Desktop app: Settings → Computer use",
     load: () => import("./page-dictation"),
+  },
+  {
+    key: "page-decision-cards",
+    group: "Pages",
+    title: "Decision cards",
+    purpose: "Answer what waits on the person, one card at a time.",
+    usedOn: "Inbox on web and desktop",
+    load: () => import("./page-decision-cards"),
   },
   {
     key: "page-knowledge",

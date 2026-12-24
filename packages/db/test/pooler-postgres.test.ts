@@ -275,6 +275,93 @@ describe("the pooler restarts while clients work", () => {
     }
   }, 120_000);
 
+  test("an evicted pooler serves until its replacement does", async () => {
+    await probeTable("pooler_evict_probe");
+    const service = await startTestService(0);
+    const address = { OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}` };
+    const first = await startTestPooler(shared.appUrl, address);
+    // While no pod is ready, Kubernetes keeps sending connections to the stopping one.
+    service.pointTo(first.port);
+    const clients = [0, 1].map(() =>
+      openClient(through(shared.appUrl, service.port), 6, { maxLifetimeSeconds: 1 }),
+    );
+    let second: TestPooler | undefined;
+    try {
+      const work = traffic(clients, "pooler_evict_probe");
+      await Bun.sleep(500);
+      const drained = first.drain();
+      await Bun.sleep(3_000);
+      const during = work.acknowledged.size;
+      await Bun.sleep(1_000);
+      expect(work.acknowledged.size).toBeGreaterThan(during);
+      expect(first.agentLog()).not.toContain("drained");
+      second = await startTestPooler(shared.appUrl, address);
+      service.pointTo(second.port);
+      await drained;
+      expect(first.agentLog()).toContain('"nextPooler":true');
+      const before = work.acknowledged.size;
+      await Bun.sleep(1_000);
+      await work.stop();
+      expect([...new Set(work.failures)]).toEqual([]);
+      expect(work.acknowledged.size).toBeGreaterThan(before);
+      expect(await storedIds("pooler_evict_probe")).toEqual(work.acknowledged);
+    } finally {
+      await Promise.all(clients.map((client) => client.close()));
+      await service.close();
+      await Promise.all([first.close(), second?.close()]);
+    }
+  }, 120_000);
+
+  test("an evicted pooler without a replacement stops in time, and soon without clients", async () => {
+    const service = await startTestService(0);
+    const environment = {
+      OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,
+      OPENGENI_POOLER_NEXT_POOLER_WAIT_MS: "4000",
+    };
+    const seconds = (pooler: TestPooler) =>
+      Number(/"nextPooler":false,"seconds":([\d.]+)/.exec(pooler.agentLog())![1]);
+    const idle = await startTestPooler(shared.appUrl, environment);
+    const used = await startTestPooler(shared.appUrl, environment);
+    service.pointTo(used.port);
+    const client = openClient(through(shared.appUrl, service.port), 1);
+    try {
+      await idle.drain();
+      expect(seconds(idle)).toBeLessThan(3);
+      await rawRows(client.db, sql`select 1`);
+      await used.drain();
+      expect(seconds(used)).toBeGreaterThan(4);
+    } finally {
+      await client.close();
+      await service.close();
+      await Promise.all([idle.close(), used.close()]);
+    }
+  }, 60_000);
+
+  test("a next pooler without PostgreSQL behind it does not count", async () => {
+    const service = await startTestService(0);
+    const environment = {
+      OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,
+      OPENGENI_POOLER_NEXT_POOLER_WAIT_MS: "6000",
+    };
+    const first = await startTestPooler(shared.appUrl, environment);
+    // It accepts connections, but nothing listens where its database should be.
+    const nowhere = new URL(shared.appUrl);
+    nowhere.port = "1";
+    const second = await startTestPooler(nowhere.href);
+    service.pointTo(first.port);
+    const client = openClient(through(shared.appUrl, service.port), 1);
+    try {
+      await rawRows(client.db, sql`select 1`);
+      service.pointTo(second.port);
+      await first.drain();
+      expect(first.agentLog()).toContain('"nextPooler":false');
+    } finally {
+      await client.close();
+      await service.close();
+      await Promise.all([first.close(), second.close()]);
+    }
+  }, 60_000);
+
   test("a lost pooler costs the transactions it carried, and clients come back by themselves", async () => {
     await probeTable("pooler_loss_probe");
     const first = await startTestPooler(shared.appUrl);
@@ -339,7 +426,8 @@ describe("a caller leaves while its query runs", () => {
 });
 
 describe("the login's password rotates", () => {
-  test("clients keep working while the role, the pooler and the applications switch", async () => {
+  /** A login of its own whose password the test changes the way operators do. */
+  async function rotatingLogin() {
     const role = `opengeni_bypass_${crypto.randomUUID().replaceAll("-", "")}`;
     // Characters that mean something to a URL, the pooler's files or SQL.
     const [previous, next] = [`old'p"w%${role.slice(-6)}`, `new"p'w #${role.slice(-6)}`];
@@ -357,12 +445,40 @@ describe("the login's password rotates", () => {
     const url = new URL(shared.appUrl);
     url.username = role;
     url.password = encodeURIComponent(previous);
-    const pooler = await startTestPooler(url.href, {
-      OPENGENI_DATABASE_PASSWORD_FILE: files.currentPasswordFile,
-      OPENGENI_DATABASE_PREVIOUS_PASSWORD_FILE: files.previousPasswordFile,
-    });
+    // The order docs/deployment.md gives operators. Files change in one step,
+    // as a mounted Secret's do.
+    const replace = async (path: string, password: string) => {
+      await writeFile(`${path}.next`, password);
+      await rename(`${path}.next`, path);
+    };
+    return {
+      role,
+      url: url.href,
+      files,
+      passwords: [previous, next],
+      environment: {
+        OPENGENI_DATABASE_PASSWORD_FILE: files.currentPasswordFile,
+        OPENGENI_DATABASE_PREVIOUS_PASSWORD_FILE: files.previousPasswordFile,
+      },
+      announce: async () => {
+        await replace(files.previousPasswordFile, previous);
+        await replace(files.currentPasswordFile, next);
+      },
+      change: () => shared.admin.unsafe(`alter role ${role} password ${literal(next)}`),
+      finish: () => replace(files.previousPasswordFile, ""),
+      close: async () => {
+        await rm(directory, { recursive: true, force: true });
+        await shared.admin.unsafe(`drop role ${role}`);
+      },
+    };
+  }
+
+  test("clients keep working while the role, the pooler and the applications switch", async () => {
+    const login = await rotatingLogin();
+    const { role, files } = login;
+    const pooler = await startTestPooler(login.url, login.environment);
     // Short client connections, so the applications log in all the time.
-    const client = openClient(through(url.href, pooler.port), 12, {
+    const client = openClient(through(login.url, pooler.port), 12, {
       passwordFiles: files,
       maxLifetimeSeconds: 1,
     });
@@ -386,22 +502,15 @@ describe("the login's password rotates", () => {
         }
       });
       await Bun.sleep(1_500);
-      // The order docs/deployment.md gives operators. Files change in one step,
-      // as a mounted Secret's do.
-      const replace = async (path: string, password: string) => {
-        await writeFile(`${path}.next`, password);
-        await rename(`${path}.next`, path);
-      };
-      await replace(files.previousPasswordFile, previous);
-      await replace(files.currentPasswordFile, next);
+      await login.announce();
       await Bun.sleep(1_500);
       const before = await servers();
-      await shared.admin.unsafe(`alter role ${role} password ${literal(next)}`);
+      await login.change();
       // More statements at once need more server connections than are open, so
       // the pooler meets the new password right away.
       width = 12;
       await Bun.sleep(3_000);
-      await replace(files.previousPasswordFile, "");
+      await login.finish();
       const after = await servers();
       expect(after.some((pid) => !before.includes(pid))).toBe(true);
       const count = completed;
@@ -411,20 +520,81 @@ describe("the login's password rotates", () => {
       expect([...new Set(failures)]).toEqual([]);
       expect(completed).toBeGreaterThan(count);
       expect(pooler.agentLog()).toContain("the pooler uses the rotated password");
-      expect(pooler.agentLog()).not.toContain(previous);
-      expect(pooler.agentLog()).not.toContain(next);
+      for (const password of login.passwords) expect(pooler.agentLog()).not.toContain(password);
     } finally {
       state.running = false;
       await client.close();
       await pooler.close();
-      await rm(directory, { recursive: true, force: true });
-      await shared.admin.unsafe(`drop role ${role}`);
+      await login.close();
+    }
+  }, 120_000);
+
+  test("a pooler that waits for its replacement still follows the password", async () => {
+    const login = await rotatingLogin();
+    const service = await startTestService(0);
+    const environment = {
+      ...login.environment,
+      OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,
+    };
+    const first = await startTestPooler(login.url, environment);
+    service.pointTo(first.port);
+    const client = openClient(through(login.url, service.port), 8, {
+      passwordFiles: login.files,
+      maxLifetimeSeconds: 1,
+    });
+    const failures: string[] = [];
+    const state = { running: true };
+    let [completed, width] = [0, 1];
+    let second: TestPooler | undefined;
+    try {
+      const loops = Array.from({ length: 8 }, async (_, index) => {
+        while (state.running) {
+          if (index < width) {
+            await client.db
+              .transaction((tx) => rawRows(tx, sql`select pg_sleep(${0.1})`))
+              .then(
+                () => (completed += 1),
+                (error) => failures.push(describeFailure(error)),
+              );
+          }
+          await Bun.sleep(10);
+        }
+      });
+      await Bun.sleep(500);
+      const drained = first.drain();
+      await Bun.sleep(1_000);
+      await login.announce();
+      await Bun.sleep(1_500);
+      await login.change();
+      // More transactions at once need new server connections, with the new password.
+      width = 8;
+      await Bun.sleep(3_000);
+      expect(first.agentLog()).toContain("the pooler uses the rotated password");
+      expect(first.agentLog()).not.toContain("drained");
+      expect([...new Set(failures)]).toEqual([]);
+      await login.finish();
+      second = await startTestPooler(login.url, environment);
+      service.pointTo(second.port);
+      await drained;
+      expect(first.agentLog()).toContain('"nextPooler":true');
+      const count = completed;
+      await Bun.sleep(1_000);
+      state.running = false;
+      await Promise.all(loops);
+      expect([...new Set(failures)]).toEqual([]);
+      expect(completed).toBeGreaterThan(count);
+    } finally {
+      state.running = false;
+      await client.close();
+      await service.close();
+      await Promise.all([first.close(), second?.close()]);
+      await login.close();
     }
   }, 120_000);
 });
 
 describe("a full pool", () => {
-  test("transactions that each need a second connection can't block each other", async () => {
+  test("transactions that hold the whole pool get their second connection from the reserve", async () => {
     const pooler = await startTestPooler(shared.appUrl, { OPENGENI_POOLER_POOL_SIZE: "2" });
     const client = openClient(through(shared.appUrl, pooler.port), 8);
     try {
@@ -437,6 +607,7 @@ describe("a full pool", () => {
           if (++holding === 2) allHold();
           await bothHold;
           // The pool's two connections are both in a transaction that waits here.
+          // With four such transactions the reserve of two would be held as well.
           const [row] = await rawRows<{ value: number }>(client.db, sql`select 1 as value`);
           return row!.value;
         });

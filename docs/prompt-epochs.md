@@ -160,6 +160,12 @@ turn. Only a chat with no epoch on the model (a new chat or a model switch)
 lists it. In a configured agent's chat with nothing deferred, the GitHub API
 tools that come with the repository still change the tool list once.
 
+`request_human_input` has a `priority` and one more paragraph where the agent
+also has `decision_card`. Its fields are all required on the wire, so that would
+reshape it: a chat whose epoch began without them keeps the tool as it was when
+its workspace turns decision cards on, and the other way round, until its next
+epoch (`apps/worker/src/activities/agent-turn/question-tool-cards.ts`).
+
 ## History projection
 
 How stored history becomes model input is also part of the prefix.

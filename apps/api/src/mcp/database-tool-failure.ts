@@ -25,6 +25,7 @@ import {
   isSdkToolArgumentRejectionMessage,
   isToolRefusal,
   markToolRefusal,
+  type ToolRefusal,
   toolRefusalResult,
 } from "./tool-refusal";
 import { accountForUndeclaredArguments } from "./undeclared-arguments";
@@ -232,6 +233,8 @@ export class FirstPartyMcpServer extends McpServer {
     private readonly failureLog: FirstPartyServerSink | undefined,
     /** The workspace every tool here acts in. */
     workspaceId: string,
+    /** Asked at every call, before the tool runs: why it may not, or null. */
+    private readonly callRefusal: ((toolName: string) => ToolRefusal | null) | null = null,
   ) {
     super(serverInfo);
     accountForUndeclaredArguments(this, workspaceId, failureLog);
@@ -283,6 +286,8 @@ export class FirstPartyMcpServer extends McpServer {
       ...(config.outputSchema ? { outputSchema: sharedToolSchema(config.outputSchema) } : {}),
     };
     const registered = super.registerTool(name, shared, (async (...args: unknown[]) => {
+      const refusal = this.callRefusal?.(name);
+      if (refusal) throw refusal;
       try {
         return await handler(...args);
       } catch (error) {

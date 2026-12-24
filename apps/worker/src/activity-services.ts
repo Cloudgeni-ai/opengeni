@@ -59,6 +59,7 @@ export function createSharedActivityServices(
           ...(searchPath ? { searchPath } : {}),
           rlsStrategy: settings.rlsStrategy,
           ...databasePoolOptions(settings),
+          max: settings.workerDatabasePoolMax,
           // Runtime login only: the files rotate this URL's password in place.
           ...databasePasswordFileOptions(settings),
           onCredentialEvent: observeDatabaseCredentialEvents("worker-activities", observability),
@@ -126,6 +127,8 @@ export function createSharedActivityServices(
         startVideoGenerationWorkflow: dependencies.startVideoGenerationWorkflow ?? null,
         startRecordingWorkflow: dependencies.startRecordingWorkflow ?? null,
         startRigProviderImageRefresh: dependencies.startRigProviderImageRefresh ?? null,
+        startDocumentIndexRound: dependencies.startDocumentIndexRound ?? null,
+        inspectRigVerificationRun: dependencies.inspectRigVerificationRun ?? null,
         startBackgroundCommandCredentialRenewal:
           dependencies.startBackgroundCommandCredentialRenewal ?? null,
         startSessionTitleWorkflow: environmentsEncryptionKeyBytes(settings)

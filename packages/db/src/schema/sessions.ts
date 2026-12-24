@@ -516,6 +516,13 @@ export const sessions = pgTable(
     ),
     accountIdentity: uniqueIndex("sessions_id_account_idx").on(table.id, table.accountId),
     workspaceIdentity: uniqueIndex("sessions_workspace_id_idx").on(table.workspaceId, table.id),
+    // Followed when a chat is deleted (2191-2201).
+    depthPolicySessionLink: index("sessions_depth_policy_session_fk_idx")
+      .on(table.workspaceId, table.nestedAgentDepthPolicySessionId)
+      .where(sql`${table.nestedAgentDepthPolicySessionId} is not null`),
+    forkedFromLink: index("sessions_forked_from_fk_idx")
+      .on(table.forkedFromSessionId, table.accountId)
+      .where(sql`${table.forkedFromSessionId} is not null`),
     workspaceImportedArchive: uniqueIndex("sessions_workspace_imported_archive_idx")
       .on(table.workspaceId, table.importedArchiveImportId)
       .where(sql`${table.importedArchiveImportId} is not null`),
@@ -571,31 +578,24 @@ export const sessions = pgTable(
       table.workspaceId,
       table.createdAt,
     ),
-    // Model-facing monitoring pages use exact (timestamp,id) keysets. Keep the
-    // older prefix index during rolling deploys; these composites serve both
-    // deterministic traversal and updatedAfter change scans.
+    // Model-facing monitoring pages use exact (timestamp,id) keysets. Pages in
+    // activity order read session_event_cursors instead.
+    //
+    // Keep updated_at, activity_xid, status, active_turn_id and
+    // last_input_tokens out of every index here, also out of its condition
+    // (2145, 2209 to 2212). A turn changes them many times, and PostgreSQL can only
+    // update the row in place, without an entry in every index of the table,
+    // while no index contains a changed column. New pages keep a quarter free
+    // for those updates (fillfactor 75).
     workspaceCreatedId: index("sessions_workspace_created_id_idx").on(
       table.workspaceId,
       table.createdAt.desc(),
       table.id.desc(),
     ),
-    workspaceUpdatedId: index("sessions_workspace_updated_id_idx").on(
-      table.workspaceId,
-      table.updatedAt.desc(),
-      table.id.desc(),
-    ),
-    workspaceCreatorUpdatedId: index("sessions_workspace_creator_updated_id_idx").on(
+    workspaceCreator: index("sessions_workspace_creator_idx").on(
       table.workspaceId,
       table.createdByKind,
       table.createdBySubjectId,
-      table.updatedAt.desc(),
-      table.id.desc(),
-    ),
-    workspaceActivityXid: index("sessions_workspace_activity_xid_idx").on(
-      table.workspaceId,
-      table.activityXid.desc(),
-      table.updatedAt.desc(),
-      table.id.desc(),
     ),
     ownerOrganizationMembership: foreignKey({
       name: "sessions_owner_organization_membership_fk",

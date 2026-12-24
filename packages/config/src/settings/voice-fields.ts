@@ -50,6 +50,13 @@ export const voiceFields = {
    * so workspaces can only shorten it. Read it through sessionArchiveMaxIdleDays().
    */
   sessionArchiveMaxIdleDays: z.coerce.number().int().min(1).max(3650).optional(),
+  /**
+   * Remove agents' browsers on Connected Machines that nobody has used for a
+   * while (docs/connected-machines.md). Off by default.
+   */
+  browserCleanupEnabled: EnvBoolean.default(false),
+  /** Days without use before such a browser may be removed. */
+  browserCleanupIdleDays: z.coerce.number().int().min(1).max(3650).default(30),
   voiceInputFfmpegPath: z.string().trim().min(1).max(1024).default("ffmpeg"),
   /**
    * Our own CPU speaker models for meeting recordings (apps/worker/speakers):
@@ -96,6 +103,7 @@ export const voiceFields = {
     .trim()
     .url()
     .refine((value) => {
+      if (!URL.canParse(value)) return false;
       const url = new URL(value);
       return url.protocol === "https:" && (url.pathname === "/" || url.pathname === "");
     }, "OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT must be the HTTPS origin of an Azure Speech account")

@@ -211,6 +211,11 @@ async function fixture(kind: "gmail" | "opaque" | "oidc") {
     });
     expect(begun.status).toBe(200);
     const attempt = await begun.json();
+    expect(attempt.state).toBe("credential_input");
+    // A reconnect, and a service with a fixed address, ask for nothing.
+    if (kind === "gmail" || options.reconnectAccountId)
+      expect(attempt.nextAction).toEqual({ type: "credentials", fields: [] });
+    else expect(attempt.nextAction.fields).toHaveLength(1);
     const advanced = await app.request(`${attempts}/${attempt.id}/advance`, {
       method: "POST",
       headers,
@@ -219,7 +224,10 @@ async function fixture(kind: "gmail" | "opaque" | "oidc") {
         idempotencyKey: randomUUID(),
         action: {
           type: "credentials",
-          values: kind === "gmail" ? {} : { mcpUrl: options.mcpUrl ?? endpoint },
+          values:
+            kind === "gmail" || (options.reconnectAccountId && !options.mcpUrl)
+              ? {}
+              : { mcpUrl: options.mcpUrl ?? endpoint },
         },
       }),
     });

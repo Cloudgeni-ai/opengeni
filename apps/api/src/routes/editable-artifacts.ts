@@ -572,7 +572,9 @@ export function registerEditableArtifactRoutes(
           message:
             error.code === "source_changed"
               ? "The workspace file changed during import."
-              : "The workspace file cannot be imported as this artifact modality.",
+              : `The workspace file cannot be imported as this artifact modality.${
+                  error.reason ? ` Reason: ${error.reason}` : ""
+                }`,
         });
       }
       throw editableArtifactHttpError(error);

@@ -19,12 +19,14 @@ import {
   SCHEDULED_TASK_OCCURRENCE_PAYLOAD_MAX_BYTES,
   type ScheduledTask,
   ScheduledTaskRunAcceptedExecution,
+  type ScheduledTaskRunSteerOutcome,
   resolveWorkspaceSessionToolDefaults,
   scheduledOccurrencePayloadUtf8Bytes,
   stableJson,
 } from "@opengeni/contracts";
 import {
   fitInheritedReasoningEffort,
+  fitSavedReasoningEffort,
   lockActiveCustomModelForAdmission,
   recordUserMessageAccepted,
   resolveScheduledTaskDefaultModel,
@@ -121,6 +123,7 @@ import {
   IncidentTelemetryPreflightBlockedError,
   prepareIncidentTelemetrySource,
 } from "./incident-telemetry";
+import { interruptWaitingChat, settleDeliveredRunInTransaction } from "./interrupt-chat";
 import {
   claimClockFire,
   isManualScheduledTaskTrigger,
@@ -386,7 +389,9 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           : await resolveScheduledTaskDefaultModel(db, settings, task);
       const model = task.agentConfig.model ?? resolvedDefault?.model ?? settings.openaiModel;
       const reasoningEffort =
-        task.agentConfig.reasoningEffort ??
+        (task.agentConfig.reasoningEffort
+          ? fitSavedReasoningEffort(settings, model, task.agentConfig.reasoningEffort)
+          : undefined) ??
         resolvedDefault?.reasoningEffort ??
         fitInheritedReasoningEffort(settings, model, settings.openaiReasoningEffort);
       // A schedule saved on a removed backend (OpenSandbox) runs on this
@@ -696,6 +701,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       // A run that continues a chat of the agent opens the agent's
       // repositories it lacks, read now like the event's.
       const agentRepositoryResources = await continuedAgentChatRepositoryResources(db, task);
+      let steerOutcome: ScheduledTaskRunSteerOutcome | null = null;
       const executeDispatch = async (
         dispatchDb: Database,
         deferPublications: boolean,
@@ -1422,6 +1428,16 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                   });
                   return;
                 }
+                if (!sessionCreated) {
+                  steerOutcome = await settleDeliveredRunInTransaction(tx, {
+                    accountId: task.accountId,
+                    workspaceId: task.workspaceId,
+                    runId: scheduledRun.id,
+                    sessionId: session.id,
+                    triggerEventId: wakeEventId,
+                  });
+                  return;
+                }
                 await settleScheduledTaskRunInTransaction(tx, {
                   workspaceId: task.workspaceId,
                   runId: scheduledRun.id,
@@ -1573,6 +1589,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 },
                 async (tx, wakeEventId, _updateId, rejectionReason) => {
                   if (!wakeEventId) {
+                    steerOutcome = null;
                     const error = scheduledSessionRejectionError(rejectionReason);
                     await settleScheduledTaskRunInTransaction(tx, {
                       workspaceId: task.workspaceId,
@@ -1584,12 +1601,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                     });
                     return;
                   }
-                  await settleScheduledTaskRunInTransaction(tx, {
+                  steerOutcome = await settleDeliveredRunInTransaction(tx, {
+                    accountId: task.accountId,
                     workspaceId: task.workspaceId,
                     runId: scheduledRun.id,
                     sessionId: session.id,
                     triggerEventId: wakeEventId,
-                    status: "dispatched",
                   });
                 },
                 {
@@ -1783,6 +1800,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       if (dispatchOutcome.kind === "replay") {
         return await replayScheduledTaskDispatch({
           db,
+          bus,
           wakeSessionWorkflow,
           task,
           run: dispatchOutcome.run,
@@ -1801,7 +1819,16 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       if (dispatchOutcome.kind === "replaces_waiting_run") {
         throw new Error("scheduled run was neither dispatched nor skipped");
       }
-      const result = dispatchOutcome.result;
+      const interruptRevision = await interruptWaitingChat(db, bus, {
+        accountId: task.accountId,
+        workspaceId: task.workspaceId,
+        sessionId: dispatchOutcome.result.sessionId,
+        outcome: steerOutcome,
+      });
+      const result =
+        interruptRevision === null
+          ? dispatchOutcome.result
+          : { ...dispatchOutcome.result, workflowWakeRevision: interruptRevision };
       if (wakeSessionWorkflow && result.workflowWakeRevision !== null) {
         await wakeSessionWorkflow({
           accountId: result.accountId,

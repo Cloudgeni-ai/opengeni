@@ -13,7 +13,6 @@ import type {
   ImportedHeaderFooter,
   ImportedParagraph,
   ImportedSection,
-  ImportedStyle,
 } from "../document-docx-import";
 import { UnsupportedArtifactFeatureError } from "../errors";
 import {
@@ -21,9 +20,14 @@ import {
   importTrackedChanges,
   validateImportedReviewProjection,
 } from "./import-comments";
+import { mergeRunStyles } from "./import-fonts";
 import {
+  type ImportedListKinds,
+  type ImportedStyleMap,
   type ParagraphProjectionMap,
+  canonicalStyleId,
   importedPage,
+  importedStyleMap,
   mapImportedParagraphStyle,
   mapImportedRunStyle,
   resolveImportedStyle,
@@ -58,7 +62,7 @@ export function documentFromImportedDocx(
     trackRevisions: imported.trackRevisions,
   });
   const paragraphMap: ParagraphProjectionMap = new Map();
-  const styleMap = new Map(imported.styles.map((style) => [style.styleId, style]));
+  const styleMap = importedStyleMap(imported);
   const listKinds = importedListKinds(imported.lists);
   let sectionIndex = 1;
   imported.blocks.forEach((block, blockIndex) => {
@@ -111,8 +115,8 @@ export function documentFromImportedDocx(
 function appendImportedBodyBlock(
   document: Document,
   block: ImportedBlock,
-  styles: ReadonlyMap<string, ImportedStyle>,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  styles: ImportedStyleMap,
+  listKinds: ImportedListKinds,
   paragraphs: ParagraphProjectionMap,
 ): void {
   if (block.kind === "pageBreak") {
@@ -142,8 +146,8 @@ function appendImportedStoryBlock(
   story: DocumentStory,
   block: ImportedBlock,
   document: Document,
-  styles: ReadonlyMap<string, ImportedStyle>,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  styles: ImportedStyleMap,
+  listKinds: ImportedListKinds,
   paragraphs: ParagraphProjectionMap,
   page: DocumentPageGeometry,
 ): void {
@@ -169,8 +173,8 @@ function appendImportedStoryBlock(
 
 function importedParagraph(
   source: ImportedParagraph,
-  styles: ReadonlyMap<string, ImportedStyle>,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  styles: ImportedStyleMap,
+  listKinds: ImportedListKinds,
 ): { runs: readonly DocumentTextRun[] | string; style: DocumentParagraphStyle } {
   if (source.inlines.some((inline) => inline.kind === "pageBreak")) {
     throw new UnsupportedArtifactFeatureError(
@@ -182,7 +186,7 @@ function importedParagraph(
   const inherited = resolveImportedStyle(source.styleId, styles, "paragraph");
   const paragraphStyle = mapImportedParagraphStyle(
     { ...inherited.paragraph, ...source.style },
-    source.styleId,
+    canonicalStyleId(source.styleId, styles),
     listKinds,
   );
   const runs = source.inlines.map((inline) => {
@@ -190,9 +194,12 @@ function importedParagraph(
     const inheritedRun = resolveImportedStyle(inline.styleId, styles, "character").run;
     return new DocumentTextRun(
       inline.text,
-      mapImportedRunStyle({ ...inherited.run, ...inheritedRun, ...inline.style }),
+      mapImportedRunStyle(mergeRunStyles(inherited.run, inheritedRun, inline.style), inline.text),
     );
   });
+  // An empty paragraph is as tall as the text it would hold.
+  if (runs.length === 0 && styles.docDefaults)
+    runs.push(new DocumentTextRun("", mapImportedRunStyle(inherited.run, "")));
   return { runs: runs.length > 0 ? runs : "", style: paragraphStyle };
 }
 
@@ -202,8 +209,8 @@ function importSectionStories(
   target: DocumentSection,
   headers: ReadonlyMap<string, ImportedHeaderFooter>,
   footers: ReadonlyMap<string, ImportedHeaderFooter>,
-  styles: ReadonlyMap<string, ImportedStyle>,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  styles: ImportedStyleMap,
+  listKinds: ImportedListKinds,
   paragraphs: ParagraphProjectionMap,
 ): void {
   const apply = (
@@ -267,10 +274,8 @@ function isEmptyStoryPlaceholder(story: ImportedHeaderFooter): boolean {
   );
 }
 
-function importedListKinds(
-  lists: readonly ImportedDocument["lists"][number][],
-): Map<string, Map<number, "bullet" | "number">> {
-  const result = new Map<string, Map<number, "bullet" | "number">>();
+function importedListKinds(lists: readonly ImportedDocument["lists"][number][]): ImportedListKinds {
+  const result = new Map<string, NonNullable<ReturnType<ImportedListKinds["get"]>>>();
   for (const list of lists) {
     let instanceSupported = true;
     for (const override of list.overrides) {
@@ -318,21 +323,30 @@ function importedListKinds(
       }
       levels.set(level.level, level.format === "bullet" ? "bullet" : "number");
     }
-    result.set(list.numId, instanceSupported && definitionSupported ? levels : new Map());
+    result.set(list.numId, {
+      levels: instanceSupported && definitionSupported ? levels : new Map(),
+      ...(list.unsupported !== undefined ? { unsupported: list.unsupported } : {}),
+    });
   }
   return result;
 }
 
-function isOnlyPageBreak(
-  paragraph: ImportedParagraph,
-  styles: ReadonlyMap<string, ImportedStyle>,
-): boolean {
+function isOnlyPageBreak(paragraph: ImportedParagraph, styles: ImportedStyleMap): boolean {
   const inherited = resolveImportedStyle(paragraph.styleId, styles, "paragraph");
+  // A page break of the model carries no formatting. The formatting of ordinary
+  // text shows nothing on a paragraph that holds only the break.
+  const plain =
+    styles.docDefaults !== undefined &&
+    (paragraph.styleId === undefined || canonicalStyleId(paragraph.styleId, styles) === "Normal") &&
+    inherited.paragraph.pageBreakBefore !== true &&
+    inherited.paragraph.list === undefined &&
+    inherited.paragraph.outlineLevel === undefined;
   return (
     paragraph.inlines.length === 1 &&
     paragraph.inlines[0]?.kind === "pageBreak" &&
     paragraph.commentAnchors.length === 0 &&
-    Object.keys({ ...inherited.paragraph, ...paragraph.style }).length === 0 &&
-    Object.keys(inherited.run).length === 0
+    Object.keys(paragraph.style).length === 0 &&
+    (plain ||
+      (Object.keys(inherited.paragraph).length === 0 && Object.keys(inherited.run).length === 0))
   );
 }

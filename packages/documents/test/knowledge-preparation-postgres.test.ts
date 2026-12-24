@@ -258,3 +258,30 @@ test("a run overtaken by a newer run of the same document leaves its result alon
     WHERE e.legacy_document_id=${documentId}`;
   expect(revisions.map((row) => row.content)).toEqual(["Newer text"]);
 });
+
+test("a run that is stopped leaves the document for the next run", async () => {
+  const { workspaceId, documentId, storage } = await queuedDocument();
+  const stop = new AbortController();
+  const stopped = new Error("the worker is stopping");
+  const run = (parse: DocumentServices["parser"]["parse"], signal?: AbortSignal) =>
+    indexDocumentNow(
+      client.db,
+      storage,
+      workspaceId,
+      documentId,
+      { parser: { name: "test", parse } } as unknown as DocumentServices,
+      undefined,
+      crypto.randomUUID(),
+      { signal },
+    );
+  const first = run(async (_bytes, _file, options) => {
+    stop.abort(stopped);
+    options?.signal?.throwIfAborted();
+    throw new Error("the read was not told to stop");
+  }, stop.signal);
+  await expect(first).rejects.toBe(stopped);
+  const [row] = await shared.admin`SELECT status, error FROM documents WHERE id=${documentId}`;
+  expect(row).toMatchObject({ status: "indexing", error: null });
+  const second = await run(async () => ({ text: "Text", metadata: {} }));
+  expect(second).toMatchObject({ status: "ready", error: null });
+});

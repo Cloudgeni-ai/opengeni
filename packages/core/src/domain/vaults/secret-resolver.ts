@@ -772,11 +772,7 @@ export function createSecretResolver(
           maxAgeMs: LINKED_VAULT_MISS_MAX_AGE_MS,
         });
         refreshing = new Set(report.pending);
-        if (
-          report.changed.length > 0 ||
-          report.outcomes.some((outcome) => outcome.result?.status === "superseded")
-        )
-          ({ meta, outcomes } = await choose());
+        if (report.changed.length > 0) ({ meta, outcomes } = await choose());
         if (
           report.outcomes.some((outcome) => outcome.state === "done" || outcome.state === "failed")
         ) {
@@ -855,18 +851,22 @@ export function createSecretResolver(
         const code = isVaultProviderError(error)
           ? providerFailureCode(error.code)
           : "provider_unavailable";
+        const attemptLimit = isVaultProviderError(error) ? error.attemptLimit : undefined;
         for (const entry of group) {
           failures.push({
             raw: entry.reference.raw,
             code,
+            ...(attemptLimit === undefined ? {} : { attemptLimit }),
             message:
-              code === "provider_rate_limited"
-                ? "the connected vault is rate limited; try again later"
-                : code === "provider_auth_expired"
-                  ? "the connected vault needs to be reconnected"
-                  : code === "not_found"
-                    ? "the connected vault no longer has this item"
-                    : "the connected vault is unavailable",
+              attemptLimit !== undefined
+                ? `this turn has used its ${attemptLimit} requests to connected vaults; the vault itself is not limiting requests, and waiting does not help. Run the remaining steps that need the secret in the next turn`
+                : code === "provider_rate_limited"
+                  ? "the connected vault is rate limited; try again later"
+                  : code === "provider_auth_expired"
+                    ? "the connected vault needs to be reconnected"
+                    : code === "not_found"
+                      ? "the connected vault no longer has this item"
+                      : "the connected vault is unavailable",
           });
         }
       }

@@ -4,9 +4,10 @@ import {
   ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
   antigravityModelIdForms,
 } from "@opengeni/config";
-import { antigravityGeminiQuota } from "@opengeni/antigravity-subscription";
+import { antigravityGeminiQuota, antigravityWireFetch } from "@opengeni/antigravity-subscription";
 import {
   DEFAULT_IDLE_CUTOFF_MS,
+  fetchWithinRotation,
   type SubscriptionCoreAdapter,
   type SubscriptionQuota,
 } from "@opengeni/subscriptions";
@@ -103,7 +104,7 @@ function decode(plaintext: string): AntigravityTokens {
 /** The registry has no ambient credentials. Turn custody supplies the operator's settings. */
 export function subscriptionCoreAntigravityProvider(
   settings?: AntigravitySettings,
-  send?: AntigravityFetch,
+  send: AntigravityFetch = antigravityWireFetch,
 ): SubscriptionCoreProvider<AntigravityTokens> {
   const capabilities = {
     autoRenews: true,
@@ -152,10 +153,10 @@ export function subscriptionCoreAntigravityProvider(
       // refreshes only then, once, with the model-service scopes.
       windowMs: 10_000,
       fallbackMs: 50 * 60_000,
-      async rotate(current) {
+      async rotate(current, call) {
         if (!settings?.antigravitySubscriptionEnabled)
           throw new Error("Google Antigravity is disabled.");
-        return await refreshAntigravityTokens(settings, current, send);
+        return await refreshAntigravityTokens(settings, current, fetchWithinRotation(send, call));
       },
       reloginMessage: (error) =>
         error instanceof AntigravityReloginRequired ? error.message : null,

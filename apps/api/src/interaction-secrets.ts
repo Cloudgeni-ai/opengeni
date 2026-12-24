@@ -36,6 +36,14 @@ import { errorMessage } from "@opengeni/contracts/values";
 
 export type AttemptSecretPrincipal = Extract<SecretPrincipal, { kind: "attempt" }>;
 
+/** What a lease found. `credentials` is null when the set the caller holds is
+ * still right. `tag` marks the set for the next lease; null when the next one
+ * must load in full whatever happens. */
+export type PasskeyLease = {
+  credentials: BrowserPasskeyCredential[] | null;
+  tag: string | null;
+};
+
 /** Vault storage for agent-owned passkeys (F2: `lease_vault_passkeys`,
  * `update_passkey_sign_count`, `release_vault_passkey_leases`). */
 export interface InteractionPasskeyStore {
@@ -45,6 +53,15 @@ export interface InteractionPasskeyStore {
     holder: string,
     ttlSeconds: number,
   ): Promise<BrowserPasskeyCredential[]>;
+  /** `lease`, but which passkeys the principal may use is worked out without
+   * loading them when they are the set `held` marks. A store without it loads
+   * them every time. */
+  leaseUnlessHeld?(
+    principal: AttemptSecretPrincipal,
+    holder: string,
+    ttlSeconds: number,
+    held: string | null,
+  ): Promise<PasskeyLease>;
   /** Save a passkey the agent just registered; returns the new item. */
   saveRegistered(
     principal: AttemptSecretPrincipal,
@@ -236,6 +253,11 @@ export async function resolveInteractionSecretValues(input: {
   return values;
 }
 
+/** Whether an action really types a saved secret, not only escaped text. */
+export function usesSecretValues(values: InteractionSecretValues | undefined): boolean {
+  return values !== undefined && Object.keys(values).length > 0;
+}
+
 // ---------------------------------------------------------------------------
 // Passkeys
 // ---------------------------------------------------------------------------
@@ -247,21 +269,24 @@ const PASSKEY_SESSION_CACHE_LIMIT = 2_048;
 type PasskeySessionState = {
   leasedAtMs: number;
   credentials: BrowserPasskeyCredential[];
+  /** The tag the browser confirmed for exactly these credentials, if any. */
+  tag: string | null;
   unsupported: boolean;
 };
 
 /** Per-process lease cache: renew at most once a minute per browser session
  * (leases last ten minutes and renew on use, Q-32). */
 const passkeySessions = new Map<string, PasskeySessionState>();
-/** Controller capability is independent of the acting principal and attempt. */
-const passkeyBackupFlagCapabilities = new Map<string, boolean>();
+/** Controller capabilities are independent of the acting principal and attempt. */
+type PasskeyControllerCapabilities = { backupFlags: boolean; tags: boolean };
+const passkeyControllerCapabilities = new Map<string, PasskeyControllerCapabilities>();
 
 /** The latest pending sync per BrowserSession; later syncs chain after it. */
 const passkeySyncTails = new Map<string, Promise<void>>();
 
 export function resetPasskeySessionCacheForTests(): void {
   passkeySessions.clear();
-  passkeyBackupFlagCapabilities.clear();
+  passkeyControllerCapabilities.clear();
   passkeySyncTails.clear();
 }
 
@@ -321,6 +346,9 @@ type PasskeySyncInput = {
   client: PasskeySyncClient;
   /** Lease again now (right before an action), taking over from any other browser. */
   refresh?: boolean;
+  /** A page registered or used a passkey. Runs before its events are
+   * acknowledged, so a failure is retried with them. */
+  onUsed?: () => Promise<void>;
   now?: () => number;
   log?: InteractionSecretsLog;
 };
@@ -343,22 +371,33 @@ async function syncBrowserPasskeysNow(input: PasskeySyncInput): Promise<PasskeyS
   // replaces browserd's credential set with) its own passkeys first.
   const bindingKey = `${input.browserSessionId}:${input.controllerGeneration}`;
   const cacheKey = `${bindingKey}:${principal.attemptId}`;
-  let supportsBackupFlags = passkeyBackupFlagCapabilities.get(bindingKey);
-  const rememberBackupFlags = (response: BrowserPasskeySyncResponse): void => {
-    supportsBackupFlags = response.supportsBackupFlags === true;
-    passkeyBackupFlagCapabilities.delete(bindingKey);
-    passkeyBackupFlagCapabilities.set(bindingKey, supportsBackupFlags);
-    while (passkeyBackupFlagCapabilities.size > PASSKEY_SESSION_CACHE_LIMIT) {
-      passkeyBackupFlagCapabilities.delete(passkeyBackupFlagCapabilities.keys().next().value!);
+  let capabilities = passkeyControllerCapabilities.get(bindingKey);
+  const rememberCapabilities = (response: BrowserPasskeySyncResponse): void => {
+    capabilities = {
+      backupFlags: response.supportsBackupFlags === true,
+      tags: response.credentialsTag !== undefined,
+    };
+    passkeyControllerCapabilities.delete(bindingKey);
+    passkeyControllerCapabilities.set(bindingKey, capabilities);
+    while (passkeyControllerCapabilities.size > PASSKEY_SESSION_CACHE_LIMIT) {
+      passkeyControllerCapabilities.delete(passkeyControllerCapabilities.keys().next().value!);
     }
   };
   let state = passkeySessions.get(cacheKey);
   if (state?.unsupported) return null;
-  const lease = async (): Promise<BrowserPasskeyCredential[]> => {
-    const credentials = await store.lease(principal, holder, PASSKEY_LEASE_TTL_SECONDS);
+  /** Null when the browser should still hold the right set, marked `held`. */
+  const lease = async (held: string | null): Promise<PasskeyLease> => {
+    const leased = store.leaseUnlessHeld
+      ? await store.leaseUnlessHeld(principal, holder, PASSKEY_LEASE_TTL_SECONDS, held)
+      : {
+          credentials: await store.lease(principal, holder, PASSKEY_LEASE_TTL_SECONDS),
+          tag: null,
+        };
     state = {
       leasedAtMs: now(),
-      credentials,
+      credentials: leased.credentials ?? state?.credentials ?? [],
+      // A new set has its tag only once the browser confirms it.
+      tag: leased.credentials === null ? held : null,
       unsupported: false,
     };
     passkeySessions.delete(cacheKey);
@@ -366,11 +405,12 @@ async function syncBrowserPasskeysNow(input: PasskeySyncInput): Promise<PasskeyS
     while (passkeySessions.size > PASSKEY_SESSION_CACHE_LIMIT) {
       passkeySessions.delete(passkeySessions.keys().next().value!);
     }
-    return credentials;
+    return leased;
   };
   const request = (
     credentials: BrowserPasskeyCredential[] | null,
     acknowledgeEventIds: string[],
+    tag: string | null = null,
   ): BrowserPasskeySyncRequest => ({
     protocolVersion: INTERACTION_PROTOCOL_VERSION,
     browserSessionId: input.browserSessionId,
@@ -380,35 +420,58 @@ async function syncBrowserPasskeysNow(input: PasskeySyncInput): Promise<PasskeyS
     credentials:
       credentials?.map(({ backupEligibility, backupState, ...credential }) => ({
         ...credential,
-        ...(supportsBackupFlags && backupEligibility === true ? { backupEligibility: true } : {}),
-        ...(supportsBackupFlags && backupState === true ? { backupState: true } : {}),
+        ...(capabilities?.backupFlags && backupEligibility === true
+          ? { backupEligibility: true }
+          : {}),
+        ...(capabilities?.backupFlags && backupState === true ? { backupState: true } : {}),
       })) ?? null,
     acknowledgeEventIds,
     owner: principal.attemptId,
+    ...(credentials !== null && tag !== null && capabilities?.tags ? { credentialsTag: tag } : {}),
   });
+  /** Replace the browser's set. Its tag counts only if the browser repeats it. */
+  const replace = async (
+    { credentials, tag }: PasskeyLease,
+    acknowledgeEventIds: string[],
+  ): Promise<BrowserPasskeySyncResponse> => {
+    const response = await input.client.passkeySync(request(credentials, acknowledgeEventIds, tag));
+    rememberCapabilities(response);
+    if (state && credentials !== null && tag !== null && response.credentialsTag === tag) {
+      state.tag = tag;
+    }
+    return response;
+  };
   try {
     const due =
       input.refresh === true || !state || now() - state.leasedAtMs >= PASSKEY_LEASE_RENEW_MS;
-    const credentials = due ? await lease() : null;
     let response: BrowserPasskeySyncResponse;
     try {
+      const held = state?.tag ?? null;
+      let leased: PasskeyLease = due ? await lease(held) : { credentials: null, tag: null };
       if (
-        supportsBackupFlags === undefined &&
-        credentials?.some((credential) => credential.backupEligibility || credential.backupState)
+        capabilities === undefined &&
+        leased.credentials?.some(
+          (credential) => credential.backupEligibility || credential.backupState,
+        )
       ) {
         // Read-only discovery preserves pending events and the browser's higher
         // counters until normal replacement and write-back reconcile the vault.
         // Older controllers ignore the opt-in query and return their old shape.
         const probe = await input.client.passkeySync(request(null, []));
-        rememberBackupFlags(probe);
+        rememberCapabilities(probe);
       }
-      response = await input.client.passkeySync(request(credentials, []));
-      rememberBackupFlags(response);
+      response = await replace(leased, []);
+      if (due && leased.credentials === null && response.credentialsTag !== held) {
+        // The browser restarted, was used, or holds another attempt's set.
+        leased = await lease(null);
+        response = await replace(leased, []);
+      }
     } catch (error) {
       if (isUnsupportedSync(error)) {
         passkeySessions.set(cacheKey, {
           leasedAtMs: now(),
           credentials: [],
+          tag: null,
           unsupported: true,
         });
         await store.release(holder).catch(() => undefined);
@@ -430,6 +493,7 @@ async function syncBrowserPasskeysNow(input: PasskeySyncInput): Promise<PasskeyS
       }
       return { saved: 0, asserted: 0 };
     }
+    await input.onUsed?.();
     const processed: string[] = [];
     const itemByCredential = new Map(
       (state?.credentials ?? []).map((credential) => [credential.credentialId, credential.itemId]),
@@ -476,8 +540,7 @@ async function syncBrowserPasskeysNow(input: PasskeySyncInput): Promise<PasskeyS
       }
     }
     // New items are loaded with their item IDs so later assertions write back.
-    const refreshed = saved > 0 ? await lease() : null;
-    await input.client.passkeySync(request(refreshed, processed));
+    await replace(saved > 0 ? await lease(null) : { credentials: null, tag: null }, processed);
     if (discarded > 0) input.log?.("browser.passkey.registrations_discarded", { discarded });
     if (saved > 0 || asserted > 0 || reportUnused) {
       input.log?.("browser.passkey.synced", {
@@ -521,8 +584,8 @@ export async function releaseBrowserPasskeys(
   for (const key of [...passkeySessions.keys()]) {
     if (key.startsWith(`${browserSessionId}:`)) passkeySessions.delete(key);
   }
-  for (const key of [...passkeyBackupFlagCapabilities.keys()]) {
-    if (key.startsWith(`${browserSessionId}:`)) passkeyBackupFlagCapabilities.delete(key);
+  for (const key of [...passkeyControllerCapabilities.keys()]) {
+    if (key.startsWith(`${browserSessionId}:`)) passkeyControllerCapabilities.delete(key);
   }
   await port?.passkeys?.release(passkeyLeaseHolder(browserSessionId)).catch(() => undefined);
 }

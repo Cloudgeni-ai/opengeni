@@ -16,7 +16,7 @@ async function settle(promise: Promise<unknown>): Promise<Settled> {
   );
 }
 
-async function waitForBlockedBackends(admin: postgres.Sql, expected: number): Promise<void> {
+export async function waitForBlockedBackends(admin: postgres.Sql, expected: number): Promise<void> {
   for (let poll = 0; poll < 400; poll += 1) {
     const [row] = await admin<{ blocked: number }[]>`
       select count(*)::int as blocked from pg_stat_activity

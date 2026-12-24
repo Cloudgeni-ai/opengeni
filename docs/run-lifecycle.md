@@ -1446,9 +1446,9 @@ below.
   the next turn delivers the newer Instructions as a history item (as for an
   edited workspace agent) and compaction folds the version it showed into
   `agent_prompt_version`, never past `agent_version`. A chat with a running
-  turn or waiting on a person is deferred; the workflow scans again with
-  backoff (30 seconds doubling to 10 minutes) for up to six hours, then counts
-  what is left as failed. A newer publish ends the move. Model, built-ins and
+  turn or waiting on a person is deferred, as is one whose move failed; the
+  workflow scans again with backoff (30 seconds doubling to 10 minutes) for up
+  to six hours, then counts what is left as failed and the publish as failed. A newer publish ends the move. Model, built-ins and
   other scalar settings are not moved.
 - **Claim gate (migration 1505).** A BEFORE INSERT trigger on
   `session_turn_attempts` refuses, with SQLSTATE 55000, an attempt for a chat
@@ -2574,7 +2574,10 @@ compute client asks again after a `no_capacity` at most once, and only when
 the answer came quickly: a control service that waits for elastic capacity
 (a cloud group scaled to zero) already asked every host before answering, and
 one that does not answers at once, so one more ask rides out a placement
-race without repeating the fleet-wide fan-out four times. Other retryable
+race without repeating the fleet-wide fan-out four times. A wake that ends at
+the service's deadline still waiting for room answers `no_capacity` too; older
+services answer `unavailable`, which parks the turn as a service failure after
+the client's own retries. Other retryable
 kinds keep its bounded retries. Any other sandbox provider SDK failure wrapped as
 `SandboxProviderError` that the provider rules would label
 `provider_unavailable`, `provider_rate_limited` or `provider_quota_exhausted`
@@ -3264,7 +3267,9 @@ as bounded model context and reconnect UI. Only the first actual sandbox
 operation enters the existing single-flight provisioner, writes that exact
 resolved material to the lease before the waiting operation, and starts renewal.
 A model-only turn therefore owns no credential write, renewal, lease, box, or
-exact-generation cleanup work. Signed file resources are eager only on the exact
+exact-generation cleanup work. A turn without credentials checks, at that same first
+sandbox operation, for files an earlier turn could not remove, and removes them
+before setup and commands ([credentials](credentials.md)). Signed file resources are eager only on the exact
 turn that attached them; historical attachment ids do not cause sandbox work.
 Active model-history images are independently read from object storage. This-turn generated-video files may still copy onto the
 box before dispatch; a copy miss is deferred like generated images (the
@@ -3600,7 +3605,10 @@ episode. The `session-normal-idle-no-grace-v1` patch preserves old recorded
 timer commands for replay. Held input-wait, goal backoff, cancellation,
 quiescence, and capacity timers are unchanged.
 
-A child may report idle before its turn-end workspace review. The early report
+A child may report idle before its turn-end workspace review, as soon as its own
+processes have ended: its credential renewals and cleanup wait on the sandbox,
+which may not answer, and must not hold the result. A child whose own workspace
+write is still open then reports after that cleanup instead. The early report
 commits with the parent input and durable wake; live notifications run after
 commit. A failed insert leaves the workflow to report after review. Pending
 keys stay fixed for older reapers that acknowledge by row ID. Capture advances
@@ -5945,13 +5953,15 @@ memory protection. Temporal's cgroup-aware slot tuner closes new admission at
 backpressure and does not restart a worker. An admitted long-running turn can
 still retain native or external memory afterward. After each terminal model
 response is durably reconciled into exact conversation truth, the worker
-schedules one process-wide forced GC on a later task when JavaScript heap or
-external memory has reached 512 MiB. Concurrent response checkpoints coalesce,
-and collection runs at most once per 30 seconds. This does not trim history,
-recycle the worker, or restart an activity: active turns and all exact context
-they still own remain strongly reachable while completed request serialization
-and stream buffers can be reclaimed. The worker also samples the
-most pressured finite process cgroup or ancestor, falling back to whole-host
+schedules one process-wide forced GC on a later task when the JavaScript heap,
+which in Bun includes external memory, has reached 512 MiB and has grown by a
+quarter since the last such collection: most of a busy worker's heap is live
+chats, and walking it again before then frees almost nothing. Concurrent
+response checkpoints coalesce, and collection runs at most once per 30 seconds.
+This does not trim history, recycle the worker, or restart an activity: active
+turns and all exact context they still own remain strongly reachable while
+completed request serialization and stream buffers can be reclaimed. The worker
+also samples the most pressured finite process cgroup or ancestor, falling back to whole-host
 `MemAvailable` only without a finite cgroup. Process RSS pressure receives a
 bounded asynchronous GC opportunity first. Only if the authoritative scope
 stays at or above the separate
@@ -6389,7 +6399,7 @@ recovery replays the stored bytes. The instructions never contain a clock.
    Historical sandbox envelopes receive one exact-path compatibility repair before
    SDK validation: invalid non-record `exposedPorts` values are removed only from
    the root and `sessionsByAgent[*]` session envelopes, while provider state and
-   every unrelated RunState field remain intact. Provider predeclared-port arrays
+   every unrelated envelope field remain intact. Provider predeclared-port arrays
    stay in provider state and are never emitted as SDK endpoint records.
    Do not use it as conversation memory.
 3. **`session_events` — the exact human/audit timeline for accepted payloads.**
@@ -6686,9 +6696,8 @@ historical fact instead. Missing historical evidence is not invented or
 backfilled by normalization.
 If Codex nevertheless rejects that exact opaque artifact with its recognized
 HTTP-400 encrypted-content family, the current attempt atomically marks only
-the exact active reasoning/compaction row IDs and the current turn's latest
-RunState receipt containing opaque artifacts that participated in the rejected
-request as provider-invalid.
+the exact active reasoning/compaction row IDs whose opaque artifacts
+participated in the rejected request as provider-invalid.
 Their durable rows, readable content, provenance, and timeline truth remain
 intact. Recovery then reclaims the same logical turn with a new attempt and
 builds one temporary input view that omits or neutralizes only that rejected
@@ -6718,7 +6727,7 @@ the same identifiers instead of the generic "request it again to retry" copy,
 which only applies to a transient failure.
 
 Subscription, model, and provider-route changes never alter canonical history
-or a saved approval RunState. Responses consumes canonical protocol history with
+or a call waiting for approval. Responses consumes canonical protocol history with
 narrow request-local compatibility projections. Included hosted-search evidence
 is projected into bounded untrusted historical facts on every API; Chat Completions
 also receives a request-local transcript view for item types its wire protocol

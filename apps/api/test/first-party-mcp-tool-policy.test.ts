@@ -26,6 +26,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 import { createAttemptToolEnvironment, generateCodemodeDeclarations } from "@opengeni/codemode";
+import { registerDecisionCardTool } from "../src/mcp/decision-card-tool";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import {
   grantMayListSlackBotTools,
@@ -1395,6 +1396,33 @@ describe("first-party MCP tool visibility policy", () => {
     }
   });
 
+  test("a card never asks for a secret, and says how to only where the agent can", () => {
+    const says = (tools: FirstPartyMcpToolName[]) => {
+      let description = "";
+      registerDecisionCardTool({
+        server: {
+          registerTool: (_name: string, tool: { description: string }) =>
+            void (description = tool.description),
+        } as never,
+        deps: deps(),
+        grant: grant([], tools),
+        sessionId: "session",
+        authorize: async () => undefined,
+        attempt: () => {
+          throw new Error("unused");
+        },
+        json: () => ({ content: [] }),
+      });
+      return description;
+    };
+    expect(says(["decision_card"])).toContain(
+      " Never ask for a password, key or code on a card. When a tool call",
+    );
+    expect(says(["decision_card", "secret_search"])).toContain(
+      " Never ask for a password, key or code on a card: use request_human_input with kind secret. When a tool call",
+    );
+  });
+
   test("the broad catalog excludes compatibility-only and local first-party tools", () => {
     const server = buildOpenGeniMcpServer(
       deps(),
@@ -1435,38 +1463,7 @@ describe("first-party MCP tool visibility policy", () => {
       deps(),
       grant([...Permission.options], ["remember_confirm"]),
     );
-    expect(registeredToolNames(recovery)).toEqual(["remember_confirm"]);
-  });
-
-  test("the old remember_confirm answers that nothing is left to confirm, without the database", async () => {
-    const recovery = buildOpenGeniMcpServer(
-      deps(),
-      grant([...Permission.options], ["remember_confirm"]),
-    ) as unknown as {
-      _registeredTools: Record<string, { handler: (input: unknown, extra: unknown) => unknown }>;
-    };
-    const id = "00000000-0000-4000-8000-000000000001";
-    for (const target of [{ claimId: id }, { proposalId: id, decisionReceiptId: id }])
-      expect(
-        await recovery._registeredTools.remember_confirm!.handler(
-          { operationId: id, humanInputRequestId: id, ...target },
-          {},
-        ),
-      ).toEqual({
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              error: {
-                code: "42501",
-                message:
-                  "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.",
-              },
-            }),
-          },
-        ],
-      });
+    expect(registeredToolNames(recovery)).toEqual([]);
   });
 
   test("the download URL tool exists only on the dedicated files MCP server", () => {

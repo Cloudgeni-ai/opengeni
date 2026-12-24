@@ -38,6 +38,19 @@ export function isMediaPart(name: string): boolean {
   return /^xl\/media\/[^/]+\.(?:png|jpe?g|gif)$/i.test(name);
 }
 
+const THUMBNAIL_PART = /^docProps\/thumbnail\.(png|jpe?g)$/i;
+const PRINTER_SETTINGS_PART = /^xl\/printerSettings\/[^/]+\.bin$/i;
+
+/** Parts without document content. They are never decoded and must declare exactly this type. */
+export function inertBinaryContentType(name: string): string | null {
+  if (PRINTER_SETTINGS_PART.test(name)) {
+    return "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings";
+  }
+  const extension = THUMBNAIL_PART.exec(name)?.[1]?.toLowerCase();
+  if (!extension) return null;
+  return extension === "png" ? "image/png" : "image/jpeg";
+}
+
 export function isCanonicalPartName(name: string): boolean {
   return (
     name.length > 0 &&

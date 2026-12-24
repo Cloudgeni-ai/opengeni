@@ -7,6 +7,7 @@ import {
   providerUsernameHint,
   safeFieldName,
   safeSecretName,
+  storableText,
   totpUri,
   uniqueName,
   VAULT_TYPE_MARKER_FIELD,
@@ -485,7 +486,9 @@ export function mapRecord(record: KeeperRecord): MappedKeeperRecord {
         }
       }
       const label = typeof entry.label === "string" && entry.label.trim() ? entry.label : "";
-      const baseId = list === "fields" ? `f:${entry.type}` : `c:${label || entry.type}`;
+      // The id holds the label; the mirror must be able to store it.
+      const baseId =
+        list === "fields" ? `f:${entry.type}` : `c:${storableText(label || entry.type)}`;
       const parts = structuredParts(entry);
       if (parts) {
         // A labelled custom field names its parts after itself: "home city".
@@ -775,11 +778,18 @@ function setEntryValue(
   entry.value = [field.kind === "totp" ? totpValue(field, title) : textValue(field)];
 }
 
+/** A custom field that is one entry of its own; removing it removes the entry. */
+function isWholeCustomEntry(source: MappedSource): boolean {
+  return source.kind === "field" && source.list === "custom" && !source.prop;
+}
+
 /**
  * Applies a field patch to a fetched record in place. Untouched fields are
  * preserved; custom fields can be removed, standard fields are emptied.
- * A field without an id is new: it fills an empty field of its name, but
- * never changes one that holds a value (that can be another mirrored field).
+ * A field without an id is new: it fills an empty field of its name, or a
+ * standard one that this write removes by its id. It never changes one that
+ * keeps its value (that can be another mirrored field), that this write also
+ * changes by its id, or that another new field of this write already fills.
  */
 export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void {
   const data = recordData(record);
@@ -787,13 +797,51 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   data.custom = Array.isArray(data.custom) ? data.custom : [];
   const title = item.name;
   const marker = markerForPatch(data, item);
-  const mapped = mapRecord(record).fields;
-  const removals: number[] = [];
+  const { fields: mapped, meta } = mapRecord(record);
+  const websites = item.websites.filter((url) => url.trim().length > 0);
+  // Callers send the list back as the mirror stored it, often trimmed.
+  const listed = (url: string) => storableText(url).trim();
+  const websitesChanged =
+    JSON.stringify(websites.map(listed)) !== JSON.stringify(meta.websites.map(listed));
+  const urlsOf = (entry: KeeperFieldEntry) =>
+    (Array.isArray(entry.value) ? entry.value : [])
+      .filter((url) => typeof url === "string")
+      .map(listed);
+  const urlsBefore = new Map(
+    [...data.fields, ...data.custom].map((entry) => [entry, urlsOf(entry)]),
+  );
+  const removals = new Set<number>();
+  const filled = new Set<string>();
+  // Per field this write names by its id: whether its last change removes it.
+  const changedById = new Map<string, boolean>();
+  // The mirror can know a removed field by another number than this read.
+  const removedAs = new Map<string, string>();
   for (const field of item.fields) {
+    if (!field.externalFieldId) continue;
+    changedById.set(field.externalFieldId, field.remove === true);
+    if (field.remove) removedAs.set(nameKey(field.name), field.externalFieldId);
+  }
+  // New fields go last, when the ones this write removes are empty.
+  const changes = [
+    ...item.fields.filter((field) => field.externalFieldId),
+    ...item.fields.filter((field) => !field.externalFieldId),
+  ];
+  for (const field of changes) {
     const standard = standardVaultFieldName(item.type, field.name);
+    const reused = field.externalFieldId ? undefined : removedAs.get(nameKey(field.name));
+    // A removed standard field or notes keep their place, so a new field with
+    // the name the mirror gave them goes back there.
+    const refilled =
+      reused === undefined || changedById.get(reused) !== true
+        ? undefined
+        : mapped.find(
+            (candidate) =>
+              candidate.externalFieldId === reused && !isWholeCustomEntry(candidate.source),
+          );
     const target = field.externalFieldId
       ? mapped.find((candidate) => candidate.externalFieldId === field.externalFieldId)
-      : (mapped.find((candidate) => nameKey(candidate.name) === nameKey(field.name)) ??
+      : (refilled ??
+        mapped.find((candidate) => nameKey(candidate.name) === nameKey(field.name)) ??
         (standard
           ? mapped.find((candidate) => nameKey(candidate.name) === nameKey(standard))
           : undefined));
@@ -803,6 +851,12 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
         `The Keeper record has no field ${field.externalFieldId}`,
       );
     }
+    if (reused !== undefined && reused !== target?.externalFieldId) {
+      throw new VaultProviderError(
+        "provider_conflict",
+        `"${field.name}" is removed in the same save; save the removal first, then add the new field`,
+      );
+    }
     if (!target) {
       if (field.remove) continue;
       data.custom.push(customEntry(field, title));
@@ -810,11 +864,26 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
     }
     const source = target.source;
     if (source.kind === "file") unavailable("Keeper files cannot be changed from here");
-    if (!field.externalFieldId && target.value !== "") {
+    // Removing a custom field takes its whole entry, so nothing can go in it.
+    const emptied = changedById.get(target.externalFieldId) === true && !isWholeCustomEntry(source);
+    if (
+      !field.externalFieldId &&
+      !emptied &&
+      (target.value !== "" || changedById.has(target.externalFieldId))
+    ) {
       throw new VaultProviderError(
         "provider_conflict",
         `The Keeper record already has a field named "${target.name}"; sync the vault and change that field, or use another name`,
       );
+    }
+    if (!field.externalFieldId && !field.remove) {
+      if (filled.has(target.externalFieldId)) {
+        throw new VaultProviderError(
+          "provider_conflict",
+          `Two new fields would both be saved as the Keeper field "${target.name}"; give one of them another name`,
+        );
+      }
+      filled.add(target.externalFieldId);
     }
     if (source.kind === "notes") {
       data.notes = field.remove ? "" : textValue(field);
@@ -823,22 +892,34 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
     const entry = data[source.list]![source.index]!;
     if (field.remove) {
       if (source.prop) setStructuredPart(entry, source.prop, source.part, "");
-      else if (source.list === "custom") removals.push(source.index);
+      else if (source.list === "custom") removals.add(source.index);
       else entry.value = [];
       continue;
     }
     setEntryValue(entry, source, field, title);
   }
-  for (const index of removals.sort((a, b) => b - a)) data.custom.splice(index, 1);
+  for (const index of [...removals].sort((a, b) => b - a)) data.custom.splice(index, 1);
   setMarker(data, marker);
   data.title = title;
-  const websites = item.websites.filter((url) => url.trim().length > 0);
   const current = mapRecord(record).meta.websites;
-  if (JSON.stringify(websites) !== JSON.stringify(current)) {
+  // An unchanged list leaves the website fields as this write set them.
+  if (websitesChanged && JSON.stringify(websites) !== JSON.stringify(current)) {
     const standard = data.fields.find((entry) => entry.type === "url");
-    data.custom = data.custom.filter(
-      (entry) => !(entry.type === "url" && entry.label === "website"),
-    );
+    const isWebsite = (entry: KeeperFieldEntry) =>
+      entry.type === "url" && entry.label === "website";
+    // The new list replaces these fields, so it must hold a value this write
+    // gave one of them.
+    const kept = new Set(websites.map(listed));
+    for (const entry of [...(standard ? [standard] : []), ...data.custom.filter(isWebsite)]) {
+      const before = urlsBefore.get(entry) ?? [];
+      if (urlsOf(entry).some((url) => url && !before.includes(url) && !kept.has(url))) {
+        throw new VaultProviderError(
+          "provider_conflict",
+          "The save changes both the item's websites and a website field; change only one of them",
+        );
+      }
+    }
+    data.custom = data.custom.filter((entry) => !isWebsite(entry));
     const [first, ...rest] = websites;
     if (standard) standard.value = first ? [first] : [];
     else if (first) rest.unshift(first);

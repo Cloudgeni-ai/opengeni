@@ -40,6 +40,13 @@ const personalRepo: Extract<ResourceRef, { kind: "repository" }> = {
   repositoryId: "101",
   access: "write",
 };
+const SECOND_URI = "https://github.com/octocat/second";
+const SECOND_ROUTE = `https://api.example.test/v1/git/personal/${"b".repeat(43)}`;
+const secondRepo: Extract<ResourceRef, { kind: "repository" }> = {
+  ...personalRepo,
+  uri: SECOND_URI,
+  repositoryId: "102",
+};
 const otherRepo: Extract<ResourceRef, { kind: "repository" }> = {
   kind: "repository",
   uri: "https://gitlab.com/acme/app.git",
@@ -204,9 +211,23 @@ async function prepare(
 
 /** The person's broker, with access that can come and go during a turn. */
 function personalBroker() {
-  const state = { error: null as string | null, pass: "person-pass" };
+  const state = {
+    error: null as string | null,
+    /** Repositories the person's access doesn't cover. */
+    refused: [] as string[],
+    pass: "person-pass",
+  };
   const credentials = async (request: GitCredentialsRequest) => {
     if (state.error) throw new PersonalGitHubUnavailableError(state.error);
+    const refusedNow = request
+      .repositoryRefs!.map((ref) => ref.uri)
+      .filter((uri) => state.refused.includes(uri));
+    if (refusedNow.length > 0) {
+      throw new PersonalGitHubUnavailableError(
+        "personal GitHub repository authority changed",
+        refusedNow,
+      );
+    }
     return {
       token: state.pass,
       expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
@@ -216,14 +237,44 @@ function personalBroker() {
       providerHost: "github.com",
       transport: {
         kind: "http_broker" as const,
-        repositories: request.repositoryRefs!.map((ref, index) => ({
+        repositories: request.repositoryRefs!.map((ref) => ({
           repositoryUri: ref.uri,
-          brokerUri: index === 0 ? ROUTE : ROUTE.replace(/a/gu, "b"),
+          brokerUri: ref.uri === PERSONAL_URI ? ROUTE : SECOND_ROUTE,
         })),
       },
     };
   };
   return { state, credentials };
+}
+
+/** A box on this host whose Git credential files can be read back. */
+function renewalBox() {
+  const root = mkdtempSync(join(tmpdir(), "opengeni-managed-git-renewal-"));
+  const home = join(root, "home");
+  const onHost = (path: string) => path.replace(/^\/workspace\//u, `${root}/workspace/`);
+  const session = {
+    ...hostShellSession(home, {
+      rewriteCommand: (cmd) => cmd.replaceAll("'/workspace/", `'${root}/workspace/`),
+    }),
+    createEditor: () => ({
+      createFile: async ({ path, diff }: { path: string; diff: string }) => {
+        mkdirSync(dirname(onHost(path)), { recursive: true });
+        writeFileSync(onHost(path), diff.replace(/^\+/gmu, ""), { mode: 0o600 });
+      },
+      updateFile: async () => undefined,
+      deleteFile: async ({ path }: { path: string }) => rmSync(onHost(path), { force: true }),
+    }),
+  };
+  const directory = join(home, ".opengeni/git-credentials/sessions", gitSessionKey(SESSION));
+  const hash = gitCredentialBindingHash(PERSONAL_BINDING);
+  return {
+    session,
+    files: () =>
+      readdirSync(directory)
+        .filter((name) => name.startsWith(hash))
+        .map((name) => [name.slice(hash.length + 1), readFileSync(join(directory, name), "utf8")]),
+    remove: () => rmSync(root, { recursive: true, force: true }),
+  };
 }
 
 function expectOnlyPersonalUnavailable(
@@ -291,33 +342,9 @@ describe("a managed-sandbox turn without the person's GitHub access", () => {
 
   test("access lost during the turn removes the pass, and access regained restores it", async () => {
     const broker = personalBroker();
-    const root = mkdtempSync(join(tmpdir(), "opengeni-managed-git-renewal-"));
-    const home = join(root, "home");
-    const onHost = (path: string) => path.replace(/^\/workspace\//u, `${root}/workspace/`);
+    const { session, files, remove } = renewalBox();
     const { prepared, context, close } = await prepare({ personal: broker.credentials });
     try {
-      const session = {
-        ...hostShellSession(home, {
-          rewriteCommand: (cmd) => cmd.replaceAll("'/workspace/", `'${root}/workspace/`),
-        }),
-        createEditor: () => ({
-          createFile: async ({ path, diff }: { path: string; diff: string }) => {
-            mkdirSync(dirname(onHost(path)), { recursive: true });
-            writeFileSync(onHost(path), diff.replace(/^\+/gmu, ""), { mode: 0o600 });
-          },
-          updateFile: async () => undefined,
-          deleteFile: async ({ path }: { path: string }) => rmSync(onHost(path), { force: true }),
-        }),
-      };
-      const directory = join(home, ".opengeni/git-credentials/sessions", gitSessionKey(SESSION));
-      const hash = gitCredentialBindingHash(PERSONAL_BINDING);
-      const files = () =>
-        readdirSync(directory)
-          .filter((name) => name.startsWith(hash))
-          .map((name) => [
-            name.slice(hash.length + 1),
-            readFileSync(join(directory, name), "utf8"),
-          ]);
       const minted = await prepared.startRunGitCredentialsMint();
       let loseResponse = false;
       const exec = session.exec;
@@ -366,7 +393,7 @@ describe("a managed-sandbox turn without the person's GitHub access", () => {
       expect(files()).toEqual(gone);
     } finally {
       await close();
-      rmSync(root, { recursive: true, force: true });
+      remove();
     }
   }, 60_000);
 
@@ -428,6 +455,166 @@ describe("a managed-sandbox turn without the person's GitHub access", () => {
         "person-pass",
         "app-token",
       ]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("access to one of two repositories: that one works, the other is closed until the next turn", async () => {
+    const broker = personalBroker();
+    broker.state.refused = [SECOND_URI];
+    const { session, files, remove } = renewalBox();
+    const { prepared, context, close } = await prepare({
+      resources: [personalRepo, secondRepo, otherRepo],
+      personal: broker.credentials,
+    });
+    try {
+      const minted = await prepared.startRunGitCredentialsMint();
+      expect(minted?.bindings.map((binding) => binding.token)).toEqual([
+        "person-pass",
+        "app-token",
+      ]);
+      const personal = minted!.bindings[0]!;
+      expect(personal.unavailable).toBeUndefined();
+      expect(personal.closed?.repositoryUris).toEqual([SECOND_URI]);
+      expect(personal.closed?.message).toContain("does not fall back to another GitHub identity");
+      const routes = Object.fromEntries(
+        personal.transport!.repositories.map((route) => [route.repositoryUri, route.brokerUri]),
+      );
+      expect(routes[PERSONAL_URI]).toBe(ROUTE);
+      expect(routes[SECOND_URI]).toContain("/v1/git/personal/opengeni-your-github-unavailable");
+
+      await prepared.attachGitCredentialRenewal(session as never, minted, {} as never);
+      const renew = async () =>
+        await Promise.all(
+          context.renewals.gitCredentialRenewals.map(async (loop) => await loop.refreshNow()),
+        );
+      broker.state.pass = "person-pass-2";
+      await renew();
+      expect(files()).toEqual([["token", "person-pass-2"]]);
+      // Access to the second one doesn't open it in this turn, and losing the
+      // whole account still removes the pass.
+      broker.state.refused = [];
+      broker.state.pass = "person-pass-3";
+      await renew();
+      expect(files()).toEqual([["token", "person-pass-3"]]);
+      broker.state.error = "personal GitHub Git connection is unavailable";
+      await renew();
+      expect(files()).toEqual([
+        ["token-missing", expect.stringContaining("connection needs to be reconnected")],
+      ]);
+    } finally {
+      await close();
+      remove();
+    }
+  }, 60_000);
+
+  test("losing one of two repositories mid-turn renews the pass for the other", async () => {
+    const broker = personalBroker();
+    const { session, files, remove } = renewalBox();
+    const { prepared, context, close } = await prepare({
+      resources: [personalRepo, secondRepo],
+      personal: broker.credentials,
+    });
+    try {
+      const minted = await prepared.startRunGitCredentialsMint();
+      expect(minted?.bindings[0]?.closed).toBeUndefined();
+      await prepared.attachGitCredentialRenewal(session as never, minted, {} as never);
+      broker.state.refused = [SECOND_URI];
+      broker.state.pass = "person-pass-2";
+      await Promise.all(
+        context.renewals.gitCredentialRenewals.map(async (loop) => await loop.refreshNow()),
+      );
+      expect(files()).toEqual([["token", "person-pass-2"]]);
+
+      // Attaching another repository keeps the routes the box already uses.
+      attached = [personalRepo, secondRepo, otherRepo];
+      const next = await prepared.mintGitCredentialsForAttachedRepository(otherRepo);
+      const personal = next!.bindings[0]!;
+      expect(personal.token).toBe("person-pass-2");
+      expect(personal.closed).toBeUndefined();
+      expect(personal.transport!.repositories).toEqual([
+        { repositoryUri: PERSONAL_URI, brokerUri: ROUTE },
+        { repositoryUri: SECOND_URI, brokerUri: SECOND_ROUTE },
+      ]);
+    } finally {
+      await close();
+      remove();
+    }
+  }, 60_000);
+
+  test("attaching during an outage keeps a closed repository closed, and renewal restores the other", async () => {
+    const broker = personalBroker();
+    broker.state.refused = [SECOND_URI];
+    const { session, files, remove } = renewalBox();
+    const { prepared, context, close } = await prepare({
+      resources: [personalRepo, secondRepo],
+      personal: broker.credentials,
+    });
+    try {
+      const before = await prepared.startRunGitCredentialsMint();
+      const { closed, transport } = before!.bindings[0]!;
+      broker.state.error = "personal GitHub Git connection is unavailable";
+      attached = [personalRepo, secondRepo, otherRepo];
+      const minted = await prepared.mintGitCredentialsForAttachedRepository(otherRepo);
+      const personal = minted!.bindings[0]!;
+      expect(personal.unavailable).toContain("connection needs to be reconnected");
+      expect(personal.closed).toEqual(closed!);
+      expect(personal.transport).toEqual(transport!);
+
+      await prepared.attachGitCredentialRenewal(session as never, minted, {} as never);
+      broker.state.error = null;
+      broker.state.refused = [];
+      broker.state.pass = "person-pass-2";
+      await Promise.all(
+        context.renewals.gitCredentialRenewals.map(async (loop) => await loop.refreshNow()),
+      );
+      expect(files()).toContainEqual(["token", "person-pass-2"]);
+    } finally {
+      await close();
+      remove();
+    }
+  }, 60_000);
+
+  test("partial access back after an outage keeps the routes that worked before it", async () => {
+    const broker = personalBroker();
+    const { prepared, close } = await prepare({
+      resources: [personalRepo, secondRepo],
+      personal: broker.credentials,
+    });
+    try {
+      const before = await prepared.startRunGitCredentialsMint();
+      broker.state.error = "personal GitHub Git connection is unavailable";
+      attached = [personalRepo, secondRepo, otherRepo];
+      await prepared.mintGitCredentialsForAttachedRepository(otherRepo);
+      broker.state.error = null;
+      broker.state.refused = [SECOND_URI];
+      const minted = await prepared.mintGitCredentialsForAttachedRepository(otherRepo);
+      const personal = minted!.bindings[0]!;
+      expect(personal.token).toBe("person-pass");
+      expect(personal.closed).toBeUndefined();
+      expect(personal.transport).toEqual(before!.bindings[0]!.transport!);
+    } finally {
+      await close();
+    }
+  });
+
+  test("attaching a repository the person's access doesn't cover changes nothing", async () => {
+    const broker = personalBroker();
+    broker.state.refused = [SECOND_URI];
+    const { prepared, close } = await prepare({
+      resources: [personalRepo],
+      personal: broker.credentials,
+    });
+    try {
+      const before = await prepared.startRunGitCredentialsMint();
+      attached = [personalRepo, secondRepo];
+      expect(await prepared.mintGitCredentialsForAttachedRepository(secondRepo)).toBeUndefined();
+      expect(await prepared.startRunGitCredentialsMint()).toBe(before!);
+      broker.state.refused = [];
+      const minted = await prepared.mintGitCredentialsForAttachedRepository(secondRepo);
+      expect(minted?.bindings[0]?.closed).toBeUndefined();
+      expect(minted?.bindings[0]?.transport?.repositories).toHaveLength(2);
     } finally {
       await close();
     }

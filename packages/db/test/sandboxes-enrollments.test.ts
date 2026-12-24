@@ -402,6 +402,34 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
     expect(await getLiveConnectionInstance(db, workspaceId, enrollment.id)).toBeNull();
   }, 60_000);
 
+  test("a revoked machine is not connected, whatever is left of its agent's claim", async () => {
+    if (!available) throw new Error("revoked connection test requires PostgreSQL");
+    const { accountId, workspaceId } = await freshWorkspace();
+    const claimed = async (pubkey: string) => {
+      const enrollment = await createEnrollment(db, { accountId, workspaceId, pubkey });
+      const claim = await claimEnrollmentConnection(db, {
+        workspaceId,
+        enrollmentId: enrollment.id,
+        credentialGeneration: enrollment.credentialGeneration,
+        connectionInstanceId: crypto.randomUUID(),
+        leaseMs: 60_000,
+      });
+      expect(await getLiveConnectionInstance(db, workspaceId, enrollment.id)).toBe(
+        claim.connectionInstanceId,
+      );
+      return enrollment.id;
+    };
+    const revoked = await claimed("ed25519:REVOKED");
+    await revokeEnrollment(db, { accountId, workspaceId, enrollmentId: revoked });
+    expect(await getLiveConnectionInstance(db, workspaceId, revoked)).toBeNull();
+
+    const unsettled = await claimed("ed25519:REVOKED-CLAIM-LEFT");
+    await admin`update enrollments set status = 'revoked', revoked_at = now()
+      where id = ${unsettled}`;
+    expect(await getLiveConnectionInstance(db, workspaceId, unsettled)).toBeNull();
+    expect(await getLiveEnrollmentConnection(db, workspaceId, unsettled)).toBeNull();
+  }, 60_000);
+
   test("expired-credential diagnostics are generation-fenced, deduplicated and cannot override a live runner", async () => {
     if (!available) throw new Error("credential diagnostic test requires PostgreSQL");
     const { accountId, workspaceId } = await freshWorkspace();

@@ -71,6 +71,7 @@ export function checkPrivateRoutineOwners({
   quotedTargetSchema,
   precursorSearchPaths,
   privateRoutinePresent,
+  notYetCreatedSubscriptionRoutines,
 }: ContractContext): void {
   // Keyed on the neutral personal writer (the Codex twins are retired), so
   // the owner checks below run on every database this release accepts.
@@ -113,6 +114,11 @@ export function checkPrivateRoutineOwners({
       const matches = posture.subscriptionOwnerRoutines.filter(
         (routine) => routine.name === signature,
       );
+      if (
+        matches.length === 0 &&
+        notYetCreatedSubscriptionRoutines.has(signature.slice(0, signature.indexOf("(")))
+      )
+        continue;
       if (
         matches.length !== 1 ||
         matches[0]!.owner !== privateSchemaOwner ||

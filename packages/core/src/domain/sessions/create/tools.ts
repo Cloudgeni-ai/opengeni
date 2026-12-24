@@ -23,6 +23,7 @@ import {
   hasLiteralPermission,
   hasPermission,
   requireAgentOrganizationPermissionsHeld,
+  permissionsToHandOn,
   requireExplicitPermissionDelegation,
 } from "../../../access";
 import { requireDeveloperSetupDelegatedPermissions } from "../../../developer-setup-credential-ceiling";
@@ -229,6 +230,13 @@ export function resolveFirstPartyPermissions({
       message: "child first-party MCP permissions may only narrow the parent session grant",
     });
   }
+  // What a child inherits is limited to what its person may do at each call it
+  // makes, so it is taken from the agent's own permissions. A set the agent
+  // names itself never goes beyond what its person may do now.
+  const ceiling =
+    parentFirstPartyMcpPermissions && !payload.firstPartyMcpPermissions
+      ? permissionsToHandOn(grant)
+      : grant.permissions;
   // A worker-signed creator may itself carry less authority than its parent
   // session (for example a narrowly delegated spawn token). Inherit the
   // intersection in the shared canonical default order so null/default parent
@@ -240,8 +248,8 @@ export function resolveFirstPartyPermissions({
     (parentFirstPartyMcpPermissions
       ? parentFirstPartyMcpPermissions.filter((permission) =>
           WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS.includes(permission)
-            ? hasLiteralPermission(grant.permissions, permission)
-            : hasPermission(grant.permissions, permission),
+            ? hasLiteralPermission(ceiling, permission)
+            : hasPermission(ceiling, permission),
         )
       : grant.permissionMode === "explicit"
         ? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
@@ -269,7 +277,10 @@ export function resolveFirstPartyPermissions({
         "firstPartyMcpPermissions must not be empty; omit it for the default worker permission set",
     });
   }
-  requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
+  requireExplicitPermissionDelegation(
+    { permissions: ceiling, permissionMode: grant.permissionMode },
+    firstPartyMcpPermissions ?? [],
+  );
   // A child keeps what its parent's agent literally holds (that was checked
   // when the parent got it) and the token creating it still carries literally;
   // anything else needs the caller's own grant. A token narrowed below its
@@ -284,7 +295,7 @@ export function resolveFirstPartyPermissions({
     ),
   );
   for (const permission of firstPartyMcpPermissions ?? []) {
-    if (!hasPermission(grant.permissions, permission)) {
+    if (!hasPermission(ceiling, permission)) {
       throw new HTTPException(403, {
         message: `cannot grant first-party MCP permission beyond the creating grant: ${permission}`,
       });
@@ -295,11 +306,15 @@ export function resolveFirstPartyPermissions({
   // continuation loop, but silently adding it would violate the child
   // authority contract: a child inherits or narrows its creator's exact grant
   // and never gains an unrequested permission. Top-level omission remains the
-  // deployment's worker default, which includes the goal tools.
+  // deployment's worker default, which includes the goal tools. Nor does a
+  // child get a goal its person may not manage right now.
   if (
     effectiveGoal &&
     firstPartyMcpPermissions &&
-    !firstPartyMcpPermissions.includes("goals:manage")
+    !(
+      firstPartyMcpPermissions.includes("goals:manage") &&
+      hasPermission(grant.permissions, "goals:manage")
+    )
   ) {
     if (effectiveGoal === automaticGoal) effectiveGoal = undefined;
     else

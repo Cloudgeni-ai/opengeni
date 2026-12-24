@@ -536,6 +536,8 @@ export type SessionState = {
   titled: boolean;
   /** The workspace lets agents ask people questions. */
   humanInputEnabled: boolean;
+  /** The workspace has decision cards on. */
+  decisionCards: boolean;
   /** Knowledge learning mode; Off drops the save guidance from the prompt. */
   knowledgeLearning: "automatic" | "off";
   /** The session's own instructions (`sessions.instructions`); null when it has none. */
@@ -561,6 +563,7 @@ export const INITIAL_STATE: SessionState = {
   toolRouterInHistory: false,
   titled: true,
   humanInputEnabled: true,
+  decisionCards: false,
   knowledgeLearning: "automatic",
   sessionInstructions: "Track the database migration.",
 };
@@ -1355,6 +1358,7 @@ export function prefixChat(
       sandboxBackend: "none",
       mcpServers: state.connectors.map((id) => ({ id })),
       nestedAgentDepth: 0,
+      parentSessionId: null,
       effectiveMaxNestedAgentDepth: 3,
     } as unknown as BuildTurnAgentDeps["session"];
     const human =
@@ -1533,7 +1537,7 @@ export function prefixChat(
         throwIfWorkerShuttingDown: () => {},
         throwIfTurnCancelled: () => {},
         turnStartReads,
-        workspaceSettings: {},
+        workspaceSettings: state.decisionCards ? { decisionCardsEnabled: true } : {},
       } as PrepareTurnToolRuntimeDeps);
       recordingTools = toolRuntime.recordingMediaToolNames;
       const built = await buildTurnAgent({
@@ -1855,6 +1859,25 @@ export function prefixChat(
     requests,
     addToolBatch,
     turn,
+    /** The chat's durable history, in stored order. */
+    historyItems(): AgentInputItem[] {
+      return [...history];
+    },
+    /**
+     * Replace the durable history with the same items read back from
+     * storage, one for one: each keeps the turn and write time of the item it
+     * stands for, so only the items' own bytes can change the next request.
+     */
+    replaceHistory(items: readonly AgentInputItem[]) {
+      if (items.length !== history.length) {
+        throw new Error(`read back ${items.length} history items for ${history.length}`);
+      }
+      history = items.map((item, index) => {
+        const row = rows.get(history[index]!);
+        if (row) rows.set(item, row);
+        return item;
+      });
+    },
     /** Name the transition applied before the next turn. */
     transition(name: string) {
       transition = name;

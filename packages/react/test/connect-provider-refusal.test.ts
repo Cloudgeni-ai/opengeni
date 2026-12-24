@@ -84,6 +84,11 @@ describe("a service's refusal in plain words", () => {
       signInRefusalText(t, { error: { code: "provider_denied", message: "", retryable: false } }),
     ).toBeNull();
     expect(
+      signInRefusalText(t, {
+        error: { code: "insufficient_scope", message: "", retryable: false },
+      }),
+    ).toBe("Not every permission was allowed on the sign-in page. Try again and tick them all.");
+    expect(
       signInRefusalText(t, { error: { code: "constructor", message: "", retryable: false } }),
     ).toBeNull();
     expect(signInRefusalText(t, null)).toBeNull();

@@ -77,18 +77,32 @@ timezone. Stale, unknown or already-reset observations never imply a full pool.
 The control worker reads the same forecast every ten minutes for each pool some
 workspace used in the last day (`sweepSubscriptionPoolNotices`), and keeps one inbox
 notice while the weekly allowance runs out within six hours and stays out for two
-hours or more. It says which accounts, about when they run out, when capacity
-returns and what to do; its first opening also sends one phone push. Workspaces
-with the same set of accounts are one pool, and each person gets one notice per
-pool and refill period. It goes to the people who connected the accounts while they
-can still manage them, otherwise to the organization's owners and admins; for a
-person's own accounts, only to them. The notice changes in place when a time moves
-by at least an hour and a quarter of the time left, says so when the pool has run
-out, and closes when capacity returns or the runout moves more than twelve hours
-away. Five-hour limits alone never open one. A few readings per account rule out
-the pools that cannot run out soon, so only the others cost the two weeks of
-history. `decideSubscriptionPoolNotice` in `packages/subscriptions` holds the
-policy, `opengeni_private.subscription_pool_notices` what was last told.
+hours or more. It says which accounts and workspaces, about when they run out, when
+capacity returns and what to do; its first opening also sends one phone push.
+
+A pool is an exact set of accounts, so workspaces that share most of their accounts are
+different pools in one shortage. Each person gets one notice per shortage: their low
+pools of one provider that share accounts, with the first time any of them runs out. A
+pool that joins later updates the notice without another push. When a workspace the
+reader is in runs out, or joins a pool that has, the notice is visible and unread again,
+also after a dismissal, once for each workspace in a shortage and never with a push.
+That holds when two shortages become one, too. A shortage lasts at most until the latest
+refill among the pools it opened with; what is low after that is a new notice, and what
+is low again before it reopens the old one. A pool's notice goes to the people who
+connected the accounts while they can still manage them, otherwise to the organization's
+owners and admins; for a person's own accounts, only to them. It names only workspaces
+the reader is in and counts the others.
+
+The notice changes in place when a time moves by at least an hour and a quarter of the
+time left, says so when a pool has run out, and closes when capacity returns or the
+runout moves more than twelve hours away. Five-hour limits alone never open one. A few
+readings per account rule out the pools that cannot run out soon, so only the others
+cost the two weeks of history. A check takes up to 100 organizations at a time. When a
+batch takes longer than 30 seconds, the next one is smaller, and an organization that is
+too slow alone is logged and left out until the next check. In `packages/subscriptions`,
+`decideSubscriptionPoolNotice` holds the policy for a pool and
+`planSubscriptionShortages` how pools become shortages;
+`opengeni_private.subscription_pool_notices` holds what each person was last told.
 
 `subscription_usage_readings` retains original endpoint/header observations in
 the private schema, including organization Codex inspection without changing
@@ -781,7 +795,8 @@ so the Azure connection has an `authMethod`:
   lends one identity to every organization that selects it, so operators
   enable it only where that is intended, and
   `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` (a
-  comma-separated list of resource names) limits the resources it may serve:
+  comma-separated list of resource names, or `*` for every resource; required
+  at startup except in local access mode) limits the resources it may serve:
   saving a connection for another resource is a 422, and the runtime refuses
   an unlisted resource at use time, so removing a name takes effect on the
   next request. Startup fails if it is enabled without an identity (with the
@@ -1827,11 +1842,18 @@ existing fenced recovery path from durable history. This is intentionally
 narrower than blindly replaying every interrupted stream; ordinary partial or
 outcome-unknown provider operations retain their existing safety classification.
 
+A response stream that closes without the provider's sign that the response is
+complete is a lost connection (`connection_lost`), in every wire format: the same
+turn recovers with `provider_unavailable`, the same number of attempts and the
+same delays as after a dropped socket. The sign is a finish reason (Chat), a
+terminal event (Responses) or `message_stop` (Claude). A proxy often turns a
+dropped connection into such a clean close. No tool call of the unfinished
+response runs, and text the person has already seen stays.
+
 The Chat streaming adapter also requires a nonempty finish reason on choice 0
 before accepting the SDK's `response_done`. Clean EOF or `[DONE]` alone cannot
-complete partial text or release assembled tool calls. A missing finish reason
-fails with `provider_incomplete_response` without automatic replay; a provider's
-explicit streamed error keeps its original evidence. Usage-only trailing chunks
+complete partial text or release assembled tool calls; a provider's explicit
+streamed error keeps its original evidence. Usage-only trailing chunks
 do not erase an observed finish reason, and a terminal reason does not require a
 redundant `[DONE]` marker.
 
@@ -2363,8 +2385,8 @@ from any other web-search declaration, or combining the enablement with any
 other drift (including the latency/input-modality subsets) still fails closed.
 
 Credential identity is also not a conversation-history compatibility boundary.
-Changing the selected Codex or SuperGrok subscription does not rewrite canonical history or
-a saved approval `RunState`. Responses providers receive canonical structured
+Changing the selected Codex or SuperGrok subscription does not rewrite canonical history
+or a call waiting for approval. Responses providers receive canonical structured
 items directly. Image-capable Chat Completions models receive attached images
 and `view_image` results. Tool images are delivered in a labelled image envelope
 after their paired tool results because Chat tool messages accept text only.

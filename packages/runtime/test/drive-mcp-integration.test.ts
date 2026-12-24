@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { RunContext } from "@openai/agents";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   buildOpenGeniAgent,
@@ -7,6 +8,8 @@ import {
   type ConnectorActionPolicyHooks,
 } from "../src/index";
 import { OFFICIAL_DRIVE_MCP_URL } from "../src/drive-mcp";
+
+answerPublicDns("drivemcp.googleapis.com");
 
 const scope = {
   accountId: "11111111-1111-4111-8111-111111111111",

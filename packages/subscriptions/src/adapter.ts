@@ -275,14 +275,42 @@ export type CredentialRefresher<Credential> = {
   readonly windowMs: number;
   /** Refresh after this long when the expiry is unknown. */
   readonly fallbackMs: number;
-  /** Call the provider and return the rotated credential. */
-  rotate(credential: Credential): Promise<RotatedCredential<Credential>>;
+  /**
+   * Call the provider and return the rotated credential. Every request goes
+   * through `fetchWithinRotation(send, call)`.
+   */
+  rotate(credential: Credential, call?: RotationCall): Promise<RotatedCredential<Credential>>;
   /**
    * The needs-relogin message when `error` is a permanent refusal of the
    * credential (revoked or expired refresh token), else null.
    */
   reloginMessage(error: unknown): string | null;
 };
+
+/** The limits of the refresh lease a rotation runs under. */
+export type RotationCall = {
+  /** Aborts at the lease's deadline: after it, another process may send the same token. */
+  signal: AbortSignal;
+  /** Throws once that deadline has passed, also if the process was frozen meanwhile. */
+  beforeSend: () => void;
+};
+
+/**
+ * `send` that keeps to the rotation's deadline: checked right before each
+ * request, so a process that was frozen never sends a token another one may
+ * have rotated, and a request under way ends with it.
+ */
+export function fetchWithinRotation<Url, Fetched>(
+  send: (url: Url, init: RequestInit) => Promise<Fetched>,
+  call: RotationCall | undefined,
+): (url: Url, init?: RequestInit) => Promise<Fetched> {
+  return async (url, init = {}) => {
+    if (!call) return await send(url, init);
+    call.beforeSend();
+    const signal = init.signal ? AbortSignal.any([init.signal, call.signal]) : call.signal;
+    return await send(url, { ...init, signal });
+  };
+}
 
 export type RotatedCredential<Credential> = {
   credential: Credential;

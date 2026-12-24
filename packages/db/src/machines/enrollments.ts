@@ -1,5 +1,6 @@
 import { and, desc, eq, getTableColumns, gt, isNotNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
+import { UUID_PATTERN } from "../column-values";
 import {
   type Database,
   WorkspaceNotFoundError,
@@ -89,16 +90,33 @@ export async function createEnrollment(
   );
 }
 
+/** One active machine as a member may see it, as the row source `value`. The
+ * listing would return every machine this person can reach when the id is null,
+ * so callers check the id first. */
+function scopedEnrollment(
+  access: { accountId: string; workspaceId: string },
+  enrollmentId: string,
+) {
+  return sql`list_scoped_enrollments(
+    ${access.accountId}::uuid, ${access.workspaceId}::uuid, ${enrollmentId}::uuid, 'active'
+  ) value`;
+}
+
 export async function getEnrollment(
   db: Database,
   access: string | { accountId: string; workspaceId: string; subjectId: string },
   enrollmentId: string,
 ): Promise<EnrollmentRecord | null> {
   if (typeof access !== "string") {
-    return (
-      (await listEnrollments(db, access)).find((enrollment) => enrollment.id === enrollmentId) ??
-      null
-    );
+    if (!UUID_PATTERN.test(enrollmentId)) return null;
+    return await withRlsContext(db, access, async (scopedDb) => {
+      await setSubjectRlsContext(scopedDb, access.subjectId);
+      const [row] = await rawRows<{ value: EnrollmentRecord }>(
+        scopedDb,
+        sql`select value from ${scopedEnrollment(access, enrollmentId)}`,
+      );
+      return row?.value ?? null;
+    });
   }
   const workspaceId = access;
   try {
@@ -143,18 +161,15 @@ export async function getLiveEnrollmentConnection(
   enrollmentId: string,
 ): Promise<EnrollmentRecord | null> {
   if (typeof access !== "string") {
+    if (!UUID_PATTERN.test(enrollmentId)) return null;
     return await withRlsContext(db, access, async (scopedDb) => {
       await setSubjectRlsContext(scopedDb, access.subjectId);
       const [row] = await rawRows<{ value: EnrollmentRecord }>(
         scopedDb,
-        sql`select value from list_scoped_enrollments(
-          ${access.accountId}::uuid, ${access.workspaceId}::uuid, null, 'active'
-        ) value
-        where value->>'id' = ${enrollmentId}
-          and nullif(value->>'connectionInstanceId', '') is not null
+        sql`select value from ${scopedEnrollment(access, enrollmentId)}
+        where nullif(value->>'connectionInstanceId', '') is not null
           and nullif(value->>'connectionLeaseExpiresAt', '')::timestamptz
-            > clock_timestamp()
-        limit 1`,
+            > clock_timestamp()`,
       );
       return row?.value ?? null;
     });

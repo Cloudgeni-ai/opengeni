@@ -1,0 +1,1304 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { act, createElement, useState, type ReactNode } from "react";
+import {
+  createDecisionCardsFixture,
+  DECISION_CARDS_FIXTURE_SUBJECT,
+  DECISION_CARDS_FIXTURE_WORKSPACES,
+  type DecisionCardsFixture,
+  type DecisionCardsFixtureScenario,
+} from "../../react/src/testing/decision-cards-fixture";
+import { clearToolReviewDrafts } from "../../react/src/tool-review-edit-model";
+import { clearUnsentToolReviews } from "../../react/src/tool-review-unsent-model";
+import {
+  DECISION_CARD_ARRIVES_MS,
+  DECISION_CARD_IN_PLACE_MS,
+} from "../../react/src/decision-cards-model";
+import {
+  actRun,
+  flush,
+  registerDom,
+  renderComponent,
+  type RenderedComponent,
+} from "../../react/test/render-hook";
+import type { OpenGeniReactNativeAdapters } from "../src/adapters";
+import type { DecisionStackStore } from "../src/decision-cards/index";
+
+/*
+ * The phone's stack of decision cards: what is on top, what each control
+ * sends, what a swipe does, and undo. Bun cannot parse react-native's Flow
+ * sources, so host components are DOM stand-ins and a swipe is played through
+ * the gesture the card describes.
+ */
+type PanEvent = { absoluteX: number; velocityX: number };
+/** What a card asks of the pan gesture, by the name of each builder call. */
+type Pan = {
+  enabled: boolean;
+  maxPointers: number;
+  hitSlop: { left: number };
+  activeOffsetX: [number, number];
+  failOffsetY: [number, number];
+  onBegin: (event: PanEvent) => void;
+  onStart: (event: PanEvent) => void;
+  onUpdate: (event: PanEvent) => void;
+  onEnd: (event: PanEvent, finished: boolean) => void;
+};
+type HostProps = {
+  children?: ReactNode;
+  accessibilityLabel?: string;
+  accessibilityRole?: string;
+  accessibilityElementsHidden?: boolean;
+  pointerEvents?: string;
+  scrollEnabled?: boolean;
+  scrollsToTop?: boolean;
+  style?: unknown;
+  onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+};
+/** What asked how large it became. */
+const layouts = new WeakMap<Element, NonNullable<HostProps["onLayout"]>>();
+
+/** The gesture of each card on screen, by the element around it. */
+const pans = new WeakMap<Element, Pan>();
+/** What typing in the field on screen calls. */
+let typed: ((text: string) => void) | undefined;
+const bottomPadding = (style: unknown): number | undefined =>
+  [style]
+    .flat(3)
+    .map((each) => (each as { paddingBottom?: number } | null)?.paddingBottom)
+    .findLast((each) => each !== undefined);
+function host(tag: string) {
+  return function Host(props: HostProps) {
+    return createElement(
+      tag,
+      {
+        ref: (node: Element | null) => {
+          if (node && props.onLayout) layouts.set(node, props.onLayout);
+        },
+        "aria-label": props.accessibilityLabel,
+        "data-role": props.accessibilityRole,
+        "aria-hidden": props.accessibilityElementsHidden ? "true" : undefined,
+        "data-untouchable": props.pointerEvents === "none" ? "" : undefined,
+        // The deck's own page, and whether it scrolls.
+        "data-page": props.scrollsToTop === false ? "" : undefined,
+        "data-scrolls": props.scrollEnabled ? "" : undefined,
+        "data-bottom": bottomPadding(props.style),
+      },
+      props.children,
+    );
+  };
+}
+const announced: string[] = [];
+/** Told when the app goes to the background or comes back. */
+const appStates = new Set<(state: string) => void>();
+const setApp = (state: string) =>
+  actRun(() => {
+    for (const each of appStates) each(state);
+  });
+/** Told when the phone's connection goes or comes back. */
+const connections = new Set<(online: boolean) => void>();
+/** The phone under the deck; every test starts on an iPhone with the keyboard down. */
+let platform: "ios" | "android" = "ios";
+const WINDOW = { width: 390, height: 844 };
+/** How large the person has set text to be. */
+let fontScale = 1;
+let keyboard: { screenY: number; height: number } | undefined;
+/** Told of the keyboard, by the name of what they listen for. */
+const keyboardListeners = new Set<{ name: string; tell: () => void }>();
+const backs: (() => boolean)[] = [];
+/** Android's Back button: true when something on the screen took it. */
+const pressBack = async () => {
+  let taken = false;
+  await actRun(() => {
+    taken = backs.at(-1)?.() ?? false;
+  });
+  return taken;
+};
+const setKeyboard = (shown: typeof keyboard) =>
+  actRun(() => {
+    keyboard = shown;
+    for (const { name, tell } of keyboardListeners) {
+      if (!/Show$|Hide$/u.test(name) || name.endsWith(shown ? "Show" : "Hide")) tell();
+    }
+  });
+
+mock.module("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+mock.module("react-native", () => {
+  function Pressable(props: {
+    children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { checked?: boolean };
+  }) {
+    return createElement(
+      "button",
+      {
+        type: "button",
+        disabled: props.disabled,
+        onClick: () => props.onPress?.(),
+        "aria-label": props.accessibilityLabel,
+        "data-role": props.accessibilityRole,
+        "data-checked": props.accessibilityState?.checked ? "" : undefined,
+      },
+      typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
+    );
+  }
+  function TextInput(props: {
+    value?: string;
+    onChangeText?: (text: string) => void;
+    accessibilityLabel?: string;
+  }) {
+    typed = props.onChangeText;
+    return createElement("textarea", {
+      readOnly: true,
+      value: props.value,
+      "aria-label": props.accessibilityLabel,
+    });
+  }
+  const none = { remove: () => {} };
+  return {
+    AccessibilityInfo: {
+      addEventListener: () => none,
+      announceForAccessibility: (words: string) => void announced.push(words),
+      isReduceMotionEnabled: async () => true,
+      isScreenReaderEnabled: async () => false,
+      sendAccessibilityEvent: () => {},
+    },
+    ActionSheetIOS: { showActionSheetWithOptions: () => {} },
+    ActivityIndicator: () => createElement("i", { "data-spinner": "" }),
+    PanResponder: { create: () => ({ panHandlers: {} }) },
+    Alert: { alert: () => {} },
+    Animated: {
+      View: host("div"),
+      Value: function AnimatedValue() {},
+      timing: () => ({ start: () => {} }),
+    },
+    AppState: {
+      addEventListener: (_name: string, listener: (state: string) => void) => {
+        appStates.add(listener);
+        return { remove: () => void appStates.delete(listener) };
+      },
+      currentState: "active",
+    },
+    BackHandler: {
+      addEventListener: (_name: string, onBack: () => boolean) => {
+        backs.push(onBack);
+        return { remove: () => void backs.splice(backs.indexOf(onBack), 1) };
+      },
+    },
+    Dimensions: { get: () => ({ width: 390, height: 844 }) },
+    Easing: { out: () => (value: number) => value, cubic: (value: number) => value },
+    FlatList: host("div"),
+    Image: host("img"),
+    Keyboard: {
+      dismiss: () => {},
+      addListener: (name: string, tell: () => void) => {
+        const listener = { name, tell };
+        keyboardListeners.add(listener);
+        return { remove: () => void keyboardListeners.delete(listener) };
+      },
+      metrics: () => keyboard,
+    },
+    KeyboardAvoidingView: host("div"),
+    Linking: { openURL: async () => {} },
+    Modal: host("div"),
+    PixelRatio: { get: () => 3, getFontScale: () => 1, roundToNearestPixel: (n: number) => n },
+    Platform: {
+      get OS() {
+        return platform;
+      },
+      constants: { reactNativeVersion: { major: 0, minor: 87 } },
+      select: (options: Record<string, unknown>) => options[platform] ?? options.default,
+    },
+    Pressable,
+    ScrollView: host("div"),
+    Share: { share: async () => ({}) },
+    StatusBar: { currentHeight: 24 },
+    TurboModuleRegistry: { get: () => ({ getConstants: () => ({ isEdgeToEdge: true }) }) },
+    StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
+    Text: host("span"),
+    TextInput,
+    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale }),
+    View: host("div"),
+  };
+});
+mock.module("react-native-svg", () => {
+  const nothing = () => null;
+  const Svg = (props: { children?: ReactNode }) => createElement("i", null, props.children);
+  return {
+    default: Svg,
+    Circle: nothing,
+    Defs: nothing,
+    Line: nothing,
+    LinearGradient: nothing,
+    Path: nothing,
+    Polyline: nothing,
+    Rect: nothing,
+    Stop: nothing,
+  };
+});
+mock.module("react-native-gesture-handler", () => ({
+  Gesture: {
+    Pan: () => {
+      const pan: Record<string, unknown> = {};
+      const builder: unknown = new Proxy(pan, {
+        get: (target, name: string) =>
+          name === "described"
+            ? target
+            : (value: unknown) => {
+                target[name] = value;
+                return builder;
+              },
+      });
+      return builder;
+    },
+  },
+  GestureDetector: (props: { gesture: { described: Pan }; children: ReactNode }) =>
+    createElement(
+      "div",
+      {
+        "data-card": "",
+        ref: (element: Element | null) => {
+          if (element) pans.set(element, props.gesture.described);
+        },
+      },
+      props.children,
+    ),
+}));
+const layoutAnimation = { duration: () => layoutAnimation, delay: () => layoutAnimation };
+const curve = () => (value: number) => value;
+mock.module("react-native-reanimated", () => ({
+  default: { View: host("div"), Text: host("span"), ScrollView: host("div") },
+  cancelAnimation: () => undefined,
+  createAnimatedComponent: () => () => null,
+  Easing: { bezier: curve, cubic: curve(), inOut: curve, linear: curve(), out: curve },
+  Extrapolation: { CLAMP: "clamp" },
+  FadeIn: layoutAnimation,
+  FadeInUp: layoutAnimation,
+  FadeOut: layoutAnimation,
+  interpolate: () => 0,
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  LinearTransition: layoutAnimation,
+  ReduceMotion: { Never: "never", System: "system" },
+  runOnJS: (run: unknown) => run,
+  useAnimatedKeyboard: () => ({ state: { value: 4 }, height: { value: 0 } }),
+  useAnimatedProps: () => ({}),
+  useAnimatedReaction: () => undefined,
+  useAnimatedStyle: () => ({}),
+  useDerivedValue: (value: () => unknown) => ({ value: value() }),
+  useReducedMotion: () => true,
+  useSharedValue: (value: unknown) => useState(() => ({ value }))[0],
+  withRepeat: (value: unknown) => value,
+  withSpring: (value: unknown) => value,
+  withTiming: (value: unknown) => value,
+}));
+// Its rows are read as they are; dragging the sheet has its own tests.
+mock.module("../src/timeline/sheet", () => ({
+  BottomSheet: (props: { open: boolean; children?: ReactNode }) =>
+    props.open ? createElement("section", { "data-sheet": "" }, props.children) : null,
+  BottomSheetScrollView: host("div"),
+}));
+mock.module("../src/timeline/image-viewer", () => ({ NativeImageViewer: () => null }));
+
+registerDom({ clock: "virtual" });
+
+const { OpenGeniReactNativeProvider } = await import("../src/environment");
+const { NativeDecisionDeck, useNativeDecisionStackStore } =
+  await import("../src/decision-cards/index");
+const { choicePictureHeight } = await import("../src/decision-cards/body");
+
+function adapters(storage: Map<string, string>): OpenGeniReactNativeAdapters {
+  return {
+    lifecycle: { currentState: () => "active", subscribe: () => () => undefined },
+    network: {
+      subscribe: (listener) => {
+        connections.add(listener);
+        return () => void connections.delete(listener);
+      },
+    },
+    persistence: {
+      hydrate: async () => undefined,
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => void storage.set(key, value),
+      removeItem: (key) => void storage.delete(key),
+      clear: () => storage.clear(),
+      flush: async () => undefined,
+      invalidate: async () => undefined,
+    },
+    // Not the global one, which the environment points back here.
+    crypto: { randomUUID: () => randomUUID(), sha256Hex: async () => "00".repeat(32) },
+    files: {
+      pickDocuments: async () => [],
+      pickImages: async () => [],
+      readBytes: async () => new Uint8Array(),
+    },
+    fetch: globalThis.fetch,
+  };
+}
+
+const SILENT = {
+  available: false,
+  status: "idle",
+  error: null,
+  durationSeconds: 0,
+  level: null,
+  maxDurationSeconds: null,
+  hasSavedRecording: false,
+  start: () => {},
+  stop: () => {},
+  cancel: () => {},
+  retry: () => {},
+  clearError: () => {},
+} as const;
+
+let mounted: RenderedComponent;
+let fixture: DecisionCardsFixture;
+let voice: Partial<Record<keyof typeof SILENT, unknown>>;
+let focused: boolean;
+let store: DecisionStackStore;
+/** What was said, written down on the card on screen. */
+let writtenDown: (text: string) => void;
+let storage: Map<string, string>;
+const opened: string[] = [];
+const copied: string[] = [];
+
+function Deck() {
+  const mine = useNativeDecisionStackStore({ client: fixture.client, subjectId: "person" });
+  if (!mine) return null;
+  store = mine;
+  return createElement(NativeDecisionDeck, {
+    store,
+    client: fixture.client,
+    subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
+    markdownFor: () => (text: string) => text,
+    workspaceName: (id: string) =>
+      DECISION_CARDS_FIXTURE_WORKSPACES.find((each) => each.id === id)?.name ?? null,
+    onOpenChat: (card: { id: string }) => void opened.push(card.id),
+    onCopy: (words: string) => void copied.push(words),
+    useVoice: (input: { setValue: (text: string) => void }) => {
+      writtenDown = input.setValue;
+      return { ...SILENT, ...voice };
+    },
+    focused,
+  } as never);
+}
+async function open(scenario?: Parameters<typeof createDecisionCardsFixture>[0]["scenario"]) {
+  fixture = createDecisionCardsFixture({ scenario, pictures: { "usage-a": "a", "usage-b": "b" } });
+  const environment = adapters(storage);
+  mounted = await renderComponent(
+    <OpenGeniReactNativeProvider adapters={environment}>
+      <Deck />
+    </OpenGeniReactNativeProvider>,
+  );
+  await flush(600);
+}
+
+/** What an approval does is read after the card itself. */
+async function openApproval() {
+  await open("approval");
+  await flush(600);
+}
+
+async function close() {
+  await mounted.unmount();
+  // The environment gives the page its own window and document back later.
+  await flush(1);
+}
+
+const visible = (element: Element) => !element.closest('[aria-hidden="true"]');
+const text = () =>
+  [...mounted.container.querySelectorAll("span, textarea")]
+    .filter(visible)
+    .map((each) => each.textContent)
+    .join("\n");
+const fixtureId = (kind: string) =>
+  store.getSnapshot().everywhere.find((card) => card.request?.kind === kind)!.id;
+const buttons = (within: ParentNode = mounted.container) =>
+  [...within.querySelectorAll("button")].filter(visible);
+/** Its name as a screen reader says it; numbers keep their word on one line. */
+const nameOf = (each: Element) =>
+  (each.getAttribute("aria-label") ?? each.textContent ?? "").replaceAll("\u00a0", " ").trim();
+const button = (label: string) => buttons().find((each) => nameOf(each) === label);
+/** A finger that comes down on it now; nothing happens where touches go through. */
+const tapNow = async (label: string) => {
+  const target = button(label);
+  if (!target) throw new Error(`No button ${label} in: ${buttons().map(nameOf)}`);
+  if (!target.closest("[data-untouchable]")) await actRun(() => target.click());
+};
+/** The card on top has stood in its place long enough for a press to count. */
+const settled = () => flush(DECISION_CARD_ARRIVES_MS + DECISION_CARD_IN_PLACE_MS);
+const tap = async (label: string) => {
+  const target = button(label);
+  if (!target || target.closest("[data-card]")) await settled();
+  await tapNow(label);
+};
+/** The card that can be reached: the only one that takes a swipe. */
+const topCard = () =>
+  [...mounted.container.querySelectorAll("[data-card]")].find((each) =>
+    visible(each.firstElementChild!),
+  )!;
+/** Where the cards begin on the screen. */
+const CARD_LEFT = 12;
+/** Plays a finger over the card on top; false when it was never a swipe. */
+const drag = async (
+  dx: number,
+  options: { from?: number; vx?: number; dy?: number; cancelled?: boolean } = {},
+) => {
+  await settled();
+  const pan = pans.get(topCard())!;
+  const from = options.from ?? 200;
+  const at = (x: number): PanEvent => ({
+    absoluteX: from + x,
+    velocityX: (options.vx ?? 0) * 1000,
+  });
+  if (!pan.enabled || from < CARD_LEFT - pan.hitSlop.left) return false;
+  await act(async () => pan.onBegin(at(0)));
+  const dy = options.dy ?? 0;
+  if (dy < pan.failOffsetY[0] || dy > pan.failOffsetY[1]) return false;
+  if (dx > pan.activeOffsetX[0] && dx < pan.activeOffsetX[1]) return false;
+  await act(async () => {
+    pan.onStart(at(Math.sign(dx) * 30));
+    pan.onUpdate(at(dx));
+  });
+  await act(async () => pan.onEnd(at(dx), !options.cancelled));
+  return true;
+};
+
+beforeEach(() => {
+  storage = new Map();
+  platform = "ios";
+  keyboard = undefined;
+  voice = {};
+  focused = true;
+  opened.length = 0;
+  copied.length = 0;
+  announced.length = 0;
+  clearToolReviewDrafts();
+  clearUnsentToolReviews();
+});
+afterEach(async () => {
+  await close();
+});
+
+const MERGE = "Merge the fix for messages that vanish when a phone loses signal?";
+const USAGE = "Which Usage page should the phone get?";
+
+/** The agent changes the card on screen, and the phone hears of it. */
+const change = async (id: string, over: Parameters<DecisionCardsFixture["change"]>[1]) => {
+  fixture.change(id, over);
+  await actRun(() => void store.refresh());
+  await flush(600);
+};
+const CHANGED = "This card changed. Take another look.";
+const LOST = "Your answer wasn't used";
+const CHANGED_FIRST = "The agent changed the card first. It waits for you again.";
+const DELETE = "Delete the message store instead?";
+
+describe("the stack of decision cards on a phone", () => {
+  test("spoken words stay on a card the agent changed while they were written down", async () => {
+    voice = { available: true, status: "recording" };
+    await open();
+    await tap("Speak your answer");
+    await tap("Send");
+    await change("merge", { title: DELETE });
+    await actRun(() => writtenDown("Yes, go ahead"));
+    expect(topCard().textContent).toContain(DELETE);
+    // One line beside the words, which are still in the field.
+    expect(text()).toContain(`${LOST}. ${CHANGED_FIRST}`);
+    expect(button("Copy my words")).toBeUndefined();
+    expect(announced).toContain(`${LOST}. ${CHANGED_FIRST}`);
+    await flush(20_000);
+    expect(fixture.answers).toEqual([]);
+    voice = { available: true, status: "idle" };
+    await tap("Cancel");
+    await tap("Say what you want");
+    expect(mounted.container.querySelector("textarea")!.value).toBe("Yes, go ahead");
+  });
+
+  test("spoken words go out once sent, and not when the panel was closed or never sent", async () => {
+    voice = { available: true, status: "recording" };
+    await open();
+    await tap("Speak your answer");
+    // The recording reached its end by itself.
+    await actRun(() => writtenDown("Half a sentence"));
+    expect(topCard().textContent).toContain(MERGE);
+    await tap("Send");
+    await tap("Cancel");
+    await actRun(() => writtenDown("Half a sentence more"));
+    expect(topCard().textContent).toContain(MERGE);
+    await tap("Speak your answer");
+    await tap("Send");
+    await actRun(() => writtenDown("Merge it tonight"));
+    expect(topCard().textContent).toContain(USAGE);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([
+      { answer: "words", text: "Merge it tonight", revision: 1 },
+    ]);
+  });
+
+  test("words said about one card never answer the next one", async () => {
+    voice = { available: true, status: "recording" };
+    await open();
+    await tap("Speak your answer");
+    await tap("Send");
+    await change("merge", { state: "withdrawn" });
+    expect(topCard().textContent).toContain(USAGE);
+    // The panel was the other card's.
+    expect(button("Pick What's left")).toBeDefined();
+    await actRun(() => writtenDown("Yes, go ahead"));
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+  });
+
+  test("an old pick isn't selected on a changed card", async () => {
+    await open("choose");
+    const night = "Tonight at 03:00";
+    await tap(`${night}, About 30 people online`);
+    expect(button(`Pick ${night}`)).toBeDefined();
+    await change("move", { title: "Which server should go first?" });
+    expect(button("Pick one first")!.disabled).toBe(true);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+  });
+
+  test("a swipe that began before the card changed answers nothing", async () => {
+    await open();
+    const pan = () => pans.get(topCard())!;
+    await act(async () => {
+      pan().onBegin({ absoluteX: 200, velocityX: 0 });
+      pan().onStart({ absoluteX: 230, velocityX: 0 });
+      pan().onUpdate({ absoluteX: 330, velocityX: 0 });
+    });
+    await change("merge", { title: DELETE });
+    await act(async () => pan().onEnd({ absoluteX: 330, velocityX: 0 }, true));
+    expect(topCard().textContent).toContain(DELETE);
+    expect(text()).toContain(CHANGED);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    // The card is back in its place, so a short drag from there says nothing.
+    expect(await drag(60)).toBe(true);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    // Taken hold of as it is now, it answers.
+    expect(await drag(120)).toBe(true);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes", revision: 2 }]);
+  });
+
+  test("leaving the app sends at once, and what couldn't go out goes when it is back", async () => {
+    await open();
+    await tap("Merge");
+    await setApp("background");
+    await flush(500);
+    expect(fixture.answers).toHaveLength(1);
+    fixture.setOnline(false);
+    await tap("Pick What's left");
+    await setApp("background");
+    await flush(500);
+    expect(text()).toContain("not sent yet");
+    fixture.setOnline(true);
+    await actRun(() => {
+      for (const each of connections) each(true);
+    });
+    await flush(500);
+    expect(fixture.answers).toHaveLength(2);
+    fixture.setOnline(false);
+    await tap("Send it");
+    await setApp("background");
+    await flush(500);
+    fixture.setOnline(true);
+    await setApp("active");
+    await flush(500);
+    expect(fixture.answers).toHaveLength(3);
+  });
+
+  test("shows one card with what waiting costs, and only that one is reachable", async () => {
+    await open();
+    expect(text()).toContain(MERGE);
+    expect(text()).toContain("About 40 messages a day keep disappearing.");
+    expect(text()).not.toContain(USAGE);
+    expect(button("8 cards are waiting. Show all cards")).toBeDefined();
+  });
+
+  test("a tap answers, the next card comes up, and it is sent once after five seconds", async () => {
+    await open();
+    await tap("Merge");
+    expect(text()).toContain(USAGE);
+    expect(announced).toEqual(["You: Merge"]);
+    expect(button("Undo")).toBeDefined();
+    await flush(4_000);
+    expect(fixture.answers).toEqual([]);
+    await flush(2_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes" }]);
+    expect(button("Undo")).toBeUndefined();
+  });
+
+  test("undo brings the card back and sends nothing", async () => {
+    await open();
+    await tap("Don't merge");
+    await tap("Undo");
+    expect(text()).toContain(MERGE);
+    expect(button("8 cards are waiting. Show all cards")).toBeDefined();
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+  });
+
+  test("a swipe right says yes and left says no; a short one does nothing", async () => {
+    await open();
+    expect(await drag(8)).toBe(false);
+    expect(await drag(60)).toBe(true);
+    expect(text()).toContain(MERGE);
+    // The phone took the finger away, for a call or the app switcher.
+    expect(await drag(200, { cancelled: true })).toBe(true);
+    expect(text()).toContain(MERGE);
+    await drag(120);
+    expect(text()).toContain(USAGE);
+    // A flick doesn't have to go far, if it goes the way the card did.
+    await drag(-60, { vx: 1.2 });
+    expect(text()).toContain(USAGE);
+    await drag(-60, { vx: -1.2 });
+    await flush(6_000);
+    expect(fixture.answers.map((each) => each.answer)).toEqual(["yes", "no"]);
+  });
+
+  test("scrolling and the screen's edge never start a swipe", async () => {
+    await open();
+    expect(await drag(120, { dy: 60 })).toBe(false);
+    expect(await drag(120, { from: 10 })).toBe(false);
+    expect(text()).toContain(MERGE);
+  });
+
+  test("a choice picked beforehand says it is the agent's suggestion", async () => {
+    await open();
+    await tap("Merge");
+    expect(button("What's left, Suggested, One number")!.dataset.checked).toBe("");
+    expect(text()).toContain("Suggested · One number");
+    expect(button("Day by day, A chart")!.dataset.checked).toBeUndefined();
+  });
+
+  test("a choice's picture leaves room for its name on every phone", () => {
+    // Not laid out yet, a tall phone, a small one, and one with hardly any room.
+    expect([0, 520, 342, 200, 2_000].map(choicePictureHeight)).toEqual([420, 224, 120, 120, 420]);
+  });
+
+  test("without a suggestion nothing is picked, and the button waits for a choice", async () => {
+    await open("choose");
+    const night = "Tonight at 03:00";
+    expect(text()).not.toContain("Suggested");
+    expect(buttons().filter((each) => each.dataset.checked === "")).toEqual([]);
+    expect(button("Pick one first")!.disabled).toBe(true);
+    expect(text()).not.toContain("Swipe right");
+    // Dragged right, it comes back instead of leaving.
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    await tap(`${night}, About 30 people online`);
+    expect(button(`Pick ${night}`)!.disabled).toBe(false);
+  });
+
+  test("the picked choice is what the button, the swipe and the answer say", async () => {
+    await open();
+    await tap("Merge");
+    await tap("Day by day, A chart");
+    expect(button("Day by day, A chart")!.dataset.checked).toBe("");
+    await tap("Pick Day by day");
+    await flush(6_000);
+    expect(fixture.answers.at(-1)).toMatchObject({ answer: "choice", choiceId: "b" });
+  });
+
+  test("written words are sent as they are, and stay on the card until then", async () => {
+    await open();
+    await tap("Say what you want");
+    const field = () => mounted.container.querySelector("textarea")!;
+    expect(button("Send")!.disabled).toBe(true);
+    await actRun(() => typed!("Merge it, but tell support first"));
+    // A swipe must not send a plain yes over the words.
+    expect(await drag(120)).toBe(false);
+    // The hint is for the eyes only, so text() leaves it out.
+    const hinted = () => mounted.container.textContent!.includes("Swipe right for");
+    expect(hinted()).toBe(false);
+    await tap("Close");
+    expect(hinted()).toBe(true);
+    await tap("Say what you want");
+    expect(field().value).toBe("Merge it, but tell support first");
+    await tap("Send");
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([
+      { answer: "words", text: "Merge it, but tell support first" },
+    ]);
+  });
+
+  test("on Android, Back closes what is open on the card, one step at a time", async () => {
+    platform = "android";
+    await open();
+    // Nothing is open: Back belongs to the screen.
+    expect(await pressBack()).toBe(false);
+    await tap("Later");
+    await tap("Another day");
+    expect(text()).not.toContain("Bring it back");
+    expect(await pressBack()).toBe(true);
+    expect(text()).toContain("Bring it back");
+    expect(await pressBack()).toBe(true);
+    expect(button("Merge")).toBeDefined();
+    expect(await pressBack()).toBe(false);
+    // What was written stays on the card.
+    await tap("Say what you want");
+    await actRun(() => typed!("After lunch"));
+    expect(await pressBack()).toBe(true);
+    expect(button("Merge")).toBeDefined();
+    await tap("Say what you want");
+    expect(text()).toContain("After lunch");
+    expect(fixture.answers).toHaveLength(0);
+  });
+
+  test("another screen in front keeps Android's Back to itself", async () => {
+    platform = "android";
+    focused = false;
+    await open();
+    await tap("Later");
+    expect(await pressBack()).toBe(false);
+  });
+
+  test("Back stops a recording, but one that couldn't be written down is kept", async () => {
+    platform = "android";
+    const calls: string[] = [];
+    voice = {
+      available: true,
+      status: "recording",
+      cancel: () => void calls.push("cancel"),
+      start: () => void calls.push("start"),
+    };
+    await open();
+    await tap("Speak your answer");
+    calls.length = 0;
+    expect(await pressBack()).toBe(true);
+    expect(calls).toEqual(["cancel"]);
+    await close();
+    calls.length = 0;
+    voice = { ...voice, status: "error", hasSavedRecording: true };
+    await open();
+    await tap("Speak your answer");
+    expect(button("Try again")).toBeDefined();
+    expect(await pressBack()).toBe(true);
+    await tap("Speak your answer");
+    expect(button("Try again")).toBeDefined();
+    // Neither thrown away nor recorded over.
+    expect(calls).toEqual([]);
+  });
+
+  test("the card ends above Android's keyboard while it is up", async () => {
+    platform = "android";
+    await open();
+    // The innermost padded box around every card is the column that holds them.
+    const room = () =>
+      Number(topCard().closest<HTMLElement>("[data-bottom]")?.getAttribute("data-bottom"));
+    expect(room()).toBe(4);
+    await setKeyboard({ screenY: 534, height: 310 });
+    expect(room()).toBe(WINDOW.height - 534 + 8);
+    await setKeyboard(undefined);
+    expect(room()).toBe(4);
+  });
+
+  test("Later puts the card away without telling the agent anything", async () => {
+    await open();
+    await tap("Later");
+    await actRun(() =>
+      buttons()
+        .find((each) => each.textContent?.startsWith("In a week"))!
+        .click(),
+    );
+    expect(text()).toContain(USAGE);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    expect(button("7 cards are waiting. Show all cards")).toBeDefined();
+  });
+
+  test("words that were begun are still there after Later, a button and Undo", async () => {
+    await open();
+    const field = () => mounted.container.querySelector("textarea")!.value;
+    const begin = async () => {
+      await tap("Say what you want");
+      await actRun(() => typed!("Not before Mon"));
+      await tap("Close");
+    };
+    await begin();
+    await tap("Merge");
+    expect(text()).toContain("You: Merge. Not before Mon");
+    // VoiceOver says what goes out, too.
+    expect(announced).toEqual(["You: Merge. Not before Mon"]);
+    await tap("Undo");
+    expect(topCard().textContent).toContain(MERGE);
+    // The card shows them before it is opened, so nobody writes them again.
+    expect(button("Say what you want")!.textContent).toBe("Not before Mon");
+    await tap("Say what you want");
+    expect(field()).toBe("Not before Mon");
+    await tap("Close");
+    await tap("Later");
+    await actRun(() =>
+      buttons()
+        .find((each) => each.textContent?.startsWith("In a week"))!
+        .click(),
+    );
+    expect(text()).toContain(USAGE);
+    // The next card's field is its own.
+    await tap("Say what you want");
+    expect(field()).toBe("");
+    await tap("Close");
+    await tap("Undo");
+    await tap("Say what you want");
+    expect(field()).toBe("Not before Mon");
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    // Left on the card, they go with the button.
+    await tap("Close");
+    await tap("Merge");
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes", text: "Not before Mon" }]);
+  });
+
+  test("an answer given without a connection is kept and sent once it is back", async () => {
+    await open("offline");
+    await tap("Merge");
+    // The five seconds to undo are not a missing connection.
+    expect(text()).not.toContain("not sent yet");
+    await flush(20_000);
+    expect(text()).toContain("1\u00a0not sent yet. It goes out when you're online.");
+    expect(fixture.answers).toEqual([]);
+    expect([...storage.values()].join()).toContain('"yes"');
+    await close();
+
+    const kept = storage;
+    await open();
+    expect(storage).toBe(kept);
+    await flush(10_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes" }]);
+    expect(text()).toContain(USAGE);
+    expect(text()).not.toContain("not sent yet");
+  });
+
+  test("an answer that didn't count says so, and gives the words back", async () => {
+    await open("answered-elsewhere");
+    const words = "Only after the backup has finished tonight.";
+    await tap("Say what you want");
+    await actRun(() => typed!(words));
+    await tap("Close");
+    await tap("Merge");
+    await flush(6_000);
+    // What it was about, what they gave, and what happened instead.
+    expect(topCard().textContent).toContain(USAGE);
+    for (const each of [
+      MERGE,
+      LOST,
+      "You: Merge",
+      "Jonas Lie answered it first: “Not before Monday”",
+      words,
+    ]) {
+      expect(text()).toContain(each);
+    }
+    expect(announced).toContain(`${LOST}. Jonas Lie answered it first: “Not before Monday”`);
+    await tap("Copy my words");
+    expect(copied).toEqual([words]);
+    expect(button("Copied")).toBeDefined();
+
+    // It waits while they write about another card, and stays until put away.
+    await setKeyboard({ screenY: 500, height: 344 });
+    expect(text()).not.toContain(LOST);
+    await setKeyboard(undefined);
+    await flush(60_000);
+    expect(text()).toContain(LOST);
+    await tap("Dismiss");
+    await flush(600);
+    expect(text()).not.toContain(LOST);
+  });
+
+  test("a double press on Dismiss puts away one of two notices", async () => {
+    await open("answered-elsewhere");
+    await tap("Merge");
+    await flush(6_000);
+    await tap("Pick What's left");
+    await flush(6_000);
+    const next = store.getSnapshot().lost[1]!;
+    expect(next.asked.title).toBe(USAGE);
+    await tap("Dismiss");
+    expect(store.getSnapshot().lost).toEqual([next]);
+    await flush(DECISION_CARD_IN_PLACE_MS - 1);
+    await tap("Dismiss");
+    expect(store.getSnapshot().lost).toEqual([next]);
+    await flush(1);
+    await tap("Dismiss");
+    expect(store.getSnapshot().lost).toEqual([]);
+  });
+
+  test("without room for both, the page scrolls to the card under the notice", async () => {
+    await open("answered-elsewhere");
+    await tap("Merge");
+    await flush(6_000);
+    const measured = (from: Element, height: number) =>
+      actRun(() => {
+        let node: Element | null = from;
+        while (node && !layouts.has(node)) node = node.parentElement;
+        layouts.get(node!)!({ nativeEvent: { layout: { width: 366, height } } });
+      });
+    const notice = () => mounted.container.querySelector(`[aria-label="${LOST}"]`)!;
+    const page = () => mounted.container.querySelector("[data-page]")!;
+    await measured(notice(), 230);
+    await measured(page().parentElement!, 550);
+    expect(page().getAttribute("data-scrolls")).toBeNull();
+    // Larger text needs a taller card.
+    fontScale = 1.5;
+    await measured(page().parentElement!, 709);
+    expect(page().getAttribute("data-scrolls")).toBe("");
+    await measured(page().parentElement!, 710);
+    await flush(300);
+    expect(page().getAttribute("data-scrolls")).toBeNull();
+    fontScale = 1;
+    await settled();
+
+    await measured(page().parentElement!, 540);
+    expect(page().getAttribute("data-scrolls")).toBe("");
+    // It moved, so a press meant for what stood there before doesn't answer it.
+    await tapNow("Pick What's left");
+    expect(topCard().textContent).toContain(USAGE);
+    await tap("Pick What's left");
+    expect(topCard().textContent).not.toContain(USAGE);
+    expect(text()).toContain(LOST);
+
+    await tap("Dismiss");
+    await flush(300);
+    expect(page().getAttribute("data-scrolls")).toBeNull();
+  });
+
+  test("a press or a swipe that comes too early does nothing, and counts a moment later", async () => {
+    await open();
+    await tap("Merge");
+    expect(topCard().textContent).toContain(USAGE);
+    const pan = pans.get(topCard())!;
+    const swipe = () =>
+      act(async () => {
+        pan.onStart({ absoluteX: 230, velocityX: 0 });
+        pan.onUpdate({ absoluteX: 360, velocityX: 0 });
+        pan.onEnd({ absoluteX: 360, velocityX: 0 }, true);
+      });
+    await flush(DECISION_CARD_ARRIVES_MS + DECISION_CARD_IN_PLACE_MS - 100);
+    await tapNow("Pick What's left");
+    await act(async () => pan.onBegin({ absoluteX: 200, velocityX: 0 }));
+    // The finger came down too early, whenever it is lifted.
+    await flush(1_000);
+    await swipe();
+    expect(topCard().textContent).toContain(USAGE);
+    expect(button("Pick What's left")!.disabled).toBe(false);
+    await tapNow("Pick What's left");
+    expect(topCard().textContent).not.toContain(USAGE);
+  });
+
+  test("a card the agent has just changed takes no press meant for the one before", async () => {
+    await open();
+    await settled();
+    fixture.change("merge", { yesLabel: "Delete it" });
+    await actRun(() => void store.refresh());
+    // As long as reading takes.
+    await flush(300);
+    await tapNow("Delete it");
+    expect(store.getSnapshot().undoable).toBeNull();
+    await tap("Delete it");
+    expect(store.getSnapshot().undoable?.cardId).toBe("merge");
+  });
+
+  test("the list opens any card, and the agent's line opens its chat", async () => {
+    await open();
+    await tap("8 cards are waiting. Show all cards");
+    const sheet = mounted.container.querySelector("[data-sheet]")!;
+    await actRun(() =>
+      buttons(sheet)
+        .find((each) => each.textContent?.includes("Send this reply to Nordlys Hosting?"))!
+        .click(),
+    );
+    expect(mounted.container.querySelector("[data-sheet]")).toBeNull();
+    expect(topCard().textContent).toContain("Send this reply to Nordlys Hosting?");
+    await tap("Open chat, Hosting offer");
+    expect(opened).toEqual(["email"]);
+  });
+
+  test("a failed first read says so and tries again", async () => {
+    await open("error");
+    await tap("Try again");
+    await flush(600);
+    expect(text()).toContain(MERGE);
+  });
+});
+
+const SERVER = "Which server should the new site run on?";
+const APPROVE = "Send email";
+
+describe("questions and approvals in the stack on a phone", () => {
+  test("a question is answered on its card, and its chat gets the answer", async () => {
+    await open("question");
+    expect(topCard().textContent).toContain(SERVER);
+    await tap("The small one");
+    await tap("Send answer");
+    expect(topCard().textContent).toContain(MERGE);
+    expect(text()).toContain("You: The small one");
+    expect(announced).toContain("You: The small one");
+    expect(fixture.chatAnswers).toEqual([]);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([{ outcome: "answered" }]);
+    expect(fixture.answers).toEqual([]);
+  });
+
+  test("Undo brings the question back as it was, and nothing is sent", async () => {
+    await open("question");
+    await tap("The large one");
+    await tap("Send answer");
+    await tap("Undo");
+    await flush(600);
+    expect(topCard().textContent).toContain(SERVER);
+    expect(
+      buttons(topCard())
+        .filter((each) => each.dataset.checked === "")
+        .map(nameOf),
+    ).toEqual(["The large one"]);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toEqual([]);
+    // It takes an answer again.
+    await tap("Send answer");
+    await flush(6_000);
+    expect(fixture.chatAnswers).toHaveLength(1);
+  });
+
+  test("the agent may decide a question, from under its own buttons", async () => {
+    await open("question");
+    await tap("Let the agent decide");
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([{ outcome: "skipped", agentDecides: true }]);
+  });
+
+  test("an approval is given with its button only, never with a swipe", async () => {
+    await openApproval();
+    expect(await drag(260, { vx: 2 })).toBe(false);
+    expect(await drag(-260, { vx: -2 })).toBe(false);
+    expect(store.getSnapshot().undoable).toBeNull();
+    expect(text()).not.toContain("Swipe");
+
+    await tap(APPROVE);
+    expect(topCard().textContent).toContain(MERGE);
+    expect(text()).toContain(`You: ${APPROVE}`);
+    expect(fixture.chatAnswers).toEqual([]);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([{ decision: "approve" }]);
+  });
+
+  test("a double press sends one of two emails", async () => {
+    await open("approvals");
+    await flush(600);
+    await tap(APPROVE);
+    const waiting = () => store.getSnapshot().waiting.map((each) => each.title);
+    const left = waiting();
+    expect(left).toHaveLength(2);
+    await flush(100);
+    await tapNow(APPROVE);
+    await flush(300);
+    await tapNow(APPROVE);
+    expect(waiting()).toEqual(left);
+    expect(button(APPROVE)!.disabled).toBe(false);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toHaveLength(1);
+    await tap(APPROVE);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toHaveLength(2);
+  });
+
+  test("an approval shows all of the text it sends", async () => {
+    await openApproval();
+    expect(topCard().textContent).toContain("Best,\nIngrid");
+    expect(button("Show all")).toBeUndefined();
+  });
+
+  test("words begun on an approval stand where its buttons were, until sent or thrown away", async () => {
+    await openApproval();
+    await tap("Say what to change");
+    await actRun(() => typed!("Ask for three months."));
+    expect(button(APPROVE)).toBeUndefined();
+    expect(button("Later")).toBeUndefined();
+    // Another card and back, or a restart of the screen, doesn't hide them.
+    await actRun(() => store.show("merge"));
+    await actRun(() => store.show(fixtureId("approval")));
+    expect(button(APPROVE)).toBeUndefined();
+    expect(text()).toContain("Ask for three months.");
+
+    await tap("Discard");
+    expect(button(APPROVE)).toBeDefined();
+    await tap("Say what to change");
+    await actRun(() => typed!("Ask for three months."));
+    await tap("Send");
+    expect(text()).toContain("You: Ask for three months.");
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([
+      { decision: "reject", message: "Ask for three months." },
+    ]);
+  });
+
+  const MINE = "Hi Ida,\n\nThree months, please. {{secret:Example/token}}\n\nIngrid ";
+  /** The email's own text changed in the card, and Send pressed. */
+  const sendChanged = async (scenario: DecisionCardsFixtureScenario) => {
+    await open(scenario);
+    await flush(600);
+    await tap("Edit");
+    await actRun(() => typed!(MINE));
+    await tap(APPROVE);
+  };
+
+  test("an email changed on its card goes out as the person wrote it, after the time to undo", async () => {
+    await sendChanged("approval");
+    expect(fixture.chatAnswers).toEqual([]);
+    await tap("Undo");
+    await flush(600);
+    // It waits again with their version, which nobody has sent.
+    expect(topCard().textContent).toContain("You changed this email");
+    expect(topCard().textContent).toContain("Three months, please.");
+    await tap(APPROVE);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([
+      {
+        decision: "approve",
+        edits: { actionDigest: "digest", fields: { body: [{ text: MINE }] } },
+      },
+    ]);
+    expect(text()).not.toContain("wasn't sent");
+  });
+
+  test("another card, a read and Later leave what the person is changing alone", async () => {
+    await openApproval();
+    await tap("Edit");
+    await actRun(() => typed!(MINE));
+    void store.refresh();
+    await flush(300);
+    await actRun(() => store.show("merge"));
+    await flush(600);
+    await actRun(() => store.show(fixtureId("approval")));
+    await flush(600);
+    expect(topCard().textContent).toContain("You changed this email");
+    expect(topCard().textContent).toContain("Three months, please.");
+  });
+
+  test("approved elsewhere first: the person hears once that their version wasn't sent", async () => {
+    await sendChanged("email-elsewhere");
+    await flush(7_000);
+    expect(text()).toContain("Your version of this email wasn't sent");
+    expect(text()).toContain("The agent's version was approved first.");
+    expect(text()).not.toContain("Your answer wasn't used");
+    expect(announced.filter((each) => each.includes("wasn't sent"))).toHaveLength(1);
+    await flush(DECISION_CARD_IN_PLACE_MS);
+    await tapNow("Dismiss");
+    await flush(600);
+    expect(button("Dismiss")).toBeUndefined();
+  });
+
+  test("the agent changed the email first: it waits again and offers the person's version", async () => {
+    await sendChanged("email-changed");
+    await flush(7_000);
+    expect(text()).toContain("Your answer wasn't used");
+    expect(text()).toContain("Three months, please.");
+    expect(fixture.chatAnswers).toEqual([]);
+    await actRun(() => store.show(fixtureId("approval")));
+    await flush(600);
+    expect(topCard().textContent).toContain("You changed an earlier version of this email");
+    await tap("Use my changes");
+    await tap(APPROVE);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([
+      { edits: { actionDigest: "digest-2", fields: { body: [{ text: MINE }] } } },
+    ]);
+  });
+
+  test("on Android, Back never throws words on an approval away", async () => {
+    platform = "android";
+    await openApproval();
+    await tap("Say what to change");
+    await actRun(() => typed!("Ask for three months."));
+    expect(await pressBack()).toBe(true);
+    expect(button(APPROVE)).toBeUndefined();
+    expect(text()).toContain("Ask for three months.");
+  });
+
+  test("while an answer is typed, only the question's own button stays above the keyboard", async () => {
+    await open("question");
+    expect(button("Later")).toBeDefined();
+    await setKeyboard({ screenY: 500, height: 344 });
+    expect(button("Later")).toBeUndefined();
+    expect(button("Send answer")).toBeDefined();
+    await setKeyboard(undefined);
+    expect(button("Later")).toBeDefined();
+  });
+
+  test("what is done in a chat offers its chat", async () => {
+    await open("access");
+    await tap("Open chat");
+    expect(opened).toHaveLength(1);
+  });
+
+  test("one workspace alone, and back to all of them", async () => {
+    await open("everything");
+    const all = store.getSnapshot().waiting.length;
+    await tap("Workspace: All workspaces");
+    const { id, name } = DECISION_CARDS_FIXTURE_WORKSPACES[1];
+    const mine = store.getSnapshot().waiting.filter((card) => card.workspaceId === id).length;
+    await tap(`${name}, ${mine}`);
+    expect(store.getSnapshot()).toMatchObject({ only: id, elsewhere: all - mine });
+    expect(button(`Workspace: ${name}`)).toBeDefined();
+    await tap(`${mine} cards are waiting. Show all cards`);
+    await tap(`${all - mine} more in your other workspaces. Show all`);
+    expect(store.getSnapshot()).toMatchObject({ only: null, elsewhere: 0 });
+  });
+
+  test("something pressing is told about without taking the screen", async () => {
+    await open("everything");
+    const before = store.getSnapshot().current!.id;
+    fixture.postOnTop();
+    await actRun(() => void store.refresh());
+    await flush(600);
+    const title = "Give the customer who waited two days their money back?";
+    expect(store.getSnapshot().current!.id).toBe(before);
+    expect(announced.at(-1)).toBe(`New, now: ${title}`);
+    // Beside the controls, never over them.
+    expect(button("Workspace: All workspaces")).toBeDefined();
+    await flush(DECISION_CARD_IN_PLACE_MS);
+    await tap(`New, now: ${title}. Open`);
+    expect(store.getSnapshot().current!.title).toBe(title);
+    expect(button(`New, now: ${title}. Open`)).toBeUndefined();
+  });
+
+  test("the person's own priority moves a card, and it stays on screen", async () => {
+    await open();
+    const { current } = store.getSnapshot();
+    await tap("Priority: No hurry");
+    await tap("Now, 5");
+    expect(store.getSnapshot().current!.id).toBe(current!.id);
+    expect(button("Priority: Now")).toBeDefined();
+  });
+
+  test("what an agent went on without can still be changed, or left as it is", async () => {
+    await open("assumed");
+    const chosen = store.getSnapshot().settled.find((each) => each.state === "assumed")!;
+    const changeIt = async () => {
+      await tap("1 card is waiting. Show all cards");
+      await tap(`Change, ${chosen.title}`);
+      expect(topCard().textContent).toContain(chosen.assumed!.pick);
+    };
+    await changeIt();
+    await tap("Leave it");
+    expect(topCard().textContent).toContain(MERGE);
+    expect(fixture.answers).toEqual([]);
+
+    await changeIt();
+    await tap("Session");
+    await tap("Pick Session");
+    expect(topCard().textContent).toContain(MERGE);
+    await flush(6_000);
+    const session = chosen.choices.find((each) => each.label === "Session")!;
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: session.id }]);
+  });
+});

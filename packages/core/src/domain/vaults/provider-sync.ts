@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   isValidSecretName,
   VAULT_DEFAULT_PRIMARY_FIELD,
@@ -19,11 +20,13 @@ import {
   type VaultDbContext,
 } from "@opengeni/db";
 import {
+  cutText,
   isVaultProviderError,
   providerOperations,
   providerUsernameHint,
   readProviderItemInventory,
   readProviderVaultInventory,
+  storableText,
   VaultProviderError,
   type ProviderItemMeta,
   type ProviderPasskeyMeta,
@@ -135,8 +138,11 @@ export interface ProviderVaultSyncTarget {
 export type ProviderVaultSyncResult =
   | { status: "synced"; contentVersion: string | null; itemCount: number; truncated: number }
   | { status: "unchanged"; contentVersion: string | null }
-  /** Another refresh settled after this one's read; no state was overwritten. */
-  | { status: "superseded" }
+  /**
+   * A write or another refresh came after this one's read; no state was
+   * overwritten. `code` is set when this refresh had itself failed.
+   */
+  | { status: "superseded"; code?: VaultProviderErrorCode }
   | { status: "skipped_rate_limited"; rateLimitedUntil: Date }
   | {
       status: "failed";
@@ -144,6 +150,9 @@ export type ProviderVaultSyncResult =
       code: VaultProviderErrorCode;
       rateLimitedUntil: Date | null;
     };
+
+/** `overtaken`: another writer changed the vault's state while this refresh ran. */
+export type LinkedProviderVaultSyncResult = ProviderVaultSyncResult & { overtaken?: true };
 
 /** When the provider gives no retry hint, back off this long after a 429. */
 export const PROVIDER_RATE_LIMIT_DEFAULT_BACKOFF_MS = 15 * 60_000;
@@ -205,10 +214,25 @@ function truncateChars(value: string, max: number): string {
   return chars.length > max ? chars.slice(0, max).join("") : value;
 }
 
+/**
+ * A provider id as the mirror stores it. One PostgreSQL cannot store (NUL or
+ * half a surrogate pair) becomes a stable stand-in, so its item or field is
+ * listed next to the others; reading it reports it as not found.
+ */
+export function storableProviderRef(ref: string): string {
+  if (storableText(ref) === ref) return ref;
+  return `unstorable:${createHash("sha256").update(Buffer.from(ref, "utf16le")).digest("hex")}`;
+}
+
+/** A provider version the mirror can store; any other is unknown (null). */
+export function storableVersion(version: string | null): string | null {
+  return version === null || storableText(version) === version ? version : null;
+}
+
 /** Map a provider item name onto a valid secret name (Q-10). */
 export function providerSecretName(raw: string, fallback = "Untitled"): string {
   let name = truncateChars(
-    raw.normalize("NFC").replace(FORBIDDEN_NAME_CHARACTERS, "-").trim(),
+    storableText(raw.normalize("NFC").replace(FORBIDDEN_NAME_CHARACTERS, "-")).trim(),
     VAULT_LIMITS.nameMaxChars,
   ).trim();
   if (!name) name = fallback;
@@ -290,30 +314,31 @@ export function planProviderMirror(
       );
       if (nameKey(fieldName) === "otp") fieldName = "otp code";
       return {
-        externalFieldId: field.externalFieldId,
+        externalFieldId: storableProviderRef(field.externalFieldId),
         name: uniqueProviderName(fieldName, takenFields),
         kind: field.kind,
         position,
       };
     });
+    const primaryFieldId = providerPrimaryFieldId({ type: item.type, fields: item.fields });
     return {
-      externalItemId: item.externalItemId,
+      externalItemId: storableProviderRef(item.externalItemId),
       name,
       providerName: item.name,
       type: item.type,
       username: providerUsernameHint(item.username),
       category: normalizedCategory(item.category),
-      websites: [...item.websites],
+      websites: item.websites.map(storableText),
       fields,
-      primaryExternalFieldId: providerPrimaryFieldId({ type: item.type, fields: item.fields }),
+      primaryExternalFieldId: primaryFieldId === null ? null : storableProviderRef(primaryFieldId),
       hasTotp: item.fields.some((field) => field.kind === "totp"),
-      version: item.version,
+      version: storableVersion(item.version),
       updatedAt: item.updatedAt,
       archivedAt: normalizedArchivedAt(item.archivedAt),
       ...(item.passkeys !== undefined ? { passkeys: mirrorPasskeys(item.passkeys) } : {}),
     };
   });
-  return { contentVersion, items: mirrored, truncated: 0 };
+  return { contentVersion: storableVersion(contentVersion), items: mirrored, truncated: 0 };
 }
 
 /** At most this many passkeys per item are mirrored (0986). */
@@ -326,12 +351,21 @@ function mirrorPasskeys(passkeys: readonly ProviderPasskeyMeta[]): ProviderPassk
   for (const passkey of passkeys) {
     const credentialId = passkey.credentialId.replace(/=+$/u, "");
     const rpId = passkey.rpId.trim().toLowerCase();
-    if (!/^[A-Za-z0-9_-]{1,1366}$/u.test(credentialId) || rpId === "" || rpId.length > 253) {
+    if (
+      !/^[A-Za-z0-9_-]{1,1366}$/u.test(credentialId) ||
+      rpId === "" ||
+      rpId.length > 253 ||
+      storableText(rpId) !== rpId
+    ) {
       continue;
     }
     if (seen.has(credentialId)) continue;
     seen.add(credentialId);
-    kept.push({ credentialId, rpId, userName: passkey.userName?.slice(0, 512) || null });
+    kept.push({
+      credentialId,
+      rpId,
+      userName: cutText(storableText(passkey.userName ?? ""), 512) || null,
+    });
     if (kept.length === MIRRORED_PASSKEYS_PER_ITEM) break;
   }
   return kept;
@@ -400,7 +434,7 @@ export function providerSyncFailure(
     ? error.code
     : "provider_unavailable";
   const message = isVaultProviderError(error)
-    ? error.message
+    ? storableText(error.message)
     : "the vault provider could not be reached";
   if (code === "provider_rate_limited") {
     const retryAfterMs =
@@ -546,7 +580,8 @@ export async function syncProviderVault(input: {
   } catch (error) {
     if (!isVaultProviderError(error)) throw error;
     const failure = providerSyncFailure(error, now());
-    if (!(await input.store.settleRefresh(failure))) return { status: "superseded" };
+    if (!(await input.store.settleRefresh(failure)))
+      return { status: "superseded", code: failure.syncErrorCode };
     return {
       status: "failed",
       syncStatus: failure.syncStatus,
@@ -629,13 +664,37 @@ export function databaseProviderMirrorStore(
   };
 }
 
+/** How often a refresh that was overtaken reads again before it gives up. */
+const OVERTAKEN_REFRESH_RERUNS = 3;
+
 /**
  * Sync one linked vault the caller reaches: load its provider refs and mirror
  * version, resolve its provider, refresh the mirror and record sync status.
  * The provider context carries the vault's durable cache epoch; the
  * registry binds the trusted authority, never this caller.
+ *
+ * A write to any vault on the same connection moves the epoch, and what was
+ * read before it is not stored. Nobody else reads this vault again, so the
+ * refresh does, unless the provider refused it.
  */
-export async function syncLinkedProviderVault(input: {
+export async function syncLinkedProviderVault(
+  input: LinkedProviderVaultSync,
+): Promise<LinkedProviderVaultSyncResult> {
+  let result: LinkedProviderVaultSyncResult = await syncLinkedProviderVaultOnce(input);
+  for (
+    let rerun = 0;
+    rerun < OVERTAKEN_REFRESH_RERUNS &&
+    result.status === "superseded" &&
+    result.code === undefined &&
+    !input.signal?.aborted;
+    rerun += 1
+  ) {
+    result = { ...(await syncLinkedProviderVaultOnce(input)), overtaken: true };
+  }
+  return result;
+}
+
+type LinkedProviderVaultSync = {
   db: Database;
   encryptionKey?: Uint8Array | null;
   context: VaultDbContext;
@@ -648,7 +707,11 @@ export async function syncLinkedProviderVault(input: {
   signal?: AbortSignal;
   /** Runtime-only observation of the provider's freshness reports. */
   onFreshness?: VaultProviderContext["onFreshness"];
-}): Promise<ProviderVaultSyncResult> {
+};
+
+async function syncLinkedProviderVaultOnce(
+  input: LinkedProviderVaultSync,
+): Promise<ProviderVaultSyncResult> {
   const target = await getProviderVaultSyncTarget(input.db, input.context, input.vaultId);
   const store = databaseProviderMirrorStore(
     input.db,
@@ -672,7 +735,8 @@ export async function syncLinkedProviderVault(input: {
   } catch (error) {
     if (!isVaultProviderError(error)) throw error;
     const failure = providerSyncFailure(error, now());
-    if (!(await store.settleRefresh(failure))) return { status: "superseded" };
+    if (!(await store.settleRefresh(failure)))
+      return { status: "superseded", code: failure.syncErrorCode };
     return {
       status: "failed",
       syncStatus: failure.syncStatus,
@@ -824,7 +888,7 @@ export function vaultRefreshScopeKey(context: VaultDbContext): string {
   }
 }
 
-const linkedVaultRefreshes = new Map<string, Promise<ProviderVaultSyncResult | null>>();
+const linkedVaultRefreshes = new Map<string, Promise<LinkedProviderVaultSyncResult | null>>();
 
 export type LinkedVaultRefreshOutcome = {
   vaultId: string;
@@ -834,12 +898,12 @@ export type LinkedVaultRefreshOutcome = {
    * finished with `result`; `failed`: the refresh itself failed unexpectedly.
    */
   state: "not_due" | "pending" | "done" | "failed";
-  result: ProviderVaultSyncResult | null;
+  result: LinkedProviderVaultSyncResult | null;
 };
 
 export type LinkedVaultRefreshReport = {
   outcomes: LinkedVaultRefreshOutcome[];
-  /** Vaults whose mirror changed before the wait ended. */
+  /** Vaults whose mirror changed before the wait ended, also when another refresh changed it. */
   changed: string[];
   /** Vaults whose refresh was still running when the wait ended. */
   pending: string[];
@@ -925,7 +989,8 @@ export async function refreshLinkedVaults(input: {
       run.then((result) => {
         if (outcome.state === "pending") outcome.state = result ? "done" : "failed";
         outcome.result = result;
-        if (result?.status === "synced") changed.push(vault.id);
+        if (result?.status === "synced" || result?.status === "superseded" || result?.overtaken)
+          changed.push(vault.id);
       }),
     );
   }

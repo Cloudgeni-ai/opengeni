@@ -1,5 +1,6 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
+import { ToolReviewEditable } from "./tool-review-edits";
 import { z } from "zod";
 
 /** Gmail's batch modify limit: one review never selects more messages than this. */
@@ -79,9 +80,38 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
                 .strict(),
             )
             .max(100),
+          /** The message a reply answers, from the mailbox itself, never from the call. */
+          inReplyTo: z
+            .object({ from: z.string().max(4096), subject: z.string().max(32768) })
+            .strict()
+            .optional(),
         })
         .strict()
         .optional(),
+      /**
+       * The calendar event the call adds, changes or deletes, in words a person
+       * reads. A new event is what the call creates; for a change or deletion
+       * it is the event as the calendar holds it now, never the call's text.
+       */
+      event: z
+        .object({
+          title: z.string().max(1024),
+          /** "Mon 28 Dec 2026, 10:00–11:00". */
+          when: z.string().max(256),
+          /** The time after a change that sets it, worded the same way. */
+          movesTo: z.string().max(256).optional(),
+          where: z.string().max(1024).optional(),
+          guests: z.array(z.string().max(1024)).max(200).optional(),
+          description: z.string().max(65536).optional(),
+          /** The call acts on one occurrence of a repeating event, or on all of them. */
+          repeats: z.enum(["one", "every"]).optional(),
+          /** Which guests the calendar emails about it; absent when it has no guests. */
+          emails: z.enum(["none", "all", "externalOnly"]).optional(),
+        })
+        .strict()
+        .optional(),
+      /** The mailbox's own names for the label ids the call uses. */
+      labelNames: z.record(primitives.string, z.string().max(256)).optional(),
       samples: z.array(ToolReviewSelectionLabel).max(3).optional(),
       /**
        * What an app action changes, as facts the server read from its own
@@ -433,6 +463,14 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
       /** For an app action: whether it creates, updates or removes something. */
       changeKind: z.enum(["create", "update", "delete"]).optional(),
       detailsAvailable: primitives.boolean,
+      /**
+       * What this viewer may change before approving, with its whole current
+       * value (`ToolReviewEdits`). Only where the workspace has decision cards
+       * on; absent, the action is approved as it is.
+       */
+      editable: ToolReviewEditable.optional(),
+      /** A person changed it before approving: the review shows their version. */
+      edited: primitives.optionalBoolean,
     })
     .strict(),
 );
@@ -483,3 +521,10 @@ export {
   toolReviewFieldLabel,
   toolReviewFields,
 } from "./tool-review-presentation";
+export * from "./tool-review-text";
+export * from "./tool-review-edits";
+export {
+  editableEmailToolSends,
+  editableReviewEmail,
+  editedReviewEmail,
+} from "./tool-review-email-edits";

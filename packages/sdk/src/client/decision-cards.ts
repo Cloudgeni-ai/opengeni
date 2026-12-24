@@ -12,9 +12,16 @@ export class DecisionCardsApi extends InboxApi {
   /**
    * What agents need the signed-in person for, as one ordered stack across
    * their workspaces: waiting cards in order, then those answered lately.
+   * With `requests`, also what waits on them in chats: questions, approvals,
+   * accounts to connect and paused goals, each with `card.request` set.
    */
-  async listDecisionCards(): Promise<ListDecisionCardsResponse> {
-    return await this.requestJson<ListDecisionCardsResponse>("GET", "/v1/decision-cards");
+  async listDecisionCards(
+    options: { requests?: boolean } = {},
+  ): Promise<ListDecisionCardsResponse> {
+    return await this.requestJson<ListDecisionCardsResponse>(
+      "GET",
+      options.requests ? "/v1/decision-cards?requests=true" : "/v1/decision-cards",
+    );
   }
 
   /**

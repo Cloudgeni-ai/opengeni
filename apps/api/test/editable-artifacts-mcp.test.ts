@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AccessGrant } from "@opengeni/contracts";
+import { EditableArtifactOfficeImportError } from "@opengeni/core/editable-artifacts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -14,6 +15,42 @@ const attemptId = "55555555-5555-4555-8555-555555555555";
 const artifactId = "a".repeat(32);
 
 describe("editable artifact MCP surface", () => {
+  test("tells the agent what in an Office file was refused", async () => {
+    const server = new McpServer({ name: "artifact-import-refusal", version: "1" });
+    registerEditableArtifactAgentTools({
+      server,
+      deps: {
+        editableArtifactAgent: {
+          async import() {
+            throw new EditableArtifactOfficeImportError(
+              "unsupported_content",
+              "Spreadsheet pictures are not supported",
+            );
+          },
+        },
+      } as never,
+      grant: grant(),
+      sessionId,
+      async authorize() {},
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "artifact-import-refusal", version: "1" });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const result = await client.callTool({
+        name: "editable_artifact_import",
+        arguments: { fileId: accountId, modality: "spreadsheet", title: "Plan" },
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain(
+        "unsupported_content: Spreadsheet pictures are not supported",
+      );
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
   test("artifact-only create, get and final body inspection return a supported handoff reference", async () => {
     const server = new McpServer({ name: "artifact-only-report", version: "1" });
     const requests: string[] = [];

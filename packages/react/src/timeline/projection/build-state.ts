@@ -59,6 +59,9 @@ export class TimelineBuild {
   // often the agent retried it.
   readonly learningRefusalNotices = new Set<string>();
   readonly cardRequiredNotices = new Set<string>();
+  // The title each decision card was last asked with, until it is answered or
+  // taken back.
+  readonly decisionCardTitles = new Map<string, string>();
   // A bounded replay can begin halfway through a message (including inside an
   // interactive fence). Never parse that suffix as a complete Markdown source.
   // Keep the raw events available for pagination; a completed receipt restores
