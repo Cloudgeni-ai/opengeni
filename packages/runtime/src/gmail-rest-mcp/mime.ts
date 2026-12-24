@@ -43,15 +43,26 @@ export function buildDraftMime(args: Record<string, unknown>, reply: GmailMessag
   const parts = [`--${boundary}\r\n${bodyEntity}`];
   for (const attachment of attachments) {
     const disposition = attachment.inline ? "inline" : "attachment";
-    const filename = attachment.filename
-      ? `; filename="${escapeQuoted(attachment.filename.replace(/[^\x20-\x7e]/gu, "_"))}"; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`
-      : "";
+    const filename = attachment.filename ? `; ${fileNameParameter(attachment.filename)}` : "";
     parts.push(
       `--${boundary}\r\nContent-Type: ${attachment.mimeType}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: ${disposition}${filename}\r\n${attachment.contentId ? `Content-ID: <${attachment.contentId}>\r\n` : ""}\r\n${wrapBase64(attachment.content.toString("base64"))}`,
     );
   }
   parts.push(`--${boundary}--`);
   return `${headers.join("\r\n")}\r\n\r\n${parts.join("\r\n")}`;
+}
+
+/**
+ * The attachment's name, written once. With both a plain and an encoded name,
+ * Gmail shows the plain one, so "bjørk.csv" would arrive as "bj_rk.csv".
+ */
+function fileNameParameter(name: string): string {
+  if (/^[\x20-\x7e]*$/u.test(name)) return `filename="${escapeQuoted(name)}"`;
+  const encoded = encodeURIComponent(name.replace(/\p{Surrogate}/gu, "\ufffd")).replace(
+    /['()*]/gu,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `filename*=UTF-8''${encoded}`;
 }
 
 const MAX_REPLY_REFERENCES = 100;

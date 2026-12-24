@@ -533,7 +533,7 @@ describe("Gmail complete mailbox operations", () => {
       attachments: [
         {
           file: { path: "pixel.bin", sha256: digest(bytes) },
-          filename: "世界.bin",
+          filename: "世界's (1).bin",
           inline: true,
           contentId: "pixel",
         },
@@ -542,7 +542,9 @@ describe("Gmail complete mailbox operations", () => {
     const parsed = await PostalMime.parse(encoded!);
     expect(parsed.subject).toBe("Hello 世界");
     expect(parsed.cc?.[0]).toMatchObject({ name: "Smith, Alice", address: "alice@example.test" });
-    expect(parsed.attachments[0]?.filename).toBe("世界.bin");
+    expect(parsed.attachments[0]?.filename).toBe("世界's (1).bin");
+    // Gmail shows a plain name beside the encoded one, so there is only one.
+    expect(encoded!.toString()).not.toMatch(/filename=/u);
     expect(parsed.attachments[0]?.contentId).toBe("<pixel>");
     expect(Buffer.from(parsed.attachments[0]!.content as ArrayBuffer)).toEqual(bytes);
   });
