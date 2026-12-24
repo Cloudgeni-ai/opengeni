@@ -195,13 +195,16 @@ const OFFICE_REFUSAL_ERROR_NAMES = new Set([
 ]);
 const MAX_OFFICE_REFUSAL_REASON_CHARACTERS = 300;
 
-/** A refusal can quote names from the file, so it is kept to one short printable line. */
+/**
+ * A refusal can quote names from the file, so it is kept to one short printable
+ * line. It is plain text from outside: never render it as markup.
+ */
 function officeRefusalReason(cause: unknown): string | undefined {
   if (!(cause instanceof Error) || !OFFICE_REFUSAL_ERROR_NAMES.has(cause.name)) return undefined;
   const characters = Array.from(
     cause.message
       .slice(0, 4 * MAX_OFFICE_REFUSAL_REASON_CHARACTERS)
-      .replace(/[\p{C}\s]+/gu, " ")
+      .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\s]+/gu, " ")
       .trim(),
   );
   if (characters.length === 0) return undefined;

@@ -111,4 +111,11 @@ describe("Office values the editable model does not take", () => {
     ).toThrow(reason);
     expect(modelOfficeSource(() => 1, refuse)).toBe(1);
   });
+
+  test("content nested too deeply is named without the engine's wording", () => {
+    const nest = (): number => 1 + nest();
+    expect(() => modelOfficeSource(nest, (detail) => new Error(`refused${detail}`))).toThrow(
+      /^refused: its content is nested too deeply$/,
+    );
+  });
 });

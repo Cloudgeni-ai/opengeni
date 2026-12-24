@@ -9,6 +9,10 @@ const PASSED_THROUGH_ERROR_NAMES = new Set([
   "UnsupportedPresentationFeatureError",
 ]);
 
+function isStackOverflow(error: unknown): boolean {
+  return error instanceof RangeError && /call stack|recursion/i.test(error.message);
+}
+
 /**
  * Builds the editable model from an Office file that passed its package checks.
  * The model's own argument checks throw plain errors, so a value it won't take
@@ -20,8 +24,9 @@ export function modelOfficeSource<T>(build: () => T, refuse: (detail: string) =>
   } catch (error) {
     if (error instanceof Error && PASSED_THROUGH_ERROR_NAMES.has(error.name)) throw error;
     // The text of a TypeError can be the JavaScript engine's, which helps nobody.
-    const detail =
-      error instanceof Error && !(error instanceof TypeError) && error.message
+    const detail = isStackOverflow(error)
+      ? ": its content is nested too deeply"
+      : error instanceof Error && !(error instanceof TypeError) && error.message
         ? `: ${error.message}`
         : "";
     const refusal = refuse(detail);

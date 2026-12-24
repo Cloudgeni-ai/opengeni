@@ -149,7 +149,7 @@ export type EditableArtifactOfficeImportErrorCode =
 export class EditableArtifactOfficeImportError extends Error {
   constructor(
     readonly code: EditableArtifactOfficeImportErrorCode,
-    /** What in the file was refused, as one short line that is safe to show. */
+    /** What in the file was refused, as one short line of plain text. It can quote the file. */
     readonly reason?: string,
   ) {
     super(reason ? `${code}: ${reason}` : code);

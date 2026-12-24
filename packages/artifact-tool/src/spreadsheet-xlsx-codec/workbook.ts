@@ -66,6 +66,16 @@ function prepareExcelImport(
   workbook: ExcelJS.Workbook,
   inspected: readonly InspectedRelationship[],
 ): void {
+  for (const { kind, targetPart } of inspected) {
+    // Without these parts ExcelJS turns text into numbers and dates into plain
+    // numbers. It finds them by exactly these names, in this capitalization.
+    if (
+      (kind === "sharedStrings" && targetPart !== "xl/sharedStrings.xml") ||
+      (kind === "styles" && targetPart !== "xl/styles.xml")
+    ) {
+      throw unreadPart(targetPart);
+    }
+  }
   const reader = workbook.xlsx as unknown as {
     reconcile: (model: ExcelPackageModel, options: unknown) => void;
   };

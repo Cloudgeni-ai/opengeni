@@ -178,7 +178,10 @@ describe("editable artifact Office import adapter", () => {
     };
 
     expect(
-      await refusal("SpreadsheetSecurityError", "Pictures\n\u202e are not\u0000 supported"),
+      await refusal(
+        "SpreadsheetSecurityError",
+        "Pictures\n\u202e are\u3164\ufe0f not\u0000 supported",
+      ),
     ).toMatchObject({
       code: "unsupported_content",
       message: "unsupported_content: Pictures are not supported",

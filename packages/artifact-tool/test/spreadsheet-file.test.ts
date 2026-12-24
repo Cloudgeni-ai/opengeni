@@ -175,6 +175,8 @@ describe("XLSX codec", () => {
       ["tables/table1.xml", "tables/costs.xml", relationships],
       ["drawings/drawing1.xml", "drawings/my-drawing.xml", relationships],
       ["media/image1.png", "media/my-image.png", "xl/drawings/_rels/drawing1.xml.rels"],
+      ["sharedStrings.xml", "SharedStrings.xml", "xl/_rels/workbook.xml.rels"],
+      ["styles.xml", "Styles.xml", "xl/_rels/workbook.xml.rels"],
     ] as const) {
       const relationshipPart = (name: string) =>
         `xl/${name.replace(/\/([^/]+)$/, "/_rels/$1.rels")}`;

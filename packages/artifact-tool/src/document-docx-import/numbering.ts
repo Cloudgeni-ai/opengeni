@@ -73,6 +73,7 @@ export function parseNumbering(
     validateListLevels(levels, "abstract numbering definition");
     abstract.set(id, {
       levels,
+      characters: JSON.stringify(levels).length,
       unsupported: reason ?? parsed.find((level) => level.unsupported)?.unsupported,
     });
   }
@@ -81,6 +82,7 @@ export function parseNumbering(
   if (nums.length > limits.maxNumberingDefinitions) {
     throw limitError("DOCX exceeds maxNumberingDefinitions", "word/numbering.xml");
   }
+  let projectedCharacters = 0;
   return nums.map((numbering): ImportedListDefinition => {
     let { reason: unsupported } = parseOrReason(() => {
       assertAllowedAttributes(
@@ -106,6 +108,11 @@ export function parseNumbering(
         "Numbering references a missing abstract definition",
         "word/numbering.xml",
       );
+    // Every list repeats the levels of the definition it shares.
+    projectedCharacters += definition.characters;
+    if (projectedCharacters > limits.maxProjectedNumberingCharacters) {
+      throw limitError("DOCX exceeds maxProjectedNumberingCharacters", "word/numbering.xml");
+    }
     const overrides = children(numbering, "lvlOverride").map((override) => {
       const { reason } = parseOrReason(() => {
         assertAllowedAttributes(override, new Set(["ilvl"]), "numbering override");
@@ -139,7 +146,11 @@ export function parseNumbering(
   });
 }
 
-type ParsedLevels = { levels: ImportedListLevel[]; unsupported: string | undefined };
+type ParsedLevels = {
+  levels: ImportedListLevel[];
+  characters: number;
+  unsupported: string | undefined;
+};
 
 function validateAbstractDefinition(definition: XmlElement): void {
   assertAllowedAttributes(

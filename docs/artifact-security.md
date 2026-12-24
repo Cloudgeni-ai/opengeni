@@ -137,6 +137,7 @@ settings, and keeps `word/stylesWithEffects.xml` and a raster
 `docProps/thumbnail` as opaque inert parts under their exact relationship and
 content type. A style or list the model cannot hold is refused only when text
 uses it; syntax, entity, inheritance and size limits still cover unused ones.
+An edited document exports without the accepted settings and unused styles.
 From a theme only the font names and base colors are read. A theme font must
 resolve to a named font, and a stored color is used only when the theme
 resolves to it.

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import JSZip from "jszip";
 import { type Document, DocumentTextRun } from "../src/document";
 import { exportDocx, importDocx } from "../src/document-docx-codec";
-import { DocxImportError } from "../src/document-docx-import";
+import { DocxImportError, importDocx as readDocx } from "../src/document-docx-import";
 import { UnsupportedArtifactFeatureError } from "../src/errors";
 import { type DocxFixture, asArrayBuffer, docxFixture } from "./docx-package-fixture";
 
@@ -224,6 +224,27 @@ describe("lists a document defines but does not use", () => {
       expect([name, await refusal({ numbering })]).toEqual([name, "imported"]);
       expect([name, await refusal({ numbering, body: listed })]).not.toEqual([name, "imported"]);
     }
+  });
+
+  test("count towards a limit with every list that shares them", async () => {
+    const lists = (count: number, text: string): string =>
+      `<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="${text}"/></w:lvl></w:abstractNum>${Array.from({ length: count }, (_, index) => `<w:num w:numId="${index + 1}"><w:abstractNumId w:val="1"/></w:num>`).join("")}`;
+    const limits = { maxProjectedNumberingCharacters: 4_000 };
+    const run = async (numbering: string): Promise<unknown> =>
+      await importDocx(asArrayBuffer(await docxFixture({ numbering })), { limits });
+    await expect(run(lists(1, "x".repeat(1_000)))).resolves.toBeDefined();
+    await expect(run(lists(10, "%1."))).resolves.toBeDefined();
+    await expect(run(lists(4, "x".repeat(1_000)))).rejects.toMatchObject({
+      code: "limit_exceeded",
+    });
+  });
+
+  test("keep only a short reason when they are unsupported", async () => {
+    const numbering = level(`<w:${"x".repeat(5_000)}/>`);
+    expect(await refusal({ numbering })).toBe("imported");
+    const { lists } = await readDocx(asArrayBuffer(await docxFixture({ numbering })));
+    expect(lists[0]?.unsupported).toStartWith("Unsupported numbering level: w:xxx");
+    expect(lists[0]?.unsupported).toHaveLength(300);
   });
 
   test("a paragraph that leaves the list of its style is imported without a list", async () => {
