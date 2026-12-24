@@ -405,7 +405,7 @@ const REPLY_CONTEXT: NonNullable<Parameters<typeof toolReviewAction>[2]> = {
 };
 const REPLY_ARGUMENTS = { raw: "…", expectedContentSha256: "0".repeat(64) };
 
-const request = (
+const requestCard = (
   over: Sample,
   kind: NonNullable<DecisionCard["request"]>["kind"] = "question",
 ): DecisionCard =>
@@ -417,21 +417,21 @@ const request = (
 
 const requests: Record<string, () => DecisionCard> = {
   question: () =>
-    request({
+    requestCard({
       id: "question",
       sessionTitle: "New website",
       sessionAvatar: { kind: "icon", icon: "globe", hue: 220 },
       title: "Which server should the new site run on?",
     }),
   confirm: () =>
-    request({
+    requestCard({
       id: "confirm",
       sessionTitle: "Release agent",
       sessionAvatar: { kind: "icon", icon: "rocket", hue: 255 },
       title: "Restart the message service now?",
     }),
   questions: () =>
-    request({
+    requestCard({
       id: "questions",
       workspaceId: "fixture-club",
       sessionTitle: "Spring race",
@@ -439,7 +439,7 @@ const requests: Record<string, () => DecisionCard> = {
       title: "When should the invitation go out?",
     }),
   secret: () =>
-    request({
+    requestCard({
       id: "secret",
       workspaceId: "fixture-home",
       sessionTitle: "Garden watering",
@@ -447,7 +447,7 @@ const requests: Record<string, () => DecisionCard> = {
       title: "The key for the weather service",
     }),
   approval: () =>
-    request(
+    requestCard(
       {
         id: "approval",
         sessionTitle: "Hosting offer",
@@ -458,7 +458,7 @@ const requests: Record<string, () => DecisionCard> = {
       "approval",
     ),
   access: () =>
-    request(
+    requestCard(
       {
         id: "access",
         sessionTitle: "Monthly report",
@@ -469,7 +469,7 @@ const requests: Record<string, () => DecisionCard> = {
       "access",
     ),
   paused: () =>
-    request(
+    requestCard(
       {
         id: "paused",
         workspaceId: "fixture-home",
@@ -693,12 +693,12 @@ export function createDecisionCardsFixture(options: {
       if (!online) throw offline();
       return questionOf(id);
     },
-    submitHumanInputResponse: async (_workspaceId, _sessionId, id, response, options) => {
+    submitHumanInputResponse: async (_workspaceId, _sessionId, id, response, given) => {
       await wait(300);
       if (!online) throw offline();
       if (!asked(id)) throw new OpenGeniApiError(409, "{}");
       settle(id, response);
-      return event(options?.clientEventId);
+      return event(given?.clientEventId);
     },
     getToolActionReview: async (_workspaceId, _sessionId, id) => {
       await wait(250);

@@ -18,12 +18,8 @@ import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalS
 import { toast } from "./toast";
 
 import { useAppContext, type AppContextValue } from "../app-context";
-import {
-  DecisionStackStore,
-  decisionCardsNeedingYou,
-  entriesBesideCards,
-  type DecisionStackSnapshot,
-} from "../../decision-cards-model";
+import { decisionCardsNeedingYou, entriesBesideCards } from "../../decision-cards-enabled";
+import type { DecisionStackSnapshot, DecisionStackStore } from "../../decision-cards-model";
 import { OpenGeniContext } from "../../session-context";
 import { userErrorText } from "../../ui/api-error";
 import {
@@ -33,6 +29,7 @@ import {
   inboxBillingAccountIds,
   type BillingNoticeGroup,
 } from "./inbox-billing";
+import { DecisionCardsGate, type DecisionStackStoreClass } from "./decision-cards-gate";
 import { desktopBridge } from "./desktop";
 import { MOUNT_READ_REUSE_MS } from "../../lib/mount-read-reuse";
 import { appViewerKey } from "./viewer-key";
@@ -127,7 +124,7 @@ export class InboxStore {
   constructor(
     private readonly client: InboxClient,
     /** Their stack of decision cards, read at the same moments; null where nothing serves it. */
-    readonly cards: DecisionStackStore | null = null,
+    readonly cards: DecisionCardsGate | null = null,
   ) {}
 
   get snapshot(): InboxState {
@@ -226,12 +223,11 @@ export class InboxStore {
   private readCards(hinted: boolean): void {
     const { cards } = this;
     if (!cards) return;
-    const first = this.cardsReadAt === null;
     if (!hinted && this.cardsReadAt !== null) {
       if (Date.now() - this.cardsReadAt < MOUNT_READ_REUSE_MS) return;
     }
     this.cardsReadAt = Date.now();
-    this.cardsRead = first ? cards.start() : hinted ? cards.refresh() : cards.poll();
+    this.cardsRead = cards.read(hinted);
   }
 
   /**
@@ -239,7 +235,7 @@ export class InboxStore {
    * is a card there, and would otherwise show here too until the stack has it.
    */
   private afterCards<Data>(data: Data): Data | Promise<Data> {
-    if (!this.cards?.getSnapshot().enabled) return data;
+    if (!this.cards?.enabled) return data;
     return Promise.race([
       this.cardsRead,
       new Promise((resolve) => setTimeout(resolve, CARDS_FIRST_MS)),
@@ -248,7 +244,7 @@ export class InboxStore {
 
   /** The first read of the cards, where no inbox is on screen to make it (Settings). */
   startCards = (): void => {
-    if (this.active && this.cardsReadAt === null) this.readCards(true);
+    if (this.active && (this.cardsReadAt === null || this.cards?.unread)) this.readCards(true);
   };
 
   /**
@@ -441,7 +437,7 @@ function withCounts(data: InboxView, items: InboxEntry[], now: number): InboxVie
 /** Only a person has a stack, and only a server that knows decision cards serves it. */
 function cardsFor(
   context: Pick<AppContextValue, "client" | "accessContext">,
-): DecisionStackStore | null {
+): DecisionCardsGate | null {
   const { accessContext, client } = context;
   if (!hasInbox(accessContext) || typeof client.listDecisionCards !== "function") return null;
   let storage: Storage | null = null;
@@ -450,7 +446,7 @@ function cardsFor(
   } catch {
     // Blocked storage: an unsent answer lives as long as the page.
   }
-  return new DecisionStackStore({ client, subjectId: accessContext.subjectId, storage });
+  return new DecisionCardsGate({ client, subjectId: accessContext.subjectId, storage });
 }
 
 const stores = new WeakMap<InboxClient, { identity: string; store: InboxStore }>();
@@ -520,15 +516,17 @@ export function useInbox(
   useEffect(() => {
     if (!enabled || !cards) return;
     // Leaving the page is the end of the time to undo; back online, waiting answers go out.
+    const flush = () => cards.store?.flush();
+    const retry = () => cards.store?.retry();
     const leave = () => {
-      if (document.visibilityState === "hidden") cards.flush();
+      if (document.visibilityState === "hidden") flush();
     };
-    window.addEventListener("pagehide", cards.flush);
-    window.addEventListener("online", cards.retry);
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("online", retry);
     document.addEventListener("visibilitychange", leave);
     return () => {
-      window.removeEventListener("pagehide", cards.flush);
-      window.removeEventListener("online", cards.retry);
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("online", retry);
       document.removeEventListener("visibilitychange", leave);
     };
   }, [cards, enabled]);
@@ -572,8 +570,12 @@ export function useInbox(
 const NO_STACK_SUBSCRIPTION = () => () => undefined;
 const NO_STACK = () => null;
 
-/** The person's stack of decision cards, kept up to date while {@link useInbox} is on screen. */
-export function useDecisionCards(): {
+/**
+ * The person's stack of decision cards, kept up to date while {@link useInbox}
+ * is on screen. Null until its code is loaded, which happens where the person
+ * has cards; a page that shows the stack passes `Store` and has it at once.
+ */
+export function useDecisionCards(Store?: DecisionStackStoreClass): {
   store: DecisionStackStore | null;
   stack: DecisionStackSnapshot | null;
 } {
@@ -581,6 +583,7 @@ export function useDecisionCards(): {
   const inbox = inboxStoreFor(context);
   const { cards } = inbox;
   const person = hasInbox(context.accessContext);
+  if (Store) cards?.open(Store);
   useEffect(() => {
     if (person) inbox.startCards();
   }, [inbox, person]);
@@ -589,7 +592,7 @@ export function useDecisionCards(): {
     cards?.getSnapshot ?? NO_STACK,
     NO_STACK,
   );
-  return { store: cards, stack };
+  return { store: cards?.store ?? null, stack };
 }
 
 /** Questions, approvals and paused goals wait on the person; notes and replies don't. */

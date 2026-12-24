@@ -67,7 +67,7 @@ import {
   useDecisionCards,
   useInbox,
 } from "@opengeni/react/app/lib/inbox";
-import { entriesBesideCards } from "@opengeni/react/decision-cards-model";
+import { DecisionStackStore, entriesBesideCards } from "@opengeni/react/decision-cards-model";
 import { inboxEntryNeedsYou } from "@opengeni/sdk";
 import { groupInboxNotes } from "@opengeni/react/app/lib/inbox-groups";
 import {
@@ -248,7 +248,7 @@ export type InboxSearch = {
 };
 
 export function InboxRoute({ workspaceId, card, view }: InboxSearch & { workspaceId: string }) {
-  const { stack, store } = useDecisionCards();
+  const { stack, store } = useDecisionCards(DecisionStackStore);
   const cards = store !== null && stack?.enabled === true;
   return cards && view !== "more" ? (
     <CardsInbox workspaceId={workspaceId} store={store} askedCardId={card} />

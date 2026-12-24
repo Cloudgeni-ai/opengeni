@@ -9,6 +9,7 @@ const { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterP
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");
 const { inboxRailBadge, inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
+const { DecisionStackStore } = await import("@opengeni/react/decision-cards-model");
 const { createDecisionCardsFixture, DECISION_CARDS_FIXTURE_SUBJECT } =
   await import("@opengeni/react/testing/decision-cards");
 const { WindowBarPageTitle } = await import("@opengeni/react/app/components/window-bar");
@@ -243,7 +244,7 @@ async function open(
     /** The agent changes a card while it is on screen. */
     change: async (...change: Parameters<typeof cards.change>) => {
       cards.change(...change);
-      await actRun(() => store.cards!.refresh());
+      await actRun(() => store.cards!.store!.refresh());
     },
     /** A notification about a card is clicked. */
     ask: (card: string) =>
@@ -517,7 +518,7 @@ test("keys leave the cards alone under an open list", async () => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     await key("ArrowRight");
     expect(current() ?? MERGE).toBe(MERGE);
-    expect(view.store.cards!.getSnapshot().undoable).toBeNull();
+    expect(view.store.cards!.store!.getSnapshot().undoable).toBeNull();
   } finally {
     await view.unmount();
   }
@@ -663,7 +664,7 @@ test("a card asked for that starts waiting later takes its place without a jump"
     await pass(400);
     expect(current()).toBe(MERGE);
     await view.change("backup", { state: "waiting", awayUntil: null });
-    const { waiting } = view.store.cards!.getSnapshot();
+    const { waiting } = view.store.cards!.store!.getSnapshot();
     expect(waiting.map((card) => card.id)).toContain("backup");
     expect(current()).toBe(MERGE);
   } finally {
@@ -721,10 +722,10 @@ test("a swipe answers the card the finger took hold of, not what became of it", 
 
 test("signed in anew, the earlier session's stack sends nothing more", async () => {
   const { context, sent } = fixture();
-  const before = inboxStoreFor(context).cards!;
+  const before = inboxStoreFor(context).cards!.open(DecisionStackStore);
   await before.start();
   expect(before.move(before.getSnapshot().current!, { kind: "answer", answer: "yes" })).toBe(true);
-  const after = inboxStoreFor({ ...context, accessKeyVersion: 1 }).cards!;
+  const after = inboxStoreFor({ ...context, accessKeyVersion: 1 }).cards!.open(DecisionStackStore);
   expect(after).not.toBe(before);
   before.flush();
   expect(sent()).toBe(0);

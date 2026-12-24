@@ -153,7 +153,7 @@ async function open() {
     /** The agent changes a card while it is on screen. */
     change: async (...change: Parameters<typeof cards.change>) => {
       cards.change(...change);
-      await actRun(() => inboxStoreFor(context).cards!.refresh());
+      await actRun(() => inboxStoreFor(context).cards!.store!.refresh());
     },
   };
 }

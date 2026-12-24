@@ -26,7 +26,21 @@ import {
   type RequestCard,
   type RequestMove,
 } from "./decision-card-requests";
+import {
+  DECISION_CARDS_OFF_RECHECK_MS,
+  DECISION_CARDS_UNSENT_PREFIX,
+  rememberDecisionCards,
+  rememberedDecisionCards,
+  type DecisionCardStorage,
+} from "./decision-cards-enabled";
 import type { OpenGeniText } from "./messages/runtime";
+
+export {
+  DECISION_CARDS_UNSENT_PREFIX,
+  decisionCardsNeedingYou,
+  entriesBesideCards,
+  type DecisionCardStorage,
+} from "./decision-cards-enabled";
 
 /** How long an answer waits on the device before it is sent, so it can be undone. */
 export const DECISION_CARD_UNDO_MS = 5_000;
@@ -34,28 +48,14 @@ export const DECISION_CARD_UNDO_MS = 5_000;
 /** Waits between tries of an answer the network lost; the last one repeats. */
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 
-/** Where an app keeps answers that have not reached the server, one entry per person. */
-export const DECISION_CARDS_UNSENT_PREFIX = "opengeni:decision-cards:unsent:";
 /** Where an app keeps what the person wrote on cards and has not sent, one entry per person. */
 export const DECISION_CARDS_DRAFTS_PREFIX = "opengeni:decision-cards:drafts:";
-/** Whether the person had decision cards last time, so an app opens on the right screen. */
-const ENABLED_PREFIX = "opengeni:decision-cards:enabled:";
-
-/** How often someone without decision cards is asked about again when nothing hints at a change. */
-const CARDS_OFF_RECHECK_MS = 5 * 60_000;
 
 export type DecisionCardsClient = Pick<
   OpenGeniClient,
   "listDecisionCards" | "answerDecisionCard" | "updateDecisionCard"
 > &
   DecisionCardRequestsClient;
-
-/** Where unsent answers are kept, so they survive a restart of the app. */
-export type DecisionCardStorage = {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-};
 
 /** What the person did with a card. */
 export type DecisionCardMove =
@@ -222,25 +222,6 @@ export function nextDecisionCard(
   return others.find((card) => !passed.has(card.id)) ?? others[0] ?? null;
 }
 
-/** How many cards wait on the person: what an app's badge counts. Things to know don't. */
-export function decisionCardsNeedingYou(
-  stack: Pick<DecisionStackSnapshot, "enabled" | "needsYou"> | null,
-): number {
-  return stack?.enabled ? stack.needsYou : 0;
-}
-
-/**
- * The entries of an inbox that aren't in the stack too. A question or an
- * approval that is a card there is shown and counted once, as a card.
- */
-export function entriesBesideCards<Entry extends { id: string }>(
-  entries: readonly Entry[],
-  stack: Pick<DecisionStackSnapshot, "enabled" | "requestIds"> | null,
-): readonly Entry[] {
-  if (!stack?.enabled || stack.requestIds.size === 0) return entries;
-  return entries.filter((entry) => !stack.requestIds.has(entry.id));
-}
-
 /** What is selected on a card: the person's pick on this version of it, else what the agent suggests. */
 export function decisionCardChoice(
   card: DecisionCard,
@@ -264,7 +245,7 @@ export type DecisionCardAwayOption = {
   tooLate: boolean;
 };
 
-const at = (from: Date, days: number, hour: number): Date => {
+const dayAt = (from: Date, days: number, hour: number): Date => {
   const date = new Date(from);
   date.setDate(date.getDate() + days);
   date.setHours(hour, 0, 0, 0);
@@ -273,7 +254,7 @@ const at = (from: Date, days: number, hour: number): Date => {
 
 /** The same day of next month, or its last day when that month is shorter. */
 const nextMonth = (from: Date): Date => {
-  const date = at(from, 0, 8);
+  const date = dayAt(from, 0, 8);
   const day = date.getDate();
   date.setDate(1);
   date.setMonth(date.getMonth() + 2, 0);
@@ -295,17 +276,17 @@ export function decisionCardAwayOptions(
   return [
     // From seven in the evening, eight o'clock is no longer worth waiting for.
     now.getHours() < 19
-      ? option("tonight", at(now, 0, 20))
+      ? option("tonight", dayAt(now, 0, 20))
       : option("hours", new Date(now.getTime() + 2 * 3_600_000)),
-    option("tomorrow", at(now, 1, 8)),
-    option("week", at(now, 7, 8)),
+    option("tomorrow", dayAt(now, 1, 8)),
+    option("week", dayAt(now, 7, 8)),
     option("month", nextMonth(now)),
   ];
 }
 
 /** Eight in the morning of a day picked in a calendar. */
 export function decisionCardAwayDay(day: Date): Date {
-  return at(day, 0, 8);
+  return dayAt(day, 0, 8);
 }
 
 /** A refusal that says so itself; everything else may pass and is tried again. */
@@ -384,7 +365,6 @@ export class DecisionStackStore {
   private storing: boolean;
   private readonly storageKey: string;
   private readonly draftsKey: string;
-  private readonly enabledKey: string;
   private remembered: boolean | null;
 
   constructor(private readonly options: DecisionStackOptions) {
@@ -393,27 +373,13 @@ export class DecisionStackStore {
     this.moves = this.readStored();
     this.draftsKey = `${DECISION_CARDS_DRAFTS_PREFIX}${options.subjectId}`;
     this.drafts = new Map(Object.entries(this.readDrafts()));
-    this.enabledKey = `${ENABLED_PREFIX}${options.subjectId}`;
-    this.remembered = this.recall();
-  }
-
-  private recall(): boolean | null {
-    try {
-      const known = this.options.storage?.getItem(this.enabledKey) ?? null;
-      return known === null ? null : known === "1";
-    } catch {
-      return null;
-    }
+    this.remembered = rememberedDecisionCards(options.storage, options.subjectId);
   }
 
   private remember(enabled: boolean): void {
     if (this.remembered === enabled) return;
     this.remembered = enabled;
-    try {
-      this.options.storage?.setItem(this.enabledKey, enabled ? "1" : "0");
-    } catch {
-      // Only the first moment of the next start depends on it.
-    }
+    rememberDecisionCards(this.options.storage, this.options.subjectId, enabled);
   }
 
   /** Read the stack, and send what an earlier run of the app left unsent. */
@@ -589,7 +555,7 @@ export class DecisionStackStore {
   poll = async (): Promise<void> => {
     const { enabled } = this.getSnapshot();
     const age = this.readAt === null ? Number.POSITIVE_INFINITY : Date.now() - this.readAt;
-    if (enabled === false && age < CARDS_OFF_RECHECK_MS) return;
+    if (enabled === false && age < DECISION_CARDS_OFF_RECHECK_MS) return;
     return await this.refresh();
   };
 
@@ -1222,7 +1188,7 @@ export class DecisionStackStore {
 
 /** The calendar days between two moments, in the person's own time zone. */
 function daysBetween(from: Date, to: Date): number {
-  return Math.round((at(to, 0, 12).getTime() - at(from, 0, 12).getTime()) / 86_400_000);
+  return Math.round((dayAt(to, 0, 12).getTime() - dayAt(from, 0, 12).getTime()) / 86_400_000);
 }
 
 export function decisionCardTime(when: Date, t: OpenGeniText): string {

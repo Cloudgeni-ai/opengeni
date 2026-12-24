@@ -839,7 +839,7 @@ export function DecisionCardsPreferenceRow({
         decisionCardsEnabled: on,
       });
       // The Inbox becomes the stack, or the list again, at once.
-      if (updated) void cards?.refresh();
+      if (updated) void cards?.read(true);
     } catch (error) {
       if (context.ownsWorkspaceInvocation(workspaceId, accepted))
         toast.error(userErrorText(error, "Couldn't save that. Try again."));

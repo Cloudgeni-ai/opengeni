@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { ListInboxResponse } from "@opengeni/sdk";
-import type { DecisionStackSnapshot, DecisionStackStore } from "../../decision-cards-model";
+import type { DecisionStackSnapshot } from "../../decision-cards-model";
 
+import type { DecisionCardsGate } from "./decision-cards-gate";
 import {
   hasInbox,
   inboxBesideCards,
@@ -139,11 +140,12 @@ describe("InboxStore", () => {
 
   test("a new question shows as a card first: the inbox waits for the stack read with it", async () => {
     let release!: () => void;
+    let reads = 0;
     const cards = {
-      start: () => Promise.resolve(),
-      refresh: () => new Promise<void>((resolve) => (release = resolve)),
-      getSnapshot: () => ({ enabled: true }),
-    } as unknown as DecisionStackStore;
+      enabled: true,
+      read: () =>
+        reads++ ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve(),
+    } as unknown as DecisionCardsGate;
     const response = { items: [], needsYouCount: 0, unreadCount: 0 } as ListInboxResponse;
     const store = new InboxStore({ listInbox: async () => ({ ...response }) }, cards);
     await store.refresh();
