@@ -22,6 +22,7 @@ import type {
   OnePasswordVaultProviderFactory,
 } from "@opengeni/core";
 import type { BackgroundCommandCredentialsState } from "../background-command-credentials-contract";
+import type { DocumentIndexWait } from "../document-index-contract";
 import type { TurnFailureDetail } from "../turn-failure-detail";
 
 // Signal (start-if-needed) a session's Temporal workflow so a queued turn it
@@ -82,6 +83,14 @@ export type StartRecordingWorkflow = (input: {
   recordingId: string;
   versionId: string | null;
   ownerSubjectId: string;
+}) => Promise<"started" | "already_running">;
+
+/** Start the next round of a document that went back in line, after the delay. */
+export type StartDocumentIndexRound = (input: {
+  workspaceId: string;
+  workflowId: string;
+  delayMs: number;
+  input: IndexDocumentInput;
 }) => Promise<"started" | "already_running">;
 
 /**
@@ -154,6 +163,8 @@ export type SharedActivityServices = {
   startSessionTitleWorkflow?: StartSessionTitleWorkflow | null;
   startRecordingWorkflow?: StartRecordingWorkflow | null;
   startRigProviderImageRefresh?: StartRigProviderImageRefresh | null;
+  /** Without it, a document waits for its turn in the worker for as long as it takes. */
+  startDocumentIndexRound?: StartDocumentIndexRound | null;
   inspectRigVerificationRun?: InspectRigVerificationRun | null;
   /** Hosts without it remove run credentials when the turn ends, as before. */
   startBackgroundCommandCredentialRenewal?: StartBackgroundCommandCredentialRenewal | null;
@@ -670,7 +681,10 @@ type HistoricalDocumentIndexAuthority = {
 };
 
 export type IndexDocumentInput = DocumentIndexIdentity &
-  (CurrentDocumentIndexAuthority | HistoricalDocumentIndexAuthority);
+  (CurrentDocumentIndexAuthority | HistoricalDocumentIndexAuthority) & {
+    /** Absent from a request's first run. */
+    wait?: DocumentIndexWait;
+  };
 
 type ClaimedRunAgentTurnResult = {
   // "recovering": this attempt ended after durably preserving the same current

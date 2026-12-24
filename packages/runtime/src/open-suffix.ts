@@ -154,6 +154,21 @@ export type PreparedAgentToolResult = {
   eventOutput: unknown;
 };
 
+/**
+ * What the model reads when the tool of a paused call is gone by the time the
+ * person answers. A call that waited for approval never started; one its
+ * server paused with a question had, so only its end is certain.
+ */
+function missingResumedToolMessage(input: {
+  toolName: string;
+  answersServerQuestion?: boolean;
+}): string {
+  const gone = `${input.toolName} is no longer available: its connector or account changed, or could not be used, while the call waited for the person's answer.`;
+  return input.answersServerQuestion
+    ? `This call could not continue. ${gone} Check what it did before trying again.`
+    : `This call was not run, so nothing was sent or changed. ${gone} To still do it, find the tool again and make a new call; the approval does not carry over.`;
+}
+
 export type PreparedAgentToolCall = {
   argumentsJson: string;
   callId: string;
@@ -171,7 +186,11 @@ export async function invokePreparedAgentTool(
 ): Promise<PreparedAgentToolResult> {
   const { agent, toolName, ...call } = input;
   return await (
-    await prepareAgentToolInvocation({ agent, toolName })
+    await prepareAgentToolInvocation({
+      agent,
+      toolName,
+      answersServerQuestion: call.mcpInputAnswer !== undefined,
+    })
   )(call);
 }
 
@@ -183,6 +202,8 @@ export async function invokePreparedAgentTool(
 export async function prepareAgentToolInvocation(input: {
   agent: Agent<any, any>;
   toolName: string;
+  /** The call's server already ran up to a question that the person has answered or declined. */
+  answersServerQuestion?: boolean;
 }): Promise<(call: PreparedAgentToolCall) => Promise<PreparedAgentToolResult>> {
   const hosted = input.agent.tools.find(
     (tool) => tool.type === "function" && tool.name === input.toolName,
@@ -216,9 +237,7 @@ export async function prepareAgentToolInvocation(input: {
       )
     : found;
   if (!tool || tool.type !== "function") {
-    throw new OpenSuffixUnresumableError(
-      `Open suffix cannot invoke missing tool ${input.toolName}`,
-    );
+    throw new OpenSuffixUnresumableError(missingResumedToolMessage(input));
   }
   return async (call) => {
     const invoke = async () =>

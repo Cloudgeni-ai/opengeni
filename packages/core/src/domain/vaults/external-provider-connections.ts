@@ -129,6 +129,8 @@ export type ExternalVaultProviderFactory = (input: {
   credentials: VaultProviderCredentials | StoredVaultProviderCredentials;
   /** Stable native connection identity; adapter sessions must not cross it. */
   connectionId?: string;
+  /** Rises whenever the connection is changed or connected again. */
+  connectionVersion?: number;
   /** Includes credential binding and setup, before ordinary provider calls. */
   signal?: AbortSignal;
   /** Persist any later SDK key rotation before reporting successful readiness. */
@@ -368,6 +370,7 @@ export async function externalVaultProviderForConnection(input: {
   const prepared = await input.factory({
     credentials: loaded.credentials,
     connectionId: connection.id,
+    connectionVersion: connection.version,
     scope: {
       accountId: connection.accountId,
       workspaceId: connection.workspaceId,

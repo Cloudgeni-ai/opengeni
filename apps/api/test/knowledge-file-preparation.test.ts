@@ -1,7 +1,11 @@
+import { DocumentTooLargeToReadError, LiteParseDocumentParser } from "@opengeni/documents";
+import { readdirSync, readFileSync } from "node:fs";
+import { apiDocumentParserOptions, documentReadingBytes } from "../src/document-reading";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerKnowledgeEntryTools } from "../src/mcp/knowledge-entries";
+import { ApiHttpError } from "../src/http/api-error";
 import { registerFileRoutes } from "../src/routes/files";
 import { registerDocumentRoutes } from "../src/routes/documents";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -46,6 +50,7 @@ afterAll(async () => {
 async function fixture(
   mode: "automatic" | "review_first" | "off" = "automatic",
   contentType = "application/pdf",
+  parser?: LiteParseDocumentParser,
 ) {
   const id = crypto.randomUUID();
   const subjectId = `user:${id}`;
@@ -158,7 +163,7 @@ async function fixture(
       },
     },
     getDocumentServices: () => ({
-      parser: {
+      parser: parser ?? {
         name: "fixture",
         parse: async (input: Uint8Array) => {
           expect(input).toEqual(bytes);
@@ -173,11 +178,15 @@ async function fixture(
   registerKnowledgeRoutes(app, deps);
   registerDocumentRoutes(app, deps);
   // Expected parser errors stay HTTP failures; the worker records a retryable receipt.
-  app.onError((error, c) =>
-    "getResponse" in error
+  app.onError((error, c) => {
+    if (error instanceof ApiHttpError && error.retryable) {
+      const { code, message, retryable, details } = error;
+      return c.json({ error: { code, message, retryable, details } }, error.status);
+    }
+    return "getResponse" in error
       ? (error as { getResponse: () => Response }).getResponse()
-      : c.json({ error: "Source preparation failed" }, 500),
-  );
+      : c.json({ error: "Source preparation failed" }, 500);
+  });
   const url = `http://test/v1/workspaces/${grant.workspaceId}/knowledge/files/${fileId}/prepare`;
   return {
     app,
@@ -301,6 +310,7 @@ test("a file that can't be read says why instead of asking for a retry", async (
       ["PDF error: invalid PDF format", "knowledge_file_unreadable"],
       ["image error: Format error decoding Png", "knowledge_file_unreadable"],
       ["conversion error: LibreOffice is not installed.", "knowledge_file_unreadable"],
+      [new DocumentTooLargeToReadError().message, "knowledge_file_too_large"],
     ] as const) {
       f.failParser(true, message);
       await expectRefusal(code);
@@ -312,6 +322,114 @@ test("a file that can't be read says why instead of asking for a retry", async (
     await server.close();
   }
 }, 60_000);
+
+/** The knowledge tool an agent would call for this file. */
+async function retainFileTool(f: Awaited<ReturnType<typeof fixture>>) {
+  const server = new McpServer({ name: "busy-reader-test", version: "1" });
+  registerKnowledgeEntryTools(server, f.deps, f.agentGrant, f.session.id);
+  const mcp = new McpClient({ name: "agent", version: "1" });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await mcp.connect(left);
+  return {
+    call: async () => {
+      const result = await mcp.callTool({
+        name: "knowledge_retain_file",
+        arguments: { fileId: f.fileId },
+      });
+      return {
+        isError: result.isError,
+        ...JSON.parse((result.content as Array<{ text: string }>)[0]!.text),
+      };
+    },
+    close: async () => {
+      await mcp.close();
+      await server.close();
+    },
+  };
+}
+
+test("an API reads one file at a time and tells the next one to try again", async () => {
+  const parser = new LiteParseDocumentParser(apiDocumentParserOptions());
+  const f = await fixture("automatic", "application/pdf", parser);
+  const other = { workspaceId: "other", filename: "a.xlsx", contentType: "application/x" };
+  const gate = Promise.withResolvers<void>();
+  const reading = parser.turn(other as never, {}, () => gate.promise);
+  const tool = await retainFileTool(f);
+  const headers = { authorization: await f.authorization() };
+  const message = "Other files are being read right now. Try again in a moment.";
+  try {
+    const response = await f.app.request(f.url, { method: "POST", headers });
+    expect(response.status).toBe(503);
+    expect((await response.json()).error).toMatchObject({
+      message,
+      retryable: true,
+      details: { code: "knowledge_file_busy" },
+    });
+    expect(await tool.call()).toMatchObject({
+      isError: true,
+      error: { code: "knowledge_file_busy", message },
+    });
+    // Refused before the file was even downloaded.
+    expect(f.calls).toEqual([]);
+    gate.resolve();
+    await reading;
+    expect((await f.app.request(f.url, { method: "POST", headers })).status).toBe(200);
+  } finally {
+    gate.resolve();
+    await tool.close();
+  }
+}, 60_000);
+
+/** The process this one started to read a file. */
+function readerProcess(): number | undefined {
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/u.test(entry)) continue;
+    try {
+      const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+      const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+      const command = readFileSync(`/proc/${entry}/cmdline`, "utf8");
+      if (parent === process.pid && command.includes("opengeni-isolated-")) return Number(entry);
+    } catch {
+      // It ended while being looked at.
+    }
+  }
+  return undefined;
+}
+
+test.skipIf(process.platform !== "linux")(
+  "an API whose file reader is killed keeps serving, and the file can be read again",
+  async () => {
+    const parser = new LiteParseDocumentParser(apiDocumentParserOptions());
+    const f = await fixture("automatic", "application/pdf", parser);
+    const headers = { authorization: await f.authorization() };
+    const reading = f.app.request(f.url, { method: "POST", headers });
+    const deadline = Date.now() + 10_000;
+    let reader: number | undefined;
+    while (!(reader = readerProcess()) && Date.now() < deadline) await Bun.sleep(1);
+    process.kill(reader!, "SIGKILL");
+    const response = await reading;
+    expect(response.status).toBe(503);
+    expect((await response.json()).error).toMatchObject({
+      message: "Reading this file stopped unexpectedly. Try again.",
+      retryable: true,
+      details: { code: "knowledge_file_interrupted" },
+    });
+    const files = `http://test/v1/workspaces/${f.grant.workspaceId}/files`;
+    expect((await f.app.request(files, { headers })).status).toBe(200);
+    expect((await f.app.request(f.url, { method: "POST", headers })).status).toBe(200);
+  },
+  60_000,
+);
+
+test("a file's memory leaves room for the API itself", () => {
+  const gib = 1024 ** 3;
+  expect(documentReadingBytes(2 * gib, 16 * gib)).toBe(gib);
+  expect(documentReadingBytes(gib, 16 * gib)).toBe(gib / 2);
+  // No limit: a value beyond the machine's own memory, or zero.
+  expect(documentReadingBytes(2 ** 60, 8 * gib)).toBe(7 * gib);
+  expect(documentReadingBytes(0, 8 * gib)).toBe(7 * gib);
+});
 
 test("the public file catalogue excludes private originals before paging and validates cursors", async () => {
   const f = await fixture();

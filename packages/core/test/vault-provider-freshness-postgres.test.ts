@@ -1150,10 +1150,14 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(
         finished
           .map((report) => report.outcomes[0]!.result)
-          .sort((a, b) => a!.status.localeCompare(b!.status)),
-      ).toEqual([{ status: "superseded" }, { status: "unchanged", contentVersion: "1" }]);
-      // One provider call per principal, not one per caller.
-      expect(w.calls("listVaults")).toBe(lists + 2);
+          .sort((a, b) => Number(a!.overtaken ?? false) - Number(b!.overtaken ?? false)),
+      ).toEqual([
+        { status: "unchanged", contentVersion: "1" },
+        { status: "unchanged", contentVersion: "1", overtaken: true },
+      ]);
+      // One provider call per principal, not one per caller, and one more for
+      // the refresh that the other principal's overtook.
+      expect(w.calls("listVaults")).toBe(lists + 3);
       w.controls.gate = null;
     });
 

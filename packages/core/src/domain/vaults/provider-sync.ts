@@ -138,8 +138,11 @@ export interface ProviderVaultSyncTarget {
 export type ProviderVaultSyncResult =
   | { status: "synced"; contentVersion: string | null; itemCount: number; truncated: number }
   | { status: "unchanged"; contentVersion: string | null }
-  /** Another refresh settled after this one's read; no state was overwritten. */
-  | { status: "superseded" }
+  /**
+   * A write or another refresh came after this one's read; no state was
+   * overwritten. `code` is set when this refresh had itself failed.
+   */
+  | { status: "superseded"; code?: VaultProviderErrorCode }
   | { status: "skipped_rate_limited"; rateLimitedUntil: Date }
   | {
       status: "failed";
@@ -147,6 +150,9 @@ export type ProviderVaultSyncResult =
       code: VaultProviderErrorCode;
       rateLimitedUntil: Date | null;
     };
+
+/** `overtaken`: another writer changed the vault's state while this refresh ran. */
+export type LinkedProviderVaultSyncResult = ProviderVaultSyncResult & { overtaken?: true };
 
 /** When the provider gives no retry hint, back off this long after a 429. */
 export const PROVIDER_RATE_LIMIT_DEFAULT_BACKOFF_MS = 15 * 60_000;
@@ -574,7 +580,8 @@ export async function syncProviderVault(input: {
   } catch (error) {
     if (!isVaultProviderError(error)) throw error;
     const failure = providerSyncFailure(error, now());
-    if (!(await input.store.settleRefresh(failure))) return { status: "superseded" };
+    if (!(await input.store.settleRefresh(failure)))
+      return { status: "superseded", code: failure.syncErrorCode };
     return {
       status: "failed",
       syncStatus: failure.syncStatus,
@@ -657,13 +664,37 @@ export function databaseProviderMirrorStore(
   };
 }
 
+/** How often a refresh that was overtaken reads again before it gives up. */
+const OVERTAKEN_REFRESH_RERUNS = 3;
+
 /**
  * Sync one linked vault the caller reaches: load its provider refs and mirror
  * version, resolve its provider, refresh the mirror and record sync status.
  * The provider context carries the vault's durable cache epoch; the
  * registry binds the trusted authority, never this caller.
+ *
+ * A write to any vault on the same connection moves the epoch, and what was
+ * read before it is not stored. Nobody else reads this vault again, so the
+ * refresh does, unless the provider refused it.
  */
-export async function syncLinkedProviderVault(input: {
+export async function syncLinkedProviderVault(
+  input: LinkedProviderVaultSync,
+): Promise<LinkedProviderVaultSyncResult> {
+  let result: LinkedProviderVaultSyncResult = await syncLinkedProviderVaultOnce(input);
+  for (
+    let rerun = 0;
+    rerun < OVERTAKEN_REFRESH_RERUNS &&
+    result.status === "superseded" &&
+    result.code === undefined &&
+    !input.signal?.aborted;
+    rerun += 1
+  ) {
+    result = { ...(await syncLinkedProviderVaultOnce(input)), overtaken: true };
+  }
+  return result;
+}
+
+type LinkedProviderVaultSync = {
   db: Database;
   encryptionKey?: Uint8Array | null;
   context: VaultDbContext;
@@ -676,7 +707,11 @@ export async function syncLinkedProviderVault(input: {
   signal?: AbortSignal;
   /** Runtime-only observation of the provider's freshness reports. */
   onFreshness?: VaultProviderContext["onFreshness"];
-}): Promise<ProviderVaultSyncResult> {
+};
+
+async function syncLinkedProviderVaultOnce(
+  input: LinkedProviderVaultSync,
+): Promise<ProviderVaultSyncResult> {
   const target = await getProviderVaultSyncTarget(input.db, input.context, input.vaultId);
   const store = databaseProviderMirrorStore(
     input.db,
@@ -700,7 +735,8 @@ export async function syncLinkedProviderVault(input: {
   } catch (error) {
     if (!isVaultProviderError(error)) throw error;
     const failure = providerSyncFailure(error, now());
-    if (!(await store.settleRefresh(failure))) return { status: "superseded" };
+    if (!(await store.settleRefresh(failure)))
+      return { status: "superseded", code: failure.syncErrorCode };
     return {
       status: "failed",
       syncStatus: failure.syncStatus,
@@ -852,7 +888,7 @@ export function vaultRefreshScopeKey(context: VaultDbContext): string {
   }
 }
 
-const linkedVaultRefreshes = new Map<string, Promise<ProviderVaultSyncResult | null>>();
+const linkedVaultRefreshes = new Map<string, Promise<LinkedProviderVaultSyncResult | null>>();
 
 export type LinkedVaultRefreshOutcome = {
   vaultId: string;
@@ -862,12 +898,12 @@ export type LinkedVaultRefreshOutcome = {
    * finished with `result`; `failed`: the refresh itself failed unexpectedly.
    */
   state: "not_due" | "pending" | "done" | "failed";
-  result: ProviderVaultSyncResult | null;
+  result: LinkedProviderVaultSyncResult | null;
 };
 
 export type LinkedVaultRefreshReport = {
   outcomes: LinkedVaultRefreshOutcome[];
-  /** Vaults whose mirror changed before the wait ended. */
+  /** Vaults whose mirror changed before the wait ended, also when another refresh changed it. */
   changed: string[];
   /** Vaults whose refresh was still running when the wait ended. */
   pending: string[];
@@ -953,7 +989,8 @@ export async function refreshLinkedVaults(input: {
       run.then((result) => {
         if (outcome.state === "pending") outcome.state = result ? "done" : "failed";
         outcome.result = result;
-        if (result?.status === "synced") changed.push(vault.id);
+        if (result?.status === "synced" || result?.status === "superseded" || result?.overtaken)
+          changed.push(vault.id);
       }),
     );
   }

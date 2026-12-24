@@ -22,6 +22,9 @@ export type ClaimSessionWorkForAttemptInput = {
    * versions (Instructions layer, tool server logins). Without it, a claim of
    * a chat with `agent_version` is refused (SQLSTATE 55000, migration 1505). */
   orgAgentProtocol?: 1;
+  /** The deployment lets a turn use Your GitHub when it covers only some of the
+   * session's repositories (`githubPersonalPartialAccessEnabled`). */
+  personalGitHubPartialAccess?: boolean;
   sessionId: string;
   workflowId: string;
   workflowRunId: string;

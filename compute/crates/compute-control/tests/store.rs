@@ -52,6 +52,7 @@ fn capacity() -> Capacity {
         disk_free_mib: 1024,
         disk_available_mib: None,
         disk_reclaimable_mib: 0,
+        disk_from_checkpoints_mib: 0,
         ready: Vec::new(),
         awake: 0,
         sandboxes: 0,
@@ -1121,6 +1122,14 @@ async fn places_kept<S: Store>(store: S) {
             .unwrap()
     );
     assert!(keep(&held, now_ms()).await.unwrap().is_none());
+
+    // None is kept in disk that only the end of a checkpoint frees.
+    let mut short = register(&self::name(), random(), Vec::new());
+    short.capacity.disk_free_mib = 60;
+    short.capacity.disk_from_checkpoints_mib = 1024;
+    let (host, _) = registered(&store, &short).await;
+    let kept = store.keep_place(host, &demand, place(), now_ms()).await;
+    assert!(kept.unwrap().is_none());
 }
 
 /// A host keeps places for sandboxes on their way there, no more than it
