@@ -153,3 +153,42 @@ test("a change nobody is emailed about can be approved in its row, but not unsee
   expect(approvableUnseen(quiet)).toBe(false);
   expect(approvableUnseen(calendar("update_event", args, {}))).toBe(true);
 });
+
+test("a change that emails guests is incomplete when its event couldn't be read", () => {
+  for (const [toolName, args] of [
+    ["update_event", { eventId: "e1", start: "2027-01-05T10:00", sendUpdates: "all" }],
+    ["delete_event", { eventId: "e1", sendUpdates: "externalOnly" }],
+  ] as const) {
+    expect([toolName, toolReviewReach(saved(toolName, args)).complete]).toEqual([toolName, false]);
+    expect(approvableUnseen(saved(toolName, args))).toBe(false);
+  }
+  const quiet = saved("delete_event", { eventId: "e1", sendUpdates: "none" });
+  expect(toolReviewReach(quiet).complete).toBe(true);
+});
+
+test("an invite or share that names its person by ID is never approved unseen", () => {
+  for (const [toolName, args] of [
+    ["invite_user", { user_id: "U1", role: "member" }],
+    ["teams_add_member", { team: "T1", user: "U1" }],
+    ["share_file", { file_id: "F1", user_id: "U1" }],
+    ["create_permission", { fileId: "F1", principal: "U1" }],
+  ] as const)
+    expect([toolName, approvableUnseen(saved(toolName, args))]).toEqual([toolName, false]);
+  for (const [toolName, args] of [
+    ["revoke_invite", { invite_id: "I1" }],
+    ["remove_team_member", { team: "T1", user: "U1" }],
+    ["create_issue", { title: "Share the plan" }],
+  ] as const)
+    expect([toolName, approvableUnseen(saved(toolName, args))]).toEqual([toolName, true]);
+});
+
+test("a calendar call with fields left out may hide a guest; other actions stay as they were", () => {
+  const many = Object.fromEntries(
+    Array.from({ length: 17 }, (_, index) => [`option${index}`, "x"]),
+  );
+  const meeting = saved("create_event", { ...many, attendees: ["kari@example.com"] });
+  expect(meeting.moreFields).toBeGreaterThan(0);
+  expect(toolReviewReach(meeting).complete).toBe(false);
+  expect(approvableUnseen(meeting)).toBe(false);
+  expect(approvableUnseen(saved("create_issue", many))).toBe(true);
+});

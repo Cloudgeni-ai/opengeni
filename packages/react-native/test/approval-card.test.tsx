@@ -1014,7 +1014,7 @@ describe("approving from the phone's inbox", () => {
   /** The inbox with one approval, whose review `read` answers. */
   async function inboxWith(
     read: (id: string) => ToolActionReview | Promise<ToolActionReview>,
-    props: { scrollOffset?: unknown } = {},
+    { client: overrides, ...props }: { scrollOffset?: unknown; client?: object } = {},
   ) {
     const { NativeInboxList } = await import("../src/timeline/inbox");
     const seen = {
@@ -1032,6 +1032,7 @@ describe("approving from the phone's inbox", () => {
         seen.decisions.push(input);
       },
       updateInboxItem: async () => undefined,
+      ...overrides,
     };
     const element = () =>
       createElement(NativeInboxList, {
@@ -1131,6 +1132,9 @@ describe("approving from the phone's inbox", () => {
     const more = () => buttons().find((node) => node.getAttribute("aria-expanded") !== null)!;
     expect(shown()).toContain(`To${everyone.slice(0, 3).join(", ")}and 9 more`);
     expect(shown()).not.toContain(everyone[3]!);
+    // VoiceOver hears everyone with the row.
+    const spoken = buttons().map((node) => node.getAttribute("aria-label") ?? "");
+    expect(spoken.some((label) => label.includes(everyone.join(", ")))).toBe(true);
     await act(async () => more().click());
     expect(shown()).toContain(`To${everyone.join(", ")}Show less`);
     // Expanding never opens the row behind it.
@@ -1204,6 +1208,14 @@ describe("approving from the phone's inbox", () => {
     );
     expect(shown()).toContain("Guestsa@example.com, b@example.com");
     expect(button("Approve")!.disabled).toBe(false);
+  });
+
+  test("a host whose client can't read details still approves in place", async () => {
+    const { seen } = await inboxWith(() => email([]), {
+      client: { getToolActionReview: undefined },
+    });
+    await press("Approve");
+    expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
   });
 
   test("Approve waits for the details, Deny doesn't", async () => {

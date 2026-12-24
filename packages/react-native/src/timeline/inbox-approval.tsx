@@ -24,6 +24,8 @@ import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /** Details are read once the row is this close to the screen, as on the web. */
 const NEAR_SCREEN = 200;
+/** A host whose client can't read details decides from the row's title, as it always has. */
+const WITHOUT_DETAILS: InboxApprovalState = { facts: [], approve: "offered", deny: true };
 
 /**
  * An approval's row, with its review read once it is on screen (or about to
@@ -63,8 +65,9 @@ export function InboxApproval({
     if (!near && laidOut.current) check();
   });
   const { workspaceId, sessionId, sourceKey } = item;
+  const readsDetails = client.getToolActionReview !== undefined;
   useEffect(() => {
-    if (!near) return;
+    if (!near || !readsDetails) return;
     return followApprovalReview(
       sourceKey,
       async () => {
@@ -74,7 +77,7 @@ export function InboxApproval({
       },
       setOutcome,
     );
-  }, [client, near, workspaceId, sessionId, sourceKey]);
+  }, [client, near, readsDetails, workspaceId, sessionId, sourceKey]);
   return (
     <View
       ref={ref}
@@ -85,7 +88,7 @@ export function InboxApproval({
         if (!near) check();
       }}
     >
-      {children(inboxApprovalState(outcome, t))}
+      {children(readsDetails ? inboxApprovalState(outcome, t) : WITHOUT_DETAILS)}
     </View>
   );
 }
@@ -98,13 +101,13 @@ function startOf(fact: ApprovalReachFact) {
   return { names: shown.join(", "), more };
 }
 
-/** The facts and note as VoiceOver hears them with the row. */
+/**
+ * The facts and note as VoiceOver hears them with the row. Everyone is named:
+ * the button that shows the rest can't be reached inside the row.
+ */
 export function inboxApprovalSpoken(t: OpenGeniText, state: InboxApprovalState): string[] {
   return [
-    ...state.facts.map((fact) => {
-      const { names, more } = startOf(fact);
-      return `${fact.label}: ${names}${more > 0 ? ` ${t("approvalReach.andMore", { more })}` : ""}`;
-    }),
+    ...state.facts.map((fact) => `${fact.label}: ${fact.values.join(", ")}`),
     ...(state.note ? [state.note] : []),
   ];
 }
