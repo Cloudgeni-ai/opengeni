@@ -9,6 +9,7 @@ import {
   createSandbox,
   createSession,
   getEnrollment,
+  getLiveConnectionInstance,
   getLiveEnrollmentConnection,
   getSandbox,
   getSandboxForAttempt,
@@ -265,6 +266,10 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
     expect(
       (await getLiveEnrollmentConnection(db, workspaceId, enrollment.id))?.connectionInstanceId,
     ).toBe(firstInstance);
+    expect(await getLiveConnectionInstance(db, workspaceId, enrollment.id)).toBe(firstInstance);
+    expect(
+      await getLiveConnectionInstance(db, (await freshWorkspace()).workspaceId, enrollment.id),
+    ).toBeNull();
 
     // A second process with the same durable credential cannot receive operations
     // while the first process owns a live lease.
@@ -341,6 +346,7 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
       set connection_lease_expires_at = now() - interval '1 second'
       where id = ${enrollment.id}`;
     expect(await getLiveEnrollmentConnection(db, workspaceId, enrollment.id)).toBeNull();
+    expect(await getLiveConnectionInstance(db, workspaceId, enrollment.id)).toBeNull();
     const successor = await claimEnrollmentConnection(db, {
       workspaceId,
       enrollmentId: enrollment.id,
@@ -356,6 +362,7 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
     expect(
       (await getLiveEnrollmentConnection(db, workspaceId, enrollment.id))?.connectionInstanceId,
     ).toBe(secondInstance);
+    expect(await getLiveConnectionInstance(db, workspaceId, enrollment.id)).toBe(secondInstance);
     expect(
       await renewEnrollmentConnection(db, {
         accountId,
@@ -392,6 +399,7 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
     expect(offline?.connectionLeaseExpiresAt).toBeNull();
     expect(offline?.wentOfflineReason).toBe("GOING_OFFLINE_REASON_USER_STOP");
     expect(await getLiveEnrollmentConnection(db, workspaceId, enrollment.id)).toBeNull();
+    expect(await getLiveConnectionInstance(db, workspaceId, enrollment.id)).toBeNull();
   }, 60_000);
 
   test("expired-credential diagnostics are generation-fenced, deduplicated and cannot override a live runner", async () => {
