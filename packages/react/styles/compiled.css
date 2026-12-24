@@ -2670,6 +2670,9 @@
 :where(.og-root).basis-56,:where(.og-root) .basis-56 {
     flex-basis: calc(var(--spacing) * 56);
   }
+:where(.og-root).basis-60,:where(.og-root) .basis-60 {
+    flex-basis: calc(var(--spacing) * 60);
+  }
 :where(.og-root).basis-72,:where(.og-root) .basis-72 {
     flex-basis: calc(var(--spacing) * 72);
   }
@@ -2910,6 +2913,9 @@
   }
 :where(.og-root).appearance-none,:where(.og-root) .appearance-none {
     appearance: none;
+  }
+:where(.og-root).break-inside-avoid,:where(.og-root) .break-inside-avoid {
+    break-inside: avoid;
   }
 :where(.og-root).auto-cols-fr,:where(.og-root) .auto-cols-fr {
     grid-auto-columns: minmax(0, 1fr);
@@ -4933,9 +4939,6 @@
 :where(.og-root).align-\[-2px\],:where(.og-root) .align-\[-2px\] {
     vertical-align: -2px;
   }
-:where(.og-root).align-\[-4px\],:where(.og-root) .align-\[-4px\] {
-    vertical-align: -4px;
-  }
 :where(.og-root).align-baseline,:where(.og-root) .align-baseline {
     vertical-align: baseline;
   }
@@ -5288,12 +5291,6 @@
   }
 :where(.og-root).text-og-accent-strong,:where(.og-root) .text-og-accent-strong {
     color: var(--og-color-accent-strong);
-  }
-:where(.og-root).text-og-accent\/80,:where(.og-root) .text-og-accent\/80 {
-    color: var(--og-color-accent);
-    @supports (color: color-mix(in lab, red, red)) {
-      color: color-mix(in oklab, var(--og-color-accent) 80%, transparent);
-    }
   }
 :where(.og-root).text-og-bg,:where(.og-root) .text-og-bg {
     color: var(--og-color-bg);
@@ -7902,22 +7899,22 @@
       }
     }
   }
+:where(.og-root).hover\:bg-og-status-failed\/15,:where(.og-root) .hover\:bg-og-status-failed\/15 {
+    &:hover {
+      @media (hover: hover) {
+        background-color: var(--og-color-status-failed);
+        @supports (color: color-mix(in lab, red, red)) {
+          background-color: color-mix(in oklab, var(--og-color-status-failed) 15%, transparent);
+        }
+      }
+    }
+  }
 :where(.og-root).hover\:bg-og-status-failed\/20,:where(.og-root) .hover\:bg-og-status-failed\/20 {
     &:hover {
       @media (hover: hover) {
         background-color: var(--og-color-status-failed);
         @supports (color: color-mix(in lab, red, red)) {
           background-color: color-mix(in oklab, var(--og-color-status-failed) 20%, transparent);
-        }
-      }
-    }
-  }
-:where(.og-root).hover\:bg-og-status-failed\/25,:where(.og-root) .hover\:bg-og-status-failed\/25 {
-    &:hover {
-      @media (hover: hover) {
-        background-color: var(--og-color-status-failed);
-        @supports (color: color-mix(in lab, red, red)) {
-          background-color: color-mix(in oklab, var(--og-color-status-failed) 25%, transparent);
         }
       }
     }
@@ -10531,6 +10528,11 @@
     @media (width >= 40rem) {
       --tw-translate-y: calc(calc(1 / 2 * 100%) * -1);
       translate: var(--tw-translate-x) var(--tw-translate-y);
+    }
+  }
+:where(.og-root).sm\:columns-2,:where(.og-root) .sm\:columns-2 {
+    @media (width >= 40rem) {
+      columns: 2;
     }
   }
 :where(.og-root).sm\:grid-cols-2,:where(.og-root) .sm\:grid-cols-2 {

@@ -21,6 +21,7 @@ mock.module("./app-api", () => ({ useAppApi: () => api }));
 
 const { AppSyncJoinCard, AppSyncJoinCardView, AppSyncOptInHost, requestSiteSyncOptIn } =
   await import("./app-sync-opt-in");
+const { CONFIRM_ARM_MS } = await import("./confirm-arm");
 
 const base = "/v1/workspaces/ws/published-artifacts/site";
 const review = {
@@ -100,9 +101,20 @@ describe("personal sync opt-in in the console", () => {
     expect(await result).toEqual({ optedIn: false });
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
 
-    // Join with the second account.
-    result = (await ask(true)).pending;
-    await settle();
+    // Join with the second account. The test runs the arming timer itself, so a
+    // slow machine cannot let it pass before the first look.
+    const realSetTimeout = globalThis.setTimeout;
+    const arm: Array<() => void> = [];
+    globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: []) =>
+      ms === CONFIRM_ARM_MS
+        ? (arm.push(run), realSetTimeout(() => {}, 0))
+        : realSetTimeout(run, ms, ...rest)) as typeof setTimeout;
+    try {
+      result = (await ask(true)).pending;
+      await settle();
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
     const select = dialog()!.querySelector<HTMLSelectElement>("select")!;
     await actRun(() => {
       select.value = "account-b";
@@ -111,6 +123,12 @@ describe("personal sync opt-in in the console", () => {
     const join = [...document.body.querySelectorAll("button")].find(
       (button) => button.textContent === "Join",
     )!;
+    // An App opens this whenever it likes: a click already under way does nothing.
+    expect(join.disabled).toBe(true);
+    await actRun(() => join.click());
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    await actRun(() => arm.forEach((run) => run()));
+    expect(join.disabled).toBe(false);
     await actRun(() => join.click());
     expect(await result).toEqual({ optedIn: true });
     expect(calls.find((call) => call.method === "PUT")).toEqual({

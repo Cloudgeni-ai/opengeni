@@ -1153,6 +1153,7 @@ test("a Codex usage limit shows when it resets and a Continue at reset switch in
       "Your ChatGPT/Codex subscription usage limit has been reached. Access resets in about 72h.",
   };
   const codexUsage = {
+    headline: "Codex usage limit reached.",
     resetText: "Resets Sat 14:05.",
     continueAtReset: false,
     onContinueAtResetChange: (next: boolean) => changes.push(next),
@@ -1192,6 +1193,7 @@ test("the Codex usage notice is one line with when it resets and the Continue at
   const { CodexUsageNotice } = await import("./codex-usage-notice");
   const changes: boolean[] = [];
   const choice = {
+    headline: "Codex usage limit reached.",
     resetText: "Reset time unknown.",
     continueAtReset: true,
     onContinueAtResetChange: (next: boolean) => changes.push(next),

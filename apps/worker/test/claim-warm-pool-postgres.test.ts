@@ -227,13 +227,13 @@ test("a claim on the turn worker's warm pool opens no connection before turn.sta
   expect(await connectionsOpenedBeforeTurnStarted(warm)).toBe(0);
 });
 
-test("the claim's own reads run on five connections at once", async () => {
+test("the claim's own reads run on four connections at once", async () => {
   // Reads of the same scope share a transaction; this many are open at once.
-  // If five stops being enough, the claim gained a read of its own: let it share
+  // If four stops being enough, the claim gained a read of its own: let it share
   // one, or start it on a connection another read has finished with. The floor
   // in apps/worker/src/database-pool.ts leaves room for the entitlement read a
   // Codex subscription turn starts beside them.
-  expect(await connectionsOpenedBeforeTurnStarted(5)).toBe(0);
+  expect(await connectionsOpenedBeforeTurnStarted(4)).toBe(0);
   // One fewer is not enough: a read waits for a new connection.
-  expect(await connectionsOpenedBeforeTurnStarted(4)).toBeGreaterThan(0);
+  expect(await connectionsOpenedBeforeTurnStarted(3)).toBeGreaterThan(0);
 });

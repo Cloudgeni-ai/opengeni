@@ -10,13 +10,13 @@
  * persisted refresh and fences quota observations.
  */
 import { sql } from "drizzle-orm";
+import { subscriptionModelListNames, subscriptionTurnCatalogEntries } from "./known-model-list";
 import { recordSubscriptionUsageReading, withSubscriptionUsageReading } from "./usage-reading";
 import type { SubscriptionCoreOperationLeaseRef } from "./operations";
 
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 
 import {
-  modelServiceTierCatalogEntry,
   readTurnExecutionPolicyV1,
   EMPTY_SUBSCRIPTION_PERSONAL_AUTHORITY_V2,
   SubscriptionPersonalAuthorityV2,
@@ -704,15 +704,15 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     // An Ultrafast turn needs an account that offers the model at that tier;
     // an observed list records it next to the slug.
     const requiredCatalogEntries =
-      upstreamModelId === null
+      upstreamModelId === null || policy.kind !== "valid"
         ? null
-        : policy.kind === "valid" && policy.policy.latencyMode === "ultrafast"
-          ? [upstreamModelId, modelServiceTierCatalogEntry(upstreamModelId, "ultrafast")]
-          : [upstreamModelId];
+        : subscriptionTurnCatalogEntries(policy.policy);
     const providerConnections = worldInput.connections.filter(
       (connection) => connection.provider === providerId,
     );
-    // A fresh catalog routes the turn to the accounts that list its model.
+    // A fresh catalog routes the turn to the accounts that list its model. An
+    // account whose list is due but named the model within the hour counts as
+    // listing it (known-model-list.ts); one whose due list lacks it is unknown.
     // When no account lists it, the catalog cannot choose, and its silence is
     // ambiguous: the plan may lack the model, a rollout may be in progress, or
     // the provider may hide it from this client version. This turn has no
@@ -724,7 +724,18 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     const catalogDecides =
       upstreamModelId !== null &&
       providerConnections.some(
-        (connection) => connection.observedModelSlugs?.includes(upstreamModelId) === true,
+        (connection) =>
+          connection.observedModelSlugs?.includes(upstreamModelId) === true ||
+          (connection.lastObservedModelSlugs != null &&
+            connection.modelCatalogObservedAt != null &&
+            subscriptionModelListNames(
+              {
+                slugs: connection.lastObservedModelSlugs,
+                observedAt: connection.modelCatalogObservedAt,
+              },
+              [upstreamModelId],
+              worldInput.now,
+            )),
       );
     const input: PlacementInput = {
       ...worldInput,

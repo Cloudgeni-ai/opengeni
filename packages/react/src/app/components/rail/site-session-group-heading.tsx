@@ -22,9 +22,12 @@ import { CountBadge, countBadgeLabel } from "./count-badge";
 import { OpenPublishedSiteItem, useSiteActions, type SiteActions } from "../artifacts/site-actions";
 import { RailTrailingMetadata } from "./session-row-content";
 import {
+  ARCHIVE_QUICK_ACTION_ICON,
+  PIN_QUICK_ACTION_ICON,
   RAIL_ROW_OVERFLOW_TRIGGER_CLASS,
   RAIL_ROW_QUICK_ACTIONS_CLASS,
   RailRowQuickAction,
+  UNPIN_QUICK_ACTION_ICON,
 } from "./rail-row-quick-actions";
 import { Button } from "../../../ui/button";
 import {
@@ -234,7 +237,7 @@ export function SiteSessionGroupHeading({
               data-site-action="pin"
               onActivate={() => actions.pin(origin, !pinned)}
             >
-              <PinIcon className={pinned ? "size-3.5 fill-current" : "size-3.5"} />
+              {pinned ? UNPIN_QUICK_ACTION_ICON : PIN_QUICK_ACTION_ICON}
             </RailRowQuickAction>
             <RailRowQuickAction
               label="Archive app"
@@ -243,7 +246,7 @@ export function SiteSessionGroupHeading({
               data-site-action="archive"
               onActivate={() => actions.archive(origin)}
             >
-              <ArchiveIcon className="size-3.5" />
+              {ARCHIVE_QUICK_ACTION_ICON}
             </RailRowQuickAction>
           </div>
           {/* Touch has no hover or right-click: the same actions in a menu. */}

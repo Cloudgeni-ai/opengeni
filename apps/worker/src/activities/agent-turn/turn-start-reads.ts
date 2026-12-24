@@ -16,6 +16,7 @@ import {
   sessionHasToolRouterHistory,
   sessionTurnHasFinalReplyNudge,
   type Database,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 import { finalReplyNudge } from "./final-reply";
 import { EarlyRead } from "./early-reads";
@@ -46,7 +47,7 @@ export function startTurnStartReads(
     /** `promptEpochModelKey` of the turn's execution policy. */
     modelKey: string;
     /** Whose personal Skills the Skill index lists. */
-    skillSubjectId: string | null | undefined;
+    privateSubject: PrivateSubjectId | null;
   },
 ) {
   const { db, accountId, workspaceId } = input;
@@ -80,7 +81,7 @@ export function startTurnStartReads(
         {
           accountId,
           workspaceId,
-          ...(input.skillSubjectId ? { subjectId: input.skillSubjectId } : {}),
+          ...(input.privateSubject ? { subjectId: input.privateSubject } : {}),
         },
         { personalSkillMarkdownMaxBytes: PERSONAL_SKILL_MARKDOWN_MAX_BYTES },
       ),

@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import { hostedSearchFixture } from "./fixtures/hosted-search";
 import {
@@ -78,7 +79,11 @@ describe("portable compaction provider identity", () => {
     expect(isHostedSearchEvidenceRecord(history[2])).toBe(true);
     // Enough room to keep everything from the search record onward.
     const budget = estimateTokens(buildCompactionPromptInput(history.slice(2)));
-    const prepared = prepareCompactionPromptInput(history, budget);
+    const prepared = prepareCompactionPromptInput(
+      history,
+      budget,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(prepared.droppedHistoryItems).toBe(4);
     expect(isHostedSearchEvidenceRecord(prepared.input[0])).toBe(false);
     expect(prepared.input[0]).toMatchObject({ role: "user", content: "Second question" });
@@ -88,11 +93,19 @@ describe("portable compaction provider identity", () => {
     const raw = [{ type: "message", role: "user", content: "Find docs" }, search];
     const before = structuredClone(raw);
     const projected = [raw[0]!, projectHostedSearchEvidence(search)];
-    const prepared = prepareCompactionPromptInput(raw, 10_000);
-    expect(prepared.estimatedInputTokens).toBe(
-      prepareCompactionPromptInput(projected, 10_000).estimatedInputTokens,
+    const prepared = prepareCompactionPromptInput(
+      raw,
+      10_000,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     );
-    expect(prepared.input).toEqual(prepareCompactionPromptInput(projected, 10_000).input);
+    expect(prepared.estimatedInputTokens).toBe(
+      prepareCompactionPromptInput(projected, 10_000, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)
+        .estimatedInputTokens,
+    );
+    expect(prepared.input).toEqual(
+      prepareCompactionPromptInput(projected, 10_000, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)
+        .input,
+    );
     for (const input of [raw, prepared.input]) {
       await summarizeForCompaction(settings, input, {
         client: provider(async (request) => {
@@ -219,7 +232,11 @@ describe("portable compaction provider identity", () => {
     const raw = longHistory();
     const original = JSON.stringify(raw);
     expect(estimateTokens(raw)).toBeGreaterThan(244_800);
-    const prepared = prepareCompactionPromptInput(sanitizeHistoryItemsForModel(raw), 214_200);
+    const prepared = prepareCompactionPromptInput(
+      sanitizeHistoryItemsForModel(raw, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+      214_200,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(prepared.rewrittenToolOutputs).toBeGreaterThan(0);
     const inputBefore = JSON.stringify(prepared.input);
     const requests: Item[] = [];
@@ -287,7 +304,9 @@ describe("portable compaction provider identity", () => {
     const replacement = buildCompactionReplacementHistory(raw, summary);
     expect(estimateTokens(replacement)).toBeLessThan(estimateTokens(raw));
     expect(replacement.at(-1)).toMatchObject({ opengeni_context_summary: true });
-    expect(sanitizeHistoryItemsForModel(replacement)).toEqual(replacement);
+    expect(
+      sanitizeHistoryItemsForModel(replacement, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual(replacement);
     expect(JSON.stringify(raw)).toBe(original);
     expect(JSON.stringify(prepared.input)).toBe(inputBefore);
   });
@@ -426,7 +445,11 @@ describe("portable compaction provider identity", () => {
       },
     ];
     const before = structuredClone(raw);
-    const prepared = prepareCompactionPromptInput(sanitizeHistoryItemsForModel(raw), 214_200);
+    const prepared = prepareCompactionPromptInput(
+      sanitizeHistoryItemsForModel(raw, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+      214_200,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     let wire: Item[] = [];
     await summarizeForCompaction(settings, prepared.input, {
       client: provider(async (request) => {
@@ -701,7 +724,11 @@ describe("portable compaction provider identity", () => {
   test("preserves history on provider failure and persists only a closed diagnosis", async () => {
     const raw = longHistory();
     const original = JSON.stringify(raw);
-    const prepared = prepareCompactionPromptInput(raw, 214_200);
+    const prepared = prepareCompactionPromptInput(
+      raw,
+      214_200,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     try {
       await summarizeForCompaction(settings, prepared.input, {
         client: provider(async () => {

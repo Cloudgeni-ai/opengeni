@@ -161,7 +161,8 @@ async function chatOnMachine(f: Fixture, sandboxId: string) {
 /** Appends one completed exchange so a message-boundary fork has a point to fork at. */
 async function completedExchange(f: Fixture, sessionId: string) {
   const [next] = await shared.admin<Array<{ sequence: number; position: number }>>`
-    select session_row.last_sequence + 1 as sequence,
+    select (select cursor.last_sequence from session_event_cursors cursor
+        where cursor.session_id = session_row.id) + 1 as sequence,
       (select coalesce(max(turn_row.position), 0)::int + 1 from session_turns turn_row
         where turn_row.session_id = session_row.id) as position
     from sessions session_row where session_row.id = ${sessionId}`;
@@ -183,7 +184,6 @@ async function completedExchange(f: Fixture, sessionId: string) {
       id, account_id, workspace_id, session_id, turn_id, sequence, type, payload
     ) values (${eventId}, ${f.accountId}, ${f.workspaceId}, ${sessionId}, ${turnId},
       ${next.sequence}, 'user.message', '{"text":"Build it"}')`;
-    await tx`update sessions set last_sequence = ${next.sequence} where id = ${sessionId}`;
     await tx`insert into session_history_items (
       account_id, workspace_id, session_id, turn_id, position, item
     ) values (${f.accountId}, ${f.workspaceId}, ${sessionId}, ${turnId}, ${next.position},

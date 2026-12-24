@@ -168,8 +168,21 @@ export function guardCoreTokenResolver<Snapshot>(
         throw error;
       }
     };
+  const load = guarded(resolver.getToken, false);
+  let next: Promise<Snapshot> | null = null;
+  core.loadNextCredential = () => {
+    next = load();
+    return next.then(
+      () => undefined,
+      () => undefined,
+    );
+  };
   return {
-    getToken: guarded(resolver.getToken, false),
+    getToken: () => {
+      const loaded = next ?? load();
+      next = null;
+      return loaded;
+    },
     refresh: guarded(resolver.refresh, true),
   };
 }
@@ -607,8 +620,7 @@ export async function parkProviderCapacityTurn(
           { requireRow: false },
         );
       }
-      control.turnMetricOutcome = "recovering";
-      control.turnRecoveryCause = "provider";
+      control.turnMetricOutcome = "waiting_capacity";
       control.activityStatus = "waiting_capacity";
       return {
         exit: claimedResult({

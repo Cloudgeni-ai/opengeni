@@ -31,6 +31,7 @@ import { HTTPException } from "hono/http-exception";
 import { type OpenGeniSlackBotClient } from "../slack-bot/client";
 import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { prepareSlackMessageAttachments, slackReactionAttachmentManifest } from "./attachments";
+import { noticeSlackChannelChatIsPrivate, requireSlackChatWriter } from "./channel-chat-access";
 import {
   SlackInteractionPermanentError,
   SlackInteractionRetryableError,
@@ -501,11 +502,13 @@ async function continueSlackReactionSession(
   ) {
     throw new SlackInteractionPermanentError("session_owner_mismatch");
   }
-  await reopenSlackInteractionDelivery(deps.db, interaction);
   const sessionId = interaction.sessionId;
+  await requireSlackChatWriter(deps, grant, sessionId, "session.append");
+  await reopenSlackInteractionDelivery(deps.db, interaction);
   await withSlackAllowanceAdmissionNotice(deps, entry, interaction, async () => {
     await acceptSlackReactionTask(deps, grant, sessionId, entry, resources);
   });
+  await noticeSlackChannelChatIsPrivate(deps, interaction, entry);
 }
 
 async function acceptSlackReactionTask(

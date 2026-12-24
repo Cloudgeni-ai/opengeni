@@ -367,7 +367,7 @@ A preset decides which features show and single keys switch them:
 | `chatList`: search, filters, projects, pins, archive, subagent rows; on the new-chat page, the project picker and recent chats | on | on | on |
 | `dock`: files, terminal, desktop, browser, artifacts, inspector | on | on | off |
 | `adminAccess`: workspace-admin access indicator and grant | on | off | off |
-| `keyboardShortcuts`: ⌘K menu, shortcut keys and the ⌘/ sheet (`newChatShortcut` is a deprecated alias) | on | off | off |
+| `keyboardShortcuts`: ⌘K menu, shortcut keys and the shortcut sheet (⌘/ or ?) (`newChatShortcut` is a deprecated alias) | on | off | off |
 | `brand`: the Opengeni row at the top of the chat list and the mobile header | on | on | off |
 | `starters`: Opengeni's suggested first tasks under the new-chat composer | on | on | off |
 | `shareLinks`: Share in the chat header, a read-only link anyone holding it can open | on | on | off |
@@ -770,6 +770,11 @@ not patch or symlink the Agents dependency tree. The published type declarations
 still reference the public Agents types, so the Agents packages remain declared
 dependencies, but Opengeni's executable `dist` contains no external Agents or
 Zod import. The publish-closure guard enforces that boundary.
+
+When you bundle your server, keep every `@opengeni/*` package external.
+`@opengeni/runtime`, `@opengeni/storage` and `@opengeni/api-router` load the
+Modal, object storage and Stripe libraries from files beside them on first use,
+and a single-file bundle leaves those files behind.
 
 ### Agent configuration
 

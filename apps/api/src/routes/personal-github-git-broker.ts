@@ -52,6 +52,7 @@ import {
   inspectPersonalGitHubPush,
   type GatewayDecisionIdentity,
   type PushInspection,
+  type PushTurn,
 } from "./personal-github-gateway-policy";
 
 const PERSONAL_GITHUB_SERVER_ID = "github:personal";
@@ -100,6 +101,7 @@ export type PersonalGitHubGitBrokerServices = {
     gzip: boolean,
     /** The repository's default branch from GitHub; null when unknown. */
     defaultBranch: string | null,
+    turn: PushTurn,
   ) => Promise<PushInspection>;
   completePush?: (
     authority: BrokerAuthority,
@@ -294,10 +296,14 @@ export async function handlePersonalGitHubGitBrokerRequest(
         inspected,
         request.headers.get("content-encoding")?.trim().toLowerCase() === "gzip",
         repositoryLive.defaultBranch,
+        // Waiting behind other pushes is not the client being idle.
+        { signal: request.signal, waiting: deadline.clear, started: deadline.activity },
       );
     } catch (error) {
       deadline.clear();
-      if (controller.signal.aborted) return brokerError(502, "The Git client stopped sending.");
+      if (controller.signal.aborted || request.signal.aborted) {
+        return brokerError(502, "The Git client stopped sending.");
+      }
       return brokerAuthorityError(error);
     }
     if (inspection.kind === "respond") {
@@ -412,13 +418,14 @@ export function personalGitHubPushPolicyServices(
   const pushFloor = databaseGatewayPushFloor(deps.db);
   const complete = databaseGatewayCompleter(deps.db);
   return {
-    inspectPush: async (authority, body, gzip, defaultBranch) => {
+    inspectPush: async (authority, body, gzip, defaultBranch, turn) => {
       const identity = authority.identity;
       if (!identity) throw new Error("personal GitHub push identity is unavailable");
       return await inspectPersonalGitHubPush({
         body,
         gzip,
         defaultBranch,
+        turn,
         repositoryFullName: authority.repository.fullName,
         identity,
         decide,

@@ -7,10 +7,12 @@
  * model (shared pools; the subject's own personal connection in their own
  * Personal workspace, or a personal-only plan they turned on here).
  */
+import type { SubscriptionPersonalAuthorityV2 } from "@opengeni/contracts";
 import type { Database } from "../database";
 import { subscriptionCoreProvider } from "../subscription-core-providers";
 import {
   listSubscriptionCoreServingConnections,
+  personalAccountsAuthorized,
   subscriptionCoreConnectionAllowlist,
   subscriptionCoreConnectionAllowsModel,
   type SubscriptionCoreServingScope,
@@ -48,6 +50,34 @@ export async function readSubscriptionCoreFunding(
   return serving.some((connection) =>
     subscriptionCoreConnectionAllowsModel(connection, input.productModelId),
   );
+}
+
+/**
+ * Whether the model is served here only by the person's own connection, which
+ * work on this frozen authority may not use. A shared connection that may
+ * serve it answers false in any state: one that is broken, limited or turned
+ * off for now is a passing fault, not a choice that can never work.
+ */
+export async function subscriptionModelNeedsPersonalConnection(
+  db: Database,
+  input: Omit<Scope, "subjectId"> & {
+    subjectId: string;
+    productModelId: string;
+    acceptedPersonalAuthority: SubscriptionPersonalAuthorityV2;
+  },
+): Promise<boolean> {
+  const binding = subscriptionCoreProvider(input.provider);
+  const { accountId, workspaceId, subjectId } = input;
+  if (personalAccountsAuthorized(binding, input.acceptedPersonalAuthority)) return false;
+  const serving = (
+    await listSubscriptionCoreServingConnections(db, binding, {
+      accountId,
+      workspaceId,
+      subjectId,
+      sharedInAnyState: true,
+    })
+  ).filter((connection) => subscriptionCoreConnectionAllowsModel(connection, input.productModelId));
+  return serving.length > 0 && serving.every((connection) => connection.ownership === "personal");
 }
 
 /**

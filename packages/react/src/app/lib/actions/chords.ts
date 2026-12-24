@@ -2,7 +2,9 @@
  * Keyboard chords: matching, platform notation and desktop accelerators.
  *
  * A chord always has ⌘ (Mac) or Ctrl (Windows and Linux) unless it is a
- * navigation chord with ⌥/Alt, so it never fights with typing. Chords match on
+ * navigation chord with ⌥/Alt, so it never fights with typing. The exception is
+ * a typed character ("?"), which counts only where nothing takes typing; see
+ * `takesTyping`. Chords match on
  * `KeyboardEvent.code`, which names the physical key, so they work on every
  * keyboard layout. Punctuation also matches the character typed, because many
  * layouts put it elsewhere: "/" is ⇧7 on Nordic and German keyboards.
@@ -21,6 +23,11 @@ export type Chord = {
   alt?: boolean;
   /** The Control key itself on Mac (⌃). Ignored elsewhere, where `mod` is Ctrl. */
   control?: boolean;
+  /**
+   * This typed character instead of `code` and the modifiers, wherever the
+   * layout puts it: "?" is ⇧/ on US keyboards and ⇧+ on Nordic ones.
+   */
+  character?: string;
   /** Only on this surface (browsers reserve some keys). */
   only?: ActionSurface;
   /** Only on this platform. */
@@ -61,6 +68,10 @@ export function matchesChord(
   platform: ChordPlatform,
 ): boolean {
   if (event.repeat || event.isComposing) return false;
+  if (chord.character) {
+    // Shift and Option are part of typing it on some layouts.
+    return event.key === chord.character && !event.metaKey && !event.ctrlKey;
+  }
   // Windows reports AltGr as Ctrl+Alt, so a Ctrl+Alt chord would take a
   // character someone is typing: AltGr+A is "ą" on Polish keyboards and AltGr+B
   // is "{" on Czech and Hungarian ones. Windows apps cannot tell the two apart
@@ -137,6 +148,7 @@ function keyName(code: string, platform: ChordPlatform | "accelerator"): string 
 
 /** The chord as keycaps, in the platform's own notation: `["⌘", "⇧", "O"]` or `["Ctrl", "Shift", "O"]`. */
 export function chordKeys(chord: Chord, platform: ChordPlatform): string[] {
+  if (chord.character) return [chord.character];
   if (platform === "mac") {
     // Apple's order: Control, Option, Shift, Command.
     return [
@@ -163,6 +175,7 @@ export function chordLabel(chord: Chord, platform: ChordPlatform): string {
 
 /** The `aria-keyshortcuts` value for a chord. */
 export function chordAriaKeys(chord: Chord, platform: ChordPlatform): string {
+  if (chord.character) return chord.character;
   const key = keyName(chord.code, "accelerator");
   const named =
     key === "Up" || key === "Down" || key === "Left" || key === "Right" ? `Arrow${key}` : key;
@@ -197,4 +210,33 @@ export function isTextEntry(target: EventTarget | null): boolean {
     );
   }
   return false;
+}
+
+/** Surfaces that take typed characters without being text fields themselves. */
+const TYPING_SURFACES = [
+  "select",
+  '[contenteditable]:not([contenteditable="false"])',
+  '[role="textbox"]',
+  '[role="combobox"]',
+  // A spreadsheet cell starts editing with the character typed.
+  '[role="grid"]',
+  '[role="application"]',
+  // A remote screen and a terminal send every key to the machine.
+  "[data-opengeni-desktop]",
+  ".xterm",
+  "iframe",
+  "object",
+  "embed",
+].join(",");
+
+/**
+ * True when a typed character belongs to where the key was pressed: a text
+ * field (an empty one too), an editor, a grid, a terminal or a remote screen.
+ * Looks inside shadow roots, whose fields the event's target does not show.
+ */
+export function takesTyping(event: Pick<Event, "composedPath" | "target">): boolean {
+  const path = event.composedPath();
+  return (path.length > 0 ? path : [event.target]).some(
+    (node) => isTextEntry(node) || (node instanceof Element && node.matches(TYPING_SURFACES)),
+  );
 }

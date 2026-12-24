@@ -280,3 +280,56 @@ export function sessionMayAwaitQuiescenceSql(scope: SessionAttemptScope): SQL {
     )
   )`;
 }
+
+/**
+ * `sessionMayAwaitQuiescenceSql` narrowed to sessions that also have a closed,
+ * unquiesced attempt among their quiescence candidates
+ * (`sessionQuiescenceCandidateAttemptIdsSql`), as one query with column
+ * `possible`.
+ *
+ * Combining those two fragments would name the same tables twice. Postgres
+ * expands and plans the row-security policies of every table reference, and
+ * that planning is most of this query's cost, so each row set is read once
+ * here: the writers, the newest attempt, and the closed, unquiesced attempts
+ * among the candidates, tagged with the source that named them. Keep the three
+ * sources in step with the two fragments above.
+ */
+export function sessionMayHaveClosedAttemptAwaitingQuiescenceSql(scope: SessionAttemptScope): SQL {
+  return sql`
+    with writer as (
+      select candidate.id from ${sessionPendingWriterAttemptIdsSql(scope)} as candidate(id)
+    ), newest as (
+      select latest.id, latest.outcome
+      from session_turn_attempts latest
+      where latest.workspace_id = ${scope.workspaceId}
+        and latest.session_id = ${scope.sessionId}
+      order by latest.started_at desc, latest.id desc
+      limit 1
+    ), closed_candidate as (
+      select candidate.source, candidate.outcome
+      from (
+        select writer.id, 'writer' as source, null::text as outcome from writer
+        union all
+        select interruption.attempt_id, 'interruption', null
+        from session_attempt_interruptions interruption
+        where interruption.workspace_id = ${scope.workspaceId}
+          and interruption.session_id = ${scope.sessionId}
+          and interruption.state in ('settled', 'rejected_stale')
+        union all
+        select newest.id, 'newest', newest.outcome::text from newest
+      ) candidate
+      join session_turn_attempts closed_attempt on closed_attempt.id = candidate.id
+      where closed_attempt.workspace_id = ${scope.workspaceId}
+        and closed_attempt.session_id = ${scope.sessionId}
+        and closed_attempt.state = 'closed'
+        and closed_attempt.quiesced_at is null
+    )
+    select exists (select 1 from closed_candidate) and (
+      exists (select 1 from writer)
+      or exists (
+        select 1 from closed_candidate
+        where source = 'interruption'
+          or (source = 'newest' and outcome = 'interrupted_recoverable')
+      )
+    ) as possible`;
+}

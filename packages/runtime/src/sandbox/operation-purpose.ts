@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { SandboxWorkspaceReadNotFoundError } from "@openai/agents/sandbox";
-import { SandboxFilesystemNotFoundError } from "modal";
+import { isModalSdkError } from "../modal-sdk-loader";
 import { isDefinitePathNotFoundError } from "./channel-a/workspace-paths";
 
 /**
@@ -91,16 +91,20 @@ export function isReadOnlyPathProbeMiss(op: string, error: unknown): boolean {
     READ_ONLY_PATH_PROBES.has(op) &&
     (isDefinitePathNotFoundError(error) ||
       error instanceof SandboxWorkspaceReadNotFoundError ||
-      error instanceof SandboxFilesystemNotFoundError)
+      isModalSdkError(error, "SandboxFilesystemNotFoundError"))
   );
 }
+
+const EDIT_OPERATIONS = new Set<string>([
+  "editor.createFile",
+  "editor.updateFile",
+  "editor.deleteFile",
+]);
 
 const CALLER_PATH_OPERATIONS = new Set<string>([
   ...READ_ONLY_PATH_PROBES,
   "writeFile",
-  "editor.createFile",
-  "editor.updateFile",
-  "editor.deleteFile",
+  ...EDIT_OPERATIONS,
 ]);
 
 /** The SDK's typed refusals of a path the caller supplied: it escapes the
@@ -112,14 +116,59 @@ const CALLER_PATH_REJECTION_CODES = new Set<string>([
   "path_resolution_error",
 ]);
 
-/** A path the caller (normally the model) asked for was refused before any
- * provider work: the request was invalid, the provider did not fail. Only
- * caller-addressed file operations qualify; a platform operation such as
- * manifest materialization with a bad path is a real failure. */
-export function isCallerPathRejection(op: string, error: unknown): boolean {
+/** Set on the plain errors an editor throws for the edit itself: by the pinned
+ * SDK patches (the diff applier, the existing-file refusals, Daytona's in-box
+ * file check) and by the connected machine editor. */
+const EDIT_REJECTION_CODES = new Set<string>([
+  "patch_does_not_apply",
+  "file_already_exists",
+  "not_a_regular_file",
+]);
+
+/** SDK adapters that report any 404 or "not found" text as a missing file, so
+ * a vanished sandbox looks the same as a missing edit target. */
+const AMBIGUOUS_READ_MISS_PROVIDERS = new Set<unknown>(["blaxel", "cloudflare"]);
+
+/** The box itself answered that the file to edit does not exist. A failed
+ * process start or socket connection also carries `ENOENT`, but says nothing
+ * about the file. */
+function isEditTargetMissing(error: object): boolean {
+  if (error instanceof SandboxWorkspaceReadNotFoundError) {
+    return !AMBIGUOUS_READ_MISS_PROVIDERS.has(error.details?.provider);
+  }
+  const { name, code, syscall, osNotFound } = error as Record<string, unknown>;
+  return (
+    isModalSdkError(error, "SandboxFilesystemNotFoundError") ||
+    // E2B's file API answer; a stopped sandbox has its own error.
+    name === "FileNotFoundError" ||
+    osNotFound === true ||
+    (code === "ENOENT" && (syscall === "open" || syscall === "unlink"))
+  );
+}
+
+function isEditRejection(op: string, error: object): boolean {
+  if (!EDIT_OPERATIONS.has(op)) return false;
+  const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+  if (typeof code === "string" && EDIT_REJECTION_CODES.has(code)) return true;
+  // The local editor creates with an exclusive open.
+  if (op === "editor.createFile") return code === "EEXIST" && syscall === "open";
+  return isEditTargetMissing(error);
+}
+
+/** The caller (normally the model) asked for something that cannot be done,
+ * and the provider did not fail: a refused path, or an edit whose patch does
+ * not fit the file, whose target file is missing, or that creates a file that
+ * already exists. Only typed or coded answers count, never message text, so a
+ * timeout, a lost connection, a permission error or a vanished sandbox stays a
+ * failure. Only caller-addressed file operations qualify; a platform operation
+ * such as manifest materialization with a bad path is a real failure. */
+export function isCallerRequestRejection(op: string, error: unknown): boolean {
   if (!CALLER_PATH_OPERATIONS.has(op) || !error || typeof error !== "object") return false;
   const code = (error as { code?: unknown }).code;
-  return typeof code === "string" && CALLER_PATH_REJECTION_CODES.has(code);
+  return (
+    (typeof code === "string" && CALLER_PATH_REJECTION_CODES.has(code)) ||
+    isEditRejection(op, error)
+  );
 }
 
 const instrumented = new WeakSet<object>();

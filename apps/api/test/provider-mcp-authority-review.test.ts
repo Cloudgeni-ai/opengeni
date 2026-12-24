@@ -146,6 +146,7 @@ test.each(["undelegated_personal", "unpinned_workspace"] as const)(
         bindings: turn.mcpAccountBindings,
       });
       const resolver = await bindRunCredentialResolver({
+        personWhoLeft: async () => null,
         ...scope,
         db: db.db,
         settings: routes.settings,

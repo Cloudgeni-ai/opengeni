@@ -671,7 +671,7 @@ export abstract class SupervisorState {
     );
   }
 
-  private detachedUnsettled(browserSessionId: string): boolean {
+  protected detachedUnsettled(browserSessionId: string): boolean {
     return (
       this.closed ||
       this.sessions.has(browserSessionId) ||

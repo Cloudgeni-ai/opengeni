@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { RunRawModelStreamEvent, ToolCallError, Usage } from "@openai/agents-core";
@@ -1064,7 +1065,12 @@ function persistAcrossReconciles(snapshots: Array<Array<Record<string, unknown>>
   const persistedByPosition = new Map<number, Record<string, unknown>>();
   let watermark = 0;
   for (const snapshot of snapshots) {
-    const { rows, nextWatermark } = historyRowsToAppend(snapshot, watermark);
+    const { rows, nextWatermark } = historyRowsToAppend(
+      snapshot,
+      watermark,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     for (const row of rows) {
       if (!persistedByPosition.has(row.position)) {
         persistedByPosition.set(row.position, row.item);
@@ -1080,7 +1086,12 @@ describe("turn exact-content boundaries", () => {
 
   test("preserves current history exactly before durable append", () => {
     const item = userMessage(`tool output ${syntheticValue}`);
-    const result = historyRowsToAppend([item], 0);
+    const result = historyRowsToAppend(
+      [item],
+      0,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
 
     expect(result.rows).toEqual([{ position: 0, item }]);
     expect(JSON.stringify(result.rows)).toContain(syntheticValue);
@@ -1088,7 +1099,12 @@ describe("turn exact-content boundaries", () => {
 
   test("preserves provider citations in the structured durable assistant item", () => {
     const cited = citedAssistantMessage();
-    const result = historyRowsToAppend([cited], 0);
+    const result = historyRowsToAppend(
+      [cited],
+      0,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
 
     expect(result.rows).toEqual([{ position: 0, item: cited }]);
     expect(
@@ -1119,7 +1135,12 @@ describe("turn exact-content boundaries", () => {
       },
     };
 
-    const result = historyRowsToAppend([hostedToolCall], 0);
+    const result = historyRowsToAppend(
+      [hostedToolCall],
+      0,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
 
     expect(hostedToolCall).toHaveProperty("output", undefined);
     expect(result.rows).toEqual([
@@ -1691,7 +1712,9 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
       expect(result).not.toBeNull();
       const pair = [entry.callItem, result!] as Array<Record<string, unknown>>;
       expect(ModelItem.array().parse(pair)).toEqual(pair);
-      expect(sanitizeHistoryItemsForModel(pair)).toEqual(pair);
+      expect(
+        sanitizeHistoryItemsForModel(pair, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+      ).toEqual(pair);
     }
 
     expect(
@@ -1733,7 +1756,9 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     });
     const pair = [call, result!] as Array<Record<string, unknown>>;
     expect(ModelItem.array().parse(pair)).toEqual(pair);
-    expect(sanitizeHistoryItemsForModel(pair)).toEqual(pair);
+    expect(sanitizeHistoryItemsForModel(pair, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(
+      pair,
+    );
   });
 
   test("never persists a function_call_result whose function_call was pruned mid-batch", () => {
@@ -1783,12 +1808,22 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     const snapWithDanglingCall = [userMessage("go"), functionCall("call_x")];
     // The SDK prunes the dangling call, so the reconcile persists only the user
     // message and the watermark stays at 1.
-    const first = historyRowsToAppend(snapWithDanglingCall, 0);
+    const first = historyRowsToAppend(
+      snapWithDanglingCall,
+      0,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(first.rows.map((row) => row.item)).toEqual([userMessage("go")]);
     expect(first.nextWatermark).toBe(1);
     // Next reconcile: the result arrived; call and result persist together.
     const snapSettled = [userMessage("go"), functionCall("call_x"), functionResult("call_x")];
-    const second = historyRowsToAppend(snapSettled, first.nextWatermark);
+    const second = historyRowsToAppend(
+      snapSettled,
+      first.nextWatermark,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(second.rows.map((row) => row.item)).toEqual([
       functionCall("call_x"),
       functionResult("call_x"),
@@ -1801,7 +1836,12 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     // (DB row count) can exceed the sanitized history length. Nothing new is
     // appended and the watermark does not move backward or rewrite rows.
     const sanitizedShorter = [userMessage("hi")];
-    const result = historyRowsToAppend(sanitizedShorter, 5);
+    const result = historyRowsToAppend(
+      sanitizedShorter,
+      5,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(result.rows).toEqual([]);
     expect(result.nextWatermark).toBe(5);
   });
@@ -1824,6 +1864,7 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
       sanitized,
       /* persistedHistoryCount */ 2,
       /* nextPosition */ 10,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     );
     expect(result.rows.map((row) => row.position)).toEqual([10, 11, 12]);
     expect(result.rows.map((row) => row.item)).toEqual([
@@ -1841,7 +1882,12 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     // When callers omit nextPosition (the common, never-compacted path) the
     // absolute position equals the slice index, exactly as before this change.
     const sanitized = [userMessage("a"), userMessage("b"), userMessage("c")];
-    const result = historyRowsToAppend(sanitized, 1);
+    const result = historyRowsToAppend(
+      sanitized,
+      1,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(result.rows.map((row) => row.position)).toEqual([1, 2]);
     expect(result.nextPosition).toBe(3);
   });
@@ -1867,6 +1913,7 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
       [durableMachineBatch, attemptLocalNotice, assistant],
       /* persistedHistoryCount */ 1,
       /* nextPosition */ 1,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     );
 
     expect(result.rows).toEqual([{ position: 1, item: assistant }]);
@@ -1880,7 +1927,7 @@ describe("reconcile seed watermark (issue-61 skew: raw vs sanitized active count
   // SANITIZED active length (what prepareRunInput actually puts into
   // state.history), NOT the raw active-row count.
   const sanitizedSeed = (activeRows: Array<Record<string, unknown>>) =>
-    sanitizeHistoryItemsForModel(activeRows).length;
+    sanitizeHistoryItemsForModel(activeRows, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS).length;
 
   test("a K-orphan legacy active history seeds K-too-high under the raw count and strands a new item", () => {
     // A legacy-corrupted session: its stored ACTIVE rows carry K=1 orphaned
@@ -1911,12 +1958,22 @@ describe("reconcile seed watermark (issue-61 skew: raw vs sanitized active count
     // OLD behavior (raw seed = 3): the slice starts 1 item too late and skips the
     // genuinely-new "new trigger" item; worse, on a multi-step turn it can skip a
     // function_call while later persisting its function_call_result alone.
-    const old = historyRowsToAppend(stateHistory, rawActiveCount);
+    const old = historyRowsToAppend(
+      stateHistory,
+      rawActiveCount,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(old.rows.map((row) => row.item)).not.toContainEqual(userMessage("new trigger"));
 
     // FIXED behavior (sanitized seed = 2): the slice starts exactly at the first
     // genuinely-new item; every new item is persisted and no result is stranded.
-    const fixed = historyRowsToAppend(stateHistory, seed);
+    const fixed = historyRowsToAppend(
+      stateHistory,
+      seed,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(fixed.rows.map((row) => row.item)).toEqual([
       userMessage("new trigger"),
       functionCall("call_new"),
@@ -1949,10 +2006,20 @@ describe("reconcile seed watermark (issue-61 skew: raw vs sanitized active count
     // dropped as dangling; but had the call sat below the slice boundary in a
     // longer history its result would persist alone. Assert the FIXED seed never
     // produces that skip.
-    const oldRows = historyRowsToAppend(stateHistory, rawActiveCount);
+    const oldRows = historyRowsToAppend(
+      stateHistory,
+      rawActiveCount,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(oldRows.rows).toEqual([]); // raw seed >= sanitized length: nothing new captured, the real new pair is lost
 
-    const fixedRows = historyRowsToAppend(stateHistory, seed);
+    const fixedRows = historyRowsToAppend(
+      stateHistory,
+      seed,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     const persisted = fixedRows.rows.map((row) => row.item);
     const callIds = new Set(
       persisted.filter((item) => item.type === "function_call").map((item) => item.callId),

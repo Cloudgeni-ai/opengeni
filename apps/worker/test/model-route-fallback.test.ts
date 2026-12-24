@@ -264,7 +264,10 @@ type PublishedEvent = { type: string; payload: Record<string, unknown> };
 async function runFallbackAttempt(input: {
   settings?: Settings;
   store?: ModelRouteExhaustionStore;
-  script: (options: RunStreamOptions) => AsyncGenerator<unknown>;
+  script: (
+    options: RunStreamOptions,
+    published: readonly PublishedEvent[],
+  ) => AsyncGenerator<unknown>;
   title?: boolean;
 }) {
   const settings = input.settings ?? organizationSettings();
@@ -344,7 +347,7 @@ async function runFallbackAttempt(input: {
             error: null,
             toStream: () => ({
               async *[Symbol.asyncIterator]() {
-                yield* input.script(options);
+                yield* input.script(options, published);
                 throw stopped;
               },
             }),
@@ -487,6 +490,23 @@ describe("usage under a route fallback", () => {
 });
 
 describe("model request events under a route fallback", () => {
+  test("a request's start is published when it leaves, not with its first output", async () => {
+    const started = (events: readonly PublishedEvent[]) =>
+      events.filter(({ payload }) => payload.phase === "started").length;
+    const seen: number[] = [];
+    await runFallbackAttempt({
+      script: async function* (options, published) {
+        const { routes } = options.modelRouteFallback as TurnModelRouteFallback["fallback"];
+        await options.onModelTransportStarted?.();
+        seen.push(started(published));
+        await sendOn(options, routes[0]);
+        seen.push(started(published));
+        yield new RunRawModelStreamEvent({ type: "output_text_delta", delta: "Hi" } as never);
+      },
+    });
+    expect(seen).toEqual([0, 2]);
+  });
+
   test("each request event names the route the request was sent on, as its usage does", async () => {
     const { published } = await runFallbackAttempt({
       script: async function* (options) {

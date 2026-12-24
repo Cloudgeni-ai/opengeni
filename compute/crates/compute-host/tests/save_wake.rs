@@ -171,6 +171,7 @@ async fn restart_with<S: Store>(
         guest_ports: Vec::new(),
         restore_notice_port: None,
         guest_checks: compute_host::GuestChecks::DEFAULT,
+        command_asks: compute_host::CommandAsks::DEFAULT,
         first_uid,
         network: None,
         busy: None,
