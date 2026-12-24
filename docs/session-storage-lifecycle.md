@@ -329,6 +329,38 @@ backlog is drained, for example with `pg_repack`, which rewrites online and
 needs free disk roughly equal to the compacted table size. `VACUUM FULL` also
 works but holds an exclusive lock for the duration.
 
+## Model history stored once
+
+`session_history_items` keeps each model history item twice: `item_ordered`
+(json, the exact bytes the model is sent, keys in their original order) and
+`item`, a jsonb mirror that the `a_sync_ordered_model_history` trigger keeps
+equal to `item_ordered::jsonb`. The mirror holds nothing of its own. It is
+about 40% of the table and grows by about as many bytes a day as
+`item_ordered`.
+
+It goes away in three steps, each in its own release:
+
+1. **Every reader uses `item_ordered`** (migration 2207). Drizzle's
+   `sessionHistoryItems.item` already maps to `item_ordered`. Raw SQL that needs
+   jsonb decodes `item_ordered::jsonb` once per row in a
+   `LATERAL (SELECT … OFFSET 0)`, or uses json operators where they give the same
+   as jsonb (top-level `->>`, including the last of duplicate keys). Writes are
+   unchanged, so the way back is an ordinary rollback: the mirror is complete and
+   the previous release's readers find it as before.
+2. **Nothing writes the mirror.** `item` becomes nullable and the trigger clears
+   it. A release without step 1 can't read a row written after this, so this step
+   waits until no such release is running and can't be rolled back past step 1.
+   Until step 3, the way back past step 1 is to fill the mirror again from
+   `item_ordered`, which holds everything.
+3. **The column is dropped.** Existing rows keep their mirror bytes on disk until
+   the table is rewritten (see "Returning disk space" above).
+
+A new reader must not use `item`.
+`session-history-mirror-independence-postgres.test.ts` reads a chat's history in
+every mode and forks it, clears the mirror and requires the same result, and it
+fails when a routine, view, policy, index or constraint in the database reads
+the mirror.
+
 ## Idle-session archive
 
 On by default. Turn it off per deployment to keep every session in PostgreSQL:
