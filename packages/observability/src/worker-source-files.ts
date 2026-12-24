@@ -117,6 +117,7 @@ export const WORKER_SOURCE_FILES = [
   "apps/worker/src/activities/agent-turn/recovery-warning.ts",
   "apps/worker/src/activities/agent-turn/refresh-credentials.ts",
   "apps/worker/src/activities/agent-turn/replaced-run-wait-notice.ts",
+  "apps/worker/src/activities/agent-turn/replaced-sandbox-run-files.ts",
   "apps/worker/src/activities/agent-turn/repository-attach-approval.ts",
   "apps/worker/src/activities/agent-turn/repository-skill-reader.ts",
   "apps/worker/src/activities/agent-turn/run-credentials.ts",

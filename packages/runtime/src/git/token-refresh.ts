@@ -22,18 +22,25 @@ import {
 } from "./provisioning-guard";
 import { gitCredentialTokenWriterCommandLines } from "./token-writer";
 
+/** Tokens, the reasons written instead of them, and halves of an interrupted write. */
+const REMOVE_CHAT_TOKENS_LINE =
+  'rm -f -- "$OPENGENI_GIT_SESSION_DIR"/*-token "$OPENGENI_GIT_SESSION_DIR"/*-token-missing "$OPENGENI_GIT_SESSION_DIR"/*-token.tmp.*';
+
 export function gitCredentialBindingTokenRefreshCommand(
   bindings: GitCredentialBindingSeed[],
   stagedSeeds: StagedGitCredentialBindingSeed[] = [],
   options: {
     /** The chat whose tokens these are (gitSessionKey); renews into its directory. */
     gitSessionKey?: string;
+    /** First remove every token the chat's directory holds (needs `gitSessionKey`). */
+    replaceChatTokens?: boolean;
   } = {},
 ): string {
   const seedPrefix = gitCredentialBindingSeedExportPrefix(bindings);
-  if (!seedPrefix && stagedSeeds.length === 0 && !bindings.some((binding) => binding.unavailable)) {
-    return "";
-  }
+  const writes =
+    seedPrefix !== "" || stagedSeeds.length > 0 || bindings.some((binding) => binding.unavailable);
+  const replaces = options.replaceChatTokens === true && options.gitSessionKey !== undefined;
+  if (!writes && !replaces) return "";
   return [
     "set +x",
     seedPrefix,
@@ -42,7 +49,8 @@ export function gitCredentialBindingTokenRefreshCommand(
     'export HOME="${HOME:-/workspace}"',
     ...platformGitCredentialSetupLines(),
     ...(options.gitSessionKey ? [gitSessionDirectoryExport(options.gitSessionKey)] : []),
-    ...gitCredentialTokenWriterCommandLines(bindings, stagedSeeds),
+    ...(replaces ? [REMOVE_CHAT_TOKENS_LINE] : []),
+    ...(writes ? gitCredentialTokenWriterCommandLines(bindings, stagedSeeds) : []),
   ].join("\n");
 }
 
@@ -54,12 +62,15 @@ export async function refreshGitCredentialBindingTokenFiles(
     commandRunner?: SandboxLifecycleCommandRunner;
     /** The chat whose tokens these are (gitSessionKey). */
     gitSessionKey?: string;
+    /** First remove every token the chat's directory holds (needs `gitSessionKey`). */
+    replaceChatTokens?: boolean;
   } = {},
 ): Promise<void> {
   const { editor, staged } = await stageGitHttpBrokerBindingSeeds(session, bindings, options.runAs);
   try {
     const command = gitCredentialBindingTokenRefreshCommand(bindings, staged, {
       ...(options.gitSessionKey ? { gitSessionKey: options.gitSessionKey } : {}),
+      ...(options.replaceChatTokens ? { replaceChatTokens: true } : {}),
     });
     if (!command) return;
     const args = {
