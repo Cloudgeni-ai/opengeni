@@ -264,21 +264,23 @@ describe("Bitwarden adapter beyond the contract", () => {
     expect(after!.contentVersion).not.toBe(before!.contentVersion);
   });
 
-  test("values are read live on every call, never cached", async () => {
+  test("a value is read again after a mirror check, however recent the last read", async () => {
     const fake = await FakeBitwarden.create();
     const id = fake.addCipher(fake.login("Rotating", { password: "first" }));
     const { provider } = await connect(fake);
     const ctx = context();
     const item = itemNamed(await provider.listItems(ctx, PERSONAL_VAULT_ID), "Rotating");
-    const read = async () =>
+    const read = async (cacheEpoch: string) =>
       (
-        await provider.readFields(ctx, PERSONAL_VAULT_ID, item.externalItemId, ["login.password"])
+        await provider.readFields({ ...ctx, cacheEpoch }, PERSONAL_VAULT_ID, item.externalItemId, [
+          "login.password",
+        ])
       )[0]!.material;
-    expect(await read()).toEqual({ type: "text", value: "first" });
+    expect(await read("1")).toEqual({ type: "text", value: "first" });
     fake.touch(id, (cipher) => {
       cipher.login.password = encryptString("second", fake.userKey);
     });
-    expect(await read()).toEqual({ type: "text", value: "second" });
+    expect(await read("2")).toEqual({ type: "text", value: "second" });
   });
 
   test("a hide-passwords collection allows the username but not the password", async () => {

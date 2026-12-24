@@ -453,9 +453,11 @@ turned off runs without the profile and without a note. An entry waiting for
 the person's approval is asked for once per attempt; approving it with "Allow once" covers one command, so use a
 longer approval for an item every command needs. Notes never show values.
 Entries resolve only after the command's own references resolved. Entries from
-connected vaults (1Password and similar) are read per command and count toward
-the per-attempt provider read limit, so prefer Opengeni vaults for profile
-items that every command uses.
+Bitwarden and Vaultwarden are as good as hosted ones for this: an item is asked
+for at most every 30 seconds however many commands use it. Other password
+managers are read at least once a minute while commands run, and those requests
+count toward the turn's limit of 50 provider requests, so prefer an Opengeni or
+Bitwarden vault for profile items that every command uses.
 
 **Git helper.** With `gitHelper: true` and `GH_TOKEN` set by the profile,
 each command also gets per-command git configuration through

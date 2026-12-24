@@ -304,7 +304,14 @@ export class BitwardenHttp {
     const parsed = record(safeJson(response.body));
     if (response.status === 400 || response.status === 401) {
       const error = typeof parsed?.error === "string" ? parsed.error : "";
-      if (error === "invalid_client" || error === "invalid_grant" || response.status === 401) {
+      const message = typeof parsed?.message === "string" ? parsed.message : "";
+      if (
+        error === "invalid_client" ||
+        error === "invalid_grant" ||
+        response.status === 401 ||
+        // Vaultwarden leaves `error` empty and says it only in words.
+        /\bclient_(?:id|secret)\b|\buser has been disabled\b/i.test(message)
+      ) {
         throw new VaultProviderError(
           "provider_auth_invalid",
           "Bitwarden rejected the API key. Check the client ID and secret under Settings, Security, Keys, View API key.",

@@ -190,8 +190,15 @@ the way the official apps do and decrypts items itself:
   in Opengeni (or signed in as the connected account), or remove it from the
   collections shared with that account. Opengeni cannot see, and does not
   guess, what other accounts archived.
-- **Changes made elsewhere.** Values are read live, so a changed password is
-  used on the next call. Names and fields follow the
+- **Changes made elsewhere.** A password changed, moved or withdrawn in
+  Bitwarden takes effect within 30 seconds: until then the item's encrypted
+  answer may be reused from memory, so a chat with thousands of commands asks
+  for it at most every 30 seconds. A change made through Opengeni takes effect
+  on the next call, and so does losing access to the vault or the connection
+  in Opengeni, which is checked on every use. Rotating the API key alone does
+  not end a sign-in the server has already granted (up to two hours on
+  Vaultwarden); disconnect the vault in Opengeni to stop it at once, or
+  also sign out all sessions in Bitwarden to stop it within 30 seconds. Names and fields follow the
   [freshness rules](#freshness-three-different-things): a cheap revision check
   refreshes them when browsing or searching after ten minutes, after two
   minutes when a reference finds nothing, and at once on Refresh.
@@ -232,8 +239,8 @@ Not supported yet, and why:
   collections covers unattended agents today.
 - **Push updates** from the server's notification hub would show changes made
   elsewhere within seconds instead of minutes. They need a long-lived socket
-  per connection; values are already read live, so only names and new items
-  wait for the next refresh.
+  per connection; values are at most 30 seconds old, so only names and new
+  items wait for the next refresh.
 - **Bitwarden cloud attachments** go to the blob storage address the server
   hands out, as the official clients do; self-hosted servers and Vaultwarden
   take the upload themselves.

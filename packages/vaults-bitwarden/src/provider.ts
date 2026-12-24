@@ -27,6 +27,15 @@ import {
   type BitwardenServerConfig,
 } from "./client";
 import {
+  BITWARDEN_ITEM_REUSE_MS,
+  BITWARDEN_SNAPSHOT_REUSE_MS,
+  accountResponses,
+  clearAccountResponses,
+  untilAborted,
+  type CachedItem,
+  type CachedVault,
+} from "./cache";
+import {
   BitwardenCryptoError,
   decryptAttachment,
   decryptBytes,
@@ -85,6 +94,13 @@ export const BITWARDEN_OPERATIONS: VaultProviderOperations = {
   createVault: false,
   restoreFieldHistory: false,
 };
+
+/**
+ * How old a downloaded vault may be when a caller asks to check again: long
+ * enough that refreshing several linked vaults together downloads it once.
+ * The account's change time is still checked for each of them.
+ */
+const BITWARDEN_FORCED_REUSE_MS = 5_000;
 
 /** The account's own items ("My vault"); every other vault id is a collection id. */
 export const PERSONAL_VAULT_ID = "personal";
@@ -179,8 +195,9 @@ function tokenKey(endpoints: BitwardenEndpoints, apiKey: BitwardenApiKey): strin
     .digest("hex");
 }
 
-/** Forgets every cached token (tests). */
+/** Forgets every cached token and server answer (tests). */
 export function resetBitwardenTokens(): void {
+  clearAccountResponses();
   tokens.clear();
   settled.clear();
 }
@@ -474,14 +491,59 @@ export function createBitwardenVaultProvider(
   }
   if (!userKey.macKey) throw staleKey();
 
-  // One vault snapshot and one profile per attempt, never across attempts:
-  // values are always read live, and only encrypted data is held, briefly.
+  // One listing works on one vault snapshot. What the server answered is
+  // shared by every provider of the same connection and person in this
+  // process (cache.ts): a provider is made for each use of a secret.
   const snapshots = new WeakMap<ProviderCallBudget, Map<string, Promise<VaultSnapshot>>>();
   const profiles = new WeakMap<ProviderCallBudget, Promise<AccountKeys>>();
   const configs = new WeakMap<ProviderCallBudget, Promise<BitwardenServerConfig>>();
 
-  /** One authenticated request; a token the server no longer accepts is replaced once. */
+  /** What this connection's server answered lately, for exactly this person and workspace. */
+  const responses = (ctx: VaultProviderContext) =>
+    accountResponses(
+      [
+        endpoints.apiUrl,
+        endpoints.identityUrl,
+        apiKey.clientId,
+        apiKey.clientSecret,
+        credentials.userKey,
+        ctx.connectionId,
+        ctx.authority?.accountId ?? null,
+        ctx.authority?.workspaceId ?? null,
+        ctx.authority?.connectionWorkspaceId ?? null,
+        ctx.authority?.subjectId ?? null,
+      ],
+      http.clock(),
+    );
+
+  /** A request other callers wait for too: one caller giving up must not end it. */
+  function sharedContext(ctx: VaultProviderContext): VaultProviderContext {
+    const { signal: _signal, ...shared } = ctx;
+    return shared;
+  }
+
+  /** One authenticated request. Signed out or refused: nothing read before is used again. */
   async function request(
+    ...input: Parameters<typeof send>
+  ): Promise<{ status: number; json: unknown }> {
+    try {
+      return await send(...input);
+    } catch (error) {
+      if (
+        error instanceof VaultProviderError &&
+        (error.code === "provider_auth_expired" || error.code === "provider_auth_invalid")
+      ) {
+        const cache = responses(input[0]);
+        cache.items.clear();
+        cache.vault = null;
+        cache.profile = null;
+      }
+      throw error;
+    }
+  }
+
+  /** A token the server no longer accepts is replaced once. */
+  async function send(
     ctx: VaultProviderContext,
     method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
@@ -531,8 +593,31 @@ export function createBitwardenVaultProvider(
   function account(ctx: VaultProviderContext): Promise<AccountKeys> {
     let pending = ctx.forceRefresh ? undefined : profiles.get(ctx.budget);
     if (!pending) {
-      pending = requestJson(ctx, "GET", "/accounts/profile", undefined, "reading the account").then(
-        (profile) => accountKeys(profile, userKey),
+      const cache = responses(ctx);
+      let entry = cache.profile;
+      if (
+        ctx.forceRefresh ||
+        !entry ||
+        http.clock() - entry.startedAt >= BITWARDEN_SNAPSHOT_REUSE_MS
+      ) {
+        const next = {
+          startedAt: http.clock(),
+          json: requestJson(
+            sharedContext(ctx),
+            "GET",
+            "/accounts/profile",
+            undefined,
+            "reading the account",
+          ),
+        };
+        entry = next;
+        cache.profile = next;
+        next.json.catch(() => {
+          if (cache.profile === next) cache.profile = null;
+        });
+      }
+      pending = untilAborted(entry.json, ctx.signal).then((profile) =>
+        accountKeys(profile, userKey),
       );
       profiles.set(ctx.budget, pending);
       pending.catch(() => {
@@ -540,6 +625,64 @@ export function createBitwardenVaultProvider(
       });
     }
     return pending;
+  }
+
+  /** The account's change time, or null when this server does not tell it. */
+  async function accountRevision(ctx: VaultProviderContext): Promise<number | null> {
+    try {
+      const { json: value } = await request(
+        ctx,
+        "GET",
+        "/accounts/revision-date",
+        undefined,
+        "checking for changes",
+      );
+      return typeof value === "number" && Number.isFinite(value) ? value : null;
+    } catch (error) {
+      if (error instanceof VaultProviderError && error.code === "provider_not_found") return null;
+      throw error;
+    }
+  }
+
+  /**
+   * The encrypted vault, downloaded once and reused while the account's
+   * change time stands. The change time is read before the download, so a
+   * change made meanwhile downloads it again.
+   */
+  async function vaultResponse(ctx: VaultProviderContext): Promise<Json> {
+    const cache = responses(ctx);
+    const calledAt = http.clock();
+    const reuseMs = ctx.forceRefresh ? BITWARDEN_FORCED_REUSE_MS : BITWARDEN_SNAPSHOT_REUSE_MS;
+    const entry = cache.vault;
+    if (entry && calledAt - entry.startedAt < reuseMs) {
+      const answer = await untilAborted(entry.answer, ctx.signal);
+      const revision = answer.revision === null ? null : await accountRevision(ctx);
+      if (revision !== null && revision === answer.revision) return answer.sync;
+      // Another caller may have seen the change first and be downloading already.
+      if (cache.vault !== entry && cache.vault && cache.vault.startedAt >= calledAt) {
+        return (await untilAborted(cache.vault.answer, ctx.signal)).sync;
+      }
+    }
+    const shared = sharedContext(ctx);
+    const next: CachedVault = {
+      startedAt: http.clock(),
+      answer: accountRevision(shared).then(async (revision) => ({
+        revision,
+        sync: await requestJson(
+          shared,
+          "GET",
+          "/sync?excludeDomains=true",
+          undefined,
+          "reading the vault",
+          { maxBytes: BITWARDEN_MAX_RESPONSE_BYTES },
+        ),
+      })),
+    };
+    cache.vault = next;
+    next.answer.catch(() => {
+      if (cache.vault === next) cache.vault = null;
+    });
+    return (await untilAborted(next.answer, ctx.signal)).sync;
   }
 
   function snapshot(ctx: VaultProviderContext): Promise<VaultSnapshot> {
@@ -551,17 +694,7 @@ export function createBitwardenVaultProvider(
     const epoch = ctx.cacheEpoch ?? "";
     let pending = ctx.forceRefresh ? undefined : byEpoch.get(epoch);
     if (!pending) {
-      ctx.budget.take("list");
-      pending = requestJson(
-        ctx,
-        "GET",
-        "/sync?excludeDomains=true",
-        undefined,
-        "reading the vault",
-        {
-          maxBytes: BITWARDEN_MAX_RESPONSE_BYTES,
-        },
-      ).then((sync) => {
+      pending = vaultResponse(ctx).then((sync) => {
         const profile = json(sync.profile);
         if (!profile)
           throw new VaultProviderError("provider_unavailable", "Bitwarden returned no account");
@@ -578,8 +711,12 @@ export function createBitwardenVaultProvider(
     return pending;
   }
 
+  /** After a write: nothing read before it is reused, here or by another provider. */
   function forget(ctx: VaultProviderContext) {
     snapshots.delete(ctx.budget);
+    const cache = responses(ctx);
+    cache.vault = null;
+    cache.items.clear();
   }
 
   function serverConfig(ctx: VaultProviderContext): Promise<BitwardenServerConfig> {
@@ -647,6 +784,48 @@ export function createBitwardenVaultProvider(
     if (!inVault(cipher, vault))
       throw new VaultProviderError("provider_not_found", "No such item in this Bitwarden vault");
     return cipher;
+  }
+
+  /**
+   * The item for reading its values: the server's answer is reused for
+   * `BITWARDEN_ITEM_REUSE_MS`, then the item is asked for again. It is still
+   * encrypted; every use decrypts it with the key loaded for that use.
+   */
+  async function itemForRead(
+    ctx: VaultProviderContext,
+    vault: string,
+    itemId: string,
+    fresh: boolean,
+  ): Promise<{ item: CachedItem; cipher: Json; reused: boolean }> {
+    const cache = responses(ctx);
+    const key = `${vault}|${assertUuid(itemId, "item")}`;
+    const epoch = ctx.cacheEpoch ?? null;
+    const now = http.clock();
+    const current = cache.items.get(key);
+    if (
+      current &&
+      !fresh &&
+      !ctx.forceRefresh &&
+      current.epoch === epoch &&
+      now - current.startedAt < BITWARDEN_ITEM_REUSE_MS
+    ) {
+      return {
+        item: current,
+        cipher: await untilAborted(current.cipher, ctx.signal),
+        reused: true,
+      };
+    }
+    const item: CachedItem = {
+      startedAt: now,
+      epoch,
+      cipher: liveCipher(sharedContext(ctx), vault, itemId),
+      files: new Map(),
+    };
+    cache.items.set(key, item);
+    item.cipher.catch(() => {
+      if (cache.items.get(key) === item) cache.items.delete(key);
+    });
+    return { item, cipher: await untilAborted(item.cipher, ctx.signal), reused: false };
   }
 
   /**
@@ -767,7 +946,11 @@ export function createBitwardenVaultProvider(
 
   async function keyFor(ctx: VaultProviderContext, cipher: Json): Promise<SymmetricKey> {
     if (!cipher.organizationId) return userKey;
-    return ownerKey(await account(ctx), cipher);
+    const keys = await account(ctx);
+    // The person may have been confirmed since the account was read.
+    return keys.orgKeys.has(lower(cipher.organizationId) ?? "")
+      ? ownerKey(keys, cipher)
+      : ownerKey(await account({ ...ctx, forceRefresh: true }), cipher);
   }
 
   function material(name: string, kind: MappedField["kind"], value: string): SecretMaterial {
@@ -782,14 +965,14 @@ export function createBitwardenVaultProvider(
     }
   }
 
-  async function readAttachment(
+  /** An attachment's description and body as the server stores them, encrypted. */
+  async function downloadAttachment(
     ctx: VaultProviderContext,
     cipher: Json,
-    key: SymmetricKey,
     field: MappedField,
-  ): Promise<Uint8Array> {
-    if (field.source.type !== "attachment") throw new Error("not an attachment");
-    const attachmentId = String(field.source.attachment.id);
+    attachmentId: string,
+    attachmentSize: unknown,
+  ): Promise<{ key: string | null; body: Uint8Array }> {
     const info = await requestJson(
       ctx,
       "GET",
@@ -798,7 +981,7 @@ export function createBitwardenVaultProvider(
       "reading the attachment",
     );
     const limit = VAULT_LIMITS.fileValueMaxBytes;
-    const size = Number(info.size ?? field.source.attachment.size);
+    const size = Number(info.size ?? attachmentSize);
     if (!Number.isFinite(size) || size > limit) {
       throw new VaultProviderError(
         "provider_unavailable",
@@ -811,16 +994,41 @@ export function createBitwardenVaultProvider(
         "Bitwarden returned no download address",
       );
     }
-    const holder = itemKey(cipher, key);
-    const attachmentKey =
-      typeof info.key === "string" && info.key
-        ? symmetricKeyFromBytes(decryptBytes(info.key, holder))
-        : holder;
     const url = new URL(info.url, `${endpoints.serverUrl}/`).toString();
     // Type byte, IV, MAC and up to one block of padding.
     const body = await http.download(url, limit + 1 + 16 + 32 + 16, ctx.signal);
+    return { key: typeof info.key === "string" && info.key ? info.key : null, body };
+  }
+
+  async function readAttachment(
+    ctx: VaultProviderContext,
+    item: CachedItem,
+    cipher: Json,
+    key: SymmetricKey,
+    field: MappedField,
+  ): Promise<Uint8Array> {
+    if (field.source.type !== "attachment") throw new Error("not an attachment");
+    const attachmentId = String(field.source.attachment.id);
+    let file = item.files.get(attachmentId);
+    if (!file) {
+      const next = downloadAttachment(
+        sharedContext(ctx),
+        cipher,
+        field,
+        attachmentId,
+        field.source.attachment.size,
+      );
+      file = next;
+      item.files.set(attachmentId, next);
+      next.catch(() => {
+        if (item.files.get(attachmentId) === next) item.files.delete(attachmentId);
+      });
+    }
+    const { key: wrapped, body } = await untilAborted(file, ctx.signal);
+    const holder = itemKey(cipher, key);
+    const attachmentKey = wrapped ? symmetricKeyFromBytes(decryptBytes(wrapped, holder)) : holder;
     const plain = decryptAttachment(body, attachmentKey);
-    if (plain.byteLength > limit) {
+    if (plain.byteLength > VAULT_LIMITS.fileValueMaxBytes) {
       throw new VaultProviderError(
         "provider_unavailable",
         `"${field.name}" is larger than can be read from Bitwarden`,
@@ -862,7 +1070,6 @@ export function createBitwardenVaultProvider(
     },
 
     async validate(ctx) {
-      ctx.budget.take("list");
       const keys = await account({ ...ctx, forceRefresh: true });
       return { accountName: keys.email, accountId: keys.userId };
     },
@@ -972,15 +1179,21 @@ export function createBitwardenVaultProvider(
       externalFieldIds,
     ): Promise<ProviderFieldValue[]> {
       const vault = vaultOf(externalVaultId);
-      ctx.budget.take("read");
-      const cipher = await liveCipher(ctx, vault, externalItemId);
-      const key = await keyFor(ctx, cipher);
-      let fields: MappedField[];
-      try {
-        fields = mapCipher(cipher, key).fields;
-      } catch (error) {
-        cryptoFailure(error, "This Bitwarden item");
-      }
+      const open = async (fresh: boolean) => {
+        const { item, cipher, reused } = await itemForRead(ctx, vault, externalItemId, fresh);
+        const key = await keyFor(ctx, cipher);
+        try {
+          return { item, cipher, reused, key, fields: mapCipher(cipher, key).fields };
+        } catch (error) {
+          cryptoFailure(error, "This Bitwarden item");
+        }
+      };
+      const has = (fields: readonly MappedField[]) =>
+        externalFieldIds.every((id) => fields.some((field) => field.id === id));
+      let opened = await open(false);
+      // A field that is not in the reused answer may have been added since.
+      if (opened.reused && !has(opened.fields)) opened = await open(true);
+      const { item, cipher, key, fields } = opened;
       const values: ProviderFieldValue[] = [];
       for (const externalFieldId of externalFieldIds) {
         const field = fields.find((candidate) => candidate.id === externalFieldId);
@@ -1002,7 +1215,7 @@ export function createBitwardenVaultProvider(
             externalFieldId,
             material:
               field.kind === "file"
-                ? { type: "bytes", value: await readAttachment(ctx, cipher, key, field) }
+                ? { type: "bytes", value: await readAttachment(ctx, item, cipher, key, field) }
                 : material(field.name, field.kind, fieldValue(cipher, key, field)),
           });
         } catch (error) {
@@ -1014,7 +1227,6 @@ export function createBitwardenVaultProvider(
 
     async readPasskeys(ctx, externalVaultId, externalItemId) {
       const vault = vaultOf(externalVaultId);
-      ctx.budget.take("read");
       const cipher = await liveCipher(ctx, vault, externalItemId);
       // A hide-passwords collection lets the account use the item, not see its secrets.
       if (cipher.viewPassword === false) {
@@ -1032,7 +1244,6 @@ export function createBitwardenVaultProvider(
 
     async updatePasskeySignCount(ctx, externalVaultId, externalItemId, update) {
       const vault = vaultOf(externalVaultId);
-      ctx.budget.take("write");
       const cipher = await liveCipher(ctx, vault, externalItemId);
       if (cipher.edit === false || cipher.viewPassword === false) {
         throw new VaultProviderError(
@@ -1067,7 +1278,6 @@ export function createBitwardenVaultProvider(
 
     async writeItem(ctx, externalVaultId, item): Promise<ProviderItemMeta> {
       const vault = vaultOf(externalVaultId);
-      ctx.budget.take("write");
       let saved: Json;
       let files: { add: Array<{ name: string; bytes: Uint8Array }>; remove: string[] };
       let ownerKeyValue: SymmetricKey;
@@ -1179,7 +1389,6 @@ export function createBitwardenVaultProvider(
 
     async archiveItem(ctx, externalVaultId, externalItemId) {
       const vault = vaultOf(externalVaultId);
-      ctx.budget.take("write");
       const cipher = await liveCipher(ctx, vault, externalItemId);
       if (await archiveAvailable(ctx)) {
         // Bitwarden's Archive is per person: this hides the item for the
