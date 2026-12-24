@@ -2769,7 +2769,7 @@ describe("a worker that can't start", () => {
     ],
     [
       "database_claim_rejected",
-      "Opengeni refused its message. The worker's chat says more, and a person can try again there.",
+      "the server refused its message. The worker's chat says more, and a person can try again there.",
     ],
   ] as const)("%s: its waiting parent is told once, and wakes", async (reason, why) => {
     const grant = await workspace();
