@@ -6,11 +6,11 @@ const realDb = await import("@opengeni/db");
 // process keep writing real history.
 const realDbFns = {
   appendSessionHistoryItems: realDb.appendSessionHistoryItems,
-  appendSessionHistoryItemsInTransaction: realDb.appendSessionHistoryItemsInTransaction,
+  keepSessionHistoryItemsInTransaction: realDb.keepSessionHistoryItemsInTransaction,
   upsertSandboxSessionEnvelope: realDb.upsertSandboxSessionEnvelope,
 };
 const fakeDb = {};
-const fakeTx = { transaction: async (work: (tx: unknown) => Promise<unknown>) => work(fakeTx) };
+const fakeTx = {};
 const appendInTransaction = mock(async (_input: { items: Array<{ position: number }> }) => ({
   jsonBytes: 10,
   rows: 1,
@@ -20,14 +20,15 @@ const appendInTransaction = mock(async (_input: { items: Array<{ position: numbe
 const append = mock(async (_db: unknown, _input: { items: Array<{ position: number }> }) => true);
 mock.module("@opengeni/db", () => ({
   ...realDb,
-  appendSessionHistoryItemsInTransaction: (
-    tx: Parameters<typeof realDbFns.appendSessionHistoryItemsInTransaction>[0],
-    input: Parameters<typeof realDbFns.appendSessionHistoryItemsInTransaction>[1],
-    fence: Parameters<typeof realDbFns.appendSessionHistoryItemsInTransaction>[2],
-  ) =>
-    tx === fakeTx
-      ? appendInTransaction(input)
-      : realDbFns.appendSessionHistoryItemsInTransaction(tx, input, fence),
+  keepSessionHistoryItemsInTransaction: async (
+    ...args: Parameters<typeof realDbFns.keepSessionHistoryItemsInTransaction>
+  ) => {
+    const [tx, input] = args;
+    if (tx !== fakeTx) return await realDbFns.keepSessionHistoryItemsInTransaction(...args);
+    const added = appendInTransaction(input);
+    added.catch(() => undefined);
+    return { added };
+  },
   appendSessionHistoryItems: (
     db: unknown,
     input: Parameters<typeof realDbFns.appendSessionHistoryItems>[1],
@@ -50,6 +51,7 @@ mock.module("@opengeni/db", () => ({
         ),
 }));
 const { createTurnHistorySink } = await import("../src/activities/agent-turn/history-sink");
+const { TurnAttemptFencedError } = await import("../src/activities/turn-attempt-fenced");
 type Deps = import("../src/activities/agent-turn/history-sink").TurnHistorySinkDeps;
 afterAll(() => mock.restore());
 
@@ -116,7 +118,7 @@ test("a combined checkpoint acknowledges history only after the outer commit suc
     sink.reconcileConversationTruth({
       requireDurable: true,
       persist: async (history) => {
-        await history(fakeTx as never, { allowed: true } as never);
+        await history(fakeTx as never, { allowed: true } as never, {} as never);
         throw new Error("commit acknowledgement failed");
       },
     }),
@@ -126,7 +128,7 @@ test("a combined checkpoint acknowledges history only after the outer commit suc
   await sink.reconcileConversationTruth({
     requireDurable: true,
     persist: async (history) => {
-      await history(fakeTx as never, { allowed: true } as never);
+      await history(fakeTx as never, { allowed: true } as never, {} as never);
       return true;
     },
   });
@@ -153,13 +155,66 @@ test("history SQL failure preserves the outer result commit but cannot advance t
     sink.reconcileConversationTruth({
       requireDurable: true,
       persist: async (history) => {
-        await history(fakeTx as never, { allowed: true } as never);
+        await history(fakeTx as never, { allowed: true } as never, {} as never);
         committed = true;
         return true;
       },
     }),
   ).rejects.toThrow();
   expect(committed).toBe(true);
+  expect(sink.persistedHistoryCount).toBe(0);
+});
+
+test("history that was rolled back with its response cannot fail the checkpoint", async () => {
+  appendInTransaction.mockImplementationOnce(async () => {
+    throw new Error("the transaction was rolled back");
+  });
+  const { sink } = fixture();
+  await sink.reconcileConversationTruth({
+    requireDurable: true,
+    persist: async (history) => {
+      await history(fakeTx as never, { allowed: true } as never, {} as never);
+      return false;
+    },
+  });
+  expect(sink.persistedHistoryCount).toBe(0);
+  expect(sink.nextHistoryPosition).toBe(0);
+});
+
+test("history stored with a response counts towards compaction, and nothing else does", async () => {
+  const small = { jsonBytes: 0, rows: 0, jsonNodes: 0, jsonProperties: 0 };
+  const rows = Math.floor(
+    realDb.ACTIVE_SESSION_HISTORY_LIMITS.rows * realDb.ACTIVE_SESSION_HISTORY_COMPACTION_RATIO,
+  );
+  const { sink } = fixture();
+  sink.seedHistoryFootprint({ ...small, rows: rows - 1 }, null);
+  const store = async (applied: boolean) =>
+    await sink.reconcileConversationTruth({
+      requireDurable: true,
+      persist: async (history) => {
+        await history(fakeTx as never, { allowed: true } as never, {} as never);
+        return applied;
+      },
+    });
+  await store(false);
+  expect(sink.historyFootprintCompactionSignal()).toBeNull();
+  await store(true);
+  expect(sink.historyFootprintCompactionSignal()).toMatchObject({
+    dimension: "rows",
+    actual: rows,
+  });
+});
+
+test("an attempt that lost its turn stores no history with its response", async () => {
+  appendInTransaction.mockClear();
+  const { sink } = fixture();
+  const checkpoint = sink.reconcileConversationTruth({
+    requireDurable: true,
+    persist: async (history) =>
+      await history(fakeTx as never, { allowed: false } as never, {} as never),
+  });
+  await expect(checkpoint).rejects.toMatchObject({ cause: expect.any(TurnAttemptFencedError) });
+  expect(appendInTransaction).not.toHaveBeenCalled();
   expect(sink.persistedHistoryCount).toBe(0);
 });
 
@@ -172,7 +227,7 @@ test("prefix failure still commits the result without acknowledging the changed 
     sink.reconcileConversationTruth({
       requireDurable: true,
       persist: async (history) => {
-        expect(await history(fakeTx as never, { allowed: true } as never)).toBe(true);
+        expect(await history(fakeTx as never, { allowed: true } as never, {} as never)).toBe(true);
         committed = true;
         return true;
       },
@@ -324,7 +379,7 @@ const committedWith =
   (positions: number[][]) =>
   async (history: import("@opengeni/db").SessionEventMutation<"event">) => {
     const before = appendInTransaction.mock.calls.length;
-    await history(fakeTx as never, { allowed: true } as never);
+    await history(fakeTx as never, { allowed: true } as never, {} as never);
     positions.push(
       ...appendInTransaction.mock.calls
         .slice(before)

@@ -391,6 +391,8 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sessions/goal-snapshots.ts",
   "packages/db/src/sessions/goal-status.ts",
   "packages/db/src/sessions/goals.ts",
+  "packages/db/src/sessions/history-rows.ts",
+  "packages/db/src/sessions/history-with-commit.ts",
   "packages/db/src/sessions/history.ts",
   "packages/db/src/sessions/human-input.ts",
   "packages/db/src/sessions/human-wait-expiry.ts",

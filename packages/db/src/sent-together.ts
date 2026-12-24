@@ -31,15 +31,20 @@ export function sent<T>(statement: PromiseLike<T>): Promise<T> {
 
 /**
  * Where a step of a transaction leaves the answers it does not wait for, so
- * that the step after it can send its own statements at once. The transaction
- * reads them in the order they were left here, before it reports success.
+ * that the step after it can send its own statements at once. They travel with
+ * COMMIT, and the transaction reads them before it reports success.
  */
 export type LaterAnswers = {
-  /** What it finds may have to stop the transaction: read before COMMIT. */
-  checked(answer: Promise<unknown>): void;
   /**
    * Only a failure of the statement itself matters. COMMIT then rolls back and
    * the transaction throws that failure, so nothing has to wait for the answer.
    */
   unchecked(answer: Promise<unknown>): void;
+  /**
+   * The statement assumes the usual case and fails in every other one: a plain
+   * insert of what is almost never there already, for example. When it fails,
+   * nothing of the transaction is stored and all of it runs again without this
+   * method. A step that finds it missing must ask first and then decide.
+   */
+  assumed?: (answer: Promise<unknown>) => void;
 };

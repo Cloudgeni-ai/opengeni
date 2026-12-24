@@ -45,6 +45,12 @@ export type PgWireProxy = {
    * once, with the error it gives a prepared statement whose result type changed.
    */
   refuseStatement(position: number): void;
+  /**
+   * The connection that next sends a statement matching `statement` is cut once
+   * the server has carried it out, outside a transaction: the client never
+   * hears of it, nor of anything it sent just before (only while tracing).
+   */
+  cutAfter(statement: RegExp): void;
   setDelayMs(delayMs: number): void;
   setTrace(trace: boolean): void;
   close(): Promise<void>;
@@ -81,6 +87,7 @@ export async function startPgWireProxy(
   let depth = 0;
   let epoch = 0;
   let refuseAfter: number | undefined;
+  let cutAfter: RegExp | undefined;
   /** `chunk` with the statement to refuse, if it is in there, replaced. */
   const refusing = (chunk: Buffer): Buffer => {
     const messages: Buffer[] = [];
@@ -124,6 +131,13 @@ export async function startPgWireProxy(
     const unanswered: Array<{ depth: number; epoch: number }> = [];
     let forwarded = 0;
     const prepared = new Map<string, string>();
+    let cutting = false;
+    const sentStatement = (text: string) => {
+      texts.push(text);
+      if (!cutAfter?.test(text)) return;
+      cutAfter = undefined;
+      cutting = true;
+    };
     // Messages leave in order: each chunk waits for the one before it.
     let sendChain = Promise.resolve();
     const close = () => {
@@ -154,7 +168,7 @@ export async function startPgWireProxy(
         if (type === "Q") {
           counts.roundTrips += 1;
           counts.statements += 1;
-          if (trace) texts.push(body.toString("utf8", 0, Math.max(0, body.length - 1)));
+          if (trace) sentStatement(body.toString("utf8", 0, Math.max(0, body.length - 1)));
         }
         if (type === "E") counts.statements += 1;
         if (trace && type === "P") {
@@ -168,7 +182,7 @@ export async function startPgWireProxy(
           const portalEnd = body.indexOf(0);
           const statementEnd = body.indexOf(0, portalEnd + 1);
           const name = body.toString("utf8", portalEnd + 1, statementEnd);
-          texts.push(prepared.get(name) ?? `<prepared ${name}>`);
+          sentStatement(prepared.get(name) ?? `<prepared ${name}>`);
         }
       }
     };
@@ -193,6 +207,11 @@ export async function startPgWireProxy(
       }
       forwarded = 0;
       if (trace) answers.push(chunk);
+      if (cutting) {
+        // ReadyForQuery, and no transaction is open.
+        if (chunk.at(-6) === 0x5a && chunk.at(-1) === 0x49) close();
+        return;
+      }
       if (!client.destroyed) client.write(chunk);
     });
     client.on("close", close);
@@ -227,6 +246,9 @@ export async function startPgWireProxy(
     },
     refuseStatement: (position) => {
       refuseAfter = position;
+    },
+    cutAfter: (statement) => {
+      cutAfter = statement;
     },
     setDelayMs: (value) => {
       delayMs = value;
