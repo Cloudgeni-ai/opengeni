@@ -75,6 +75,10 @@ export const MAX_PENDING_TERMINAL_INPUT_CODE_UNITS = 64 * 1024;
 const TERMINAL_CONNECT_EXPIRY_SKEW_MS = 5_000;
 const TERMINAL_RECONNECT_INITIAL_MS = 100;
 const TERMINAL_RECONNECT_MAX_MS = 3_000;
+// Written into the terminal when a resumed relay stream starts after the expected
+// frame: more was produced while disconnected than the relay keeps for replay.
+export const TERMINAL_OUTPUT_GAP_NOTICE =
+  "\r\n\u001b[2m[Some earlier output is no longer available]\u001b[0m\r\n";
 const RELAY_TAG_OPEN = 1;
 const RELAY_TAG_OPEN_ACK = 2;
 const RELAY_TAG_FRAME = 3;
@@ -459,7 +463,10 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
             const frame = decodeStreamFrame(body);
             const sequence = BigInt(frame.seq);
             if (sequence < relayOutputSequenceRef.current) return;
+            const expected = relayOutputSequenceRef.current;
             relayOutputSequenceRef.current = sequence + 1n;
+            if (expected > 0n && sequence > expected)
+              onOutputRef.current?.(TERMINAL_OUTPUT_GAP_NOTICE);
             if (frame.data.length > 0) {
               onOutputRef.current?.(relayOutputDecoder.decode(frame.data, { stream: true }));
             }

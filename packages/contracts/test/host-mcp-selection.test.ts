@@ -114,3 +114,12 @@ test("fixed binding stays exact and accepted-turn configuration cannot carry a c
       false,
     );
 });
+
+test("a malformed destination is a validation failure, never a throw", () => {
+  const parsed = HostMcpBindingDefinition.safeParse({
+    serverId: "docs",
+    destinationUrl: "not an absolute URL",
+    connectionRef: {},
+  });
+  expect(parsed.success).toBe(false);
+});

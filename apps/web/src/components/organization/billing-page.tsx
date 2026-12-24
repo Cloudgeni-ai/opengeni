@@ -334,6 +334,7 @@ function BillingOverview({
           hasError={Boolean(visibleBillingError)}
           showPlanCredit={showPlans || !showPurchasePrompts}
           supportEmail={clientConfig.supportEmail}
+          client={client}
         />
         {visibleBillingError ? (
           <div className="py-4">
@@ -346,7 +347,14 @@ function BillingOverview({
             />
           </div>
         ) : null}
-        {stripe && canReadBilling && accountId ? (
+        {/* A hold's own notice above already offers the card that lifts it. */}
+        {stripe &&
+        canReadBilling &&
+        accountId &&
+        !(
+          showPurchasePrompts &&
+          visibleBilling?.balance.promotionDecision === "verification_required"
+        ) ? (
           <CardVerificationRow key={accountId} client={client} accountId={accountId} />
         ) : null}
         {canReadBilling && accountId && (!routes || routes.openInsights) ? (

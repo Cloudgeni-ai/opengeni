@@ -69,19 +69,17 @@ export async function prepareAttemptToolEnvironment(
       ...prepared.definitions
         .filter(({ identity }) => !builtInIdentities.has(toolIdentityKey(identity)))
         .map((definition) => {
-          const server = serversByRegistryId.get(definition.identity.serverId);
-          const toolName = definition.identity.toolName;
+          // Keep only what a call needs: a closure over the definition would
+          // hold one more copy of it for every tool of the turn.
+          const { identity, execute } = definition;
+          const { serverId, toolName } = identity;
+          const server = serversByRegistryId.get(serverId);
           return {
             ...definition,
             execute: wrapAttemptToolExecute(
-              secretRedactingExecute(
-                async (argumentsValue: Parameters<typeof definition.execute>[0], context) =>
-                  await definition.execute(argumentsValue, context),
-                options.toolOutputSecretRedaction,
-                definition.identity,
-              ),
+              secretRedactingExecute(execute, options.toolOutputSecretRedaction, identity),
               options.modelToolResultStore,
-              definition.identity,
+              identity,
               server?.hasModelToolResultProjection()
                 ? (result) =>
                     server.projectModelToolResult(toolName, result, modelToolOutputBudget())
@@ -115,26 +113,29 @@ export async function prepareAttemptToolEnvironment(
   const subjectId = options.subjectId ?? "worker:mcp-model";
   const secretArguments = createSecretArgumentResolver({ resolver: options.secretResolver });
   const guardedDefinitions = options.authorizeAttemptExecution
-    ? definitions.map((definition) => ({
-        ...definition,
-        lifecycle: {
-          prepare: async (
-            input: Parameters<NonNullable<AttemptToolDefinition["lifecycle"]>["prepare"]>[0],
-          ) => {
-            const prior = await definition.lifecycle?.prepare(input);
-            return {
-              begin: async () => {
-                await options.authorizeAttemptExecution!();
-                await prior?.begin?.();
-              },
-              ...(prior?.waitingForApproval
-                ? { waitingForApproval: prior.waitingForApproval }
-                : {}),
-              ...(prior?.complete ? { complete: prior.complete } : {}),
-            };
+    ? definitions.map((definition) => {
+        const { lifecycle } = definition;
+        return {
+          ...definition,
+          lifecycle: {
+            prepare: async (
+              input: Parameters<NonNullable<AttemptToolDefinition["lifecycle"]>["prepare"]>[0],
+            ) => {
+              const prior = await lifecycle?.prepare(input);
+              return {
+                begin: async () => {
+                  await options.authorizeAttemptExecution!();
+                  await prior?.begin?.();
+                },
+                ...(prior?.waitingForApproval
+                  ? { waitingForApproval: prior.waitingForApproval }
+                  : {}),
+                ...(prior?.complete ? { complete: prior.complete } : {}),
+              };
+            },
           },
-        },
-      }))
+        };
+      })
     : definitions;
   const environment = createAttemptToolEnvironment({
     scope,

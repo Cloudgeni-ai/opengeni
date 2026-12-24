@@ -227,6 +227,18 @@ async function currentNameOfFormerMcpTool(
 }
 
 /**
+ * The current model name of the tool a stored call names by a former name (one
+ * that awaited approval when tools were renamed): the same tool, on the same
+ * account. Undefined when the name is no listed tool's former name.
+ */
+export async function currentNameOfStoredToolCall(
+  agent: Agent<any, any>,
+  name: string,
+): Promise<string | undefined> {
+  return firstPartyAliasModelToolName(name) ?? (await currentNameOfFormerMcpTool(agent, name));
+}
+
+/**
  * The result of calling a tool by its former name: which name to call now.
  * Nothing runs; the model calls the tool again by its current name.
  */

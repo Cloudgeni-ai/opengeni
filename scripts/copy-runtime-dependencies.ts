@@ -47,13 +47,20 @@ function isTypeOnlyPackage(name: string): boolean {
   return name.startsWith("@types/") || name === "bun-types";
 }
 
+/** Source maps and type declarations of installed packages: compilers and
+ * debuggers read them, a running server never does. */
+function isBuildMetadataFile(path: string): boolean {
+  return /\.d\.[cm]?ts$|\.(?:[cm]?[jt]s|css)\.map$/u.test(path);
+}
+
 /** Copy the frozen install's runtime graph, not a freshly resolved install.
  * Retain real package locations and rebuild relative aliases so native loaders,
  * package-local assets and distinct versions resolve exactly as in the builder.
  * Development dependencies never extend the graph. Bun installs every libc
  * build of a native optional package for the matching OS and CPU; only the
  * build for the image's libc can load, so optional packages declaring another
- * libc stay out, as do declaration-only type packages. libc only exists on
+ * libc stay out, as do declaration-only type packages and every third-party
+ * package's source maps and declarations. libc only exists on
  * Linux; elsewhere (a macOS or Windows checkout) no package is filtered. */
 export async function copyRuntimeDependencies(
   root: string,
@@ -122,6 +129,7 @@ export async function copyRuntimeDependencies(
         throw new Error("Temporal native loader did not select a prebuilt runtime target");
       }
       const unloadedFile = options.unloadedFiles?.[manifest.name];
+      const thirdParty = !isPublishedPackageName(manifest.name);
       await mkdir(dirname(target), { recursive: true });
       await cp(physical, target, {
         recursive: true,
@@ -130,7 +138,8 @@ export async function copyRuntimeDependencies(
           const parts = relative(physical, source).split(sep);
           if (parts.some((part) => part.startsWith(".bun-tag-"))) return false;
           if (unloadedFile && parts[0] && unloadedFile(parts.join("/"))) return false;
-          if (isPublishedPackageName(manifest.name) && parts.length > 0 && parts[0]) {
+          if (thirdParty && isBuildMetadataFile(source)) return false;
+          if (!thirdParty && parts.length > 0 && parts[0]) {
             // Workspace links point at checkouts rather than packed packages.
             // Preserve the published runtime files, not tests or build inputs.
             const allowed = new Set([

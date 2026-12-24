@@ -22,6 +22,7 @@ import { parseConnectionOAuthClient } from "../connection-oauth-client";
 import {
   type ConnectionBrokerDeps,
   type ConnectionCredentialForBroker,
+  type ConnectionTokenRefreshInput,
   type ConnectionTokenResolverOptions,
   buildConnectionTokenResolver as buildConnectionTokenResolverCore,
   refreshOAuthConnectionCredential as refreshOAuthConnectionCredentialCore,
@@ -149,17 +150,7 @@ export async function loadConnectionCredentialForBroker(
 
 export async function recordConnectionTokenRefresh(
   db: Database,
-  input: {
-    id: string;
-    version: number;
-    workspaceId: string;
-    credentialEncrypted: string;
-    expiresAt: Date | null;
-    grantedScopes?: string[];
-    metadata?: Record<string, unknown>;
-    lastRefreshAt: Date;
-    subjectId?: string | null;
-  },
+  input: ConnectionTokenRefreshInput,
 ): Promise<boolean> {
   return await withConnectionSubjectRls(
     db,
@@ -176,6 +167,13 @@ export async function recordConnectionTokenRefresh(
         updatedAt: new Date(),
         ...(input.grantedScopes !== undefined ? { grantedScopes: input.grantedScopes } : {}),
         ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+        ...(input.lease
+          ? {
+              refreshLeaseOwner: null,
+              refreshLeaseExpiresAt: null,
+              refreshLeaseFailures: 0,
+            }
+          : {}),
       };
       const updated = await scopedDb
         .update(schema.connections)
@@ -184,7 +182,13 @@ export async function recordConnectionTokenRefresh(
           and(
             eq(schema.connections.id, input.id),
             eq(schema.connections.workspaceId, input.workspaceId),
-            eq(schema.connections.version, input.version),
+            input.lease
+              ? and(
+                  eq(schema.connections.refreshLeaseOwner, input.lease.owner),
+                  eq(schema.connections.refreshLeaseGeneration, input.lease.generation),
+                  sql`md5(${schema.connections.credentialEncrypted}) = ${input.lease.credentialDigest}`,
+                )
+              : eq(schema.connections.version, input.version),
             connectionExactSubject(input.subjectId),
             // A refresh may only ever renew a live credential; revoked/errored rows
             // stay dead even if a status change somewhere forgot to bump version.

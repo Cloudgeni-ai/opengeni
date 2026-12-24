@@ -22,6 +22,7 @@ import {
    -------------------------------------------------------------------------- */
 
 export const OTHER_WORKSPACE_SESSION_TOOLS = [
+  "sessions_list",
   "session_get",
   "session_events",
   "session_wait",
@@ -40,6 +41,7 @@ const OTHER_WORKSPACE_SESSION_TOOL_SET: ReadonlySet<string> = new Set(
  * session's content there.
  */
 const CONTENT_FLOW: Record<OtherWorkspaceSessionTool, OtherWorkspaceContentFlow> = {
+  sessions_list: "from_there",
   session_get: "from_there",
   session_events: "from_there",
   session_wait: "from_there",
@@ -63,6 +65,17 @@ export const workspaceIdToolInput = () =>
       "Only for a chat in another workspace: its workspace id, from its link (/workspaces/<workspaceId>/sessions/<sessionId>). Reaches it when this session has full access, as the person who gave it. Omit for this workspace.",
     );
 
+export const listWorkspaceIdToolInput = () =>
+  z4
+    .string()
+    .uuid()
+    .optional()
+    .describe(
+      "Another workspace's id, from a chat link there: lists its chats. Needs full access. Omit for this workspace.",
+    );
+
+const WORKSPACE_NOT_REACHABLE =
+  "There is no workspace with that id that the person who gave this session full access can use.";
 const NOT_REACHABLE =
   "Session not found or access denied: there is no chat with that id in that workspace that the person who gave this session full access can open.";
 const NO_FULL_ACCESS =
@@ -70,7 +83,7 @@ const NO_FULL_ACCESS =
 const ENDED =
   "This session no longer has full access, so session tools reach only chats in this workspace. The person who started it can give it again from the session's menu in the app.";
 const NOT_THIS_TURN =
-  "This session still has full access, but this turn can't use it, so session tools reach only chats in this workspace right now: the message that started this turn wasn't sent by the person who gave that access, signed in. A message they send in this chat can use it; nothing needs to be turned on.";
+  "This session still has full access, but this turn can't use it, so session tools reach only chats in this workspace right now: this turn has no record that the person who gave that access sent it, signed in. A message they send in this chat can use it; nothing needs to be turned on.";
 
 function refusal(message: string): CallToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
@@ -154,6 +167,7 @@ export async function reachSessionInOtherWorkspace(input: {
   if (!input.reach) return refusal(NO_FULL_ACCESS);
   if (input.toolName === "session_get" && input.arguments["sessionId"] === undefined)
     return refusal("Pass sessionId with workspaceId: it names a chat in that workspace.");
+  const notReachable = input.toolName === "sessions_list" ? WORKSPACE_NOT_REACHABLE : NOT_REACHABLE;
   const actingPerson = await input.reach.fullAccessPerson();
   if (!actingPerson) {
     return refusal((await input.reach.sessionHasFullAccess()) ? NOT_THIS_TURN : ENDED);
@@ -190,7 +204,7 @@ export async function reachSessionInOtherWorkspace(input: {
     // A workspace the person can't use and a chat they can't open read the
     // same as one that doesn't exist.
     if (response.status === 401 || response.status === 403 || response.status === 404)
-      return refusal(NOT_REACHABLE);
+      return refusal(notReachable);
     if (response.status >= 500)
       return refusal("That workspace is temporarily unavailable — retry.");
     const message = typeof body?.error?.message === "string" ? body.error.message : null;
@@ -201,7 +215,7 @@ export async function reachSessionInOtherWorkspace(input: {
   const parsed = ToolGatewayInvokeResponse.safeParse(await response.json().catch(() => null));
   if (!parsed.success) return refusal("That workspace is temporarily unavailable — retry.");
   const result = parsed.data.result;
-  if (result.isError && isDenial(result)) return refusal(NOT_REACHABLE);
+  if (result.isError && isDenial(result)) return refusal(notReachable);
   const content: CallToolResult["content"] = [];
   for (const block of result.content) {
     if (block.type !== "text") {

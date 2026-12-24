@@ -16,6 +16,7 @@ use crate::state::{Allocation, Disk, Ownership};
 use crate::store::{Directory, NoStore};
 
 mod fetch;
+mod unchanged;
 
 /// A VMM with one VM, which counts what it is asked to do.
 #[derive(Debug, Default)]

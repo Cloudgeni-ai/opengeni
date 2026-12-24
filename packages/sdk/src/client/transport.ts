@@ -35,6 +35,7 @@ import {
   assertJsonResponse,
   awaitWithAbort,
   cancelResponseBody,
+  fitsKeepalive,
   isMutationMethod,
   mutationTransportError,
   requestAbortSignal,
@@ -383,6 +384,7 @@ export class ApiTransport {
       {
         signal: options.signal,
         timeoutMs: options.timeoutMs ?? this.sessionCommandTimeoutMs,
+        keepalive: options.keepalive,
       },
     );
   }
@@ -466,6 +468,7 @@ export class ApiTransport {
       throw signal.reason ?? domException("Request aborted", "AbortError");
     }
     const headers = this.headers(correlationId);
+    const payload = body !== undefined ? JSON.stringify(body) : undefined;
     let response: FetchResponse;
     try {
       response = await awaitWithAbort(
@@ -477,7 +480,8 @@ export class ApiTransport {
               this.sessionResponse === "chat" ? OPENGENI_SESSION_CHAT_ACCEPT : "application/json",
             ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
           },
-          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          ...(payload !== undefined ? { body: payload } : {}),
+          ...(options.keepalive && fitsKeepalive(payload) ? { keepalive: true } : {}),
           ...(signal ? { signal } : {}),
         }),
         signal,

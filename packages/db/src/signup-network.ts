@@ -55,6 +55,18 @@ export const SIGNUP_NETWORK_HOLD_REASONS: Record<SignupNetworkHoldPolicyVersion,
     "A Free organization with account-pool or proxy farm signals (a schedule more often than hourly, a model connection through a tunnel or named pool, bridge or proxy, or another organization's workspace)",
 };
 export const PROMOTION_DETECTOR_ACTOR = "service:promotion-detector";
+/** Migration 2161: cleared by the owner's verified card. */
+export const CARD_VERIFICATION_ACTOR = "service:card-verification";
+/**
+ * Automatic holds a verified card never clears (migration 2161): what the
+ * organization does, and a hold that follows a denial or a remaining hold.
+ */
+export const CARD_NEVER_CLEARS_POLICY_VERSIONS = [
+  FARM_SIGNALS_POLICY_VERSION,
+  "machine-rotation-v1",
+  "linked-owner-v1",
+  "email-denied-domain-v1",
+] as const;
 /** SQLSTATE raised by the setup receipt trigger when the network rate limit refuses. */
 export const SIGNUP_NETWORK_RATE_LIMIT_SQLSTATE = "OG429";
 
@@ -141,6 +153,12 @@ export type SignupNetworkVelocitySettings = {
   farmSignalsHoldMinSignals?: number;
   /** Lowercase LIKE patterns of owner emails never flagged (e.g. test accounts). */
   farmSignalsExemptEmailPatterns?: string[];
+  /**
+   * Migration 2161: an automatic hold asks for a verified card, which clears
+   * it (docs/signup-abuse-protection.md, "Clearing a hold with a card");
+   * "off" until set. Older databases omit it.
+   */
+  cardClearsHoldsMode?: "off" | "enforce";
   operator: string | null;
   changedAt: string | null;
 };
@@ -174,6 +192,7 @@ export type SignupNetworkVelocityChanges = Partial<
     | "farmSignalsMode"
     | "farmSignalsHoldMinSignals"
     | "farmSignalsExemptEmailPatterns"
+    | "cardClearsHoldsMode"
   >
 >;
 
@@ -394,7 +413,7 @@ export async function listSignupNetworkHolds(
           and h.account_id = d.account_id and h.revision = d.revision
         left join opengeni_private.signup_network_sources s
           on s.data_schema = h.data_schema and s.account_id = d.account_id
-        where d.decision = 'held' and d.actor = ${PROMOTION_DETECTOR_ACTOR}
+        where d.decision in ('held', 'verification_required') and d.actor = ${PROMOTION_DETECTOR_ACTOR}
           and h.policy_version = any(${`{${SIGNUP_NETWORK_HOLD_POLICY_VERSIONS.join(",")}}`}::text[])
         order by coalesce(s.set_up_at, d.updated_at) desc, d.account_id limit ${limit + 1}`,
       );
@@ -714,7 +733,7 @@ export async function releaseSignupNetworkHolds(
       join opengeni_private.promotion_decision_history h
         on h.data_schema = session_tenancy_fence_target_schema()::regnamespace::text
         and h.account_id = d.account_id and h.revision = d.revision
-      where d.decision = 'held' and d.actor = ${PROMOTION_DETECTOR_ACTOR}
+      where d.decision in ('held', 'verification_required') and d.actor = ${PROMOTION_DETECTOR_ACTOR}
         and h.policy_version = any(${`{${policyVersions.join(",")}}`}::text[])
       order by d.account_id limit ${limit}`,
   );
@@ -760,4 +779,176 @@ export async function releaseSignupNetworkHolds(
     skipped,
     dryRun: input.dryRun === true,
   };
+}
+
+/** Automatic decisions grouped by the rule that made them. */
+export type CardClearsHoldsCounts = Record<string, number>;
+
+export type CardClearsHoldsSwitch = {
+  dryRun: boolean;
+  mode: { previous: "off" | "enforce"; current: "off" | "enforce" };
+  /**
+   * What the switch converts, by rule: holds that become a request for a card
+   * when switched on, open requests that become holds when switched off.
+   */
+  convert: CardClearsHoldsCounts;
+  /** Of `convert`, organizations with a card that can clear: it is tried at once. */
+  withVerifiedCard: number;
+  /** Automatic holds no card clears (CARD_NEVER_CLEARS_POLICY_VERSIONS), by rule. */
+  keptHeld: CardClearsHoldsCounts;
+  /** Organizations a card cleared so far; switching off leaves them cleared. */
+  clearedByCard: number;
+  /** Set by an applied run (a dry run changes nothing). */
+  converted: number;
+  cleared: number;
+  /** Decided meanwhile or failed; run the command again. */
+  skipped: number;
+  /** Decisions still in the old form after an applied run. */
+  remaining: number;
+  /** What the operator should do next. */
+  next: string;
+};
+
+/**
+ * Switches "a verified card clears an automatic hold" (migration 2161) on or
+ * off and converts the automatic decisions that exist: `held` becomes
+ * `verification_required` when on, and open requests become `held` again when
+ * off. Farm signals, linked-owner holds, denials and operator decisions are
+ * left alone. One account per transaction, revision-fenced, so an account
+ * decided meanwhile is skipped. It is safe to run again: a second run converts
+ * only what the first one missed, such as a signup whose check began before the
+ * setting changed. A dry run only counts. Owner connection only.
+ */
+export async function switchCardClearsHolds(
+  ownerDb: Database,
+  input: { enabled: boolean; operator: string; reason: string; dryRun?: boolean },
+): Promise<CardClearsHoldsSwitch> {
+  const settings = await readSignupNetworkVelocitySettings(ownerDb);
+  const previous = settings.cardClearsHoldsMode ?? "off";
+  const current = input.enabled ? "enforce" : "off";
+  const from = input.enabled ? "held" : "verification_required";
+  const dryRun = input.dryRun === true;
+  // The setting first: a signup held from here on already has the new form,
+  // so the inventory below misses none.
+  if (!dryRun && previous !== current) {
+    await setSignupNetworkVelocitySettings(ownerDb, {
+      changes: { cardClearsHoldsMode: current },
+      operator: input.operator,
+      reason: input.reason,
+      expectedRevision: settings.revision,
+    });
+  }
+  const inventory = await readCardClearsHoldsInventory(ownerDb, from);
+  const convert: CardClearsHoldsCounts = {};
+  for (const row of inventory.convertible) {
+    convert[row.policyVersion] = (convert[row.policyVersion] ?? 0) + 1;
+  }
+  const result: CardClearsHoldsSwitch = {
+    dryRun,
+    mode: { previous, current: dryRun ? previous : current },
+    convert,
+    withVerifiedCard: inventory.convertible.filter((row) => row.hasCard).length,
+    keptHeld: inventory.keptHeld,
+    clearedByCard: inventory.clearedByCard,
+    converted: 0,
+    cleared: 0,
+    skipped: 0,
+    remaining: inventory.convertible.length,
+    next: "Nothing was changed. Run without --dry-run to apply this.",
+  };
+  if (dryRun) return result;
+  for (const row of inventory.convertible) {
+    try {
+      // The setter stores the hold in the form the setting asks for, with the
+      // same rule and evidence, and tries a card that is already there.
+      const [written] = await rawRows<{ decision: { decision: string } }>(
+        ownerDb,
+        sql`select opengeni_private.set_promotion_decision(h.account_id, 'held', h.policy_version,
+            h.rule_id, h.evidence, ${PROMOTION_DETECTOR_ACTOR}, h.revision) as decision
+          from opengeni_private.promotion_decision_history h
+          where h.data_schema = session_tenancy_fence_target_schema()::regnamespace::text
+            and h.account_id = ${row.accountId}::uuid and h.revision = ${row.revision}::bigint`,
+      );
+      if (written?.decision.decision === "eligible") result.cleared += 1;
+      else result.converted += 1;
+    } catch {
+      result.skipped += 1;
+    }
+  }
+  result.remaining = (await readCardClearsHoldsInventory(ownerDb, from)).convertible.length;
+  result.next =
+    "Run the same command once more after a minute, and again while `remaining` is above 0: a signup checked while the setting changed can still have the old form. Running it again is safe and changes nothing else.";
+  return result;
+}
+
+async function readCardClearsHoldsInventory(
+  ownerDb: Database,
+  from: "held" | "verification_required",
+): Promise<{
+  convertible: { accountId: string; revision: number; policyVersion: string; hasCard: boolean }[];
+  keptHeld: CardClearsHoldsCounts;
+  clearedByCard: number;
+}> {
+  const kept = `{${CARD_NEVER_CLEARS_POLICY_VERSIONS.join(",")}}`;
+  try {
+    await ownerDb.transaction(async (tx) => {
+      const txDb = tx as unknown as Database;
+      await rawRows(
+        txDb,
+        sql`select set_config('opengeni.session_variable_set_attachments_v1', '1', true)`,
+      );
+      // Cards are visible across organizations only under this fence (1494).
+      await rawRows(
+        txDb,
+        sql`select opengeni_private.open_session_tenancy_fence_inventory(session_tenancy_fence_target_schema())`,
+      );
+      const rows = await rawRows<{
+        account_id: string;
+        revision: number;
+        policy_version: string;
+        kept: boolean;
+        has_card: boolean;
+      }>(
+        txDb,
+        sql`select d.account_id::text as account_id, d.revision::int as revision, h.policy_version,
+            h.policy_version = any(${kept}::text[]) as kept,
+            exists (select 1 from billing_card_verifications card
+              where card.account_id = d.account_id
+                and card.entered_payment_method_id = card.payment_method_id) as has_card
+          from promotion_decisions d
+          join opengeni_private.promotion_decision_history h
+            on h.data_schema = session_tenancy_fence_target_schema()::regnamespace::text
+            and h.account_id = d.account_id and h.revision = d.revision
+          where d.decision = ${from} and d.actor = ${PROMOTION_DETECTOR_ACTOR}
+          order by d.account_id`,
+      );
+      const [cleared] = await rawRows<{ count: number }>(
+        txDb,
+        sql`select count(*)::int as count from promotion_decisions
+          where decision = 'eligible' and actor = ${CARD_VERIFICATION_ACTOR}`,
+      );
+      const keptHeld: CardClearsHoldsCounts = {};
+      for (const row of rows.filter((candidate) => candidate.kept)) {
+        keptHeld[row.policy_version] = (keptHeld[row.policy_version] ?? 0) + 1;
+      }
+      throw new RolledBackRead({
+        convertible: rows
+          .filter((row) => !row.kept)
+          .map((row) => ({
+            accountId: row.account_id,
+            revision: Number(row.revision),
+            policyVersion: row.policy_version,
+            hasCard: row.has_card,
+          })),
+        keptHeld,
+        clearedByCard: Number(cleared!.count),
+      });
+    });
+  } catch (error) {
+    if (error instanceof RolledBackRead) {
+      return error.value as Awaited<ReturnType<typeof readCardClearsHoldsInventory>>;
+    }
+    throw error;
+  }
+  throw new Error("card clears holds inventory did not roll back");
 }

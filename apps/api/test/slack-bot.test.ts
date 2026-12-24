@@ -147,6 +147,65 @@ describe("organization bot posting from ordinary chats", () => {
       });
     expect((await put({ enabled: true, workspaceIds: [f.target.workspaceId] })).status).toBe(200);
     expect(await availableSlackBotConnectionMetadata(client.db, f.target)).toHaveLength(1);
+    // A key limited to the bot's own workspace can't share it beyond that, or
+    // change sharing that already reaches further.
+    const limitedToken = randomUUID();
+    await createOrganizationApiKey(client.db, {
+      accountId: f.home.accountId,
+      name: "Limited administrator",
+      prefix: "test",
+      keyHash: createHash("sha256").update(limitedToken).digest("hex"),
+      permissions: [],
+      policy: {
+        preset: "custom",
+        permissions: [
+          "workspace:read",
+          "workspace:admin",
+          "capabilities:manage",
+          "connections:read",
+          "connections:write",
+          "account:admin",
+        ],
+        workspaceScope: { kind: "selected", workspaceIds: [f.home.workspaceId] },
+      },
+    });
+    const sendFilesTo = async (authorityKind: string) =>
+      (
+        await f.server.request(
+          `/v1/workspaces/${f.home.workspaceId}/connections/${f.connectionId}`,
+          {
+            method: "PATCH",
+            headers: {
+              authorization: `Bearer ${limitedToken}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              metadata: { documentDestination: { authorityKind, collectionId: null } },
+            }),
+          },
+        )
+      ).status;
+    expect(await sendFilesTo("organization")).toBe(403);
+    expect(await sendFilesTo("workspace")).toBe(200);
+    const limitedPut = async (body: unknown) => {
+      const response = await f.server.request(path, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${limitedToken}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return [response.status, /limited to/.test(await response.text())];
+    };
+    expect(await limitedPut({ enabled: false })).toEqual([403, true]);
+    expect((await put({ enabled: true, workspaceIds: [] })).status).toBe(200);
+    for (const body of [
+      { enabled: true, workspaceIds: [f.target.workspaceId] },
+      { enabled: true, workspaceIds: null },
+    ])
+      expect(await limitedPut(body)).toEqual([403, true]);
+    expect(await limitedPut({ enabled: false, workspaceIds: [] })).toEqual([200, false]);
+    // Omitted workspaces keep the chosen ones, so turning it on reaches no more.
+    expect(await limitedPut({ enabled: true })).toEqual([200, false]);
+    expect((await put({ enabled: true, workspaceIds: [f.target.workspaceId] })).status).toBe(200);
     const prepared = await prepareSlackBotPost({
       db: client.db,
       grant: f.grant,

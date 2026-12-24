@@ -148,6 +148,10 @@ export function inChatConnectDecision(
   return setup.kind === "unavailable" ? { kind: "unavailable" } : { kind: "default" };
 }
 
+/** The same object on every render, so a chat's rows are not redrawn while it holds. */
+const IDLE_SUPPORT: InChatConnectSupport = { status: "idle" };
+const LOADING_SUPPORT: InChatConnectSupport = { status: "loading" };
+
 /**
  * Read the person's grant and the capability catalog once, and only when the
  * conversation shows an agent's capability card.
@@ -212,5 +216,5 @@ export function useInChatConnectSupport(
     };
   }, [client, workspaceId, needed, reads]);
   if (loaded?.client === client && loaded.workspaceId === workspaceId) return loaded.support;
-  return { status: needed ? "loading" : "idle" };
+  return needed ? LOADING_SUPPORT : IDLE_SUPPORT;
 }

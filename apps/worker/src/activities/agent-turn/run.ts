@@ -13,7 +13,6 @@ import {
   getWorkspaceCredentialProvider,
   markSessionTurnModelTransportHttpOnly,
   readActiveSandbox,
-  recoverLegacyKnowledgeConfirmations,
   setSessionLastInputTokensForTurnAttempt,
   withSessionRlsActorContext,
   withSharedReads,
@@ -51,11 +50,13 @@ import { createTurnEndGoalStep } from "../goals";
 import { shareSessionLiveEvents, type SessionLiveEvents } from "../session-live-events";
 import { currentActivityContext } from "../streaming";
 import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
+import { runningTurnChecks } from "../running-turn-checks";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import { turnPersonWhoLeft } from "../host-credential-identity";
 import type {
   RunAgentTurnInput,
   RunAgentTurnResult,
+  ClaimedTurnEnd,
   TurnActivityServices as ActivityServices,
 } from "../types";
 import { type BuildTurnAgentOk, buildTurnAgent } from "./agent-build";
@@ -243,19 +244,24 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       control.acknowledgeQuiescence = true;
       noteCancellationRequested();
     };
-    const claimedResult = (
-      result: Omit<
-        Extract<RunAgentTurnResult, { status: Exclude<RunAgentTurnResult["status"], "unclaimed"> }>,
-        "turnId" | "attemptId"
-      >,
-    ): RunAgentTurnResult => {
+    const claimedResult = (result: ClaimedTurnEnd): RunAgentTurnResult => {
       if (!attempt.turnId)
         throw new Error("Claimed activity result produced before turn admission");
+      if (result.status === "cancelled") {
+        observability.info("Turn attempt ended without settling its turn", {
+          exitReason: result.exitReason,
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: attempt.turnId,
+          attemptId: input.attemptId,
+        });
+      }
       return {
         ...result,
         turnId: attempt.turnId,
         attemptId: input.attemptId,
-      } as RunAgentTurnResult;
+      };
     };
     // The Connected Machine op observer for this turn: meters every op AND buffers
     // the eventable ones (infra failures + healed recoveries) as machine.op.* session
@@ -987,21 +993,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             settleDeferredSteerAfterCompaction,
           } = compactionPrep.ok;
 
-          // An already-answered pre-cutover confirmation is human-authorized
-          // protocol recovery, independent of new tool selection or learning mode,
-          // so it runs beside the tool policy; its receipts are published after it.
-          const knowledgeRecovery = recoverLegacyKnowledgeConfirmations(db, {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            actor: {
-              kind: "agent",
-              sessionId: input.sessionId,
-              turnId: turn.id,
-              attemptId: input.attemptId,
-              executionGeneration: attempt.executionGeneration,
-            },
-          });
-          knowledgeRecovery.catch(() => undefined);
           const toolPolicy = await prepareTurnToolPolicy({
             input,
             db,
@@ -1021,35 +1012,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             turnTools,
             connectionScope,
           } = toolPolicy;
-
-          let knowledgeRecoveryNote: string | undefined;
-          try {
-            const recovered = await knowledgeRecovery;
-            if (
-              recovered.receipts.length ||
-              recovered.instructionReceipts.length ||
-              recovered.unavailable
-            ) {
-              knowledgeRecoveryNote = `[Opengeni legacy confirmation recovery]\n${JSON.stringify(recovered)}\nThese are publication receipts for the human's earlier answer. Do not call the retired remember tools or duplicate these entries. Unavailable confirmations were not published. Inspect the current Knowledge or instruction review before taking further action.`;
-              for (const receipt of recovered.instructionReceipts) {
-                await eventing.publish!(
-                  [{ type: "instruction.confirmation.recovered", payload: { receipt } }],
-                  true,
-                );
-              }
-              for (const receipt of recovered.receipts) {
-                await eventing.publish!(
-                  [{ type: "knowledge.confirmation.recovered", payload: { receipt } }],
-                  true,
-                );
-              }
-            }
-          } catch {
-            cancellationSignal?.throwIfAborted();
-            knowledgeRecoveryNote =
-              "[Opengeni confirmation recovery unavailable] Do not assume an earlier remember confirmation was published. Inspect the current Knowledge or instruction review.";
-          }
-          const knowledgeSourcePreparationNote = knowledgeRecoveryNote;
 
           const sandboxRoute = await resolveSandboxRoute({
             input,
@@ -1194,6 +1156,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             transientExecEnvironment,
             initialGitCredentials,
             startRunGitCredentialsMint,
+            stopGitCredentialRenewal,
             attachGitCredentialRenewal,
             mintGitCredentialsForAttachedRepository,
             prepareCodemodeTokenSeed,
@@ -1381,6 +1344,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             sandboxEnvironment,
             commandFence: () => eventing.toolCancellationFenceRef.current,
             mintGitCredentials: mintGitCredentialsForAttachedRepository,
+            stopGitCredentialRenewal,
             attachGitCredentialRenewal,
             runWorkspaceMutationForSandbox,
             publish: async (event) => {
@@ -1767,7 +1731,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                 session.createdBy.kind === "subject" &&
                 session.parentSessionId === null,
               unattended: sessionUnattendedNow(session),
-              knowledgeSourcePreparationNote,
               fileAuthoritySubjectId,
               activeSandboxBackend,
               groupBoxBackend,
@@ -1936,6 +1899,10 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         ...safeErrorDiagnostic(error),
       });
     });
+    heartbeat.checkWith(
+      runningTurnChecks(resolvedServices.db, resolvedServices.observability),
+      input,
+    );
     const correlationId = turnExecutionTelemetryKey(
       input.workspaceId,
       input.sessionId,

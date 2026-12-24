@@ -398,7 +398,27 @@ impl Fleet {
         exclude: &HashSet<HostId>,
         rng: &mut Rng,
     ) -> Option<Placement> {
-        let fits = |slot: u32, now: bool| self.fits(slot, demand, exclude, now);
+        self.place_now(demand, exclude, rng).or_else(|| {
+            let class = demand.class().and_then(|class| self.by_class.get(&class));
+            let chosen = [class, Some(&self.live)]
+                .into_iter()
+                .flatten()
+                .find_map(|pool| {
+                    let fits = |slot| self.fits(slot, demand, exclude, false);
+                    self.best_of_two(pool, &fits, demand, rng)
+                })?;
+            self.placement(chosen, demand)
+        })
+    }
+
+    /// As [`Self::place`], but only a host that fits by the view.
+    pub fn place_now(
+        &self,
+        demand: &Demand,
+        exclude: &HashSet<HostId>,
+        rng: &mut Rng,
+    ) -> Option<Placement> {
+        let fits = |slot| self.fits(slot, demand, exclude, true);
         let class = demand.class().and_then(|class| self.by_class.get(&class));
         let chosen = [
             demand.shape().and_then(|shape| self.ready.get(&shape)),
@@ -407,13 +427,12 @@ impl Fleet {
         ]
         .into_iter()
         .flatten()
-        .find_map(|pool| self.best_of_two(pool, &|slot| fits(slot, true), demand, rng))
-        .or_else(|| {
-            [class, Some(&self.live)]
-                .into_iter()
-                .flatten()
-                .find_map(|pool| self.best_of_two(pool, &|slot| fits(slot, false), demand, rng))
-        })?;
+        .find_map(|pool| self.best_of_two(pool, &fits, demand, rng))?;
+        self.placement(chosen, demand)
+    }
+
+    /// The placement of `demand` on the host in slot `chosen`.
+    fn placement(&self, chosen: u32, demand: &Demand) -> Option<Placement> {
         let entry = self.slots[chosen as usize].as_ref()?;
         Some(Placement {
             host: entry.id,
@@ -433,6 +452,14 @@ impl Fleet {
             .items
             .iter()
             .any(|&slot| self.fits(slot, demand, exclude, true))
+    }
+
+    /// Whether host `id` is live and fits `demand` by the view now.
+    #[must_use]
+    pub fn host_fits_now(&self, id: HostId, demand: &Demand) -> bool {
+        self.by_id
+            .get(&id)
+            .is_some_and(|&slot| self.fits(slot, demand, &HashSet::new(), true))
     }
 
     /// Whether the host in `slot` is live, outside `exclude`, offers all
