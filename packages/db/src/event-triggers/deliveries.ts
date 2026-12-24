@@ -373,7 +373,7 @@ export async function recordEventDeliveryInTransaction(
  * An automation another transaction holds is skipped, not waited for, so this
  * can't deadlock, also not with an earlier release's delivery, which records
  * its refusals first. The holder is usually a delivery recording the same
- * streak; otherwise the streak's next delivery records it.
+ * streak; otherwise a later delivery in the streak records it, if there is one.
  */
 async function recordRefusedRuns(
   tx: Database,
