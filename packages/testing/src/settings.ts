@@ -317,6 +317,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     voiceInputResumableMaxChunkSizeBytes: 8 * 1024 * 1024,
     sessionArchiveEnabled: false,
     sessionArchiveIdleDays: 30,
+    sessionArchiveMaxIdleDays: undefined,
     browserCleanupEnabled: false,
     browserCleanupIdleDays: 30,
     voiceInputFfmpegPath: "ffmpeg",

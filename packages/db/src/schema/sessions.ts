@@ -550,6 +550,12 @@ export const sessions = pgTable(
     contentArchiveStateIndex: index("sessions_content_archive_state_idx")
       .on(table.contentArchiveState, table.contentArchiveStartedAt)
       .where(sql`${table.contentArchiveState} is not null`),
+    // The idle archive lists live chats in this order and stops at its limit.
+    // Stored chats are not in it, so it stays small and changes only when a chat
+    // is created, archived or stored, not on ordinary activity.
+    archiveCandidates: index("sessions_archive_candidates_idx")
+      .on(table.archivedAt, table.createdAt, table.id)
+      .where(sql`${table.contentArchiveState} is null`),
     // The session-work reconciler's inventory finds requested compactions and
     // open input waits through this; both are rare at any moment.
     pendingSessionWork: index("sessions_pending_session_work_idx")

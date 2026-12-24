@@ -1775,7 +1775,7 @@ nats:
 
 # Idle-session archive (docs/session-storage-lifecycle.md). On by default.
 # The control worker moves the bulky content of sessions that
-# have been quiet for idleDays to the configured object storage as a verified
+# have been quiet for idleDays (or their workspace's own time) to the configured object storage as a verified
 # bundle and purges it from PostgreSQL. Archived sessions stay readable but are
 # read-only; sessions marked keep-live, waiting on a person, a timer, a queue or
 # a schedule are never archived. Requires object storage; set enabled: false to
@@ -1783,6 +1783,11 @@ nats:
 sessionArchive:
   enabled: true
   idleDays: 30
+  # The longest idle time a workspace may choose for itself in its settings.
+  # Unset: idleDays, so workspaces can only shorten it. Raising it lets the
+  # database keep more; lowering it takes effect at the next pass, whatever
+  # workspaces have stored. A value below idleDays counts as idleDays.
+  # maxIdleDays: 90
 
 # Removal of agents' unused browsers on Connected Machines
 # (docs/connected-machines.md). Off by default. When on, the control worker

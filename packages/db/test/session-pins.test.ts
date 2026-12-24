@@ -4418,7 +4418,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await expect(refused).rejects.toBeInstanceOf(SessionArchiveBlockedError);
     await expect(refused).rejects.toMatchObject({
       blockers: [{ kind: "keep_live", sessionId: root.id }],
-      message: expect.stringContaining("Keep this chat active"),
+      message: expect.stringContaining("Never archive automatically"),
     });
     const [row] = await admin<{ archived_at: Date | null }[]>`
       select archived_at from sessions where id = ${root.id}`;
