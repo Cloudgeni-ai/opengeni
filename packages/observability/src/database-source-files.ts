@@ -110,6 +110,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/machines/enrollments.ts",
   "packages/db/src/machines/metrics.ts",
   "packages/db/src/machines/personal-machine-access.ts",
+  "packages/db/src/machines/quiet-report.ts",
   "packages/db/src/machines/sandbox-agent-links.ts",
   "packages/db/src/machines/sandboxes.ts",
   "packages/db/src/memory/rows.ts",
