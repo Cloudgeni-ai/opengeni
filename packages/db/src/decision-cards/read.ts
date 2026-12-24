@@ -37,6 +37,10 @@ export type DecisionCardAnswerRow = {
   choiceId: string | null;
   said: string;
   createdAt: string;
+  /** When the person took back an answer an agent gave for them. */
+  takenBackAt: string | null;
+  /** The turn that last told the chat so, also when it was removed and the answer counts again. */
+  takenBackTurnId: string | null;
 };
 
 /** A card without anyone's place in it. */
@@ -148,7 +152,11 @@ function mapCard(row: CardRecord): DecisionCardRow {
     withdrawnBecause: row.withdrawn_because,
     failed: row.state === "answered" && status !== null && STOPPED.has(status),
     deciders: row.deciders,
-    answers: row.answers.map((answer) => ({ ...answer, createdAt: iso(answer.createdAt) })),
+    answers: row.answers.map((answer) => ({
+      ...answer,
+      createdAt: iso(answer.createdAt),
+      takenBackAt: answer.takenBackAt === null ? null : iso(answer.takenBackAt),
+    })),
     answersTotal: row.answers_total,
     eventSequence: row.event_sequence,
     createdAt: iso(row.created_at),
@@ -189,7 +197,9 @@ async function readCards(
         (select coalesce(jsonb_agg(jsonb_build_object(
             'id', given.id, 'revision', given.card_revision, 'subjectId', given.subject_id,
             'agentSessionId', given.agent_session_id, 'answer', given.answer,
-            'choiceId', given.choice_id, 'said', given.said, 'createdAt', given.created_at)
+            'choiceId', given.choice_id, 'said', given.said, 'createdAt', given.created_at,
+            'takenBackAt', given.taken_back_at,
+            'takenBackTurnId', given.taken_back_turn_id)
             order by given.created_at, given.id), '[]'::jsonb)
           from (select * from decision_card_answers each
             where each.workspace_id = card.workspace_id and each.card_id = card.id

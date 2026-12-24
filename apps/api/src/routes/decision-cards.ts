@@ -20,6 +20,7 @@ import {
   requireAccessContext,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
+  takeBackDecisionCardAnswer,
   requireAccessGrant,
   requireAccessGrantAuthorization,
   requireSessionAuthorization,
@@ -236,6 +237,38 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
       return await cardErrorResponse(c, deps, error, { workspaceId, subjectId });
     }
   });
+
+  app.post(
+    "/v1/workspaces/:workspaceId/decision-cards/:cardId/answers/:answerId/take-back",
+    async (c) => {
+      await requireAiProcessingConsent(c, deps);
+      const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
+      const workspaceId = c.req.param("workspaceId");
+      const cardId = c.req.param("cardId");
+      const authorization = await requireAccessGrantAuthorization(
+        c,
+        deps,
+        workspaceId,
+        "sessions:control",
+      );
+      try {
+        await requireOpenCard(
+          deps,
+          authorization.grant,
+          { workspaceId, cardId, subjectId },
+          "session.append",
+        );
+        const card = await takeBackDecisionCardAnswer(deps, authorization, {
+          workspaceId,
+          cardId,
+          answerId: c.req.param("answerId"),
+        });
+        return c.json(await presentOne(deps, card));
+      } catch (error) {
+        return await cardErrorResponse(c, deps, error, { workspaceId, subjectId });
+      }
+    },
+  );
 
   app.patch("/v1/workspaces/:workspaceId/decision-cards/:cardId", async (c) => {
     const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");

@@ -4,6 +4,7 @@ import {
   DECISION_CARD_UNDO_MS,
   decisionCardLostWords,
   decisionCardMoveWords,
+  decisionCardCouldntWords,
   decisionCardNoticeWords,
   decisionCardPriority,
   type DecisionCardLost,
@@ -151,6 +152,9 @@ export function UndoBar(props: {
   );
 }
 
+/** From this screen width, for text of the usual size, "Copy my words" and an answer fit beside another button. */
+const BESIDE_FROM = 350;
+
 const LINE_HEIGHT = 48;
 const LINE_GAP = 8;
 
@@ -183,32 +187,95 @@ function Close({ onClose }: { onClose: () => void }) {
 }
 
 /** What became of a card, beside the page's own controls and never over them. */
-export function NoticeLine(props: { notice: DecisionCardNotice; onClose: () => void }) {
+export function NoticeLine(props: {
+  notice: DecisionCardNotice;
+  onClose: () => void;
+  /** Take back what an agent answered for the person; rejects when it couldn't. */
+  onTakeBack: (card: DecisionCard) => Promise<void>;
+}) {
   const t = useOpenGeniText();
+  const onceItStood = useOnceItStood();
   const theme = useNativeTimelineTheme();
-  const words = decisionCardNoticeWords(props.notice, t);
+  const [taking, setTaking] = useState(false);
+  const [failed, setFailed] = useState("");
+  const forYou = props.notice.kind === "answered_for_you";
+  // The person didn't answer it, and another card is on screen by now. On the
+  // narrowest phones the answer needs both lines.
+  const { width } = useWindowDimensions();
+  const title = forYou && !failed && width >= BESIDE_FROM ? props.notice.card.title : "";
+  const words = failed || decisionCardNoticeWords(props.notice, t);
   const { onClose } = props;
   useEffect(() => {
     // Long enough to read; a refused answer stays until it is put away.
-    if (props.notice.kind === "refused") return;
-    const timer = setTimeout(onClose, 3_200 + words.length * 45);
+    if (props.notice.kind === "refused" || taking || failed) return;
+    const timer = setTimeout(onClose, 3_200 + (title.length + words.length) * 45);
     return () => clearTimeout(timer);
-  }, [onClose, props.notice.kind, words]);
+  }, [failed, onClose, props.notice.kind, taking, title, words]);
+  const takeBack = () => {
+    setTaking(true);
+    props.onTakeBack(props.notice.card).catch((error: unknown) => {
+      setTaking(false);
+      setFailed(decisionCardCouldntWords("take_back", error, t));
+    });
+  };
   return (
     <View style={{ ...lineStyle(theme), paddingLeft: 12 }}>
-      <Text
-        numberOfLines={2}
-        maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
-        style={{
-          ...fontStyle(theme),
-          flex: 1,
-          fontSize: 14,
-          lineHeight: 19,
-          color: theme.colors.fg,
-        }}
-      >
-        {words}
-      </Text>
+      <View style={{ flex: 1 }}>
+        {title ? (
+          <Text
+            numberOfLines={1}
+            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+            style={{
+              ...fontStyle(theme),
+              fontSize: 12,
+              lineHeight: 16,
+              color: theme.colors["fg-muted"],
+            }}
+          >
+            {title}
+          </Text>
+        ) : null}
+        <Text
+          numberOfLines={title ? 1 : 2}
+          maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+          style={{
+            ...fontStyle(theme),
+            fontSize: 14,
+            lineHeight: 19,
+            color: theme.colors.fg,
+          }}
+        >
+          {words}
+        </Text>
+      </View>
+      {forYou ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: taking }}
+          disabled={taking}
+          onPress={onceItStood(takeBack)}
+          style={({ pressed }) => ({
+            height: 44,
+            justifyContent: "center",
+            paddingHorizontal: 10,
+            borderRadius: 10,
+            backgroundColor: pressed ? theme.colors["surface-2"] : "transparent",
+            opacity: taking ? 0.5 : 1,
+          })}
+        >
+          <Text
+            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+            style={{
+              ...fontStyle(theme, 600),
+              fontSize: 14,
+              lineHeight: 20,
+              color: theme.colors.fg,
+            }}
+          >
+            {t("decisionCards.takeBack")}
+          </Text>
+        </Pressable>
+      ) : null}
       <Close onClose={onClose} />
     </View>
   );
@@ -238,9 +305,6 @@ export function LostLine(props: { lost: DecisionCardLost; onClose: () => void })
     </View>
   );
 }
-
-/** From this screen width, for text of the usual size, "Copy my words" fits on half a line. */
-const BESIDE_FROM = 350;
 
 /** How long "Copied" stands on the button. */
 const COPIED_MS = 1_600;

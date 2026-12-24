@@ -38,6 +38,12 @@ const answer = (title: string, said: string) =>
     text: said,
     modelContext: `This message answers your decision card ${JSON.stringify(title)} (key "merge"). They answered by picking a choice.`,
   });
+// And `decisionCardTakenBackContext`.
+const takenBack = (title: string, said: string) =>
+  event("user.message", {
+    text: `Taken back: ${said}`,
+    modelContext: `This message takes back an answer to your decision card ${JSON.stringify(title)} (key "merge"). An agent recorded ${JSON.stringify(said)} as their answer.`,
+  });
 const lines = (events: SessionEvent[]) =>
   buildTimeline(text, events).flatMap((item) => (item.kind === "notice" ? [item.text] : []));
 
@@ -96,6 +102,18 @@ describe("decision cards in a chat's history", () => {
     expect(answeredDecisionCardTitle("They are looking at “Search”.")).toBeNull();
     expect(answeredDecisionCardTitle(undefined)).toBeNull();
     expect(lines([event("session.card.posted", { title: "No id" })])).toEqual([]);
+  });
+
+  test("an answer taken back names its card, and the card asks again", () => {
+    const title = 'Merge "search"?';
+    const events = [posted(title), takenBack(title, "Merge"), posted(title, { revision: 2 })];
+    const items = buildTimeline(text, events);
+    expect(
+      items.flatMap((item) =>
+        item.kind === "user-message" ? [[item.answersCard, item.text]] : [],
+      ),
+    ).toEqual([[title, "Taken back: Merge"]]);
+    expect(lines(events)).toHaveLength(2);
   });
 
   test("the line opens the card only while it waits for the person reading", async () => {

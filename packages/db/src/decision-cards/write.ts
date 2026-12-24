@@ -5,7 +5,7 @@ import type {
   DecisionCardPriority,
   DecisionCardPriorityReason,
 } from "@opengeni/contracts";
-import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
 import { lockTurnAttemptAdmissionFenceTx } from "../session-attempt-fence";
 import {
@@ -13,6 +13,7 @@ import {
   decisionCardAnswers,
   decisionCardPlaces,
   decisionCards,
+  sessionTurns,
 } from "../schema";
 import {
   DecisionCardAnswerIdError,
@@ -33,6 +34,9 @@ import type { DecisionCardRow } from "./read";
 // write touches (`lockDecisionStacks`), then places.
 
 export type DecisionCardScope = { accountId: string; workspaceId: string };
+
+/** What a queued message becomes when it is deleted, or taken out to be edited. */
+const REMOVED_TURNS: ReadonlySet<string> = new Set(["cancelled", "withdrawn_for_edit"]);
 
 /** Lock one card; null when it does not exist or its chat is not visible here. */
 async function lockCard(tx: Database, scope: DecisionCardScope, cardId: string) {
@@ -533,7 +537,8 @@ export async function settleDecisionCardInTransaction(
  * The person took back a queued message before the agent read it. When it
  * carried an answer, its card waits for them again, where it stood, or is back
  * at what the agent had gone on with. A card the agent changed meanwhile waits
- * already; only the answer goes.
+ * already; only the answer goes. When it took back an answer, that answer
+ * counts again, also when their own answer after it is removed last.
  */
 export async function reopenDecisionCardForRemovedTurn(
   tx: Database,
@@ -541,23 +546,105 @@ export async function reopenDecisionCardForRemovedTurn(
 ): Promise<void> {
   const now = input.now ?? new Date();
   const [answer] = await tx
-    .select({ id: decisionCardAnswers.id, cardId: decisionCardAnswers.cardId })
+    .select()
     .from(decisionCardAnswers)
     .where(
       and(
         eq(decisionCardAnswers.workspaceId, input.workspaceId),
-        eq(decisionCardAnswers.turnId, input.turnId),
+        or(
+          eq(decisionCardAnswers.turnId, input.turnId),
+          eq(decisionCardAnswers.takenBackTurnId, input.turnId),
+        ),
       ),
     )
     .limit(1);
   if (!answer) return;
+  if (answer.turnId !== input.turnId) {
+    await countAnswerAgain(tx, input, answer, now);
+    return;
+  }
   const card = await lockCard(tx, input, answer.cardId);
   if (!card) return;
   if (card.answerId !== answer.id) {
     await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
     return;
   }
+  await reopenAnswered(tx, card, { now, overdue: false });
+  await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
+  const unheard = await takenBackUnheard(tx, card);
+  if (unheard) await countAnswerAgain(tx, input, unheard, now);
+}
+
+/** The answer taken back last, when the message about it was removed before the agent read it. */
+async function takenBackUnheard(tx: Database, card: typeof decisionCards.$inferSelect) {
+  const [last] = await tx
+    .select({ answer: decisionCardAnswers, turn: sessionTurns })
+    .from(decisionCardAnswers)
+    .leftJoin(
+      sessionTurns,
+      and(
+        eq(sessionTurns.workspaceId, decisionCardAnswers.workspaceId),
+        eq(sessionTurns.id, decisionCardAnswers.takenBackTurnId),
+      ),
+    )
+    .where(
+      and(
+        eq(decisionCardAnswers.workspaceId, card.workspaceId),
+        eq(decisionCardAnswers.cardId, card.id),
+        isNotNull(decisionCardAnswers.takenBackAt),
+      ),
+    )
+    .orderBy(desc(decisionCardAnswers.takenBackAt))
+    .limit(1);
+  const removed = last?.turn && !last.turn.startedAt && REMOVED_TURNS.has(last.turn.status);
+  return removed ? last.answer : null;
+}
+
+/**
+ * The agent never heard that this answer was taken back, so the card is
+ * answered by it again. A card that was asked anew, answered, closed or gone on
+ * with since stands as it is.
+ */
+async function countAnswerAgain(
+  tx: Database,
+  scope: DecisionCardScope,
+  answer: typeof decisionCardAnswers.$inferSelect,
+  now: Date,
+): Promise<void> {
+  const card = await lockCard(tx, scope, answer.cardId);
+  if (!card || !answer.takenBackAt || card.revision !== answer.cardRevision) return;
+  const asItWasLeft = card.assumed
+    ? card.state === "assumed" && new Date(card.assumed.at) <= answer.createdAt
+    : card.state === "waiting";
+  if (!asItWasLeft) return;
+  await tx
+    .update(decisionCards)
+    .set({
+      state: "answered",
+      answerId: answer.id,
+      settledAt: answer.createdAt,
+      updatedAt: now,
+    })
+    .where(cardIs(card, card.id));
+  await closePlaces(tx, card, card.id, now);
+  await tx
+    .update(decisionCardAnswers)
+    .set({ takenBackAt: null })
+    .where(eq(decisionCardAnswers.id, answer.id));
+}
+
+/**
+ * An answered card without its answer: it waits where it stood, or is back at
+ * what the agent had gone on with. It alerts nobody. An overdue one waits
+ * without the time its agent named, instead of closing at once.
+ */
+async function reopenAnswered(
+  tx: Database,
+  card: typeof decisionCards.$inferSelect,
+  { now, overdue }: { now: Date; overdue: boolean },
+): Promise<void> {
   const { assumed } = card;
+  const { assume } = card.content as { assume?: DecisionCardDraft["assume"] };
   await tx
     .update(decisionCards)
     .set({
@@ -565,14 +652,64 @@ export async function reopenDecisionCardForRemovedTurn(
       answerId: null,
       settledAt: assumed ? new Date(assumed.at) : null,
       updatedAt: now,
+      ...(overdue
+        ? { assumeAt: null, content: { ...card.content, assume: { ...assume, at: undefined } } }
+        : {}),
     })
-    .where(cardIs(input, answer.cardId));
-  await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
-  await lockStacksOf(tx, input, [answer.cardId]);
+    .where(cardIs(card, card.id));
+  await lockStacksOf(tx, card, [card.id]);
   await tx
     .update(decisionCardPlaces)
-    .set({ open: !assumed, updatedAt: now })
-    .where(placesOf(input, answer.cardId));
+    .set({ open: !assumed, updatedAt: now, ...(overdue ? { decideBy: card.decideBy } : {}) })
+    .where(placesOf(card, card.id));
+}
+
+/**
+ * The person takes back an answer an agent gave for them. The answer stays on
+ * the card, marked, so no agent gives it again. Null when it was taken back
+ * already; throws {@link DecisionCardConflictError} when the card has moved on.
+ */
+export async function takeBackDecisionCardAnswerInTransaction(
+  tx: Database,
+  input: DecisionCardScope & {
+    cardId: string;
+    answerId: string;
+    subjectId: string;
+    /** The turn that tells the chat. */
+    turnId?: string | null;
+    now?: Date;
+  },
+): Promise<typeof decisionCards.$inferSelect | null> {
+  const now = input.now ?? new Date();
+  const card = await lockCard(tx, input, input.cardId);
+  if (!card) throw new DecisionCardNotFoundError();
+  const [answer] = await tx
+    .select()
+    .from(decisionCardAnswers)
+    .where(
+      and(
+        eq(decisionCardAnswers.workspaceId, input.workspaceId),
+        eq(decisionCardAnswers.cardId, input.cardId),
+        eq(decisionCardAnswers.id, input.answerId),
+        eq(decisionCardAnswers.subjectId, input.subjectId),
+      ),
+    );
+  if (!answer?.agentSessionId) throw new DecisionCardNotFoundError();
+  if (answer.takenBackAt) return null;
+  if (card.answerId !== answer.id) {
+    throw new DecisionCardConflictError(
+      card.state === "answered" || card.state === "withdrawn" ? card.state : "changed",
+      input.cardId,
+    );
+  }
+  // Its agent was just told to stop, so it doesn't go on at a time that has passed.
+  const overdue = !card.assumed && card.assumeAt !== null && card.assumeAt <= now;
+  await reopenAnswered(tx, card, { now, overdue });
+  await tx
+    .update(decisionCardAnswers)
+    .set({ takenBackAt: now, takenBackTurnId: input.turnId ?? null })
+    .where(eq(decisionCardAnswers.id, answer.id));
+  return card;
 }
 
 /**

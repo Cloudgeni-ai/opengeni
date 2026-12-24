@@ -1,4 +1,4 @@
-import { DECISION_CARD_ANSWER_EVENT_PREFIX } from "@opengeni/core";
+import { isDecisionCardMessage } from "@opengeni/core";
 import { type Database, getSessionInboxRecipient, listSessionDecisionCards } from "@opengeni/db";
 import { type HistoryRow, lastStandingLine, sendStandingLine } from "./standing-line";
 
@@ -11,13 +11,11 @@ const NAMED = 5;
 
 export type WaitingCard = { key: string; title: string };
 
-/** Whether a turn starts with words a person wrote in the chat, not with a card's own answer. */
+/** Whether a turn starts with words a person wrote in the chat, not with what they did on a card. */
 export const mayAnswerWaitingCard = (trigger: {
   type: string;
   clientEventId?: string | null | undefined;
-}): boolean =>
-  trigger.type === "user.message" &&
-  !trigger.clientEventId?.startsWith(DECISION_CARD_ANSWER_EVENT_PREFIX);
+}): boolean => trigger.type === "user.message" && !isDecisionCardMessage(trigger.clientEventId);
 
 /**
  * What a turn's operational notice says when a person writes in a chat whose

@@ -426,3 +426,49 @@ test("what an agent went on without can still be changed, or left as it is", asy
   const session = chosen.choices.find((each) => each.label === "Session")!;
   expect(answers[0]).toMatchObject({ answer: "choice", choiceId: session.id });
 });
+
+test("what an agent answered for them stands apart, and one press takes it back", async () => {
+  const { store } = await open("answered-for-you");
+  const renew = "Renew nordfjell.com for two years instead of one?";
+  await press(waitingCount(8));
+  const list = () => document.querySelector('[role="dialog"]')!;
+  await until(() => list().textContent!.includes("Answered for you"));
+  expect(list().textContent).toContain("Two years. Do that with all of them");
+  await press(`Take back, ${renew}`);
+  // It is on screen again, and says what became of the answer.
+  await until(() => heading() === renew);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(card().textContent).toContain("You took back “Two years. Do that with all of them”");
+  expect(store.getSnapshot().forYou.map((each) => each.id)).toEqual(["lunch"]);
+});
+
+test("an agent that answered anew just before is told, and that can be taken back too", async () => {
+  await open("answered-anew");
+  const renew = "Renew nordfjell.com for two years instead of one?";
+  await press(waitingCount(8));
+  await until(() => document.querySelector('[role="dialog"]') !== null);
+  await press(`Take back, ${renew}`);
+  await until(() => document.body.textContent!.includes(`${renew}Answered for you: One year`));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(offers("Take back")).toBe(true);
+  expect(document.body.textContent).not.toContain("Check your connection");
+});
+
+test("an answer given while they read the card is told, with a way to take it back", async () => {
+  const { answerForThem, setOnline, store } = await open("one");
+  await actRun(async () => {
+    answerForThem("merge");
+    await store.refresh();
+  });
+  const told = "Answered for you: Merge";
+  await until(() => document.body.textContent!.includes(`${MERGE}${told}`));
+  setOnline(false);
+  await press("Take back");
+  // It says that it didn't work, and can be tried again.
+  await until(() => document.body.textContent!.includes("Couldn't take it back"));
+  setOnline(true);
+  await press("Take back");
+  await until(() => heading() === MERGE);
+  expect(offers("Take back")).toBe(false);
+  expect(card().textContent).toContain("You took back “Merge");
+});

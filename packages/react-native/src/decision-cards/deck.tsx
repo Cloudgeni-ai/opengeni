@@ -344,6 +344,15 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     },
     [store],
   );
+  const takeBack = useCallback(
+    async (card: DecisionCard) => {
+      await store.takeBack(card);
+      setEntering(null);
+      setOpened(null);
+      setListOpen(false);
+    },
+    [store],
+  );
 
   // VoiceOver goes on to the card that came up.
   const seen = useRef(currentId);
@@ -627,7 +636,12 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
               onClose={store.heard}
             />
           ) : notice ? (
-            <NoticeLine key={notice.key} notice={notice} onClose={store.dismissNotice} />
+            <NoticeLine
+              key={notice.key}
+              notice={notice}
+              onClose={store.dismissNotice}
+              onTakeBack={takeBack}
+            />
           ) : null}
         </LineSlot>
         {/* It takes its room from the card's text: the buttons stay where they are. */}
@@ -824,6 +838,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             moreWaiting={props.moreWaiting}
             onShow={(card) => show(card.id)}
             onBringBack={bringBack}
+            onTakeBack={takeBack}
             onChange={(card) => {
               setEntering(null);
               setOpened(null);

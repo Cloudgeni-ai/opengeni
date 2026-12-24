@@ -32,6 +32,10 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "error",
   "offline",
   "answered-elsewhere",
+  // Agents have answered for the person, once since they were asked.
+  "answered-for-you",
+  // As above, but an agent answers anew just before the person takes an answer back.
+  "answered-anew",
   // Everything that can stand in one stack, from three workspaces.
   "everything",
   "question",
@@ -108,10 +112,12 @@ function sample(over: Sample): DecisionCard {
   };
 }
 
+const READER = "Ingrid Solberg";
+
 const answered = (said: string, over: Partial<DecisionCard["answers"][number]> = {}) => ({
   id: `answer-${++sequence}`,
   revision: 1,
-  by: { subjectId: DECISION_CARDS_FIXTURE_SUBJECT, label: "Ingrid Solberg" },
+  by: { subjectId: DECISION_CARDS_FIXTURE_SUBJECT, label: READER },
   agentSessionId: null,
   answer: "words" as const,
   choiceId: null,
@@ -565,6 +571,35 @@ function everything(): DecisionCard[] {
   ];
 }
 
+const forYou = (): DecisionCard[] => [
+  sample({
+    id: "domain",
+    sessionTitle: "Renewals",
+    sessionAvatar: { kind: "icon", icon: "globe", hue: 200 },
+    title: "Renew nordfjell.com for two years instead of one?",
+    ifYouWait: `The name lapses on ${day(9)}.`,
+    yesLabel: "Two years",
+    noLabel: "One year",
+    state: "with_agent",
+    answers: [
+      answered("Two years\n\nDo that with all of them", {
+        answer: "yes",
+        agentSessionId: "chat-planner",
+        createdAt: new Date(Date.now() - HOUR / 2).toISOString(),
+      }),
+    ],
+  }),
+  sample({
+    id: "lunch",
+    sessionTitle: "Office",
+    title: "Order lunch for the team on Thursday?",
+    yesLabel: "Order it",
+    noLabel: "Skip it",
+    state: "done",
+    answers: [answered("Skip it", { answer: "no", agentSessionId: "chat-planner" })],
+  }),
+];
+
 const long = (): DecisionCard =>
   sample({
     id: "long",
@@ -620,6 +655,8 @@ export type DecisionCardsFixture = {
   change: (id: string, over: Partial<DecisionCard>) => void;
   /** An agent puts a new card on top, as when one is posted while you read. */
   postOnTop: () => void;
+  /** Another chat's agent answers yes to a card for the person. */
+  answerForThem: (id: string) => void;
 };
 
 /** What an agent makes of the card on screen while the person is at it. */
@@ -633,7 +670,13 @@ export function createDecisionCardsFixture(options: {
   scenario?: DecisionCardsFixtureScenario | undefined;
   /** Addresses of the two sample pictures, by file id. */
   pictures: Readonly<Record<string, string>>;
+  /** Who reads the stack; {@link DECISION_CARDS_FIXTURE_SUBJECT} when absent. */
+  subjectId?: string | undefined;
 }): DecisionCardsFixture {
+  const reader = {
+    subjectId: options.subjectId ?? DECISION_CARDS_FIXTURE_SUBJECT,
+    label: READER,
+  };
   const scenario = options.scenario ?? "stack";
   let online = scenario !== "offline";
   let cards =
@@ -649,15 +692,23 @@ export function createDecisionCardsFixture(options: {
             ? [long(), ...samples()]
             : scenario === "everything"
               ? everything()
-              : scenario === "assumed"
-                ? [...samples().slice(0, 1), assumed()]
-                : scenario === "approvals"
-                  ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
-                  : scenario.startsWith("email-")
-                    ? [requests.approval!(), ...samples().slice(0, 1)]
-                    : requests[scenario]
-                      ? [requests[scenario](), ...samples().slice(0, 1)]
-                      : samples();
+              : scenario === "answered-for-you" || scenario === "answered-anew"
+                ? [...samples(), ...forYou()]
+                : scenario === "assumed"
+                  ? [...samples().slice(0, 1), assumed()]
+                  : scenario === "approvals"
+                    ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
+                    : scenario.startsWith("email-")
+                      ? [requests.approval!(), ...samples().slice(0, 1)]
+                      : requests[scenario]
+                        ? [requests[scenario](), ...samples().slice(0, 1)]
+                        : samples();
+  cards = cards.map((card) => ({
+    ...card,
+    answers: card.answers.map((answer) =>
+      answer.by.subjectId === DECISION_CARDS_FIXTURE_SUBJECT ? { ...answer, by: reader } : answer,
+    ),
+  }));
   let firstRead = true;
   let failures = scenario === "error" ? 1 : 0;
   const answers: AnswerDecisionCardRequest[] = [];
@@ -829,6 +880,7 @@ export function createDecisionCardsFixture(options: {
           ...card.answers,
           answered(said, {
             id: request.answerId,
+            by: reader,
             revision: card.revision,
             answer: request.answer,
             choiceId: request.choiceId ?? null,
@@ -838,6 +890,33 @@ export function createDecisionCardsFixture(options: {
       });
       setTimeout(() => set(card.id, { state: "done" }), 20_000);
       return settled;
+    },
+    takeBackDecisionCardAnswer: async (target, answerId) => {
+      await wait(300);
+      if (!online) throw offline();
+      const card = cards.find((each) => each.id === target.id)!;
+      if (scenario === "answered-anew") {
+        const now = set(card.id, {
+          state: "with_agent",
+          answers: [
+            ...card.answers,
+            answered(card.noLabel ?? "No", {
+              by: reader,
+              answer: "no",
+              agentSessionId: "chat-planner",
+              createdAt: new Date().toISOString(),
+            }),
+          ],
+        });
+        throw new OpenGeniApiError(409, JSON.stringify({ reason: "answered", card: now }));
+      }
+      const takenBackAt = new Date().toISOString();
+      return set(card.id, {
+        state: card.assumed ? "assumed" : "waiting",
+        answers: card.answers.map((answer) =>
+          answer.id === answerId ? { ...answer, takenBackAt } : answer,
+        ),
+      });
     },
     updateDecisionCard: async (target, request: UpdateDecisionCardRequest) => {
       await wait(300);
@@ -868,6 +947,17 @@ export function createDecisionCardsFixture(options: {
     change: (id, over) => {
       const card = cards.find((each) => each.id === id)!;
       set(id, { revision: card.revision + 1, ...over });
+    },
+    answerForThem: (id) => {
+      const card = cards.find((each) => each.id === id)!;
+      const given = answered(card.yesLabel, {
+        by: reader,
+        answer: "yes",
+        revision: card.revision,
+        agentSessionId: "chat-planner",
+        createdAt: new Date().toISOString(),
+      });
+      set(id, { state: "with_agent", answers: [...card.answers, given] });
     },
     postOnTop: () => {
       cards = [

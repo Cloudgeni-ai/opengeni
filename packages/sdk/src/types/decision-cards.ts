@@ -47,6 +47,8 @@ export type DecisionCardAnswer = {
   /** The words the agent got. */
   said: string;
   createdAt: string;
+  /** When the person took back an answer an agent had given for them. Older servers leave it out. */
+  takenBackAt?: string | null | undefined;
 };
 
 /**

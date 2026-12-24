@@ -40,6 +40,21 @@ export class DecisionCardsApi extends InboxApi {
     );
   }
 
+  /**
+   * Take back an answer an agent gave for the person: its chat is told, and the
+   * card waits for them again. Doing it again changes nothing. A 409 carries a
+   * `DecisionCardConflict`: the card has moved on since that answer.
+   */
+  async takeBackDecisionCardAnswer(
+    card: Pick<DecisionCard, "workspaceId" | "id">,
+    answerId: string,
+  ): Promise<DecisionCard> {
+    return await this.requestJson<DecisionCard>(
+      "POST",
+      `/v1/workspaces/${card.workspaceId}/decision-cards/${card.id}/answers/${answerId}/take-back`,
+    );
+  }
+
   /** Put a waiting card away until a time, bring it back, or move it in the person's stack. */
   async updateDecisionCard(
     card: Pick<DecisionCard, "workspaceId" | "id">,

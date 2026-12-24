@@ -2,6 +2,7 @@
 // later and what was answered lately.
 import {
   DECISION_CARD_PRIORITIES,
+  decisionCardCouldntWords,
   decisionCardLastWords,
   decisionCardPriority,
   decisionCardPriorityWords,
@@ -154,6 +155,8 @@ export function DecisionCardList(props: {
   onShow: (card: DecisionCard) => void;
   /** Bring a card that was put away back now; rejects when it couldn't. */
   onBringBack: (card: DecisionCard) => Promise<void>;
+  /** Take back what an agent answered for the person; rejects when it couldn't. */
+  onTakeBack: (card: DecisionCard) => Promise<void>;
   /** Answer a card after all that its agent went on without. */
   onChange: (card: DecisionCard) => void;
   /** Look at every workspace again. */
@@ -168,7 +171,10 @@ export function DecisionCardList(props: {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const { onOpenChat, subjectId } = useDecisionCardHost();
-  const [bringing, setBringing] = useState<{ id: string; failed: boolean } | null>(null);
+  /** The card on its way back into the stack. */
+  const [returning, setReturning] = useState<{ id: string; error?: unknown } | null>(null);
+  const comes = (card: DecisionCard) => returning?.id === card.id && !("error" in returning);
+  const failed = (card: DecisionCard) => returning?.id === card.id && "error" in returning;
 
   const said = (card: DecisionCard) => decisionCardLastWords(card, stack, subjectId, t);
   const onItsWay = (card: DecisionCard): string | null => {
@@ -176,11 +182,11 @@ export function DecisionCardList(props: {
     if (!unsent) return null;
     return unsent.delayed ? t("decisionCards.notSentYet") : null;
   };
-  const bringBack = (card: DecisionCard) => {
-    setBringing({ id: card.id, failed: false });
-    props.onBringBack(card).then(
-      () => setBringing(null),
-      () => setBringing({ id: card.id, failed: true }),
+  const comeBack = (card: DecisionCard, back: (card: DecisionCard) => Promise<void>) => {
+    setReturning({ id: card.id });
+    back(card).then(
+      () => setReturning(null),
+      (error: unknown) => setReturning({ id: card.id, error }),
     );
   };
 
@@ -252,6 +258,34 @@ export function DecisionCardList(props: {
           </Text>
         </Pressable>
       ) : null}
+      {stack.forYou.length > 0 ? (
+        <Section title={t("decisionCards.answeredForYou")} count={stack.forYou.length}>
+          {stack.forYou.map((card) => (
+            <Row
+              key={card.id}
+              card={card}
+              line={said(card)}
+              extra={
+                failed(card)
+                  ? decisionCardCouldntWords("take_back", returning?.error, t)
+                  : card.failed
+                    ? t("decisionCards.agentStopped")
+                    : null
+              }
+              extraTone="danger"
+              onPress={() => onOpenChat(card)}
+              action={
+                <RowButton
+                  label={t("decisionCards.takeBack")}
+                  title={card.title}
+                  disabled={comes(card)}
+                  onPress={() => comeBack(card, props.onTakeBack)}
+                />
+              }
+            />
+          ))}
+        </Section>
+      ) : null}
       {stack.withAgents.length > 0 ? (
         <Section title={t("decisionCards.withYourAgents")} count={stack.withAgents.length}>
           {stack.withAgents.map((card) => (
@@ -267,33 +301,34 @@ export function DecisionCardList(props: {
       ) : null}
       {stack.away.length > 0 ? (
         <Section title={t("decisionCards.comingBack")} count={stack.away.length}>
-          {stack.away.map((card) => {
-            const failed = bringing?.id === card.id && bringing.failed;
-            return (
-              <Row
-                key={card.id}
-                card={card}
-                line={
-                  card.awayUntil
-                    ? t("decisionCards.backWhen", {
-                        when: decisionCardWhen(new Date(card.awayUntil), t),
-                      })
-                    : ""
-                }
-                extra={failed ? t("decisionCards.couldnTBringItBack") : onItsWay(card)}
-                extraTone={failed ? "danger" : "plain"}
-                onPress={() => onOpenChat(card)}
-                action={
-                  <RowButton
-                    label={t("decisionCards.showNow")}
-                    title={card.title}
-                    disabled={bringing?.id === card.id && !bringing.failed}
-                    onPress={() => bringBack(card)}
-                  />
-                }
-              />
-            );
-          })}
+          {stack.away.map((card) => (
+            <Row
+              key={card.id}
+              card={card}
+              line={
+                card.awayUntil
+                  ? t("decisionCards.backWhen", {
+                      when: decisionCardWhen(new Date(card.awayUntil), t),
+                    })
+                  : ""
+              }
+              extra={
+                failed(card)
+                  ? decisionCardCouldntWords("bring_back", returning?.error, t)
+                  : onItsWay(card)
+              }
+              extraTone={failed(card) ? "danger" : "plain"}
+              onPress={() => onOpenChat(card)}
+              action={
+                <RowButton
+                  label={t("decisionCards.showNow")}
+                  title={card.title}
+                  disabled={comes(card)}
+                  onPress={() => comeBack(card, props.onBringBack)}
+                />
+              }
+            />
+          ))}
         </Section>
       ) : null}
       {stack.settled.length > 0 ? (

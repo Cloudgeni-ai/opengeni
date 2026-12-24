@@ -216,7 +216,7 @@ export function registerDecisionCardTool(input: {
         "priority is what waiting costs them. 5: something is being lost or is broken right now. 4: after today it costs money, a deadline or a promise. 3: someone, or you, stands still until they answer. 2: no hurry; the default. 1: good to know; the default for an fyi. Choose by these meanings, never to be seen sooner: every agent uses the same scale. Equals stand by the nearest decideBy, then the oldest, so set decideBy when there is a real one. A priority they set themselves stays. A decision at 5 or 4 alerts their phone, if they have one set up, when it is new, comes back after an answer or rises: phoneAlerted says whether it did. What can't wait for them to look needs a call instead.",
         "assume is what you go on with if they don't answer: pick, a few words that fit after 'Otherwise:', and at, when. The card then closes with it and wakes you. Without at, close it yourself once you go on. They can still change it afterwards, and you get their answer as a message. Never assume a yes to something that needs their approval, such as sending, paying or deleting.",
         "action priority changes a waiting card when what waiting costs has changed; it never alerts. Yours by key. Another chat's in this workspace, or a question or approval, by cardId, as they agreed with you or asked, with because: the reason they see, best in their own words. withdraw takes your card back as soon as it no longer needs them, with because; if you go on with something before they answer, pass chose instead and the card closes with that. list shows what waits for them from this workspace, from the top, questions and approvals too, as far as this chat may see it, then your own cards with their latest answers; it counts what it leaves out.",
-        "action answer records an answer they have told you in a message, with their own words in theirWords: on your card by key, on another chat's in this workspace by cardId. Never answer from what you think they would say. Questions and approvals only they can answer.",
+        "action answer records an answer they have told you in a message, with their own words in theirWords: on your card by key, on another chat's in this workspace by cardId. Never answer from what you think they would say. If list shows theyTookBack, they took that answer back: answer again only with what they tell you afterwards. Questions and approvals only they can answer.",
       ].join(" "),
       inputSchema: {
         action: z.enum(["post", "priority", "withdraw", "list", "answer"]),
@@ -416,7 +416,7 @@ export function registerDecisionCardTool(input: {
         );
       }
     }
-    if (previous && previous.answers.length > 0 && !draft.changed) {
+    if (previous?.answers.some((each) => !each.takenBackAt) && !draft.changed) {
       throw new ToolArgumentError(
         "They already answered this card. Say in card.changed what is different since then, or use a new key for a new question.",
       );
@@ -543,7 +543,8 @@ export function registerDecisionCardTool(input: {
         db,
         subjectId,
         top.flatMap((item) => item.card ?? []),
-        0,
+        // The newest tells whether they took back what an agent answered.
+        1,
       ),
       decisionCardLabels(db, own.cards),
     ]);
@@ -564,6 +565,7 @@ export function registerDecisionCardTool(input: {
       // The whole answer is the message this chat got.
       ...(answer.said.length > SAID_SHOWN_CHARS ? { saidShortened: true } : {}),
       at: answer.createdAt,
+      ...(answer.takenBackAt ? { takenBack: true } : {}),
     });
     return {
       ok: true,
@@ -573,6 +575,7 @@ export function registerDecisionCardTool(input: {
         const row = request ?? card;
         // Settled since the stack was read.
         if (!row) return [];
+        const last = card?.answers.at(-1);
         return {
           cardId: id,
           ...(row.sessionId !== sessionId
@@ -584,6 +587,7 @@ export function registerDecisionCardTool(input: {
           ...priority(row),
           title: row.title,
           ...(card ? otherwiseOf(card) : {}),
+          ...(last?.takenBackAt ? { theyTookBack: last.said.slice(0, SAID_SHOWN_CHARS) } : {}),
           ...(row.decideBy ? { decideBy: row.decideBy } : {}),
           ...(row.awayUntil ? { awayUntil: row.awayUntil } : {}),
           waitingSince: card?.updatedAt ?? row.createdAt,

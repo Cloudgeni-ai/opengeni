@@ -10329,6 +10329,19 @@
       display: none;
     }
   }
+:where(.og-root).max-\[349px\]\:line-clamp-2,:where(.og-root) .max-\[349px\]\:line-clamp-2 {
+    @media (width < 349px) {
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+  }
+:where(.og-root).max-\[349px\]\:hidden,:where(.og-root) .max-\[349px\]\:hidden {
+    @media (width < 349px) {
+      display: none;
+    }
+  }
 :where(.og-root).max-lg\:hidden,:where(.og-root) .max-lg\:hidden {
     @media (width < 64rem) {
       display: none;

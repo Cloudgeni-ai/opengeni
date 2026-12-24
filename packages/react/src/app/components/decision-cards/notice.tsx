@@ -17,6 +17,7 @@ import {
   DECISION_CARD_UNDO_MS,
   decisionCardLostWords,
   decisionCardMoveWords,
+  decisionCardCouldntWords,
   decisionCardNoticeWords,
   decisionCardPriority,
   type DecisionCardLost,
@@ -118,19 +119,57 @@ function Close({ onClose }: { onClose: () => void }) {
 }
 
 /** What became of a card, beside the page's own controls and never over them. */
-export function NoticeLine(props: { notice: DecisionCardNotice; onClose: () => void }) {
+export function NoticeLine(props: {
+  notice: DecisionCardNotice;
+  onClose: () => void;
+  /** Take back what an agent answered for the person; rejects when it couldn't. */
+  onTakeBack: (card: DecisionCard) => Promise<void>;
+}) {
   const t = useOpenGeniText();
-  const words = decisionCardNoticeWords(props.notice, t);
+  const onceItStood = useOnceItStood();
+  const [taking, setTaking] = useState(false);
+  const [failed, setFailed] = useState("");
+  const forYou = props.notice.kind === "answered_for_you";
+  // The person didn't answer it, and another card is on screen by now. On the
+  // narrowest phones the answer needs both lines.
+  const title = forYou && !failed ? props.notice.card.title : "";
+  const words = failed || decisionCardNoticeWords(props.notice, t);
   const { onClose } = props;
   useEffect(() => {
     // Long enough to read; a refused answer stays until it is put away.
-    if (props.notice.kind === "refused") return;
-    const timer = setTimeout(onClose, 3_200 + words.length * 45);
+    if (props.notice.kind === "refused" || taking || failed) return;
+    const timer = setTimeout(onClose, 3_200 + (title.length + words.length) * 45);
     return () => clearTimeout(timer);
-  }, [onClose, props.notice.kind, words]);
+  }, [failed, onClose, props.notice.kind, taking, title, words]);
+  const takeBack = () => {
+    setTaking(true);
+    props.onTakeBack(props.notice.card).catch((error: unknown) => {
+      setTaking(false);
+      setFailed(decisionCardCouldntWords("take_back", error, t));
+    });
+  };
   return (
     <div className={LINE}>
-      <p className="line-clamp-2 min-w-0 flex-1 break-words">{words}</p>
+      {title ? (
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[12px] leading-4 text-og-fg-muted max-[349px]:hidden">
+            {title}
+          </p>
+          <p className="line-clamp-1 break-words max-[349px]:line-clamp-2">{words}</p>
+        </div>
+      ) : (
+        <p className="line-clamp-2 min-w-0 flex-1 break-words">{words}</p>
+      )}
+      {forYou ? (
+        <button
+          type="button"
+          disabled={taking}
+          onClick={onceItStood(takeBack)}
+          className="h-11 shrink-0 cursor-pointer rounded-[10px] px-2.5 font-semibold transition-colors duration-[120ms] hover:bg-og-hover disabled:cursor-default disabled:opacity-50"
+        >
+          {t("decisionCards.takeBack")}
+        </button>
+      ) : null}
       <Close onClose={onClose} />
     </div>
   );

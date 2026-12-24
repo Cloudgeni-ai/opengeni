@@ -4,6 +4,7 @@
 // scenario: see DECISION_CARDS_FIXTURE_SCENARIOS. voice=on speaks a fixed
 // answer without a microphone; top=<seconds> posts a new card on top then;
 // change=<seconds> has the agent change the card on screen then;
+// foryou=<seconds> has another agent answer it for the person;
 // back=<seconds> brings an offline phone back online; more=1 says that an
 // approval or question waits beside the cards; height=<points> gives the
 // screen of a shorter phone.
@@ -17,7 +18,6 @@ import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markd
 import {
   createDecisionCardsFixture,
   DECISION_CARDS_FIXTURE_CHANGE,
-  DECISION_CARDS_FIXTURE_SUBJECT,
   DECISION_CARDS_FIXTURE_WORKSPACES,
   type DecisionCardsFixtureScenario,
 } from "@opengeni/react/testing/decision-cards";
@@ -41,6 +41,7 @@ type Params = {
   voice?: "on";
   top?: string;
   change?: string;
+  foryou?: string;
   back?: string;
   more?: "1";
   height?: string;
@@ -59,18 +60,19 @@ export default function CardsLab() {
 function CardsLabBody({ params }: { params: Params }) {
   const insets = useSafeAreaInsets();
   const theme = useNativeTimelineTheme();
+  // Each run of the lab is another person, so no unsent answer follows it.
+  const [subjectId] = useState(() => `lab:${Date.now()}`);
   const window = useWindowDimensions();
   const under = Math.max(insets.bottom, params.height ? window.height - Number(params.height) : 0);
   const [fixture] = useState(() =>
     createDecisionCardsFixture({
       scenario: params.scenario,
+      subjectId,
       pictures: Object.fromEntries(
         Object.entries(PICTURES).map(([id, asset]) => [id, Image.resolveAssetSource(asset).uri]),
       ),
     }),
   );
-  // Each run of the lab is another person, so no unsent answer follows it.
-  const [subjectId] = useState(() => `lab:${Date.now()}`);
   const store = useNativeDecisionStackStore({ client: fixture.client, subjectId });
   const markdown = useMemo(() => createWebMarkdownRenderer({}), []);
   useEffect(() => {
@@ -85,6 +87,11 @@ function CardsLabBody({ params }: { params: Params }) {
       if (shown) fixture.change(shown.id, DECISION_CARDS_FIXTURE_CHANGE);
       void store?.refresh();
     });
+    const forYou = later(params.foryou, () => {
+      const shown = store?.getSnapshot().current;
+      if (shown) fixture.answerForThem(shown.id);
+      void store?.refresh();
+    });
     const back = later(params.back, () => {
       fixture.setOnline(true);
       store?.retry();
@@ -92,9 +99,10 @@ function CardsLabBody({ params }: { params: Params }) {
     return () => {
       clearTimeout(top);
       clearTimeout(change);
+      clearTimeout(forYou);
       clearTimeout(back);
     };
-  }, [fixture, params.back, params.change, params.top, store]);
+  }, [fixture, params.back, params.change, params.foryou, params.top, store]);
   if (!store) return null;
   return (
     <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: theme.colors.bg }}>
@@ -102,7 +110,7 @@ function CardsLabBody({ params }: { params: Params }) {
       <NativeDecisionDeck
         store={store}
         client={fixture.client}
-        subjectId={DECISION_CARDS_FIXTURE_SUBJECT}
+        subjectId={subjectId}
         markdownFor={() => markdown}
         onOpenChat={() => undefined}
         workspaceName={workspaceName}

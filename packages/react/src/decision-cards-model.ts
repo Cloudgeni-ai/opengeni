@@ -66,7 +66,7 @@ export const DECISION_CARDS_DRAFTS_PREFIX = "opengeni:decision-cards:drafts:";
 
 export type DecisionCardsClient = Pick<
   OpenGeniClient,
-  "listDecisionCards" | "answerDecisionCard" | "updateDecisionCard"
+  "listDecisionCards" | "answerDecisionCard" | "updateDecisionCard" | "takeBackDecisionCardAnswer"
 > &
   DecisionCardRequestsClient;
 
@@ -162,6 +162,10 @@ export type DecisionCardNotice = { key: number; card: DecisionCard } & (
       answer: DecisionCardAnswer["answer"];
       said: string;
     }
+  /** An agent answered it for the person, who can take that back. */
+  | { kind: "answered_for_you"; answer: DecisionCardAnswer["answer"]; said: string }
+  /** The person answered it themselves since, on another device. */
+  | { kind: "answered_by_you"; answer: DecisionCardAnswer["answer"]; said: string }
   /** The agent changed the card; it waits again. */
   | { kind: "changed" }
   | { kind: "withdrawn" }
@@ -208,6 +212,8 @@ export type DecisionStackSnapshot = {
   news: DecisionCard | null;
   /** An answer the agent went on without is being changed: it is on screen, though it isn't waiting. */
   changing: boolean;
+  /** What agents answered for the person lately, newest first; in no other list. */
+  forYou: readonly DecisionCard[];
   /** Answered; the agent has it, or gets it as soon as it is sent. */
   withAgents: readonly DecisionCard[];
   /** Put away until a time, soonest first. */
@@ -304,6 +310,16 @@ export function decisionCardChoice(
 export function decisionCardEarlierAnswer(card: DecisionCard) {
   if (card.state !== "waiting" && card.state !== "away") return null;
   return card.answers.at(-1) ?? null;
+}
+
+/** The answer an agent gave for this person, while it counts and they can take it back. */
+export function decisionCardAnsweredForYou(
+  card: DecisionCard,
+  subjectId: string,
+): DecisionCardAnswer | null {
+  if (card.state !== "with_agent" && card.state !== "done") return null;
+  const last = card.answers.at(-1);
+  return last?.agentSessionId && last.by.subjectId === subjectId ? last : null;
 }
 
 /** A time a card can be put away until. */
@@ -518,6 +534,7 @@ export class DecisionStackStore {
   private build(): DecisionStackSnapshot {
     const unsent = new Map(this.moves.map((move) => [move.cardId, move]));
     const waitingEverywhere: DecisionCard[] = [];
+    const forYou: DecisionCard[] = [];
     const withAgents: DecisionCard[] = [];
     const away: DecisionCard[] = [];
     const settled: DecisionCard[] = [];
@@ -532,6 +549,7 @@ export class DecisionStackStore {
         away.push({ ...card, state: "away", awayUntil: move.move.until });
       } else if (move) withAgents.unshift(card);
       else if (card.state === "away") away.push(card);
+      else if (decisionCardAnsweredForYou(card, this.options.subjectId)) forYou.push(card);
       else if (card.state === "with_agent") withAgents.push(card);
       else if (card.state !== "waiting") {
         settled.push(card);
@@ -539,6 +557,8 @@ export class DecisionStackStore {
       }
     }
     for (const card of this.answered.values()) if (inView(card)) settled.unshift(card);
+    const answeredAt = (card: DecisionCard) => Date.parse(card.answers.at(-1)!.createdAt);
+    forYou.sort((a, b) => answeredAt(b) - answeredAt(a));
     away.sort((a, b) => (a.awayUntil ?? "").localeCompare(b.awayUntil ?? ""));
     const waiting = waitingEverywhere.filter(inView);
     const reading =
@@ -576,6 +596,7 @@ export class DecisionStackStore {
         waitingEverywhere.find((card) => card.id === this.newsId && card.id !== current?.id) ??
         null,
       changing: changing !== null,
+      forYou,
       withAgents,
       away,
       settled,
@@ -983,16 +1004,86 @@ export class DecisionStackStore {
     return this.getSnapshot().current;
   };
 
-  /** Bring a card that was put away back now, on screen. */
+  /** Bring a card that was put away back now, on screen. Rejects as {@link takeBack} does. */
   bringBack = async (card: DecisionCard): Promise<void> => {
     const unsent = this.moves.find((move) => move.cardId === card.id);
     if (unsent && !this.sending.has(unsent.id)) this.forget(unsent);
     else {
-      this.replace(await this.options.client.updateDecisionCard(card, { awayUntil: null }));
+      try {
+        this.replace(await this.options.client.updateDecisionCard(card, { awayUntil: null }));
+      } catch (error) {
+        if (await this.hasLeft(card, error)) return;
+        throw error;
+      }
     }
     this.currentId = card.id;
     this.changed();
   };
+
+  /**
+   * Take back an answer an agent gave for the person: the agent is told, and
+   * the card is on screen to be answered. When something else stands by now,
+   * the person hears what. Rejects when it wasn't taken back
+   * ({@link decisionCardCouldntWords}).
+   */
+  takeBack = async (card: DecisionCard): Promise<void> => {
+    const answer = decisionCardAnsweredForYou(card, this.options.subjectId);
+    if (!answer) return;
+    let now: DecisionCard;
+    try {
+      now = await this.options.client.takeBackDecisionCardAnswer(card, answer.id);
+    } catch (error) {
+      const refused = refusal(error);
+      const conflict = refused && conflictOf(refused);
+      if (!conflict) {
+        if (await this.hasLeft(card, error)) return;
+        throw error;
+      }
+      now = conflict.card;
+    }
+    this.replace(now);
+    // That line was about the answer they just had taken back.
+    if (this.notice?.card.id === card.id && this.notice.kind === "answered_for_you") {
+      this.notice = null;
+    }
+    const instead = this.standsInstead(now, card, answer);
+    if (instead) this.notice = { key: ++this.noticeKey, card: now, ...instead };
+    if (now.state === "waiting") {
+      if (this.filter && now.workspaceId !== this.filter) this.filter = null;
+      this.changingId = null;
+      this.currentId = now.id;
+    } else if (now.state === "assumed") this.changingId = now.id;
+    this.changed();
+  };
+
+  /** What stands on a card by now other than the answer that was to be taken back. */
+  private standsInstead(now: DecisionCard, before: DecisionCard, answer: DecisionCardAnswer) {
+    if (now.state === "withdrawn") return { kind: "withdrawn" } as const;
+    if (now.state === "waiting" || now.state === "away") {
+      return sameVersion(now, before) ? null : ({ kind: "changed" } as const);
+    }
+    if (now.state === "assumed") {
+      return now.assumed && now.assumed.at !== before.assumed?.at
+        ? ({ kind: "assumed", pick: now.assumed.pick } as const)
+        : null;
+    }
+    const last = now.answers.at(-1);
+    if (!last || last.id === answer.id) return null;
+    const { answer: given, said } = last;
+    return last.by.subjectId === this.options.subjectId && !last.agentSessionId
+      ? ({ kind: "answered_by_you", answer: given, said } as const)
+      : this.answeredBy(last);
+  }
+
+  /** The server doesn't know this card any more, as when its chat is gone: it leaves, and the person hears. */
+  private async hasLeft(card: DecisionCard, error: unknown): Promise<boolean> {
+    if (refusal(error)?.status !== 404) return false;
+    await this.refresh();
+    if (this.stopped || this.loaded?.cards.some((each) => each.id === card.id)) return false;
+    this.notice = { key: ++this.noticeKey, card, kind: "withdrawn" };
+    this.changed();
+    return true;
+  }
 
   /** Send what can still be undone now: the person is leaving, or has moved on. */
   flush = (): void => {
@@ -1364,16 +1455,18 @@ export class DecisionStackStore {
       if (shown.state === "assumed" || !now.assumed) return;
       this.notice = { ...base, kind: "assumed", pick: now.assumed.pick };
     } else if (!now || now.state === "withdrawn") this.notice = { ...base, kind: "withdrawn" };
-    else if (now.state !== "away" && last && last.by.subjectId !== this.options.subjectId) {
-      this.notice = {
-        ...base,
-        kind: "answered",
-        by: last.by.label,
-        answer: last.answer,
-        said: last.said,
-      };
+    else if (now.state === "away" || !last) return;
+    else if (last.by.subjectId !== this.options.subjectId || last.agentSessionId) {
+      this.notice = { ...base, ...this.answeredBy(last) };
     } else return;
     this.noticeKey += 1;
+  }
+
+  /** Who answered a card before the person did: an agent for them, or somebody else. */
+  private answeredBy({ agentSessionId, answer, by, said }: DecisionCardAnswer) {
+    return agentSessionId && by.subjectId === this.options.subjectId
+      ? ({ kind: "answered_for_you", answer, said } as const)
+      : ({ kind: "answered", by: by.label, answer, said } as const);
   }
 
   /** What happened to this card instead of the person's answer. */
@@ -1411,13 +1504,7 @@ export class DecisionStackStore {
     const base = { key: ++this.noticeKey, card };
     const last = card.answers.at(-1);
     if (conflict?.reason === "answered" && last) {
-      this.notice = {
-        ...base,
-        kind: "answered",
-        by: last.by.label,
-        answer: last.answer,
-        said: last.said,
-      };
+      this.notice = { ...base, ...this.answeredBy(last) };
     } else if (conflict?.reason === "changed") this.notice = { ...base, kind: "changed" };
     // Gone, or its chat is: nothing waits for an answer any more.
     else if (conflict?.reason === "withdrawn" || error.status === 404) {
@@ -1657,10 +1744,13 @@ export function decisionCardEarlierWords(
   const earlier = decisionCardEarlierAnswer(card);
   if (!earlier) return null;
   const said = saidWords(earlier, t);
-  if (earlier.agentSessionId) return t("decisionCards.answeredForYou", { said });
-  return earlier.by.subjectId === subjectId
-    ? t("decisionCards.youSaid", { said })
-    : t("decisionCards.personSaid", { name: earlier.by.label, said });
+  if (earlier.by.subjectId !== subjectId) {
+    return t("decisionCards.personSaid", { name: earlier.by.label, said });
+  }
+  if (earlier.takenBackAt) return t("decisionCards.youTookBack", { said });
+  return earlier.agentSessionId
+    ? t("decisionCards.answeredForYouSaid", { said })
+    : t("decisionCards.youSaid", { said });
 }
 
 /** How a card's last answer reads in the list: the person's own, or who gave it. */
@@ -1682,10 +1772,11 @@ export function decisionCardLastWords(
   if (!last) return "";
   const given = stack.given.get(last.id);
   const said = given ? requestAnsweredWords(given, t) : saidWords(last, t);
-  if (last.agentSessionId) return t("decisionCards.answeredForYou", { said });
-  return last.by.subjectId === subjectId
-    ? t("decisionCards.youWhat", { what: said })
-    : t("decisionCards.personWhat", { name: last.by.label, what: said });
+  if (last.by.subjectId !== subjectId) {
+    return t("decisionCards.personWhat", { name: last.by.label, what: said });
+  }
+  // Those stand under a title that says who answered.
+  return last.agentSessionId ? said : t("decisionCards.youWhat", { what: said });
 }
 
 /** What still has to go out once there is a connection; null when all of it did. */
@@ -1697,6 +1788,26 @@ export function decisionCardsUnsentWords(
   return count > 0 ? t("decisionCards.unsentCount", { count }) : null;
 }
 
+/** Why a card wasn't taken back or brought back: the server's own reason, or the connection. */
+export function decisionCardCouldntWords(
+  what: "take_back" | "bring_back",
+  error: unknown,
+  t: OpenGeniText,
+): string {
+  const refused = refusal(error);
+  const why = refused
+    ? refusalWords(refused)
+    : t(
+        error instanceof OpenGeniApiError
+          ? "decisionCards.whyLater"
+          : "decisionCards.whyConnection",
+      );
+  return t(
+    what === "take_back" ? "decisionCards.couldnTTakeBack" : "decisionCards.couldnTBringItBack",
+    { why },
+  );
+}
+
 /** What to tell the person about a card that changed, left or refused their answer. */
 export function decisionCardNoticeWords(notice: DecisionCardNotice, t: OpenGeniText): string {
   switch (notice.kind) {
@@ -1705,6 +1816,10 @@ export function decisionCardNoticeWords(notice: DecisionCardNotice, t: OpenGeniT
         name: notice.by,
         said: saidWords(notice, t),
       });
+    case "answered_for_you":
+      return t("decisionCards.noticeAnsweredForYou", { said: saidWords(notice, t) });
+    case "answered_by_you":
+      return t("decisionCards.lostYouAnswered", { said: saidWords(notice, t) });
     case "changed":
       return t("decisionCards.noticeChanged");
     case "withdrawn":

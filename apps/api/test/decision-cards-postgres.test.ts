@@ -1024,6 +1024,175 @@ describe("the agent's tool", () => {
   });
 });
 
+describe("an answer an agent gave for the person", () => {
+  const theirWords = "Yes, ship the release.";
+
+  /** A card that another chat's agent has answered for Ada. */
+  async function answeredForAda() {
+    const rig = await team();
+    const asks = await rig.agent();
+    const hears = await rig.agent();
+    const { cardId } = await asks.tool({ action: "post", key: "r", card: card("Ship?") });
+    await hears.tool({ action: "answer", cardId, answer: { answer: "yes", theirWords } });
+    const [settled] = await rig.stack();
+    const answerId = settled!.answers[0].id as string;
+    const back = (subjectId = rig.ada, of = answerId) =>
+      rig.http(
+        subjectId,
+        "POST",
+        `/v1/workspaces/${asks.workspaceId}/decision-cards/${cardId}/answers/${of}/take-back`,
+      );
+    return { ...rig, asks, hears, cardId, answerId, back };
+  }
+
+  test("taken back, once or three times at once: its chat hears it once and the card waits", async () => {
+    const { ada, answer, asks, back, cardId, hears, stack } = await answeredForAda();
+    expect(await asks.messages()).toHaveLength(0);
+    const taken = await Promise.all([back(), back(), back()]);
+    expect(taken.map((each) => each.status)).toEqual([200, 200, 200]);
+    const messages = await asks.messages();
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.payload).toMatchObject({
+      text: `Taken back: Ship it\n\n${theirWords}`,
+      modelContext: `This message takes back an answer to your decision card "Ship?" (key "r"). An agent recorded ${JSON.stringify(`Ship it\n\n${theirWords}`)} as their answer. Stop anything you are doing because of it. Undo what you did because of it where that is safe, and tell them what stays done. The card waits for them again.`,
+    });
+    const [waits] = await stack();
+    expect(waits).toMatchObject({ id: cardId, state: "waiting", revision: 1 });
+    expect(waits!.answers).toEqual([
+      expect.objectContaining({
+        agentSessionId: hears.session.id,
+        by: { subjectId: ada, label: "Ada" },
+        takenBackAt: expect.any(String),
+      }),
+    ]);
+    // Every agent that lists it learns that the answer was wrong.
+    const said = `Ship it\n\n${theirWords}`;
+    expect((await hears.tool({ action: "list" })).stack).toEqual([
+      expect.objectContaining({ cardId, theyTookBack: said }),
+    ]);
+    const { stack: own, yourCards } = await asks.tool({ action: "list" });
+    expect(own[0]).toMatchObject({ key: "r", theyTookBack: said });
+    expect(yourCards[0].answers).toEqual([expect.objectContaining({ said, takenBack: true })]);
+    // Their own answer counts, and is not marked.
+    expect((await answer(asks, cardId, { answer: "no" })).status).toBe(200);
+    const [settled] = await stack();
+    expect(settled!.answers.map((each: { said: string }) => each.said)).toEqual([said, "Hold it"]);
+    expect(settled!.answers[1].takenBackAt).toBeNull();
+    // Too late to take the first one back again, and nothing changes.
+    expect(await back()).toMatchObject({ status: 200, json: { state: "with_agent" } });
+    expect(await asks.messages()).toHaveLength(2);
+  });
+
+  test("removed from the queue before the agent read it: the answer counts again", async () => {
+    const { ada, asks, back, http, stack } = await answeredForAda();
+    const path = `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}/queue`;
+    const remove: Record<string, Record<string, unknown>> = {
+      delete: {},
+      edit: { expectedDraftRevision: 0, replaceDraft: true },
+    };
+    // Each time it can be taken back anew, and its chat hears of that too.
+    for (const [how, body] of Object.entries(remove)) {
+      expect(await back()).toMatchObject({ status: 200, json: { state: "waiting" } });
+      const { items } = (await http(ada, "GET", path)).json as {
+        items: { id: string; version: number }[];
+      };
+      expect(items).toHaveLength(1);
+      const removed = await http(ada, "POST", `${path}/${items[0]!.id}/${how}`, {
+        clientEventId: crypto.randomUUID(),
+        expectedTurnVersion: items[0]!.version,
+        ...body,
+      });
+      expect([how, removed.status]).toEqual([how, 200]);
+      expect((await stack())[0]).toMatchObject({
+        state: "done",
+        answers: [{ takenBackAt: null }],
+      });
+      expect((await asks.tool({ action: "list" })).stack).toEqual([]);
+    }
+    expect((await back()).json).toMatchObject({ state: "waiting" });
+    expect((await http(ada, "GET", path)).json.items).toHaveLength(1);
+  });
+
+  test.each([
+    { first: "take back", left: { state: "done", answers: [{ takenBackAt: null }] }, waits: 0 },
+    // The agent still hears that the answer was taken back.
+    { first: "none", left: { state: "waiting", answers: [{}] }, waits: 1 },
+  ])(
+    "their own answer after it removed too, $first before it: the card and its chat agree",
+    async ({ first, left, waits }) => {
+      const { ada, answer, asks, back, cardId, http, stack } = await answeredForAda();
+      const path = `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}/queue`;
+      const queue = async () =>
+        (await http(ada, "GET", path)).json.items as { id: string; version: number }[];
+      const remove = async (id: string) => {
+        const turn = (await queue()).find((each) => each.id === id);
+        const removed = await http(ada, "POST", `${path}/${id}/delete`, {
+          clientEventId: crypto.randomUUID(),
+          expectedTurnVersion: turn!.version,
+        });
+        expect(removed.status).toBe(200);
+      };
+      expect((await back()).status).toBe(200);
+      const [takenBack] = await queue();
+      expect((await answer(asks, cardId, { answer: "no" })).status).toBe(200);
+      const own = (await queue()).find((each) => each.id !== takenBack!.id);
+      if (first === "take back") {
+        await remove(takenBack!.id);
+        expect((await stack())[0]!.answers.map((each: { said: string }) => each.said)).toEqual([
+          `Ship it\n\n${theirWords}`,
+          "Hold it",
+        ]);
+      }
+      await remove(own!.id);
+      const [after] = await stack();
+      expect(after).toMatchObject(left);
+      expect(after!.answers[0].takenBackAt === null).toBe(first === "take back");
+      expect((await asks.tool({ action: "list" })).stack).toHaveLength(waits);
+      expect(await queue()).toHaveLength(waits);
+    },
+  );
+
+  test("the agent may post the card again without saying what changed since then", async () => {
+    const { asks, back, stack } = await answeredForAda();
+    const again = { action: "post", key: "r", card: card("Ship tonight?") };
+    await expect(asks.tool(again)).rejects.toThrow("Say in card.changed");
+    await back();
+    await asks.tool(again);
+    expect((await stack())[0]).toMatchObject({ title: "Ship tonight?", state: "waiting" });
+  });
+
+  test("only the person it was given for can take it back, and only one an agent gave", async () => {
+    const { agent, answer, asks, back, bea, http, ada, stack } = await answeredForAda();
+    expect((await back(bea)).status).toBe(404);
+    expect((await back(ada, crypto.randomUUID())).status).toBe(404);
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "own", card: card("Mine?") });
+    const answerId = crypto.randomUUID();
+    await answer(release, cardId, { answerId, answer: "yes" });
+    const own = await http(
+      ada,
+      "POST",
+      `/v1/workspaces/${release.workspaceId}/decision-cards/${cardId}/answers/${answerId}/take-back`,
+    );
+    expect(own.status).toBe(404);
+    // Both still count. No turn is followed for one that came through another chat.
+    expect((await stack()).map((each) => each.state)).toEqual(["with_agent", "done"]);
+    expect(await release.messages()).toHaveLength(1);
+    expect(await asks.messages()).toHaveLength(0);
+  });
+
+  test("a card its agent has changed since is shown as it is, and its chat hears nothing", async () => {
+    const { asks, back } = await answeredForAda();
+    const changed = card("Ship tonight?", { changed: "It has to be tonight" });
+    await asks.tool({ action: "post", key: "r", card: changed });
+    expect(await back()).toMatchObject({
+      status: 409,
+      json: { reason: "changed", card: { title: "Ship tonight?", state: "waiting" } },
+    });
+    expect(await asks.messages()).toHaveLength(0);
+  });
+});
+
 describe("what the tool returns and refuses", () => {
   test("list stays short however many cards and answers there are, and counts the rest", async () => {
     const { ada, agent, stack } = await team();
@@ -1452,6 +1621,59 @@ describe("a card that says what its agent goes on with", () => {
       answers: [{ answer: "choice", choiceId: "l", said: "Large box\n\nno, take the large one" }],
     });
     expect(await release.messages()).toHaveLength(0);
+  });
+
+  test("an agent's answer taken back leaves what it had gone on with, and no old time", async () => {
+    const { agent, http, stack } = await team();
+    const release = await agent();
+    const hears = await agent();
+    const back = (cardId: string, answerId: string) =>
+      http(
+        hears.session.createdBy!.subjectId!,
+        "POST",
+        `/v1/workspaces/${release.workspaceId}/decision-cards/${cardId}/answers/${answerId}/take-back`,
+      );
+    const wrong = { answer: "choice", choiceId: "l", theirWords: "large" };
+    const answered = async (key: string) => {
+      const posted = await release.tool({ action: "post", key, card: boxes() });
+      await hears.tool({ action: "answer", cardId: posted.cardId, answer: wrong });
+      const settled = (await stack()).find((each) => each.id === posted.cardId)!;
+      return { cardId: posted.cardId as string, answerId: settled.answers[0].id as string };
+    };
+    // Its time came while the wrong answer stood: it waits, without a time.
+    const late = await answered("late");
+    await shared!.admin`
+      update decision_cards set assume_at = now() - interval '1 second' where id = ${late.cardId}`;
+    expect(await back(late.cardId, late.answerId)).toMatchObject({
+      status: 200,
+      json: { state: "waiting", assume: { pick: "The small box", choiceId: "s" } },
+    });
+    const [waits] = await stack();
+    expect(waits!.assume.at).toBeUndefined();
+    expect((await listDueDecisionCards(client.db, 100)).map((each) => each.cardId)).not.toContain(
+      late.cardId,
+    );
+    // Its time hasn't come: it still stands.
+    const early = await answered("early");
+    const again = await back(early.cardId, early.answerId);
+    expect(Date.parse(again.json.assume.at)).toBeGreaterThan(Date.now());
+    // The agent had gone on already, so that is what holds again.
+    const { cardId } = await release.tool({ action: "post", key: "gone", card: boxes() });
+    await release.tool({ action: "withdraw", key: "gone", chose: { pick: "The small box" } });
+    await release.tool({ action: "answer", key: "gone", answer: wrong });
+    const { answers } = (await stack()).find((each) => each.id === cardId)!;
+    const before = (await release.messages()).length;
+    expect(await back(cardId, answers[0].id)).toMatchObject({
+      status: 200,
+      json: { state: "assumed", assumed: { pick: "The small box" } },
+    });
+    const told = (await release.messages()).slice(before);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.payload).toMatchObject({
+      modelContext: expect.stringMatching(
+        /The card is back at what you had gone on with, "The small box"\.$/,
+      ),
+    });
   });
 
   test("a reason for taking it back is the person's to read", async () => {
