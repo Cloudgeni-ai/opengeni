@@ -23,7 +23,6 @@ import {
   BusyError,
   type FairTurns,
   IsolatedProcessLimitError,
-  IsolatedProcessStoppedError,
   type TurnWait,
 } from "@opengeni/documents";
 import {
@@ -232,7 +231,7 @@ async function prepareOfficeImport(input: {
       );
     }
     throwIfAborted(input.signal);
-    if (!(error instanceof IsolatedProcessStoppedError)) logHostFault("the import failed", error);
+    logFailure("the import failed", error);
     throw new EditableArtifactOfficeImportError(
       "interrupted",
       "The import stopped unexpectedly. Try again.",
@@ -240,8 +239,8 @@ async function prepareOfficeImport(input: {
   }
 }
 
-/** A fault of this host, not of the file. Its text can name internal paths and addresses. */
-function logHostFault(what: string, error: unknown): void {
+/** For the operator only: the error's text can name internal paths and addresses. */
+function logFailure(what: string, error: unknown): void {
   console.error(`[office-import] ${what}`, {
     ...errorCauseAttributes(error),
     message: errorCauseMessage(error),
@@ -264,22 +263,21 @@ async function readInTime<Result>(
   });
   const cancel = () => stop.abort(signal?.reason);
   signal?.addEventListener("abort", cancel, { once: true });
-  const timer = setTimeout(
-    () =>
-      stop.abort(
-        new EditableArtifactOfficeImportError(
-          "interrupted",
-          "The file could not be read in time. Try again.",
-        ),
+  const timer = setTimeout(() => {
+    logFailure("the file could not be read", new Error(`No answer in ${milliseconds} ms`));
+    stop.abort(
+      new EditableArtifactOfficeImportError(
+        "interrupted",
+        "The file could not be read in time. Try again.",
       ),
-    milliseconds,
-  );
+    );
+  }, milliseconds);
   try {
     return await Promise.race([read(stop.signal), stopped]);
   } catch (error) {
     if (error instanceof EditableArtifactOfficeImportError) throw error;
     throwIfAborted(signal);
-    logHostFault("the file could not be read", error);
+    logFailure("the file could not be read", error);
     throw new EditableArtifactOfficeImportError(
       "interrupted",
       "The file could not be read. Try again.",
