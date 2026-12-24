@@ -33,8 +33,11 @@ const materialFor = (sessionId: string, token = "earlier-token") =>
       workspaceId: WORKSPACE,
       sessionId,
       environment: { AWS_SECRET_ACCESS_KEY: "secret" },
-      files: [{ path: "cloud/token", content: token, mode: "0400", renewable: true }],
-      fileEnvironment: { AWS_WEB_IDENTITY_TOKEN_FILE: "cloud/token" },
+      files: [
+        { path: "azure/one/token.jwt", content: token, mode: "0400", renewable: true },
+        { path: "azure/one/expires-at", content: "9999999999", mode: "0400", renewable: true },
+      ],
+      fileEnvironment: { AZURE_FEDERATED_TOKEN_FILE: "azure/one/token.jwt" },
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     },
     { accountId: ACCOUNT, workspaceId: WORKSPACE, sessionId },
@@ -51,7 +54,7 @@ async function leaveFiles(box: LiveLocalSession, sessionId: string, attemptId = 
 const liveToken = async (box: LiveLocalSession, sessionId: string) =>
   (
     await box.exec({
-      cmd: `cat /tmp/opengeni-run-credentials/${sessionId}/live/files/cloud/token 2>/dev/null || echo gone`,
+      cmd: `cat /tmp/opengeni-run-credentials/${sessionId}/live/files/azure/one/token.jwt 2>/dev/null || echo gone`,
     })
   ).stdout.trim();
 
@@ -240,7 +243,7 @@ describe("withdrawing the credential files an earlier turn left", () => {
       const go = `/tmp/opengeni-test-go-${otherSessionId}`;
       const command = box.exec({
         cmd: withRunCredentialEnvironment(
-          `for i in $(seq 200); do [ -e ${go} ] && break; sleep 0.05; done; rm -f ${go}; printf '%s|' "$AWS_SECRET_ACCESS_KEY"; cat "$AWS_WEB_IDENTITY_TOKEN_FILE"`,
+          `for i in $(seq 200); do [ -e ${go} ] && break; sleep 0.05; done; rm -f ${go}; printf '%s|' "$AWS_SECRET_ACCESS_KEY"; cat "$AZURE_FEDERATED_TOKEN_FILE"`,
           otherSessionId,
         ),
       });

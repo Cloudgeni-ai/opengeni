@@ -388,12 +388,15 @@ gets its own sandbox by default. A sandbox that doesn't answer keeps its
 ordinary recovery. `opengeni_run_credential_leftover_removals_total` counts the
 outcomes (`removed`, `kept_for_command`, `refused`). Limits that remain:
 
-- While a background command of the same chat runs on that box, the files of the
-  attempt that `live` names stay, because the command may be reading them. After
-  a failed cleanup these can include files that are never renewed. Environment
-  values and every other attempt's files go. The turn checks again each time it
-  prepares the sandbox, and otherwise the next turn removes the rest. A command
-  on Opengeni compute keeps no files after its turn, here as at a normal turn end.
+- While a background command of the same chat runs on that box, or a person's
+  terminal of that chat is open there, the turn keeps what a normal turn end
+  hands over: the last written Azure and GCP sign-in files and the Azure CLI
+  sign-in. Environment values and all other files go. The turn checks again each
+  time it prepares the sandbox, and otherwise the next turn removes the rest. A
+  command on Opengeni compute keeps no files after its turn, here as at a normal
+  turn end.
+- A terminal command that starts just before the removal can lose the files of
+  the turn that ended.
 - Until that next turn, a person's own terminal and file access to the sandbox
   can still use the files.
 - Only this folder is checked, not copies a command made elsewhere.

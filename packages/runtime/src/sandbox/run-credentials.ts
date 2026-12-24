@@ -1196,12 +1196,13 @@ export async function clearRunCredentials(
 
 /**
  * Like {@link clearRunCredentials}, but for a session whose background command
- * still runs: keeps what such a command has after a normal turn end, which is
- * the generation `live` names (its renewed files are read through
- * `live/files`) and the Azure CLI sign-in. Every other generation goes, and so
- * do `current` and the kept generation's `env`, which only new commands read.
- * That attempt's staged generations stay too: its background renewal stages
- * without the lock. With no usable `live`, everything goes.
+ * still runs: keeps only what a normal turn end hands over to such a command,
+ * which is the Azure and GCP sign-in files with an expiry in the generation
+ * `live` names, and the Azure CLI sign-in. Environment values, all other files
+ * and every other attempt's generations go, and so does `current`. The kept
+ * attempt's staged generations are reduced the same way, not removed: its
+ * background renewal stages without the lock and must not publish a partly
+ * deleted copy. With no such file in `live`, everything goes.
  */
 export async function clearRunCredentialsExceptLive(
   session: RunCredentialCommandSession,
@@ -1215,15 +1216,30 @@ export async function clearRunCredentialsExceptLive(
       ...reopenCredentialFolders(root),
       `if [ -d ${shellQuote(root)} ]; then`,
       `  root=${shellQuote(root)}`,
+      `  expiry_file=${RUN_CREDENTIAL_EXPIRY_FILE}`,
       ...pointerLockAcquireCommands(root).map((line) => `  ${line}`),
       '  live=$(readlink -- "$root/live" 2>/dev/null || :)',
       "  live=${live#versions/}",
       // `<attempt>-<generation>-<nonce>`, where the nonce is a UUID.
       '  prefix="${live%-????????-????-????-????-????????????}-"',
       '  case "$live" in ""|*[!A-Za-z0-9_-]*) live= ;; esac',
-      '  if [ -n "$live" ] && [ "$prefix" != "$live-" ] && [ -d "$root/versions/$live" ]; then',
-      '    rm -f -- "$root/current" "$root/.next" "$root/versions/$live/env"',
+      "  signin=",
+      '  for expiry in "$root/versions/$live/files/azure/"*"/$expiry_file" "$root/versions/$live/files/gcp/"*"/$expiry_file"; do',
+      '    [ ! -f "$expiry" ] || signin=1',
+      "  done",
+      '  if [ -n "$live" ] && [ "$prefix" != "$live-" ] && [ -n "$signin" ]; then',
+      '    rm -f -- "$root/current" "$root/.next"',
       '    find "$root/versions" -mindepth 1 -maxdepth 1 ! -name "$live" ! -name ".stage-$prefix*" -exec rm -rf -- {} +',
+      '    for version in "$root/versions/$live" "$root/versions/.stage-$prefix"*; do',
+      '      [ -d "$version" ] || continue',
+      '      rm -f -- "$version/env"',
+      '      [ -d "$version/files" ] || continue',
+      '      find "$version/files" -mindepth 1 -maxdepth 1 ! -name azure ! -name gcp -exec rm -rf -- {} +',
+      "    done",
+      // A staged sign-in may not have its expiry file yet.
+      '    for signin in "$root/versions/$live/files/azure/"* "$root/versions/$live/files/gcp/"*; do',
+      '      [ -f "$signin/$expiry_file" ] || rm -rf -- "$signin"',
+      "    done",
       "  else",
       '    rm -f -- "$root/current" "$root/.next" "$root/live" "$root/.live-next"',
       `    rm -rf -- "$root/versions" ${shellQuote(runCredentialCommandDirectory(root))} ${shellQuote(azureCliConfigDirectory(root))} ${runCredentialHomeCommandDirectory(sessionId)}`,

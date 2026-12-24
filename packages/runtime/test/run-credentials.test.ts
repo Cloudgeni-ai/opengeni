@@ -451,11 +451,27 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     },
   );
 
-  test("clearing for a running command keeps only what `live` names", async () => {
+  test("clearing for a running command keeps only the cloud sign-in `live` names", async () => {
     const session = await makeBox();
     const sessionId = crypto.randomUUID();
     const root = runCredentialRoot(sessionId);
-    const material = normalizeRunCredentialsResolution(resolution(), expected);
+    const base = resolution();
+    const file = (path: string) => ({ path, content: "x", mode: "0400" as const });
+    const material = normalizeRunCredentialsResolution(
+      {
+        ...base,
+        files: [
+          ...(base.files ?? []),
+          file("kube/config"),
+          file("azure/one/token.jwt"),
+          file("azure/one/expires-at"),
+          file("azure/unrenewed/token.jwt"),
+          file("gcp/two/token.jwt"),
+          file("gcp/two/expires-at"),
+        ],
+      },
+      expected,
+    );
     const older = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
     const kept = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 2 };
     const write = async (attempt: typeof older) =>
@@ -470,7 +486,12 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     const ownStage = `.stage-${kept.attemptId}-2-${crypto.randomUUID()}`;
     const otherStage = `.stage-${older.attemptId}-1-${crypto.randomUUID()}`;
     await session.exec({
-      cmd: `mkdir ${root}/versions/${ownStage} ${root}/versions/${otherStage}`,
+      cmd: [
+        `cp -pR ${root}/live/ ${root}/versions/${ownStage}`,
+        // A renewal that has not written its expiry file yet.
+        `rm -f ${root}/versions/${ownStage}/files/azure/one/expires-at`,
+        `cp -pR ${root}/live/ ${root}/versions/${otherStage}`,
+      ].join("\n"),
     });
     const live = (await session.exec({ cmd: `readlink ${root}/live` })).stdout
       .trim()
@@ -479,10 +500,26 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await clearRunCredentialsExceptLive(session as never, sessionId);
     expect(await list("versions")).toEqual([ownStage, live].sort());
     expect(await list("live/")).toEqual(["files"]);
+    expect(await list("live/files")).toEqual(["azure", "gcp"]);
+    expect(await list("live/files/azure")).toEqual(["one"]);
+    expect(await list("live/files/azure/one")).toEqual(["expires-at", "token.jwt"]);
+    expect(await list("live/files/gcp/two")).toEqual(["expires-at", "token.jwt"]);
+    expect(await list(`versions/${ownStage}`)).toEqual(["files"]);
+    expect(await list(`versions/${ownStage}/files`)).toEqual(["azure", "gcp"]);
+    expect(await list(`versions/${ownStage}/files/azure/one`)).toEqual(["token.jwt"]);
     const environment = await session.exec({
       cmd: withRunCredentialEnvironment('printf %s "${AWS_SECRET_ACCESS_KEY:-unset}"', sessionId),
     });
     expect(environment.stdout).toBe("unset");
+
+    // Without a cloud sign-in, a command keeps nothing after a normal turn end.
+    await materializeRunCredentials(
+      session as never,
+      normalizeRunCredentialsResolution(resolution(), expected),
+      kept,
+    );
+    await clearRunCredentialsExceptLive(session as never, sessionId);
+    expect(await runCredentialFilesRemain(session as never, sessionId)).toBe(false);
 
     // With no usable `live`, nothing is known to be in use.
     for (const target of [null, "versions/missing", "../elsewhere", `versions/${ownStage}`]) {
