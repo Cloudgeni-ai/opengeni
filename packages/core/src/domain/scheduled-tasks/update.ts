@@ -55,7 +55,10 @@ import {
   recordScheduledTaskAccountChoiceChanges,
   scheduledTaskAccountChoiceChanges,
 } from "../scheduled-task-account-audit";
-import { resolveScheduledTaskVisibility } from "../scheduled-task-audience";
+import {
+  resolveScheduledTaskVisibility,
+  withScheduledTaskAudience,
+} from "../scheduled-task-audience";
 import {
   assertOwnerlessEditWithinEditorPermissions,
   assertOwnerlessRunsWithinMemberAllowance,
@@ -164,8 +167,9 @@ export function scheduledTaskAuthorityUpdateForGrant(
 
 /**
  * The validated update for a schedule edit, including its audience: a schedule
- * that ends up posting into an Only me chat is Only me, and only its owner can
- * change who sees it (the update itself is owner-only).
+ * that ends up posting into an Only me chat is Only me, one that leaves such a
+ * chat stays Only me unless the edit shares it, and only its owner can change
+ * who sees it (the update itself is owner-only).
  */
 export async function validatedScheduledTaskUpdate(
   input: Parameters<typeof validatedScheduledTaskUpdateWithoutAudience>[0],
@@ -180,12 +184,13 @@ export async function validatedScheduledTaskUpdate(
           update.reusableSessionId !== null
         ? input.existing.reusableSessionId
         : null;
+  const [shown] = await withScheduledTaskAudience(input.db, [input.existing]);
   const visibility = await resolveScheduledTaskVisibility({
     db: input.db,
     settings: input.settings,
     grant: input.grant,
     requested: input.payload.visibility,
-    current: input.existing,
+    current: shown ?? input.existing,
     targetSessionId,
     ownerSubjectId: input.existing.ownerSubjectId,
   });

@@ -34,7 +34,12 @@ Rules:
 1. A schedule's audience is stored on the schedule (`visibility`), next to the
    owner it already has.
 2. A schedule that posts into an Only me chat is always Only me. Widening it is
-   refused while the target chat is private.
+   refused while the target chat is private. This also holds when the chat
+   becomes Only me later: the API then reports the schedule as Only me, and it
+   stays Only me when an edit takes it out of that chat, unless the same edit
+   chooses the workspace. A notice that names an Only me schedule is posted
+   only in an Only me chat of the one person who sees the schedule; otherwise
+   its owner is told alone, in the inbox.
 3. An Only me schedule runs as its owner. Each run rechecks that the owner is
    still an active member who can create Only me chats, exactly like the
    existing personal-knowledge schedule path, and the run's chat is created

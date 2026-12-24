@@ -72,6 +72,13 @@ export type ScheduledTaskBlockerFacts = {
     events: { once: boolean; completed: boolean } | null;
   };
   review: ScheduledTaskBlockerReview | null;
+  /**
+   * Chats a notice must not be posted in: people who can read them may not
+   * see this automation, and a notice names it. Always empty for one the
+   * whole workspace sees. Without a chat for its notice, its owner is told
+   * alone, in the inbox (migration 1562).
+   */
+  chatsNotToNotify: string[];
   /** Newest first: scheduled and event (not manual) agent-turn runs only. */
   runs: ScheduledTaskBlockerRun[];
 };
@@ -158,6 +165,32 @@ function turnFailure(value: unknown): ScheduledTaskBlockerTurnFailure | null {
   };
 }
 
+type NoticeChat = { visibility: string; ownerSubjectId: string | null };
+
+/**
+ * Which of `chatIds` can't carry a notice that names this automation. An
+ * automation is Only me when it says so or when the chat it runs in is Only
+ * me; then only an Only me chat of the one person who sees it will do. A chat
+ * that can't be read counts as one.
+ */
+function chatsNotToNotify(
+  task: { visibility: string; ownerSubjectId: string | null; chatId: string | null },
+  chats: ReadonlyMap<string, NoticeChat>,
+  chatIds: readonly string[],
+): string[] {
+  const own = task.chatId === null ? null : chats.get(task.chatId);
+  const onlyMe =
+    task.visibility !== "workspace_shared" ||
+    (own !== null && own?.visibility !== "workspace_shared");
+  if (!onlyMe) return [];
+  const reader =
+    task.visibility === "workspace_shared" ? (own?.ownerSubjectId ?? null) : task.ownerSubjectId;
+  return chatIds.filter((id) => {
+    const chat = chats.get(id);
+    return chat?.visibility !== "user_private" || chat.ownerSubjectId !== reader;
+  });
+}
+
 /**
  * Review one schedule under its task lock (the lock run admission also takes),
  * so a decision never races a freshly accepted run or a concurrent edit.
@@ -181,6 +214,8 @@ export async function reviewScheduledTaskBlockers(
         deleted_at: Date | string | null;
         run_mode: string;
         reusable_session_id: string | null;
+        visibility: string;
+        owner_subject_id: string | null;
         updated_at: Date | string;
         schedule: unknown;
         events_once: boolean | null;
@@ -188,8 +223,8 @@ export async function reviewScheduledTaskBlockers(
       }>(
         exec,
         sql`select task.id, task.account_id, task.workspace_id, task.name, task.status,
-              task.deleted_at, task.run_mode, task.reusable_session_id, task.updated_at,
-              task.schedule, settings.once as events_once,
+              task.deleted_at, task.run_mode, task.reusable_session_id, task.visibility,
+              task.owner_subject_id, task.updated_at, task.schedule, settings.once as events_once,
               settings.completed_at is not null as events_completed
             from scheduled_tasks task
             left join scheduled_task_event_settings settings
@@ -256,6 +291,40 @@ export async function reviewScheduledTaskBlockers(
             noticePending: reviewRow.notice_pending,
           }
         : null;
+      const chatIds = [
+        ...new Set(
+          [
+            task.reusable_session_id,
+            review?.noticeSessionId ?? null,
+            ...runs.map((run) => run.session_id),
+          ].filter((id) => id !== null),
+        ),
+      ];
+      const chatRows =
+        chatIds.length === 0
+          ? []
+          : await rawRows<{ id: string; visibility: string; owner_subject_id: string | null }>(
+              exec,
+              sql`select id, visibility, owner_subject_id from sessions
+                where workspace_id = ${workspaceId} and id in (${sql.join(
+                  chatIds.map((id) => sql`${id}::uuid`),
+                  sql`, `,
+                )})`,
+            );
+      const barred = chatsNotToNotify(
+        {
+          visibility: task.visibility,
+          ownerSubjectId: task.owner_subject_id,
+          chatId: task.reusable_session_id,
+        },
+        new Map(
+          chatRows.map((chat) => [
+            chat.id,
+            { visibility: chat.visibility, ownerSubjectId: chat.owner_subject_id },
+          ]),
+        ),
+        chatIds,
+      );
       const decision = decide({
         task: {
           id: task.id,
@@ -277,6 +346,7 @@ export async function reviewScheduledTaskBlockers(
               : { once: task.events_once, completed: task.events_completed === true },
         },
         review,
+        chatsNotToNotify: barred,
         runs: runs.map((run) => ({
           id: run.id,
           status: run.status,
@@ -317,6 +387,12 @@ export async function reviewScheduledTaskBlockers(
       }
 
       const notice = decision.notice;
+      // An earlier notice in a chat that may no longer name the automation
+      // goes; once it is withdrawn, the trigger tells the owner in the inbox.
+      const withdrawEarlier =
+        notice === null &&
+        review?.noticeSessionId != null &&
+        barred.includes(review.noticeSessionId);
       await exec.execute(sql`
         insert into scheduled_task_blocker_reviews (
           task_id, account_id, workspace_id, reviewed_run_id, state, reason, message,
@@ -335,8 +411,10 @@ export async function reviewScheduledTaskBlockers(
           blocked_run_id = excluded.blocked_run_id, blocked_since = excluded.blocked_since,
           notice_session_id = coalesce(excluded.notice_session_id, scheduled_task_blocker_reviews.notice_session_id),
           notice_key = coalesce(excluded.notice_key, scheduled_task_blocker_reviews.notice_key),
-          notice_pending = coalesce(excluded.notice_pending, scheduled_task_blocker_reviews.notice_pending),
-          notice_payload = case when excluded.notice_pending is not null
+          notice_pending = case when ${withdrawEarlier} then 'withdraw'
+            else coalesce(excluded.notice_pending, scheduled_task_blocker_reviews.notice_pending) end,
+          notice_payload = case when ${withdrawEarlier} then null
+            when excluded.notice_pending is not null
             then excluded.notice_payload
             else scheduled_task_blocker_reviews.notice_payload end,
           updated_at = now()`);
@@ -367,7 +445,7 @@ export async function reviewScheduledTaskBlockers(
         );
         paused = pausedRows.length === 1;
       }
-      return { paused, noticePending: notice !== null };
+      return { paused, noticePending: notice !== null || withdrawEarlier };
     }),
   );
 }

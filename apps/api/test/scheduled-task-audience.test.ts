@@ -394,6 +394,97 @@ test("a schedule that posts into an Only me chat is Only me", async () => {
   expect(await again.json()).toMatchObject({ id: task.id, status: "paused" });
 });
 
+test("an automation whose chat became Only me stays Only me when it leaves that chat", async () => {
+  const f = await fixture();
+  const start = (visibility: "user_private" | "workspace_shared") =>
+    withSessionRlsActorContext({ subjectId: f.owner.subjectId }, () =>
+      createSession(db.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspace.id,
+        initialMessage: "Team work",
+        resources: [],
+        metadata: {},
+        visibility,
+        createdBy: { kind: "subject", subjectId: f.owner.subjectId },
+        subjectId: f.owner.subjectId,
+        model: "test-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      }),
+    );
+  const elsewhere = await start("workspace_shared");
+  const agentConfig = {
+    prompt: "Check in",
+    resources: [],
+    tools: [],
+    metadata: {},
+    sandboxBackend: "none",
+  };
+  const newChats = { runMode: "new_session_per_run", agentConfig };
+  const read = async (headers: Record<string, string>, id: string) => {
+    const response = await f.app.request(`${f.base}/${id}`, { headers });
+    return response.status === 200
+      ? ((await response.json()) as { visibility: string }).visibility
+      : response.status;
+  };
+  const edit = async (id: string, body: Record<string, unknown>) => {
+    const response = await f.app.request(`${f.base}/${id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify(body),
+    });
+    expect({ status: response.status, body: await response.clone().json() }).toMatchObject({
+      status: 200,
+    });
+    return ((await response.json()) as { visibility: string }).visibility;
+  };
+  /** Made while its chat was shared; the chat became Only me afterwards. */
+  const hiddenWithItsChat = async () => {
+    const chat = await start("workspace_shared");
+    const created = await f.create(f.owner.headers, {
+      name: "Morning check-in",
+      prompt: "Check in",
+      targetSessionId: chat.id,
+      agentConfig: undefined,
+    });
+    expect(created.status).toBe(201);
+    const { id, visibility } = (await created.json()) as { id: string; visibility: string };
+    expect(visibility).toBe("workspace");
+    expect(await read(f.other.headers, id)).toBe("workspace");
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set visibility = 'user_private', owner_subject_id = ${f.owner.subjectId}
+        where id = ${chat.id}`;
+    });
+    // Its owner reads what colleagues now see of it, on every read.
+    expect(await read(f.other.headers, id)).toBe(404);
+    expect(await read(f.owner.headers, id)).toBe("private");
+    const listed = (await (
+      await f.app.request(f.base, { headers: f.owner.headers })
+    ).json()) as Array<{ id: string; visibility: string }>;
+    expect(listed.find((row) => row.id === id)?.visibility).toBe("private");
+    return id;
+  };
+
+  for (const move of [newChats, { targetSessionId: elsewhere.id }]) {
+    const id = await hiddenWithItsChat();
+    expect(await edit(id, move)).toBe("private");
+    expect(await read(f.owner.headers, id)).toBe("private");
+    expect(await read(f.other.headers, id)).toBe(404);
+  }
+  // The same edit can share it.
+  const id = await hiddenWithItsChat();
+  expect(await edit(id, { ...newChats, visibility: "workspace" })).toBe("workspace");
+  expect(await read(f.other.headers, id)).toBe("workspace");
+  // An edit that leaves it there, such as a new name, records it too, so a
+  // later move doesn't depend on that chat.
+  const renamed = await hiddenWithItsChat();
+  expect(await edit(renamed, { name: "Evening check-in" })).toBe("private");
+  const [stored] = await shared.admin`select visibility from scheduled_tasks where id = ${renamed}`;
+  expect(stored?.visibility).toBe("user_private");
+});
+
 test("Only me schedules follow the organization's Only me setting", async () => {
   const f = await fixture();
   await shared.admin`update organization_private_session_settings set enabled = false where account_id = ${f.accountId}`;

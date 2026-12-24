@@ -417,3 +417,132 @@ test("a notice whose text changed before it was written is left for its own deli
     "Schedule paused itself",
   ]);
 });
+
+/** A chat that is Only me for `owner`. */
+async function onlyMeChat(owner: string): Promise<string> {
+  const { sessionId } = await scheduleInChat();
+  await makeOnlyMe(sessionId, owner);
+  return sessionId;
+}
+async function makeOnlyMe(sessionId: string, owner: string) {
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set visibility = 'user_private', owner_subject_id = ${owner},
+        owner_organization_membership_id = gen_random_uuid()
+      where id = ${sessionId}`;
+  });
+}
+
+/** An automation that starts a new chat for each run, after one run in `sessionId`. */
+async function scheduleAfterRunIn(sessionId: string, onlyMe: boolean): Promise<ScheduledTask> {
+  const created = await createScheduledTask(client.db, {
+    ...workspace,
+    name: "Salary review",
+    status: "active",
+    schedule: { type: "calendar", hour: 7, minute: 0, timeZone: "UTC" },
+    temporalScheduleId: `schedule-${crypto.randomUUID()}`,
+    runMode: "new_session_per_run",
+    overlapPolicy: "skip",
+    agentConfig: { prompt: "Review activity", resources: [], tools: [], metadata: {} },
+    metadata: {},
+    createdBy: { kind: "subject", subjectId: workspace.subjectId },
+    ...(onlyMe ? { visibility: "user_private" as const } : {}),
+  });
+  // A finished run, recorded directly rather than through run admission.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`insert into scheduled_task_runs
+        (task_id, trigger_type, status, account_id, workspace_id, session_id, fired_at, created_at)
+      values (${created.id}, 'scheduled', 'succeeded', ${workspace.accountId},
+        ${workspace.workspaceId}, ${sessionId}, now(), now() - interval '1 hour')`;
+  });
+  return created;
+}
+
+async function ownerInbox(taskId: string) {
+  return await shared.admin<
+    { recipient_subject_id: string; title: string; subtitle: string; status: string }[]
+  >`select recipient_subject_id, title, subtitle, status from opengeni_private.inbox_items
+    where source_key like ${`scheduled-task-blocker:${taskId}:%`}`;
+}
+
+test("a notice names an Only me automation only where its owner alone reads it", async () => {
+  const { sessionId: sharedChat } = await scheduleInChat();
+  const ownChat = await onlyMeChat(workspace.subjectId);
+  const colleagueChat = await onlyMeChat(crypto.randomUUID());
+  const cases = [
+    { chat: sharedChat, onlyMe: false, inChat: true },
+    { chat: sharedChat, onlyMe: true, inChat: false },
+    { chat: ownChat, onlyMe: true, inChat: true },
+    { chat: colleagueChat, onlyMe: true, inChat: false },
+  ];
+  for (const { chat, onlyMe, inChat } of cases) {
+    const task = await scheduleAfterRunIn(chat, onlyMe);
+    const before = (await notices(chat)).length;
+    await refuse(task, "scheduled_model_unavailable", false);
+    await review();
+    const posted = (await notices(chat)).slice(before);
+    expect(posted.map((event) => event.payload.subtitle)).toEqual(inChat ? ["Salary review"] : []);
+    // Otherwise its owner, and nobody else, is told in the inbox.
+    expect(await ownerInbox(task.id)).toEqual(
+      inChat
+        ? []
+        : [
+            {
+              recipient_subject_id: workspace.subjectId,
+              title: "Automation paused itself",
+              subtitle: "Salary review",
+              status: "open",
+            },
+          ],
+    );
+    expect(
+      (await getScheduledTaskBlockers(client.db, workspace.workspaceId, [task.id])).get(task.id)
+        ?.state,
+    ).toBe("paused");
+  }
+});
+
+test("an automation hidden with its Only me chat is named only in that chat", async () => {
+  const { task, sessionId } = await scheduleInChat();
+  const { sessionId: earlier } = await scheduleInChat();
+  await makeOnlyMe(sessionId, workspace.subjectId);
+  await refuse(task, "machine_target_unavailable", false);
+  // The refused run itself belongs to an earlier, shared chat.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update scheduled_task_runs set session_id = ${earlier} where task_id = ${task.id}`;
+  });
+  await review();
+  expect(await notices(earlier)).toEqual([]);
+  expect((await notices(sessionId)).map((event) => event.payload.title)).toEqual([
+    "Schedule paused itself",
+  ]);
+  expect(await ownerInbox(task.id)).toEqual([]);
+});
+
+test("an earlier notice in a shared chat goes once the automation is Only me", async () => {
+  const { sessionId } = await scheduleInChat();
+  const task = await scheduleAfterRunIn(sessionId, false);
+  await refuse(task, "insufficient_credits", true);
+  await review();
+  expect((await notices(sessionId)).map((event) => event.type)).toEqual([
+    "session.notification.posted",
+  ]);
+  const hidden = await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+    visibility: "user_private",
+  });
+  await refuse(hidden, "scheduled_model_unavailable", false);
+  await review();
+  expect((await notices(sessionId)).map((event) => event.type)).toEqual([
+    "session.notification.posted",
+    "session.notification.withdrawn",
+  ]);
+  expect(await ownerInbox(task.id)).toMatchObject([
+    {
+      recipient_subject_id: workspace.subjectId,
+      status: "open",
+      title: "Automation paused itself",
+    },
+  ]);
+});
