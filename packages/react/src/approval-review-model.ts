@@ -411,7 +411,12 @@ export function approvalReach(
       if (field.truncated) complete = false;
       return [text];
     }
-    if (people && SUBJECT_FIELDS.has(key)) return [text];
+    // An event is named even when only the target rows, or nobody, say who it reaches.
+    if (
+      (people && SUBJECT_FIELDS.has(key)) ||
+      (target && /^\/\$event\/(title|event)$/.test(field.path))
+    )
+      return [text];
     if (channel && !people && (key === "message" || key === "text")) return [text];
     if (!sends || empty(field)) return [];
     if (field.booleanValue !== undefined) {
