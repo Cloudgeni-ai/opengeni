@@ -288,7 +288,11 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/answer-not-used.ts"))).toBe(true);
     // Saving a draft edit as the page goes away (an event listener, no imports).
     expect(reactSources.some((id) => id.endsWith("/src/lib/page-leave.ts"))).toBe(true);
-    expect(reactSources.length).toBe(150);
+    // The tab's session storage, or null where it is blocked (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/browser-storage.ts"))).toBe(true);
+    // Two-digit numbers for times and durations (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/two-digits.ts"))).toBe(true);
+    expect(reactSources.length).toBe(152);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);
