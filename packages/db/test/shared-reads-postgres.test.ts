@@ -1,4 +1,13 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+} from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { type SQL, sql } from "drizzle-orm";
 
@@ -21,6 +30,7 @@ import { bootstrapWorkspace } from "../src/index";
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 let db: Database;
+let clock: { mockRestore(): void } | undefined;
 
 type Tenant = { accountId: string; workspaceId: string; subjectId: string };
 let tenantA: Tenant;
@@ -70,6 +80,14 @@ beforeEach(async () => {
   for (const { workspaceId } of [tenantA, tenantB]) {
     await shared.admin`insert into shared_read_probe values (${workspaceId}, 'first')`;
   }
+  // A read joins a transaction only shortly after it opened. The clock stands
+  // still, so a slow machine does not decide which reads share.
+  const now = performance.now();
+  clock = spyOn(performance, "now").mockImplementation(() => now);
+});
+
+afterEach(() => {
+  clock?.mockRestore();
 });
 
 afterAll(async () => {
@@ -219,14 +237,29 @@ describe("shared reads", () => {
   test("a read sees what was committed before it, also in a transaction that was already open", async () => {
     await withSharedReads(async () => {
       const before = await read(tenantA.workspaceId);
-      // Keeps the transaction open across the write.
-      const slow = read(tenantA.workspaceId, sql`select pg_sleep(0.05)`);
-      await withWorkspaceRls(db, tenantA.workspaceId, (tx) =>
-        tx.execute(sql`insert into shared_read_probe values (${tenantA.workspaceId}, 'second')`),
+      // Keeps the transaction open across the write, however long that takes.
+      const done = Promise.withResolvers<void>();
+      const open = withWorkspaceRls(
+        db,
+        tenantA.workspaceId,
+        async (scoped) => {
+          const seen = await look(scoped);
+          await done.promise;
+          return seen;
+        },
+        SHARED,
       );
-      const after = await read(tenantA.workspaceId);
-      expect([before.notes, after.notes]).toEqual([1, 2]);
-      expect(transactions([before, after, await slow])).toBe(1);
+      try {
+        await withWorkspaceRls(db, tenantA.workspaceId, (tx) =>
+          tx.execute(sql`insert into shared_read_probe values (${tenantA.workspaceId}, 'second')`),
+        );
+        const after = await read(tenantA.workspaceId);
+        expect([before.notes, after.notes]).toEqual([1, 2]);
+        done.resolve();
+        expect(transactions([before, after, await open])).toBe(1);
+      } finally {
+        done.resolve();
+      }
     });
   });
 
@@ -294,11 +327,15 @@ describe("shared reads", () => {
   test("a lost connection costs its reads one more try", async () => {
     const seen = await withSharedReads(async () => {
       const pending = [1, 2].map(() => read(tenantA.workspaceId, sql`select pg_sleep(0.3)`));
-      await Bun.sleep(100);
-      await shared.admin`
-        select pg_terminate_backend(pid) from pg_stat_activity
-          where datname = current_database() and query like '%pg_sleep(0.3)%'
-            and pid <> pg_backend_pid()`;
+      let lost = 0;
+      while (lost === 0) {
+        await Bun.sleep(10);
+        const ended = await shared.admin`
+          select pg_terminate_backend(pid) from pg_stat_activity
+            where datname = current_database() and query like '%pg_sleep(0.3)%'
+              and state = 'active' and pid <> pg_backend_pid()`;
+        lost = ended.length;
+      }
       return await Promise.all(pending);
     });
     expect(seen.map(({ notes, readOnly }) => ({ notes, readOnly }))).toEqual([
@@ -313,10 +350,14 @@ describe("shared reads", () => {
     );
     expect(transactions(seen)).toBeLessThanOrEqual(6);
     // Nothing keeps a transaction, its connection or its locks afterwards.
-    await Bun.sleep(50);
-    const [open] = await shared.admin`
-      select count(*)::int as count from pg_stat_activity
-        where datname = current_database() and usename = 'opengeni_app' and state <> 'idle'`;
-    expect(open!.count).toBe(0);
+    const notIdle = async () => {
+      const [open] = await shared.admin`
+        select count(*)::int as count from pg_stat_activity
+          where datname = current_database() and usename = 'opengeni_app' and state <> 'idle'`;
+      return open!.count as number;
+    };
+    const deadline = Date.now() + 10_000;
+    while ((await notIdle()) > 0 && Date.now() < deadline) await Bun.sleep(10);
+    expect(await notIdle()).toBe(0);
   });
 });
