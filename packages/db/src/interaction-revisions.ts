@@ -1,5 +1,5 @@
 import { eq, sql } from "drizzle-orm";
-import { rawRows, type Database, withRlsContext } from "./database";
+import { rawRows, readInRlsContext, type Database } from "./database";
 import * as schema from "./schema";
 
 export async function advanceWorkspaceInteractionRevision(
@@ -62,7 +62,7 @@ export async function getWorkspaceInteractionRevisionState(
   db: Database,
   input: { accountId: string; workspaceId: string },
 ): Promise<WorkspaceInteractionRevisionState> {
-  return await withRlsContext(
+  return await readInRlsContext(
     db,
     input,
     async (scopedDb) => await readWorkspaceInteractionRevisionState(scopedDb, input.workspaceId),

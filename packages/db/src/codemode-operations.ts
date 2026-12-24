@@ -16,7 +16,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { loadVerifiedAttemptToolCatalogTx } from "./attempt-tool-catalogs";
 import { lockTurnBudgetTx, readTurnBudgetTx, type TurnBudgetMode } from "./codemode-turn-budget";
 import type { Database } from "./database";
-import { withRlsContext } from "./database";
+import { readInRlsContext, withRlsContext } from "./database";
 import {
   fromPostgresLosslessJson,
   fromPostgresLosslessText,
@@ -274,7 +274,7 @@ export async function getCodemodeOperation(
   db: Database,
   input: { accountId: string; workspaceId: string; attemptId: string; operationId: string },
 ): Promise<CodemodeOperationValue | null> {
-  return await withRlsContext(
+  return await readInRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => {
@@ -302,7 +302,7 @@ export async function getCodemodeCallExecutionSandboxId(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; operationId: string },
 ): Promise<string | null> {
-  return await withRlsContext(
+  return await readInRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => {

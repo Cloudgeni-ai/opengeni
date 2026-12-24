@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { withRlsContext, type Database } from "./database";
+import { readInRlsContext, type Database } from "./database";
 import {
   listConnectionsMetadataInScope,
   type ConnectionMetadataWithVerification,
@@ -114,7 +114,7 @@ export async function loadModelProviderExecutionInputs(
     recheckExhaustedAnthropicKeys?: boolean;
   },
 ): Promise<ModelProviderExecutionInputs> {
-  return await withRlsContext(db, input, async (scopedDb) => {
+  return await readInRlsContext(db, input, async (scopedDb) => {
     const kinds: WorkspaceCustomModelProviderKind[] = [
       "vercel_gateway",
       "openrouter",

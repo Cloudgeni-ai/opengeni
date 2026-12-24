@@ -79,10 +79,10 @@ async function waits(run: () => Promise<unknown>): Promise<number> {
 }
 
 describe("a read that starts with a question", () => {
-  test("waits once when shared, and for its COMMIT when alone", async () => {
+  test("waits once, alone too", async () => {
     expect(await note(tenantA)).toEqual([tenantA.workspaceId]);
     expect(await waits(() => withSharedReads(() => note(tenantA)))).toBe(1);
-    expect(await waits(() => note(tenantA))).toBe(2);
+    expect(await waits(() => note(tenantA))).toBe(1);
   });
 
   test("reads of one scope that come together leave together", async () => {

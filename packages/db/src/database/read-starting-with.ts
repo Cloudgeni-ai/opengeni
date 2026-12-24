@@ -20,15 +20,8 @@ export async function readStartingWith<First, T>(
   /** For the read alone in its transaction (see plan-affinity.ts). */
   planFamily?: PlanFamily,
 ): Promise<T> {
-  let asked: Promise<First> | undefined;
-  const read = async (scoped: Database) => await then(scoped, await (asked ?? sent(first(scoped))));
-  const config = {
-    sharedRead: true,
-    ...(planFamily ? { planFamily } : {}),
-    sendFirst: (opening: Database) => {
-      asked = sent(first(opening));
-    },
-  };
+  const read = async (scoped: Database) => await then(scoped, await sent(first(scoped)));
+  const config = { sharedRead: true, ...(planFamily ? { planFamily } : {}) };
   return context.accountId === null
     ? await withWorkspaceRls(db, context.workspaceId, read, config)
     : await withRlsContext(db, context, read, config);

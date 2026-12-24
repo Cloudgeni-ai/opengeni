@@ -35,9 +35,11 @@ export type RlsTransactionConfig = PgTransactionConfig & {
   /**
    * The callback only reads, a few rows by their keys, and nothing it does
    * depends on having the transaction to itself: no settings, no locks, no
-   * savepoints. A read others would have to wait for stays out. Inside
-   * `withSharedReads` it may then share one with other such reads of the same
-   * scope (see database/shared-reads.ts).
+   * savepoints. A read others would have to wait for stays out. It starts
+   * together with BEGIN, returns without waiting for a COMMIT, and may run
+   * again when its transaction failed. Inside `withSharedReads` it may also
+   * share one with other such reads of the same scope (see
+   * database/shared-reads.ts).
    */
   sharedRead?: boolean;
   /**
@@ -45,8 +47,8 @@ export type RlsTransactionConfig = PgTransactionConfig & {
    * with BEGIN, so that they are not waited for separately. `opening` is for
    * statements sent before `sendFirst` returns (see sent-together.ts), and they
    * must leave nothing behind outside a transaction: locks and reads. A
-   * savepoint never calls it, nor does a pool that cannot send with BEGIN, nor
-   * a `sharedRead` that joins a transaction whose BEGIN has left already.
+   * savepoint never calls it, nor does a pool that cannot send with BEGIN. A
+   * `sharedRead` needs none: it starts with BEGIN anyway.
    */
   sendFirst?: ((opening: Database) => void) | undefined;
 };

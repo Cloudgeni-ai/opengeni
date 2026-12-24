@@ -92,6 +92,10 @@ afterAll(async () => {
   await shared?.release();
 }, 60_000);
 
+function count(all: string[], ...wanted: string[]): number {
+  return all.filter((statement) => wanted.includes(statement)).length;
+}
+
 function mcpRequest(url: string, body: unknown, authorization?: string): Request {
   return new Request(url, {
     method: "POST",
@@ -203,6 +207,8 @@ async function fixture(
     mostOpenTransactions = 0;
     const response = await app.request(mcpRequest(url, body, authorization));
     const text = await response.text();
+    // The answer to a read does not wait for its COMMIT.
+    while (count(statements, "begin") > count(statements, "commit", "rollback")) await Bun.sleep(1);
     return {
       status: response.status,
       body: text ? (JSON.parse(text) as Record<string, unknown>) : null,
@@ -241,7 +247,14 @@ describe("first-party MCP handshakes", () => {
   test("handshakes cost one live-attempt read; tools/list still builds the full surface", async () => {
     const { bearer, post } = await fixture();
     const authorization = await bearer();
-    const oneRead = ["begin", "with parent", "select anchor.ordinality", "commit"];
+    // A pool made by createDb puts "read only" in the BEGIN itself.
+    const oneRead = [
+      "begin",
+      "set transaction",
+      "with parent",
+      "select anchor.ordinality",
+      "commit",
+    ];
 
     const init = await post(initialize, authorization);
     expect(init.status).toBe(200);
@@ -301,8 +314,10 @@ describe("first-party MCP tool listing", () => {
     // settings and selectors no longer contribute to the tool surface.
     // Whether a Slack bot is available is one more parallel read (one
     // statement in its own transaction), since the bot tools follow it.
-    expect(listed.mostOpenTransactions).toBeGreaterThanOrEqual(3);
-    expect(listed.statements.length).toBeLessThanOrEqual(29);
+    // Reads of one scope share a transaction, so four of them carry it all.
+    expect(count(listed.statements, "begin")).toBeLessThanOrEqual(4);
+    expect(listed.mostOpenTransactions).toBeGreaterThanOrEqual(2);
+    expect(listed.statements.length).toBeLessThanOrEqual(28);
   });
 
   test("a refused bound-session check still refuses tools/list after the surface reads", async () => {

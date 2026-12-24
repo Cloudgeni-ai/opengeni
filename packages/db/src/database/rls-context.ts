@@ -24,7 +24,13 @@ import {
 } from "./actor-context";
 import { type Database, dbBindingFor } from "./client";
 import { rawRows } from "./raw-rows";
-import { readsAreShared, shareRead } from "./shared-reads";
+import {
+  NotSharableReadError,
+  enteredSharedRead,
+  insideSharedReads,
+  shareRead,
+  withSharedReads,
+} from "./shared-reads";
 import { proveTenant, throwTenantRefusal } from "./tenant-proof";
 
 export type RlsContext = {
@@ -717,8 +723,9 @@ type ProvenRlsScopeInput = Omit<RlsScopeInput, "readParent"> & {
  * Run `fn` in one transaction (or savepoint, when nested) whose RLS scope is
  * established by a single statement (see applyRlsScope). The callback gets the
  * resolved tenant context. A nested scope restores its parent's tenant and
- * actor settings when it returns. A `sharedRead` inside `withSharedReads` may
- * run in a transaction that other reads of the same scope use too.
+ * actor settings when it returns. A `sharedRead` starts together with BEGIN, and
+ * inside `withSharedReads` it may use a transaction with other reads of the same
+ * scope (see shared-reads.ts).
  */
 export async function withRlsScope<T>(
   db: Database,
@@ -726,35 +733,86 @@ export async function withRlsScope<T>(
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
   transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
-  if (
-    !transactionConfig?.sharedRead ||
-    proveTenantAtEnd ||
-    !readsAreShared() ||
-    isTransactionHandle(db)
-  ) {
+  // A reader that a shared read uses, in the scope that already is.
+  const entered = enteredSharedRead<EnteredRlsScope, AppliedRlsScope["context"]>(db);
+  if (entered && !proveTenantAtEnd && asksNothingNew(entered.scope, scope)) {
+    const context = await entered.context;
+    if (scope.accountId === null || scope.accountId === context.accountId) {
+      return await fn(db, context);
+    }
+  }
+  if (!transactionConfig?.sharedRead || proveTenantAtEnd || isTransactionHandle(db)) {
     return await withOwnRlsScope(db, { ...scope, proveTenantAtEnd }, fn, transactionConfig);
   }
   // The transaction resolves the account from the workspace, so a read that
   // names it and one that does not can share; one that names another account
   // than the workspace's must not, and gets its answer alone.
   const shared = scope.workspaceId ? { ...scope, accountId: null } : scope;
-  // One transaction serves many reads here, so none of them chooses how it
-  // plans; a read alone in its transaction still does.
+  const values = rlsScopeValues(shared);
+  // One transaction serves many reads inside `withSharedReads`, so none of them
+  // chooses how it plans. Outside it a read shares with no other, but still
+  // starts with BEGIN and does not wait for a COMMIT that has nothing to commit.
   const { planFamily: _family, ...sharedConfig } = transactionConfig;
-  return await shareRead<T, AppliedRlsScope["context"]>({
-    db,
-    scopeKey: JSON.stringify([rlsScopeValues(shared), scope.locks, sharedConfig]),
-    fits: (context) => scope.accountId === null || scope.accountId === context.accountId,
-    read: fn,
-    sendFirst: transactionConfig.sendFirst,
-    open: (body, sendFirst) =>
-      withOwnRlsScope(db, shared, body, {
-        ...sharedConfig,
-        accessMode: "read only",
-        sendFirst,
-      }),
-    alone: () => withOwnRlsScope(db, scope, fn, transactionConfig),
-  });
+  const config = insideSharedReads() ? sharedConfig : transactionConfig;
+  return await withSharedReads(() =>
+    shareRead<T, AppliedRlsScope["context"]>({
+      db,
+      scopeKey: JSON.stringify([values, scope.locks, sharedConfig]),
+      scope: { values, locks: scope.locks } satisfies EnteredRlsScope,
+      fits: (context) => scope.accountId === null || scope.accountId === context.accountId,
+      read: fn,
+      earlyContext: earlyScopeContext(scope),
+      handleFor: (driver) => openingTransactionHandle(db, driver),
+      open: (body, startEarly) =>
+        withOwnRlsScope(db, shared, body, {
+          ...config,
+          accessMode: "read only",
+          sendFirst: startEarly,
+        }),
+      alone: () => withOwnRlsScope(db, scope, fn, transactionConfig),
+    }),
+  );
+}
+
+type EnteredRlsScope = { values: RlsScopeValues; locks: readonly RlsScopeLock[] };
+
+/** Whether a scope nested in `entered` would set and lock only what that has
+ * already. What it leaves alone (undefined) stays as it is, nested or not. The
+ * account is compared separately, once it is known. */
+function asksNothingNew(
+  entered: EnteredRlsScope,
+  scope: Omit<RlsScopeInput, "readParent">,
+): boolean {
+  const asked = rlsScopeValues(scope);
+  const has = entered.values;
+  return (
+    asked.call === undefined &&
+    asked.settingsWorkspaceId === has.settingsWorkspaceId &&
+    asked.agentRootSessionId === has.agentRootSessionId &&
+    asked.siteId === has.siteId &&
+    asked.siteViewerPrincipal === has.siteViewerPrincipal &&
+    (asked.subjectId === undefined || asked.subjectId === has.subjectId) &&
+    (asked.privateFileOwner === undefined || asked.privateFileOwner === has.privateFileOwner) &&
+    (asked.initiatingHumanSubjectId === undefined ||
+      asked.initiatingHumanSubjectId === has.initiatingHumanSubjectId) &&
+    scope.locks.every((lock) =>
+      entered.locks.some((held) => JSON.stringify(held) === JSON.stringify(lock)),
+    )
+  );
+}
+
+/** The scope of a read that starts before the database has answered. */
+function earlyScopeContext({
+  accountId,
+  workspaceId,
+}: Pick<RlsScopeInput, "accountId" | "workspaceId">): AppliedRlsScope["context"] {
+  return {
+    get accountId(): string {
+      if (accountId !== null) return accountId;
+      throw new NotSharableReadError("the workspace's account is not known yet");
+    },
+    workspaceId,
+  };
 }
 
 export async function withOwnRlsScope<T>(

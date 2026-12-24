@@ -262,6 +262,8 @@ test("response pages batch router probes in one transaction, without scanning re
   const originalDebug = driver.options.debug;
   let statements = 0;
   let transactions = 0;
+  let commits = 0;
+  const committed = () => commits >= transactions;
   let batchQuery: { text: string; params: unknown[] } | undefined;
   let plannerStatement: string | undefined;
   const measurements: {
@@ -273,14 +275,19 @@ test("response pages batch router probes in one transaction, without scanning re
   const measure = async (operation: string, run: () => Promise<Set<string>>) => {
     statements = 0;
     transactions = 0;
+    commits = 0;
     const start = performance.now();
     expect(await run()).toEqual(new Set([f.sessionId]));
-    measurements.push({ operation, statements, transactions, ms: performance.now() - start });
+    const ms = performance.now() - start;
+    // A read may answer before its COMMIT is sent.
+    while (!committed()) await Bun.sleep(1);
+    measurements.push({ operation, statements, transactions, ms });
   };
   try {
     driver.options.debug = (_connection, query, params) => {
       statements++;
       if (/^begin/i.test(query.trim())) transactions++;
+      if (/^commit/i.test(query.trim())) commits++;
       if (query.includes("cross join lateral") && query.includes("requested.session_id")) {
         batchQuery = { text: query, params: [...params] };
       }

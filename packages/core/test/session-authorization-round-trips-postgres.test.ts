@@ -59,7 +59,11 @@ afterAll(async () => {
 async function counted<T>(fn: () => Promise<T>): Promise<{ value: T; count: number }> {
   statements.length = 0;
   const value = await fn();
-  return { value, count: statements.length };
+  // A read may answer before its COMMIT is sent.
+  const sent = (first: RegExp) => statements.filter((query) => first.test(query)).length;
+  while (sent(/^commit|^rollback/i) < sent(/^begin/i)) await Bun.sleep(1);
+  // A pool from createDb says "read only" in the BEGIN itself.
+  return { value, count: statements.filter((query) => query !== "set transaction").length };
 }
 
 async function fixture() {

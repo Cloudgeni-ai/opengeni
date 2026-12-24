@@ -32,6 +32,7 @@ import {
   rlsContextForWorkspace,
   setConnectAttemptTransitionObserver,
   withBillingOriginOverride,
+  withSharedReads,
 } from "@opengeni/db";
 import {
   type DocumentServices,
@@ -692,6 +693,10 @@ export function createAppComposition(
       c.header("x-content-type-options", "nosniff");
     }
   });
+
+  // Small reads that one request makes at the same time or one after another
+  // share a read-only transaction when their scope is the same.
+  app.use("*", async (_c, next) => await withSharedReads(next));
 
   // A trusted in-process dispatcher (a published Site, an organization
   // action) fixed who pays for this exact request; read it before any

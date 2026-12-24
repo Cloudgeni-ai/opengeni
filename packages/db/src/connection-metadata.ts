@@ -12,6 +12,7 @@ import {
 } from "@opengeni/contracts";
 import { and, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
+import type { RlsTransactionConfig } from "./plan-affinity";
 import * as schema from "./schema";
 import type { ConnectedModelAzureDeployment, ConnectedModelListPricing } from "./schema";
 
@@ -61,10 +62,21 @@ export async function withConnectionSubjectRls<T>(
   workspaceId: string,
   subjectId: string | null | undefined,
   fn: (db: Database) => Promise<T>,
+  transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
   return subjectId
-    ? await withWorkspaceSubjectRls(db, workspaceId, subjectId, fn)
-    : await withWorkspaceRls(db, workspaceId, fn);
+    ? await withWorkspaceSubjectRls(db, workspaceId, subjectId, fn, transactionConfig)
+    : await withWorkspaceRls(db, workspaceId, fn, transactionConfig);
+}
+
+/** `withConnectionSubjectRls` for a read of a few rows (`RlsTransactionConfig.sharedRead`). */
+async function readConnections<T>(
+  db: Database,
+  workspaceId: string,
+  subjectId: string | null | undefined,
+  read: (db: Database) => Promise<T>,
+): Promise<T> {
+  return await withConnectionSubjectRls(db, workspaceId, subjectId, read, { sharedRead: true });
 }
 
 export async function listConnectionsMetadata(
@@ -72,7 +84,7 @@ export async function listConnectionsMetadata(
   workspaceId: string,
   subjectId?: string | null,
 ): Promise<ConnectionMetadataWithVerification[]> {
-  return await withConnectionSubjectRls(db, workspaceId, subjectId, async (scopedDb) => {
+  return await readConnections(db, workspaceId, subjectId, async (scopedDb) => {
     return await listConnectionsMetadataInScope(scopedDb, workspaceId, subjectId);
   });
 }
@@ -102,7 +114,7 @@ export async function getConnectionMetadata(
   connectionId: string,
   subjectId?: string | null,
 ): Promise<ConnectionMetadataWithVerification | null> {
-  return await withConnectionSubjectRls(db, workspaceId, subjectId, async (scopedDb) => {
+  return await readConnections(db, workspaceId, subjectId, async (scopedDb) => {
     const [row] = await scopedDb
       .select(connectionMetadataColumns)
       .from(schema.connections)
@@ -135,7 +147,7 @@ export async function getConnectionMetadataByIds(
     ids.map((id) => [id, null]),
   );
   if (ids.length === 0) return found;
-  return await withConnectionSubjectRls(db, workspaceId, subjectId, async (scopedDb) => {
+  return await readConnections(db, workspaceId, subjectId, async (scopedDb) => {
     const rows = await scopedDb
       .select(connectionMetadataColumns)
       .from(schema.connections)
