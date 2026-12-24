@@ -170,7 +170,7 @@ describe("streamSessionEvents", () => {
     expect(opens).toBe(2);
     expect(cancelled).toEqual([1]);
   });
-  test("a reconciliation that always fails backs off and uses up the reconnect attempts", async () => {
+  test("a reconciliation that always fails uses up the reconnect attempts", async () => {
     const transport = scriptedTransport(Array.from({ length: 8 }, () => ({ events: [] })));
     const states: string[] = [];
     let reconciliations = 0;
@@ -189,6 +189,27 @@ describe("streamSessionEvents", () => {
     expect((failure as Error).message).toContain("gave up after 2 consecutive failed");
     expect(transport.openedAfter).toEqual([0, 0, 0]);
     expect(states).toEqual(["connecting", "reconnecting", "reconnecting"]);
+  });
+  test("a reconciliation that keeps failing waits longer before each reconnect", async () => {
+    const transport = scriptedTransport(Array.from({ length: 4 }, () => ({ events: [] })));
+    const reconciledAt: number[] = [];
+    const failure = await collect(
+      streamSessionEvents(transport, {
+        reconnectDelayMs: 20,
+        maxReconnectDelayMs: 80,
+        reconnectJitterRatio: 0,
+        maxReconnectAttempts: 3,
+        beforeLive: () => {
+          reconciledAt.push(performance.now());
+          throw new TypeError("fetch failed");
+        },
+      }),
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(OpenGeniStreamError);
+    expect(reconciledAt).toHaveLength(4);
+    // Lower bounds only: a slow machine can lengthen a wait, never shorten it.
+    expect(reconciledAt[2]! - reconciledAt[1]!).toBeGreaterThan(35);
+    expect(reconciledAt[3]! - reconciledAt[2]!).toBeGreaterThan(70);
   });
   test("going live restores the full reconnect budget", async () => {
     // Every other connection fails to reconcile, each time after a live one.
