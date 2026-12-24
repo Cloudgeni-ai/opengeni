@@ -41,7 +41,6 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.begin_plan_credit_settlement(uuid)": TENANT,
   "<data>.bind_scheduled_task_run_connection_authorities(uuid,uuid,uuid,uuid)": SCOPE,
   "<data>.bind_session_site_audience()": TENANT_WRITE,
-  "<data>.capture_company_brain_turn_context_snapshot()": TENANT_WRITE,
   "<data>.capture_usage_allowance_period_at(uuid,uuid,jsonb,timestamp with time zone,timestamp with time zone,bigint)":
     INNER_CAPABILITY,
   "<data>.clone_scheduled_task_revision_authority(uuid,uuid,uuid,bigint,bigint)": SCOPE,
@@ -50,7 +49,6 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.complete_billing_subscription_operation(uuid,uuid,jsonb)": TENANT,
   "<data>.confirm_remember_knowledge_claim(uuid,uuid,uuid,uuid,integer,uuid,uuid,uuid)": SCOPE,
   "<data>.connected_machine_audience_workspaces(uuid,uuid,uuid)": TENANT,
-  "<data>.count_unbilled_model_allowance_debit()": TENANT_WRITE,
   "<data>.create_scheduled_agent_run_with_admission(uuid,uuid,uuid,uuid,bigint,text,text,text,timestamp with time zone,timestamp with time zone,jsonb)": SCOPE,
   "<data>.emit_usage_allowance_notifications(uuid,uuid,jsonb,text,timestamp with time zone,text)": INNER_CAPABILITY,
   "<data>.evaluate_governed_learning_proposal(uuid,uuid,uuid,uuid,uuid,integer,uuid,uuid,uuid,uuid,uuid)": SCOPE,
@@ -96,16 +94,12 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.preference_registry_lock_heads(uuid[])": SCOPE,
   "<data>.prepare_organization_user_setup_delivery_v2(jsonb)": CALLER_SCOPE,
   "<data>.private_session_cancels_foreign_update()": TENANT_WRITE,
-  "<data>.provider_connection_home_workspace(uuid)": SCOPE,
   "<data>.read_organization_plan_balance(uuid,timestamp with time zone)": TENANT,
   "<data>.reject_task_note_replacement_receipt_mutation()": TENANT_WRITE,
   "<data>.replace_plan_credit_period(uuid,text,timestamp with time zone,timestamp with time zone,text)": TENANT,
   "<data>.replace_task_note_for_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid,uuid,uuid,uuid,integer,text,text,integer,text)": TENANT,
-  "<data>.replay_applied_session_fork(uuid,uuid,uuid,text,uuid,text,boolean,text,text,integer)": TENANT,
   "<data>.resolve_connection_use_authority_legacy_0256(uuid,uuid,uuid,jsonb)": SCOPE,
   "<data>.revoke_self_user_resource_grant(uuid,uuid)": SCOPE,
-  "<data>.scheduled_scoped_rig_version_metadata(uuid,uuid,text,uuid,uuid)": SCOPE,
-  "<data>.scheduled_task_personal_resource_authority_subject(uuid,uuid,uuid,bigint)": SCOPE,
   "<data>.scheduled_task_revision_authority_snapshot(uuid,uuid,uuid,bigint)": SCOPE,
   "<data>.scheduled_task_revision_authority_subject(uuid,uuid,uuid,bigint)": SCOPE,
   "<data>.scheduled_task_run_connection_authority_subject(uuid,uuid,uuid)": SCOPE,
@@ -212,9 +206,7 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "opengeni_private.release_editable_artifact_live_outbox(text,text,integer,name)": DYNAMIC_NAMED,
   "opengeni_private.renew_editable_artifact_live_outbox(text,text,integer,integer,name)": DYNAMIC_NAMED,
   "opengeni_private.renew_editable_artifact_materialization(uuid,uuid,text,text,text,integer,integer,name)": DYNAMIC_NAMED,
-  "opengeni_private.resolve_document_index_authority(uuid,uuid,uuid)": TENANT,
   "opengeni_private.retry_editable_artifact_live_outbox(text,text,integer,integer,text,name)": DYNAMIC_NAMED,
-  "opengeni_private.session_archive_preference_snapshot_rows(uuid,uuid,uuid,integer)": TENANT,
   "opengeni_private.session_create_idempotency_guard_insert()": TENANT_WRITE,
   "opengeni_private.session_delta_fold_candidates(bigint,integer)": UNUSED,
   "opengeni_private.session_depth_policy_defaults()": TENANT_WRITE,
@@ -254,10 +246,24 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
 export const OWNER_CLAIM_ROUTINES_TENANT_ACCESS: Readonly<
   Record<string, { access: readonly string[]; reason: string }>
 > = {
+  "<data>.capture_company_brain_turn_context_snapshot()": {
+    access: [
+      "insert:company_brain_turn_context_snapshots",
+      "select:company_brain_turn_context_snapshots",
+      "select:sessions",
+    ],
+    reason:
+      "Runs on its own turn's write, in that turn's tenant scope; the open claim only adds that workspace's private chats.",
+  },
   "<data>.connected_machine_audience_inventory(uuid,uuid,uuid,text,text,boolean)": {
     access: ["select:enrollments", "select:organization_memberships", "select:sandboxes"],
     reason:
       "Reads the machine, its enrollment and its owner's membership in its caller's tenant scope, before it opens the fence inventory for the audience's chats.",
+  },
+  "<data>.replay_applied_session_fork(uuid,uuid,uuid,text,uuid,text,boolean,text,text,integer)": {
+    access: ["select:organization_memberships", "select:session_command_receipts"],
+    reason:
+      "Reads its caller's membership and the fork's receipt in its caller's tenant scope; the open claim only adds that workspace's private chats, and it returns none its caller may not see.",
   },
   "opengeni_private.claim_sandbox_archive_retirements_v1(uuid,integer,bigint,bigint)": {
     access: ["select:sandbox_leases"],
@@ -277,5 +283,152 @@ export const OWNER_CLAIM_ROUTINES_TENANT_ACCESS: Readonly<
     access: ["insert:slack_installation_bindings", "update:slack_installation_bindings"],
     reason:
       "Its claim covers only the check for another tenant's binding; the trigger writes its own tenant's binding in that tenant's scope.",
+  },
+};
+
+// What a routine does that no policy admits it to by itself (`read:table` and
+// `delete`, `lock` and `update`), because somebody else holds the access or the
+// statement needs none.
+const GOVERNED =
+  "Locks two tables that have no UPDATE policy; no caller in the product.";
+const SETUP_MARKER =
+  "Runs only inside the routine that creates the organization, which holds the setup marker its table's policies ask for.";
+const LOCK_TABLE =
+  "Names these only in LOCK TABLE, which row security has no say in.";
+const ALLOWANCE =
+  "Every routine that calls it opens the usage allowance access these policies ask for.";
+const OLD =
+  "Replaced overload the runtime role may not execute.";
+const COMPUTE =
+  "Every caller holds the scoped compute access these policies ask for.";
+const COVERS =
+  "Refuses unless its caller holds the scoped compute access these policies ask for.";
+const REVISION =
+  "Reads the personal resources only for a person whose revision authority the same query also reads, in the tenant's scope; the two name the same people.";
+const USAGE =
+  "Every routine that calls it opens the session usage limit access these policies ask for.";
+
+export const OWNER_DEFINERS_ACCESS_ELSEWHERE: Readonly<
+  Record<string, { access: readonly string[]; reason: string }>
+> = {
+  "<data>.activate_governed_learning_decision(uuid,uuid,uuid,uuid)": {
+    access: ["lock:knowledge_document_versions", "lock:knowledge_source_acl_versions"],
+    reason: GOVERNED,
+  },
+  "<data>.activate_greenfield_session_tenancy_from_setup(text)": {
+    access: ["lock:self_service_organization_setup_receipts", "read:self_service_organization_setup_receipts"],
+    reason: SETUP_MARKER,
+  },
+  "<data>.activate_human_confirmed_learning_decision(uuid,uuid,uuid,uuid,uuid)": {
+    access: ["lock:knowledge_document_versions", "lock:knowledge_source_acl_versions"],
+    reason: GOVERNED,
+  },
+  "<data>.activate_session_tenancy_from_additional_organization(uuid)": {
+    access: ["lock:additional_organization_creation_receipts", "read:additional_organization_creation_receipts"],
+    reason: SETUP_MARKER,
+  },
+  "<data>.activate_session_tenancy_product(uuid,text,text,text,text[])": {
+    access: ["read:organization_user_resource_authorities", "read:organization_user_resource_grants", "read:tenancy_backfill_receipts", "read:tenancy_backfill_unresolved_rows"],
+    reason: LOCK_TABLE,
+  },
+  "<data>.capture_usage_allowance_period_at(uuid,uuid,jsonb,timestamp with time zone,timestamp with time zone,bigint)": {
+    access: ["read:workspace_allowance_grants", "read:workspace_allowance_periods", "read:workspace_member_allowances", "update:workspace_allowance_periods"],
+    reason: ALLOWANCE,
+  },
+  "<data>.emit_usage_allowance_notifications(uuid,uuid,jsonb,text,timestamp with time zone,text)": {
+    access: ["read:workspace_allowance_counters", "read:workspace_allowance_grants", "read:workspace_allowance_notifications", "read:workspace_allowance_periods", "read:workspace_member_allowances"],
+    reason: ALLOWANCE,
+  },
+  "<data>.evaluate_governed_learning_proposal(uuid,uuid,uuid,uuid,uuid,integer,uuid,uuid,uuid,uuid,uuid)": {
+    access: ["lock:knowledge_document_versions", "lock:knowledge_source_acl_versions"],
+    reason: GOVERNED,
+  },
+  "<data>.fence_scheduled_task_run_connection_session_identity()": {
+    access: ["read:scheduled_task_run_personal_resource_admissions"],
+    reason: "Reads the admissions only for a change that is allowed solely while its writer holds the run lifecycle access, which admits the read.",
+  },
+  "<data>.issue_self_user_resource_grant(uuid,uuid,uuid,text,text,text,uuid,boolean)": {
+    access: ["lock:organization_user_resource_authorities", "read:organization_user_resource_authorities", "read:organization_user_resource_grants", "update:organization_user_resource_grants"],
+    reason: OLD,
+  },
+  "<data>.list_self_user_resource_authorities(uuid)": {
+    access: ["read:organization_user_resource_authorities", "read:organization_user_resource_grants"],
+    reason: OLD,
+  },
+  "<data>.live_session_turn_machine_consent(uuid)": {
+    access: ["read:organization_user_resource_authorities", "read:organization_user_resource_grants", "read:session_turn_machine_consents"],
+    reason: COMPUTE,
+  },
+  "<data>.organization_membership_command(jsonb)": {
+    access: ["read:scheduled_task_personal_resource_authorities"],
+    reason: REVISION,
+  },
+  "<data>.personal_machine_grant_covers_descendant(uuid,uuid,uuid,uuid)": {
+    access: ["read:organization_user_resource_authorities", "read:organization_user_resource_grants", "read:session_attempt_connected_machine_authorizations"],
+    reason: COVERS,
+  },
+  "<data>.personal_machine_turn_consent_covers_descendant(uuid,uuid,uuid)": {
+    access: ["read:organization_user_resource_grants", "read:session_attempt_machine_consents", "read:session_turn_machine_consents"],
+    reason: COVERS,
+  },
+  "<data>.prepare_organization_user_setup_delivery_v2(jsonb)": {
+    access: ["read:organization_user_setup_deliveries", "update:organization_user_setup_deliveries"],
+    reason: "Reads after the routine it calls has set the setup delivery marker, which stays set for the transaction.",
+  },
+  "<data>.prepare_workspace_membership_removal_settlements(jsonb)": {
+    access: ["read:scheduled_task_personal_resource_authorities"],
+    reason: REVISION,
+  },
+  "<data>.record_scheduled_task_revision_authority(uuid,uuid,uuid,bigint)": {
+    access: ["read:scheduled_task_personal_resource_authorities"],
+    reason: "Looks only for a receipt it would otherwise write; a person's is written either way, and a writer who is no person is refused when the resources are frozen.",
+  },
+  "<data>.resolve_connection_use_authority_legacy_0256(uuid,uuid,uuid,jsonb)": {
+    access: ["lock:organization_user_resource_grants", "read:organization_user_resource_authorities", "read:organization_user_resource_grants", "update:organization_user_resource_grants"],
+    reason: "Superseded; no caller.",
+  },
+  "<data>.revoke_self_user_resource_grant(uuid,uuid)": {
+    access: ["read:organization_user_resource_authorities", "read:organization_user_resource_grants", "update:organization_user_resource_grants"],
+    reason: OLD,
+  },
+  "<data>.session_usage_limit_apply_receipt(uuid,uuid,uuid,text,uuid,uuid,bigint,text,text,text)": {
+    access: ["update:session_usage_limit_receipts", "update:session_usage_limit_roots"],
+    reason: USAGE,
+  },
+  "<data>.session_usage_limit_import_page(uuid,uuid,uuid,integer)": {
+    access: ["update:session_usage_limit_roots"],
+    reason: USAGE,
+  },
+  "<data>.session_usage_limit_import_step(uuid,uuid,uuid,integer)": {
+    access: ["update:session_usage_limit_roots"],
+    reason: USAGE,
+  },
+  "<data>.usage_allowance_boundary_between(uuid,timestamp with time zone,timestamp with time zone)": {
+    access: ["read:workspace_allowance_grants"],
+    reason: ALLOWANCE,
+  },
+  "<data>.usage_allowance_members(uuid,uuid)": {
+    access: ["read:external_identities"],
+    reason: ALLOWANCE,
+  },
+  "<data>.usage_allowance_read(jsonb,uuid,uuid)": {
+    access: ["read:external_identities", "read:workspace_allowance_counters", "read:workspace_allowance_grants", "read:workspace_allowance_periods", "read:workspace_member_allowances"],
+    reason: ALLOWANCE,
+  },
+  "<data>.workspace_membership_removal_command(jsonb)": {
+    access: ["read:scheduled_task_personal_resource_authorities"],
+    reason: REVISION,
+  },
+  "opengeni_private.bind_connection_authority()": {
+    access: ["read:organization_user_resource_authorities"],
+    reason: "Reads authorities only for the backfill transition, whose caller holds the access.",
+  },
+  "opengeni_private.capture_product_lifecycle_fact()": {
+    access: ["read:additional_organization_creation_receipts", "read:self_service_organization_setup_receipts"],
+    reason: "Names the tables only as the trigger's own table (TG_TABLE_NAME).",
+  },
+  "opengeni_private.validate_user_resource_grant_action()": {
+    access: ["read:organization_user_resource_authorities"],
+    reason: "Runs on a write to grants; every access that may write one also admits the authority.",
   },
 };

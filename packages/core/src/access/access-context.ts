@@ -20,9 +20,13 @@ export const accessResolvedRequests = new WeakSet<Request>();
 
 /**
  * The person an agent's turn works for, with what their membership of this
- * workspace lets them do right now.
+ * workspace lets them do right now: nothing once they have `left` it.
  */
-export type TurnPerson = { subjectId: string; permissions: readonly Permission[] };
+export type TurnPerson = {
+  subjectId: string;
+  permissions: readonly Permission[];
+  left: boolean;
+};
 
 /**
  * Agent grants limited to what their turn's person may do

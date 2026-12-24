@@ -78,9 +78,12 @@ export function buildDocumentsMcpServer(
     options.observability,
     workspaceId,
     () =>
-      turnPersonToolRefusal(
-        grant && withheldFromTurnPerson(grant, "documents:search") ? "documents:search" : null,
-      ),
+      grant
+        ? turnPersonToolRefusal(
+            grant,
+            withheldFromTurnPerson(grant, "documents:search") ? "documents:search" : null,
+          )
+        : null,
   );
   server.registerTool(
     "knowledge_search",
