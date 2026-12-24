@@ -307,6 +307,36 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       });
     });
 
+    test("a link waits for a workspace deletion without blocking it", async () => {
+      const w = await world();
+      const connection = await w.connection(false);
+      let linking!: Promise<unknown>;
+      // The deletion holds the workspace row before it removes the connection.
+      await shared!.admin.begin(async (tx) => {
+        await tx`select id from workspaces where id = ${w.workspaceId} for update`;
+        linking = linkProviderVault(w.db, w.context, {
+          ownerKind: "workspace",
+          name: "Too late",
+          source: "onepassword",
+          providerConnectionId: connection.id,
+          providerVaultRef: "vaultlate01",
+          mode: "read_only",
+        });
+        linking.catch(() => undefined);
+        for (let attempt = 0; ; attempt += 1) {
+          const waiting = await shared!.admin`
+            select 1 from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+              and query ilike '%link_provider_vault%'`;
+          if (waiting.length > 0) break;
+          if (attempt === 200) throw new Error("the link did not wait");
+          await Bun.sleep(25);
+        }
+        await tx`delete from connections where id = ${connection.id}`;
+      });
+      await expectVaultError(linking, "vault_not_found");
+    });
+
     test("links cloud secret stores read-only through their own connections", async () => {
       const w = await world();
       for (const source of ["awssecretsmanager", "azurekeyvault", "gcpsecretmanager"] as const) {
