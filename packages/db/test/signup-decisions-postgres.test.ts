@@ -298,6 +298,110 @@ for (const service of [false, true]) {
   }, 180_000);
 }
 
+test("a signup elsewhere in the same network prefix ends what the others kept", async () => {
+  if (!shared) return;
+  await configure({ prefixHoldThreshold: 3 });
+  try {
+    const { prefixHash } = network();
+    const near = () => owner({ ...network(), prefixHash });
+    const first = await near();
+    await near();
+    await evaluate(first);
+    expect(await keptAt(first)).not.toBeNull();
+    await near();
+    await evaluate(first);
+    expect(await decision(first)).toBe("held ip-velocity-prefix-v1");
+  } finally {
+    await configure({ prefixHoldThreshold: null });
+  }
+}, 180_000);
+
+test("a signup through the same relay, with a domain of its own, does too", async () => {
+  if (!shared) return;
+  await configure({ burstMode: "enforce", burstHoldThreshold: 3, burstWindowSeconds: 300 });
+  const relayed = () => owner(null, `p${crypto.randomUUID().slice(0, 8)}.addy.io`);
+  const first = await relayed();
+  await relayed();
+  await evaluate(first);
+  expect(await decision(first)).toBeNull();
+  expect(await keptAt(first)).not.toBeNull();
+  await relayed();
+  await evaluate(first);
+  expect(await decision(first)).toBe("held signup-burst-v1");
+}, 180_000);
+
+// In the next two an operator has released the organization that changes, so
+// nothing but the change itself can end what the others kept.
+test("a sign-in recorded for a released organization ends what the others kept", async () => {
+  if (!shared) return;
+  const address = "203.0.115.7";
+  const orgs = [await owner(network()), await owner(network()), await owner(network())];
+  const [first, second, released] = orgs as [Owner, Owner, Owner];
+  await signIn(first, address);
+  await signIn(second, address);
+  // An owner's own sign-in in the last minute would end it as well.
+  await shared.admin`update auth_sessions set created_at = created_at - interval '5 minutes'
+    where user_id in (${first.userId}, ${second.userId})`;
+  await decide(released, "eligible");
+  await admit(released);
+  await evaluate(second, released, first);
+  expect(await decision(first)).toBeNull();
+  const kept = await keptAt(first);
+  await evaluate(first);
+  expect(await keptAt(first)).toBe(kept);
+  await signIn(released, address);
+  await evaluate(released);
+  expect(await decision(released)).toBe("eligible manual-review");
+  await evaluate(first);
+  expect(await decision(first)).toBe("held ip-velocity-sign-in-v1");
+}, 180_000);
+
+test("the first model call of a released colleague ends a slow domain hold", async () => {
+  if (!shared) return;
+  const domain = `firm-${crypto.randomUUID().slice(0, 8)}.io`;
+  const orgs = [await owner(null, domain), await owner(null, domain), await owner(null, domain)];
+  const [first, , released] = orgs as [Owner, Owner, Owner];
+  await evaluate(...orgs);
+  await decide(released, "eligible");
+  await evaluate(...orgs);
+  expect(await decision(first)).toBe("held email-slow-domain-v1");
+  expect(await keptAt(released)).not.toBeNull();
+  await admit(released);
+  await evaluate(first);
+  expect(await decision(first)).toBe("eligible email-slow-domain-released-v1");
+}, 180_000);
+
+test("a slow domain hold that ends hands over to another rule in the same call", async () => {
+  if (!shared) return;
+  await configure({ mode: "off", deniedNetworkMode: "off" });
+  const domain = `firm-${crypto.randomUUID().slice(0, 8)}.io`;
+  const source = network();
+  const orgs = [
+    await owner(source, domain),
+    await owner(source, domain),
+    await owner(source, domain),
+  ];
+  await evaluate(...orgs);
+  for (const org of orgs) expect(await decision(org)).toBe("held email-slow-domain-v1");
+  await configure({ mode: "enforce" });
+  await admit(orgs[0]!);
+  expect(await decision(orgs[0]!)).toBe("held ip-velocity-exact-v1");
+}, 180_000);
+
+test("a slow domain hold stays while another mail rule holds the organization", async () => {
+  if (!shared) return;
+  const domain = `firm-${crypto.randomUUID().slice(0, 8)}.io`;
+  const orgs = [await owner(null, domain), await owner(null, domain), await owner(null, domain)];
+  await evaluate(...orgs);
+  await configure({ emailDomainMode: "enforce", emailDomainHoldThreshold: 3 });
+  try {
+    await admit(orgs[0]!);
+    expect(await decision(orgs[0]!)).toBe("held email-slow-domain-v1");
+  } finally {
+    await configure({ emailDomainMode: "observe" });
+  }
+}, 180_000);
+
 test("a signup that commits around an evaluation is never missed, in either order", async () => {
   if (!shared) return;
   for (const signupCommitsFirst of [true, false]) {

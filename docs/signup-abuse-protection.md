@@ -1106,6 +1106,22 @@ REVOKE EXECUTE ON FUNCTION
   FROM opengeni_app;
 ```
 
+After a dump and restore, or a move to a new database cluster, empty the kept
+evaluations as the owner before the service starts. Transaction ids can start
+lower there, so a new change could look already seen for up to 6 hours.
+
+```sql
+DELETE FROM opengeni_private.signup_rule_evaluations;
+```
+
+Once granted, the two routines let the runtime role do two things beyond its own
+organization's rows. `signup_rule_facts_v1` returns, for the organizations it is
+compared with, their account ids, shortened hashes, times and decisions, never an
+address, an email or a name. `record_signup_rule_matches_v1` believes the matches
+it is given for the organization in scope, so a faulty service could hold that
+organization, mark it as evaluated or end its slow domain hold. It can't change
+any other hold, a denial or an operator's decision.
+
 ## Replaying the rules
 
 Before a rule or its settings change, replay the rules on the stored signups to
