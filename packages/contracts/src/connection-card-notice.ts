@@ -1,4 +1,7 @@
-import type { SessionNotificationPostedPayload } from "./notifications/notifications";
+import {
+  NOTIFICATION_SUBTITLE_MAX_CHARS,
+  type SessionNotificationPostedPayload,
+} from "./notifications/notifications";
 import type { ToolAuthNeededPayload } from "./sessions/event-payloads";
 import { platformNotificationOrigin } from "./notification-origin";
 
@@ -39,6 +42,8 @@ type NoticeCard = Pick<ToolAuthNeededPayload, "providerDomain"> & {
   /** The tool call that needed it; absent for a card found preparing the turn. */
   toolName?: string | null | undefined;
   connectionId?: string | null | undefined;
+  /** Whose account the card names, when it names one. */
+  accountLabel?: string | null | undefined;
   capability?: { id: string; name?: string | undefined } | null | undefined;
   setupRequest?: { name?: string | undefined; endpointUrl?: string | undefined } | null | undefined;
   reason?: string | null | undefined;
@@ -85,6 +90,15 @@ function serviceName(card: NoticeCard): string {
   return label ? label.charAt(0).toUpperCase() + label.slice(1) : "A connection";
 }
 
+function clipAccount(account: string): string {
+  if (account.length <= NOTIFICATION_SUBTITLE_MAX_CHARS) return account;
+  // Never ends in half an emoji.
+  return `${account
+    .slice(0, NOTIFICATION_SUBTITLE_MAX_CHARS - 1)
+    .replace(/[\uD800-\uDBFF]$/u, "")
+    .trimEnd()}…`;
+}
+
 /**
  * The notice announcing a card the agent waits on, or null for one it doesn't:
  * a card that only explains something unavailable, one found while preparing
@@ -103,6 +117,7 @@ export function connectionCardNotice(
   }
   if (card.authoritySource === "host" && !card.authorizationUrl) return null;
   const name = serviceName(card);
+  const account = card.accountLabel?.trim();
   const action =
     card.reason === "insufficient_scope"
       ? "grant_access"
@@ -118,6 +133,8 @@ export function connectionCardNotice(
   return {
     key: connectionCardNoticeKey(card),
     title: title.slice(0, 80),
+    // Several accounts of one service would otherwise look the same.
+    ...(account ? { subtitle: clipAccount(account) } : {}),
     body: "The agent is waiting for you in this chat.",
     urgency: "normal",
     replaced: false,
