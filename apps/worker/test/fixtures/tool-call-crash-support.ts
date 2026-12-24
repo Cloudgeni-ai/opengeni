@@ -101,7 +101,7 @@ export class HistoryScriptedModel implements Model {
 
 export function scriptedRuntime(
   scripted: Model,
-  execute: (callId: string) => Promise<string>,
+  execute: (callId: string, signal: AbortSignal) => Promise<string>,
 ): OpenGeniRuntime {
   const production = createProductionAgentRuntime({ model: scripted });
   return {
@@ -144,10 +144,12 @@ export function scriptedRuntime(
           },
           strict: false,
           execute: async (_input: unknown, _context: unknown, details: unknown) => {
-            const callId = (details as { toolCall?: { callId?: string } } | undefined)?.toolCall
-              ?.callId;
-            if (!callId) throw new Error("local_fixture ran without a call id");
-            return await execute(callId);
+            const { toolCall, signal } = details as {
+              toolCall?: { callId?: string };
+              signal: AbortSignal;
+            };
+            if (!toolCall?.callId) throw new Error("local_fixture ran without a call id");
+            return await execute(toolCall.callId, signal);
           },
         }),
       );

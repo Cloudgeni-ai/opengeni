@@ -30,13 +30,12 @@ function whenAborted(signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => signal.addEventListener("abort", () => resolve()));
 }
 
+/** The results in the history, by call. */
 function resultsOf(result: StreamedRunResult) {
   return result.history.flatMap((item) =>
-    item.type === "function_call_result" ? [[item.callId, item.status, item.output]] : [],
+    item.type === "function_call_result" ? [[item.callId, item.output]] : [],
   );
 }
-
-const aborted = { type: "text", text: "aborted" };
 
 describe("stopping a run", () => {
   test("a stop while a tool's arguments are checked keeps the tool from starting", async () => {
@@ -61,7 +60,7 @@ describe("stopping a run", () => {
 
     expect(error).toBeUndefined();
     expect(ran).toEqual([]);
-    expect(resultsOf(result)).toEqual([["c1", "incomplete", aborted]]);
+    expect(resultsOf(result)).toEqual([]);
     expect(model.calls).toBe(1);
   });
 
@@ -114,7 +113,7 @@ describe("stopping a run", () => {
     await readRun(result);
 
     expect(result.interruptions).toEqual([]);
-    expect(resultsOf(result)).toEqual([["c1", "incomplete", aborted]]);
+    expect(resultsOf(result)).toEqual([]);
   });
 
   test("a stop while the next model call is prepared keeps it from being sent", async () => {
@@ -207,10 +206,51 @@ describe("stopping a run", () => {
     const { error } = await readRun(result);
 
     expect(error).toBeUndefined();
-    expect(resultsOf(result)).toEqual([
-      ["c1", "incomplete", aborted],
-      ["c2", "incomplete", aborted],
-    ]);
+    expect(result.cancelled).toBe(true);
+  });
+
+  // The call may have taken effect. A history that says "aborted" would tell the model it didn't.
+  test("a call that a stop cut off leaves its response out of the history", async () => {
+    const stop = new AbortController();
+    const { agent } = agentThatCalls(
+      [functionCall("quick", {}, "c1"), functionCall("slow", {}, "c2")],
+      [
+        testTool("quick", () => {
+          setTimeout(() => stop.abort(), 5);
+          return "done";
+        }),
+        testTool("slow", async (signal) => {
+          await whenAborted(signal);
+          throw signal.reason;
+        }),
+      ],
+    );
+
+    const result = await new Runner().run(agent, "go", { stream: true, signal: stop.signal });
+    const { names } = await readRun(result);
+
+    // The host gets the finished result as an event of its own.
+    expect(names.filter((name) => name === "tool_output")).toHaveLength(1);
+    expect(result.history.map((item) => item.type)).toEqual(["message"]);
+  });
+
+  test("calls that ended all the same keep their results in the history", async () => {
+    const stop = new AbortController();
+    const { agent } = agentThatCalls(
+      [functionCall("quick", {}, "c1"), functionCall("slow", {}, "c2")],
+      [
+        testTool("quick", () => void setTimeout(() => stop.abort(), 5)),
+        testTool("slow", async (signal) => {
+          await whenAborted(signal);
+          return "sent";
+        }),
+      ],
+    );
+
+    const result = await new Runner().run(agent, "go", { stream: true, signal: stop.signal });
+    await readRun(result);
+
+    expect(resultsOf(result).map(([callId]) => callId)).toEqual(["c1", "c2"]);
   });
 
   test("a reader that leaves stops the run", async () => {

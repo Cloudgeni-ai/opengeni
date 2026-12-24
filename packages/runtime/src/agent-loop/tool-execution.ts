@@ -528,11 +528,8 @@ export async function checkForFinalOutputFromTools(
     return { type: "next_step_interruption", data: { interruptions } };
   }
   const { toolUseBehavior } = state._currentAgent;
-  const incomplete = functionResults.some(
-    ({ runItem: { rawItem } }) =>
-      rawItem.type === "function_call_result" && rawItem.status === "incomplete",
-  );
-  if (functionResults.length === 0 || incomplete || typeof toolUseBehavior !== "function") {
+  const cutOff = functionResults.some(({ runItem }) => wasCutOff(runItem));
+  if (functionResults.length === 0 || cutOff || typeof toolUseBehavior !== "function") {
     return undefined;
   }
   const outcome = await toolUseBehavior(state._context, functionResults);
@@ -552,6 +549,11 @@ function messageOutcome(call: FunctionCall, output: string, state: RunState): Fu
       output,
     ),
   };
+}
+
+/** Whether an item is the result of a function call that a stop cut off, or kept from starting. */
+export function wasCutOff({ rawItem }: RunItem): boolean {
+  return rawItem?.type === "function_call_result" && rawItem.status === "incomplete";
 }
 
 function abortedOutcome({ tool, toolCall }: FunctionCall, state: RunState): FunctionCallOutcome {

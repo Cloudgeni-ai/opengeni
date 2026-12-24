@@ -115,40 +115,50 @@ describe("what a model call sends", () => {
     expect(JSON.stringify(model.requests[1]!.input)).toContain("ran the last");
   });
 
-  test("sends a tool's image with its media type", async () => {
+  test.each([
+    [
+      "an image with its media type and detail",
+      { type: "image", image: { data: "QUJD", mediaType: "image/png" }, detail: "high" },
+      { type: "input_image", image: "data:image/png;base64,QUJD", detail: "high" },
+    ],
+    [
+      "an uploaded image by its ID",
+      { type: "image", image: { fileId: "file-1" } },
+      { type: "input_image", image: { id: "file-1" } },
+    ],
+    [
+      "an image by its address",
+      { type: "image", image: { url: "https://example.com/a.png" } },
+      { type: "input_image", image: "https://example.com/a.png" },
+    ],
+    [
+      "a file with its name",
+      {
+        type: "file",
+        file: { data: "QUJD", mediaType: "application/pdf", filename: "plan.pdf" },
+      },
+      { type: "input_file", file: "data:application/pdf;base64,QUJD", filename: "plan.pdf" },
+    ],
+    [
+      "an uploaded file by its ID",
+      { type: "file", file: { id: "file-2", filename: "plan.pdf" } },
+      { type: "input_file", file: { id: "file-2" }, filename: "plan.pdf" },
+    ],
+    [
+      "a file by its address",
+      { type: "file", file: { url: "https://example.com/plan.pdf" } },
+      { type: "input_file", file: { url: "https://example.com/plan.pdf" } },
+    ],
+  ])("sends a tool's result: %s", async (_name, returned, sent) => {
     const { agent, model } = agentThatCalls(
-      [functionCall("draws", {}, "c1")],
-      [
-        testTool("draws", () => ({
-          type: "image",
-          image: { data: "QUJD", mediaType: "image/png" },
-        })),
-      ],
+      [functionCall("step", {}, "c1")],
+      [testTool("step", () => returned)],
     );
 
     await new Runner().run(agent, "go");
 
-    expect((model.requests[1]!.input as AgentInputItem[]).at(-1)).toMatchObject({
-      output: [{ type: "input_image", image: "data:image/png;base64,QUJD" }],
-    });
-  });
-
-  test("sends a tool's file with its name", async () => {
-    const { agent, model } = agentThatCalls(
-      [functionCall("reads", {}, "c1")],
-      [
-        testTool("reads", () => ({
-          type: "file",
-          file: { data: "QUJD", mediaType: "application/pdf", filename: "plan.pdf" },
-        })),
-      ],
-    );
-
-    await new Runner().run(agent, "go");
-
-    expect((model.requests[1]!.input as AgentInputItem[]).at(-1)).toMatchObject({
-      output: [{ type: "input_file", filename: "plan.pdf" }],
-    });
+    const result = (model.requests[1]!.input as AgentInputItem[]).at(-1);
+    expect((result as { output: unknown }).output).toEqual([sent]);
   });
 });
 

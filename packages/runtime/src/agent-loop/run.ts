@@ -45,6 +45,7 @@ import {
   startTurnSpan,
   type RunnerSpan,
 } from "./tracing";
+import { wasCutOff } from "./tool-execution";
 import { resolveTurnAfterModelResponse, type ToolErrorFormatter } from "./turn-resolution";
 
 const WORKFLOW_NAME = "Agent workflow";
@@ -269,6 +270,11 @@ export class Runner extends EventEmitter<RunEvents> {
         streamRunItems(result, [item]);
       },
     );
+    if (newStepItems.some(wasCutOff)) {
+      // The run was stopped. A call that was cut off may have taken effect, which only
+      // the host can tell the model: it closes the calls from what it has recorded.
+      return false;
+    }
     streamRunItems(
       result,
       newStepItems.filter((item) => !streamed.has(item)),

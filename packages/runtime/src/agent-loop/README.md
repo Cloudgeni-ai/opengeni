@@ -49,5 +49,8 @@ Left out on purpose, because no turn uses it:
   new run from the stored history.
 - **Telling the provider about calls that were open when a run was stopped.** Only
   a history kept by the provider needs it; the worker closes open calls in ours.
+- **"aborted" in the history for a call that a stop cut off.** It may have taken
+  effect. The run's history leaves out the whole response then, and the worker
+  closes its calls from what it has recorded.
 - **Runs that don't stream**, and the SDK's `agent_start` and agent-level events.
 - **Tools made with `toolNamespace()`.**

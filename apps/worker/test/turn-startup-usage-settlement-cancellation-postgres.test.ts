@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import type { Model, ModelResponse, StreamEvent } from "@openai/agents";
-import { asyncLocalStorage, CancelledFailure, Context } from "@temporalio/activity";
+import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -15,6 +15,7 @@ import {
 } from "@opengeni/db";
 import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
 import { createActivityTestHarness } from "../src/activities";
+import { activityContext } from "./fixtures/activity-context";
 
 // Before an attempt's first model request, the worker finishes the ledger
 // writes earlier attempts of the turn still owe. That read must run under the
@@ -111,33 +112,6 @@ function offlineRuntime(): { runtime: OpenGeniRuntime; entered: () => boolean } 
     }),
   };
   return { runtime, entered: () => entered };
-}
-
-/** The Temporal activity context a turn worker gives runAgentTurn. */
-function activityContext(signal: AbortSignal): Context {
-  const cancelled = new Promise<never>((_resolve, reject) => {
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-  });
-  cancelled.catch(() => undefined);
-  const info = {
-    activityId: "1",
-    activityType: "runAgentTurn",
-    attempt: 1,
-    heartbeatTimeoutMs: 120_000,
-    isLocal: false,
-    taskQueue: "turns",
-  } as unknown as Context["info"];
-  const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, log() {} };
-  return new Context(
-    info,
-    cancelled,
-    signal,
-    () => undefined,
-    undefined,
-    log as unknown as Context["log"],
-    undefined as unknown as Context["metricMeter"],
-    {} as never,
-  );
 }
 
 /** Application statements of the owed-usage read now waiting on a lock. */
