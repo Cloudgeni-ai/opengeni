@@ -449,3 +449,18 @@ test("a photo is kept by a server that has no photos of meetings", async () => {
   expect(await queue.send(send)).toBe(true);
   expect(kept()).toEqual(["a.jpg", "a.json"]);
 });
+
+test("photos only on this phone are counted, also those whose details can't be read", async () => {
+  const photos = await openApp();
+  expect(photos.unsentMeetingPhotos("account")).toBe(0);
+  savedPhoto("a", "picture a");
+  savedPhoto("b", "picture b", "image/png");
+  writeFileSync(
+    join(container, "Documents", "opengeni-meeting-images", "account", "b.json"),
+    "{ half",
+  );
+  expect(photos.unsentMeetingPhotos("account")).toBe(2);
+  expect(photos.unsentMeetingPhotos("other")).toBe(0);
+  photos.forgetMeetingPhotos("account");
+  expect(photos.unsentMeetingPhotos("account")).toBe(0);
+});

@@ -1,26 +1,51 @@
-// Recordings an account leaves on the phone when it signs out (CASA 6.6.1).
-// Each account's unsent audio is in its own folder; signing out first asks
-// whether to wait for the upload or discard it, and once the sign-out goes
-// ahead the folder is deleted.
+// Recordings and meeting photos an account leaves on the phone when it signs
+// out (CASA 6.6.1). Each account's unsent audio and photos are in its own
+// folders; signing out first asks whether to wait for the upload or discard
+// them, and once the sign-out goes ahead the folders are deleted.
 import { Alert } from "react-native";
 import {
   prepareRecordingsForSignOut,
   type SignOutRecordingsChoice,
 } from "@opengeni/react/recordings";
-import { expoRecordingChunkStore, forgetRecordingStore } from "@opengeni/react-native/recordings";
+import {
+  expoRecordingChunkStore,
+  forgetRecordingStore,
+  unsentMeetingPhotos,
+} from "@opengeni/react-native/recordings";
 
-/** The question, as the system alert: wait for the upload, or discard and sign out. */
-export function askAboutRecordings({
-  recordings,
-}: {
-  recordings: number;
-}): Promise<SignOutRecordingsChoice> {
-  return new Promise((resolve) => {
-    Alert.alert(
+/** What an account still has only on this phone. */
+type Unsent = { recordings: number; photos: number };
+
+function question({ recordings, photos }: Unsent): [title: string, message: string] {
+  if (photos === 0) {
+    return [
       "Recordings are still uploading",
       recordings === 1
         ? "A recording on this device hasn't finished uploading. Signing out now deletes it."
         : "Recordings on this device haven't finished uploading. Signing out now deletes them.",
+    ];
+  }
+  if (recordings === 0) {
+    return [
+      photos === 1 ? "A photo hasn't been uploaded" : "Photos haven't been uploaded",
+      photos === 1
+        ? "A meeting photo is only on this device. Signing out now deletes it."
+        : `${photos} meeting photos are only on this device. Signing out now deletes them.`,
+    ];
+  }
+  return [
+    "Recordings and photos haven't been uploaded",
+    "Recordings and meeting photos on this device haven't finished uploading. Signing out now deletes them.",
+  ];
+}
+
+/** The question, as the system alert: wait for the upload, or discard and sign out. */
+export function askAboutUnsent(unsent: Unsent): Promise<SignOutRecordingsChoice> {
+  return new Promise((resolve) => {
+    const [title, message] = question(unsent);
+    Alert.alert(
+      title,
+      message,
       [
         { text: "Wait for upload", style: "cancel", onPress: () => resolve("wait") },
         {
@@ -34,22 +59,41 @@ export function askAboutRecordings({
   });
 }
 
+function photosOf(accountId: string): number {
+  try {
+    return unsentMeetingPhotos(accountId);
+  } catch {
+    // The folder can't be read; signing out goes on, as for recordings.
+    return 0;
+  }
+}
+
 /**
  * Before an account signs out: true to go ahead (nothing unsent, or the
- * person discarded it), false when they chose to wait for the upload. With
- * `ask: false` unsent recordings are discarded without asking.
+ * person discarded it), false when they chose to wait for the upload. Asked
+ * once, about recordings and meeting photos together. With `ask: false`
+ * whatever is unsent is discarded without asking.
  */
 export async function prepareAccountRecordingsForSignOut(
   accountId: string,
   ask: boolean,
 ): Promise<boolean> {
-  return await prepareRecordingsForSignOut(accountId, {
-    store: expoRecordingChunkStore(accountId),
-    ...(ask ? { prompt: askAboutRecordings } : { ask: false }),
+  const store = expoRecordingChunkStore(accountId);
+  if (!ask) return await prepareRecordingsForSignOut(accountId, { store, ask: false });
+  const photos = photosOf(accountId);
+  let asked = false;
+  const goAhead = await prepareRecordingsForSignOut(accountId, {
+    store,
+    prompt: ({ recordings }) => {
+      asked = true;
+      return askAboutUnsent({ recordings, photos });
+    },
   });
+  if (!goAhead || asked || photos === 0) return goAhead;
+  return (await askAboutUnsent({ recordings: 0, photos })) === "discard";
 }
 
-/** After an account signed out: delete its recordings folder, half-written files included. */
+/** After an account signed out: delete its recordings and photos, half-written files included. */
 export function forgetAccountRecordings(accountId: string): void {
   try {
     forgetRecordingStore(accountId);
