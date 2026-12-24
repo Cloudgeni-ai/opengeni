@@ -1917,7 +1917,11 @@ async fn a_renewal_waiting_behind_output_keeps_the_machine_connected() {
     .await;
     let (producer, credential) = producer_until_soon(&base).await;
     let (mut viewer, _) = Viewer::connect(&base, PTY_PORT, 0, 0).await.unwrap();
+    // Quiet for a while first: the relay must notice that there is output again.
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
     let mut bulk = produce_bulk(producer);
+    // The next token arrives once the sockets are full.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     credential.set(opengeni_agent_stream::RelayEndpoint {
         url: base.clone(),
         token: agent_token(),

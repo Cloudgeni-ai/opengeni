@@ -1875,7 +1875,9 @@ credentials load into the existing process. Renewal of the same credential famil
 updates login/relay tokens without replacing its live NATS connections; changes
 to authority or other connection settings still reconcile through link replacement.
 The relay ends a machine's stream connection when its relay token expires, so an open
-stream presents the renewed token on the same connection and carries on.
+stream presents the renewed token on the same connection and carries on. Output the relay
+has not read yet can hold that token up, so the relay reads it first, for at most five
+minutes after the expiry.
 
 A viewer's stream token lasts two minutes. The web client asks for a new one halfway
 (`POST .../viewers/:viewerId/renew-streams`), which runs the same access check as opening
