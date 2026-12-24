@@ -5,6 +5,8 @@
  * The prepared answers go to `acceptSessionHumanInputResponse`, which writes
  * them in the accept transaction; nothing here is stored or logged.
  */
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 import {
   generatePassword,
@@ -29,8 +31,10 @@ import {
 } from "@opengeni/core";
 import {
   encryptEnvironmentValue,
+  endHumanInputAnswerSave,
   getHumanInputSecretDestinations,
   getSessionHumanInputRequest,
+  startHumanInputAnswerSave,
   validateHumanInputResponse,
   VaultError,
   type AnswerNewSecretsVault,
@@ -141,13 +145,38 @@ function answerNotSaved(message: string): VaultError {
   return new VaultError("secret_save_forbidden", message, { code: SECRET_ANSWER_NOT_SAVED_CODE });
 }
 
+/** One item to save and the answers it holds. */
+type ItemAnswers = {
+  answers: HumanInputSecretAnswer[];
+  item: Parameters<typeof saveInNewSecretsVault>[1]["item"];
+};
+
+/** How long an answer waits for another one to the same question that is being saved. */
+const OTHER_ANSWER_WAIT_MS = 30_000;
+
+/**
+ * What a refusal says when an answer was already saved in the chosen vault:
+ * the accept can still refuse, for example another answer on the same card.
+ */
+export function refusedAfterSaveMessage(
+  saved: readonly SavedSecretAnswer[],
+  reason: string,
+): string {
+  const items = [...new Set(saved.map((answer) => answer.saved.itemName))];
+  const names =
+    items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0];
+  return `${names} ${items.length > 1 ? "are" : "is"} already saved in ${saved[0]?.saved.vaultName}, but your answer was not accepted: ${reason.replace(/\.$/u, "")}. What you typed is still here.`;
+}
+
 /**
  * Save the Only me answers that belong in the connected vault this person
  * chose for new secrets, before the answer is accepted: that vault can't take
  * part in the accept transaction. Returns every answer, those saved here
  * without their value. A refusal throws and leaves the question open. When the
  * accept wouldn't take the answer anyway (settled, expired, not this person's),
- * nothing is saved here and the accept says so.
+ * nothing is saved here and the accept says so. One answer to a question is
+ * saved at a time, across processes: the caller ends the save with `done` once
+ * the accept is over.
  */
 export async function saveAnswersInChosenVault(
   deps: { db: Database; encryptionKey: Uint8Array | null; providers: VaultProviderRegistry },
@@ -158,8 +187,12 @@ export async function saveAnswersInChosenVault(
     response: unknown;
     answers: readonly HumanInputSecretAnswer[];
   },
-): Promise<{ saved: SavedSecretAnswer[]; remaining: HumanInputSecretAnswer[] }> {
-  const unchanged = { saved: [], remaining: [...input.answers] };
+): Promise<{
+  saved: SavedSecretAnswer[];
+  remaining: HumanInputSecretAnswer[];
+  done: () => Promise<void>;
+}> {
+  const unchanged = { saved: [], remaining: [...input.answers], done: async () => {} };
   const onlyMe = input.answers.filter((answer) => answer.saveTo === "user" && !answer.vaultId);
   const ids = new Set(input.answers.map((answer) => answer.questionId));
   if (
@@ -190,10 +223,7 @@ export async function saveAnswersInChosenVault(
     return unchanged;
 
   // One item per name, however many of its fields the card asks for.
-  const items = new Map<
-    string,
-    { answers: HumanInputSecretAnswer[]; item: Parameters<typeof saveInNewSecretsVault>[1]["item"] }
-  >();
+  const items = new Map<string, ItemAnswers>();
   for (const answer of onlyMe) {
     const spec = request.questions.find((question) => question.id === answer.questionId)?.secret;
     if (!spec) return unchanged;
@@ -251,13 +281,64 @@ export async function saveAnswersInChosenVault(
     [...items.values()].map(({ item }) => item.name),
   );
   for (const key of inPrivate) items.delete(key);
+  const [first] = items.values();
+  if (!first) return unchanged;
   const problem = newSecretsVaultProblem(chosen);
+  // A lost sign-in may have been repaired since the last sync: the vault itself answers.
+  if (problem && problem !== "needs_sign_in")
+    throw answerNotSaved(
+      answerNotSavedMessage({ item: first.item.name, vault: chosen.name, reason: problem }),
+    );
+  const save = {
+    accountId: context.accountId,
+    workspaceId: context.workspaceId,
+    sessionId: input.sessionId,
+    requestId: input.requestId,
+    saveId: randomUUID(),
+  };
+  const waitUntil = Date.now() + OTHER_ANSWER_WAIT_MS;
+  while (!(await startHumanInputAnswerSave(deps.db, save))) {
+    const now = await getSessionHumanInputRequest(
+      deps.db,
+      context.workspaceId,
+      input.sessionId,
+      input.requestId,
+    );
+    if (now?.status !== "pending") return unchanged;
+    if (Date.now() >= waitUntil)
+      throw answerNotSaved(
+        "Another answer to this question is being saved. What you typed is still here: try again in a moment.",
+      );
+    await sleep(250);
+  }
+  // Not ended is only slower: it stops counting by itself.
+  const done = async () => await endHumanInputAnswerSave(deps.db, save).catch(() => {});
+  try {
+    const saved = await saveItems(deps, context, chosen, items.values(), async () => {
+      await startHumanInputAnswerSave(deps.db, save);
+    });
+    const savedIds = new Set(saved.map((answer) => answer.questionId));
+    return {
+      saved,
+      remaining: input.answers.filter((answer) => !savedIds.has(answer.questionId)),
+      done,
+    };
+  } catch (error) {
+    await done();
+    throw error;
+  }
+}
+
+async function saveItems(
+  deps: { db: Database; encryptionKey: Uint8Array | null; providers: VaultProviderRegistry },
+  context: ReturnType<typeof humanSecretWriteContext>,
+  chosen: AnswerNewSecretsVault,
+  items: Iterable<ItemAnswers>,
+  stillSaving: () => Promise<void>,
+): Promise<SavedSecretAnswer[]> {
   const saved: SavedSecretAnswer[] = [];
-  for (const { answers, item } of items.values()) {
-    const refusal = { item: item.name, vault: chosen.name };
-    // A lost sign-in may have been repaired since the last sync: the vault itself answers.
-    if (problem && problem !== "needs_sign_in")
-      throw answerNotSaved(answerNotSavedMessage({ ...refusal, reason: problem }));
+  for (const { answers, item } of items) {
+    await stillSaving();
     const { vaultName, itemName } = await saveInNewSecretsVault(
       {
         ...deps,
@@ -267,7 +348,9 @@ export async function saveAnswersInChosenVault(
       { vaultId: chosen.id, item },
     ).catch((error: unknown) => {
       if (!(error instanceof VaultError)) throw error;
-      throw answerNotSaved(answerNotSavedMessage({ ...refusal, reason: error }));
+      throw answerNotSaved(
+        answerNotSavedMessage({ item: item.name, vault: chosen.name, reason: error }),
+      );
     });
     for (const { questionId, username } of answers) {
       saved.push({
@@ -277,8 +360,7 @@ export async function saveAnswersInChosenVault(
       });
     }
   }
-  const done = new Set(saved.map((answer) => answer.questionId));
-  return { saved, remaining: input.answers.filter((answer) => !done.has(answer.questionId)) };
+  return saved;
 }
 
 function assertValueSize(plaintext: string): number {

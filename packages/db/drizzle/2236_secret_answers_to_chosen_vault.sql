@@ -8,9 +8,19 @@
 -- exists stays. It is null unless the person answering is the one the turn
 -- works for. The rest is 1555's, with the same signature, owner and grants.
 --
--- Rolling: the previous release ignores the new key and saves in Private.
+-- A connected vault is written to before the answer is accepted, so no
+-- transaction covers both. session_human_input_requests therefore says which
+-- save is under way, and until when it counts: a second answer to the same
+-- question waits for it instead of making a second item.
+--
+-- Rolling: the previous release ignores the new key and columns, and saves in
+-- Private.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
+
+ALTER TABLE session_human_input_requests
+  ADD COLUMN IF NOT EXISTS saving_answer_id uuid,
+  ADD COLUMN IF NOT EXISTS saving_answer_until timestamptz;
 
 CREATE OR REPLACE FUNCTION session_secrets_view(p_session uuid, p_principal jsonb DEFAULT NULL::jsonb) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER

@@ -88,6 +88,9 @@ export const sessionHumanInputRequests = pgTable(
     heldForAgent: boolean("held_for_agent").notNull().default(false),
     respondedAt: timestamp("responded_at", { withTimezone: true }),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
+    /** The answer now being saved in a connected vault, and until when it counts (2236). */
+    savingAnswerId: uuid("saving_answer_id"),
+    savingAnswerUntil: timestamp("saving_answer_until", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

@@ -118,6 +118,61 @@ export async function getSessionHumanInputRequest(
   });
 }
 
+type AnswerSave = {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  requestId: string;
+  /** Names this save, so that only its owner renews or ends it. */
+  saveId: string;
+};
+
+/**
+ * Starts or renews the one save of an answer in a connected vault that may run
+ * for a pending question. False while another one runs, or when the question is
+ * settled. A save whose process stopped counts for two minutes.
+ */
+export async function startHumanInputAnswerSave(db: Database, input: AnswerSave): Promise<boolean> {
+  const request = schema.sessionHumanInputRequests;
+  return await withSessionActivityRlsContext(db, input, async (scopedDb) => {
+    const rows = await scopedDb
+      .update(request)
+      .set({
+        savingAnswerId: input.saveId,
+        savingAnswerUntil: sql`clock_timestamp() + interval '2 minutes'`,
+      })
+      .where(
+        and(
+          eq(request.workspaceId, input.workspaceId),
+          eq(request.sessionId, input.sessionId),
+          eq(request.id, input.requestId),
+          eq(request.status, "pending"),
+          sql`(${request.savingAnswerId} = ${input.saveId}::uuid
+            or ${request.savingAnswerUntil} is null
+            or ${request.savingAnswerUntil} <= clock_timestamp())`,
+        ),
+      )
+      .returning({ id: request.id });
+    return rows.length === 1;
+  });
+}
+
+export async function endHumanInputAnswerSave(db: Database, input: AnswerSave): Promise<void> {
+  const request = schema.sessionHumanInputRequests;
+  await withSessionActivityRlsContext(db, input, async (scopedDb) => {
+    await scopedDb
+      .update(request)
+      .set({ savingAnswerId: null, savingAnswerUntil: null })
+      .where(
+        and(
+          eq(request.workspaceId, input.workspaceId),
+          eq(request.id, input.requestId),
+          eq(request.savingAnswerId, input.saveId),
+        ),
+      );
+  });
+}
+
 export async function listSessionHumanInputRequests(
   db: Database,
   workspaceId: string,

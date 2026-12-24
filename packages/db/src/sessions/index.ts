@@ -297,7 +297,9 @@ export {
 } from "./history";
 export {
   HumanInputResponseValidationError,
+  endHumanInputAnswerSave,
   getSessionHumanInputRequest,
+  startHumanInputAnswerSave,
   listSessionHumanInputRequests,
   humanInputAgentMayDecide,
   validateHumanInputResponse,

@@ -19,12 +19,14 @@ import {
   type Database,
   type VaultDbContext,
   type VaultItemRow,
+  type VaultRow,
 } from "@opengeni/db";
 import {
   writeProviderVaultItemOutcome,
   type ProviderFieldChange,
   type ProviderWriteDeps,
 } from "./provider-writes";
+import { syncLinkedProviderVault } from "./provider-sync";
 
 /**
  * Failures raised only before anything was written: the chosen vault can't
@@ -67,7 +69,39 @@ export function newSecretsVaultProblem(
   return vault.syncStatus === "auth_expired" ? "needs_sign_in" : null;
 }
 
-/** Saves one item in the chosen vault: a new version of an item with that name, else a new item. */
+/**
+ * The chosen vault with its items listed again just now. An item added in the
+ * vault itself, or by a save that was never confirmed, must be found by name:
+ * a second item would get another name, and the reference would give the old
+ * value. Throws before anything is written.
+ */
+async function listedAgain(deps: ProviderWriteDeps, vaultId: string): Promise<VaultRow> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const { status } = await syncLinkedProviderVault({
+      db: deps.db,
+      encryptionKey: deps.encryptionKey ?? null,
+      context: deps.context,
+      vaultId,
+      providers: deps.providers,
+      force: true,
+      ...(deps.budget ? { budget: deps.budget } : {}),
+    });
+    // Something else changed the vault meanwhile: this listing may lack it.
+    if (status === "superseded") continue;
+    const vault = await getVault(deps.db, deps.context, { vaultId });
+    if (status === "synced" || status === "unchanged") return vault;
+    throw new VaultError(
+      "provider_unavailable",
+      vault.syncErrorMessage ?? "its items could not be listed",
+    );
+  }
+  throw new VaultError("provider_unavailable", "it is being changed by others right now");
+}
+
+/**
+ * Saves one item in the chosen vault: a new version of an item with that name,
+ * else a new item. Returns the names of the item that was written.
+ */
 export async function saveInNewSecretsVault(
   deps: ProviderWriteDeps,
   input: {
@@ -80,11 +114,11 @@ export async function saveInNewSecretsVault(
   },
 ): Promise<{ vaultName: string; itemName: string }> {
   const { item } = input;
-  const vault = await getVault(deps.db, deps.context, { vaultId: input.vaultId });
+  const vault = await listedAgain(deps, input.vaultId);
   const named = await vaultItemNamed(deps.db, deps.context, vault.id, item.name);
   const existing = named ? await getVaultItem(deps.db, deps.context, { itemId: named.id }) : null;
   // Saved but not listed yet is still saved; the reference works once it is.
-  await writeProviderVaultItemOutcome(deps, {
+  const written = await writeProviderVaultItemOutcome(deps, {
     vault,
     existing: existing && {
       itemId: existing.id,
@@ -100,7 +134,11 @@ export async function saveInNewSecretsVault(
       fields: item.fields,
     },
   });
-  return { vaultName: vault.name, itemName: existing?.name ?? item.name };
+  const listed =
+    written.status === "listed"
+      ? await getVaultItem(deps.db, deps.context, { itemId: written.itemId })
+      : null;
+  return { vaultName: vault.name, itemName: listed?.name ?? existing?.name ?? item.name };
 }
 
 const ANSWER_PROBLEM_REASONS: Record<
