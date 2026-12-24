@@ -333,7 +333,10 @@ export async function recordEventDeliveryInTransaction(
   // then its task row (the occurrence's foreign key), so taking the task rows
   // first here could deadlock with it.
   if (input.billingOrigin === "api" && matched.length > 0) {
-    // Rows lock in id order, so concurrent deliveries can't deadlock here.
+    // Every delivery that matched the task already shares a lock on its row
+    // (the inbox row's foreign key). NO KEY UPDATE, all this write needs,
+    // doesn't wait for those shares; FOR UPDATE did, so two first deliveries
+    // deadlocked. Rows lock in id order, so the marks can't deadlock either.
     await tx.execute(
       sql`UPDATE scheduled_tasks SET billing_origin = 'api'
         WHERE workspace_id = ${input.workspaceId}::uuid AND id IN (
@@ -341,7 +344,7 @@ export async function recordEventDeliveryInTransaction(
           WHERE account_id = ${input.accountId}::uuid AND workspace_id = ${input.workspaceId}::uuid
             AND id = ANY(${`{${matched.join(",")}}`}::uuid[])
             AND billing_origin IS DISTINCT FROM 'api'
-          ORDER BY id FOR UPDATE)`,
+          ORDER BY id FOR NO KEY UPDATE)`,
     );
   }
   // Last: earlier releases update the settings rows before the source row, so

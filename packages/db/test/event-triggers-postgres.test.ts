@@ -1579,6 +1579,155 @@ describe("concurrent deliveries to one source", () => {
     expect(origin?.billing_origin).toBe("api");
   });
 
+  // inc-prod-event-first-billing-lock-20261224: the inbox row's foreign key
+  // shares a lock on the task row, and marking the task as API use locked the
+  // row against those shares, so first deliveries waited for each other.
+  describe("the first API-funded deliveries to an automation", () => {
+    const deliverApi = (space: Space, sourceId: string, subject: string) =>
+      recordEventDelivery(client.db, {
+        accountId: space.accountId,
+        workspaceId: space.workspaceId,
+        sourceId,
+        status: "accepted",
+        reason: null,
+        dedupeKey: `test:${subject}`,
+        body: null,
+        bodyBytes: 2,
+        bodySha256: createHash("sha256").update("{}").digest("hex"),
+        headers: {},
+        events: [event("deploy.finished", { subject })],
+        match,
+        settleMs: 0,
+        billingOrigin: "api",
+      });
+
+    /**
+     * Start `work` while a dispatcher's claim holds the automation, one after
+     * the other once the one before waits for a lock, then let the claim end.
+     */
+    async function duringClaim(
+      space: Space,
+      automation: ScheduledTask,
+      work: Array<() => Promise<unknown>>,
+    ) {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let locked!: () => void;
+      const claimHolds = new Promise<void>((resolve) => (locked = resolve));
+      const claim = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+        scoped.transaction(async (tx) => {
+          await tx.execute(
+            sql`select task_id from scheduled_task_event_settings
+              where task_id = ${automation.id} for update`,
+          );
+          locked();
+          await released;
+          await tx.execute(
+            sql`select id from scheduled_tasks where id = ${automation.id} for key share`,
+          );
+        }),
+      );
+      await claimHolds;
+      const started: Promise<unknown>[] = [];
+      try {
+        for (const start of work) {
+          const one = start();
+          one.catch(() => {});
+          started.push(one);
+          let waiting = 0;
+          for (let waited = 0; waited < 5_000 && waiting < started.length; waited += 25) {
+            await Bun.sleep(25);
+            const [row] = await shared!.admin<{ count: number }[]>`
+              select count(*)::int as count from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'`;
+            waiting = row!.count;
+          }
+          expect(waiting).toBe(started.length);
+        }
+      } finally {
+        release();
+      }
+      const results = await Promise.allSettled([claim, ...started]);
+      // Nobody is chosen as a deadlock victim.
+      expect(results.map((result) => result.status)).toEqual(results.map(() => "fulfilled"));
+    }
+
+    async function billingOrigin(space: Space, taskId: string) {
+      const [row] = await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+        rawRows<{ billing_origin: string | null }>(
+          scoped,
+          sql`select billing_origin from scheduled_tasks where id = ${taskId}::uuid`,
+        ),
+      );
+      return row?.billing_origin;
+    }
+
+    const others: Array<[string, null | ((space: Space, taskId: string) => Promise<unknown>)]> = [
+      ["each other", null],
+      [
+        "an edit",
+        (space, taskId) =>
+          updateScheduledTask(client.db, space.workspaceId, taskId, { name: "Renamed" }),
+      ],
+      ["a delete", (space, taskId) => deleteScheduledTask(client.db, space.workspaceId, taskId)],
+    ];
+    for (const alreadyDue of [false, true]) {
+      for (const [name, other] of others) {
+        test(`don't deadlock with ${name} when it is ${alreadyDue ? "already" : "not yet"} due`, async () => {
+          const space = await workspace();
+          const { source, automation } = await armed(space);
+          if (alreadyDue) await deliver(space, source.id, [event("first")]);
+          await duringClaim(space, automation, [
+            () => deliverApi(space, source.id, "a"),
+            () => deliverApi(space, source.id, "b"),
+            ...(other ? [() => other(space, automation.id)] : []),
+          ]);
+          expect(await billingOrigin(space, automation.id)).toBe("api");
+          expect(await inboxStatuses(space, automation.id)).toEqual(
+            Array.from({ length: alreadyDue ? 3 : 2 }, () => "pending"),
+          );
+        });
+      }
+    }
+
+    test("a burst queues every event once and marks only the automations it starts", async () => {
+      const space = await workspace();
+      const source = await webhookSource(space);
+      const agentId = crypto.randomUUID();
+      const fired = [await task(space), await task(space, { agentId }), await task(space)];
+      // Same agent as an older automation, so its events never start this one.
+      const skipped = await task(space, { agentId });
+      const quiet = await task(space);
+      for (const [automation, type] of [
+        ...[...fired, skipped].map((value) => [value, "deploy.finished"] as const),
+        [quiet, "deploy.started"] as const,
+      ]) {
+        await setScheduledTaskEvents(client.db, {
+          ...space,
+          taskId: automation.id,
+          triggers: [{ sourceId: source.id, ...everything, eventTypes: [type] }],
+        });
+      }
+      const other = await workspace();
+      const elsewhere = await armed(other);
+      const subjects = Array.from({ length: 16 }, (_, index) => `deploy-${index}`);
+      // Each one twice: the second is a repeat of the same delivery.
+      const recorded = await Promise.all(
+        [...subjects, ...subjects].map((subject) => deliverApi(space, source.id, subject)),
+      );
+      expect(recorded.filter((entry) => entry.duplicate).length).toBe(subjects.length);
+      for (const automation of fired) {
+        expect((await inboxStatuses(space, automation.id)).length).toBe(subjects.length);
+        expect(await billingOrigin(space, automation.id)).toBe("api");
+      }
+      for (const automation of [skipped, quiet]) {
+        expect(await inboxStatuses(space, automation.id)).toEqual([]);
+        expect(await billingOrigin(space, automation.id)).toBeNull();
+      }
+      expect(await billingOrigin(other, elsewhere.automation.id)).toBeNull();
+    });
+  });
+
   test("an earlier release's delivery and this one lock a source's rows in the same order", async () => {
     const space = await workspace();
     const { source, automation } = await armed(space);
