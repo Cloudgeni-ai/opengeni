@@ -516,6 +516,13 @@ export const sessions = pgTable(
     ),
     accountIdentity: uniqueIndex("sessions_id_account_idx").on(table.id, table.accountId),
     workspaceIdentity: uniqueIndex("sessions_workspace_id_idx").on(table.workspaceId, table.id),
+    // Followed when a chat is deleted (2191-2201).
+    depthPolicySessionLink: index("sessions_depth_policy_session_fk_idx")
+      .on(table.workspaceId, table.nestedAgentDepthPolicySessionId)
+      .where(sql`${table.nestedAgentDepthPolicySessionId} is not null`),
+    forkedFromLink: index("sessions_forked_from_fk_idx")
+      .on(table.forkedFromSessionId, table.accountId)
+      .where(sql`${table.forkedFromSessionId} is not null`),
     workspaceImportedArchive: uniqueIndex("sessions_workspace_imported_archive_idx")
       .on(table.workspaceId, table.importedArchiveImportId)
       .where(sql`${table.importedArchiveImportId} is not null`),
