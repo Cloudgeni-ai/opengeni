@@ -30,9 +30,22 @@ export const callAppSyncToolThroughGateway: AppSyncToolCaller = async ({
   grant,
   identity,
   arguments: args,
+  account,
 }) => {
   const prepared = await prepareWorkspaceToolGatewayForGrant(deps, grant, [identity]);
   try {
+    if (account) {
+      const connected = prepared.connectedAccount?.(identity.serverId);
+      const current = connected
+        ? `${connected.connectionId}:${connected.connectionAuthorityGeneration ?? ""}`
+        : null;
+      // Pages of two accounts must not become one result.
+      if (account.used !== undefined && account.used !== current)
+        throw invalid(
+          "The connected account changed while the sync was running, so the sync stopped. Run it again.",
+        );
+      account.used = current;
+    }
     const response = await callWorkspaceToolGateway(
       prepared,
       grant,

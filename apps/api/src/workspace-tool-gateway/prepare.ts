@@ -100,7 +100,11 @@ import {
   workspaceToolGatewaySettingsForGrant,
 } from "./authorization";
 import { ToolReviewAuthNeededError, toolServerUnreachableError } from "./errors";
-import type { PreparedWorkspaceToolGateway, WorkspaceToolGatewayAuthorization } from "./types";
+import type {
+  PreparedWorkspaceToolGateway,
+  WorkspaceToolGatewayAccount,
+  WorkspaceToolGatewayAuthorization,
+} from "./types";
 import { allGatewayToolRefs } from "./tool-refs";
 
 export async function prepareWorkspaceToolGateway(
@@ -758,6 +762,23 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
   const codexAppsDesignation = gatewayServerIds.has("codex_apps")
     ? await codexAppsDesignationForGrant()
     : null;
+  /** The account a server's tools use here; null for a server without one. */
+  const connectedAccount = (serverId: string): WorkspaceToolGatewayAccount | null => {
+    const account =
+      serverId === PERSONAL_GITHUB_TOOLS_SERVER_ID
+        ? personalGitHub
+        : serverId === CODEX_APPS_MCP_SERVER_ID
+          ? codexAppsDesignation
+          : accountBindings.find((binding) => binding.serverId === serverId);
+    if (!account) return null;
+    return {
+      connectionId: account.connectionId,
+      connectionAuthorityGeneration:
+        "connectionAuthorityGeneration" in account
+          ? (account.connectionAuthorityGeneration ?? null)
+          : null,
+    };
+  };
   const codexAppsAuth = codexAppsDesignation
     ? codexAppsRequestAuthForDesignation(
         routeDeps.db,
@@ -913,13 +934,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
           // them, and some tools keep their server id when their connection is
           // replaced, so the approval names both the connection and its
           // generation.
-          const { serverId } = definition.identity;
-          const account =
-            serverId === PERSONAL_GITHUB_TOOLS_SERVER_ID
-              ? personalGitHub
-              : serverId === CODEX_APPS_MCP_SERVER_ID
-                ? codexAppsDesignation
-                : accountBindings.find((binding) => binding.serverId === serverId);
+          const account = connectedAccount(definition.identity.serverId);
           if (account)
             definition = {
               ...definition,
@@ -928,11 +943,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
                 version: 1,
                 authority:
                   definition.approvalAuthorityDigest ?? definition.effectAuthorityDigest ?? null,
-                connectionId: account.connectionId,
-                connectionAuthorityGeneration:
-                  "connectionAuthorityGeneration" in account
-                    ? (account.connectionAuthorityGeneration ?? null)
-                    : null,
+                ...account,
               }),
             };
           const recommendation = definition.approval === "human" ? "ask" : "allow";
@@ -1044,6 +1055,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
     toolGatewayCatalog: prepared.toolGatewayCatalog,
     close: prepared.close,
     unreachable: prepared.unreachableMcpServers,
+    connectedAccount,
     review: async (identity, args) => {
       const server = prepared.mcpServers.find(
         (candidate) => (candidate as { registryId?: unknown }).registryId === identity.serverId,

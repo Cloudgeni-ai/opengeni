@@ -26,6 +26,8 @@ import { sessionMcpApprovalConnectionId } from "@opengeni/runtime/workspace-tool
 import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
+import type { AppSyncRunAccount } from "../src/app-sync/context";
+import { callAppSyncToolThroughGateway } from "../src/app-sync/tool-routes";
 import {
   approveWorkspaceToolGatewayCall,
   callWorkspaceToolGateway,
@@ -374,6 +376,103 @@ describe("a reconnect between an approval and its call", () => {
             await deleteWorkspace(db, grant.workspaceId);
           }
         }, 60_000);
+});
+
+// A sync reads each page with its own tool call. All of one run's pages come
+// from one account.
+describe("a reconnect between two pages of an app's data sync", () => {
+  for (const owner of ["workspace", "person"] as const)
+    for (const reconnect of ["another account", "the same account"] as const)
+      test(`${owner} connection, ${reconnect}`, async () => {
+        if (!client) return;
+        const db = client.db;
+        const sent: string[] = [];
+        const remote = startTestMcpServer({
+          validateAuthorization: (header) => {
+            if (remote.requests.at(-1)?.jsonRpcMethod === "tools/call") sent.push(header ?? "none");
+            return true;
+          },
+        });
+        const mcpUrl = remote.url;
+        const domain = new URL(mcpUrl).hostname;
+        const key = randomBytes(32);
+        const userId = `sync-reconnect-${crypto.randomUUID()}`;
+        const access = await ensureManagedAccessForUser(db, {
+          userId,
+          email: `${userId}@example.test`,
+          name: "Person",
+        });
+        const grant = access.workspaceGrants[0]!;
+        const credential = (token: string) =>
+          encryptEnvironmentValue(
+            key,
+            JSON.stringify({ access_token: token, token_type: "Bearer", mcp_url: mcpUrl }),
+          );
+        const connection = await createConnection(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          subjectId: owner === "person" ? grant.subjectId : null,
+          providerDomain: domain,
+          kind: "oauth2",
+          credentialEncrypted: credential("first-token"),
+          grantedScopes: SCOPES,
+          accountIdentityKey: "1".repeat(64),
+          expiresAt: new Date(Date.now() + 3_600_000),
+          metadata: { mcpUrl },
+          createdBySubjectId: grant.subjectId,
+        });
+        const settings = testSettings({
+          environmentsEncryptionKey: key.toString("base64"),
+          mcpServers: [
+            {
+              id: "documents",
+              url: mcpUrl,
+              cacheToolsList: false,
+              connectionRef: {
+                providerDomain: domain,
+                kind: "oauth2",
+                accountSelection: "all_eligible",
+              },
+            },
+          ],
+        }) as Settings;
+        const page = async (account: AppSyncRunAccount) =>
+          await callAppSyncToolThroughGateway({
+            deps: { db, settings } as ApiRouteDeps,
+            grant,
+            identity: {
+              serverId: mcpAccountRouteId("documents", connection.id),
+              toolName: "search_documents",
+            },
+            arguments: { query: "test" },
+            account,
+          });
+        try {
+          const run: AppSyncRunAccount = {};
+          expect((await page(run)).isError).not.toBe(true);
+          await updateConnection(db, {
+            workspaceId: grant.workspaceId,
+            connectionId: connection.id,
+            visibleToSubjectId: grant.subjectId,
+            credentialEncrypted: credential("second-token"),
+            grantedScopes: SCOPES,
+            accountIdentityKey: reconnect === "the same account" ? "1".repeat(64) : "2".repeat(64),
+            updatedBySubjectId: grant.subjectId,
+          });
+          if (reconnect === "the same account") {
+            expect((await page(run)).isError).not.toBe(true);
+          } else {
+            await expect(page(run)).rejects.toThrow("The connected account changed");
+            expect(sent).toEqual(["Bearer first-token"]);
+            // The next run uses the new account.
+            expect((await page({})).isError).not.toBe(true);
+          }
+          expect(sent).toEqual(["Bearer first-token", "Bearer second-token"]);
+        } finally {
+          remote.close();
+          await deleteWorkspace(db, grant.workspaceId);
+        }
+      }, 60_000);
 });
 
 // ChatGPT's connected apps keep one server id, whichever account the workspace

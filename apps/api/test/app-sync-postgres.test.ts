@@ -2722,6 +2722,48 @@ test("a run that loses its lease stops calling and writing; the new holder settl
   expect((await syncRuns(f, syncId))[0]?.status).toBe("succeeded");
 });
 
+test("a run whose account changes between two pages fails and removes nothing", async () => {
+  const f = await fixture();
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+  });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    paging: { mode: "page", pageArgument: "page" },
+    removeMissing: true,
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBeLessThan(300);
+  const syncId = String(created.json.id);
+  // Which account answers each call; the tool caller itself is tested in
+  // workspace-tool-gateway-reconnect-postgres.test.ts.
+  let accounts: string[] = [];
+  let ids: Record<number, string[]> = { 1: ["a"], 2: ["b"] };
+  const callTool: AppSyncToolCaller = async ({ arguments: args, account }) => {
+    const current = accounts.shift() ?? "first";
+    if (account!.used !== undefined && account!.used !== current) throw new Error("changed");
+    account!.used = current;
+    const records = (ids[Number(args.page)] ?? []).map((id) => ({ id }));
+    return { content: [{ type: "text", text: JSON.stringify(records) }] };
+  };
+  const run = async () =>
+    (await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, callTool)).lastRun;
+  expect(await run()).toMatchObject({ status: "succeeded" });
+  expect(await readKeys(f, f.owner, "orders")).toEqual(["a", "b"]);
+  // The second page would come from another account.
+  ids = { 1: ["a"], 2: ["c"] };
+  accounts = ["first", "second"];
+  expect(await run()).toMatchObject({ status: "failed", error: "changed" });
+  expect(await readKeys(f, f.owner, "orders")).toEqual(["a", "b"]);
+  // A new run reads everything with the new account.
+  accounts = ["second", "second", "second"];
+  expect(await run()).toMatchObject({ status: "succeeded" });
+  expect(await readKeys(f, f.owner, "orders")).toEqual(["a", "c"]);
+});
+
 test("a shared sync's owner picks one of several accounts; every run checks it is still theirs", async () => {
   const f = await fixture();
   inventories(f, {
