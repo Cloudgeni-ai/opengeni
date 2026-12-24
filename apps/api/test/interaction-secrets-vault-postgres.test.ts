@@ -4,7 +4,7 @@
 // the real resolver. A connected password manager's login that holds a passkey
 // (0986) is found by a passkey search and leased with key material read live
 // from the provider, and its sign count is written back where allowed.
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   type BrowserPasskeyCredentialMaterial,
   parseSecretReference,
@@ -511,6 +511,146 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(partial.users).toHaveLength(1);
       expect(partial).toMatchObject({ opened: 2, reads: 1 });
       await port.passkeys!.release("browser-once");
+    });
+
+    test("one load reads every passkey it may use, in as few transactions for many as for one", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const { principal, subjectId } = await agentAttempt();
+      const scope = { accountId: principal.accountId, workspaceId: principal.workspaceId };
+      const context = { kind: "subject" as const, ...scope, subjectId };
+      const connectedNames = ["carol", "dave", "erin"];
+      const host = createFakeVaultProvider({
+        capabilities: { passkeys: true },
+        vaults: [
+          {
+            externalVaultId: "logins",
+            name: "Logins",
+            items: connectedNames.map((name) => ({
+              name,
+              type: "login" as const,
+              websites: ["https://example.com"],
+              fields: [{ name: "username", value: `${name}@example.com` }],
+              passkeys: [
+                {
+                  credentialId: Buffer.from(name).toString("base64url"),
+                  rpId: `${name}.example.com`,
+                  userHandle: "dXNlci1oYW5kbGU",
+                  userName: name,
+                  userDisplayName: name,
+                  privateKey: `key-of-${name}`,
+                  signCount: 1,
+                  backupEligibility: false,
+                  backupState: false,
+                },
+              ],
+            })),
+          },
+        ],
+      });
+      let onOpen = async () => {};
+      const providers = createVaultProviderRegistry({
+        host: async () => {
+          await onOpen();
+          return host;
+        },
+      });
+      const logs: Array<[string, Record<string, unknown>]> = [];
+      const port = createVaultInteractionSecretsPort({
+        db,
+        encryptionKey: key,
+        providersFor: () => providers,
+        log: (event, fields) => logs.push([event, fields]),
+      });
+      const store = port.passkeys!;
+      const lease = async () => {
+        const transaction = spyOn(db, "transaction");
+        try {
+          const credentials = await store.lease(principal, "browser-many", 600);
+          return { credentials, transactions: transaction.mock.calls.length };
+        } finally {
+          transaction.mockRestore();
+        }
+      };
+      const register = async (user: string) => {
+        const registered = {
+          ...credential,
+          credentialId: `id-${user}`,
+          userName: user,
+          privateKey: `key-of-${user}`,
+        };
+        return await store.saveRegistered(principal, { credential: registered, origin: null });
+      };
+
+      await register("alice");
+      const hostedOnce = await lease();
+      expect(hostedOnce.credentials.map(({ userName }) => userName)).toEqual(["alice"]);
+      const guarded = await register("bob");
+      await register("frank");
+      const hosted = await lease();
+      expect(hosted.credentials.map(({ userName }) => userName).sort()).toEqual([
+        "alice",
+        "bob",
+        "frank",
+      ]);
+      // Each passkey comes with its own stored values.
+      for (const { userName, credentialId, privateKey } of hosted.credentials) {
+        expect(credentialId).toBe(`id-${userName}`);
+        expect(privateKey).toBe(`key-of-${userName}`);
+      }
+      expect(hosted.transactions).toBe(hostedOnce.transactions);
+
+      const vault = await linkProviderVault(db, context, {
+        ownerKind: "workspace",
+        name: "Logins",
+        source: "host",
+        providerVaultRef: "logins",
+        mode: "read_only",
+      });
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+      const guardedRow = await getVaultItem(db, context, { itemId: guarded.itemId });
+      await setSecretApprovalRules(db, scope, {
+        itemId: guarded.itemId,
+        vaultId: guardedRow.vaultId,
+        item: true,
+        fieldKeys: [],
+        subjectId,
+      });
+      const mixed = await lease();
+      expect(mixed.credentials.map(({ userName }) => userName).sort()).toEqual([
+        "alice",
+        "carol",
+        "dave",
+        "erin",
+        "frank",
+      ]);
+      const { items } = await listVaultItems(db, context, { vaultId: vault.id });
+      for (const { id, name } of items) {
+        expect(mixed.credentials.find(({ itemId }) => itemId === id)).toMatchObject({
+          rpId: `${name}.example.com`,
+          privateKey: `key-of-${name}`,
+        });
+      }
+      expect(logs.at(-1)![1]).toMatchObject({
+        skipped: [{ itemId: guarded.itemId, reason: "approval_required" }],
+      });
+
+      // An item that goes away while the vault opens costs only its own passkey.
+      const gone = items.find(({ name }) => name === "dave")!;
+      onOpen = async () => {
+        await shared!.admin`delete from vault_items where id = ${gone.id}`;
+      };
+      const without = await lease();
+      expect(without.credentials.map(({ userName }) => userName).sort()).toEqual([
+        "alice",
+        "carol",
+        "erin",
+        "frank",
+      ]);
+      expect(logs.at(-1)![1]).toMatchObject({
+        skipped: expect.arrayContaining([{ itemId: gone.id, reason: "provider_read_failed" }]),
+      });
+      await store.release("browser-many");
     });
 
     test("references in actions resolve through the real resolver, TOTP included", async () => {

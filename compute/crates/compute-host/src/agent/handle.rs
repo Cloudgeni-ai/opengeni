@@ -321,6 +321,12 @@ impl Handle {
         .await?
     }
 
+    /// Has no sandbox leave this host any more (see
+    /// [`crate::protocol::Request::Stay`]).
+    pub async fn stay(&self) -> Result<(), HostError> {
+        self.ask(|reply| Command::Stay { reply }).await?
+    }
+
     /// How long a stream may stay silent and still keep its sandbox awake
     /// (see [`super::HostConfig::stream_idle`]).
     #[must_use]
