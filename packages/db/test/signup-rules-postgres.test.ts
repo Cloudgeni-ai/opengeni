@@ -12,12 +12,15 @@ import {
   type DbClient,
   type SignupNetworkVelocityChanges,
 } from "../src";
+import { grantSignupRules } from "./fixtures/signup-rule-grant";
 import * as domains from "../src/signup-mail-domains";
-import { readSignupReplaySnapshot, signupPeersAt } from "../src/signup-replay";
+import { countedDecision, signupPeersAt } from "../src/signup-peers";
+import { readSignupReplaySnapshot } from "../src/signup-replay";
 import { signupRuleMatches } from "../src/signup-rules";
 
-// The signup rules in TypeScript against the database routines that still
-// decide: the same signups must give the same evidence and the same holds.
+// The signup rules in TypeScript against the database routines: the same signups
+// must give the same evidence and the same holds, compared once rule by rule
+// and once through the service path that stores them (migration 2163).
 // Synthetic organizations, networks and domains only.
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -156,7 +159,7 @@ async function expectSameAsDatabase(accountIds: string[]) {
     }
     // An operator's decision stands; otherwise the hold is the same.
     if (!history.some((entry) => entry.actor.startsWith("operator:"))) {
-      const held = history.some((entry) => entry.decision === "held");
+      const held = history.some((entry) => countedDecision(entry) === "held");
       expect({ id: record.accountId, held }).toEqual({
         id: record.accountId,
         held: found.some((match) => match.hold),
@@ -165,7 +168,59 @@ async function expectSameAsDatabase(accountIds: string[]) {
     }
   }
   expect([...stored.keys()]).toEqual([]);
+  await expectServiceDecidesTheSame(accountIds);
   return { matches, holds, rules };
+}
+
+const DETECTOR = "service:promotion-detector";
+async function outcome(accountIds: string[]) {
+  const observations = await shared!.admin`
+    select account_id::text as account_id, policy_version, evidence
+    from opengeni_private.promotion_detector_observations
+    where account_id = any(${accountIds}::uuid[]) order by 1, 2`;
+  const decisions = await shared!.admin`
+    select d.account_id::text as account_id, d.decision, d.actor, h.policy_version, h.rule_id
+    from promotion_decisions d join opengeni_private.promotion_decision_history h
+      on h.account_id = d.account_id and h.revision = d.revision
+    where d.account_id = any(${accountIds}::uuid[]) order by 1`;
+  return { observations: [...observations], decisions: [...decisions] };
+}
+
+/** Undoes the automatic decisions and lets the service make them again. */
+async function expectServiceDecidesTheSame(accountIds: string[]) {
+  const { admin, schema } = shared!;
+  const before = await outcome(accountIds);
+  await admin`delete from promotion_decisions where actor = ${DETECTOR}
+    and account_id = any(${accountIds}::uuid[]) and account_id in (select account_id from opengeni_private.promotion_decision_history
+      group by account_id having bool_and(actor = ${DETECTOR}))`;
+  await admin`delete from opengeni_private.promotion_decision_history h
+    where h.account_id = any(${accountIds}::uuid[])
+      and not exists (select 1 from promotion_decisions d where d.account_id = h.account_id)`;
+  await admin`truncate opengeni_private.promotion_detector_observations,
+    opengeni_private.signup_rule_evaluations, opengeni_private.signup_rule_changes`;
+  await grantSignupRules(admin, true);
+  try {
+    // A hold ends the evaluations it matters to, so a later pass repeats exactly
+    // those, until a pass finds nothing left to evaluate.
+    const passes: number[] = [];
+    const failures: unknown[] = [];
+    for (let pass = 0; pass < 6 && passes.at(-1) !== 0; pass += 1) {
+      const [mark] = await admin`select clock_timestamp()::text as at`;
+      await evaluateSignupNetworkAccounts(client!.db, accountIds, (_id, error) =>
+        failures.push(error),
+      );
+      const [kept] = await admin`select count(*)::int as count
+        from opengeni_private.signup_rule_evaluations
+        where data_schema = ${schema} and evaluated_at >= ${mark!.at}::timestamptz`;
+      passes.push(Number(kept!.count));
+    }
+    expect(failures).toEqual([]);
+    expect(await outcome(accountIds)).toEqual(before);
+    expect(passes[0]).toBeGreaterThan(0);
+    expect(passes.at(-1)).toBe(0);
+  } finally {
+    await grantSignupRules(admin, false);
+  }
 }
 
 async function reset() {
@@ -274,6 +329,23 @@ const SETTINGS: { name: string; seed: number; changes: SignupNetworkVelocityChan
       slowDomainMode: "off",
     },
   },
+  {
+    name: "automatic holds ask for a card",
+    seed: 5,
+    changes: {
+      mode: "enforce",
+      signInNetworkMode: "enforce",
+      deniedNetworkMode: "enforce",
+      windowHours: 24,
+      exactHoldThreshold: 3,
+      prefixHoldThreshold: null,
+      emailDomainMode: "enforce",
+      burstMode: "enforce",
+      deniedDomainMode: "enforce",
+      slowDomainMode: "enforce",
+      cardClearsHoldsMode: "enforce",
+    },
+  },
 ];
 
 for (const { name, seed, changes } of SETTINGS) {
@@ -322,7 +394,11 @@ for (const { name, seed, changes } of SETTINGS) {
       );
     }
     for (const accountId of accountIds) {
-      if (chance(0.15)) await decide(accountId, pick(["denied", "denied", "held", "eligible"]));
+      if (chance(0.15))
+        await decide(
+          accountId,
+          pick(["denied", "denied", "held", "eligible", "verification_required"]),
+        );
     }
     const { matches, holds, rules } = await expectSameAsDatabase(accountIds);
     expect(matches).toBeGreaterThan(40);
@@ -335,7 +411,12 @@ for (const { name, seed, changes } of SETTINGS) {
 test("a group larger than the read bound is counted like the database counts it", async () => {
   if (!shared) return;
   await reset();
-  await configure({ mode: "observe", signInNetworkMode: "observe", burstMode: "observe" });
+  await configure({
+    mode: "observe",
+    signInNetworkMode: "observe",
+    burstMode: "observe",
+    cardClearsHoldsMode: "off",
+  });
   const start = Date.now() - 2 * HOUR;
   const accountId = await signup({
     setUpAt: new Date(start),
@@ -436,7 +517,7 @@ test("the replay counts wrong holds, compares with what was stored and changes n
     storedOnly: 0,
     underOtherSettings: 0,
   });
-  // The held organization at the café asks for a card then, so the later one is free.
+  // Once a card clears the held organization at the café, the later one is free.
   expect(report.withCardClearing).toEqual({ held: 6, noLongerHeld: 1 });
   // Counts only.
   const text = JSON.stringify(report);

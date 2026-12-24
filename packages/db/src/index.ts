@@ -584,7 +584,11 @@ export * from "./video-generation";
 export * from "./session-title-operations";
 export * from "./user-resource-authority";
 export * from "./connection-authority";
-export { interruptedToolCallResult, toolResultCallId } from "./session-tool-call-settlement";
+export {
+  interruptedToolCallEventOutput,
+  interruptedToolCallResult,
+  toolResultCallId,
+} from "./session-tool-call-settlement";
 export { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-crypto";
 export {
   loadIntegrationOAuthPendingState,
@@ -649,6 +653,7 @@ export {
 export * from "./memory-domain";
 export * from "./model-catalog";
 export * from "./billing-subscription-operations";
+export { createReadinessPool, type ReadinessPool } from "./database/readiness-pool";
 export {
   createDb,
   sessionListChangesFor,

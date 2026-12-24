@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Button } from "../../ui/button";
 import { Notice } from "../../ui/notice";
 import type { LatencyMode, ReasoningEffort } from "@opengeni/sdk";
@@ -15,6 +15,8 @@ import {
  * already renders. A disabled Send button is never the only signal.
  */
 export type ComposerSendBlocker =
+  /** The person's role can't send here: nothing else on the page can fix it. */
+  | "no_permission"
   | "upload"
   | "repository"
   | "policy"
@@ -43,6 +45,8 @@ export type ComposerSendBlocker =
   | "agent";
 
 export function getComposerSendBlocker(input: {
+  /** The person's loaded grant provably lacks what sending needs. */
+  noPermission?: boolean | undefined;
   uploadPending: boolean;
   repositoryError: string | null;
   policyValid: boolean;
@@ -56,6 +60,7 @@ export function getComposerSendBlocker(input: {
   loadFailed?: false | "failed" | "denied" | "reconnecting" | undefined;
   machineAccessDenied?: boolean | undefined;
 }): ComposerSendBlocker | null {
+  if (input.noPermission) return "no_permission";
   if (input.uploadPending) return "upload";
   if (input.repositoryError !== null) return "repository";
   if (!input.policyValid) return "policy";
@@ -83,6 +88,8 @@ export function pickerPolicyRunnable(
 
 /** Everything the new-chat composer's Send depends on, apart from the text. */
 export type NewSessionSendState = {
+  /** The person's loaded grant provably lacks what starting a chat needs. */
+  noPermission?: boolean | undefined;
   /** A failed create left a session to retry into. */
   created: boolean;
   /** A voice launch does not bind connected-tool accounts. */
@@ -120,6 +127,7 @@ export type NewSessionSendState = {
  * that looks available can never do nothing.
  */
 export function getNewSessionSendBlocker(input: NewSessionSendState): ComposerSendBlocker | null {
+  if (input.noPermission) return "no_permission";
   if (input.draftLoading || input.catalogLoading || input.replacingModel) return "loading";
   if (!input.policyValid) {
     // A failed refresh keeps the last good list; only a choice it can't
@@ -170,6 +178,8 @@ export function composerSendBlockerNotice(
   blocker: ComposerSendBlocker | null,
 ): { message: string; action: { kind: ComposerSendBlockerAction; label: string } | null } | null {
   switch (blocker) {
+    case "no_permission":
+      return { message: "You can't send messages here. Ask a workspace admin.", action: null };
     case "policy":
       return {
         message: "This model can't run with the selected reasoning level or speed.",
@@ -202,6 +212,36 @@ export function composerSendBlockerNotice(
     default:
       return null;
   }
+}
+
+/**
+ * While a person can't send, their access is read again whenever they come
+ * back to the page, so someone an admin just let in can send without a reload.
+ * A failed read changes nothing.
+ */
+export function useAccessRecheck(active: boolean, recheck: () => Promise<unknown>): void {
+  const latest = useRef(recheck);
+  latest.current = recheck;
+  useEffect(() => {
+    if (!active) return;
+    let reading = false;
+    const check = () => {
+      if (reading || document.visibilityState === "hidden") return;
+      reading = true;
+      void latest
+        .current()
+        .catch(() => undefined)
+        .finally(() => {
+          reading = false;
+        });
+    };
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [active]);
 }
 
 /**

@@ -192,6 +192,7 @@ import {
   functionCall as scriptedFunctionCall,
 } from "@opengeni/testing/scripted-model";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import type { MCPServer } from "@openai/agents";
 import {
@@ -201,6 +202,8 @@ import {
   type CodexTokenSnapshot,
 } from "@opengeni/codex";
 import { hostShellSession } from "./isolated-git-home-fixture";
+
+answerPublicDns("chatgpt.com");
 
 function capturedRepositorySetupCommand(calls: Array<Record<string, unknown>>): string {
   // Single-command programs carry the compressed program inline.

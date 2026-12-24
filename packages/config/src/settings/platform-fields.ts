@@ -44,8 +44,11 @@ export const platformServiceFields = {
   // runtime can arm (2^31 - 1 ms); a longer one would fire after 1 ms.
   databasePoolIdleTimeoutSeconds: z.coerce.number().int().nonnegative().max(2_147_483).optional(),
   databasePoolMaxLifetimeSeconds: z.coerce.number().int().nonnegative().max(2_147_483).optional(),
+  // The main database pool of each worker process, control and turn. A turn's
+  // claim reads on four connections at once, so a smaller pool makes it wait.
+  workerDatabasePoolMax: z.coerce.number().int().positive().default(10),
   // Worker main pool connections kept open between turns (pinged before the
-  // idle timeout). Unset → 4 for the turn worker, 0 for the control worker.
+  // idle timeout). Unset → 8 for the turn worker, 0 for the control worker.
   workerDatabaseWarmConnections: z.coerce.number().int().nonnegative().max(100).optional(),
   // Scheduled-run start pacing per organization (docs/scheduled-task-
   // access.md, "Start pacing"). Unset → 2000 ms spacing, 60000 ms cap; a

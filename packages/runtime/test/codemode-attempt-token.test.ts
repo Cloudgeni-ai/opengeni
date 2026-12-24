@@ -60,16 +60,15 @@ function fakeCodemodeApi(bearers: Readonly<Record<string, string>>) {
   return { state, url: `http://127.0.0.1:${server.port}/v1/workspaces/ws/codemode` };
 }
 
-async function waitForFile(path: string, timeoutMs = 15_000): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+/** Wait for the process to end, however long a busy runner takes to start it. */
+async function waitForExitCode(path: string): Promise<string> {
+  while (true) {
     if (existsSync(path)) {
       const content = readFileSync(path, "utf8");
-      if (content.endsWith("\n")) return content;
+      if (content.endsWith("\n")) return content.trim();
     }
     await Bun.sleep(20);
   }
-  throw new Error(`timed out waiting for ${path}`);
 }
 
 describe("Codemode bearer files belong to the attempt that started a process", () => {
@@ -104,6 +103,7 @@ describe("Codemode bearer files belong to the attempt that started a process", (
     const go = join(home, "go");
     const result = join(home, "result.json");
     const poller = join(home, "poller.ts");
+    const exitCode = join(home, "poller.exit");
     writeFileSync(
       poller,
       [
@@ -122,7 +122,7 @@ describe("Codemode bearer files belong to the attempt that started a process", (
     );
     const attemptA = withCodemodeTokenSession(box, attemptAFile, api.url);
     await attemptA.exec({
-      cmd: `TMPDIR=${JSON.stringify(home)} nohup ${JSON.stringify(process.execPath)} ${JSON.stringify(poller)} > ${JSON.stringify(join(home, "poller.log"))} 2>&1 &`,
+      cmd: `(TMPDIR=${JSON.stringify(home)} nohup ${JSON.stringify(process.execPath)} ${JSON.stringify(poller)} > ${JSON.stringify(join(home, "poller.log"))} 2>&1; echo $? > ${JSON.stringify(exitCode)}) > /dev/null 2>&1 &`,
     });
 
     // Attempt A ends and a later turn starts in the same chat: attempt B seeds and
@@ -139,7 +139,11 @@ describe("Codemode bearer files belong to the attempt that started a process", (
     });
     writeFileSync(go, "");
 
-    const outcome = JSON.parse(await waitForFile(result));
+    expect({
+      exitCode: await waitForExitCode(exitCode),
+      log: readFileSync(join(home, "poller.log"), "utf8"),
+    }).toEqual({ exitCode: "0", log: "" });
+    const outcome = JSON.parse(readFileSync(result, "utf8"));
     expect(outcome).toEqual({ ok: false, status: 403, code: STALE_CODE });
     // The poller only ever presented A's own bearer, never B's.
     expect(api.state.seen).toEqual(["ogd_attempt_a"]);
@@ -150,7 +154,7 @@ describe("Codemode bearer files belong to the attempt that started a process", (
     const attemptB = withCodemodeTokenSession(box, attemptBFile, api.url);
     const fromB = await attemptB.exec({ cmd: 'cat "$OPENGENI_CODEMODE_TOKEN_FILE"' });
     expect(fromB.stdout).toBe("ogd_attempt_b_renewed");
-  });
+  }, 120_000);
 
   test("one chat's attempts get distinct, stable, opaque files", () => {
     const environment = {

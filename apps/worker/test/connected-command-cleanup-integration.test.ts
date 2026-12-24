@@ -227,6 +227,73 @@ test("one sweep settles more than one batch and emits each future completion onl
   expect(released!.n).toBe(25);
 });
 
+test("each pass receives only what a running command did since the last one, and stores all of it once", async () => {
+  const sessionId = await seed(1);
+  const [identity] =
+    await shared.admin`select control_workspace_id,enrollment_id,op_id from session_background_commands where session_id=${sessionId}`;
+  const locator = [identity!.control_workspace_id, identity!.enrollment_id, "launch"] as const;
+  const transport = new InMemoryOpStreamTransport();
+  const runner = new FakeOpRunner({
+    workspaceId: locator[0],
+    agentId: locator[1],
+    connectionInstanceId: "launch",
+    transport,
+  });
+  const quiet = (count: number) => Array.from({ length: count }, () => "progress" as const);
+  const line = (bytes: string) => ({ channel: "stdout" as const, bytes });
+  const frames = [line("one"), ...quiet(500)];
+  runner.script(identity!.op_id, { runningRetained: true, frames });
+  await runner.request(
+    subjectFor(...locator),
+    {
+      requestId: identity!.op_id,
+      epoch: 0,
+      op: {
+        $case: "opStart",
+        opStart: {
+          op: { $case: "exec", exec: ExecRequest.fromPartial({ command: ["work"] }) },
+          windowBytes: "65536",
+          deadlineMs: "0",
+          originId: sessionId,
+        },
+      },
+    },
+    { timeoutMs: 1000 },
+  );
+  const fromSeqs: string[] = [];
+  const rpc: ControlRpc = {
+    request: async (subject, request, options) => {
+      if (request.op?.$case === "opAttach") fromSeqs.push(request.op.opAttach.fromSeq);
+      return await runner.request(subject, request, options);
+    },
+  };
+  const runningBus = {
+    ...bus,
+    getOpStreamConnection: () => opStreamConnectionFor(transport),
+  } as Parameters<typeof reconcile>[3];
+  const pass = async () => {
+    await shared.admin`update session_background_commands set reconcile_after='2000-01-01T00:00:00Z' where session_id=${sessionId}`;
+    await reconcile(client.db, settings, observability, runningBus, rpc);
+  };
+  warnings.length = 0;
+  await pass();
+  await pass();
+  frames.push(...quiet(6), line("two"));
+  runner.advance(identity!.op_id, { runningRetained: true, frames });
+  await pass();
+  frames.push(line("three"));
+  runner.advance(identity!.op_id, { frames });
+  await pass();
+  expect(warnings).toEqual([]);
+  expect(fromSeqs).toEqual(["0", "501", "501", "508"]);
+  const stored = await shared.admin`select payload->>'chunk' chunk from session_events
+    where session_id=${sessionId} and type='sandbox.command.output.delta' order by sequence`;
+  expect(stored.map((event) => event.chunk)).toEqual(["one", "two", "three"]);
+  const [command] = await shared.admin`select state,output_exit_seq from session_background_commands
+    where session_id=${sessionId}`;
+  expect(command).toMatchObject({ state: "exited", output_exit_seq: "510" });
+});
+
 /** Same async-iterator adapter as the routing integration fixture: production
  * NatsOpStreamTransport consumes frames from the canonical fake runner. */
 function opStreamConnectionFor(transport: InMemoryOpStreamTransport): OpStreamConnection {
@@ -273,6 +340,12 @@ function opStreamConnectionFor(transport: InMemoryOpStreamTransport): OpStreamCo
     async flush() {},
   };
 }
+/** Later sweeps leave the commands of this session alone. */
+const parkSession = async (sessionId: string) =>
+  shared.admin`update session_background_commands set
+    reconcile_after=now()+interval '1 day',reconcile_claim_id=null,reconcile_claimed_at=null
+    where session_id=${sessionId}`;
+
 test("offline commands remain tracked while one sweep shares failed connection observations", async () => {
   const sessionId = await seed();
   let queries = 0;
@@ -296,6 +369,8 @@ test("offline commands remain tracked while one sweep shares failed connection o
   expect(row!.n).toBe(25);
   expect(row!.attempts).toBe(1);
   expect(row!.max_attempts).toBe(1);
+  // Still running, so due again half a minute from now.
+  await parkSession(sessionId);
 });
 
 async function terminalOutputFixture(
@@ -701,11 +776,6 @@ const noRunnerRpc = (): ControlRpc & { requests: () => number } => {
     },
   };
 };
-const parkSession = async (sessionId: string) =>
-  shared.admin`update session_background_commands set
-    reconcile_after=now()+interval '1 day',reconcile_claim_id=null,reconcile_claimed_at=null
-    where session_id=${sessionId}`;
-
 test("output whose runner was retired settles once instead of retrying forever", async () => {
   // Uncaptured output: the runner took it with it, so it is recorded as missing.
   // The retirement rules are the running-command claim's: replaced, revoked or

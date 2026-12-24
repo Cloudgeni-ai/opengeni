@@ -247,6 +247,7 @@ export {
   runnableLatencyModesForModel,
   settingsForAcceptedSubscriptionTurn,
   type ResolveTurnExecutionPolicyV1Input,
+  providerSendsDeclaredReasoning,
   resolveModelProviderForTurn,
   TurnExecutionPolicyModelUnavailableError,
   resolveTurnExecutionPolicyV1,
