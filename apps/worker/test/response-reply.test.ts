@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
-import { pendingToolCallFromSdkEvent } from "../src/activities/agent-turn/history";
+import { canonicalizePersistedHistoryItem } from "@opengeni/codex";
+import type { GeneratedImageReceipt } from "@opengeni/contracts";
+import {
+  historyRowsToAppend,
+  pendingToolCallFromSdkEvent,
+} from "../src/activities/agent-turn/history";
 import { ResponseReply } from "../src/activities/agent-turn/stream-attempt/response-reply";
+import {
+  compactGeneratedImageHistory,
+  compactGeneratedImageSdkEvent,
+} from "../src/activities/generated-images";
 
 const event = (type: string, rawItem: Record<string, unknown>) => ({
   type: "run_item_stream_event",
@@ -72,4 +81,54 @@ test("a new response starts empty", () => {
   read.clear();
   read.add(event("tool_call_item", call("a")), { callId: "a" });
   expect(read.around({ callType: "function_call", callId: "a" })).toEqual([]);
+});
+
+// Ending a turn skips the reply items a checkpoint has already stored, and
+// recognises them by content. Both writers must therefore give an item one form.
+const image = {
+  generated: { artifact: { artifactId: "kept" } } as unknown as GeneratedImageReceipt,
+  item: {
+    type: "hosted_tool_call",
+    id: "ig_1",
+    name: "image_generation_call",
+    status: "completed",
+    output: "aW1hZ2U=",
+    providerData: { type: "image_generation_call", result: "aW1hZ2U=", size: undefined },
+  },
+};
+test.each([
+  [
+    "reasoning with a status",
+    "reasoning_item",
+    { ...reasoning, id: "rs_1", providerData: { encrypted_content: "x", status: "completed" } },
+  ],
+  ["text", "message_output_item", { ...message("Looking."), id: "msg_1", status: "completed" }],
+  ["text that was cut off", "message_output_item", { ...message("Loo"), status: "incomplete" }],
+  ["a text above every tool output limit", "message_output_item", message("word ".repeat(60_000))],
+  [
+    "a search with its results",
+    "tool_call_item",
+    {
+      type: "hosted_tool_call",
+      name: "file_search_call",
+      status: "completed",
+      output: "found ".repeat(60_000),
+    },
+  ],
+  ["a generated image", "tool_call_item", image.item],
+])("a call's receipt keeps %s as a checkpoint stores it", (_name, type, rawItem) => {
+  const received =
+    rawItem === image.item
+      ? compactGeneratedImageSdkEvent(event(type, rawItem), image.generated)
+      : event(type, rawItem);
+  const [kept] = reply(received, event("tool_call_item", call("a")))("a");
+  const checkpoint = historyRowsToAppend(
+    compactGeneratedImageHistory([rawItem], new Map([["ig_1", image.generated]])),
+    0,
+    0,
+    1_000,
+  );
+  const stored = checkpoint.rows.map((row) => canonicalizePersistedHistoryItem(row.item, 1_000));
+  expect(stored).toStrictEqual([canonicalizePersistedHistoryItem(kept!)]);
+  expect(JSON.stringify(stored)).not.toContain("aW1hZ2U=");
 });
