@@ -91,8 +91,9 @@ allowed other members' agents to reach them.
 
 A card has one key in its chat, whoever it asks. In a shared chat, a turn for one
 person can't post on a card that asks only someone else, unless `deciders` names
-who it is for. Calls at the same moment with one key are applied one after the
-other, each on the card as the last one left it.
+who it is for; that moves the card to them. Calls at the same moment with one key
+are applied one after the other, each on the card as the last one left it. A post
+never covers an answer the agent hadn't seen when it posted.
 
 An agent in a shared chat is told only of cards from its workspace's shared
 chats, because others can read what it is told. It learns how many more there

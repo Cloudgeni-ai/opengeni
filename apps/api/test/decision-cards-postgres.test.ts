@@ -825,31 +825,55 @@ describe("what the tool returns and refuses", () => {
     expect(await stack()).toHaveLength(300);
   });
 
+  /** Until this many of the test's connections wait for a lock. */
+  const untilWaiting = async (wanted: number): Promise<void> => {
+    for (let waiting = 0; waiting < wanted;) {
+      await Bun.sleep(50);
+      const [row] = await shared!.admin<{ waiting: number }[]>`
+        select count(*)::int as waiting from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`;
+      waiting = row!.waiting;
+    }
+  };
+
   /** What a call returns, or fails with, when the card settles between its read and its write. */
   const whileSettling = async (
     cardId: string,
     state: "answered" | "withdrawn",
     call: () => Promise<unknown>,
+    options: { postedAgain?: boolean } = {},
   ): Promise<unknown> => {
     const settling = await shared!.admin.reserve();
+    const posting = await shared!.admin.reserve();
     let result: Promise<unknown>;
     try {
+      const answerId = state === "answered" ? crypto.randomUUID() : null;
       await settling`begin`;
+      if (answerId)
+        await settling`insert into decision_card_answers (
+            id, account_id, workspace_id, session_id, card_id, card_revision, subject_id, answer, said)
+          select ${answerId}, card.account_id, card.workspace_id, card.session_id, card.id,
+            card.revision, place.subject_id, 'yes', 'Ship it'
+          from decision_cards card join decision_card_places place on place.card_id = card.id
+          where card.id = ${cardId}`;
       await settling`update decision_cards
-        set state = ${state}, settled_at = now(),
-          answer_id = ${state === "answered" ? crypto.randomUUID() : null}
-        where id = ${cardId}`;
+        set state = ${state}, settled_at = now(), answer_id = ${answerId} where id = ${cardId}`;
       result = call().catch((error) => String(error));
-      for (let waiting = 0; waiting === 0;) {
-        await Bun.sleep(50);
-        const [row] = await shared!.admin<{ waiting: number }[]>`
-          select count(*)::int as waiting from pg_stat_activity
-          where datname = current_database() and wait_event_type = 'Lock'`;
-        waiting = row!.waiting;
-      }
-      await settling`commit`;
+      await untilWaiting(1);
+      if (options.postedAgain) {
+        // It gets the table when the call has seen the card settled, and before it looks again.
+        await posting`begin`;
+        const locked = posting`lock table decision_cards in access exclusive mode`.execute();
+        await untilWaiting(2);
+        await settling`commit`;
+        await locked;
+        await posting`update decision_cards set state = 'waiting', settled_at = null,
+          revision = revision + 1 where id = ${cardId}`;
+        await posting`commit`;
+      } else await settling`commit`;
     } finally {
       settling.release();
+      posting.release();
     }
     return await result;
   };
@@ -874,6 +898,37 @@ describe("what the tool returns and refuses", () => {
     ).toEqual({ ok: true, key: "r", state: "withdrawn", withdrawn: false });
   });
 
+  test("withdrawing takes back what another call has just posted again", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    const withdraw = () => release.tool({ action: "withdraw", key: "r" });
+    expect(await whileSettling(cardId, "withdrawn", withdraw, { postedAgain: true })).toEqual({
+      ok: true,
+      key: "r",
+      withdrawn: true,
+    });
+    expect((await stack())[0]).toMatchObject({ state: "withdrawn", revision: 2 });
+  });
+
+  test("a post never covers an answer they gave at that very moment", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const post = (change: Record<string, unknown>) => () =>
+      release.tool({ action: "post", key: "r", card: card("Ship?", change) });
+    const { cardId } = await post({})();
+    expect(await whileSettling(cardId, "answered", post({ body: "Tested." }))).toContain(
+      "They already answered this card. Say in card.changed",
+    );
+    expect((await stack())[0]).toMatchObject({ body: "The build is green.", revision: 1 });
+    // One that a call took back at that moment is posted again.
+    await post({ changed: "Tested." })();
+    expect(
+      await whileSettling(cardId, "withdrawn", post({ changed: "Tested twice." })),
+    ).toMatchObject({ ok: true, updated: true });
+    expect((await stack())[0]).toMatchObject({ state: "waiting", revision: 3 });
+  });
+
   test("in a shared chat, a card for one person never lands on another person's card", async () => {
     const { ada, bea, agent, answer, stack, accountId, main } = await team();
     await setMemberNotificationsAllowed(client.db, {
@@ -888,7 +943,7 @@ describe("what the tool returns and refuses", () => {
     const { cardId } = await post("Send Ada's report?");
     await report.worksFor(bea);
     await expect(post("Send Bea's report?")).rejects.toThrow(
-      /report is a card for someone else in this chat.*name who it is for in deciders/,
+      /report is a card for someone else in this chat.*take it from the people it asks now/,
     );
     expect(await stack()).toEqual([
       expect.objectContaining({ title: "Send Ada's report?", state: "waiting", revision: 1 }),
@@ -897,6 +952,13 @@ describe("what the tool returns and refuses", () => {
     // Ada's settled card is no place for Bea's question either.
     expect((await answer(report, cardId, { answer: "yes" })).status).toBe(200);
     await expect(post("Send Bea's report?")).rejects.toThrow(/someone else in this chat/);
+    // Naming her moves the card to her, as the refusal says.
+    await post("Send Bea's report?", {
+      card: card("Send Bea's report?", { changed: "It is Bea's now" }),
+      deciders: [bea],
+    });
+    expect((await stack(bea)).map((each) => each.title)).toEqual(["Send Bea's report?"]);
+    expect(await stack()).toEqual([]);
     // One that asks them both stays with both.
     await report.tool({ action: "post", key: "both", card: card("Ship?"), deciders: [ada, bea] });
     await report.tool({ action: "post", key: "both", card: card("Ship now?") });
