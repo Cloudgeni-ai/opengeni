@@ -25,11 +25,25 @@ had 7 GB left to book and refused hundreds of wakes as host full.
   clone is gone, so nothing is promised twice. The work keeps that room
   booked until it starts or is refused, so the checkpoint that gave way
   cannot take it back first.
+- **The clone's blocks go before the file does.** A checkpoint that gives
+  way empties its clone and then removes it, so the reading that follows
+  shows the room. A removed file keeps its blocks while anything has it
+  open, and XFS frees those of one in very many pieces on a thread of its
+  own, later. One that ends for any other reason only removes its clone,
+  since emptying one in very many pieces takes seconds.
 - **Checkpoints go last and newest first.** Idle copies and caches that
   cover what is short go before any checkpoint. Then the newest
   checkpoint ends, which lost the least work, and only as many as the
   work needs. A wake that not even all of them would let in ends none. A
   queued checkpoint never ends a running one.
+- **Placement asks checkpoints last too.** Disk relief loses nothing, so
+  placement counts what it frees as free
+  ([ADR 30](0030-disk-relief-for-admission.md)). A checkpoint that ends
+  starts over. A host therefore reports what its checkpoints would free
+  apart, as `disk_from_checkpoints_mib`, less the starving one's, and a
+  create goes to such a host only when no host has room without, to the one
+  that lacks the least. A host or a service of an earlier release does not
+  know the number, and then counts none.
 - **Nothing is kept for a checkpoint that is only due.** It starts when
   its room is free, the longest due first, and one that gave way is due
   still. Room kept at all times would be refused to creates around the
@@ -94,5 +108,9 @@ had 7 GB left to book and refused hundreds of wakes as host full.
   checkpoint before.
 - Placement may count free disk that is kept for a starving checkpoint.
   The create is then refused there and goes elsewhere.
-- A checkpoint that gave way read and uploaded for nothing, except for
-  the chunks that reached the store, which the next one need not send.
+- A checkpoint that gave way mostly read and uploaded for nothing. The
+  next one skips only the packs that come out the same as one already in
+  the store, so from the first changed chunk on it sends them again.
+- Emptying a clone takes longer the more pieces it is in: 2 seconds for
+  131,000 and 12 for 262,000 on a busy machine. The work that waits for
+  its room waits for that too.

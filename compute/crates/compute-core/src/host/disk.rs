@@ -730,9 +730,27 @@ impl Host {
     /// and the wakes already queued take of that first. What bookings that
     /// ended since the last reading stood for is not counted: only the
     /// next reading shows whether it is free. Zero without a disk policy.
-    /// Placement counts it as free.
+    /// Placement counts it as free. What only the end of a checkpoint would
+    /// free is not among it, since that loses work; see
+    /// [`Self::checkpoint_disk`].
     #[must_use]
     pub fn reclaimable_disk(&self, now: At) -> u64 {
+        self.beyond_free(now, self.disk_coming(now).add(self.unused_disk(now)))
+    }
+
+    /// Bytes beyond [`DiskCapacity::free`] and [`Self::reclaimable_disk`]
+    /// that a new sandbox could book now by having running checkpoints give
+    /// way. Placement sends one here for it only when no host has room
+    /// without.
+    #[must_use]
+    pub fn checkpoint_disk(&self, now: At) -> u64 {
+        self.beyond_free(now, self.disk_relief(now, Asker::Create))
+            .saturating_sub(self.reclaimable_disk(now))
+    }
+
+    /// Bytes beyond [`DiskCapacity::free`] that a new sandbox could book
+    /// now with `relief`.
+    fn beyond_free(&self, now: At, relief: DiskSpace) -> u64 {
         let (Some((_, held)), Some((mut free, _)), Some((room, _))) = (
             self.wakes_room(now),
             self.queued_disk_room(now, Asker::Wake),
@@ -742,12 +760,12 @@ impl Host {
         };
         // [`DiskCapacity::free`] counts what is held from wakes.
         free.give_back(held);
-        let relief = i128::from(self.disk_relief(now, Asker::Create).bytes);
+        let relief = i128::from(relief.bytes);
         u64::try_from((room.bytes + relief).max(0) - free.bytes.max(0)).unwrap_or(0)
     }
 
-    /// What disk relief frees without losing anything: what relief under
-    /// way frees (see [`Self::disk_coming`]) and what more it could.
+    /// What disk relief frees, losing at most a checkpoint's work: what
+    /// relief under way frees (see [`Self::disk_coming`]) and what more it could.
     /// That is the local copies of idle sandboxes whose copy object
     /// storage holds (see [`gives_up_copy`]) as measured, the caches
     /// nothing uses, and what the running checkpoints that give way for
@@ -961,6 +979,7 @@ impl Host {
             out.push(Action::Cancel {
                 sandbox: id,
                 op: flight.op,
+                gives_way: true,
             });
         }
         if let Some(notice) = slot.checkpoint_late(now) {

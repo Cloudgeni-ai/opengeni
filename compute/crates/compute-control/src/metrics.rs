@@ -496,7 +496,7 @@ fn bytes(mib: u64) -> Num {
 }
 
 /// The gauges each host the service counts on has.
-fn host_gauges() -> [HostGauge; 17] {
+fn host_gauges() -> [HostGauge; 18] {
     [
         (
             "compute_fleet_host_epoch",
@@ -572,6 +572,11 @@ fn host_gauges() -> [HostGauge; 17] {
             "compute_fleet_host_disk_reclaimable_bytes",
             "Disk a host frees for a sandbox without losing anything, idle sandboxes' local copies that object storage holds and templates and cached images nothing uses, which placement counts as free, as it last reported.",
             |host| bytes(host.capacity.disk_reclaimable_mib),
+        ),
+        (
+            "compute_fleet_host_disk_from_checkpoints_bytes",
+            "Disk bookings a host frees for a sandbox by having running checkpoints start over, which placement uses only when no host fits without, as it last reported.",
+            |host| bytes(host.capacity.disk_from_checkpoints_mib),
         ),
         (
             "compute_fleet_host_sandboxes",

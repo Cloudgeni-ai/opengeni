@@ -243,6 +243,12 @@ pub struct Capacity {
     /// release wrote, which then counts none.
     #[serde(default)]
     pub disk_reclaimable_mib: u64,
+    /// Disk in MiB beyond both that a new sandbox could take now by running
+    /// checkpoints giving way, which then start over (ADR 51). Placement
+    /// uses it only when no host fits without. Missing from what a host or
+    /// the service of an earlier release wrote, which then counts none.
+    #[serde(default)]
+    pub disk_from_checkpoints_mib: u64,
     /// Its ready clones, per shape.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ready: Vec<ReadyClones>,

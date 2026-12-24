@@ -58,7 +58,9 @@ had the equivalent for long: idle saved VMs a wake may end count as room
 - **The fleet sees it.** A host reports what relief could free for a new
   sandbox (`disk_reclaimable_mib`, missing and so zero from earlier
   hosts), and placement counts it as free disk. Every removal is an event,
-  `compute.disk.freed`, with its kind, the bytes measured and why.
+  `compute.disk.freed`, with its kind, the bytes measured and why. What
+  running checkpoints would free is reported apart, since ending one loses
+  its work ([ADR 51](0051-a-checkpoint-gives-way.md)).
 - **The week rule stays** for templates and images nothing needed room
   from.
 

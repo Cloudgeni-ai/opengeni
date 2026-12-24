@@ -49,8 +49,8 @@ struct Rig {
 }
 
 impl Rig {
-    /// A host with `running` sandboxes, numbered from 1 and never copied,
-    /// and `free` bytes besides what they may still take.
+    /// A host with `running` sandboxes, numbered from 1 and copied
+    /// at the start, and `free` bytes besides what they may still take.
     fn new(running: u64, free: u64) -> Self {
         let policy = HostPolicy {
             disk: Some(DiskPolicy {
@@ -88,20 +88,27 @@ impl Rig {
     /// Adds sandbox `id`, asleep with a disk that may still take `grows`,
     /// and wakes it.
     fn add(&mut self, id: u128, grows: u64) -> Vec<Action> {
-        self.send(Input::Add {
+        let copied = State::new(Level::Archived, Durability::Remote, false);
+        self.add_as(id, copied, grows)
+    }
+
+    /// As [`Self::add`], asleep in `state`.
+    fn add_as(&mut self, id: u128, state: State, grows: u64) -> Vec<Action> {
+        let mut actions = self.send(Input::Add {
             sandbox: SandboxId(id),
-            state: State::new(Level::Archived, Durability::Remote, false),
+            state,
             policy: policy(),
             size: SIZE,
             last_activity: self.now,
         });
         self.grows(id, grows);
-        self.send(Input::Hold {
+        actions.extend(self.send(Input::Hold {
             sandbox: SandboxId(id),
             hold: HoldId(1),
             until: None,
             priority: Priority::Interactive,
-        })
+        }));
+        actions
     }
 
     fn grows(&mut self, id: u128, bytes: u64) {
@@ -156,10 +163,20 @@ fn started(actions: &[Action]) -> Vec<(u128, Step, OpId)> {
 
 fn cancelled(actions: &[Action]) -> Vec<(u128, OpId)> {
     let cancel = |action: &Action| match action {
-        Action::Cancel { sandbox, op } => Some((sandbox.0, *op)),
+        Action::Cancel { sandbox, op, .. } => Some((sandbox.0, *op)),
         _ => None,
     };
     actions.iter().filter_map(cancel).collect()
+}
+
+/// Whether all it cancels is told that work waits for its disk, or none.
+fn gives_way(actions: &[Action]) -> Option<bool> {
+    let mut told = actions.iter().filter_map(|action| match action {
+        Action::Cancel { gives_way, .. } => Some(*gives_way),
+        _ => None,
+    });
+    let first = told.next()?;
+    told.all(|other| other == first).then_some(first)
 }
 
 /// The late checkpoints told of: how overdue, how many gave way, and to
@@ -212,6 +229,7 @@ fn a_wake_ends_the_newest_checkpoint_and_starts_once_its_clone_is_gone() {
     let (mut rig, ops) = two_checkpoints(GIB);
     let actions = rig.add(3, 5 * GIB);
     assert_eq!(cancelled(&actions), [(2, ops[1])], "one covers it");
+    assert_eq!(gives_way(&actions), Some(true));
     assert_eq!(started(&actions), []);
     let refused = |action: &Action| {
         matches!(
@@ -248,7 +266,11 @@ fn what_the_clone_holds_alone_counts_as_what_its_end_frees() {
     });
     let actions = rig.add(3, 6 * GIB);
     assert_eq!(cancelled(&actions), [(2, ops[1])]);
-    rig.finish(2, ops[1], Outcome::Cancelled);
+    // Until a reading shows them free, those blocks still count as coming:
+    // the wake is not refused, nor does the other checkpoint end for them.
+    let actions = rig.finish(2, ops[1], Outcome::Cancelled);
+    assert_eq!(refused(&actions, 3), None);
+    assert_eq!(cancelled(&actions), []);
     let actions = rig.disk(read + 3 * GIB);
     assert_eq!(started(&actions).len(), 1);
 }
@@ -492,4 +514,160 @@ fn a_late_checkpoint_that_backs_off_keeps_nothing_from_wakes() {
     let actions = rig.add(3, 6 * GIB);
     assert_eq!(started(&actions).len(), 1);
     assert_eq!(refused(&actions, 3), None);
+}
+
+/// The one that starves ends last, also where it began last.
+#[test]
+fn a_starving_checkpoint_gives_way_after_the_others() {
+    let (mut rig, ops) = two_checkpoints(GIB);
+    // The first is tried again, so it is now the newest.
+    rig.finish(1, ops[0], Outcome::Failed(Failure::Transient));
+    rig.disk(2 * GROWS + 2 * (DISK - GROWS) + GIB);
+    let again = started(&rig.at(1000));
+    assert_eq!((again.len(), again[0].0), (1, 1));
+    assert!(again[0].2 > ops[1]);
+    rig.at(1200);
+    let actions = rig.add(3, 5 * GIB);
+    assert_eq!(cancelled(&actions), [(2, ops[1])]);
+}
+
+/// A starving checkpoint that waits for its room has it before a smaller
+/// one behind it, which would fit in what is free so far.
+#[test]
+fn a_smaller_checkpoint_does_not_take_the_room_a_starving_one_waits_for() {
+    let small = GIB;
+    let at = |secs| {
+        let mut rig = Rig::new(2, 0);
+        rig.grows(2, DISK - small);
+        rig.disk(GROWS + DISK - small);
+        assert_eq!(started(&rig.at(secs)), []);
+        rig
+    };
+    let taken = GROWS + DISK - small;
+    let steps = started(&at(1199).disk(taken + 5 * GIB));
+    assert_eq!((steps.len(), steps[0].0), (1, 2), "nothing is kept yet");
+    let mut rig = at(1200);
+    assert_eq!(started(&rig.disk(taken + 5 * GIB)), []);
+    let steps = started(&rig.disk(taken + 6 * GIB));
+    assert_eq!((steps.len(), steps[0].0), (1, 1));
+}
+
+/// Room for one checkpoint goes to a sandbox without any copy, whose loss
+/// would be whole, unless another's starves.
+#[test]
+fn one_without_any_copy_goes_first_and_only_a_starving_one_before_it() {
+    let at = |secs| {
+        let mut rig = Rig::new(1, 6 * GIB);
+        let op = started(&rig.at(600))[0].2;
+        rig.finish(1, op, Outcome::Done);
+        // The first is due at 1200 and starves at 1800. The second has no
+        // copy: the one it starts with is cancelled as it wakes, and its
+        // first checkpoint is due a minute later, at 1775.
+        rig.disk(2 * GROWS);
+        assert_eq!(started(&rig.at(1715)), []);
+        let new = State::new(Level::Saved, Durability::Local, false);
+        let copy = started(&rig.add_as(2, new, GROWS))[0];
+        assert_eq!(copy.1, Step::Archive);
+        let steps = started(&rig.finish(2, copy.2, Outcome::Cancelled));
+        assert_eq!((steps[0].0, steps[0].1), (2, Step::Boot));
+        rig.finish(2, steps[0].2, Outcome::Done);
+        rig.grows(2, GROWS);
+        rig.disk(2 * GROWS);
+        assert_eq!(started(&rig.at(secs)), []);
+        started(&rig.disk(2 * GROWS + 6 * GIB))
+    };
+    let first = |secs| at(secs).iter().map(|step| step.0).collect::<Vec<_>>();
+    assert_eq!(first(1799), [2]);
+    assert_eq!(first(1800), [1]);
+}
+
+/// Of two that are only due, the one due longest goes first.
+#[test]
+fn the_longest_due_checkpoint_goes_first() {
+    let mut rig = Rig::new(0, 0);
+    rig.disk(100 * GIB);
+    for (id, secs) in [(2, 0), (1, 100)] {
+        rig.at(secs);
+        let op = started(&rig.add(id, GROWS))[0].2;
+        rig.finish(id, op, Outcome::Done);
+        rig.grows(id, GROWS);
+    }
+    rig.disk(2 * GROWS);
+    assert_eq!(started(&rig.at(800)), []);
+    let steps = started(&rig.disk(2 * GROWS + 6 * GIB));
+    assert_eq!((steps.len(), steps[0].0), (1, 2));
+}
+
+/// A late checkpoint is told of once and then only as it gives way again,
+/// however often the host decides about its sandbox; and what it gave way
+/// to is forgotten once it is done.
+#[test]
+fn a_late_checkpoint_is_told_of_once_and_counts_afresh_once_done() {
+    let (mut rig, ops) = two_checkpoints(GIB);
+    assert_eq!(late(&rig.at(1200)).len(), 2);
+    let touch = |rig: &mut Rig| {
+        let grows = Input::DiskGrowth {
+            sandbox: SandboxId(2),
+            bytes: GROWS,
+        };
+        late(&rig.send(grows))
+    };
+    assert_eq!(touch(&mut rig), []);
+    let actions = rig.wants(5 * GIB);
+    assert_eq!(late(&actions), [(2, 600, 1, Some(GaveWay::Create))]);
+    assert_eq!(touch(&mut rig), []);
+    rig.finish(2, ops[1], Outcome::Cancelled);
+    rig.wants(0);
+    let steps = started(&rig.disk(2 * GROWS + 2 * (DISK - GROWS) + GIB));
+    assert_eq!((steps.len(), steps[0].0), (1, 2));
+    rig.finish(2, steps[0].2, Outcome::Done);
+    rig.disk(2 * GROWS + DISK - GROWS);
+    // Copied at 1200, so due at 1800, and none has room by then.
+    let told = late(&rig.at(2400));
+    let of_second: Vec<_> = told.iter().filter(|late| late.0 == 2).collect();
+    assert_eq!(of_second, [&(2, 600, 0, None)]);
+}
+
+/// Placement hears of what checkpoints would free apart from what is freed
+/// without losing anything, and not of what a starving one keeps.
+#[test]
+fn what_checkpoints_would_free_is_told_apart() {
+    let (mut rig, _) = two_checkpoints(GIB);
+    let told = |rig: &Rig| {
+        let host = &rig.host;
+        (
+            host.reclaimable_disk(rig.now),
+            host.checkpoint_disk(rig.now),
+        )
+    };
+    assert_eq!(told(&rig), (0, 12 * GIB));
+    rig.send(Input::Cache {
+        cache: CacheId(7),
+        disk: space(3 * GIB),
+        last_used: At::ZERO,
+    });
+    assert_eq!(told(&rig), (3 * GIB, 12 * GIB));
+    rig.at(1200);
+    assert_eq!(told(&rig), (3 * GIB, 6 * GIB), "the starving one keeps its");
+    // One told to end is lost already: what it frees and the create that
+    // waits does not take is free for the next.
+    rig.wants(5 * GIB);
+    assert_eq!(told(&rig).1, 0);
+}
+
+/// A checkpoint that ends for its sandbox's sleep gives way to nothing.
+#[test]
+fn a_checkpoint_that_ends_for_sleep_frees_its_disk_for_no_one() {
+    let (mut rig, ops) = two_checkpoints(GIB);
+    rig.send(Input::Release {
+        sandbox: SandboxId(2),
+        hold: HoldId(1),
+    });
+    let actions = rig.send(Input::Sleep {
+        sandbox: SandboxId(2),
+        level: Level::Paused,
+        keep: false,
+    });
+    assert_eq!(cancelled(&actions), [(2, ops[1])]);
+    assert_eq!(gives_way(&actions), Some(false));
 }

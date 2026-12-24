@@ -468,6 +468,9 @@ pub struct HostView {
     /// Disk in MiB it frees for a sandbox without losing anything, by
     /// disk relief (ADR 30); placement counts it as free.
     pub disk_reclaimable_mib: u64,
+    /// Disk in MiB it frees for a sandbox by having running checkpoints
+    /// start over (ADR 51); placement uses it when no host fits without.
+    pub disk_from_checkpoints_mib: u64,
     pub sandboxes: u32,
     pub awake: u32,
 }
@@ -816,6 +819,7 @@ async fn hosts<S: Store>(
             cpu_free_millis: known.capacity.cpu_free_millis,
             disk_free_mib: known.capacity.disk_free_mib,
             disk_reclaimable_mib: known.capacity.disk_reclaimable_mib,
+            disk_from_checkpoints_mib: known.capacity.disk_from_checkpoints_mib,
             sandboxes: known.capacity.sandboxes,
             awake: known.capacity.awake,
         })

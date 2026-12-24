@@ -25,6 +25,7 @@ fn capacity(free_mib: u64) -> Capacity {
         free_cpu_millis: 64_000,
         vcpus_awake: 0,
         free_disk_mib: 100_000,
+        checkpoint_disk_mib: 0,
         ready: Vec::new(),
         sandboxes: 0,
     }
@@ -110,6 +111,46 @@ fn a_host_found_by_walking_the_pool_when_few_fit() {
             HostId(4_321)
         );
     }
+}
+
+/// Disk that running checkpoints would give up is used only once no other
+/// host has room, however much better the host is otherwise, then on the
+/// host that ends the least of them, and before a host that has none.
+#[test]
+fn checkpoints_give_way_only_where_no_host_has_room_without() {
+    let mut fleet = fleet(4, 1_000);
+    let short = |free_disk_mib, checkpoint_disk_mib, free_mib| Capacity {
+        free_disk_mib,
+        checkpoint_disk_mib,
+        ..capacity(free_mib)
+    };
+    fleet.update(HostId(0), short(300, 5_000, 30_000));
+    fleet.update(HostId(2), short(300, 0, 60_000));
+    // It would end more of them, for all the memory it has free.
+    fleet.update(HostId(3), short(200, 50_000, 60_000));
+    let mut rng = Rng::new(5);
+    let demand = demand(500);
+    for _ in 0..200 {
+        let placed = fleet.place(&demand, &HashSet::new(), &mut rng).unwrap();
+        assert_eq!(placed.host, HostId(1));
+    }
+    let refused = HashSet::from([HostId(1)]);
+    for _ in 0..200 {
+        let placed = fleet.place(&demand, &refused, &mut rng).unwrap();
+        assert_eq!(placed.host, HostId(0));
+    }
+    assert!(fleet.fits_now(&demand, &refused));
+    let refused = HashSet::from([HostId(1), HostId(3)]);
+    // A sandbox placed there takes what is free first, then theirs.
+    let placed = fleet.place(&demand, &refused, &mut rng).unwrap();
+    fleet.reserve(placed, &demand);
+    let (_, _, left) = fleet.get(HostId(0)).unwrap();
+    assert_eq!((left.free_disk_mib, left.checkpoint_disk_mib), (0, 4_300));
+    for _ in 0..4 {
+        assert!(fleet.fits_now(&demand, &refused));
+        fleet.reserve(placed, &demand);
+    }
+    assert!(!fleet.fits_now(&demand, &refused));
 }
 
 /// A search that every host refuses asks each live host once, in time

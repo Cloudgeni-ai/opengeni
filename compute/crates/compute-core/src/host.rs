@@ -560,6 +560,10 @@ pub enum Action {
         sandbox: SandboxId,
         /// The op to cancel.
         op: OpId,
+        /// Whether work waits for the disk it frees, a checkpoint that
+        /// gives way: the blocks of its clone must then be free before it
+        /// finishes, whatever still has the clone open.
+        gives_way: bool,
     },
     /// Delete the sandbox's VM and local state, after any step still running
     /// for it has ended.
@@ -1343,6 +1347,7 @@ impl Host {
                 out.push(Action::Cancel {
                     sandbox: id,
                     op: flight.op,
+                    gives_way: false,
                 });
             }
         }
@@ -1439,6 +1444,7 @@ impl Host {
                 out.push(Action::Cancel {
                     sandbox: id,
                     op: flight.op,
+                    gives_way: false,
                 });
             }
         } else if let Some(flight) = &mut slot.in_flight
@@ -1460,6 +1466,7 @@ impl Host {
             out.push(Action::Cancel {
                 sandbox: id,
                 op: flight.op,
+                gives_way: false,
             });
         }
         let wanted = slot

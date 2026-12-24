@@ -31,13 +31,14 @@
 use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use compute_core::Outcome;
 use compute_engine::{Engine, EngineError, ErrorKind};
 
 use super::guest::Synced;
 use super::{After, Job, Live, Meter, Reading, blocking, checkpoint_disk, failure, state_failure};
-use crate::layout::{clone_jailed, remove_if_present};
+use crate::layout::{clone_jailed, remove_emptied, remove_if_present};
 use crate::observe::notes;
 use crate::state::{Change, unix_ms_now};
 use crate::store::{JailedFile, SavedFiles, Store};
@@ -104,13 +105,22 @@ impl<E: Engine, S: Store> Job<E, S> {
             notes::phase("clone");
             self.publish(&disk, at_ms).await
         };
+        // Work that waits for its disk starts on the next reading, which must
+        // show it free. Nothing else waits for that, and emptying a clone in
+        // very many pieces takes seconds.
         let left = disk;
-        let removed = blocking(move || remove_if_present(&left))
+        let emptied = self.gives_way.load(Ordering::Acquire);
+        let remove = if emptied {
+            remove_emptied
+        } else {
+            remove_if_present
+        };
+        let removed = blocking(move || remove(&left))
             .await
             .and_then(|removed| removed);
         self.unshared = removed.is_ok();
         if let Err(error) = removed {
-            tracing::warn!(id = %self.id, %error, "checkpoint's disk clone not removed; the next checkpoint or recovery removes it");
+            tracing::warn!(id = %self.id, %error, "checkpoint's disk clone not emptied and removed; the next checkpoint or recovery removes what is left");
         }
         outcome
     }

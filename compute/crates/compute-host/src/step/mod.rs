@@ -188,6 +188,9 @@ pub(crate) struct Job<E: Engine, S> {
     pub spec: VmSpec,
     pub paths: Paths,
     pub cancel: CancellationToken,
+    /// Whether it was cancelled for the disk it frees, which other work
+    /// waits for: a checkpoint then frees its clone's blocks before it ends.
+    pub gives_way: Arc<AtomicBool>,
     pub live: Option<Live<E::Vm>>,
     /// Guest port to tell about a restore, if any.
     pub restore_notice_port: Option<u32>,

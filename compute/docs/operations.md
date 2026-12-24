@@ -1493,7 +1493,10 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   subtracting worst-case sandbox growth and the host's reserve from available
   space, not the filesystem's free bytes. Placement also counts
   `compute_fleet_host_disk_reclaimable_bytes`: saved idle copies and unused
-  caches it can safely release. Both remain useful capacity diagnostics.
+  caches it can safely release. When no host has room with both, it also
+  uses `compute_fleet_host_disk_from_checkpoints_bytes`, what running
+  checkpoints book, which then start over. All remain useful capacity
+  diagnostics.
   A small unbooked fraction on one host does not prove a full filesystem or
   failed fleet placement, so it does not alert by itself.
   `OpenGeniComputeNoCapacity` still alerts on sustained actual fleet refusals;
@@ -1670,7 +1673,10 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   templates removed that way are built again by the next create of their
   shape. Running checkpoints give way after all of these, and show as
   cancelled `checkpoint` steps
-  ([ADR 51](adr/0051-a-checkpoint-gives-way.md)).
+  ([ADR 51](adr/0051-a-checkpoint-gives-way.md)). What they would free is
+  in the status apart (`disk.from_checkpoints`) and in the lease report
+  (`disk_from_checkpoints_mib`), and placement sends a sandbox there for it
+  only when no host has room without.
 - **Disks fetched over their image** ([ADR 8](adr/0008-lazy-wake-with-a-working-set.md)):
   a sandbox woken from object storage starts its disk as a clone of the
   image it was created from, and writes only what differs. Each fetch logs

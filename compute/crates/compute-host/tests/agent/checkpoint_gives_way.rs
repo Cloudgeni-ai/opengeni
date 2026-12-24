@@ -3,6 +3,7 @@
 //! end, its clone go, and a reading then let the work in. One that gets no
 //! room for long is told of, and after three intervals gives way no more.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -99,6 +100,18 @@ fn step(lab_status: &compute_host::protocol::HostStatus, sandbox: Id) -> Option<
 /// gone. The sandbox copied runs on, and its checkpoint is tried again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_create_has_a_running_checkpoint_give_way() {
+    gives_way_to_a_create(false).await;
+}
+
+/// The clone's blocks are free by then also where something still has it
+/// open, which a removed file's blocks otherwise wait for: the create gets
+/// the room that the checkpoint ended for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_checkpoint_gives_its_disk_way_while_its_clone_is_held_open() {
+    gives_way_to_a_create(true).await;
+}
+
+async fn gives_way_to_a_create(held_open: bool) {
     let Some(dir) = shared_extents() else {
         return;
     };
@@ -111,6 +124,7 @@ async fn a_create_has_a_running_checkpoint_give_way() {
         step(status, id(1)).as_deref() == Some("checkpoint") && clone.exists()
     })
     .await;
+    let held = held_open.then(|| std::fs::File::open(&clone).unwrap());
     let copying = read(&gauge, &lab, PLENTY).await;
     assert!(
         copying >= alone + DISK,
@@ -131,6 +145,9 @@ async fn a_create_has_a_running_checkpoint_give_way() {
         sleep(Duration::from_millis(10)).await;
     }
     assert!(!create.is_finished(), "it waits for a reading");
+    if let Some(held) = held.as_ref() {
+        assert_eq!(held.metadata().unwrap().blocks(), 0, "emptied first");
+    }
     while !create.is_finished() {
         assert!(
             asked.elapsed() < Duration::from_secs(20),
@@ -148,6 +165,28 @@ async fn a_create_has_a_running_checkpoint_give_way() {
         step(status, id(1)).as_deref() == Some("checkpoint")
     })
     .await;
+    lab.assert_clean();
+}
+
+/// A checkpoint that ends for its sandbox's sleep only removes its clone:
+/// no one waits for that disk, and emptying one in very many pieces would
+/// hold the sleep up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_checkpoint_that_ends_for_sleep_does_not_empty_its_clone() {
+    let Some(dir) = shared_extents() else {
+        return;
+    };
+    let gauge = DiskGauge::default();
+    let (lab, _, _told) = in_use(&dir, &gauge, 2_000).await;
+    let clone = lab.sandbox_dir(id(1)).join("checkpoint.disk");
+    lab.wait_until("a checkpoint under way", |status| {
+        step(status, id(1)).as_deref() == Some("checkpoint") && clone.exists()
+    })
+    .await;
+    let held = std::fs::File::open(&clone).unwrap();
+    assert_eq!(lab.sleep_to(id(1), LevelName::Saved).await, Reply::Done);
+    lab.wait_until("the clone gone", |_| !clone.exists()).await;
+    assert!(held.metadata().unwrap().blocks() > 0);
     lab.assert_clean();
 }
 

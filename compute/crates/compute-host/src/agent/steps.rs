@@ -3,6 +3,7 @@
 //! deleting sandboxes is in [`super::remove`].
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use compute_core::{
@@ -26,12 +27,17 @@ use super::commands::ended_for_pressure;
 use super::observe::Why;
 use super::{End, Event, HostAgent, HostError, Leftover, Reply, Slot, Woke};
 
+mod cancel;
+
 /// The step a sandbox is in.
 #[derive(Debug)]
 pub(super) struct Running {
     pub op: OpId,
     pub step: Step,
     pub cancel: CancellationToken,
+    /// Set before it is cancelled to give its disk to waiting work; see
+    /// [`Job::gives_way`].
+    pub gives_way: Arc<AtomicBool>,
     pub started: Instant,
     /// Why it runs.
     pub why: Why,
@@ -309,26 +315,11 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             Action::Start { sandbox, op, step } => {
                 self.start_step(Id(sandbox), op, step);
             }
-            Action::Cancel { sandbox, op } => {
-                let Some(slot) = self.slots.get_mut(&sandbox) else {
-                    return;
-                };
-                let Some(running) = slot.op.as_ref().filter(|running| running.op == op) else {
-                    return;
-                };
-                running.cancel.cancel();
-                if slot.deferred.take().is_some() {
-                    // It never started, so nothing changed.
-                    let after = slot.vm.take().map_or(After::NoVm, After::Kept);
-                    let _ = self.events_tx.send(Event::StepDone {
-                        id: Id(sandbox),
-                        op,
-                        outcome: Outcome::Cancelled,
-                        after,
-                        report: Box::default(),
-                    });
-                }
-            }
+            Action::Cancel {
+                sandbox,
+                op,
+                gives_way,
+            } => self.cancel_step(Id(sandbox), op, gives_way),
             Action::Destroy { sandbox } => {
                 if let Some(slot) = self.slots.get_mut(&sandbox) {
                     slot.destroy = true;
@@ -579,6 +570,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             op,
             step,
             cancel: CancellationToken::new(),
+            gives_way: Arc::default(),
             started: Instant::now(),
             why,
             before,
@@ -687,7 +679,11 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             });
             return;
         };
-        let Some(cancel) = slot.op.as_ref().map(|running| running.cancel.clone()) else {
+        let Some((cancel, gives_way)) = slot
+            .op
+            .as_ref()
+            .map(|running| (running.cancel.clone(), Arc::clone(&running.gives_way)))
+        else {
             return;
         };
         // A step that may run while a VM process exists owns it until the
@@ -718,6 +714,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             (!step.wakes() && slot.holds.paused_for_memory().is_some()).then(|| slot.holds.flush());
         let mut job = self.job(record, spec, paths, cancel);
         job.live = live;
+        job.gives_way = gives_way;
         job.link_clock = Some(link_clock);
         job.unthrottle = Some({
             let events = events.clone();
@@ -789,6 +786,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             spec,
             paths,
             cancel,
+            gives_way: Arc::default(),
             live: None,
             restore_notice_port: self.restore_notice_port,
             rootfs: Arc::clone(&self.rootfs),

@@ -265,6 +265,7 @@ impl Host {
             free_cpu_millis: 1_000_000,
             vcpus_awake: 0,
             free_disk_mib: 1_000_000,
+            checkpoint_disk_mib: 0,
             ready: Vec::new(),
             sandboxes: u32::try_from(self.sandboxes.len()).unwrap(),
         }

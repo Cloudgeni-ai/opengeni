@@ -609,6 +609,7 @@ pub fn roomy() -> Capacity {
         disk_free_mib: 1 << 20,
         disk_available_mib: None,
         disk_reclaimable_mib: 0,
+        disk_from_checkpoints_mib: 0,
         ready: Vec::new(),
         awake: 0,
         sandboxes: 0,

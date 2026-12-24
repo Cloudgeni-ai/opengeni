@@ -240,11 +240,16 @@ impl DiskMeter {
     /// not read in time right after its checkpoint would book all it may
     /// take, and have the wake refused that the checkpoint gave way for.
     ///
-    /// XFS frees a removed clone's blocks a moment later, on its own
-    /// thread, and until then a guest's write over one takes a new block.
-    /// The host reads less free for as long, by as much as the clone still
-    /// holds, and an allocation that finds no block waits for that thread
-    /// before it fails, so the guest never meets a full disk for it.
+    /// Where the checkpoint gave way, its clone's blocks were freed before it
+    /// ended (see [`crate::layout::remove_emptied`]), so the disk shares none
+    /// with it any more. Otherwise the clone was only removed, and XFS frees
+    /// one in very many pieces a moment later, on its own thread. Until then
+    /// a guest's write over one of those blocks takes a new one, and an
+    /// allocation that finds none waits for that thread before it fails, so
+    /// the guest never meets a full disk for it. That does not hold for a
+    /// clone something still has open: only a copy cancelled midway leaves
+    /// one, and what cancels it, other than giving way, puts the sandbox to
+    /// sleep.
     pub(super) fn stands(&mut self, id: SandboxId, headroom: Headroom) {
         let generation = self.generation(id);
         self.kept.insert(

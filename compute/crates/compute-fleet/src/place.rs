@@ -101,6 +101,9 @@ pub struct Capacity {
     /// Disk in MiB it can still promise, what it frees by disk relief
     /// among it.
     pub free_disk_mib: u64,
+    /// Disk in MiB it could promise besides by ending running checkpoints,
+    /// which then start over: used only when no host fits without.
+    pub checkpoint_disk_mib: u64,
     /// Ready clones it holds, by shape.
     pub ready: Vec<(ShapeKey, u32)>,
     /// Sandboxes it holds at any level.
@@ -249,6 +252,17 @@ impl Pool {
 /// whole pool for hosts that fit.
 const DRAWS: usize = 12;
 
+/// What of a host's room counts for a sandbox to place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Room {
+    /// What it can promise now, losing nothing.
+    Free,
+    /// That, and the disk running checkpoints would give up for it.
+    WithCheckpoints,
+    /// All its memory, whatever is on it now.
+    Ever,
+}
+
 /// The fleet as one replica sees it.
 #[derive(Clone, Debug, Default)]
 pub struct Fleet {
@@ -376,7 +390,11 @@ impl Fleet {
                 .saturating_sub(memory - from_free);
             capacity.free_cpu_millis = capacity.free_cpu_millis.saturating_sub(demand.cpu_millis);
             capacity.vcpus_awake = capacity.vcpus_awake.saturating_add(demand.vcpus);
-            capacity.free_disk_mib = capacity.free_disk_mib.saturating_sub(demand.disk_mib);
+            let from_free = demand.disk_mib.min(capacity.free_disk_mib);
+            capacity.free_disk_mib -= from_free;
+            capacity.checkpoint_disk_mib = capacity
+                .checkpoint_disk_mib
+                .saturating_sub(demand.disk_mib - from_free);
             capacity.sandboxes = capacity.sandboxes.saturating_add(1);
             if placement.ready
                 && let Some(shape) = demand.shape()
@@ -390,30 +408,37 @@ impl Fleet {
 
     /// Chooses a live host for `demand`, other than those in `exclude`
     /// (hosts that already refused it): one that fits by the view if any
-    /// does, or else one whose memory could hold it at all. `None` when no
-    /// such host is left.
+    /// does, or else the one that ends the least of its checkpoints for it,
+    /// or else one whose memory could hold it at all. `None` when no such
+    /// host is left.
     pub fn place(
         &self,
         demand: &Demand,
         exclude: &HashSet<HostId>,
         rng: &mut Rng,
     ) -> Option<Placement> {
-        let fits = |slot: u32, now: bool| self.fits(slot, demand, exclude, now);
+        let fits = |slot: u32, room: Room| self.fits(slot, demand, exclude, room);
         let class = demand.class().and_then(|class| self.by_class.get(&class));
-        let chosen = [
-            demand.shape().and_then(|shape| self.ready.get(&shape)),
-            class,
-            Some(&self.live),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|pool| self.best_of_two(pool, &|slot| fits(slot, true), demand, rng))
-        .or_else(|| {
-            [class, Some(&self.live)]
-                .into_iter()
-                .flatten()
-                .find_map(|pool| self.best_of_two(pool, &|slot| fits(slot, false), demand, rng))
-        })?;
+        let ready = demand.shape().and_then(|shape| self.ready.get(&shape));
+        let chosen = [ready, class, Some(&self.live)]
+            .into_iter()
+            .flatten()
+            .find_map(|pool| self.best_of_two(pool, &|slot| fits(slot, Room::Free), demand, rng))
+            .or_else(|| {
+                let fits = |slot| fits(slot, Room::WithCheckpoints);
+                [class, Some(&self.live)]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|pool| self.ends_least(pool, &fits, demand, rng))
+            })
+            .or_else(|| {
+                [class, Some(&self.live)]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|pool| {
+                        self.best_of_two(pool, &|slot| fits(slot, Room::Ever), demand, rng)
+                    })
+            })?;
         let entry = self.slots[chosen as usize].as_ref()?;
         Some(Placement {
             host: entry.id,
@@ -426,19 +451,19 @@ impl Fleet {
 
     /// Whether a live host other than those in `exclude` fits `demand` by
     /// the view now, as [`Self::place`] prefers: one it could take at once,
-    /// not one that might make room for it later.
+    /// if need be by ending checkpoints, not one that might make room for
+    /// it later.
     #[must_use]
     pub fn fits_now(&self, demand: &Demand, exclude: &HashSet<HostId>) -> bool {
         self.live
             .items
             .iter()
-            .any(|&slot| self.fits(slot, demand, exclude, true))
+            .any(|&slot| self.fits(slot, demand, exclude, Room::WithCheckpoints))
     }
 
     /// Whether the host in `slot` is live, outside `exclude`, offers all
-    /// `demand` reaches and could hold it at all; with `now`, whether it
-    /// could take it at once by the view.
-    fn fits(&self, slot: u32, demand: &Demand, exclude: &HashSet<HostId>, now: bool) -> bool {
+    /// `demand` reaches and has `room` for it by the view.
+    fn fits(&self, slot: u32, demand: &Demand, exclude: &HashSet<HostId>, room: Room) -> bool {
         self.slots[slot as usize].as_ref().is_some_and(|entry| {
             let capacity = &entry.capacity;
             let need = demand.resources_on(entry.info.huge_pages);
@@ -447,13 +472,18 @@ impl Fleet {
                     .free_memory_mib
                     .saturating_add(capacity.reclaimable_memory_mib),
                 cpu_millis: capacity.free_cpu_millis,
-                disk_mib: capacity.free_disk_mib,
+                disk_mib: match room {
+                    Room::Free => capacity.free_disk_mib,
+                    _ => capacity
+                        .free_disk_mib
+                        .saturating_add(capacity.checkpoint_disk_mib),
+                },
             };
             entry.state == HostState::Live
                 && !exclude.contains(&entry.id)
                 && entry.info.offers.cover(demand.reach)
                 && capacity.memory_mib >= need.memory_mib
-                && (!now || free.fits(need))
+                && (room == Room::Ever || free.fits(need))
         })
     }
 
@@ -508,6 +538,40 @@ impl Fleet {
             Some(second) if self.better(second, first, demand) => second,
             _ => first,
         })
+    }
+
+    /// The host from `pool` that fits and lacks the least disk without its
+    /// checkpoints, the better one of two that lack as much. Walks the pool,
+    /// from a random place so that equal hosts take turns.
+    fn ends_least(
+        &self,
+        pool: &Pool,
+        fits: &impl Fn(u32) -> bool,
+        demand: &Demand,
+        rng: &mut Rng,
+    ) -> Option<u32> {
+        if pool.len() == 0 {
+            return None;
+        }
+        let lacks = |slot: u32| {
+            self.slots[slot as usize]
+                .as_ref()
+                .map_or(u64::MAX, |entry| {
+                    demand.disk_mib.saturating_sub(entry.capacity.free_disk_mib)
+                })
+        };
+        let start = rng.index(pool.len());
+        (0..pool.len())
+            .map(|step| pool.items[(start + step) % pool.len()])
+            .filter(|&slot| fits(slot))
+            .reduce(|best, slot| {
+                let less = lacks(slot).cmp(&lacks(best));
+                if less.is_lt() || (less.is_eq() && self.better(slot, best, demand)) {
+                    slot
+                } else {
+                    best
+                }
+            })
     }
 
     /// Whether host `a` suits `demand` better than host `b`.

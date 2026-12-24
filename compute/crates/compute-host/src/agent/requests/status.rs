@@ -82,6 +82,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     reserve: disk.reserve.bytes,
                     free: free.bytes,
                     reclaimable: self.core.reclaimable_disk(self.now()),
+                    from_checkpoints: self.core.checkpoint_disk(self.now()),
                     inodes_available: disk.available.inodes,
                     inodes_booked: disk.booked.inodes,
                     inodes_free: free.inodes,

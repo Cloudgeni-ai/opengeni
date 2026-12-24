@@ -228,6 +228,7 @@ impl Sandbox {
             record,
             paths: self.paths.clone(),
             cancel: CancellationToken::new(),
+            gives_way: Arc::default(),
             live: live.then(|| Live {
                 vm: (),
                 incarnation: 1,

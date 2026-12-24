@@ -336,6 +336,8 @@ fn capacity(info: &Described, reported: &Reported) -> Capacity {
         free_disk_mib: reported
             .disk_free_mib
             .saturating_add(reported.disk_reclaimable_mib),
+        // Ending a checkpoint loses its work: a last resort (ADR 51).
+        checkpoint_disk_mib: reported.disk_from_checkpoints_mib,
         ready: reported
             .ready
             .iter()
@@ -856,6 +858,8 @@ pub async fn follow<S: Store>(view: Arc<View>, store: Arc<S>) {
 mod tests {
     use super::*;
     use compute_fleet::Prefer;
+
+    mod checkpoints;
 
     const SILENT_AFTER: Duration = Duration::from_millis(200);
 

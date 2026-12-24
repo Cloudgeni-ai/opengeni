@@ -263,6 +263,11 @@ pub struct DiskStatus {
     /// which then counts none.
     #[serde(default)]
     pub reclaimable: u64,
+    /// Bytes beyond both that a new sandbox could book now by running
+    /// checkpoints giving way, which then start over (ADR 51). Missing from
+    /// what a host of an earlier release wrote, which then counts none.
+    #[serde(default)]
+    pub from_checkpoints: u64,
     /// Inodes available at the last reading.
     pub inodes_available: u64,
     /// Inodes booked for saves.
