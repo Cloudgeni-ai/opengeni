@@ -222,7 +222,14 @@ describe("inbox notifications", () => {
   });
 
   test("plans one-tap answers like the inbox", () => {
-    expect(notificationPlan(item({ kind: "approval" }), null).buttons.map((b) => b.label)).toEqual([
+    const labels = (approval: Partial<InboxItem>, options?: { approvable: boolean }) =>
+      notificationPlan(item({ kind: "approval", ...approval }), null, options).buttons.map(
+        (button) => button.label,
+      );
+    expect(labels({}, { approvable: true })).toEqual(["Approve", "Deny"]);
+    // Until it is known to reach nobody, an approval opens instead.
+    expect(labels({})).toEqual(["Open session", "Deny"]);
+    expect(labels({ serverQuestion: { kind: "form" } } as Partial<InboxItem>)).toEqual([
       "Approve",
       "Deny",
     ]);

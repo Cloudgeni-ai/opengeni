@@ -1111,7 +1111,9 @@ test("a long recipient list says exactly how many more there are and shows them 
   const everyone = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
   const review = emailReview([field("to", "To", everyone.join(", ")), toKari[2]]);
   await withApproval(review, async (view) => {
-    expect(factsOf(view.container)[0]).toBe(`To: ${everyone.slice(0, 3).join(", ")} and 9 more`);
+    expect(factsOf(view.container)[0]).toBe(
+      `To: ${everyone.slice(0, 3).join(", ")} and 9\u00a0more`,
+    );
     const more = actionButton("and 9 more")!;
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await actRun(() => more.click());

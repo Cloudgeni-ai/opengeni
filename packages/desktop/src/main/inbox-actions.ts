@@ -13,6 +13,7 @@ export async function actOnInboxItem(
   item: InboxEntry,
   action: InboxAction,
 ): Promise<boolean> {
+  if (action.kind === "open") return false;
   const sessionId = item.sessionId;
   // A notice about something other than a chat has nothing to answer.
   if (sessionId === null) return false;

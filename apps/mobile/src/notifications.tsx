@@ -5,9 +5,9 @@ import type {
   NativePushRule,
   OpenGeniClient,
 } from "@opengeni/sdk";
-import { approvalAccessMissing } from "@opengeni/react/approval-review-model";
 import type { ChatClient } from "@opengeni/sdk";
 import { inboxAttention, inboxBadgeCount } from "@opengeni/sdk";
+import { approvableUnseen } from "@opengeni/sdk/tool-review-reach";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
@@ -240,9 +240,10 @@ void Notifications.setNotificationCategoryAsync("og.question", [
 /**
  * Act on a notification's button without opening the app: decide the one open
  * approval in that session, or answer its one open question. Returns false when
- * the app has to open (several open, or a question that needs the full form).
+ * the app has to open (several open, a question that needs the full form, or
+ * an approval that reaches people).
  */
-async function actOnNotification(
+export async function actOnNotification(
   client: ChatClient<OpenGeniClient>,
   data: PushData,
   action: string,
@@ -260,16 +261,14 @@ async function actOnNotification(
     // An MCP server's question is answered in the app, where it is shown; an
     // older lock-screen action must not answer a question asked since.
     if (item.serverQuestion) return false;
-    // Its account lacks the access: the chat asks the provider before approving.
-    if (
-      action === APPROVE_ACTION &&
-      (await approvalAccessMissing(client, {
-        workspaceId: item.workspaceId,
-        sessionId: item.sessionId,
-        approvalId: item.sourceKey,
-      }))
-    )
-      return false;
+    // The notification says neither who the action reaches nor that its account
+    // still lacks access, so such an approval opens the chat, which does.
+    if (action === APPROVE_ACTION) {
+      const approvable = await client
+        .getToolActionReview(item.workspaceId, item.sessionId, item.sourceKey)
+        .then(approvableUnseen, () => false);
+      if (!approvable) return false;
+    }
     await client.sendApprovalDecision(item.workspaceId, item.sessionId, {
       approvalId: item.sourceKey,
       decision: action === APPROVE_ACTION ? "approve" : "reject",

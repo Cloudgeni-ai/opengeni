@@ -4,6 +4,12 @@
 // web approval card and the React Native one read the same; no DOM here.
 import { toolReviewAction, toolReviewFields, type ToolActionReview } from "@opengeni/sdk";
 import { decodeReviewArguments } from "@opengeni/contracts/tool-review-presentation";
+import {
+  APP_ACTION_TOOL_NAME,
+  toolReviewReach,
+  type ToolReviewReach,
+  type ToolReviewReachFact,
+} from "@opengeni/contracts/tool-review-reach";
 import { dequal } from "dequal";
 import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
@@ -12,9 +18,8 @@ import { builtInToolStep } from "./timeline/tool-steps";
 import { toolActionTitle, wordedToolActionReview } from "./tool-action-wording";
 
 export { accessNeededWording } from "./auth-needed-presentation";
-
-/** The tool a settings-through-chat action calls; its card asks a plain question. */
-export const APP_ACTION_TOOL_NAME = "admin_action_call";
+export { APP_ACTION_TOOL_NAME, splitRecipients } from "@opengeni/contracts/tool-review-reach";
+export { wordedToolActionReview } from "./tool-action-wording";
 
 /** Fields that only identify the selection; the count, examples and details cover them. */
 const SELECTION_PATHS = new Set([
@@ -155,339 +160,139 @@ export function reviewUndecidable(
   );
 }
 
-const PERSON_SUFFIX = "(e?mails?|address(es)?|e?mailaddress(es)?|recipients?|list|ids?|userids?)?";
-/** A field naming who gets the action, whatever a tool calls it: "to", "toRecipients", "attendees". */
-const MAIN_PEOPLE_FIELD = new RegExp(
-  `^((send|e?mail)?to|(add|remove|optional|required|additional|to|e?mail)?(recipient|attendee|invitee|guest|participant|signer)s?)${PERSON_SUFFIX}$`,
-);
-/** A field naming who gets a copy or the answer. It never says who the action is for. */
-const OTHER_PEOPLE_FIELD = new RegExp(
-  `^(add|remove|e?mail)?(cc|bcc|replyto)(recipient)?s?${PERSON_SUFFIX}$`,
-);
-const EMAIL_FIELD = /^e?mail(address(es)?|s)?$/;
-const CHANNEL_FIELDS = new Set(["channel", "channelid", "channelname"]);
-/** A "channel" that says how a message goes, not where. */
-const DELIVERY_KIND = /^(e?mail|sms|text|push|whatsapp|voice|in[ _-]?app|none)$/i;
-/** Where a message goes when its tool names a chat or a user instead of an address. */
-const DESTINATION_FIELD =
-  /^((to)?(chat|space|room|conversation|session|user|phone|phonenumber)(id|name)?s?|tonumbers?|(to)?receive(r|rid|id)s?)$/;
-/** Who a file or record is shared with, and what they may do with it. */
-const SHARE_FIELD = /^(type|roles?|scope|domain|allowfilediscovery)$/;
-/** What a public reply says and answers. */
-const PUBLIC_REPLY_FIELD = /^(text|inreplytoid)$/;
-/** What the people named are sent or invited to. */
-const SUBJECT_FIELDS = new Set(["subject", "title", "start", "end"]);
-const SENDER_FIELD =
-  "(from|sender|mailfrom|sendas|onbehalfof|account|mailbox|inbox)(id|name|user|e?mail|address|e?mailaddress)?|phonenumberid";
-const SENDER = new RegExp(`^(${SENDER_FIELD})$`);
-/**
- * Fields of a sending tool that name nobody it reaches: its sender, its text,
- * its files and what it answers. Every other field is shown, so an unusual
- * name for a recipient is never left out without a word.
- */
-const QUIET_FIELD = new RegExp(
-  [
-    SENDER_FIELD,
-    "usergooglee?mail",
-    "(e?mail|message|text|html|plain|rich)?(message|text|body|content|html|markdown|comment)(text|html|type|format|plain)?",
-    "(attachment|file|image|block)s?(ids?)?",
-    "(message|thread|draft|inreplyto|replyto(message)?|parent)(id|ts)",
-    "caption|references|(dynamic)?template(model|data|variables)",
-    "inreplyto|savetosentitems|unfurl(links|media)|parsemode|format|timezone",
-    "(is)?html|priority|importance|templateid|idempotencykey|track(opens|clicks)|(send|scheduled)at",
-  ]
-    .map((part) => `^(${part})$`)
-    .join("|"),
-);
-/** What a tool can send that is no message to anyone. */
-const NOT_A_MESSAGE =
-  /^(webhooks?|inputs?|keys?|keystrokes?|characters?|terminal|commands?|events?|signals?|transactions?|query|http)$/;
-/** "send request", "send http request": a request to a server, unlike a signature or friend request. */
-const SERVER_REQUEST =
-  /(^| )(re)?send( (https?|api|raw|rest|rpc|graphql|web|get|post|custom|json|tcp))* requests?$/;
-/** "undo send email", "cancel send message": the opposite of sending. */
-const TAKES_BACK = /(^| )(undo|cancel|stop|abort) (re)?send( |$)/;
-/** "draft reply", "create reply draft", "delete message reply": works on an answer without sending it. */
-const KEEPS_ANSWER =
-  /(^| )drafts?( |$)|(^| )(update|edit|delete|remove|save|get|list|read|search)( .*)? (reply|forward)( |$)/;
-
-/** "push text message", "create message": sends under another verb, unlike "create message template". */
-const MESSAGE_VERB = /^(push|broadcast|post|create)$/;
-const ABOUT_MESSAGES = /^(templates?|rules?|filters?|folders?|commit|drafts?|queues?|schemas?)$/;
-/** "create notification channel", "create message batch": sets something up without sending it. */
-const SETS_UP =
-  /(^| )create alert notifications?$|(^| )create( .*)? (message|sms|dm)s? (thread|batch|campaign)(e?s)?$|(^| )notifications? (channel|polic(y|ie)|subscription|setting|preference|config(uration)?)s?$/;
-/** The values a template is filled with. They're content, even when one is an address. */
-const TEMPLATE = /^(dynamic)?template(model|data|variables)$/;
-
-/** Microsoft Graph's "chats_createmessages": posts at once, unlike "me_createmessages", which saves a draft. */
-const POSTS_TO_CHAT = /(^| )(chats|channels)( .*)? create(messages|replies)$/;
-/** Microsoft Graph's sharing of a file: "drives_…_createlink", "drives_…_invite". */
-const SHARES_FILE = /(^| )drives .*(createlink|create link|invite)$/;
-
-type ToolReach = {
-  sends: boolean;
-  invites: boolean;
-  shares: boolean;
-  postsReply: boolean;
-  replies: boolean;
-  repliesToAll: boolean;
-};
-
-/** Whether a tool sends something to someone or invites them, read from its own name. */
-function toolReach(toolName: string): ToolReach {
-  const words = toolName
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .toLowerCase()
-    .split(/[^a-z]+/)
-    .filter(Boolean);
-  const has = (pattern: RegExp) => words.some((word) => pattern.test(word));
-  const message = has(/^(g?mail|e?mail|message|draft|invit(e|ation)|sms|dm|whatsapp)s?$/);
-  const phrase = words.join(" ");
-  const send = has(/^(re)?send$/) && !TAKES_BACK.test(phrase);
-  const answers = send || has(/^and$/) || !KEEPS_ANSWER.test(phrase);
-  const repliesToAll = answers && (has(/^replyall$/) || /(^| )reply all( |$)/.test(phrase));
-  const replies = repliesToAll || (answers && message && has(/^reply$/));
-  return {
-    sends:
-      replies ||
-      has(/^sendmail$/) ||
-      POSTS_TO_CHAT.test(phrase) ||
-      (answers && message && has(/^forward$/)) ||
-      (has(/^(message|sms|dm|notification)s?$/) &&
-        has(MESSAGE_VERB) &&
-        !has(ABOUT_MESSAGES) &&
-        !SETS_UP.test(phrase) &&
-        !has(/^(update|edit|delete|remove|get|list|read|search)$/)) ||
-      (send && (message || !(has(NOT_A_MESSAGE) || SERVER_REQUEST.test(phrase)))),
-    invites: has(/^(invite|event|meeting|calendar)s?$/),
-    shares: has(/^(permission|share|sharing|collaborator)s?$/) || SHARES_FILE.test(phrase),
-    postsReply: /(^| )post reply( |$)/.test(phrase),
-    replies,
-    repliesToAll,
-  };
-}
-
 /** One line of who an action reaches: people one by one, or plain text. */
-export type ApprovalReachFact = {
-  path: string;
-  label: string;
-  /** Everyone the field names, or its text as one value. */
-  values: string[];
-  people: boolean;
+export type ApprovalReachFact = ToolReviewReachFact;
+
+/**
+ * Who an action reaches and about what, in the card's words: the shared rules
+ * over the review as this person reads it. When `complete` is false somebody
+ * may be missing, and the surface must not offer Approve.
+ */
+export function approvalReach(review: ToolActionReview, t: OpenGeniText): ToolReviewReach {
+  return toolReviewReach(wordedToolActionReview(review, t));
+}
+
+/** What an inbox row says and offers for what reading its review came to. */
+export type InboxApprovalState = {
+  facts: ApprovalReachFact[];
+  /** Why Approve isn't offered. */
+  note?: string;
+  approve: "loading" | "offered" | "open-session" | "none";
+  deny: boolean;
 };
 
-type ReviewField = ToolActionReview["fields"][number];
-const ADDRESS = /^([^@]*<[^\s@<>]+@[^\s@<>]+>|[^\s@]+@[^\s@]+\.[^\s@]+)$/;
-/** Exactly one person: a name with a comma in it is quoted. */
-const ONE_ADDRESS =
-  /^(("([^"\\]|\\.)*"|[^",@<>]*)\s*<[^\s@<>]+@[^\s@<>]+>|[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+)$/;
-/** Lists and objects of a message that never hold a recipient. */
-const HARMLESS_LIST =
-  /^((attachment|file|image|block|tag|label)s?(ids?)?|references|(dynamic)?template(model|data|variables))$/;
-
-/** A list or object the review only counts ("9 items", "3 fields"), so its content isn't known. */
-function unreadable(field: { preview: string; truncated: boolean }): boolean {
-  return field.truncated && /^[1-9][\d,]* (item|field)s?$/.test(field.preview);
-}
-
-/**
- * Who an action reaches and about what, for a surface that shows less than
- * the full card (the inbox): email recipients and subject, a meeting's guests,
- * a message's channel. In the card's order and words. Empty for an action that
- * names nobody. `complete` is false when somebody may be missing from it, and
- * then the surface must not offer Approve. `unread` names what the review says
- * it couldn't load ("Event", "Recipients").
- */
-export function approvalReach(
-  review: ToolActionReview,
+/** One state for the web's and the phone's inbox row; `undefined` while the review is read. */
+export function inboxApprovalState(
+  outcome: ApprovalReviewOutcome | undefined,
   t: OpenGeniText,
-): { facts: ApprovalReachFact[]; complete: boolean; unread: string[] } {
-  const worded = wordedToolActionReview(review, t);
-  const { toolName, moreFields } = worded;
-  // An app action's title already asks its whole question.
-  if (toolName === APP_ACTION_TOOL_NAME) return { facts: [], complete: true, unread: [] };
-  const isUnread = (field: ReviewField) => field.path.startsWith("/$unread/");
-  const unread = worded.fields.filter(isUnread).map((field) => field.label);
-  const fields = worded.fields.filter((field) => !isUnread(field));
-  const plain = (part: string) => part.toLowerCase().replace(/[^a-z]/g, "");
-  const name = (field: { path: string; key?: string | undefined }) =>
-    plain(field.key ?? field.path.split("/").pop() ?? "");
-  const within = (field: ReviewField, pattern: RegExp) =>
-    field.path
-      .split("/")
-      .slice(0, -1)
-      .some((part) => pattern.test(plain(part)));
-  // "account_id" says who sends, but not inside a "bcc".
-  const quiet = (field: ReviewField) =>
-    within(field, SENDER) ||
-    within(field, TEMPLATE) ||
-    (QUIET_FIELD.test(name(field)) &&
-      !within(field, MAIN_PEOPLE_FIELD) &&
-      !within(field, OTHER_PEOPLE_FIELD));
-  const email = fields.some((field) => field.path.startsWith("/$email/"));
-  const target = fields.some((field) => field.path.startsWith("/$target/"));
-  const reach = toolReach(toolName ?? "");
-  // A prepared email and stated target facts already say who the action reaches.
-  const sends = reach.sends && !email && !target;
-  // An empty value names nobody and hides nobody.
-  const empty = (field: ReviewField) =>
-    field.count === 0 || /^(None|0 fields)?$/.test(field.preview.trim());
-  const namesPeople = (field: ReviewField) => {
-    const key = name(field);
-    if (field.booleanValue !== undefined || field.path.startsWith("/$target/")) return false;
-    if (within(field, TEMPLATE)) return false;
-    if (MAIN_PEOPLE_FIELD.test(key) || OTHER_PEOPLE_FIELD.test(key)) return true;
-    if (within(field, SENDER)) return false;
-    return (
-      EMAIL_FIELD.test(key) ||
-      (!quiet(field) &&
-        !SUBJECT_FIELDS.has(key) &&
-        !DESTINATION_FIELD.test(key) &&
-        field.preview.includes("@") &&
-        splitRecipients(field.preview).every((entry) => ADDRESS.test(entry)))
-    );
-  };
-  // Elsewhere an address is only worth showing: a contact's email reaches nobody.
-  const reaches = (field: ReviewField) =>
-    sends ||
-    reach.invites ||
-    reach.shares ||
-    MAIN_PEOPLE_FIELD.test(name(field)) ||
-    OTHER_PEOPLE_FIELD.test(name(field));
-  const isChannel = (field: ReviewField) =>
-    CHANNEL_FIELDS.has(name(field)) && !empty(field) && !DELIVERY_KIND.test(field.preview.trim());
-  const isDestination = (field: ReviewField) =>
-    isChannel(field) ||
-    (sends &&
-      DESTINATION_FIELD.test(name(field)) &&
-      !quiet(field) &&
-      !empty(field) &&
-      // "me" and an account's own address say who sends it.
-      !/^(me|primary|default)$|@/i.test(field.preview.trim()));
-  const channel = fields.some(isChannel);
-  const people = fields.some((field) => namesPeople(field) && !empty(field));
-  let complete = unread.length === 0;
-  const facts = fields.flatMap((field): ApprovalReachFact[] => {
-    const key = name(field);
-    const text = { path: field.path, label: field.label, values: [field.preview], people: false };
-    if (field.path.startsWith("/$target/")) {
-      // A guest list reads like any other recipients; "3 guests" stays as it is.
-      const listed = splitRecipients(field.preview);
-      return [
-        listed.length > 1 && listed.every((entry) => ONE_ADDRESS.test(entry))
-          ? { ...text, values: listed, people: true }
-          : text,
-      ];
-    }
-    if (namesPeople(field)) {
-      if (empty(field)) return [];
-      const listed = splitRecipients(field.preview);
-      if (field.protected || field.truncated) {
-        if (reaches(field)) complete = false;
-        // "9 items": the review keeps only how many there are.
-        if (field.protected || unreadable(field)) return [text];
-        // Cut text ends inside its last recipient, who is better left out than half named.
-        const whole = listed.slice(0, -1);
-        return whole.length > 0 ? [{ ...text, values: whole, people: true }] : [];
-      }
-      // A list the split read differently than the tool sends it is shown whole.
-      const values =
-        field.count !== undefined && field.count !== listed.length ? [field.preview] : listed;
-      return values.length > 0 ? [{ ...text, values, people: true }] : [];
-    }
-    if (reach.shares && SHARE_FIELD.test(key) && !empty(field)) return [text];
-    if (reach.postsReply && PUBLIC_REPLY_FIELD.test(key)) return [text];
-    if (isDestination(field)) {
-      if (field.truncated) complete = false;
-      return [text];
-    }
-    if (people && SUBJECT_FIELDS.has(key)) return [text];
-    if (channel && !people && (key === "message" || key === "text")) return [text];
-    if (!sends || empty(field)) return [];
-    if (field.booleanValue !== undefined) {
-      // "Reply all" reaches people the call doesn't name.
-      if (field.booleanValue && /all$/.test(key)) complete = false;
-      // "Notify everyone" does say who gets it.
-      return field.booleanValue && !quiet(field) ? [text] : [];
-    }
-    if (quiet(field)) {
-      if (unreadable(field) && !HARMLESS_LIST.test(key) && !within(field, TEMPLATE))
-        complete = false;
-      return [];
-    }
-    // A cut subject still hides nobody; any other cut field may.
-    if (field.truncated && !SUBJECT_FIELDS.has(key) && !HARMLESS_LIST.test(key)) complete = false;
-    return [text];
-  });
-  // Any call but a prepared email, which lists its recipients first, may name
-  // somebody in the fields the review leaves out. Target facts only say who an
-  // event or chat reaches now, not whom the call adds.
-  if (
-    !email &&
-    (sends ||
-      (target && reach.invites) ||
-      fields.some((field) => namesPeople(field) && !empty(field) && reaches(field))) &&
-    moreFields > 0
-  )
-    complete = false;
-  if (sends) {
-    const destination = fields.some(isDestination);
-    const main = fields.some(
-      (field) =>
-        namesPeople(field) &&
-        !empty(field) &&
-        (MAIN_PEOPLE_FIELD.test(name(field)) || EMAIL_FIELD.test(name(field))),
-    );
-    if (!main && !destination) complete = false;
-    // A reply also goes to whoever wrote the message, which only its ID says.
-    const answers = fields.some((field) => /^(message|thread|e?mail)id$/.test(name(field)));
-    if (reach.repliesToAll || (reach.replies && answers && !destination)) complete = false;
+): InboxApprovalState {
+  if (!outcome) return { facts: [], approve: "loading", deny: true };
+  if (outcome.kind === "denied") {
+    return {
+      facts: [],
+      note: t("approvalSurface.youDonTHaveAccess"),
+      approve: "none",
+      deny: false,
+    };
   }
-  return { facts, complete, unread };
+  if (outcome.kind !== "review") {
+    return {
+      facts: [],
+      note: t("toolActionReview.couldnTLoadTheseDetails"),
+      approve: "open-session",
+      deny: true,
+    };
+  }
+  const { review } = outcome;
+  const { facts, complete, unread } = approvalReach(review, t);
+  if (review.status !== "pending") return { facts, approve: "none", deny: false };
+  if (review.availableActions.length === 0) {
+    return {
+      facts,
+      note: t("approvalSurface.thisActionCanTBeDecided"),
+      approve: "open-session",
+      deny: false,
+    };
+  }
+  const deny = review.availableActions.includes("reject");
+  if (!review.availableActions.includes("approve")) {
+    return { facts, note: declineOnlyNote(review, t), approve: "open-session", deny };
+  }
+  if (!complete) {
+    return {
+      facts,
+      note:
+        unread.length > 0
+          ? t("approvalReach.couldntLoadNames", { names: unread.join(", ") })
+          : facts.some((fact) => fact.people || isTargetFact(fact))
+            ? t("approvalReach.someRecipientsArentShown")
+            : t("approvalReach.couldntLoadTheRecipients"),
+      approve: "open-session",
+      deny,
+    };
+  }
+  return { facts, approve: "offered", deny };
+}
+
+function declineOnlyNote(review: ToolActionReview, t: OpenGeniText): string {
+  if (review.approvedBy !== "account_owner") return t("toolActionReview.theDetailsOfThisOlder");
+  return review.accountOwnerLabel
+    ? t("toolActionReview.onlyNameCanApprove", { name: review.accountOwnerLabel })
+    : t("toolActionReview.onlyTheAccountOwnerCanApprove");
 }
 
 /**
- * "Kari <kari@example.com>, "Berg, Ola" <ola@example.com>" → one entry each.
- * Nothing is dropped: text that can't be told apart stays in one entry.
+ * What the review read from the provider: an event and its guests, a chat and
+ * its members. It may list people, so it is never clipped.
  */
-export function splitRecipients(text: string): string[] {
-  const parts: string[] = [];
-  let part = "";
-  let quoted = false;
-  let address = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]!;
-    if (quoted && char === "\\") {
-      part += char + (text[index + 1] ?? "");
-      index += 1;
-      continue;
-    }
-    if (char === '"' && !address) quoted = !quoted;
-    else if (char === "<" && !quoted) address = true;
-    else if (char === ">" && !quoted) address = false;
-    // A line break separates people too, unless it only wraps one before their address.
-    const newLine = char === "\n" && !/^\s*</.test(text.slice(index + 1));
-    if ((char === "," || char === ";" || newLine) && !quoted && !address) {
-      parts.push(part);
-      part = "";
-    } else part += char;
-  }
-  if (quoted || address) return [text.trim()].filter(Boolean);
-  parts.push(part);
-  const entries = parts.map((entry) => entry.trim()).filter(Boolean);
-  if (!entries.some((entry) => entry.includes("@"))) return entries;
-  // "Berg, Ola <ola@example.com>" without quotes is one person, not two.
-  const people: string[] = [];
-  let pending = "";
-  for (const entry of entries) {
-    pending = pending ? `${pending}, ${entry}` : entry;
-    if (!entry.includes("@")) continue;
-    people.push(pending);
-    pending = "";
-  }
-  if (pending) people.push(pending);
-  return people;
+export function isTargetFact(fact: Pick<ApprovalReachFact, "path">): boolean {
+  return fact.path.startsWith("/$target/");
+}
+
+/** A longer list starts with this many recipients, and says how many more there are. */
+const VISIBLE_RECIPIENTS = 3;
+
+/** The recipients a row starts with. Never cut to hide just one name. */
+export function shortRecipients(values: readonly string[]): { shown: string[]; more: number } {
+  const shown =
+    values.length > VISIBLE_RECIPIENTS + 1 ? values.slice(0, VISIBLE_RECIPIENTS) : [...values];
+  return { shown, more: values.length - shown.length };
+}
+
+/** Quiet re-reads of a review that couldn't be loaded, or offers no decision yet. */
+const REVIEW_RETRY_DELAYS_MS = [3_000, 10_000, 30_000];
+
+/**
+ * Read an inbox approval's review, and again a few times while it couldn't be
+ * loaded or can't be decided yet. Returns what stops it.
+ */
+export function followApprovalReview(
+  approvalId: string,
+  read: () => Promise<ToolActionReview>,
+  settled: (outcome: ApprovalReviewOutcome) => void,
+): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const attempt = async (index: number) => {
+    const outcome = await read().then(
+      (review) => approvalReviewOutcome(approvalId, { review }),
+      (error: unknown) =>
+        approvalReviewOutcome(approvalId, {
+          status: (error as { status?: number } | null)?.status,
+        }),
+    );
+    if (stopped) return;
+    settled(outcome);
+    const again =
+      outcome.kind === "failed" || (outcome.kind === "review" && reviewUndecidable(outcome.review));
+    const delay = REVIEW_RETRY_DELAYS_MS[index];
+    if (again && delay !== undefined) timer = setTimeout(() => void attempt(index + 1), delay);
+  };
+  void attempt(0);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
 }
 
 /** Access an action's account lacks, which approving asks its provider for first. */

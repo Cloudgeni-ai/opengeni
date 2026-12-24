@@ -1,6 +1,7 @@
 import { Notification, powerMonitor } from "electron";
 import type { InboxEntry, OpenGeniClient } from "@opengeni/sdk";
 import { inboxBadgeCount, inboxResponseAttention } from "@opengeni/sdk/inbox-attention";
+import { approvableUnseen } from "@opengeni/sdk/tool-review-reach";
 
 import { actOnInboxItem } from "./inbox-actions";
 import { bannerText, diffInbox, notificationPlan, type InboxAction } from "./inbox-model";
@@ -9,6 +10,8 @@ import { within } from "./within";
 const POLL_MS = 30_000;
 /** A read that takes longer is given up, so the next poll reads again. */
 const READ_TIMEOUT_MS = 30_000;
+/** An approval is announced without Approve when its details take longer. */
+const REVIEW_TIMEOUT_MS = 5_000;
 
 export interface InboxNotifierDeps {
   /** Signed-in accounts, with a label when there are several. */
@@ -116,7 +119,29 @@ export class InboxNotifier {
       state.banners.delete(id);
     }
     if (!Notification.isSupported()) return;
-    for (const item of diff.announce) this.announce(accountId, label, item, state);
+    for (const item of diff.announce) {
+      if (item.kind === "approval" && !item.serverQuestion && item.sessionId !== null)
+        void this.announceApproval(client, accountId, label, item, state);
+      else this.announce(accountId, label, item, state);
+    }
+  }
+
+  /** An approval says whether it can be approved here only once its details are read. */
+  private async announceApproval(
+    client: OpenGeniClient,
+    accountId: string,
+    label: string | null,
+    item: InboxEntry & { sessionId: string },
+    state: AccountInbox,
+  ): Promise<void> {
+    const approvable = await within(
+      Math.min(this.deps.readTimeoutMs ?? REVIEW_TIMEOUT_MS, REVIEW_TIMEOUT_MS),
+      client.getToolActionReview(item.workspaceId, item.sessionId, item.sourceKey),
+    ).then(approvableUnseen, () => false);
+    // Decided, changed or signed out meanwhile: another read announces what is left.
+    if (this.inboxes.get(accountId) !== state || state.seen?.get(item.id) !== item.updatedAt)
+      return;
+    this.announce(accountId, label, item, state, approvable);
   }
 
   private announce(
@@ -124,8 +149,9 @@ export class InboxNotifier {
     label: string | null,
     item: InboxEntry,
     state: AccountInbox,
+    approvable = false,
   ): void {
-    const plan = notificationPlan(item, label);
+    const plan = notificationPlan(item, label, { approvable });
     state.banners.get(item.id)?.close();
     const banner = new Notification({
       title: plan.title,

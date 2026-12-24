@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import * as React from "../../../packages/react/node_modules/react";
 import type { PushData } from "./notifications";
 
@@ -43,6 +43,7 @@ mock.module("@/push-registration", () => ({
 }));
 
 const {
+  actOnNotification,
   keptForChatOnScreen,
   noteChatOnScreen,
   notifyUnsentMessage,
@@ -211,4 +212,61 @@ test("a message not sent is named after its chat", async () => {
   ]);
   // Only ids, never the message's text.
   expect(posted[0]!.data).toEqual({ ...target, unsent: true });
+});
+
+describe("Approve on the lock screen", () => {
+  const field = (path: string, label: string, preview: string) => ({
+    path,
+    label,
+    preview,
+    truncated: false,
+  });
+  const review = (toolName: string, fields: unknown[] = []) => ({
+    status: "pending",
+    availableActions: ["approve", "reject"],
+    toolName,
+    fields,
+    moreFields: 0,
+  });
+  async function press(action: string, read: () => Promise<unknown>) {
+    const decisions: unknown[] = [];
+    const client = {
+      listInbox: async () => ({
+        items: [{ kind: "approval", workspaceId: "w", sessionId: "s", sourceKey: "a1" }],
+      }),
+      getToolActionReview: read,
+      sendApprovalDecision: async (_workspaceId: string, _sessionId: string, input: unknown) => {
+        decisions.push(input);
+      },
+    };
+    const settled = await actOnNotification(client as never, { sessionId: "s" }, action, undefined);
+    return { settled, decisions };
+  }
+  const email = async () => review("gmail_send_message", [field("/to", "To", "kari@example.com")]);
+
+  test("an email opens the chat, which shows who gets it", async () => {
+    expect(await press("og.approve", email)).toEqual({ settled: false, decisions: [] });
+  });
+
+  test("an action whose details can't be read opens the chat", async () => {
+    const refused = async () => {
+      throw Object.assign(new Error("not found"), { status: 404 });
+    };
+    expect(await press("og.approve", refused)).toEqual({ settled: false, decisions: [] });
+  });
+
+  test("an action that reaches nobody is approved in place", async () => {
+    const run = async () => review("run_migration", [field("/name", "Name", "add_index")]);
+    expect(await press("og.approve", run)).toEqual({
+      settled: true,
+      decisions: [{ approvalId: "a1", decision: "approve" }],
+    });
+  });
+
+  test("Deny always works in place", async () => {
+    expect(await press("og.deny", email)).toEqual({
+      settled: true,
+      decisions: [{ approvalId: "a1", decision: "reject" }],
+    });
+  });
 });

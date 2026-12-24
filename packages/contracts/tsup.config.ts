@@ -25,6 +25,7 @@ export default defineConfig({
     "src/connection-card-notice.ts",
     "src/notification-origin.ts",
     "src/inbox-attention.ts",
+    "src/tool-review-reach.ts",
     "src/json-safe.ts",
     "src/citation-urls.ts",
     "src/claude-cite-tags.ts",

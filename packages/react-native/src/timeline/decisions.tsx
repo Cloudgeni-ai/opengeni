@@ -18,6 +18,7 @@ import {
   reviewFacts,
   reviewFieldLines,
   unchangedApproval,
+  wordedToolActionReview,
 } from "@opengeni/react/approval-review-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { PendingApproval } from "@opengeni/react/session";
@@ -350,15 +351,15 @@ export function ApprovalStrip({
   const answer = approvalAnswerLabels(t, toolName);
   const read = reviews.state(approval);
   const loading = read.status === "loading";
-  const fallback = pendingApprovalReview(approval, {
+  const titleOnly = loading && !showArgumentsWhileLoading;
+  const pendingReview = pendingApprovalReview(approval, {
     formatToolName: messages.formatToolName,
     approveLabel: answer?.approve ?? messages.approve,
-    titleOnly:
-      loading && !showArgumentsWhileLoading
-        ? { t, hasHostFormatter: Boolean(overrides?.formatToolName) }
-        : undefined,
+    titleOnly: titleOnly ? { t, hasHostFormatter: Boolean(overrides?.formatToolName) } : undefined,
   });
-  const loaded = read.status === "loaded" ? read.review : undefined;
+  const fallback = titleOnly ? pendingReview : wordedToolActionReview(pendingReview, t);
+  // In the web card's words: an event's times read as dates in its own zone.
+  const loaded = read.status === "loaded" ? wordedToolActionReview(read.review, t) : undefined;
   // An app action's question keeps its Allow / Cancel answers.
   const review = loaded
     ? answer

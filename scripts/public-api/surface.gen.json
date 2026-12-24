@@ -46065,6 +46065,12 @@
       "verifyToolRequest": "value",
       "VerifyToolRequestOptions": "type"
     },
+    "@opengeni/sdk/tool-review-reach": {
+      "approvableUnseen": "value",
+      "toolReviewReach": "value",
+      "ToolReviewReach": "type",
+      "ToolReviewReachFact": "type"
+    },
     "@opengeni/sdk/usage-allowances": {
       "AllowanceExhaustedRefusal": "type",
       "clearWorkspaceAllowance": "value",
@@ -47132,7 +47138,11 @@
       "approvalToolName": "value",
       "approveAllOffered": "value",
       "bulkApprovalDecisions": "value",
+      "followApprovalReview": "value",
       "formatApprovalToolName": "value",
+      "inboxApprovalState": "value",
+      "InboxApprovalState": "type",
+      "isTargetFact": "value",
       "pendingApprovalReview": "value",
       "REVIEW_CLAMP_LINES": "value",
       "reviewConsequenceIcon": "value",
@@ -47142,10 +47152,12 @@
       "reviewSampleIcon": "value",
       "ReviewSampleIcon": "type",
       "reviewUndecidable": "value",
+      "shortRecipients": "value",
       "splitRecipients": "value",
       "unchangedApproval": "value",
       "VISIBLE_REVIEW_FIELDS": "value",
-      "VISIBLE_REVIEW_SAMPLES": "value"
+      "VISIBLE_REVIEW_SAMPLES": "value",
+      "wordedToolActionReview": "value"
     },
     "@opengeni/react/artifacts": {
       "ArtifactBadge": "value",
