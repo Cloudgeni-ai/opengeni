@@ -166,7 +166,8 @@ export async function lockWorkspaceInferenceControl(
 ): Promise<WorkspaceControlRow> {
   // Some admission commands acquire control before the session writer helper.
   // Keep the Site conversation -> control -> session order on those paths too.
-  await lockSiteRuntimeAdmission(db, workspaceId);
+  // A projection takes no lock, so it has no order to keep.
+  if (mode !== "none") await lockSiteRuntimeAdmission(db, workspaceId);
   const budget = lockBudgetFor(options);
   if (!budget && mode !== "none") return await sendWorkspaceControlLock(db, workspaceId, mode);
   // A budgeted lock sets lock_timeout per step and stays sequential.

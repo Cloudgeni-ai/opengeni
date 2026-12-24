@@ -112,10 +112,13 @@ test("complete workspace reads use one scope and restore a nested caller on succ
     await traced`select 1`;
     statements.length = 0;
     expect(await getWorkspace(db, workspace.id)).toMatchObject({ id: workspace.id });
+    // The answer does not wait for the COMMIT.
+    while (!statements.includes("commit")) await Bun.sleep(1);
     const readStatements = [...statements];
     expect(readStatements.filter((query) => query === "begin")).toHaveLength(1);
     expect(readStatements.filter((query) => query === "commit")).toHaveLength(1);
-    expect(readStatements).toHaveLength(6);
+    // One more than with a pool from createDb, whose BEGIN itself says "read only".
+    expect(readStatements).toHaveLength(7);
     expect(readStatements.filter((query) => query.includes("get_workspace_kind"))).toHaveLength(1);
 
     await withRlsContext(

@@ -293,6 +293,18 @@ describe("session admin access", () => {
       await resolveSessionAdminAuthority(db, { ...key, sessionId: ownersSession }),
     ).not.toBeNull();
 
+    // While it is off, a grant that is still there doesn't count.
+    const allow = async (allowed: boolean) =>
+      await shared!.admin`
+        update organization_agent_admin_access set session_admin_access_allowed = ${allowed}
+        where account_id = ${org.accountId}`;
+    await allow(false);
+    expect(await resolveSessionAdminAuthority(db, { ...key, sessionId: ownersSession })).toBeNull();
+    await allow(true);
+    expect(
+      await resolveSessionAdminAuthority(db, { ...key, sessionId: ownersSession }),
+    ).not.toBeNull();
+
     // Turning it off removes every grant; turning it on again restores none.
     await setOrganizationAgentAdminAccess(db, {
       organizationId: org.accountId,

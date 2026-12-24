@@ -5,6 +5,7 @@ import {
   WorkspaceNotFoundError,
   rawRows,
   setSubjectRlsContext,
+  readInWorkspace,
   withRlsContext,
   withWorkspaceRls,
 } from "../database";
@@ -102,7 +103,7 @@ export async function getEnrollment(
   }
   const workspaceId = access;
   try {
-    return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    return await readInWorkspace(db, workspaceId, async (scopedDb) => {
       const [row] = await scopedDb
         .select()
         .from(schema.enrollments)
@@ -160,7 +161,7 @@ export async function getLiveEnrollmentConnection(
     });
   }
   const workspaceId = access;
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select()
       .from(schema.enrollments)
@@ -592,7 +593,7 @@ export async function listEnrollments(
     });
   }
   const workspaceId = access;
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     // Machines only: a compute sandbox's enrollment is never a machine.
     const where = and(
       eq(schema.enrollments.workspaceId, workspaceId),

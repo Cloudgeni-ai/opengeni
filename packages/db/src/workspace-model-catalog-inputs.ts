@@ -1,6 +1,6 @@
 import {
   rlsContextForWorkspace,
-  withRlsContext,
+  readInRlsContext,
   WorkspaceNotFoundError,
   type Database,
 } from "./database";
@@ -29,7 +29,7 @@ export async function loadWorkspaceModelCatalogInputs(
     organizationProviderKinds: readonly OrganizationModelCatalogProviderKind[];
   },
 ) {
-  return await withRlsContext(db, input, async (scopedDb) => {
+  return await readInRlsContext(db, input, async (scopedDb) => {
     // The former connection reader resolved its account from the workspace.
     // Retain that existence check under the shared fence; an explicit account
     // alone must not turn a deleted workspace into an empty catalog. Refuse
@@ -38,24 +38,22 @@ export async function loadWorkspaceModelCatalogInputs(
     if (actualScope.accountId !== input.accountId) {
       throw new WorkspaceNotFoundError(input.workspaceId);
     }
-    const workspaceConnections = await listConnectionsMetadataInScope(
-      scopedDb,
-      input.workspaceId,
-      null,
-    );
-    const workspaceCustomModels = await listWorkspaceProviderCustomModelsByKindInScope(
-      scopedDb,
-      input,
-    );
-    const organizationProviders = await getOrganizationModelProviderCatalogInScope(scopedDb, {
-      ...input,
-      providerKinds: input.organizationProviderKinds,
-    });
-    // The organization's own OpenAI-compatible endpoints, without their keys.
-    const organizationCompatibleEndpoints = await listOrganizationCompatibleEndpointsInScope(
-      scopedDb,
-      { accountId: input.accountId },
-    );
+    // Independent of each other, so they are asked together.
+    const [
+      workspaceConnections,
+      workspaceCustomModels,
+      organizationProviders,
+      organizationCompatibleEndpoints,
+    ] = await Promise.all([
+      listConnectionsMetadataInScope(scopedDb, input.workspaceId, null),
+      listWorkspaceProviderCustomModelsByKindInScope(scopedDb, input),
+      getOrganizationModelProviderCatalogInScope(scopedDb, {
+        ...input,
+        providerKinds: input.organizationProviderKinds,
+      }),
+      // The organization's own OpenAI-compatible endpoints, without their keys.
+      listOrganizationCompatibleEndpointsInScope(scopedDb, { accountId: input.accountId }),
+    ]);
     return {
       workspaceConnections,
       workspaceCustomModels,

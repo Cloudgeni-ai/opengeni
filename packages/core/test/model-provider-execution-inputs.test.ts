@@ -436,7 +436,8 @@ test("the provider reads share their round trips on the one connection", async (
   // Warm the pool and prepared statements, then count the reads at a fixed
   // one-way delay. One at a time, every read waits a full delay of its own;
   // pipelined, the independent reads wait for one delay together.
-  await loadModelProviderExecutionInputs(proxied.db, input);
+  // Both connections: the first read's COMMIT may still be under way.
+  await Promise.all([1, 2].map(() => loadModelProviderExecutionInputs(proxied.db, input)));
   const delayMs = 50;
   proxy.setDelayMs(delayMs);
   proxy.reset();

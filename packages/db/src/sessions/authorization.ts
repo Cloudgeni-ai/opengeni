@@ -337,41 +337,44 @@ export async function getSessionAuthorizationFactsBatch(
   const requestedSessionIds = [...new Set(input.sessionIds)];
   const callerSessionId = input.caller?.sessionId ?? null;
   const attemptId = input.caller?.attemptId ?? null;
-  return await withSessionReadRls(db, { workspaceId: input.workspaceId }, async (scopedDb) => {
-    const rows = await rawRows<{
-      requested_session_index: number | string;
-      target_id: string | null;
-      target_account_id: string | null;
-      target_root_session_id: string | null;
-      target_visibility: string | null;
-      target_authority_epoch: number | null;
-      target_owner_subject_id: string | null;
-      target_site_id: string | null;
-      target_site_access_root_id: string | null;
-      target_site_viewer_principal: string | null;
-      target_site_owner_subject_id: string | null;
-      target_agent_access: string | null;
-      target_scope_subject_id: string | null;
-      target_memory_scope: string | null;
-      slack_owning_subject_id: string | null;
-      slack_visibility: SlackInteraction["visibility"] | null;
-      caller_account_id: string | null;
-      caller_root_session_id: string | null;
-      caller_parent_session_id: string | null;
-      caller_agent_access: string | null;
-      caller_scope_subject_id: string | null;
-      turn_id: string | null;
-      turn_account_id: string | null;
-      turn_execution_generation: number | null;
-      turn_initiator_kind: string | null;
-      turn_initiator_subject_id: string | null;
-      turn_initiator_context: TurnInitiatorContext | null;
-      turn_initiating_human_subject_id: string | null;
-      turn_private_subject: string | null;
-      turn_link_snapshot: unknown;
-    }>(
-      scopedDb,
-      sql`
+  return await withSessionReadRls(
+    db,
+    { workspaceId: input.workspaceId, sharedRead: true },
+    async (scopedDb) => {
+      const rows = await rawRows<{
+        requested_session_index: number | string;
+        target_id: string | null;
+        target_account_id: string | null;
+        target_root_session_id: string | null;
+        target_visibility: string | null;
+        target_authority_epoch: number | null;
+        target_owner_subject_id: string | null;
+        target_site_id: string | null;
+        target_site_access_root_id: string | null;
+        target_site_viewer_principal: string | null;
+        target_site_owner_subject_id: string | null;
+        target_agent_access: string | null;
+        target_scope_subject_id: string | null;
+        target_memory_scope: string | null;
+        slack_owning_subject_id: string | null;
+        slack_visibility: SlackInteraction["visibility"] | null;
+        caller_account_id: string | null;
+        caller_root_session_id: string | null;
+        caller_parent_session_id: string | null;
+        caller_agent_access: string | null;
+        caller_scope_subject_id: string | null;
+        turn_id: string | null;
+        turn_account_id: string | null;
+        turn_execution_generation: number | null;
+        turn_initiator_kind: string | null;
+        turn_initiator_subject_id: string | null;
+        turn_initiator_context: TurnInitiatorContext | null;
+        turn_initiating_human_subject_id: string | null;
+        turn_private_subject: string | null;
+        turn_link_snapshot: unknown;
+      }>(
+        scopedDb,
+        sql`
         select
           anchor.ordinality as requested_session_index,
           target.id as target_id,
@@ -447,90 +450,91 @@ export async function getSessionAuthorizationFactsBatch(
           and link.workspace_id = turn.workspace_id
           and link.turn_id = turn.id
       `,
-    );
-    const results = new Map<string, SessionAuthorizationFacts>();
-    const privateSubject = privateSubjectFromRow(
-      rows.find((row) => Number(row.requested_session_index) === 1)?.turn_private_subject,
-    );
-    // Linked-identity checks may create savepoints on this same scoped handle.
-    // Never overlap them, and keep each check live rather than caching it.
-    for (const row of rows) {
-      const requestedSessionId = requestedSessionIds[Number(row.requested_session_index) - 1]!;
-      const target: SessionAuthorizationFacts["target"] =
-        row?.target_id && row.target_account_id && row.target_root_session_id
-          ? {
-              sessionId: row.target_id,
-              accountId: row.target_account_id,
-              authorityEpoch: Number(row.target_authority_epoch),
-              rootSessionId: row.target_root_session_id,
-              visibility: row.target_visibility as SessionAuthorityProjection["visibility"],
-              ownerSubjectId: row.target_owner_subject_id ?? null,
-              siteId: row.target_site_id ?? null,
-              siteAccessRootId: row.target_site_access_root_id ?? null,
-              siteViewerPrincipal: row.target_site_viewer_principal ?? null,
-              siteOwnerSubjectId: row.target_site_owner_subject_id ?? null,
-              agentAccess: sessionAgentAccessFromRow({
-                agentAccess: row.target_agent_access ?? "",
-              }),
-              scopeSubjectId: sessionEndUserFromRow({
-                scopeSubjectId: row.target_scope_subject_id,
-              }),
-              memoryScope: sessionMemoryScopeFromRow({
-                memoryScope: row.target_memory_scope ?? "",
-              }),
-              slackAccess:
-                row.slack_owning_subject_id && row.slack_visibility
-                  ? {
-                      owningSubjectId: row.slack_owning_subject_id,
-                      visibility: row.slack_visibility,
-                    }
-                  : null,
-            }
-          : null;
-      if (!input.caller) {
-        results.set(requestedSessionId, { target, caller: null });
-        continue;
-      }
-      const session: SessionAuthorizationCallerFacts["session"] =
-        row?.caller_account_id && row.caller_root_session_id
-          ? {
-              accountId: row.caller_account_id,
-              rootSessionId: row.caller_root_session_id,
-              parentSessionId: row.caller_parent_session_id ?? null,
-              agentAccess: sessionAgentAccessFromRow({
-                agentAccess: row.caller_agent_access ?? "",
-              }),
-              scopeSubjectId: sessionEndUserFromRow({
-                scopeSubjectId: row.caller_scope_subject_id,
-              }),
-            }
-          : null;
-      let turn: SessionAuthorizationCallerFacts["turn"] = null;
-      if (
-        row?.turn_id &&
-        row.turn_execution_generation !== null &&
-        row.turn_initiator_kind !== null &&
-        row.turn_initiator_subject_id !== null &&
-        // A linked external turn keeps its authority only while the link is live.
-        (row.turn_link_snapshot === null ||
-          (await externalLinkWorkSnapshotIsLive(scopedDb, row.turn_link_snapshot)))
-      ) {
-        const initiatorContext = row.turn_initiator_context ?? {};
-        turn = {
-          id: row.turn_id,
-          executionGeneration: Number(row.turn_execution_generation),
-          initiator: initiatorFromStorage(
-            row.turn_initiator_kind,
-            row.turn_initiator_subject_id,
+      );
+      const results = new Map<string, SessionAuthorizationFacts>();
+      const privateSubject = privateSubjectFromRow(
+        rows.find((row) => Number(row.requested_session_index) === 1)?.turn_private_subject,
+      );
+      // Linked-identity checks may create savepoints on this same scoped handle.
+      // Never overlap them, and keep each check live rather than caching it.
+      for (const row of rows) {
+        const requestedSessionId = requestedSessionIds[Number(row.requested_session_index) - 1]!;
+        const target: SessionAuthorizationFacts["target"] =
+          row?.target_id && row.target_account_id && row.target_root_session_id
+            ? {
+                sessionId: row.target_id,
+                accountId: row.target_account_id,
+                authorityEpoch: Number(row.target_authority_epoch),
+                rootSessionId: row.target_root_session_id,
+                visibility: row.target_visibility as SessionAuthorityProjection["visibility"],
+                ownerSubjectId: row.target_owner_subject_id ?? null,
+                siteId: row.target_site_id ?? null,
+                siteAccessRootId: row.target_site_access_root_id ?? null,
+                siteViewerPrincipal: row.target_site_viewer_principal ?? null,
+                siteOwnerSubjectId: row.target_site_owner_subject_id ?? null,
+                agentAccess: sessionAgentAccessFromRow({
+                  agentAccess: row.target_agent_access ?? "",
+                }),
+                scopeSubjectId: sessionEndUserFromRow({
+                  scopeSubjectId: row.target_scope_subject_id,
+                }),
+                memoryScope: sessionMemoryScopeFromRow({
+                  memoryScope: row.target_memory_scope ?? "",
+                }),
+                slackAccess:
+                  row.slack_owning_subject_id && row.slack_visibility
+                    ? {
+                        owningSubjectId: row.slack_owning_subject_id,
+                        visibility: row.slack_visibility,
+                      }
+                    : null,
+              }
+            : null;
+        if (!input.caller) {
+          results.set(requestedSessionId, { target, caller: null });
+          continue;
+        }
+        const session: SessionAuthorizationCallerFacts["session"] =
+          row?.caller_account_id && row.caller_root_session_id
+            ? {
+                accountId: row.caller_account_id,
+                rootSessionId: row.caller_root_session_id,
+                parentSessionId: row.caller_parent_session_id ?? null,
+                agentAccess: sessionAgentAccessFromRow({
+                  agentAccess: row.caller_agent_access ?? "",
+                }),
+                scopeSubjectId: sessionEndUserFromRow({
+                  scopeSubjectId: row.caller_scope_subject_id,
+                }),
+              }
+            : null;
+        let turn: SessionAuthorizationCallerFacts["turn"] = null;
+        if (
+          row?.turn_id &&
+          row.turn_execution_generation !== null &&
+          row.turn_initiator_kind !== null &&
+          row.turn_initiator_subject_id !== null &&
+          // A linked external turn keeps its authority only while the link is live.
+          (row.turn_link_snapshot === null ||
+            (await externalLinkWorkSnapshotIsLive(scopedDb, row.turn_link_snapshot)))
+        ) {
+          const initiatorContext = row.turn_initiator_context ?? {};
+          turn = {
+            id: row.turn_id,
+            executionGeneration: Number(row.turn_execution_generation),
+            initiator: initiatorFromStorage(
+              row.turn_initiator_kind,
+              row.turn_initiator_subject_id,
+              initiatorContext,
+            ),
             initiatorContext,
-          ),
-          initiatorContext,
-          initiatingHumanSubjectId: row.turn_initiating_human_subject_id ?? null,
-          privateSubject,
-        };
+            initiatingHumanSubjectId: row.turn_initiating_human_subject_id ?? null,
+            privateSubject,
+          };
+        }
+        results.set(requestedSessionId, { target, caller: { session, turn } });
       }
-      results.set(requestedSessionId, { target, caller: { session, turn } });
-    }
-    return results;
-  });
+      return results;
+    },
+  );
 }

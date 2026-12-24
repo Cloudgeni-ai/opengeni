@@ -3,7 +3,7 @@ import { assertOrganizationAdministrationAuthority } from "./organization-admini
 import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 
 import { nestedPostgresSqlState } from "./persistence-errors";
-import { type Database, setSubjectRlsContext, withRlsContext } from "./database";
+import { type Database, readInRlsContext, setSubjectRlsContext, withRlsContext } from "./database";
 import * as schema from "./schema";
 import { subjectHasLiveWorkspaceAuthorityInScope } from "./workspace-authority";
 
@@ -335,13 +335,12 @@ export async function resolveSessionAdminAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
 ): Promise<{ subjectId: string; grantedAt: string; expiresAt: string | null } | null> {
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: null },
-    async (scopedDb) => {
-      const allowance = await readAllowance(scopedDb, input.accountId);
-      if (!allowance.sessionAdminAccessAllowed) return null;
-      const [row] = await scopedDb
+  const scope = { accountId: input.accountId, workspaceId: null };
+  const grant = await readInRlsContext(db, scope, async (scopedDb) => {
+    // Independent, so they are asked together.
+    const [allowance, [row]] = await Promise.all([
+      readAllowance(scopedDb, input.accountId),
+      scopedDb
         .select()
         .from(schema.sessionAdminAccess)
         .where(
@@ -351,24 +350,26 @@ export async function resolveSessionAdminAuthority(
             grantNotExpired,
           ),
         )
-        .limit(1);
-      if (!row) return null;
-      if (
-        !(await canActInWorkspace(scopedDb, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          subjectId: row.grantedBySubjectId,
-        }))
-      ) {
-        return null;
-      }
-      return {
-        subjectId: row.grantedBySubjectId,
-        grantedAt: row.grantedAt.toISOString(),
-        expiresAt: row.expiresAt?.toISOString() ?? null,
-      };
-    },
+        .limit(1),
+    ]);
+    return allowance.sessionAdminAccessAllowed ? row : undefined;
+  });
+  if (!grant) return null;
+  // Asked last, as someone else: whether the person still belongs there.
+  const holds = await withRlsContext(db, scope, (scopedDb) =>
+    canActInWorkspace(scopedDb, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      subjectId: grant.grantedBySubjectId,
+    }),
   );
+  return holds
+    ? {
+        subjectId: grant.grantedBySubjectId,
+        grantedAt: grant.grantedAt.toISOString(),
+        expiresAt: grant.expiresAt?.toISOString() ?? null,
+      }
+    : null;
 }
 
 /**
@@ -544,7 +545,7 @@ export async function sessionToolFacts(
   workspaceSettings: unknown;
   agentSetup: { agentSetup: unknown } | null;
 }> {
-  return await withRlsContext(
+  return await readInRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => {

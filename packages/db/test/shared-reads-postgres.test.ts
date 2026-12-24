@@ -13,6 +13,8 @@ import {
 } from "../src/database";
 import { withSharedReads } from "../src/database/shared-reads";
 import { bootstrapWorkspace } from "../src/index";
+import { withOrgAgentsVisible } from "../src/organization-agent-runtime";
+import * as schema from "../src/schema";
 
 // Reads marked `sharedRead` use one read-only transaction inside
 // `withSharedReads`. Each must get exactly what its own transaction gave it:
@@ -138,16 +140,23 @@ describe("shared reads", () => {
     );
     expect(transactions([plain, kept])).toBe(1);
     expect(kept.mode).toBe("auto");
+    // Also when it is the one that opens their transaction.
+    const [first, second] = await withSharedReads(() =>
+      Promise.all([planned(), read(tenantA.workspaceId)]),
+    );
+    expect(transactions([first, second])).toBe(1);
+    expect(first.mode).toBe("auto");
     expect((await planned()).mode).toBe("force_generic_plan");
   });
 
-  test("nothing changes for a read outside withSharedReads or without the mark", async () => {
+  test("a read outside withSharedReads or without the mark shares with no other", async () => {
     const outside = await Promise.all([read(tenantA.workspaceId), read(tenantA.workspaceId)]);
     const unmarked = await withSharedReads(() =>
       Promise.all([1, 2].map(() => withWorkspaceRls(db, tenantA.workspaceId, (tx) => look(tx)))),
     );
     expect(transactions([...outside, ...unmarked])).toBe(4);
-    for (const each of [...outside, ...unmarked]) expect(each.readOnly).toBe("off");
+    for (const each of outside) expect(each).toMatchObject({ readOnly: "on", notes: 1 });
+    for (const each of unmarked) expect(each).toMatchObject({ readOnly: "off", notes: 1 });
   });
 
   test("a read that names its workspace's account shares with one that does not; another account's does not", async () => {
@@ -244,6 +253,76 @@ describe("shared reads", () => {
     expect(String((broken as PromiseRejectedResult).reason.cause)).toContain("division by zero");
   });
 
+  test("another read's database error leaves no gap in a read that catches errors", async () => {
+    // Drizzle reads the rows of a built query in another way than those of raw SQL.
+    const lookups: Record<string, (scoped: Database) => Promise<unknown[]>> = {
+      raw: (scoped) => rawRows(scoped, sql`select note from shared_read_probe`),
+      built: async (scoped) =>
+        await scoped.select({ id: schema.workspaces.id }).from(schema.workspaces).limit(1),
+    };
+    const answers: Record<string, (rows: Promise<unknown[]>) => Promise<unknown>> = {
+      "goes on without it": async (rows) => (await rows.catch(() => [])).length,
+      "throws an error of its own": async (rows) => {
+        const found = await rows.catch(() => {
+          throw new Error("no notes");
+        });
+        return found.length;
+      },
+    };
+    const cases = Object.entries(answers).flatMap(([name, answer]) =>
+      Object.entries(lookups).flatMap(([kind, lookUp]) =>
+        // The failure comes before the read's first statement, or before its second.
+        [0, 1].map((answered) => ({ name, answer, kind, lookUp, answered })),
+      ),
+    );
+    for (const { name, answer, kind, lookUp, answered } of cases) {
+      const [reader, broken] = await withSharedReads(async () => {
+        const failed = Promise.withResolvers<void>();
+        const reading = withWorkspaceRls(
+          db,
+          tenantA.workspaceId,
+          async (scoped) => {
+            for (let done = 0; done < answered; done += 1) await lookUp(scoped);
+            await failed.promise;
+            return await answer(lookUp(scoped));
+          },
+          SHARED,
+        );
+        const breaking = read(tenantA.workspaceId, sql`select 1 / 0`).finally(failed.resolve);
+        return await Promise.allSettled([reading, breaking]);
+      });
+      expect([name, kind, answered, reader]).toEqual([
+        name,
+        kind,
+        answered,
+        { status: "fulfilled", value: 1 },
+      ]);
+      expect(broken.status).toBe("rejected");
+    }
+  });
+
+  test("a read that catches its own error answers as it does alone", async () => {
+    const reading = () =>
+      withWorkspaceRls(
+        db,
+        tenantA.workspaceId,
+        async (scoped) => {
+          const before = await look(scoped);
+          await scoped.execute(sql`select 1 / 0`).catch(() => undefined);
+          return before.notes;
+        },
+        SHARED,
+      );
+    // A failed statement fails its whole transaction, caught or not.
+    const [alone] = await Promise.allSettled([reading()]);
+    const [beside, other] = await withSharedReads(() =>
+      Promise.allSettled([reading(), read(tenantA.workspaceId)]),
+    );
+    expect(alone.status).toBe("rejected");
+    expect(beside).toEqual(alone);
+    expect(other).toMatchObject({ status: "fulfilled", value: { notes: 1 } });
+  });
+
   test("an application error passes unchanged, runs once and leaves the others alone", async () => {
     const mine = new Error("not a database error");
     let runs = 0;
@@ -284,11 +363,78 @@ describe("shared reads", () => {
       const nested = await withWorkspaceRls(
         db,
         tenantA.workspaceId,
-        (tx) => withWorkspaceRls(tx, tenantA.workspaceId, (inner) => look(inner)),
+        (tx) => tx.transaction((inner) => look(inner as unknown as Database)),
         SHARED,
       );
       expect(nested).toMatchObject({ readOnly: "off", notes: 2 });
     });
+  });
+
+  test("a read that changes its transaction gets one of its own, also when it catches the refusal", async () => {
+    const setting = "opengeni.org_agents_v1";
+    const changes: Record<string, (scoped: Database) => Promise<unknown>> = {
+      setting: (scoped) => scoped.execute(sql`select set_config(${setting}, '1', true)`),
+      "setting, in SQL": (scoped) => scoped.execute(sql`set local opengeni.org_agents_v1 = '1'`),
+      lock: (scoped) => scoped.execute(sql`select pg_advisory_xact_lock(4711)`),
+      savepoint: (scoped) => scoped.transaction(async () => undefined),
+      // What a read of a chat that runs an organization agent does.
+      "organization agents": (scoped) => withOrgAgentsVisible(scoped, async () => undefined),
+    };
+    const state = async (scoped: Database) => {
+      const [row] = await rawRows<{ transaction: string; readOnly: string; value: string }>(
+        scoped,
+        sql`select pg_backend_pid() || '/' || transaction_timestamp()::text as transaction,
+          current_setting('transaction_read_only') as "readOnly",
+          coalesce(current_setting(${setting}, true), '') || '/' || (
+            select count(*) from pg_locks
+            where locktype = 'advisory' and objid = 4711 and pid = pg_backend_pid()) as value`,
+      );
+      return row!;
+    };
+    const watch = async (scoped: Database) => {
+      const seen = [];
+      for (let round = 0; round < 8; round += 1) seen.push(await state(scoped));
+      return seen;
+    };
+    for (const [name, change] of Object.entries(changes)) {
+      for (const catches of [false, true]) {
+        // It opens the transaction, or joins one that is open already.
+        for (const joins of [false, true]) {
+          let runs = 0;
+          const changing = async (scoped: Database) => {
+            runs += 1;
+            await (catches ? change(scoped).catch(() => undefined) : change(scoped));
+            return await state(scoped);
+          };
+          const [changed, watched] = await withSharedReads(async () => {
+            const opened = Promise.withResolvers<void>();
+            const watching = withWorkspaceRls(
+              db,
+              tenantA.workspaceId,
+              async (scoped) => {
+                await state(scoped);
+                opened.resolve();
+                return await watch(scoped);
+              },
+              SHARED,
+            );
+            if (joins) await opened.promise;
+            return await Promise.all([
+              withWorkspaceRls(db, tenantA.workspaceId, changing, SHARED),
+              watching,
+            ]);
+          });
+          const label = `${name}, ${catches ? "caught" : "not caught"}, ${joins ? "joins" : "opens"}`;
+          expect([label, runs, changed.readOnly]).toEqual([label, 2, "off"]);
+          expect([label, ...new Set(watched.map(({ value }) => value))]).toEqual([label, "/0"]);
+          expect([label, new Set(watched.map(({ transaction }) => transaction)).size]).toEqual([
+            label,
+            1,
+          ]);
+          expect(watched[0]!.transaction).not.toBe(changed.transaction);
+        }
+      }
+    }
   });
 
   test("a lost connection costs its reads one more try", async () => {

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { Permission } from "@opengeni/contracts";
@@ -2371,6 +2372,8 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     const racedSave = async (putBody: Record<string, unknown>) => {
       const racedChat = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
       const racedPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${racedChat}/agent-setup`;
+      let transactions = 0;
+      const outside = AsyncLocalStorage.snapshot();
       let interleave: (() => Promise<void>) | null = async () => {
         const put = await call(alice, "PUT", racedPath, { expectedRevision: 0, ...putBody });
         expect(put.status, JSON.stringify(put.json)).toBe(200);
@@ -2382,13 +2385,15 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
             const value = Reflect.get(target, property, receiver);
             if (property !== "transaction" || typeof value !== "function") return value;
             return async (...args: unknown[]) => {
-              const result = await value.apply(target, args);
-              // Right after the tool's first read of the setup.
-              if (!result || typeof result !== "object" || !("agentSetup" in result)) return result;
-              const run = interleave;
-              interleave = null;
-              if (run) await run();
-              return result;
+              transactions += 1;
+              // The tool's access is checked, it has read the setup, and now asks
+              // whether the agent exists.
+              if (transactions === 3) {
+                const run = interleave;
+                interleave = null;
+                if (run) await outside(run);
+              }
+              return await value.apply(target, args);
             };
           },
         }),

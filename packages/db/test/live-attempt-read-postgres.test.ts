@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
+import { startPgWireProxy, type PgWireProxy } from "@opengeni/testing/pg-wire-proxy";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { ExternalLinkWorkSnapshot } from "@opengeni/contracts/external-identities";
 import {
@@ -12,7 +11,6 @@ import {
   createDb,
   createSession,
   createWorkspace,
-  type Database,
   ensureExternalIdentity,
   getActiveSessionTurnForExecution,
   getSessionTurnForAttempt,
@@ -21,7 +19,6 @@ import {
   revokeExternalIdentityLink,
   withWorkspaceRls,
 } from "../src";
-import * as schema from "../src/schema";
 import { assertAgentCommandAuthorityInTransaction } from "../src/session-control/agent-authority";
 
 // A running turn is checked before nearly every tool call and MCP request, so
@@ -29,26 +26,21 @@ import { assertAgentCommandAuthorityInTransaction } from "../src/session-control
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
-let traced: ReturnType<typeof postgres>;
-const statements: string[] = [];
+let proxy: PgWireProxy;
+let traced: ReturnType<typeof createDb>;
 
 beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("live-attempt-read");
   if (!acquired) throw new Error("These tests require PostgreSQL");
   shared = acquired;
   client = createDb(shared.appUrl);
-  traced = postgres(shared.appUrl, {
-    max: 1,
-    prepare: false,
-    debug: (_connection, query) => {
-      statements.push(query.trim().split(/\s+/).slice(0, 2).join(" ").toLowerCase());
-    },
-  });
-  await traced`select 1`;
+  proxy = await startPgWireProxy(shared.appUrl, { trace: true });
+  traced = createDb(proxy.url, { max: 1 });
 }, 180_000);
 
 afterAll(async () => {
-  await traced?.end();
+  await traced?.close();
+  await proxy?.close();
   await client?.close();
   await shared?.release();
 }, 60_000);
@@ -95,15 +87,28 @@ test("a running attempt and its external link are read in one statement", async 
   });
   if (claimed.action !== "claimed") throw new Error("the attempt was not claimed");
 
-  const db = drizzle(traced, { schema }) as unknown as Database;
-  const oneRead = ["begin", "with parent", 'select "session_turns"."id",', "commit"];
+  const { db } = traced;
+  const oneRead = ["begin read", "with parent", 'select "session_turns"."id",', "commit"];
+  // What a read sends, with its COMMIT, which the answer doesn't wait for.
+  const sentBy = async (read: () => Promise<unknown>) => {
+    proxy.reset();
+    await read();
+    const sent = () =>
+      proxy
+        .statements()
+        .map((text) => text.trim().split(/\s+/).slice(0, 2).join(" ").toLowerCase());
+    for (let wait = 0; sent().at(-1) !== "commit" && wait < 400; wait += 1) await Bun.sleep(5);
+    return sent();
+  };
+  // The first use of a connection also sends what the driver asks for itself.
+  await sentBy(() => getActiveSessionTurnForExecution(db, workspaceId, crypto.randomUUID()));
   for (const read of [
     () => getSessionTurnForAttempt(db, workspaceId, session.id, attemptId),
     () => getActiveSessionTurnForExecution(db, workspaceId, session.id),
   ]) {
-    statements.length = 0;
-    expect((await read())?.id).toBe(claimed.turn.id);
-    expect(statements).toEqual(oneRead);
+    expect(await sentBy(async () => expect((await read())?.id).toBe(claimed.turn.id))).toEqual(
+      oneRead,
+    );
   }
   expect(
     await getSessionTurnForAttempt(db, workspaceId, session.id, crypto.randomUUID()),
