@@ -125,6 +125,14 @@ export type SessionConversationLabels = {
   sitePreviewUnavailable: string;
 };
 
+/** The cards a host draws, or sets up, inside messages. */
+type HostCards = Pick<SessionConversationProps, "timelineProps" | "computerConnection">;
+
+const NO_HOST_CARDS: HostCards = {};
+
+/** One object for every render, so an unchanged chat's messages are not redrawn. */
+const TURN_SUMMARY = { rolling: true };
+
 const DEFAULT_CONVERSATION_LABELS = (t: OpenGeniText): SessionConversationLabels => ({
   retry: t("sessionConversation.retry"),
   tryAgain: t("sessionConversation.tryAgain"),
@@ -427,7 +435,9 @@ function RetryingConversation(props: Omit<SessionConversationProps, "baseUrl">) 
 
 function Conversation(props: SessionConversationProps & { onRetry: () => void }) {
   const conversation = useSessionConversation(props.sessionId, props);
-  return <ConversationView {...props} conversation={conversation} />;
+  // The same object while only the conversation changes, a new one each time the
+  // host renders.
+  return <ConversationView {...props} conversation={conversation} hostRender={props} />;
 }
 
 /** Stock view for a controller mounted in a stable host. No second event feed or draft. */
@@ -437,7 +447,12 @@ export function SessionConversationView(props: SessionConversationViewProps) {
     props.conversation.sessionId,
   );
   return (
-    <ConversationView key={identity} {...props} onRetry={() => void props.conversation.retry()} />
+    <ConversationView
+      key={identity}
+      {...props}
+      onRetry={() => void props.conversation.retry()}
+      hostRender={props}
+    />
   );
 }
 
@@ -477,7 +492,12 @@ function ConversationView({
   humanInputProps,
   approvalProps,
   onRetry,
-}: SessionConversationViewProps & { onRetry: () => void }) {
+  hostRender,
+}: SessionConversationViewProps & {
+  onRetry: () => void;
+  /** What the host passed, as one object per render of the host. */
+  hostRender: HostCards;
+}) {
   const t = useOpenGeniText();
   const signals = resolveAgentSignals(agentSignals);
   const hostChrome = withoutHiddenSignals(chromeProps, signals);
@@ -642,48 +662,90 @@ function ConversationView({
     context.workspaceId,
     showsCapabilityRequest && config.chatConnections && !importedArchive,
   );
-  const renderStockAuthNeeded = (item: AuthNeededItem) => {
-    if (!sessionId || importedArchive) return undefined;
-    // A request asked again further down shows as one line here.
-    if (item.askedAgainLater && item.capability) return <AuthNeededRow item={item} />;
-    const decision = inChatConnectDecision(item, connectSupport, config.chatConnections);
-    if (decision.kind === "unavailable") return <AuthNeededRow item={item} setupUnavailable />;
-    if (decision.kind === "integration") {
+  // Every message's row holds this, so it changes only with what it reads; a
+  // new function on each render would redraw the whole conversation.
+  // What a host draws in a row may read the host's own changing data through an
+  // unchanged function, so those rows are drawn again whenever the host renders.
+  // Add here anything new that lets a host draw, link or name things in a row.
+  const hostDrawsInRows = Boolean(
+    renderMessageText ||
+    renderInteractiveBlock ||
+    renderAllowanceExhausted ||
+    timelineProps ||
+    toolRegistry ||
+    resolveLink ||
+    inheritedLinks ||
+    resolveSessionTitle ||
+    computerConnection,
+  );
+  const hostCards = hostDrawsInRows ? hostRender : NO_HOST_CARDS;
+  const { client: cardClient, workspaceId: cardWorkspaceId } = context;
+  const chatConnections = config.chatConnections;
+  const returnUrl = typeof window === "undefined" ? "" : window.location.href;
+  const renderAuthNeeded = useCallback(
+    (item: AuthNeededItem) => {
+      const hostCard = hostCards.timelineProps?.renderAuthNeeded?.(item);
+      if (hostCard !== undefined && hostCard !== null) return hostCard;
+      if (item.capability?.id === "api:connected-machine" && hostCards.computerConnection)
+        return (
+          <ThisComputerCard
+            {...hostCards.computerConnection}
+            rationale={item.capability.rationale}
+            stepKey={item.id}
+          />
+        );
+      if (!sessionId || importedArchive) return undefined;
+      // A request asked again further down shows as one line here.
+      if (item.askedAgainLater && item.capability) return <AuthNeededRow item={item} />;
+      const decision = inChatConnectDecision(item, connectSupport, chatConnections);
+      if (decision.kind === "unavailable") return <AuthNeededRow item={item} setupUnavailable />;
+      if (decision.kind === "integration") {
+        return (
+          <Suspense fallback={<AuthNeededRow item={item} />}>
+            <LazySessionIntegrationCapabilityCard
+              client={cardClient as unknown as SessionIntegrationCapabilityCardProps["client"]}
+              workspaceId={cardWorkspaceId}
+              sessionId={sessionId}
+              capabilityId={decision.capabilityId}
+              cardId={item.id}
+              name={decision.name}
+              rationale={item.capability?.rationale ?? ""}
+              returnUrl={returnUrl}
+            />
+          </Suspense>
+        );
+      }
+      if (decision.kind !== "card") return undefined;
       return (
         <Suspense fallback={<AuthNeededRow item={item} />}>
-          <LazySessionIntegrationCapabilityCard
-            client={context.client as unknown as SessionIntegrationCapabilityCardProps["client"]}
-            workspaceId={context.workspaceId}
+          <LazySessionMcpCapabilityCard
+            client={cardClient as unknown as SessionMcpCapabilityCardProps["client"]}
+            workspaceId={cardWorkspaceId}
             sessionId={sessionId}
-            capabilityId={decision.capabilityId}
+            capabilityId={decision.item.id}
+            name={decision.item.name}
+            personalOnly={decision.personalOnly}
+            reconnectConnectionId={capabilityReconnectConnectionId(item)}
             cardId={item.id}
-            name={decision.name}
             rationale={item.capability?.rationale ?? ""}
-            returnUrl={typeof window === "undefined" ? "" : window.location.href}
+            // OAuth returns to this exact host page; the card follows the
+            // attempt's durable state, so the page needs no return handler.
+            returnUrl={returnUrl}
           />
         </Suspense>
       );
-    }
-    if (decision.kind !== "card") return undefined;
-    return (
-      <Suspense fallback={<AuthNeededRow item={item} />}>
-        <LazySessionMcpCapabilityCard
-          client={context.client as unknown as SessionMcpCapabilityCardProps["client"]}
-          workspaceId={context.workspaceId}
-          sessionId={sessionId}
-          capabilityId={decision.item.id}
-          name={decision.item.name}
-          personalOnly={decision.personalOnly}
-          reconnectConnectionId={capabilityReconnectConnectionId(item)}
-          cardId={item.id}
-          rationale={item.capability?.rationale ?? ""}
-          // OAuth returns to this exact host page; the card follows the
-          // attempt's durable state, so the page needs no return handler.
-          returnUrl={typeof window === "undefined" ? "" : window.location.href}
-        />
-      </Suspense>
-    );
-  };
+    },
+    [
+      hostCards,
+      sessionId,
+      importedArchive,
+      connectSupport,
+      chatConnections,
+      cardClient,
+      cardWorkspaceId,
+      returnUrl,
+    ],
+  );
   const retryInPlace = () => void conversation.retry();
   const realtimeVoiceRequested = realtimeVoiceProp ?? config.realtimeVoiceOffered;
   const loadingOptions = useMemo(() => embeddedGenieLoading(t, genieLoading), [genieLoading, t]);
@@ -837,20 +899,9 @@ function ConversationView({
                   {...(resolveSessionTitle ? { resolveSessionTitle } : {})}
                   events={feed.events}
                   items={conversation.timeline}
-                  turnSummary={timelineProps?.turnSummary ?? { rolling: true }}
+                  turnSummary={timelineProps?.turnSummary ?? TURN_SUMMARY}
                   agentSignals={signals.turnDetail}
-                  renderAuthNeeded={(item) =>
-                    timelineProps?.renderAuthNeeded?.(item) ??
-                    (item.capability?.id === "api:connected-machine" && computerConnection ? (
-                      <ThisComputerCard
-                        {...computerConnection}
-                        rationale={item.capability.rationale}
-                        stepKey={item.id}
-                      />
-                    ) : (
-                      renderStockAuthNeeded(item)
-                    ))
-                  }
+                  renderAuthNeeded={renderAuthNeeded}
                   emptyState={timelineProps?.emptyState}
                   renderMessageSender={timelineProps?.renderMessageSender}
                   status={status}

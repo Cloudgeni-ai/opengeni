@@ -3,7 +3,7 @@ import {
   resolveDocumentIndexAuthority,
   rlsContextForWorkspace,
   withSessionRlsActorContext,
-  withWorkspaceUsageLock,
+  withWorkspaceRls,
 } from "@opengeni/db";
 import type { ControlActivityServices, IndexDocumentInput } from "./types";
 
@@ -28,8 +28,8 @@ export function createDocumentActivities(
       if (context.accountId !== input.accountId) {
         throw new Error("document account/workspace authority mismatch");
       }
-      return await withWorkspaceUsageLock(db, input.workspaceId, async (lockedDb) => {
-        const storedAuthority = await resolveDocumentIndexAuthority(lockedDb, input);
+      const authority = await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+        const storedAuthority = await resolveDocumentIndexAuthority(scopedDb, input);
         if (!storedAuthority) {
           throw new Error("document authority was not found before indexing");
         }
@@ -55,7 +55,7 @@ export function createDocumentActivities(
           throw new Error("document authority tuple is partial");
         }
         const claimedDocument = await getDocumentForIndexing(
-          lockedDb,
+          scopedDb,
           input.workspaceId,
           input.documentId,
         );
@@ -67,33 +67,35 @@ export function createDocumentActivities(
         ) {
           throw new Error("document authority changed before indexing");
         }
-        const document = await withSessionRlsActorContext(
-          {
-            subjectId: "service:document-preparation",
-            privateFileOwnerSubjectId:
-              storedAuthority.authorityKind === "personal"
-                ? storedAuthority.authoritySubjectId
-                : null,
-          },
-          () =>
-            indexDocumentNow(
-              lockedDb,
-              objectStorage,
-              input.workspaceId,
-              input.documentId,
-              documentServices,
-              { viewerSubjectId: storedAuthority.authoritySubjectId },
-            ),
-        );
-        if (
-          document.authorityKind !== storedAuthority.authorityKind ||
-          document.authorityWorkspaceId !== storedAuthority.authorityWorkspaceId ||
-          document.authoritySubjectId !== storedAuthority.authoritySubjectId
-        ) {
-          throw new Error("document authority changed before indexing");
-        }
-        return document;
+        return storedAuthority;
       });
+      // The download and the parse can take minutes: no transaction or lock is
+      // held across them. The preparation's own lease keeps a second run of the
+      // same document from storing twice.
+      const document = await withSessionRlsActorContext(
+        {
+          subjectId: "service:document-preparation",
+          privateFileOwnerSubjectId:
+            authority.authorityKind === "personal" ? authority.authoritySubjectId : null,
+        },
+        () =>
+          indexDocumentNow(
+            db,
+            objectStorage,
+            input.workspaceId,
+            input.documentId,
+            documentServices,
+            { viewerSubjectId: authority.authoritySubjectId },
+          ),
+      );
+      if (
+        document.authorityKind !== authority.authorityKind ||
+        document.authorityWorkspaceId !== authority.authorityWorkspaceId ||
+        document.authoritySubjectId !== authority.authoritySubjectId
+      ) {
+        throw new Error("document authority changed before indexing");
+      }
+      return document;
     },
   };
 }

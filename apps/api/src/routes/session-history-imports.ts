@@ -28,6 +28,7 @@ import {
 } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { isNullCharacterRejection } from "../http/null-character";
 
 /** Exact server-only routes with their own bounded, streaming JSON ingress. */
 export function isSessionHistoryImportRequest(method: string, pathname: string): boolean {
@@ -215,7 +216,9 @@ export function archivedSessionImportErrorResponse(c: Context, error: unknown): 
 function routeError(c: Context, error: unknown): Response {
   const domainResponse = archivedSessionImportErrorResponse(c, error);
   if (domainResponse) return domainResponse;
-  if (error instanceof InvalidSessionImportRequestError) {
+  // These routes stream the body, so the central mapping cannot read it again to
+  // see the null character; every text they write comes from the request.
+  if (error instanceof InvalidSessionImportRequestError || isNullCharacterRejection(error)) {
     return c.json(
       {
         code: "INVALID_SESSION_IMPORT_REQUEST",

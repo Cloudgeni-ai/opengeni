@@ -177,7 +177,6 @@ export type TurnInputOptions = {
   mcpAvailabilityNote?: string;
   codemodeContinuationNote?: string;
   programmaticApprovalAcknowledged?: boolean;
-  knowledgeSourcePreparationNote?: string;
   workspaceRecoveryNote?: string;
   /** The latest save left rebuildable folders out (see `reducedWorkspaceSaveNote`). */
   workspaceSaveNote?: string;
@@ -1228,7 +1227,6 @@ export async function turnInput(
     options.runCredentialsNote,
     options.mcpAvailabilityNote,
     options.codemodeContinuationNote,
-    options.knowledgeSourcePreparationNote,
     options.workspaceRecoveryNote,
     options.workspaceSaveNote,
     options.sandboxStopNote,

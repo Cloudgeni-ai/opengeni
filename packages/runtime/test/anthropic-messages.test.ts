@@ -5,6 +5,7 @@ import { configuredProviders, type ResolvedModelProvider } from "@opengeni/confi
 import { testSettings } from "@opengeni/testing/settings";
 import { AnthropicMessagesModel } from "../src/anthropic-messages";
 import {
+  AnthropicContextWindowError,
   AnthropicProviderRejection,
   AnthropicSchemaEnforcementError,
 } from "../src/anthropic-messages/errors";
@@ -13,6 +14,7 @@ import { anthropicResponse } from "../src/anthropic-messages/response";
 import { anthropicSse } from "../src/anthropic-messages/sse";
 import { buildAnthropicRequest } from "../src/anthropic-messages/request";
 import { isModelCallFetch } from "../src/model-provider-transport";
+import { classifyModelProviderFailure } from "../src/model-provider-failure";
 import { AnthropicRequestError } from "../src/anthropic-request-error";
 import {
   isProviderStreamFailure,
@@ -1481,6 +1483,62 @@ test("a structured output that never matched its schema fails with its own error
   expect(error).not.toBeInstanceOf(AnthropicSchemaEnforcementError);
   expect(error.message).toBe("Claude response did not finish: future_reason");
 });
+
+test.each([false, true])(
+  "an answer that reached the end of the context window is an overflow (stream=%s)",
+  async (streamed) => {
+    const stop = "model_context_window_exceeded";
+    for (const content of [[], [{ type: "text", text: "private-partial" }]]) {
+      let requests = 0;
+      const model = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () => {
+        requests++;
+        return streamed ? stream(events(content, stop)) : Response.json(response(content, stop));
+      }) as typeof fetch);
+      const error = await (
+        streamed ? collect(model, request()) : model.getResponse(request())
+      ).catch((caught) => caught);
+      expect(error).toBeInstanceOf(AnthropicContextWindowError);
+      expect(error.message).not.toContain("private-partial");
+      expect(classifyModelProviderFailure(error)).toMatchObject({
+        failureClass: "context_overflow",
+      });
+      expect(requests).toBe(1);
+    }
+  },
+);
+
+test.each([true, false])(
+  "a tool call cut off by the context window is an overflow (block closed=%s)",
+  async (closed) => {
+    const [start, open, close, , stop] = events(
+      [{ type: "tool_use", id: "toolu_cut", name: "write", input: {} }],
+      "model_context_window_exceeded",
+    );
+    const model = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () =>
+      stream([
+        start,
+        open,
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '{"path":"private-partial' },
+        },
+        ...(closed ? [close] : []),
+        {
+          type: "message_delta",
+          delta: { stop_reason: "model_context_window_exceeded" },
+          usage: { output_tokens: 9 },
+        },
+        stop,
+      ])) as typeof fetch);
+    const error = await collect(model, request()).catch((caught) => caught);
+    expect(error).toBeInstanceOf(AnthropicContextWindowError);
+    expect(JSON.stringify(error)).not.toContain("private-partial");
+    expect(classifyModelProviderFailure(error)).toMatchObject({
+      failureClass: "context_overflow",
+    });
+  },
+);
 
 test.each([false, true])(
   "the Agents SDK cannot execute a tool from refused output (stream=%s)",

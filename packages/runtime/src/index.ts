@@ -756,7 +756,6 @@ export type {
 } from "./tool-discovery-meaning";
 export { MaxTurnsExceededError, ToolCallError } from "@openai/agents";
 export { azureCliLoginCommand } from "./sandbox/azure-cli-config";
-export { createFirstPartyAttemptClient } from "./first-party-client";
 export {
   withClaudeUsageObserver,
   type ClaudeRequestCustody,

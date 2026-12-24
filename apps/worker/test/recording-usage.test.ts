@@ -5,7 +5,7 @@ import {
   measureRecordingStage,
   RecordingUsage,
   reportRecordingProcessing,
-  runMeasuredCommand,
+  trackRecordingProcesses,
   withRecordingUsage,
 } from "../src/activities/recording-usage";
 import { ffmpegPath, hasFfmpeg, opusWebm } from "./recording-audio-fixtures";
@@ -28,6 +28,12 @@ function recordingObservability() {
   return { observability, counters, histograms, logs };
 }
 
+async function runTracked(command: string, args: string[]) {
+  const child = Bun.spawn([command, ...args], { stdio: ["ignore", "ignore", "ignore"] });
+  trackRecordingProcesses([child]);
+  return await child.exited;
+}
+
 describe("recording usage", () => {
   test.skipIf(!hasFfmpeg)("counts the CPU and memory of the programs a stage runs", async () => {
     const usage = new RecordingUsage();
@@ -47,7 +53,7 @@ describe("recording usage", () => {
     // Long enough for its memory to be read while it runs.
     const generated = await withRecordingUsage(usage, () =>
       measureRecordingStage("segment", () =>
-        runMeasuredCommand(ffmpegPath, [
+        runTracked(ffmpegPath, [
           "-nostdin",
           "-re",
           "-f",
@@ -60,7 +66,7 @@ describe("recording usage", () => {
         ]),
       ),
     );
-    expect(generated.exitCode).toBe(0);
+    expect(generated).toBe(0);
     const prepare = usage.stages().get("prepare")!;
     // The run's timestamp check, then its decoder and the encoder.
     expect(prepare.processes).toBe(3);
@@ -79,12 +85,8 @@ describe("recording usage", () => {
   test("work outside a recording, or outside a stage, is not counted", async () => {
     const usage = new RecordingUsage();
     await measureRecordingStage("prepare", async () => undefined);
-    await withRecordingUsage(usage, () => runMeasuredCommand("true", []));
+    await withRecordingUsage(usage, () => runTracked("true", []));
     expect(usage.stages().size).toBe(0);
-    const missing = await withRecordingUsage(usage, () =>
-      measureRecordingStage("segment", () => runMeasuredCommand("/nonexistent/ffmpeg", [])),
-    );
-    expect(missing.spawnError).toBe(true);
   });
 
   test("a report publishes each stage under the path that paid for it", () => {

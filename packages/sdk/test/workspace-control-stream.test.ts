@@ -73,6 +73,39 @@ describe("streamWorkspaceControlEvents", () => {
     expect(states).toEqual(["connecting", "live"]);
   });
 
+  test("a failed reconciliation closes its connection before the stream reconnects", async () => {
+    const cancelled: number[] = [];
+    let opens = 0;
+    let opened = 0;
+    let reconciliations = 0;
+    for await (const value of streamWorkspaceControlEvents(
+      {
+        openStream: async () => {
+          const attempt = ++opens;
+          if (attempt === 2) return streamOf(event(2));
+          return new ReadableStream<Uint8Array>({ cancel: () => void cancelled.push(attempt) });
+        },
+      },
+      {
+        reconnectDelayMs: 1,
+        reconnectJitterRatio: 0,
+        onOpen: () => {
+          opened += 1;
+        },
+        beforeLive: () => {
+          reconciliations += 1;
+          if (reconciliations === 1) throw new TypeError("fetch failed");
+        },
+      },
+    )) {
+      expect(value.sequence).toBe(2);
+      break;
+    }
+    expect(opens).toBe(2);
+    expect(cancelled).toEqual([1]);
+    expect(opened).toBe(2);
+  });
+
   test("a cursor-only frame moves the cursor past events this reader cannot see", async () => {
     const openedAfter: number[] = [];
     const values: WorkspaceControlEvent[] = [];
