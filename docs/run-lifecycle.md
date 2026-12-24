@@ -1446,9 +1446,9 @@ below.
   the next turn delivers the newer Instructions as a history item (as for an
   edited workspace agent) and compaction folds the version it showed into
   `agent_prompt_version`, never past `agent_version`. A chat with a running
-  turn or waiting on a person is deferred; the workflow scans again with
-  backoff (30 seconds doubling to 10 minutes) for up to six hours, then counts
-  what is left as failed. A newer publish ends the move. Model, built-ins and
+  turn or waiting on a person is deferred, as is one whose move failed; the
+  workflow scans again with backoff (30 seconds doubling to 10 minutes) for up
+  to six hours, then counts what is left as failed and the publish as failed. A newer publish ends the move. Model, built-ins and
   other scalar settings are not moved.
 - **Claim gate (migration 1505).** A BEFORE INSERT trigger on
   `session_turn_attempts` refuses, with SQLSTATE 55000, an attempt for a chat
