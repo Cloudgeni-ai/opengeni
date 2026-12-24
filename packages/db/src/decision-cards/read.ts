@@ -1,5 +1,6 @@
 import type {
   DecisionCardAnswerKind,
+  DecisionCardAssumed,
   DecisionCardKind,
   DecisionCardPriority,
   DecisionCardPriorityReason,
@@ -60,7 +61,10 @@ export type DecisionCardRow = {
   priorityReasons: Record<string, DecisionCardPriorityReason>;
   revision: number;
   /** `answered` splits by what became of the turn that carries the answer. */
-  state: "waiting" | "with_agent" | "done" | "withdrawn";
+  state: "waiting" | "with_agent" | "done" | "withdrawn" | "assumed";
+  /** What its agent went on with without an answer; kept when one came afterwards. */
+  assumed: DecisionCardAssumed | null;
+  withdrawnBecause: string | null;
   failed: boolean;
   deciders: string[];
   /** Oldest first; only the newest ones when the reader asked for fewer. */
@@ -98,7 +102,9 @@ type CardRecord = {
   priority: DecisionCardPriority;
   priority_reasons: Record<string, DecisionCardPriorityReason>;
   revision: number;
-  state: "waiting" | "answered" | "withdrawn";
+  state: "waiting" | "answered" | "withdrawn" | "assumed";
+  assumed: DecisionCardAssumed | null;
+  withdrawn_because: string | null;
   turn_status: string | null;
   deciders: string[];
   answers: DecisionCardAnswerRow[];
@@ -138,6 +144,8 @@ function mapCard(row: CardRecord): DecisionCardRow {
         : status !== null && WORKING.has(status)
           ? "with_agent"
           : "done",
+    assumed: row.assumed,
+    withdrawnBecause: row.withdrawn_because,
     failed: row.state === "answered" && status !== null && STOPPED.has(status),
     deciders: row.deciders,
     answers: row.answers.map((answer) => ({ ...answer, createdAt: iso(answer.createdAt) })),
@@ -173,7 +181,7 @@ async function readCards(
         session.visibility = 'user_private' as session_private,
         card.card_key, card.kind, card.title, card.content, card.decide_by, card.priority,
         card.priority_reasons,
-        card.revision, card.state, card.event_sequence, card.created_at, card.updated_at,
+        card.revision, card.state, card.assumed, card.withdrawn_because, card.event_sequence, card.created_at, card.updated_at,
         coalesce(joined.status, turn.status) as turn_status,
         (select coalesce(jsonb_agg(place.subject_id order by place.subject_id), '[]'::jsonb)
           from decision_card_places place

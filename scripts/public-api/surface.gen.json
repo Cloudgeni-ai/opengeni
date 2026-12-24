@@ -21099,6 +21099,11 @@
         "$.agentId": "string! null",
         "$.answers": "array!",
         "$.answers[]": "ref(DecisionCardAnswer)",
+        "$.assume": "object? null",
+        "$.assume.at": "string?",
+        "$.assume.choiceId": "string?",
+        "$.assume.pick": "string!",
+        "$.assumed": "ref(DecisionCardAssumed)? null",
         "$.awayUntil": "string! null",
         "$.body": "string?",
         "$.changed": "string? null",
@@ -21138,6 +21143,7 @@
         "$.suggestion.pick": "string!",
         "$.title": "string!",
         "$.updatedAt": "string!",
+        "$.withdrawnBecause": "string? null",
         "$.workspaceId": "string!",
         "$.yesLabel": "string?"
       }
@@ -21166,6 +21172,18 @@
       ],
       "shape": {
         "$": "enum=[\"\\\"choice\\\"\",\"\\\"no\\\"\",\"\\\"seen\\\"\",\"\\\"words\\\"\",\"\\\"yes\\\"\"]"
+      }
+    },
+    "DecisionCardAssumed": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.at": "string!",
+        "$.choiceId": "string! null",
+        "$.early": "boolean!",
+        "$.pick": "string!"
       }
     },
     "DecisionCardChoice": {
@@ -21233,7 +21251,7 @@
         "input"
       ],
       "shape": {
-        "$": "enum=[\"\\\"away\\\"\",\"\\\"done\\\"\",\"\\\"waiting\\\"\",\"\\\"with_agent\\\"\",\"\\\"withdrawn\\\"\"]"
+        "$": "enum=[\"\\\"assumed\\\"\",\"\\\"away\\\"\",\"\\\"done\\\"\",\"\\\"waiting\\\"\",\"\\\"with_agent\\\"\",\"\\\"withdrawn\\\"\"]"
       }
     },
     "DefaultModelSelection": {
