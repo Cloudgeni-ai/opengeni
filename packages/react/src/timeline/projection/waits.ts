@@ -271,6 +271,7 @@ export function onAuthNeeded(
       payload.connectionSubjectScope === "subject" || payload.connectionSubjectScope === "workspace"
         ? payload.connectionSubjectScope
         : null,
+    accountLabel: stringValue(payload.accountLabel) || null,
     source:
       capability || setupRequest
         ? "capability"
