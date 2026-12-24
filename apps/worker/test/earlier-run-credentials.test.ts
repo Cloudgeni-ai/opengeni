@@ -359,6 +359,42 @@ describe("withdrawing the credential files an earlier turn left", () => {
     expect(check.outcomes).toEqual([]);
   });
 
+  test("a failed removal whose answer repeats the command is not a removal", async () => {
+    const sessionId = crypto.randomUUID();
+    const box = await makeBox();
+    await leaveFiles(box, sessionId);
+    const echoing = {
+      exec: async (args: { cmd: string }) =>
+        args.cmd.includes("rm -rf")
+          ? { exitCode: 128, output: `cannot run: ${args.cmd}` }
+          : await box.exec(args),
+    } as never;
+    const check = withdrawal(sessionId);
+    await expect(check.withdraw(echoing, sandboxOf(echoing))).rejects.toMatchObject({
+      code: "run_credential_files_not_removed",
+    });
+    expect(check.outcomes).toEqual(["refused"]);
+    expect(await runCredentialFilesRemain(box as never, sessionId)).toBe(true);
+  });
+
+  test("files that were found are reported even when a later check fails", async () => {
+    const sessionId = crypto.randomUUID();
+    const box = await makeBox();
+    await leaveFiles(box, sessionId);
+    let checks = 1;
+    const failing = {
+      exec: async (args: { cmd: string }) =>
+        !args.cmd.includes("rm -rf") && checks-- > 0
+          ? await box.exec(args)
+          : { exitCode: 137, output: "Killed" },
+    } as never;
+    const check = withdrawal(sessionId);
+    await expect(check.withdraw(failing, sandboxOf(failing))).rejects.toMatchObject({
+      code: "run_credential_files_not_removed",
+    });
+    expect(check.outcomes).toEqual(["refused"]);
+  });
+
   test("throws every failure and tries again on the next call", async () => {
     const sessionId = crypto.randomUUID();
     const box = await makeBox();

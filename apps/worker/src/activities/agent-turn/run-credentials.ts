@@ -964,11 +964,14 @@ async function prepareRunCredentialsObserved(
           labels: { outcome },
         });
         if (outcome === "refused" || outcome === "check_failed") {
-          observability.warn("Credential files of an earlier turn could not be removed", {
-            outcome,
-            sessionId: input.sessionId,
-            turnId: attempt.turnId,
-          });
+          observability.warn(
+            "Credential files of an earlier turn could not be checked or removed",
+            {
+              outcome,
+              sessionId: input.sessionId,
+              turnId: attempt.turnId,
+            },
+          );
         }
       },
       commandRunner: () => {

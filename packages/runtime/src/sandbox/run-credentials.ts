@@ -557,7 +557,8 @@ async function runCredentialCommand(
         ? await session.execCommand(args)
         : undefined;
   const output = outputOf(result);
-  if (!output.includes(COMMAND_OK_MARKER)) {
+  // On a line of its own: a failure can repeat the command, marker included.
+  if (!output.split(/\r?\n/u).includes(COMMAND_OK_MARKER)) {
     // The output can hold credential text, so only known phrases are kept:
     // the refusal below, or a disk failure, so setup can tell a full box
     // (which the model can fix) from other failures.

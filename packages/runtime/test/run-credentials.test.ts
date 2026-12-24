@@ -423,11 +423,17 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(await remain()).toBe(false);
   });
 
-  test("an answer that does not say none remain counts as files remaining", async () => {
-    const echoing = {
-      exec: async (args: { cmd: string }) => ({ exitCode: 1, output: `failed: ${args.cmd}` }),
-    };
-    expect(await runCredentialFilesRemain(echoing as never, crypto.randomUUID())).toBe(true);
+  test("only an answer that says none remain counts as clean", async () => {
+    const answering = (answer: (cmd: string) => string) =>
+      runCredentialFilesRemain(
+        { exec: async (args: { cmd: string }) => ({ output: answer(args.cmd) }) } as never,
+        crypto.randomUUID(),
+      );
+    expect(await answering(() => "\n__OPENGENI_RUN_CREDENTIAL_COMMAND_OK__\n")).toBe(true);
+    // A failure that repeats the command holds both markers, but not as an answer.
+    await expect(answering((cmd) => `failed: ${cmd}`)).rejects.toThrow(
+      "run credential materialization command failed",
+    );
   });
 
   test("the check runs on an image without bash", async () => {

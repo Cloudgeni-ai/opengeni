@@ -115,11 +115,11 @@ export function createEarlierRunCredentialWithdrawal(deps: {
     if (backendId === "selfhosted") return;
     const box = `${sandbox.leaseEpoch}:${instanceId}`;
     if (settledBox === box) return;
+    let found = false;
     for (let attempt = 1; ; attempt += 1) {
-      let found = false;
       try {
-        found = await runCredentialFilesRemain(session, deps.sessionId, deps.commandRunner());
-        if (!found) break;
+        if (!(await runCredentialFilesRemain(session, deps.sessionId, deps.commandRunner()))) break;
+        found = true;
         if (await removeFiles(session, sandbox)) {
           if (keptBox !== box) deps.onOutcome("kept_for_command");
           keptBox = box;
