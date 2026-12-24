@@ -639,7 +639,7 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     // Withdrawn between the read and the locked settlement: keep working.
     if (settled === "pending_steer_withdrawn") return null;
     if (!settled) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "steer_handover_refused" });
     }
     // Metrics currently group user-directed supersession with cancellation;
     // the durable turn outcome remains the precise `superseded` truth.
@@ -775,7 +775,12 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
             ...(landmark.requestConsumed ? {} : { consumeRequestedCompactionFailure: true }),
           }))
         ) {
-          return { exit: claimedResult({ status: "cancelled" }) };
+          return {
+            exit: claimedResult({
+              status: "cancelled",
+              exitReason: "compaction_failure_settlement_refused",
+            }),
+          };
         }
         control.turnMetricOutcome = "failed";
         control.activityStatus = "idle";
@@ -806,7 +811,9 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "compaction_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -990,7 +997,12 @@ export async function runPostAgentCompaction(
             ...(landmark.requestConsumed ? {} : { consumeRequestedCompactionFailure: true }),
           }))
         ) {
-          return { exit: claimedResult({ status: "cancelled" }) };
+          return {
+            exit: claimedResult({
+              status: "cancelled",
+              exitReason: "compaction_failure_settlement_refused",
+            }),
+          };
         }
         control.turnMetricOutcome = "failed";
         control.activityStatus = "idle";
@@ -1021,7 +1033,9 @@ export async function runPostAgentCompaction(
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "compaction_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1058,8 +1072,8 @@ export async function runPostAgentCompaction(
   // history as [user messages..., summary] BEFORE the model input is read.
   // Summarizer context overflows drop one oldest summarizer-input item and
   // retry, exactly like Codex. Other failures end this turn honestly.
-  // Run before every fresh inference. Approval resumes replay their frozen
-  // RunState verbatim and recovering attempts already compacted, if needed,
+  // Run before every fresh inference. Approval resumes continue the
+  // turn they paused and recovering attempts already compacted, if needed,
   // before the first attempt's model boundary. A chat moving off Codex remote
   // compaction rebuilds Codex's checkpoint here whatever triggered the turn,
   // since no other model can read it.
@@ -1191,7 +1205,12 @@ export async function runPostAgentCompaction(
             : {}),
         }))
       ) {
-        return { exit: claimedResult({ status: "cancelled" }) };
+        return {
+          exit: claimedResult({
+            status: "cancelled",
+            exitReason: "compaction_failure_settlement_refused",
+          }),
+        };
       }
       control.turnMetricOutcome = "failed";
       control.activityStatus = "idle";

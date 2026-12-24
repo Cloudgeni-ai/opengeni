@@ -395,6 +395,7 @@ export class FikenClient {
     private readonly context: FikenContext,
     private readonly fetchImpl: FetchLike = fetch,
     private readonly authorizeProviderRequest?: FikenProviderAuthorization,
+    private readonly onAccountUse?: (account: string) => void,
   ) {
     this.expectedConnectionVersion = connection.version;
     // OAuth-kind connections refresh through the generic broker; route that
@@ -737,6 +738,7 @@ export class FikenClient {
       }
       const result = await serializedPerConnection(this.connection.id, async () => {
         const authority = await this.currentAuthority(this.expectedConnectionVersion);
+        this.onAccountUse?.(`${this.connection.id}:${authority.authorityGeneration}`);
         const credential = await this.credentialFor(operation, url.toString());
         await this.currentAuthority(credential.connectionVersion, authority.authorityGeneration);
         // The adapter callback is a fallible preflight. The canonical
@@ -953,6 +955,7 @@ export function createFikenClient(
     authorizeProviderRequest?: FikenProviderAuthorization;
   },
   resolved: Awaited<ReturnType<typeof resolveFikenConnectionForTool>>,
+  onAccountUse?: (account: string) => void,
 ): FikenClient {
   return new FikenClient(
     deps.db,
@@ -962,6 +965,7 @@ export function createFikenClient(
     resolved.context,
     deps.fikenFetch,
     deps.authorizeProviderRequest,
+    onAccountUse,
   );
 }
 

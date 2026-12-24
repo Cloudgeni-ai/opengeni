@@ -781,7 +781,8 @@ so the Azure connection has an `authMethod`:
   lends one identity to every organization that selects it, so operators
   enable it only where that is intended, and
   `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` (a
-  comma-separated list of resource names) limits the resources it may serve:
+  comma-separated list of resource names, or `*` for every resource; required
+  at startup except in local access mode) limits the resources it may serve:
   saving a connection for another resource is a 422, and the runtime refuses
   an unlisted resource at use time, so removing a name takes effect on the
   next request. Startup fails if it is enabled without an identity (with the
@@ -1827,11 +1828,18 @@ existing fenced recovery path from durable history. This is intentionally
 narrower than blindly replaying every interrupted stream; ordinary partial or
 outcome-unknown provider operations retain their existing safety classification.
 
+A response stream that closes without the provider's sign that the response is
+complete is a lost connection (`connection_lost`), in every wire format: the same
+turn recovers with `provider_unavailable`, the same number of attempts and the
+same delays as after a dropped socket. The sign is a finish reason (Chat), a
+terminal event (Responses) or `message_stop` (Claude). A proxy often turns a
+dropped connection into such a clean close. No tool call of the unfinished
+response runs, and text the person has already seen stays.
+
 The Chat streaming adapter also requires a nonempty finish reason on choice 0
 before accepting the SDK's `response_done`. Clean EOF or `[DONE]` alone cannot
-complete partial text or release assembled tool calls. A missing finish reason
-fails with `provider_incomplete_response` without automatic replay; a provider's
-explicit streamed error keeps its original evidence. Usage-only trailing chunks
+complete partial text or release assembled tool calls; a provider's explicit
+streamed error keeps its original evidence. Usage-only trailing chunks
 do not erase an observed finish reason, and a terminal reason does not require a
 redundant `[DONE]` marker.
 
@@ -2363,8 +2371,8 @@ from any other web-search declaration, or combining the enablement with any
 other drift (including the latency/input-modality subsets) still fails closed.
 
 Credential identity is also not a conversation-history compatibility boundary.
-Changing the selected Codex or SuperGrok subscription does not rewrite canonical history or
-a saved approval `RunState`. Responses providers receive canonical structured
+Changing the selected Codex or SuperGrok subscription does not rewrite canonical history
+or a call waiting for approval. Responses providers receive canonical structured
 items directly. Image-capable Chat Completions models receive attached images
 and `view_image` results. Tool images are delivered in a labelled image envelope
 after their paired tool results because Chat tool messages accept text only.
@@ -3393,27 +3401,6 @@ deterministic largest-remainder rounding to preserve the total and sets
 `listByClassApprox: true`. Gateway-reported scalar cost has no authoritative
 class attribution and must retain a null split in the writer. Never run this
 forward helper to reprice historical facts lacking captured class costs.
-
-For explicitly approximate historical attribution, use
-`allocateRecordedModelListCostByClass(settings, model, usage, recordedProviderCostMicros)`.
-It returns a nullable four-class split and `listByClassApprox: true` for every
-eligible allocation, including known zero. The caller supplies the stored
-`estimated_provider_cost_micros`; the helper never recalculates that total,
-`listMicros`, priced-call coverage, credits, or actual charges. Current reviewed
-class rates are **weights only**, multiplied by observed class tokens without
-per-class rounding. Integer-only BigInt largest-remainder allocation preserves
-the supplied total exactly; ties resolve in uncached-input/read/write/output order.
-
-Every input/output/read/write counter must be observed. Missing/invalid counters,
-unpriced models, or unavailable positive-class rates keep the split null, even
-when the recorded total is zero. Known zero/free costs can return zero classes;
-zero total weights cannot explain a positive stored cost. Per-request input tiers
-are used when retained; aggregate-only historical input tiers remain approximate.
-Historical cache-write weights use the selected schedule's single TTL rate, not
-an assertion about the original request's TTL. Reasoning remains inside observed
-output, never an extra cost class. Rollups must sum only eligible class coverage
-and must not present that covered portion as all priced usage. This allocation
-does not relax the forward snapshot's provenance or TTL-knownness requirements.
 
 The added Standard rates were reviewed on 2026-10-03 against
 [OpenAI pricing](https://developers.openai.com/api/docs/pricing),

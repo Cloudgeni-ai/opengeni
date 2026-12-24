@@ -48,7 +48,7 @@ import {
 } from "../src/lazy-tool-transport";
 import { expandInteractionFamilyDisclosures } from "../src/lazy-tool-transport/family-disclosures";
 import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
-import { transformGenericDispatchResponse } from "../src/lazy-tool-transport/dispatch-history";
+import { storedOutputItem } from "./response-output";
 import { baseModelInputFilterForSettings } from "../src/model-input";
 import { mcpServerNamespace, mcpWireToolNames } from "../src/mcp-model-tool-name";
 import { projectHistoryForProvider, TOOL_DISCLOSURE_KEY } from "../src/provider-history-adapter";
@@ -417,7 +417,7 @@ describe("compact candidates and exact schema loading", () => {
     expect(JSON.parse(result).schemasLoaded).toBe(false);
     expect(runtime.searchDisclosure({ query: "task details" })).toEqual([]);
   });
-  test("schema snapshots are detached, append-only, and independent of a later catalog", () => {
+  test("schema snapshots are detached, append-only, and independent of a later catalog", async () => {
     const parameters = {
       type: "object",
       properties: { id: { type: "string" } },
@@ -425,15 +425,12 @@ describe("compact candidates and exact schema loading", () => {
       additionalProperties: false,
     };
     const selected = candidate("tasks__get", "Get task", parameters);
-    const runtime = new LazyToolRuntime("codex_native", new Set());
+    const runtime = new LazyToolRuntime("generic_dispatch", new Set());
     runtime.refresh([selected]);
-    const marked = transformGenericDispatchResponse(
-      {
-        usage: new Usage(),
-        output: [call("load", "tool_search", { query: "", names: ["tasks__get"] })],
-      },
+    const marked = (await storedOutputItem(
+      call("load", "tool_search", { query: "", names: ["tasks__get"] }),
       runtime,
-    ).output[0]!;
+    ))!;
     const result = {
       type: "function_call_result",
       callId: "load",
@@ -461,14 +458,14 @@ describe("compact candidates and exact schema loading", () => {
       expect(JSON.stringify(after.slice(0, before.length))).toBe(JSON.stringify(before));
     }
   });
-  test("a generic search declares its tools through tool_invoke alone; an earlier receipt keeps its text", () => {
+  test("a generic search declares its tools through tool_invoke alone; an earlier receipt keeps its text", async () => {
     const runtime = new LazyToolRuntime("generic_dispatch", new Set());
     runtime.refresh([candidate("tasks__get", "Get task")]);
     const args = { query: "", names: ["tasks__get"] };
-    const marked = transformGenericDispatchResponse(
-      { usage: new Usage(), output: [call("load", "tool_search", args)] },
+    const marked = (await storedOutputItem(
+      call("load", "tool_search", args),
       runtime,
-    ).output[0] as unknown as { providerData: Record<string, Record<string, unknown>> };
+    )) as unknown as { providerData: Record<string, Record<string, unknown>> };
     const marker = marked.providerData["opengeni.lazy_search.v1"]!;
     expect(marker.invokeOnly).toBe(true);
     const result = {
@@ -497,15 +494,15 @@ describe("compact candidates and exact schema loading", () => {
       "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:\n",
     );
   });
-  test("a tool loaded under the earlier text is declared once more by the first tool_invoke-only load", () => {
+  test("a tool loaded under the earlier text is declared once more by the first tool_invoke-only load", async () => {
     const runtime = new LazyToolRuntime("generic_dispatch", new Set());
     runtime.refresh([candidate("tasks__get", "Get task")]);
     const args = { query: "", names: ["tasks__get"] };
-    const load = (id: string, earlier = false) => {
-      const marked = transformGenericDispatchResponse(
-        { usage: new Usage(), output: [call(id, "tool_search", args)] },
+    const load = async (id: string, earlier = false) => {
+      const marked = (await storedOutputItem(
+        call(id, "tool_search", args),
         runtime,
-      ).output[0] as unknown as { providerData: Record<string, Record<string, unknown>> };
+      )) as unknown as { providerData: Record<string, Record<string, unknown>> };
       const { invokeOnly: _invokeOnly, ...before } =
         marked.providerData["opengeni.lazy_search.v1"]!;
       return [
@@ -520,13 +517,13 @@ describe("compact candidates and exact schema loading", () => {
     };
     const content = (item: unknown) => String((item as { content: unknown }).content);
     // A chat that loaded the tool before the tool_invoke-only text existed.
-    const before = expandInteractionFamilyDisclosures(load("first", true));
+    const before = expandInteractionFamilyDisclosures(await load("first", true));
     expect(before).toHaveLength(3);
     expect(content(before[2])).toStartWith("These tools are now available. Call one by its name");
     // Loading it again now says to use tool_invoke; the earlier message is unchanged.
     const reloaded = expandInteractionFamilyDisclosures([
-      ...load("first", true),
-      ...load("second"),
+      ...(await load("first", true)),
+      ...(await load("second")),
     ]);
     expect(reloaded).toHaveLength(6);
     expect(JSON.stringify(reloaded.slice(0, 3))).toBe(JSON.stringify(before));
@@ -534,25 +531,25 @@ describe("compact candidates and exact schema loading", () => {
     expect(content(reloaded[5])).toContain('"name":"tasks__get"');
     // Only once: a further load repeats nothing.
     const again = expandInteractionFamilyDisclosures([
-      ...load("first", true),
-      ...load("second"),
-      ...load("third"),
+      ...(await load("first", true)),
+      ...(await load("second")),
+      ...(await load("third")),
     ]);
     expect(again).toHaveLength(8);
     expect(JSON.stringify(again.slice(0, 6))).toBe(JSON.stringify(reloaded));
   });
-  test("a reader that ignores invokeOnly gets the earlier projection of the same receipts", () => {
+  test("a reader that ignores invokeOnly gets the earlier projection of the same receipts", async () => {
     // During a rolling deploy a worker from before invokeOnly can read receipts
     // a new worker wrote. The field is additive: without it the receipts are the
     // earlier ones, byte for byte, so that worker sends what it always sent.
     const runtime = new LazyToolRuntime("generic_dispatch", new Set());
     runtime.refresh([candidate("tasks__get", "Get task")]);
     const args = { query: "", names: ["tasks__get"] };
-    const load = (id: string) => {
-      const marked = transformGenericDispatchResponse(
-        { usage: new Usage(), output: [call(id, "tool_search", args)] },
+    const load = async (id: string) => {
+      const marked = (await storedOutputItem(
+        call(id, "tool_search", args),
         runtime,
-      ).output[0] as unknown as { providerData: Record<string, Record<string, unknown>> };
+      )) as unknown as { providerData: Record<string, Record<string, unknown>> };
       const marker = marked.providerData["opengeni.lazy_search.v1"]!;
       const { invokeOnly, ...earlier } = marker;
       expect(invokeOnly).toBe(true);
@@ -571,8 +568,8 @@ describe("compact candidates and exact schema loading", () => {
       };
     };
     const content = (item: unknown) => String((item as { content: unknown }).content);
-    const first = load("first");
-    const second = load("second");
+    const first = await load("first");
+    const second = await load("second");
     // The only difference between the two receipts is the one field.
     expect(Object.keys(first.written[0]!.providerData as object)).toEqual(
       Object.keys(first.asOlderReaderSeesIt[0]!.providerData as object),
@@ -592,24 +589,28 @@ describe("compact candidates and exact schema loading", () => {
     const definitions = (text: string) => text.slice(text.indexOf("\n") + 1);
     expect(definitions(content(older[2]))).toBe(definitions(content(current[2])));
   });
-  test("compact hits do not suppress a subsequent full disclosure", () => {
+  test("compact hits do not suppress a subsequent full disclosure", async () => {
     const selected = candidate("tasks__get", "Get task");
     const runtime = new LazyToolRuntime("generic_dispatch", new Set());
     runtime.refresh([selected]);
-    const mark = (id: string, args: unknown) =>
-      transformGenericDispatchResponse(
-        { usage: new Usage(), output: [call(id, "tool_search", args)] },
-        runtime,
-      ).output[0]!;
+    const mark = async (id: string, args: unknown) =>
+      (await storedOutputItem(call(id, "tool_search", args), runtime))!;
+    // A mistyped name only lists the tool it may have meant.
+    const mistyped = { query: "", names: ["tasks.gett"] };
+    const compact = runtime.genericSearchOutput(mistyped);
+    expect(JSON.parse(compact)).toMatchObject({
+      schemasLoaded: false,
+      suggestions: [{ name: "tasks__get" }],
+    });
     const input = [
-      mark("find", { query: "get task" }),
+      await mark("find", mistyped),
       {
         type: "function_call_result",
         name: "tool_search",
         callId: "find",
-        output: runtime.genericSearchOutput({ query: "get task" }),
+        output: compact,
       },
-      mark("load", { query: "", names: ["tasks__get"] }),
+      await mark("load", { query: "", names: ["tasks__get"] }),
       {
         type: "function_call_result",
         name: "tool_search",
@@ -2882,6 +2883,47 @@ describe("searches that reach one of several connected accounts", () => {
       expect(loaded(both)).toEqual(expect.arrayContaining([GMAIL_SEARCH, OUTLOOK]));
       expect(JSON.parse(both.output).connectedAccounts).toBeUndefined();
       expect(both.notice).toBeUndefined();
+    });
+  }
+
+  for (const transport of ["generic_dispatch", "openai_native", "codex_native"] as const) {
+    test(`${transport}: says once per turn which loaded tools the account may not use yet`, async () => {
+      let access: "can_allow" | "fixed" | undefined = "can_allow";
+      const readOnlyGmail: ConnectedToolAccount = {
+        ...gmail,
+        label: "Gmail (alice@example.com)",
+        missingAccess: (name) => (name === GMAIL_SEND ? access : undefined),
+      };
+      const accounts = new Map([
+        [GMAIL_SEARCH, readOnlyGmail],
+        [GMAIL_SEND, readOnlyGmail],
+      ]);
+      const WAITS = `Gmail (alice@example.com) has not been given access for ${GMAIL_SEND} yet. Calling it asks the person to allow that access first. Until they do, say that the action waits for their permission, never that it is done or under way.`;
+      const runtime = runtimeWith(transport, accounts);
+      const reading = await runtime.prepareSearch({ query: "", names: [GMAIL_SEARCH] });
+      expect(JSON.parse(reading.output).missingAccess).toBeUndefined();
+      expect(reading.notice).toBeUndefined();
+      const both = await runtime.prepareSearch({ query: "", names: [GMAIL_SEARCH, GMAIL_SEND] });
+      expect(loaded(both)).toEqual([GMAIL_SEARCH, GMAIL_SEND]);
+      expect(JSON.parse(both.output).missingAccess).toBe(WAITS);
+      expect(both.notice).toBe(transport === "generic_dispatch" ? undefined : WAITS);
+      const again = await runtime.prepareSearch({ query: "", names: [GMAIL_SEND] });
+      expect(JSON.parse(again.output).missingAccess).toBeUndefined();
+      // Access given since: the next turn's searches say nothing.
+      access = undefined;
+      const later = await runtimeWith(transport, accounts).prepareSearch({
+        query: "",
+        names: [GMAIL_SEND],
+      });
+      expect(JSON.parse(later.output).missingAccess).toBeUndefined();
+      access = "fixed";
+      const fixed = await runtimeWith(transport, accounts).prepareSearch({
+        query: "",
+        names: [GMAIL_SEND],
+      });
+      expect(JSON.parse(fixed.output).missingAccess).toBe(
+        `Gmail (alice@example.com) can't be used for ${GMAIL_SEND}: its access can't be extended.`,
+      );
     });
   }
 

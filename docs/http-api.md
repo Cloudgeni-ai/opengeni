@@ -130,6 +130,21 @@ page on change, as for any activity-ordered list. On a folded page, a row's
 `scheduledTaskId` is set only for the scheduler's runs; unfolded pages keep
 the `metadata.scheduledTaskId` value, which any chat can carry.
 
+`GET /v1/workspaces/:workspaceId/sessions?view=project_chats&channelIds=<ids>&limit=<n>`
+(SDK: `listProjectChats`) returns the newest chats of several projects in one
+request, for sidebars that preview every project. `channelIds` takes 1 to 40
+comma-separated project ids and `limit` 1 to 5 chats per project (5 when
+omitted); anything outside those limits is a 400, and other list filters are
+ignored. The response is `{ available, projects: [{ channelId, sessions,
+nextCursor }] }` in the order asked for. Each project's `sessions` are the first
+rows of its own list with `view=page&projection=summary&parentSessionId=null&scheduledRuns=group&includePinned=false`,
+under the same access rules, and `nextCursor` continues that list. A project
+that is empty, unknown or hidden from the caller has no chats. Check support
+before using the answer: an older server ignores the view and returns its plain
+array of sessions, and a server still building the index for this read, or a
+caller it is not offered to, gets `available: false`. In both cases read each
+project's own list instead; the SDK method reports both as `available: false`.
+
 ### Changing a session's model settings
 
 `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/model-settings` requires
@@ -176,8 +191,12 @@ create accepts `keepLive: true` too. Sessions carry `retention` (`keepLive` and
 the archive state); messages to an archived session return 409
 `SESSION_ARCHIVED_READ_ONLY`. The session list accepts
 `contentArchivedOnly=true` to list only archived sessions, and
-`GET /v1/config/client` reports `sessionArchive: { enabled, idleDays }` when the
-deployment archives idle sessions. `PUT
+`GET /v1/config/client` reports `sessionArchive: { enabled, idleDays,
+maxIdleDays }` when the deployment archives idle sessions: its standard idle days
+and the most a workspace may choose with `sessionArchiveIdleDays` in its settings
+(422 above it, null follows the standard).
+`GET /v1/workspaces/:workspaceId/session-archive-preview?idleDays=N` counts the
+chats already idle that long. `PUT
 /v1/workspaces/:workspaceId/sessions/:sessionId/archive` with
 `{ "archived": true }` archives a chat for everyone (`sessions:control`; any
 principal with it, including a workspace or organization API key that is not a
@@ -189,7 +208,9 @@ work is settling, 409 `session_archive_restore_root` for a sub-chat). A restored
 chat whose work the Archive stopped is idle and resumed again, so it takes new
 messages. 409 `session_archive_blocked`
 lists what keeps a chat live, including sub-chats still in use
-(`active_sub_chat`), which `confirmActiveSubChats` archives too. See
+(`active_sub_chat`), which `confirmActiveSubChats` archives too, and chats marked
+keep-live (`keep_live`), which `confirmKeepLive` archives when a person asked for
+it; they stay marked. See
 [`session-storage-lifecycle.md`](session-storage-lifecycle.md).
 
 Session create accepts `unattended: true` for a session no person will follow

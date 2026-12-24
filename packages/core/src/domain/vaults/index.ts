@@ -11,6 +11,7 @@ export {
   vaultCanManage,
   vaultCanWrite,
   vaultItemReferences,
+  vaultWriteAuthority,
   type VaultCallerAuthority,
 } from "./mapping";
 export {

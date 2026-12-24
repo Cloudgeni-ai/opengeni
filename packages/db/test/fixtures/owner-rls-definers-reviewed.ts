@@ -58,6 +58,7 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.expire_plan_credit_period(uuid,uuid,boolean)": TENANT,
   "<data>.fence_child_session_authority()": TENANT_WRITE,
   "<data>.fence_scheduled_agent_run_delete()": TENANT_WRITE,
+  "<data>.fence_scheduled_occurrence_evidence_delete()": TENANT_WRITE,
   "<data>.fence_scheduled_task_run_connection_session_identity()": TENANT_WRITE,
   "<data>.fence_terminal_scheduled_occurrence_delivery()": TENANT_WRITE,
   "<data>.free_plan_credit_eligible(uuid)": TENANT,

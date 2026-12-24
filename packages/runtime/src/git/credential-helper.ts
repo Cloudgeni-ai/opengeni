@@ -19,6 +19,7 @@ import {
 } from "./credential-bindings";
 import type { GitCredentialBindingSeed, StagedGitCredentialBindingSeed } from "./credential-seeds";
 import { CLI_WRAPPER_EXEC_REAL_TOOL_LINES, GH_GATEWAY_KIT_FILE_NAME } from "./gh-gateway";
+import { ghNamedRepositoryCommandLines } from "./gh-named-repository";
 import { gitHttpBrokerConfigCommandLines } from "./global-config";
 import { personalGitHubGatewayDescriptor } from "./personal-github";
 import {
@@ -77,7 +78,8 @@ export function gitCredentialHelperCommandLines(
   resources: Extract<ResourceRef, { kind: "repository" }>[] = [],
   bindings: GitCredentialBindingSeed[] = [],
   stagedSeeds: StagedGitCredentialBindingSeed[] = [],
-  ghGatewayKitSeed: string | null = null,
+  /** The staged kit's path, or the environment variable that names it. */
+  ghGatewayKitSeed: string | { env: string } | null = null,
 ): string[] {
   const brokerRoutes = runtimeGitHttpBrokerRouteDescriptors(resources, bindings);
   const hostProviderCases = gitAskpassHostProviderCaseLines(resources, brokerRoutes);
@@ -145,15 +147,17 @@ export function gitCredentialHelperCommandLines(
       : [];
   const brokeredOriginCases = brokerRoutes.flatMap((route) => {
     return gitRemoteUriAliases(route.repositoryUri, route.provider).map(
-      (uri) => `    ${shellQuote(`${route.provider}|${uri}`)}) return 0 ;;`,
+      (uri) =>
+        `    ${shellQuote(`${route.provider}|${uri}`)}) stop_without_pass ${route.bindingHash}; return 0 ;;`,
     );
   });
   const brokeredBindingHashCases = bindings
     .filter((binding) => binding.transport?.kind === "http_broker")
     .map(
       (binding) =>
-        `    ${shellQuote(`${binding.provider}|${gitCredentialBindingHash(binding.credentialBindingId)}`)}) return 0 ;;`,
+        `    ${shellQuote(`${binding.provider}|${gitCredentialBindingHash(binding.credentialBindingId)}`)}) stop_without_pass ${gitCredentialBindingHash(binding.credentialBindingId)}; return 0 ;;`,
     );
+  const namedRepositoryLines = ghNamedRepositoryCommandLines(resources, bindings);
   const providerBindingKinds = new Map<
     GitCredentialProvider,
     { direct: number; brokered: number }
@@ -269,9 +273,18 @@ export function gitCredentialHelperCommandLines(
     `  "https|github.com|"*) [ ! -x ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER} ] || printf 'path=%s\\n' "$path" | ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER} get; exit 0 ;;`,
     "  *) exit 0 ;;",
     "esac",
-    '[ -r "$token_file" ] || exit 0',
-    'password="$(cat "$token_file" 2>/dev/null || true)"',
-    '[ -n "$password" ] || exit 0',
+    ...(brokerRoutes.length > 0
+      ? [
+          // Without a pass, print the reason setup or renewal left; `quit`
+          // stops Git before it asks another helper or a prompt.
+          'password="$(cat "$token_file" 2>/dev/null || true)"',
+          '[ -n "$password" ] || { cat "$token_file-missing" >&2 2>/dev/null && echo quit=1; exit 0; }',
+        ]
+      : [
+          '[ -r "$token_file" ] || exit 0',
+          'password="$(cat "$token_file" 2>/dev/null || true)"',
+          '[ -n "$password" ] || exit 0',
+        ]),
     'printf \'username=%s\\npassword=%s\\n\' "$username" "$password"',
     "GIT_CREDENTIAL_HELPER_EOF",
     'chmod 0755 "$git_session_helper.tmp.$$"',
@@ -298,7 +311,9 @@ export function gitCredentialHelperCommandLines(
     // still serves, and otherwise `gh` keeps its non-gateway behaviour.
     ...(personalGateway && ghGatewayKitSeed
       ? [
-          `gh_gateway_kit_seed=${shellQuote(ghGatewayKitSeed)}`,
+          typeof ghGatewayKitSeed === "string"
+            ? `gh_gateway_kit_seed=${shellQuote(ghGatewayKitSeed)}`
+            : `gh_gateway_kit_seed="\${${ghGatewayKitSeed.env}:-}"`,
           `gh_gateway_kit_file="$wrapper_dir/"${shellQuote(GH_GATEWAY_KIT_FILE_NAME)}`,
           'if [ -f "$gh_gateway_kit_seed" ]; then',
           '  if mv -f "$gh_gateway_kit_seed" "$gh_gateway_kit_file.tmp.$$" && chmod 0644 "$gh_gateway_kit_file.tmp.$$" && mv -f "$gh_gateway_kit_file.tmp.$$" "$gh_gateway_kit_file"; then',
@@ -342,6 +357,14 @@ export function gitCredentialHelperCommandLines(
     "    *) return 1 ;;",
     "  esac",
     "}",
+    // Read when the command runs: renewal swaps the pass and the reason.
+    ...(brokeredBindingHashCases.length > 0
+      ? [
+          "stop_without_pass() {",
+          '  [ -s "$opengeni_git_session_dir/$1-token" ] || ! cat "$opengeni_git_session_dir/$1-token-missing" >&2 2>/dev/null || exit 2',
+          "}",
+        ]
+      : []),
     "binding_hash_is_brokered() {",
     '  case "$provider|$1" in',
     ...brokeredBindingHashCases,
@@ -374,6 +397,7 @@ export function gitCredentialHelperCommandLines(
     "}",
     `multi_binding_providers=${shellQuote(multiWrapperProviders.join(" "))}`,
     `broker_only_providers=${shellQuote(brokerOnlyProviders.join(" "))}`,
+    ...namedRepositoryLines,
     // `gh` as the person, only when this session has a personal GitHub gateway.
     ...(personalGateway
       ? [
@@ -390,7 +414,9 @@ export function gitCredentialHelperCommandLines(
     '    binding_hash_is_brokered "$binding_hash" && { printf \'%s\\n\' "$tool provider API authentication is host-brokered for OPENGENI_GIT_BINDING; use the configured provider MCP tools" >&2; exit 2; }',
     '    binding_hash_allowed "$binding_hash" || { printf \'%s\\n\' "OPENGENI_GIT_BINDING does not select a $provider credential attached to this session" >&2; exit 2; }',
     "  elif command -v git >/dev/null 2>&1; then",
-    '    origin="$(git config --get remote.origin.url 2>/dev/null || true)"',
+    ...(namedRepositoryLines.length > 0
+      ? ['    origin="${named_origin:-$(git config --get remote.origin.url 2>/dev/null || true)}"']
+      : ['    origin="$(git config --get remote.origin.url 2>/dev/null || true)"']),
     '    [ -z "$origin" ] || ! origin_is_brokered "$origin" || { printf \'%s\\n\' "$tool provider API authentication is host-brokered for this repository; use the configured provider MCP tools" >&2; exit 2; }',
     '    [ -z "$origin" ] || binding_hash="$(binding_hash_for_origin "$origin" 2>/dev/null || true)"',
     "  fi",

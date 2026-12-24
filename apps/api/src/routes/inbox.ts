@@ -18,6 +18,7 @@ import {
   requireAccessContext,
   requireAccessGrant,
   requireSessionAuthorization,
+  requireSessionAuthorizations,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
   withResolvedSessionAuthorization,
@@ -45,21 +46,24 @@ import { HTTPException } from "hono/http-exception";
 import { parseRequestBody } from "../http/request-body";
 import { personAccounts, readableWorkspaces, requirePerson } from "./person-scope";
 
-/** Whether the person may open this session; any refusal or failure counts as no. */
-async function sessionReadable(
+/** The most sessions checked at once, so a long inbox stays a bounded read. */
+const SESSIONS_PER_CHECK = 20;
+
+/** Which of these sessions the person may open; any refusal or failure counts as no. */
+async function readableSessions(
   deps: ApiRouteDeps,
   grant: AccessGrant,
-  sessionId: string,
-): Promise<boolean> {
+  sessionIds: readonly string[],
+): Promise<string[]> {
   try {
-    await requireSessionAuthorization(deps, grant, {
-      sessionId,
+    const decisions = await requireSessionAuthorizations(deps, grant, {
+      sessionIds,
       operation: "session.read",
       surface: "http",
     });
-    return true;
+    return sessionIds.filter((_, index) => decisions[index]?.status === "fulfilled");
   } catch {
-    return false;
+    return [];
   }
 }
 
@@ -71,14 +75,24 @@ async function sessionReadable(
  */
 export async function itemsWithUnavailableSession(
   rows: readonly InboxItemRow[],
-  canRead: (row: InboxItemRow) => Promise<boolean>,
+  readable: (workspaceId: string, sessionIds: readonly string[]) => Promise<readonly string[]>,
 ): Promise<Set<string>> {
-  const unavailable = new Set<string>();
-  // One at a time: each check opens nested RLS reads (few items have a sender).
-  for (const row of rows) {
-    if (row.sender && !(await canRead(row))) unavailable.add(row.id);
+  const sent = rows.filter((row) => row.sender);
+  const sessionsByWorkspace = new Map<string, Set<string>>();
+  for (const row of sent) {
+    const sessions = sessionsByWorkspace.get(row.workspaceId) ?? new Set<string>();
+    sessionsByWorkspace.set(row.workspaceId, sessions.add(row.sessionId));
   }
-  return unavailable;
+  const open = new Set<string>();
+  // One read at a time, so a long inbox holds one connection.
+  for (const [workspaceId, sessions] of sessionsByWorkspace) {
+    const ids = [...sessions];
+    for (let start = 0; start < ids.length; start += SESSIONS_PER_CHECK) {
+      const checked = await readable(workspaceId, ids.slice(start, start + SESSIONS_PER_CHECK));
+      for (const id of checked) open.add(id);
+    }
+  }
+  return new Set(sent.filter((row) => !open.has(row.sessionId)).map((row) => row.id));
 }
 
 /**
@@ -151,13 +165,28 @@ export function registerInboxRoutes(app: Hono, deps: ApiRouteDeps): void {
     const context = await requireAccessContext(c, deps);
     const subjectId = requirePerson(context);
     const workspaceFilter = c.req.query("workspaceId") ?? null;
-    const entries = (
-      await Promise.all(
-        (await personAccounts(deps, context)).map((accountId) =>
-          listInboxEntries(deps.db, { accountId, subjectId }),
+    const accountIds = await personAccounts(deps, context);
+    const billingAccountIds =
+      workspaceFilter === null
+        ? context.accountGrants
+            .filter(
+              (grant) =>
+                grant.permissions.includes("billing:read") ||
+                grant.permissions.includes("account:admin"),
+            )
+            .map((grant) => grant.accountId)
+        : [];
+    const [accountEntries, accountBillingNotifications] = await Promise.all([
+      Promise.all(
+        accountIds.map((accountId) => listInboxEntries(deps.db, { accountId, subjectId })),
+      ),
+      Promise.all(
+        billingAccountIds.map((accountId) =>
+          listBillingCreditNotifications(deps.db, { accountId, subjectId, currentOnly: true }),
         ),
-      )
-    )
+      ),
+    ]);
+    const entries = accountEntries
       .flat()
       .filter((row) => workspaceFilter === null || row.workspaceId === workspaceFilter);
     const readable = await readableWorkspaces(
@@ -168,8 +197,8 @@ export function registerInboxRoutes(app: Hono, deps: ApiRouteDeps): void {
     const visibleEntries = entries.filter((row) => readable.has(row.workspaceId));
     const visible = visibleEntries.filter((row): row is InboxItemRow => row.sessionId !== null);
     const notices = visibleEntries.filter((row): row is InboxNoticeRow => row.sessionId === null);
-    const unavailable = await itemsWithUnavailableSession(visible, (row) =>
-      sessionReadable(deps, readable.get(row.workspaceId)!, row.sessionId),
+    const unavailable = await itemsWithUnavailableSession(visible, (workspaceId, sessionIds) =>
+      readableSessions(deps, readable.get(workspaceId)!, sessionIds),
     );
     const titles = new Map<string, string | null>();
     await Promise.all(
@@ -201,31 +230,11 @@ export function registerInboxRoutes(app: Hono, deps: ApiRouteDeps): void {
       (item) => item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now,
     );
     c.header("cache-control", "private, no-store");
-    const billingNotifications =
-      workspaceFilter === null
-        ? (
-            await Promise.all(
-              context.accountGrants
-                .filter(
-                  (grant) =>
-                    grant.permissions.includes("billing:read") ||
-                    grant.permissions.includes("account:admin"),
-                )
-                .map((grant) =>
-                  listBillingCreditNotifications(deps.db, {
-                    accountId: grant.accountId,
-                    subjectId,
-                    currentOnly: true,
-                  }),
-                ),
-            )
-          ).flat()
-        : [];
     return c.json(
       ListInboxResponse.parse({
         items,
         notices: noticeEntries,
-        billingNotifications,
+        billingNotifications: accountBillingNotifications.flat(),
         needsYouCount: awake.filter((item) => isNeedsYou(item.kind)).length,
         unreadCount: awake.filter((item) => item.unread).length,
         // The one count of what the listed items and notices ask of the person.

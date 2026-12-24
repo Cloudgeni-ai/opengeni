@@ -9,7 +9,6 @@ export {
   discoverCompatibleModelReasoning,
   organizationAzureEntraSetupToken,
   verifyDirectModelAccess,
-  verifyOrganizationAzureOpenAIDeployment,
   verifyOrganizationDirectModel,
   type DirectModelAccessCredential,
 } from "./domain/direct-model-provider";
@@ -116,6 +115,7 @@ export * from "./sandbox/output-release";
 export * from "./sandbox/fleet";
 export * from "./sandbox/agent-background-commands";
 export * from "./sandbox/routing";
+export { waitingConnectionInstance } from "./sandbox/waiting-connection";
 export * from "./sandbox/runtime-settings";
 
 // Access layer (transport-neutral grant resolution + permission checks).
@@ -275,7 +275,7 @@ export {
   inProcessFileOwnerContext,
 } from "./domain/file-owner";
 
-export { prepareKnowledgeFile } from "./domain/knowledge-files";
+export { KnowledgeFileRefusedError, prepareKnowledgeFile } from "./domain/knowledge-files";
 export { prepareKnowledgeSave } from "./domain/knowledge-preparation";
 export {
   KNOWLEDGE_FIND_MAX_CHARS,

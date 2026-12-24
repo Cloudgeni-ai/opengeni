@@ -553,12 +553,14 @@ const expectedCancelledChildOutboxCallers = ["cancelSessionSubtreeInTransaction"
 const expectedChildLifecycleNoticeWrappers = [
   "settleSessionIdleWithParentOutbox",
   "enqueueFailedChildOutboxTx",
+  "enqueueChildAdmissionBlockedOutboxTx",
   "enqueueChildRequiresActionOutboxTx",
   "enqueueChildRequiresActionResolvedOutboxTx",
   "enqueueChildWaitingCapacityOutboxTx",
   "enqueueChildProgressOutboxTx",
 ];
 const expectedChildLifecycleNoticeProducers: Record<string, string[]> = {
+  enqueueChildAdmissionBlockedOutboxTx: ["blockSessionWorkBeforeAttemptClaim"],
   enqueueChildRequiresActionOutboxTx: ["applySessionTurnSettlement"],
   enqueueChildRequiresActionResolvedOutboxTx: [
     "acceptSessionApprovalDecision",

@@ -351,10 +351,17 @@ test("farm signals hold an organization that still waits for a card, also in the
       decision: "held",
       policy_version: "farm-signals-v1",
     });
-    // Looked at just now without a signal, so not due again for six hours.
     await freePlanCreditEligible(client!.db, second.accountId);
     expect(await decision(second)).toMatchObject(ASKED);
+    const [lookedAt] = await shared.admin<{ data_schema: string; evaluated_at: Date }[]>`
+      select data_schema, evaluated_at from opengeni_private.farm_signal_evaluations
+      where account_id = ${second.accountId}`;
     await keepalive(second);
+    // A new schedule makes the organization due at once. Put the time it was
+    // looked at back, so that only adding a card can look again within six hours.
+    await shared.admin`
+      insert into opengeni_private.farm_signal_evaluations (account_id, data_schema, evaluated_at)
+      values (${second.accountId}, ${lookedAt!.data_schema}, ${lookedAt!.evaluated_at})`;
     await card(second);
     expect((await history(second)).map((row) => row.policy_version)).toEqual([
       "ip-velocity-v1",
@@ -451,6 +458,31 @@ test("a card verified for another organization doesn't lift the request of a wai
     personOwnsOrganization: true,
     cardRequired: true,
   });
+}, 180_000);
+
+test("a card recorded on a denied organization clears nothing, whoever adds it", async () => {
+  if (!shared) return;
+  const denied = await owner(network());
+  const print = fingerprint();
+  await card(denied, print);
+  await decide(denied, "denied");
+  // Nobody in these organizations has anything to do with the denied one.
+  const [first, second] = await burst();
+  await card(first, print);
+  expect(await freePlanCreditEligible(client!.db, first.accountId)).toBe(false);
+  expect(await decision(first)).toMatchObject(ASKED);
+  // A card of their own does, and so does the first one once the denial is lifted.
+  await card(second);
+  expect(await decision(second)).toMatchObject(CLEARED);
+  await decide(denied, "eligible");
+  expect(await freePlanCreditEligible(client!.db, first.accountId)).toBe(true);
+  expect(await decision(first)).toMatchObject(CLEARED);
+  // The app role still can't read another organization's card.
+  const cards = await client!.db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('opengeni.account_id', ${first.accountId}, true)`);
+    return await tx.execute(sql`select account_id::text as id from billing_card_verifications`);
+  });
+  expect([...(cards as unknown as { id: string }[])]).toEqual([{ id: first.accountId }]);
 }, 180_000);
 
 test("an unanswered request counts for the denied-network rule as a hold did, a cleared one doesn't", async () => {

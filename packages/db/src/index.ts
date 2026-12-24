@@ -127,7 +127,11 @@ export {
   sessionHasToolRouterHistory,
   sessionsWithToolRouterHistory,
 } from "./session-tool-router-history";
-export { effectiveSessionPolicyQuery } from "./session-execution-policy";
+export {
+  effectiveSessionPolicyQuery,
+  readEffectiveSessionPolicies,
+  recentSessionPolicyQuery,
+} from "./session-execution-policy";
 export {
   resolveConnectorActionPolicy,
   connectorActionPolicyDecision,
@@ -327,7 +331,9 @@ export {
 // Account administration a request proved without an organization membership
 // (configured access key, account-scoped key, signed delegation).
 export {
+  resolveSubscriptionAdministration,
   withSubscriptionAccountAdministrators,
+  type SubscriptionAdministration,
   type SubscriptionAccountAdministratorResolver,
   type SubscriptionAccountAdministratorStamp,
 } from "./subscription-core/account-administrator";
@@ -583,7 +589,11 @@ export * from "./video-generation";
 export * from "./session-title-operations";
 export * from "./user-resource-authority";
 export * from "./connection-authority";
-export { interruptedToolCallResult, toolResultCallId } from "./session-tool-call-settlement";
+export {
+  interruptedToolCallEventOutput,
+  interruptedToolCallResult,
+  toolResultCallId,
+} from "./session-tool-call-settlement";
 export { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-crypto";
 export {
   loadIntegrationOAuthPendingState,
@@ -627,6 +637,7 @@ export * from "./organization-membership-lifecycle";
 export {
   rlsSubjectIdOrEmpty,
   subjectHasLiveWorkspaceAuthorityInScope,
+  withLookupSettingsRestored,
 } from "./workspace-authority";
 export { PERSONAL_WORKSPACE_EXTERNAL_SOURCE } from "./personal-workspace-membership";
 export { memoryTextForStorage } from "./memory-domain";
@@ -647,6 +658,7 @@ export {
 export * from "./memory-domain";
 export * from "./model-catalog";
 export * from "./billing-subscription-operations";
+export { createReadinessPool, type ReadinessPool } from "./database/readiness-pool";
 export {
   createDb,
   sessionListChangesFor,
@@ -881,6 +893,7 @@ export * from "./canonical-human-identities";
 export * from "./managed-auth-session-sets";
 export * from "./organization-recovery";
 export * from "./active-sandbox";
+export * from "./own-machine-chats";
 export * from "./personal-machine-access";
 export * from "./session-tenancy";
 export * from "./governed-learning-activation";
@@ -937,6 +950,10 @@ export {
   SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
 } from "./subscription-core/serving-policy";
 export { readSubscriptionHistoryProvenance } from "./subscription-core/serving-runtime";
+export {
+  isSubscriptionCapacityRefusal,
+  settleSubscriptionTurnCapacityRefusal,
+} from "./subscription-core/turn-refusals";
 export * from "./session-usage-limits";
 export * from "./boot-connect";
 export * from "./teams-conversations";

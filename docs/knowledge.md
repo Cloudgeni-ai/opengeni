@@ -796,17 +796,47 @@ Memory opt-outs map to Knowledge Off. Historical per-record learning source
 exceptions remain in the frozen old policy history: they are not new task/chat
 policies. The old evidence-to-behavior proposal writers are retired. Configure any
 future workflow exception on its chat or scheduled task in Agent learning.
-Already accepted legacy confirmations still use their original immutable proof.
+The tool that finished the old confirmations (`remember_confirm`) is retired too:
+a tool selection may still name it, and gets nothing for it.
 
 Pending native instruction proposals remain attached to their original inactive
-revisions. An exact instruction confirmation that was already answered can be
-finished once with `remember_confirm`, in a chat that still offers it. Old pending workspace preference proposals
+revisions. Old pending workspace preference proposals
 become inactive Skill folder revisions linked to the unchanged original revision;
 the converted folder needs normal Skill review, not the old text-only confirmation.
 
 Workspace State and guidance OKF export use bounded canonical published metadata,
 not old Memory counts. They are not full-content Knowledge exports. Original file
 downloads and entry/history reads retain their ordinary permission checks.
+
+### Documents imported by the old Google Drive source sync
+
+Files that the removed source sync imported from Google Drive stayed unreadable,
+and Knowledge entries made from them followed the source's access, because only
+the sync knew who could open the originals. Migration 2152 removes that rule
+together with the reads of the old tables. An installation that still has such
+files or entries stops at 2152 with their number, and nothing changes.
+
+To continue, decide who may read them. Archive the entries and delete the
+documents that not everyone in their workspace may see. Then let the rest follow
+the ordinary access rules, as the owner of the database's tables:
+
+```sql
+BEGIN;
+ALTER TABLE knowledge_entries NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_document_versions NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_document_versions
+  DISABLE TRIGGER knowledge_document_versions_immutable;
+UPDATE knowledge_entries SET legacy_document_version_id = NULL
+WHERE legacy_document_version_id IS NOT NULL;
+UPDATE knowledge_document_versions SET file_id = NULL WHERE file_id IS NOT NULL;
+ALTER TABLE knowledge_document_versions
+  ENABLE TRIGGER knowledge_document_versions_immutable;
+ALTER TABLE knowledge_document_versions FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_entries FORCE ROW LEVEL SECURITY;
+COMMIT;
+```
+
+Run the migrations again afterwards.
 
 ## Code ownership
 

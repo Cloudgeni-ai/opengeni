@@ -17,7 +17,6 @@ import { runtimeMetricsHooksForObservability } from "./observability-metrics/run
 export type {
   ActivityDependencies,
   ActivityServices,
-  ControlActivityDependencies,
   ControlActivityServices,
   DispatchScheduledTaskRunInput,
   DispatchScheduledTaskRunResult,
@@ -27,7 +26,6 @@ export type {
   MaybeContinueGoalInput,
   MaybeContinueGoalResult,
   CodexCapacityWaitRef,
-  XaiCapacityWaitRef,
   GetCodexCapacityWaitInput,
   ReconcileCodexCapacityWaitInput,
   ReconcileCodexCapacityWaitResult,
@@ -46,7 +44,6 @@ export type {
   VideoGenerationTerminalStatus,
   SessionAttemptQuiescenceProof,
   SharedActivityServices,
-  TurnActivityDependencies,
   TurnActivityServices,
 } from "./activities/types";
 export { createControlActivities, createTurnActivities };
@@ -164,6 +161,7 @@ export const reconcileRecentModelCallFacts = defaultControlActivities.reconcileR
 export const recordRecentTurnTimingProfiles =
   defaultControlActivities.recordRecentTurnTimingProfiles;
 export const sweepUnusedNangoConnections = defaultControlActivities.sweepUnusedNangoConnections;
+export const settleEndedRigVerifications = defaultControlActivities.settleEndedRigVerifications;
 export const beginOrgAgentPublishMove = defaultControlActivities.beginOrgAgentPublishMove;
 export const moveOrgAgentChatsBatch = defaultControlActivities.moveOrgAgentChatsBatch;
 export const finishOrgAgentPublishMove = defaultControlActivities.finishOrgAgentPublishMove;

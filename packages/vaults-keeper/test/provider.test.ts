@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   createProviderCallBudget,
   VaultProviderError,
+  type ProviderWriteItem,
   type VaultProviderContext,
 } from "@opengeni/vaults";
 import { bootstrapKeeperConfiguration, bootstrapKeeperVaultProvider } from "../src/bootstrap";
@@ -881,6 +882,334 @@ describe("writes", () => {
     expect(fake.records.size).toBe(count);
   });
 
+  test("a name freed in the same write is refused with nothing saved, never lost", async () => {
+    const { fake, provider, rw, login } = await world();
+    const record = fake.records.get(login)!;
+    const custom = record.data.custom as Array<Record<string, unknown>>;
+    custom.push({ type: "secret", label: "empty pin", value: [] });
+    const password = (record.data.fields as Array<{ type: string; value: unknown[] }>).find(
+      (field) => field.type === "password",
+    )!;
+    const listed = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === login,
+    )!;
+    const pin = listed.fields.find((field) => field.name === "empty pin")!.externalFieldId;
+    const held = password.value;
+    for (const [externalFieldId, name, value] of [
+      ["f:password", "password", held],
+      ["f:password", "password", []],
+      [pin, "empty pin", held],
+    ] as const) {
+      password.value = [...value];
+      const before = structuredClone(record.data);
+      for (const freed of [
+        // A standard field can be removed and filled again; see the next test.
+        ...(externalFieldId === pin
+          ? [{ externalFieldId, name, kind: "concealed", remove: true } as const]
+          : []),
+        {
+          externalFieldId,
+          name: "moved",
+          renamed: true,
+          kind: "concealed",
+          value: "kept",
+        } as const,
+      ]) {
+        const added = { name, kind: "concealed", value: "new" } as const;
+        for (const fields of [
+          [freed, added],
+          [added, freed],
+        ]) {
+          const error = await errorOf(
+            provider.writeItem(ctx(), rw, {
+              externalItemId: login,
+              name: "Test Login",
+              type: "login",
+              websites: [],
+              fields,
+            }),
+          );
+          expect(error.code).toBe("provider_conflict");
+          expect(fake.records.get(login)!.data).toEqual(before);
+        }
+      }
+    }
+  });
+
+  test("a standard field removed by id and added again in one write holds the new value", async () => {
+    const { fake, provider, rw, login } = await world();
+    const listed = async (id: string) =>
+      (await provider.listItems(ctx(), rw)).find((item) => item.externalItemId === id)!;
+    const card = await provider.writeItem(ctx(), rw, {
+      name: "Card",
+      type: "card",
+      websites: [],
+      fields: [
+        { name: "number", kind: "concealed", value: "4111111111111111" },
+        { name: "expiry month", kind: "text", value: "12" },
+        { name: "expiry year", kind: "text", value: "2030" },
+      ],
+    });
+    fake.records.get(login)!.data.notes = "old note";
+    const saves = [
+      [login, "username", "someone", "someone else"],
+      [login, "password", "new password", "newer password"],
+      [login, "notes", "new note", "newer note"],
+      [card.externalItemId, "number", "5555555555554444", "378282246310005"],
+      [card.externalItemId, "expiry month", "1", "11"],
+    ] as const;
+    for (const [id, name, first, second] of saves) {
+      for (const reverse of [false, true]) {
+        const value = reverse ? second : first;
+        const item = await listed(id);
+        const { externalFieldId, kind } = item.fields.find((field) => field.name === name)!;
+        const others = item.fields.filter((field) => field.name !== name && field.kind !== "file");
+        const read = async () =>
+          (
+            await provider.readFields(
+              ctx(),
+              rw,
+              id,
+              others.map((field) => field.externalFieldId),
+            )
+          ).map((field) => field.material);
+        const before = await read();
+        const fields = [
+          { externalFieldId, name, kind, remove: true as const },
+          { name, kind, value },
+        ];
+        await provider.writeItem(ctx(), rw, {
+          externalItemId: id,
+          name: item.name,
+          type: item.type,
+          websites: item.websites,
+          fields: reverse ? fields.reverse() : fields,
+        });
+        const after = await listed(id);
+        const field = after.fields.find((candidate) => candidate.name === name)!;
+        expect(field.externalFieldId).toBe(externalFieldId);
+        const [stored] = await provider.readFields(ctx(), rw, id, [externalFieldId]);
+        expect(stored!.material).toMatchObject({ value });
+        expect(await read()).toEqual(before);
+      }
+    }
+  });
+
+  test("a removed field's mirrored number is not reused in the same write", async () => {
+    const { fake, provider, rw, login } = await world();
+    const custom = fake.records.get(login)!.data.custom as Array<Record<string, unknown>>;
+    // The mirror still calls these "gate (3)" and "gate (4)": two were deleted.
+    custom.push(
+      { type: "secret", label: "gate", value: ["v2"] },
+      { type: "secret", label: "gate", value: ["v3"] },
+    );
+    const listed = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === login,
+    )!;
+    const { externalFieldId } = listed.fields.find((field) => field.name === "gate")!;
+    const before = JSON.stringify(fake.records.get(login)!.data);
+    const write = (name: string) =>
+      provider.writeItem(ctx(), rw, {
+        externalItemId: login,
+        name: "Test Login",
+        type: "login",
+        websites: listed.websites,
+        fields: [
+          { externalFieldId, name: "gate (3)", kind: "concealed", remove: true },
+          { name, kind: "concealed", value: "new" },
+        ],
+      });
+    await expect(write("Gate (3)")).rejects.toMatchObject({ code: "provider_conflict" });
+    expect(JSON.stringify(fake.records.get(login)!.data)).toBe(before);
+    await write("door");
+    const labels = (fake.records.get(login)!.data.custom as Array<{ label?: string }>).map(
+      (field) => field.label,
+    );
+    expect(labels.filter((label) => label === "gate" || label === "door")).toEqual([
+      "gate",
+      "door",
+    ]);
+  });
+
+  test("record notes added again under their mirrored number go back in place", async () => {
+    const { fake, provider, rw, login } = await world();
+    fake.records.get(login)!.data.notes = "old note";
+    const listed = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === login,
+    )!;
+    const { externalFieldId } = listed.fields.find((field) => field.name === "notes")!;
+    // The mirror still calls them "notes (2)": a custom field "notes" was deleted.
+    await provider.writeItem(ctx(), rw, {
+      externalItemId: login,
+      name: "Test Login",
+      type: "login",
+      websites: listed.websites,
+      fields: [
+        { externalFieldId, name: "notes (2)", kind: "text", remove: true },
+        { name: "Notes (2)", kind: "concealed", value: "new note" },
+      ],
+    });
+    expect(fake.records.get(login)!.data.notes).toBe("new note");
+    const after = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === login,
+    )!;
+    expect(after.fields).toEqual(listed.fields);
+  });
+
+  test("removing one field twice leaves the fields after it", async () => {
+    const { fake, provider, rw, login } = await world();
+    const custom = fake.records.get(login)!.data.custom as Array<Record<string, unknown>>;
+    custom.push(
+      { type: "secret", label: "one", value: ["1"] },
+      { type: "secret", label: "two", value: ["2"] },
+    );
+    const listed = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === login,
+    )!;
+    const { externalFieldId } = listed.fields.find((field) => field.name === "one")!;
+    const removal = { externalFieldId, name: "one", kind: "concealed", remove: true } as const;
+    await provider.writeItem(ctx(), rw, {
+      externalItemId: login,
+      name: "Test Login",
+      type: "login",
+      websites: listed.websites,
+      fields: [removal, removal],
+    });
+    const labels = (fake.records.get(login)!.data.custom as Array<{ label?: string }>).map(
+      (field) => field.label,
+    );
+    expect(labels).not.toContain("one");
+    expect(labels).toContain("two");
+  });
+
+  test("a change to the website field is saved", async () => {
+    const { provider, rw } = await world();
+    const [old, next] = ["https://old.example.test", "https://new.example.test"];
+    const id = { externalFieldId: "f:url" };
+    const website = { name: "website", kind: "text" as const };
+    const save = async (
+      start: string[],
+      fields: ProviderWriteItem["fields"],
+      websites: string[] = start,
+    ) => {
+      const item = { name: "Site", type: "login" as const };
+      const { externalItemId } = await provider.writeItem(ctx(), rw, {
+        ...item,
+        websites: start,
+        fields: [],
+      });
+      const read = async () =>
+        (await provider.listItems(ctx(), rw)).find(
+          (candidate) => candidate.externalItemId === externalItemId,
+        )!.websites;
+      const error = await provider
+        .writeItem(ctx(), rw, { ...item, externalItemId, websites, fields })
+        .then(
+          () => null,
+          (cause: { code?: string }) => cause.code,
+        );
+      return { error, websites: await read() };
+    };
+    const change = { ...id, ...website, value: next };
+    const removal = { ...id, ...website, remove: true as const };
+    const added = { ...website, value: next };
+    const saved = { error: null, websites: [next] };
+    expect(await save([old], [change])).toEqual(saved);
+    expect(await save([old], [removal, added])).toEqual(saved);
+    expect(await save([old], [added, removal])).toEqual(saved);
+    expect(await save([], [added])).toEqual(saved);
+    expect(await save([old], [removal])).toEqual({ error: null, websites: [] });
+    // Other websites stay, and a new list still wins.
+    const other = "https://other.example.test";
+    expect(await save([old, other], [change])).toEqual({ error: null, websites: [next, other] });
+    // The list comes back trimmed, or as the mirror could store it.
+    for (const raw of [`${old} `, `${old}/\u0000`])
+      expect(await save([raw], [change], [raw.replace("\u0000", "\ufffd").trim()])).toEqual(saved);
+    expect(await save([old], [], [other])).toEqual({ error: null, websites: [other] });
+    expect(await save([old], [removal], [other])).toEqual({ error: null, websites: [other] });
+    expect(await save([old], [change], [next, other])).toEqual({
+      error: null,
+      websites: [next, other],
+    });
+    // A client may send the whole item back with only the list changed.
+    const same = { ...id, ...website, value: old };
+    expect(await save([old], [same], [other])).toEqual({ error: null, websites: [other] });
+    expect(await save([old], [same], [])).toEqual({ error: null, websites: [] });
+    // Only the field's last value counts.
+    expect(await save([old], [change, same], [other])).toEqual({ error: null, websites: [other] });
+    expect(await save([old], [change], [other])).toEqual({
+      error: "provider_conflict",
+      websites: [old],
+    });
+  });
+
+  test("a URL field with another label changes beside a new website list", async () => {
+    const { fake, provider, rw, login } = await world();
+    const data = fake.records.get(login)!.data;
+    type Entry = { type: string; label?: string; value: unknown[] };
+    (data.custom as Entry[]).push({
+      type: "url",
+      label: "docs",
+      value: ["https://docs.example.test"],
+    });
+    const item = (await provider.listItems(ctx(), rw)).find(
+      (candidate) => candidate.externalItemId === login,
+    )!;
+    const { externalFieldId, name, kind } = item.fields.find((field) => field.name === "docs")!;
+    await provider.writeItem(ctx(), rw, {
+      externalItemId: login,
+      name: item.name,
+      type: item.type,
+      websites: ["https://site.example.test"],
+      fields: [{ externalFieldId, name, kind, value: "https://new-docs.example.test" }],
+    });
+    const urls = [
+      ...(fake.records.get(login)!.data.fields as Entry[]),
+      ...(fake.records.get(login)!.data.custom as Entry[]),
+    ].filter((entry) => entry.type === "url");
+    expect(urls.map(({ label, value }) => [label, value])).toEqual([
+      [undefined, ["https://site.example.test"]],
+      ["docs", ["https://new-docs.example.test"]],
+    ]);
+  });
+
+  test("two new fields never share one emptied field", async () => {
+    const { fake, provider, rw, login } = await world();
+    const card = await provider.writeItem(ctx(), rw, {
+      name: "Card",
+      type: "card",
+      websites: [],
+      fields: [
+        { name: "number", kind: "concealed", value: "4111111111111111" },
+        { name: "security code", kind: "concealed", value: "123" },
+      ],
+    });
+    for (const [id, name, other] of [
+      [card.externalItemId, "security code", "cvv"],
+      [login, "username", "username"],
+    ] as const) {
+      const item = (await provider.listItems(ctx(), rw)).find(
+        (candidate) => candidate.externalItemId === id,
+      )!;
+      const { externalFieldId, kind } = item.fields.find((field) => field.name === name)!;
+      const before = JSON.stringify(fake.records.get(id)!.data);
+      await expect(
+        provider.writeItem(ctx(), rw, {
+          externalItemId: id,
+          name: item.name,
+          type: item.type,
+          websites: item.websites,
+          fields: [
+            { externalFieldId, name, kind, remove: true },
+            { name, kind, value: "1" },
+            { name: other, kind, value: "2" },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: "provider_conflict" });
+      expect(JSON.stringify(fake.records.get(id)!.data)).toBe(before);
+    }
+  });
+
   test("updates by field patch with revision checks", async () => {
     const { fake, provider, rw, login } = await world();
     const before = (await provider.listItems(ctx(), rw)).find(
@@ -955,6 +1284,56 @@ describe("writes", () => {
       }),
     );
     expect(upstream.code).toBe("provider_conflict");
+  });
+
+  test("titles and labels the mirror cannot store are listed as ones it can, and stay readable", async () => {
+    const { fake, provider, rw } = await world();
+    const long = `${"x".repeat(119)}\u{1f600}`;
+    const labels = [long, "half\ud83d", "other\ud83e", "a\0b"];
+    const { uid: bad } = fake.addRecord(rw, {
+      ...loginData("Bad"),
+      title: long,
+      custom: labels.map((label, index) => ({ type: "secret", label, value: [`v${index}`] })),
+    });
+    const listed = (await provider.listItems(ctx(), rw)).find(
+      (item) => item.externalItemId === bad,
+    )!;
+    const custom = listed.fields.filter((field) => field.externalFieldId.startsWith("c:"));
+    expect([listed.name, custom[0]!.name]).toEqual(["x".repeat(119), "x".repeat(119)]);
+    for (const text of custom.flatMap((field) => [field.name, field.externalFieldId])) {
+      expect(!/\p{Surrogate}/u.test(text) && !text.includes("\0")).toBe(true);
+    }
+    const values = await provider.readFields(
+      ctx(),
+      rw,
+      bad,
+      custom.map((field) => field.externalFieldId),
+    );
+    expect(values.map((value) => (value.material as { value: string }).value)).toEqual([
+      "v0",
+      "v1",
+      "v2",
+      "v3",
+    ]);
+  });
+
+  test("a written SSH fingerprint is kept as a field, never dropped", async () => {
+    const { provider, rw } = await world();
+    const saved = await provider.writeItem(ctx(), rw, {
+      name: "Deploy key",
+      type: "ssh_key",
+      websites: [],
+      fields: [
+        { name: "private key", kind: "concealed", value: "key" },
+        { name: "public key", kind: "text", value: "ssh-ed25519 AAAA" },
+        { name: "fingerprint", kind: "text", value: "SHA256:x" },
+      ],
+    });
+    const field = saved.fields.find((candidate) => candidate.name === "fingerprint")!;
+    const [read] = await provider.readFields(ctx(), rw, saved.externalItemId, [
+      field.externalFieldId,
+    ]);
+    expect(read!.material).toMatchObject({ value: "SHA256:x" });
   });
 
   test("a field without an id never changes a listed one that holds a value", async () => {

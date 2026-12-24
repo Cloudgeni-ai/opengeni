@@ -94,7 +94,7 @@ export async function handOverToSteer(
     await prepareRunAttemptInput(modelStream.run);
     return "resume_after_withdrawn_handover";
   }
-  if (!settled) return claimedResult({ status: "cancelled" });
+  if (!settled) return claimedResult({ status: "cancelled", exitReason: "steer_handover_refused" });
   await eventing.preparedTools?.inputWaitYield?.sealForSettlement(runtimeCancellationSignal);
   // Metrics group user-directed supersession with cancellation; the
   // durable turn outcome remains the precise `superseded` truth.

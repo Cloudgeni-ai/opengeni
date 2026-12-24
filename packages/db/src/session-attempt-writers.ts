@@ -230,6 +230,25 @@ export function sessionQuiescenceCandidateAttemptIdsSql(scope: SessionAttemptSco
 }
 
 /**
+ * One row when the attempt is closed and still without its receipt, none
+ * otherwise. Join it laterally: OFFSET 0 keeps the planner from flattening it,
+ * so any plan reads this one attempt by id. As a plain join, a plan kept for
+ * every session reads all attempts the session ever had to find a few.
+ */
+function closedUnquiescedAttemptSql(scope: SessionAttemptScope, attemptId: SQL): SQL {
+  return sql`(
+    select 1
+    from session_turn_attempts closed_attempt
+    where closed_attempt.workspace_id = ${scope.workspaceId}
+      and closed_attempt.session_id = ${scope.sessionId}
+      and closed_attempt.id = ${attemptId}
+      and closed_attempt.state = 'closed'
+      and closed_attempt.quiesced_at is null
+    offset 0
+  )`;
+}
+
+/**
  * A cheap test that must hold whenever some attempt of the session still owns
  * the physical-quiescence gate, in any writer mode. Its three parts follow the
  * three ways an exact attempt can await its receipt:
@@ -254,15 +273,10 @@ export function sessionMayAwaitQuiescenceSql(scope: SessionAttemptScope): SQL {
     or exists (
       select 1
       from session_attempt_interruptions interruption
-      join session_turn_attempts attempt
-        on attempt.workspace_id = interruption.workspace_id
-        and attempt.session_id = interruption.session_id
-        and attempt.id = interruption.attempt_id
+      cross join lateral ${closedUnquiescedAttemptSql(scope, sql`interruption.attempt_id`)} attempt
       where interruption.workspace_id = ${scope.workspaceId}
         and interruption.session_id = ${scope.sessionId}
         and interruption.state in ('settled', 'rejected_stale')
-        and attempt.state = 'closed'
-        and attempt.quiesced_at is null
     )
     or exists (
       select 1
@@ -318,11 +332,7 @@ export function sessionMayHaveClosedAttemptAwaitingQuiescenceSql(scope: SessionA
         union all
         select newest.id, 'newest', newest.outcome::text from newest
       ) candidate
-      join session_turn_attempts closed_attempt on closed_attempt.id = candidate.id
-      where closed_attempt.workspace_id = ${scope.workspaceId}
-        and closed_attempt.session_id = ${scope.sessionId}
-        and closed_attempt.state = 'closed'
-        and closed_attempt.quiesced_at is null
+      cross join lateral ${closedUnquiescedAttemptSql(scope, sql`candidate.id`)} closed_attempt
     )
     select exists (select 1 from closed_candidate) and (
       exists (select 1 from writer)

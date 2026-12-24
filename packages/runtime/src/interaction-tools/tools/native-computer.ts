@@ -8,6 +8,7 @@ import {
 } from "@opengeni/contracts";
 import { boundComputerNativeReceipt } from "@opengeni/interaction";
 import { OpenGeniApiError } from "@opengeni/sdk";
+import { sharedJson } from "@opengeni/tool-gateway";
 import { z } from "zod";
 import {
   ComputerTargetResolutionError,
@@ -66,8 +67,8 @@ export function addNativeComputerTools(tools: InteractionToolContext): void {
         description:
           "Native CUA computer tool; requires a CUA-backed computer_open session. Other CUA tools it names are interaction__cua_<name> (in Code Mode interaction.cua.<name>); steps inside run_steps keep the plain name. " +
           tool.description,
-        inputSchema,
-        ...(outputSchema ? { outputSchema } : {}),
+        inputSchema: sharedJson(inputSchema),
+        ...(outputSchema ? { outputSchema: sharedJson(outputSchema) } : {}),
         // Read-like tools can write screenshots to files; all native calls use
         // the existing computer control authority, including ordered batches.
         annotations: { ...tool.annotations, readOnlyHint: false, idempotentHint: false },

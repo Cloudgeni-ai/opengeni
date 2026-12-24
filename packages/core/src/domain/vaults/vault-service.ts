@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import {
   generatePassword,
   isValidTotpInput,
+  formatSecretReference,
   parseSecretReference,
   parseTotpInput,
   secretDeleteAlreadyArchived,
@@ -22,6 +23,7 @@ import {
   totpRemainingMs,
   systemSecretClock,
   VAULT_LIMITS,
+  type AccessGrant,
   type CreateVaultItemRequest,
   type CreateVaultRequest,
   type ListVaultItemsQuery,
@@ -85,6 +87,7 @@ import {
   type VaultDbContext,
   type VaultFieldCiphertext,
   type VaultFieldWrite,
+  type VaultFieldRow,
   type VaultItemRow,
   type VaultItemWrite,
   type VaultRow,
@@ -96,12 +99,15 @@ import {
 } from "@opengeni/vaults";
 import { hasLiteralPermission, hasPermission } from "../../access/index";
 import {
+  isOwnVault,
   toVaultItem,
   toVaultItemSummary,
   toVaultSummary,
   vaultItemReferences,
+  vaultWriteAuthority,
   type VaultCallerAuthority,
 } from "./mapping";
+import { matchFieldChanges } from "./field-changes";
 import { vaultErrorCodeForProvider } from "./provider-registry";
 import { noteSecretReferencesSavedSinceItemCreated } from "./saved-references";
 import {
@@ -224,19 +230,49 @@ export interface VaultService {
   ): Promise<SessionSecretsView>;
   // Agent paths (the secret_* tools).
   searchForAgent(principal: SecretPrincipal, input: SecretSearchInput): Promise<SecretSearchOutput>;
-  saveForAgent(principal: SecretPrincipal, input: SecretSaveInput): Promise<SecretSaveOutput>;
-  moveForAgent(principal: SecretPrincipal, input: SecretMoveInput): Promise<SecretMoveOutput>;
+  // `grant` is what the call may do now: with `secrets:personal` alone, only
+  // the acting person's own private logins change. Left out, the caller has
+  // already checked the change itself.
+  saveForAgent(
+    principal: SecretPrincipal,
+    input: SecretSaveInput,
+    grant?: AgentVaultGrant,
+  ): Promise<SecretSaveOutput>;
+  moveForAgent(
+    principal: SecretPrincipal,
+    input: SecretMoveInput,
+    grant?: AgentVaultGrant,
+  ): Promise<SecretMoveOutput>;
   /**
    * secret_delete: archive the item. With `erase`, erase for good instead an
    * item this chat created (secret question or secret_save) that nothing
    * else since moved, copied, edited or used.
    */
-  deleteForAgent(principal: SecretPrincipal, input: SecretDeleteInput): Promise<SecretDeleteOutput>;
+  deleteForAgent(
+    principal: SecretPrincipal,
+    input: SecretDeleteInput,
+    grant?: AgentVaultGrant,
+  ): Promise<SecretDeleteOutput>;
   readForAgent(
     principal: SecretPrincipal,
     input: SecretGetInput,
     permissions: readonly string[],
   ): Promise<RevealVaultFieldResponse>;
+}
+
+/** What the calling agent may do now, limited to the person its turn works for. */
+export type AgentVaultGrant = Pick<AccessGrant, "permissions" | "permissionMode">;
+
+/** The refusal of an agent's change outside the person's own private logins. */
+function ownLoginsOnly(): VaultError {
+  return new VaultError(
+    "vault_permission_denied",
+    "In this turn you can only save, change, move and delete the private logins of the person it works for (Only me), so nothing was done. Changing anything else needs permission to change secrets in this workspace.",
+  );
+}
+
+function mayChangeEveryReachableVault(grant: AgentVaultGrant | undefined): boolean {
+  return grant === undefined || vaultWriteAuthority(grant).write;
 }
 
 function subjectContext(actor: VaultRequestActor, workspaceId: string): VaultDbContext {
@@ -253,10 +289,7 @@ function principalContext(principal: SecretPrincipal): VaultDbContext {
 }
 
 function authorityOf(actor: VaultRequestActor): VaultCallerAuthority {
-  return {
-    write: hasPermission(actor.grant.permissions, "secrets:write", actor.grant.permissionMode),
-    accountAdmin: actor.accountAdmin,
-  };
+  return { ...vaultWriteAuthority(actor.grant), accountAdmin: actor.accountAdmin };
 }
 
 /** API keys and configured keys are not people. */
@@ -364,20 +397,14 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
   /** Encrypt one field input into the routine's write shape. */
   async function fieldWrite(
     input: FieldSource,
-    existing: VaultItemRow | null,
+    current: VaultFieldRow | undefined,
     type: VaultItemType,
     resolveReference: (raw: string) => Promise<string>,
     generated: string[],
   ): Promise<VaultFieldWrite> {
-    const current = existing?.fields.find(
-      (field) =>
-        (input.fieldId !== undefined && field.id === input.fieldId) ||
-        secretNameKey(field.name) === secretNameKey(input.name),
-    );
-    const name = current?.name ?? input.name;
-    const write: VaultFieldWrite = { name };
+    // With an id, the routine renames the field when the name differs.
+    const write: VaultFieldWrite = { name: input.name };
     if (current) write.fieldId = current.id;
-    if (current && current.name !== input.name) write.newName = input.name;
     if (input.remove) return { ...write, remove: true };
     if (input.restoreVersion !== undefined)
       return { ...write, restoreVersion: input.restoreVersion };
@@ -515,8 +542,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       const type = req.type ?? existing?.type ?? "login";
       const fields = await prepareTypedFields(type, req.fields, resolveReference, generated);
       write.fields = [];
-      for (const field of fields) {
-        write.fields.push(await fieldWrite(field, existing, type, resolveReference, generated));
+      for (const { input, current } of matchFieldChanges(fields, existing?.fields ?? [])) {
+        write.fields.push(await fieldWrite(input, current, type, resolveReference, generated));
       }
     }
     return write;
@@ -1081,9 +1108,33 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     };
   }
 
+  /**
+   * Refuse an agent's change of an existing item its grant doesn't cover.
+   * `secrets:write` covers every item it reaches; `secrets:personal` covers
+   * the acting person's own vaults and what they saved in the task vault.
+   */
+  async function requireAgentItemChange(
+    principal: SecretPrincipal,
+    grant: AgentVaultGrant | undefined,
+    itemId: string,
+  ): Promise<void> {
+    if (mayChangeEveryReachableVault(grant)) return;
+    const context = principalContext(principal);
+    const item = await getVaultItem(deps.db, context, { itemId });
+    const vault = await getVault(deps.db, context, { vaultId: item.vaultId });
+    if (isOwnVault(vault)) return;
+    if (vault.ownerKind === "task" && item.createdBySubjectId !== null) {
+      const reference = formatSecretReference({ itemId });
+      const { actingSubjectId } = await agentItemByReference(principal, reference);
+      if (item.createdBySubjectId === actingSubjectId) return;
+    }
+    throw ownLoginsOnly();
+  }
+
   async function agentSaveVault(
     principal: SecretPrincipal,
     input: SecretSaveInput,
+    canChangeShared: boolean,
   ): Promise<VaultRow> {
     const context = principalContext(principal);
     if (input.vault !== undefined) return await agentVault(principal, input.vault);
@@ -1104,7 +1155,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       });
     } catch (error) {
       // No acting person: "Only me" falls back to the workspace vault.
-      if (input.saveTo === undefined && error instanceof VaultError) {
+      if (input.saveTo === undefined && canChangeShared && error instanceof VaultError) {
         return await ensureDefaultVault(deps.db, context, {
           workspaceId: principal.workspaceId,
           ownerKind: "workspace",
@@ -1599,9 +1650,14 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       }
     },
 
-    async saveForAgent(principal, input) {
+    async saveForAgent(principal, input, grant) {
       const context = principalContext(principal);
-      const vault = await agentSaveVault(principal, input);
+      const canChangeShared = mayChangeEveryReachableVault(grant);
+      if (!canChangeShared && input.vault === undefined && input.saveTo === "workspace")
+        throw ownLoginsOnly();
+      const vault = await agentSaveVault(principal, input, canChangeShared);
+      if (!canChangeShared && vault.ownerKind !== "task" && !isOwnVault(vault))
+        throw ownLoginsOnly();
       const existingPage = await listVaultItems(deps.db, context, {
         vaultId: vault.id,
         q: input.item,
@@ -1622,6 +1678,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
           `${vault.name} has no item named ${input.item}`,
         );
       }
+      if (existing) await requireAgentItemChange(principal, grant, existing.id);
       const fullExisting = existing
         ? await getVaultItem(deps.db, context, { itemId: existing.id })
         : null;
@@ -1691,10 +1748,12 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       return { item: summary, references: vaultItemReferences(row), generatedFields: generated };
     },
 
-    async moveForAgent(principal, input) {
+    async moveForAgent(principal, input, grant) {
       const context = principalContext(principal);
       const target = await agentItemByReference(principal, input.reference);
       const vault = await agentVault(principal, input.toVault);
+      if (!mayChangeEveryReachableVault(grant) && !isOwnVault(vault)) throw ownLoginsOnly();
+      await requireAgentItemChange(principal, grant, target.itemId);
       const visibility = await moveVisibility(
         context,
         target.itemId,
@@ -1733,7 +1792,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       return { item: toVaultItemSummary(row, key()), references: vaultItemReferences(row) };
     },
 
-    async deleteForAgent(principal, input) {
+    async deleteForAgent(principal, input, grant) {
       const context = principalContext(principal);
       const { reference, candidates, meta } = await agentReferenceCandidates(
         principal,
@@ -1760,6 +1819,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         throw new SecretReferenceError([outcome.failure], null);
       }
       const target = outcome.candidate;
+      await requireAgentItemChange(principal, grant, target.itemId);
       const current = await getVaultItem(deps.db, context, { itemId: target.itemId });
       if (current.vaultSource !== "opengeni") {
         const vault = await getVault(deps.db, context, { vaultId: current.vaultId });

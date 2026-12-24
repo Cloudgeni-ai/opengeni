@@ -71,6 +71,11 @@ export type WorkspaceSettings = {
   sessionToolDefaults?: WorkspaceSessionToolDefaults | undefined;
   /** Allowlisted sandbox image for new managed boxes; absent uses the deployment image. */
   defaultSandboxImage?: string | null | undefined;
+  /**
+   * Days a chat in this workspace may be idle before it is archived; null or
+   * absent follows the deployment's standard (`clientConfig.sessionArchive`).
+   */
+  sessionArchiveIdleDays?: number | null | undefined;
   /** Placement for new chats; null follows the deployment default. */
   defaultExecutionTarget?: WorkspaceDefaultExecutionTarget | null | undefined;
   voiceInput?: WorkspaceVoiceInputSettings | undefined;
@@ -191,6 +196,12 @@ export type UpdateWorkspaceSettingsRequest = {
   realtimeDefaultModel?: SessionRealtimeModel | null | undefined;
   slackReactionSummon?: WorkspaceSlackReactionSummonSettings | undefined;
   slackOrchestrationNotices?: WorkspaceSlackOrchestrationNoticeSettings | undefined;
+  /**
+   * Days a chat may be idle before it is archived, from 1 to the deployment's
+   * `clientConfig.sessionArchive.maxIdleDays` (422 above it); null follows the
+   * deployment's standard.
+   */
+  sessionArchiveIdleDays?: number | null | undefined;
   /** One of `listWorkspaceSandboxImages().images`, or null for the deployment image. */
   defaultSandboxImage?: string | null | undefined;
   /** Placement for new chats; null follows the deployment default. */
@@ -203,6 +214,15 @@ export type UpdateWorkspaceSettingsRequest = {
    */
   allowCreditModels?: boolean | undefined;
   [key: string]: unknown;
+};
+
+/** How many live chats have already been idle for `idleDays` (see `previewSessionArchive`). */
+export type SessionArchivePreview = {
+  idleDays: number;
+  /** A close estimate, counted up to a bound. */
+  chats: number;
+  /** There are more than `chats`. */
+  more: boolean;
 };
 
 export type SetWorkspaceDefaultRigRequest = {

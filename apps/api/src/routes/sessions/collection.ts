@@ -5,6 +5,7 @@ import {
   SaveNewSessionDraftRequest,
   type Session,
   SessionMessageSearchRequest,
+  type SessionProjectChatsResponse,
   sessionAgentFieldNamesOrgAgent,
 } from "@opengeni/contracts";
 import {
@@ -31,6 +32,7 @@ import {
   withSiteSessionOrigin,
 } from "@opengeni/core";
 import {
+  type Database,
   NewSessionDraftConflictError,
   type SessionDiscoveryAncestor,
   type SessionDiscoveryOrderBy,
@@ -45,6 +47,7 @@ import {
   listSessionDiscoveryAncestorPaths,
   listSessionDiscoverySummaries,
   listSessionEntriesForSubject,
+  listSessionProjectPreviewsForSubject,
   listSessionsForSubject,
   listWorkspaceBackgroundCommandsForSubject,
   searchSessionMessagesForSubject,
@@ -74,7 +77,12 @@ import {
   readSessionResponsePair,
 } from "../session-response-reads";
 import { sessionAuthorizationHttpError, sessionCreateErrorResponse } from "./http-responses";
-import { agentTopologyQuery, encodeAgentTopologyCursor, sessionListQuery } from "./list-query";
+import {
+  agentTopologyQuery,
+  encodeAgentTopologyCursor,
+  sessionListQuery,
+  sessionProjectChatsQuery,
+} from "./list-query";
 import {
   acceptsCompactSessionResponse,
   compactSessionResponse,
@@ -486,6 +494,38 @@ export function registerSessionCollectionRoutes(app: Hono, deps: SessionRouteDep
           throw error;
         }
       }
+      // An older API ignores this view and answers with the plain array, which
+      // tells a client to list each project instead.
+      if (c.req.query("view") === "project_chats") {
+        const { channelIds, limit } = sessionProjectChatsQuery(c.req.query());
+        let previews;
+        try {
+          previews = await listSessionProjectPreviewsForSubject(db, workspaceId, {
+            subjectId: grant.subjectId,
+            ...(authorizationScope ? { authorizationScope } : {}),
+            personalWorkspaceOwnerException: hasVerifiedOwningUserAuthorization(authorization),
+            channelIds,
+            limit,
+          });
+        } catch (error) {
+          if (error instanceof SessionListAccessError)
+            throw new HTTPException(403, { message: error.message, cause: error });
+          throw error;
+        }
+        const decorateEntry = await sessionEntryDecorator(
+          db,
+          grant,
+          workspaceId,
+          previews.projects.flatMap((project) => project.sessions.map((session) => session.id)),
+        );
+        return c.json({
+          available: previews.available,
+          projects: previews.projects.map((project) => ({
+            ...project,
+            sessions: project.sessions.map((session) => decorateEntry(session)),
+          })),
+        } satisfies SessionProjectChatsResponse);
+      }
       const pageView = c.req.query("view") === "page";
       const query = sessionListQuery(c.req.query(), pageView);
       const projection = c.req.query("projection");
@@ -582,22 +622,8 @@ export function registerSessionCollectionRoutes(app: Hono, deps: SessionRouteDep
             );
       // Its failure is reported below, after the reads before it, as before.
       void policyRead?.catch(() => undefined);
-      const [commandActivity, scheduleTargets] = await allSettledInOrder([
-        backgroundCommandActivityForSessions(db, {
-          accountId: grant.accountId,
-          workspaceId,
-          sessionIds: pageSessionIds,
-        }),
-        sessionScheduleTargetsForGrant(db, grant, workspaceId, pageSessionIds),
-      ] as const);
+      const decorateEntry = await sessionEntryDecorator(db, grant, workspaceId, pageSessionIds);
       if ("projection" in page) {
-        const decorateEntry = (session: (typeof page.sessions)[number]) => ({
-          ...session,
-          ...sessionAutomationFacts(scheduleTargets, session.id),
-          ...(commandActivity.has(session.id)
-            ? { backgroundCommandActivity: commandActivity.get(session.id)! }
-            : {}),
-        });
         return c.json({
           ...page,
           ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
@@ -605,24 +631,17 @@ export function registerSessionCollectionRoutes(app: Hono, deps: SessionRouteDep
           ...(query.scheduledTaskId !== undefined
             ? { scheduledTaskId: query.scheduledTaskId }
             : {}),
-          pinned: page.pinned.map(decorateEntry),
+          pinned: page.pinned.map((session) => decorateEntry(session)),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
-          sessions: page.sessions.map(decorateEntry),
+          sessions: page.sessions.map((session) => decorateEntry(session)),
         });
       }
       // The response varies by Accept from the point the policy read used to start.
       compactSessionResponse(c);
       const policy = await policyRead;
       if (!policy) throw new Error("Session list policy context was not loaded");
-      const decorate = (session: SessionWithoutSkills): SessionChatResponse => {
-        const activity = commandActivity.get(session.id);
-        const decorated = {
-          ...session,
-          ...sessionAutomationFacts(scheduleTargets, session.id),
-          ...(activity ? { backgroundCommandActivity: activity } : {}),
-        };
-        return sessionResponse(decorated, policy);
-      };
+      const decorate = (session: SessionWithoutSkills): SessionChatResponse =>
+        sessionResponse(decorateEntry(session), policy);
       if (pageView) {
         return c.json({
           ...page,
@@ -802,6 +821,31 @@ export function withoutOrgAgentFieldsForPreflight(payload: unknown): unknown {
   if (!sessionAgentFieldNamesOrgAgent(request["agent"])) return payload;
   const { agent: _orgAgent, ...rest } = request;
   return rest;
+}
+
+/** Adds what every session list row shows about its commands and automations. */
+async function sessionEntryDecorator(
+  db: Database,
+  grant: AccessGrant,
+  workspaceId: string,
+  sessionIds: string[],
+) {
+  const [commandActivity, scheduleTargets] = await allSettledInOrder([
+    backgroundCommandActivityForSessions(db, {
+      accountId: grant.accountId,
+      workspaceId,
+      sessionIds,
+    }),
+    sessionScheduleTargetsForGrant(db, grant, workspaceId, sessionIds),
+  ] as const);
+  return <Row extends { id: string }>(session: Row) => {
+    const activity = commandActivity.get(session.id);
+    return {
+      ...session,
+      ...sessionAutomationFacts(scheduleTargets, session.id),
+      ...(activity ? { backgroundCommandActivity: activity } : {}),
+    };
+  };
 }
 
 /** Stable, value-free JSON errors for only the create-session boundary. */

@@ -388,12 +388,23 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       viewer.privateSubject,
       agentId !== undefined ? { agentId } : {},
     );
+    // Both decorate the same tasks in the same order and read nothing from each other.
+    const [drifted, decorated] = await Promise.all([
+      withPolicyDrift(authorization, tasks),
+      withEventsAndBlockers(tasks, { runSummaries: include.has("runSummary") }),
+    ]);
     return c.json(
-      (
-        await withEventsAndBlockers(await withPolicyDrift(authorization, tasks), {
-          runSummaries: include.has("runSummary"),
-        })
-      ).map((task) => scheduledTaskForGrant(task, grant)),
+      decorated.map((task, index) => {
+        const { policyDrift, accountPlan } = drifted[index]!;
+        return scheduledTaskForGrant(
+          {
+            ...task,
+            ...(policyDrift !== undefined ? { policyDrift } : {}),
+            ...(accountPlan !== undefined ? { accountPlan } : {}),
+          },
+          grant,
+        );
+      }),
     );
   });
 

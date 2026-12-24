@@ -5,6 +5,7 @@ import { attachedDeviceGenerationMatches } from "../attached-browser-devices";
 import { type Database, withRlsContext } from "../database";
 import { advanceWorkspaceInteractionRevision } from "../interaction-revisions";
 import { lockBrowserSession } from "./rows";
+import { type InteractionUse, linkUsingChat, lockChatToLink, usedBrowser } from "./use";
 
 /** Record the display a controller reports after relaunching an active
  * browser in place (recovery of a lost controller). Only the generation that
@@ -54,7 +55,7 @@ export async function touchBrowserSessionController(
     workspaceId: string;
     browserSessionId: string;
     controllerGeneration: string;
-  },
+  } & InteractionUse,
 ): Promise<boolean> {
   return await withRlsContext(
     db,
@@ -86,6 +87,8 @@ export async function touchBrowserSessionController(
           });
           if (!current) return false;
         }
+        const used = usedBrowser(input.workspaceId, input.browserSessionId);
+        const linkChat = await lockChatToLink(tx, used, input);
         if (observed.controllerHostSandboxGroupId) {
           // Match the reaper's exact lease -> holder -> BrowserSession lock
           // order. The pre-lock observation is only a locator; every authority
@@ -125,7 +128,12 @@ export async function touchBrowserSessionController(
         const now = new Date();
         const [updated] = await tx
           .update(schema.browserSessions)
-          .set({ controllerHeartbeatAt: now, lastUsedAt: now, updatedAt: now })
+          .set({
+            controllerHeartbeatAt: now,
+            lastUsedAt: now,
+            ...(input.usedByPerson ? { personLastUsedAt: now } : {}),
+            updatedAt: now,
+          })
           .where(
             and(
               eq(schema.browserSessions.workspaceId, input.workspaceId),
@@ -135,6 +143,7 @@ export async function touchBrowserSessionController(
             ),
           )
           .returning({ id: schema.browserSessions.id });
+        if (updated && linkChat && input.usingChat) await linkUsingChat(tx, used, input.usingChat);
         return updated !== undefined;
       }),
   );

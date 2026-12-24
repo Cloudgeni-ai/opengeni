@@ -14,7 +14,12 @@ import { useBrowserAccountBridgeBlocker } from "../../lib/browser-account-bridge
 import { isTerminalSessionStatus } from "../../lib/events";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import { type CreditRefusalRecord, creditRefusalRecord } from "../../lib/model-access";
-import { hasAccountPermission, hasWorkspacePermission } from "../../lib/permissions";
+import { useAccessRecheck } from "../../lib/composer-send-blocking";
+import {
+  hasAccountPermission,
+  hasWorkspacePermission,
+  lacksWorkspacePermission,
+} from "../../lib/permissions";
 import { personalMachineUseIntent } from "../../lib/personal-resource-attachments";
 import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
 import { type SessionSendState, useSessionSendGate } from "../../lib/session-composer-readiness";
@@ -106,7 +111,15 @@ export function usePaneSending({
     personalWorkspaceTarget: isPersonalWorkspace(workspace, context.managedSelfContext),
     onReloadSession: props.onReloadSession,
   });
+  // Someone who may only read the chat sees that before they type.
+  const cannotSend = lacksWorkspacePermission(
+    context.accessContext,
+    props.session.workspaceId,
+    "sessions:control",
+  );
+  useAccessRecheck(cannotSend && !terminal, context.refreshPrincipalAccess);
   const sendState: SessionSendState = {
+    noPermission: cannotSend,
     uploadPending: attachments.hasUnresolved,
     repositoryError: repositories.error,
     personalDecision:
@@ -309,6 +322,8 @@ export function usePaneSending({
     loadSkillReview,
     personalAttachment,
     sendState,
+    /** The message box and its controls are off: the chat ended or the person may only read it. */
+    composerLocked: terminal || cannotSend,
     composerSendBlocker,
     workspaceAccountId,
     showPurchasePrompts,

@@ -27,7 +27,8 @@ import { assistantMessage, functionCall, ScriptedModel } from "@opengeni/testing
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createActivityTestHarness } from "../src/activities";
-import { finalReplyNudge, hasFinalReplyNudge } from "../src/activities/agent-turn/final-reply";
+import { finalReplyNudge } from "../src/activities/agent-turn/final-reply";
+import { hasFinalReplyNudge } from "./final-reply-fixtures";
 
 describe("empty final reply production runtime with PostgreSQL", () => {
   let shared: SharedTestDatabase;

@@ -65,6 +65,7 @@ import {
   withRlsContext,
   withSessionRlsActorContext,
   type DbClient,
+  settleSubscriptionTurnCapacityRefusal,
   type SubscriptionCoreWaiterProvider,
 } from "../../src";
 import { enqueueSessionTurnForTest } from "../../src/session-turn-fixtures";
@@ -712,6 +713,8 @@ export function describeSubscriptionCoreConformance<Credential>(
       frozenUpstreamModel?: boolean;
       /** The next turn of this idle session instead of a new session (see `nextTurn`). */
       sessionId?: string;
+      /** The session that spawned this one. */
+      parentSessionId?: string;
     } = {},
   ): Promise<Turn> {
     const workspaceId = input.workspaceId ?? org.sharedWorkspaceId;
@@ -729,6 +732,7 @@ export function describeSubscriptionCoreConformance<Credential>(
         latencyMode: "standard",
         sandboxBackend: "none",
         ...(input.visibility ? { visibility: input.visibility } : {}),
+        ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
         ...(ownerless
           ? {}
           : {
@@ -1108,6 +1112,30 @@ export function describeSubscriptionCoreConformance<Credential>(
    * connection; any other one (a refused or reset socket, a body that is not
    * the upstream's) is a harness fault and fails the call with its cause.
    */
+  /** What the failover does right after a refusal that said "out of capacity". */
+  const settleCapacity = async (turn: Turn, connectionId: string, now = Date.now()) =>
+    await settleSubscriptionTurnCapacityRefusal(
+      db(),
+      turn.identity,
+      connectionId,
+      turn.productModelId,
+      now,
+    );
+
+  /** The turn's model answers with output. */
+  async function modelAnswers(turn: Turn): Promise<void> {
+    const appended = await appendSessionEventsForTurnAttempt(
+      db(),
+      turn.identity.workspaceId,
+      turn.identity.sessionId,
+      turn.identity.turnId,
+      turn.executionGeneration,
+      turn.attemptId,
+      [{ type: "agent.model.request", payload: { phase: "completed", meaningfulOutput: true } }],
+    );
+    expect(appended.accepted).toBe(true);
+  }
+
   async function callUpstream(
     turn: Turn,
     connectionId: string,
@@ -3455,7 +3483,7 @@ export function describeSubscriptionCoreConformance<Credential>(
       ).rejects.toBeInstanceOf(unknownOutcome);
     });
 
-    test("SUB-FAIL-01, SUB-FAIL-02: a rate-limited connection fails over to another and counts the refusal", async () => {
+    test("SUB-FAIL-01, SUB-FAIL-02, SUB-FAIL-11: a rate-limited connection fails over to another without using up the failover bound", async () => {
       const org = await organization();
       const a = await sharedConnection(org, `a-${crypto.randomUUID()}`);
       const b = await sharedConnection(org, `b-${crypto.randomUUID()}`);
@@ -3474,7 +3502,13 @@ export function describeSubscriptionCoreConformance<Credential>(
         connectionId: other,
         previousConnectionId: first.connectionId,
       });
+      // Counted until it is known that the connection is held back for it.
       expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(1);
+      expect(await settleCapacity(turn, first.connectionId)).toEqual({
+        heldBack: true,
+        repeats: 1,
+      });
+      expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(0);
       expect(await callUpstream(turn, other, [])).toBeNull();
       await expectForeignUntouched(org);
     });
@@ -6267,6 +6301,222 @@ export function describeSubscriptionCoreConformance<Credential>(
       expect(await placeChecked(second)).toMatchObject({ kind: "run", connectionId: own });
       expect(await storedBindingRow(second, subject.foreignProvider)).toEqual(foreignPin);
       await expectForeignUntouched(org);
+    });
+
+    describe.skipIf(!sessionWaits)("a turn that meets a shortage waits", () => {
+      const arm = async (turn: Turn) =>
+        await armSubscriptionCoreCapacityWait(db(), sessionWaits!.provider, {
+          accountId: turn.identity.accountId,
+          workspaceId: turn.identity.workspaceId,
+          sessionId: turn.identity.sessionId,
+          turnId: turn.identity.turnId,
+          attemptId: turn.attemptId,
+          waitReason: "no_eligible_capacity",
+          earliestResetAt: null,
+          failurePayload: { code: "subscription_capacity_unavailable" },
+        });
+      const control = async (org: Org, turn: Turn, action: "pause" | "resume") =>
+        await withWorkspaceSubjectSessionActivityRls(
+          db(),
+          org.sharedWorkspaceId,
+          org.ownerSubjectId,
+          (tx) =>
+            mutateSessionControlInTransaction(tx, {
+              accountId: org.accountId,
+              workspaceId: org.sharedWorkspaceId,
+              sessionId: turn.identity.sessionId,
+              actor: { type: "human", subjectId: org.ownerSubjectId },
+              operationKey: crypto.randomUUID(),
+              action,
+            }),
+        );
+      const pendingInterruptions = async (turn: Turn): Promise<number> => {
+        const [row] = await admin()<{ count: number }[]>`
+          select count(*)::int as count from session_attempt_interruptions
+          where session_id = ${turn.identity.sessionId}::uuid and state = 'pending'`;
+        return row!.count;
+      };
+
+      test("SUB-WAIT-05: many turns losing the last account at once all wait, also while a descendant of each is still stopping", async () => {
+        const org = await organization();
+        const connection = await sharedConnection(org, `last-${crypto.randomUUID()}`);
+        const now = Date.now();
+        const turns: Turn[] = [];
+        for (let index = 0; index < 12; index++) {
+          const turn = await runningTurn(org);
+          const child = await runningTurn(org, { parentSessionId: turn.identity.sessionId });
+          const grandchild = await runningTurn(org, { parentSessionId: child.identity.sessionId });
+          // Paused, and its attempt has not stopped yet.
+          await control(org, grandchild, "pause");
+          expect(await pendingInterruptions(grandchild)).toBe(1);
+          expect(await placeChecked(turn, new Date(now))).toMatchObject({
+            kind: "run",
+            connectionId: connection,
+          });
+          turns.push(turn);
+        }
+        const refusal = { kind: "budget_exhausted" as const, resetsAt: now + 3_600_000 };
+        const armed = await Promise.all(
+          turns.map(async (turn) => {
+            expect(await callUpstream(turn, connection, [refusal], now)).toMatchObject({
+              kind: "exhausted",
+            });
+            expect(await place(turn, { now: new Date(now) })).toMatchObject({ kind: "wait" });
+            return await arm(turn);
+          }),
+        );
+        expect(armed.map((result) => result.action)).toEqual(turns.map(() => "waiting"));
+        const [statuses] = await admin()<{ waiting: number }[]>`
+          select count(*)::int as waiting from session_turns
+          where status = 'waiting_capacity'
+            and id = any(${turns.map((turn) => turn.identity.turnId)}::uuid[])`;
+        expect(statuses!.waiting).toBe(turns.length);
+        // Capacity comes back while the descendants are still stopping.
+        const resumed = await Promise.all(
+          armed.map(async (result, index) => {
+            if (result.action !== "waiting") throw new Error("not waiting");
+            return await reconcileSubscriptionCoreCapacityWait(db(), {
+              accountId: org.accountId,
+              workspaceId: turns[index]!.identity.workspaceId,
+              sessionId: turns[index]!.identity.sessionId,
+              waiterId: result.waiter.waiterId,
+              generation: result.waiter.generation,
+              evaluatedWakeRevision: result.waiter.wakeRevision,
+              provider: sessionWaits!.provider,
+              evaluation: { kind: "run" },
+            });
+          }),
+        );
+        expect(resumed.map((result) => result.action)).toEqual(turns.map(() => "resumed"));
+      });
+
+      test("SUB-FAIL-11: accounts running out one after another never use up the turn's failover bound", async () => {
+        const org = await organization();
+        const connections: string[] = [];
+        for (let index = 0; index < 6; index++)
+          connections.push(await sharedConnection(org, `out-${crypto.randomUUID()}`));
+        const turn = await runningTurn(org);
+        const now = Date.now();
+        const refused: string[] = [];
+        for (const _ of connections) {
+          const placed = await placeChecked(turn, new Date(now));
+          if (placed.kind !== "run") throw new Error("expected a run");
+          refused.push(placed.connectionId);
+          await callUpstream(
+            turn,
+            placed.connectionId,
+            [{ kind: "budget_exhausted", resetsAt: now + 3_600_000 }],
+            now,
+          );
+          expect(await settleCapacity(turn, placed.connectionId, now)).toMatchObject({
+            heldBack: true,
+          });
+        }
+        expect(new Set(refused)).toEqual(new Set(connections));
+        expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(0);
+        expect(await placeChecked(turn, new Date(now))).toMatchObject({ kind: "wait" });
+        expect((await arm(turn)).action).toBe("waiting");
+      });
+
+      test("SUB-FAIL-11: an account that says it is out but would be chosen again counts toward the bound", async () => {
+        const org = await organization();
+        const connection = await sharedConnection(org, `again-${crypto.randomUUID()}`);
+        const turn = await runningTurn(org);
+        const refused = async () => {
+          expect(await placeChecked(turn)).toMatchObject({ kind: "run", connectionId: connection });
+          await callUpstream(turn, connection, [{ kind: "rate_limited", retryAfterSeconds: 30 }]);
+          // Nothing holds it back, as when its reset has already passed.
+          await admin()`delete from subscription_connection_quota
+            where connection_id = ${connection}::uuid`;
+          return await settleCapacity(turn, connection);
+        };
+        for (let count = 1; count <= 4; count++) {
+          expect(await refused()).toEqual({ heldBack: false, repeats: count });
+          expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(
+            count,
+          );
+        }
+      });
+
+      test("SUB-FAIL-11: refusals before the model's latest answer no longer count", async () => {
+        const org = await organization();
+        const a = await sharedConnection(org, `before-a-${crypto.randomUUID()}`);
+        const b = await sharedConnection(org, `before-b-${crypto.randomUUID()}`);
+        const turn = await runningTurn(org);
+        const count = async () =>
+          await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity);
+        const first = await placeChecked(turn);
+        if (first.kind !== "run") throw new Error("expected a run");
+        const other = first.connectionId === a ? b : a;
+        await callUpstream(turn, first.connectionId, [{ kind: "forbidden" }]);
+        expect(await count()).toBe(1);
+        expect(await placeChecked(turn)).toMatchObject({ kind: "run", connectionId: other });
+        await modelAnswers(turn);
+        expect(await count()).toBe(0);
+        await callUpstream(turn, other, [{ kind: "forbidden" }]);
+        expect(await count()).toBe(1);
+        // The receipts still hold every refusal of the turn's life.
+        const [receipts] = await admin()<{ rows: number }[]>`
+          select count(*)::int as rows from subscription_turn_failures
+          where turn_id = ${turn.identity.turnId}::uuid`;
+        expect(receipts!.rows).toBe(2);
+        // A model request without output is no progress.
+        await appendSessionEventsForTurnAttempt(
+          db(),
+          turn.identity.workspaceId,
+          turn.identity.sessionId,
+          turn.identity.turnId,
+          turn.executionGeneration,
+          turn.attemptId,
+          [{ type: "agent.model.request", payload: { phase: "completed" } }],
+        );
+        expect(await count()).toBe(1);
+      });
+
+      test("capacity that comes back while the turn's own attempt is still stopping resumes it only afterwards", async () => {
+        const org = await organization();
+        await sharedConnection(org, `own-stopping-${crypto.randomUUID()}`);
+        const turn = await runningTurn(org);
+        // Its interruption is settled, but the attempt has not stopped yet.
+        await control(org, turn, "pause");
+        await control(org, turn, "resume");
+        await admin()`update session_attempt_interruptions
+          set state = 'settled', delivered_at = now(), acknowledged_at = now(), settled_at = now()
+          where session_id = ${turn.identity.sessionId}::uuid`;
+        const armed = await arm(turn);
+        if (armed.action !== "waiting") throw new Error("not waiting");
+        const reconcile = async () =>
+          await reconcileSubscriptionCoreCapacityWait(db(), {
+            accountId: org.accountId,
+            workspaceId: turn.identity.workspaceId,
+            sessionId: turn.identity.sessionId,
+            waiterId: armed.waiter.waiterId,
+            generation: armed.waiter.generation,
+            evaluatedWakeRevision: armed.waiter.wakeRevision,
+            provider: sessionWaits!.provider,
+            evaluation: { kind: "run" },
+          });
+        expect((await reconcile()).action).toBe("paused");
+        await admin()`update session_attempt_interruptions
+          set attempt_quiesced = true
+          where session_id = ${turn.identity.sessionId}::uuid`;
+        expect((await reconcile()).action).toBe("resumed");
+      });
+
+      test("a turn's own Pause keeps it from arming, and says so", async () => {
+        const org = await organization();
+        await sharedConnection(org, `own-pause-${crypto.randomUUID()}`);
+        const turn = await runningTurn(org);
+        await control(org, turn, "pause");
+        expect(await arm(turn)).toEqual({ action: "stale", reason: "session_paused", events: [] });
+        await control(org, turn, "resume");
+        expect(await pendingInterruptions(turn)).toBe(1);
+        expect(await arm(turn)).toEqual({
+          action: "stale",
+          reason: "attempt_interrupted",
+          events: [],
+        });
+      });
     });
 
     test.skipIf(!sessionWaits)(
