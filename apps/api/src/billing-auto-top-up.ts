@@ -123,16 +123,17 @@ export class StripeAutoTopUps {
       const settings = await account.settings();
       const spent = await account.spent();
       const decision = decideAutoTopUp({ settings, spent, pending: false });
-      if (decision === "cap_reached") {
-        await account.capReached(settings!);
-        return null;
-      }
       if (
-        decision !== "ready" ||
+        (decision !== "ready" && decision !== "cap_reached") ||
         !settings ||
         (await account.balance()) >= settings.threshold_micros
       )
         return null;
+      // Only a balance that needs a top-up is held back by the cap.
+      if (decision === "cap_reached") {
+        await account.capReached(settings);
+        return null;
+      }
       try {
         await account.assertOwner(settings.consent_subject!);
       } catch (error) {

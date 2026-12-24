@@ -1119,7 +1119,15 @@ relay:
   # Non-secret relay tuning knobs (defaults match the relay binary's own defaults).
   tuning:
     ringFrames: 1024
+    # Frame data kept for replay per channel direction, besides ringFrames.
+    ringBytes: 16777216
+    # Messages and frame data waiting to be written to one connection. At either
+    # bound pictures drop the oldest, terminal data makes its sender wait.
     spliceBuffer: 256
+    spliceBufferBytes: 4194304
+    # A full connection that takes nothing this long while terminal data waits is
+    # disconnected; it resumes from the replay buffer when it reconnects.
+    stallTimeoutSecs: 10
     rateBurstBytes: 16777216
     rateBytesPerSec: 8388608
     pairTimeoutSecs: 120

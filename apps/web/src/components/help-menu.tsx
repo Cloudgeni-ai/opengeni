@@ -62,7 +62,9 @@ export function HelpMenu({ documentationUrl, supportEmail, onSendFeedback }: Hel
           <DropdownMenuItem onSelect={shortcuts.open}>
             <KeyboardIcon />
             Keyboard shortcuts
-            <DropdownMenuShortcut>{shortcuts.label}</DropdownMenuShortcut>
+            {shortcuts.label ? (
+              <DropdownMenuShortcut>{shortcuts.label}</DropdownMenuShortcut>
+            ) : null}
           </DropdownMenuItem>
         ) : null}
         {supportEmail ? (

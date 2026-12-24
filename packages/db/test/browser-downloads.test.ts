@@ -3,14 +3,18 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import {
   activateBrowserSession,
   bootstrapWorkspace,
+  BrowserSessionNotFoundError,
   completeBrowserDownloadSave,
   completeFileUpload,
+  ComputerSessionNotFoundError,
   createDb,
   createFileUpload,
   createSession,
   dispatchBrowserDownloadSave,
   dispatchBrowserSessionOperation,
   ensureManagedAccessForUser,
+  getBrowserSessionControlRecord,
+  getComputerSessionControlRecord,
   getOrganizationPrivateSessionSettings,
   transitionSessionVisibility,
   updateOrganizationPrivateSessionSettings,
@@ -22,6 +26,7 @@ import {
   listRetainedBrowserDownloads,
   prepareBrowserDownloadSave,
   prepareBrowserSessionCreate,
+  prepareComputerSessionCreate,
   recordRetainedBrowserDownload,
   settleBrowserDownloadSaveFromImport,
   browserDownloadDestinationPathSha256,
@@ -470,6 +475,44 @@ describe("retained browser downloads", () => {
     if (ready) await completeFileUpload(client.db, scope.workspaceId, created.uploadId);
     return { fileId, uploadId: created.uploadId };
   }
+
+  test("hides a private chat's browser and Desktop from everyone else", async () => {
+    if (!available) return;
+    const scope = await fixture("user_private");
+    const owner = { subjectId: scope.actorSubjectId };
+    const other = { subjectId: `user:browser-download-other-${crypto.randomUUID()}` };
+    const { session: browser } = await withSessionRlsActorContext(owner, () =>
+      getBrowserSessionControlRecord(client.db, scope),
+    );
+    if (browser.placement?.kind !== "sandbox_group") throw new Error("unexpected placement");
+    const placement = browser.placement;
+    const { session: computer } = await withSessionRlsActorContext(owner, () =>
+      prepareComputerSessionCreate(client.db, {
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        operationId: crypto.randomUUID(),
+        associatedSessionId: scope.sourceSessionId,
+        actorSubjectId: scope.actorSubjectId,
+        name: "Private desktop",
+        placement,
+      }),
+    );
+    const computerScope = { ...scope, computerSessionId: computer.id };
+    expect(
+      await withSessionRlsActorContext(owner, () =>
+        getComputerSessionControlRecord(client.db, computerScope),
+      ),
+    ).toMatchObject({ sourceSessionId: scope.sourceSessionId });
+    // Someone else gets the ordinary not-found answer, never an internal error.
+    await expect(
+      withSessionRlsActorContext(other, () => getBrowserSessionControlRecord(client.db, scope)),
+    ).rejects.toBeInstanceOf(BrowserSessionNotFoundError);
+    await expect(
+      withSessionRlsActorContext(other, () =>
+        getComputerSessionControlRecord(client.db, computerScope),
+      ),
+    ).rejects.toBeInstanceOf(ComputerSessionNotFoundError);
+  });
 
   test("resolves a private chat's owner for kept downloads, whoever saves the browser", async () => {
     if (!available) return;

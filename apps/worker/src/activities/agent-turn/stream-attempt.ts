@@ -12,6 +12,7 @@ import { PostCompactionContinuationEmptyError } from "./errors/compaction";
 import { safeErrorDiagnostic } from "./errors/diagnostics";
 import { followsResponseUsageCommit, responseSettlementOverlaps } from "./model-call-admission";
 import { assertAgentStreamNotCancelled, assertSuccessfulAgentStreamCompletion } from "./quiescence";
+import { runningTurnChecks } from "../running-turn-checks";
 import { startSteerWatch } from "./steer-watch";
 import { revalidateModelCallAdmission } from "./stream-attempt/call-admission";
 import { recoverByCompacting } from "./stream-attempt/compaction";
@@ -294,10 +295,12 @@ export async function runTurnStreamAttempt(
       run.steerWatch = await startSteerWatch({
         db,
         events: eventing.liveEvents,
+        checks: runningTurnChecks(db, observability),
         accountId: input.accountId,
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
         turnId: run.activeTurnId,
+        attemptId: input.attemptId,
         onPending: (pending) =>
           eventing.toolCancellationFenceRef.current?.setForegroundWaitYield(pending),
         onError: (error) =>

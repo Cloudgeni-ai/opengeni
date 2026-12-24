@@ -6,6 +6,7 @@ const publishedEvents: unknown[] = [];
 const recoveryCalls: unknown[] = [];
 const parentWakeCalls: unknown[] = [];
 const recoveryMetricCalls: unknown[] = [];
+const counters: Array<{ name: string; labels: unknown }> = [];
 let recoveryResult:
   | { action: "unclaimed"; events: [] }
   | { action: "recovering"; turnId: string; redispatches: number; events: any[] }
@@ -22,7 +23,11 @@ function makeActivities() {
           sessionHistorySource: "items",
           openaiReasoningEffort: "medium",
         },
-        observability: {},
+        observability: {
+          incrementCounter: (metric: { name: string; labels: unknown }) => {
+            counters.push({ name: metric.name, labels: metric.labels });
+          },
+        },
         wakeSessionWorkflow: null,
       }) as any,
     {
@@ -47,13 +52,17 @@ function makeActivities() {
   );
 }
 
-async function runRecovery(timeoutType: "HEARTBEAT" | "SCHEDULE_TO_START" = "HEARTBEAT") {
+async function runRecovery(
+  timeoutType: "HEARTBEAT" | "SCHEDULE_TO_START" = "HEARTBEAT",
+  returned?: { exitReason: string },
+) {
   return makeActivities().recoverDispatch({
     accountId: "account-1",
     workspaceId: "workspace-1",
     sessionId: "session-1",
     attemptId: "attempt-1",
     timeoutType,
+    ...(returned ? { returned } : {}),
   });
 }
 
@@ -86,6 +95,30 @@ describe("recoverDispatch: exact attempt ownership fence", () => {
     expect(publishedEvents).toEqual([{ id: "recovery-1", type: "turn.recovery.requested" }]);
     expect(parentWakeCalls).toHaveLength(0);
     expect(recoveryMetricCalls).toEqual([{ outcome: "recovering", timeoutType: "HEARTBEAT" }]);
+  });
+
+  test("an attempt that returned is no worker death: its exit is passed on and counted apart", async () => {
+    for (const action of ["recovering", "exceeded"] as const) {
+      recoveryCalls.length = 0;
+      recoveryMetricCalls.length = 0;
+      counters.length = 0;
+      recoveryResult = { action, turnId: "turn-1", redispatches: 1, events: [] };
+      const returned = { exitReason: "capacity_wait_lease_lost" };
+      expect(await runRecovery("HEARTBEAT", returned)).toEqual({
+        action,
+        turnId: "turn-1",
+        redispatches: 1,
+      });
+      expect(recoveryCalls).toEqual([
+        expect.objectContaining({ attemptId: "attempt-1", returned }),
+      ]);
+      expect(recoveryMetricCalls).toEqual([]);
+      expect(counters).toContainEqual({
+        name: "opengeni_turn_returned_attempt_recoveries_total",
+        labels: { outcome: action === "exceeded" ? "exhausted" : "recovering" },
+      });
+      expect(counters.some((counter) => counter.name.includes("worker_death"))).toBe(false);
+    }
   });
 
   test("preserves schedule-to-start as the sole typed unclaimed recovery", async () => {

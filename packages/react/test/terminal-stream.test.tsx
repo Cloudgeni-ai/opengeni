@@ -4,6 +4,7 @@ import { actRun, flush, registerDom, renderHook } from "./render-hook";
 import {
   MAX_PENDING_TERMINAL_INPUT_CODE_UNITS,
   useTerminalStream,
+  TERMINAL_OUTPUT_GAP_NOTICE,
 } from "../src/hooks/use-terminal-stream";
 import { TERMINAL_INPUT_READY_PROTOCOL } from "../src/lib/terminal-input-readiness";
 
@@ -497,6 +498,55 @@ describe("useTerminalStream connection boundary", () => {
     await actRun(() => hook.result.current.write("input-two"));
     const secondInput = new Uint8Array(fresh.sent.at(-1) as unknown as ArrayBuffer);
     expect(StreamFrame.decode(secondInput.subarray(1)).seq).toBe("1");
+    await hook.unmount();
+  });
+
+  test("relay PTY says where output is missing after a resume", async () => {
+    const output: string[] = [];
+    const url = "wss://relay.example/stream?ws=ws&agent=ag&port=7681&channel=pty-1";
+    const hook = await renderHook(
+      () =>
+        useTerminalStream({
+          capability: relayCapability(url),
+          onOutput: (chunk) => output.push(chunk),
+        }),
+      undefined,
+    );
+    await flush();
+    const deliver = (socket: FakeWebSocket, seq: string, data: string) =>
+      actRun(() =>
+        socket.onmessage?.({
+          data: relayDatagram(
+            3,
+            StreamFrame.encode({
+              channelId: "pty-1",
+              seq,
+              data: new TextEncoder().encode(data),
+              producedAtMs: "0",
+            }).finish(),
+          ),
+        }),
+      );
+    const accept = async (socket: FakeWebSocket) => {
+      await actRun(() => socket.open());
+      await actRun(() =>
+        socket.onmessage?.({
+          data: relayDatagram(
+            2,
+            StreamOpenAck.encode({ accepted: true, error: undefined, resumeFromSeq: "0" }).finish(),
+          ),
+        }),
+      );
+    };
+    // Joining a terminal that already ran is not a gap.
+    await accept(FakeWebSocket.instances[0]!);
+    await deliver(FakeWebSocket.instances[0]!, "5", "joined");
+    await deliver(FakeWebSocket.instances[0]!, "6", "next");
+    await actRun(() => FakeWebSocket.instances[0]!.close());
+    await flush(150);
+    await accept(FakeWebSocket.instances[1]!);
+    await deliver(FakeWebSocket.instances[1]!, "9", "later");
+    expect(output).toEqual(["joined", "next", TERMINAL_OUTPUT_GAP_NOTICE, "later"]);
     await hook.unmount();
   });
 });

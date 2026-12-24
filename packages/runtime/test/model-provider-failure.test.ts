@@ -81,6 +81,27 @@ describe("model provider failure classes", () => {
     ).toMatchObject({ failureClass: "rate_limited" });
   });
 
+  test("an overflow in another provider's wording is a context overflow", () => {
+    for (const body of [
+      { code: "input_too_large", message: "Request rejected." },
+      {
+        message:
+          "This model's maximum prompt length is 131072 but the request contains 140000 tokens.",
+      },
+      {
+        message:
+          "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+      },
+    ]) {
+      expect(classifyModelProviderFailure(openai(400, body))).toMatchObject({
+        failureClass: "context_overflow",
+      });
+      expect(classifyModelProviderFailure(openai(429, body))).toMatchObject({
+        failureClass: "rate_limited",
+      });
+    }
+  });
+
   test("a streamed terminal is classified by its closed category", () => {
     const terminal = (error: Record<string, unknown>) =>
       new ResponsesStreamingTerminalError("response.failed", error);
