@@ -24,8 +24,11 @@ import { mapEvent } from "./event-rows";
 import { markSteersRefused, selectQueuedSessionClaimBatch } from "./system-update-batches";
 
 /**
- * The message a block holds back: the refused one, else the one that was about
- * to go on after an answer, else the chat's next or newest.
+ * The message whose claim was refused. A claim takes the chat's active message
+ * if there is one, else the queued ones it names in `turnIds`. An empty list
+ * means that it took an update, which has no message until it starts: then the
+ * chat's newest one that ran. A worker of an earlier release names nothing, so
+ * the chat's next message is as close as we get.
  */
 async function blockedTurn(
   tx: Database,
@@ -41,12 +44,17 @@ async function blockedTurn(
       and(
         eq(turns.workspaceId, workspaceId),
         eq(turns.sessionId, session.id),
-        turnIds?.length ? inArray(turns.id, [...turnIds]) : undefined,
+        session.activeTurnId
+          ? eq(turns.id, session.activeTurnId)
+          : turnIds?.length
+            ? inArray(turns.id, [...turnIds])
+            : undefined,
       ),
     )
     .orderBy(
-      ...(session.activeTurnId ? [desc(eq(turns.id, session.activeTurnId))] : []),
-      desc(sql`${turns.status} = 'queued'`),
+      turnIds?.length === 0
+        ? asc(sql`${turns.status} = 'queued'`)
+        : desc(sql`${turns.status} = 'queued'`),
       sql`case when ${turns.status} = 'queued' then ${turns.position} end`,
       desc(turns.createdAt),
     )

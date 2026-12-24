@@ -2681,6 +2681,7 @@ describe("a worker that can't start", () => {
     sessionId: string,
     reason: Reason = "initiator_membership_required",
     turnIds?: string[],
+    action: "blocked" | "stale" = "blocked",
   ) {
     const peek = await peekSessionWork(client.db, grant.workspaceId, sessionId, true);
     if (!("admissionFence" in peek) || !peek.admissionFence) throw new Error("nothing to claim");
@@ -2694,9 +2695,40 @@ describe("a worker that can't start", () => {
       sqlState: "42501",
       ...(turnIds ? { turnIds } : {}),
     });
-    expect(blocked.action).toBe("blocked");
+    expect(blocked.action).toBe(action);
     return blocked.parentNoticeKey ?? null;
   }
+  const queueMessage = (
+    grant: Grant,
+    sessionId: string,
+    prompt: string,
+    options: { placement?: "head"; metadata?: Record<string, unknown> } = {},
+  ) =>
+    enqueueSessionTurnForTest(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId,
+      triggerEventId: crypto.randomUUID(),
+      temporalWorkflowId: `session-${sessionId}`,
+      source: "user",
+      prompt,
+      resources: [],
+      tools: [],
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      sandboxBackend: "none",
+      metadata: {},
+      initiator: { kind: "subject", subjectId: grant.subjectId },
+      ...options,
+    });
+  const refusedMessage = async (grant: Grant, key: string | null) =>
+    ((await outbox(grant, key!))!.payload as { childTurnId: string }).childTurnId;
+  const queuedIds = async (sessionId: string) =>
+    (
+      await shared.admin<{ id: string }[]>`
+        select id from session_turns where session_id = ${sessionId} and status = 'queued'
+        order by position`
+    ).map((row) => row.id);
   const accessBack = (grant: Grant) =>
     releaseSessionAdmissionBlocksAfterAccessChange(client.db, {
       accountId: grant.accountId,
@@ -2807,7 +2839,7 @@ describe("a worker that can't start", () => {
     await accessBack(grant);
     await settleIdle(grant, await claim(grant, child));
 
-    // The follow-up has no message of its own yet, so the block is on the last one.
+    // The follow-up has no message of its own yet, so the notice names the last one that ran.
     const added = await addSessionSystemUpdate(client.db, {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
@@ -2822,12 +2854,13 @@ describe("a worker that can't start", () => {
       payload: { type: "agent_message", text: "One more thing", operationId: crypto.randomUUID() },
     });
     expect(added.added).toBe(true);
-    const second = await refuse(grant, child.id);
-    expect(second).not.toBeNull();
+    await queueMessage(grant, child.id, "not tried");
+    const second = await refuse(grant, child.id, undefined, []);
     expect(second).not.toBe(first);
+    expect(await refusedMessage(grant, second)).toBe(await refusedMessage(grant, first));
     // Tried again in vain before it starts: still one.
     await accessBack(grant);
-    expect(await refuse(grant, child.id)).toBeNull();
+    expect(await refuse(grant, child.id, undefined, [])).toBeNull();
   });
 
   test("an answered question whose answer can't go on is told, and so is the message after it", async () => {
@@ -2835,22 +2868,7 @@ describe("a worker that can't start", () => {
     const parent = await startSession(grant, { message: "lead" });
     const child = await startSession(grant, { parent, message: "work" });
     const { requestId } = await freezeChild(grant, child);
-    const waiting = await enqueueSessionTurnForTest(client.db, {
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId,
-      sessionId: child.session.id,
-      triggerEventId: crypto.randomUUID(),
-      temporalWorkflowId: `session-${child.session.id}`,
-      source: "user",
-      prompt: "and this",
-      resources: [],
-      tools: [],
-      model: "scripted-model",
-      reasoningEffort: "medium",
-      sandboxBackend: "none",
-      metadata: {},
-      initiator: { kind: "subject", subjectId: grant.subjectId },
-    });
+    const waiting = await queueMessage(grant, child.session.id, "and this");
     const answered = await acceptSessionHumanInputResponse(client.db, {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
@@ -2900,6 +2918,66 @@ describe("a worker that can't start", () => {
     await settleIdle(grant, await claim(grant, child.session));
     const later = (await refuse(grant, child.session.id, undefined, [waiting.id]))!;
     expect((await outbox(grant, later))!.payload).toMatchObject({ childTurnId: waiting.id });
+  });
+
+  test("the notice names the refused message, and none is sent while another may start", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "lead" });
+    const child = await queueSession(grant, { parent, message: "work" });
+    const steer = (prompt: string) =>
+      queueMessage(grant, child.id, prompt, {
+        placement: "head",
+        metadata: { delivery: "steer" },
+      });
+    const older = await steer("do this");
+    const newer = await steer("no, do that");
+    expect((await queuedIds(child.id)).slice(0, 2)).toEqual([newer.id, older.id]);
+    // One Steer was refused, but the other wasn't tried yet.
+    expect(await refuse(grant, child.id, undefined, [newer.id], "stale")).toBeNull();
+    expect(await notices(child.id)).toEqual([]);
+    const key = await refuse(grant, child.id, undefined, [older.id]);
+    expect(await refusedMessage(grant, key)).toBe(older.id);
+  });
+
+  test("of several messages refused together the next one is named, and a later one is news", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "lead" });
+    const child = await queueSession(grant, { parent, message: "work" });
+    await queueMessage(grant, child.id, "and this");
+    const together = await queuedIds(child.id);
+    const key = await refuse(grant, child.id, undefined, together);
+    expect(await refusedMessage(grant, key)).toBe(together[0]!);
+    await accessBack(grant);
+    await settleIdle(grant, await claim(grant, child));
+
+    expect(await queuedIds(child.id)).toEqual([together[1]!]);
+    const later = await refuse(grant, child.id, undefined, [together[1]!]);
+    expect(await refusedMessage(grant, later)).toBe(together[1]!);
+  });
+
+  test("a parent that can't act passes it on, and is locked while the child is blocked", async () => {
+    const grant = await workspace();
+    const lead = await startSession(grant, { message: "lead" });
+    const parent = await startSession(grant, { parent: lead, message: "orchestrate" });
+    const child = await queueSession(grant, { parent, message: "work" });
+    await shared.admin`
+      update sessions set status = 'failed', active_turn_id = null
+      where id = ${parent.session.id}`;
+    let blocked = false;
+    const refused = await shared.admin.begin(async (tx) => {
+      // The parent as somebody else changes it: a foreign key alone wouldn't wait.
+      await tx`select 1 from sessions where id = ${parent.session.id} for no key update`;
+      const pending = refuse(grant, child.id).finally(() => (blocked = true));
+      await Bun.sleep(300);
+      expect(blocked).toBe(false);
+      return { pending };
+    });
+    const row = (await outbox(grant, (await refused.pending)!))!;
+    expect(row.targetSessionId).toBe(lead.session.id);
+    expect(row.lineage).toMatchObject({ escalatedFromSessionId: parent.session.id });
+    expect(row.summary).toEndWith(
+      `Its parent session ${parent.session.id} can't act on it, so it came to you.`,
+    );
   });
 
   test("a chat nobody started from another has nobody to tell", async () => {
