@@ -159,7 +159,9 @@ test("model admission projection preserves fresh effective policy and omits unus
       expect(simple).toEqual(
         full ? { model: full.model, codexCompactionMode: full.codexCompactionMode } : null,
       );
-      if (name === "missing") expect(narrowCount).toBe(fullCount);
+      // A full read asks for the tool servers beside the row, before it can know
+      // the chat is missing. Neither read asks anything more after that.
+      if (name === "missing") expect(narrowCount).toBe(fullCount - 1);
       else expect(narrowCount).toBeLessThan(fullCount);
     }
 
