@@ -468,6 +468,8 @@ export const PR_SOURCE_TREE_TESTS: readonly { test: string; areas: readonly stri
     ],
     ["packages/observability/test/failure-diagnostic.test.ts"],
   ),
+  // Checks that the areas above cover every file that test reads.
+  ...sourceTreeTests(["packages/observability/src/"], ["scripts/ci/reviewed-source-pins.test.ts"]),
   ...sourceTreeTests(
     ["packages/db/src/"],
     [

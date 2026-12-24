@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { dirname } from "node:path";
-import { DIAGNOSTIC_SOURCE_FILES } from "../../packages/observability/src/failure-diagnostic";
 import { mutations as failoverMutations } from "../subscription-failover-mutations";
 import { servingPolicyMutations } from "../subscription-serving-policy-mutations";
 import {
@@ -771,14 +769,14 @@ test("tests that read the source tree run when a file they read changes", () => 
   expect(pinned("apps/worker/src/workflows/activities.ts")).toContain(
     "apps/worker/test/orchestrator-session-workflow-pin.test.ts",
   );
-  // Each reviewed file, and a new file beside it: failure-diagnostic.test.ts
-  // fails when a listed file moves or a listed folder gains one.
-  const reviewed = DIAGNOSTIC_SOURCE_FILES.filter((path) => !path.includes("/dist/"));
-  const beside = reviewed.map((path) => `${dirname(path)}/a-new-file.ts`);
-  const unpinned = [...new Set([...reviewed, ...beside])].filter(
-    (path) => !pinned(path).includes("packages/observability/test/failure-diagnostic.test.ts"),
+  for (const path of [
+    "packages/db/src/sessions/a-new-file.ts",
+    "packages/runtime/src/sandbox/selfhosted/op-stream/a-new-file.ts",
+  ])
+    expect(pinned(path)).toContain("packages/observability/test/failure-diagnostic.test.ts");
+  expect(pinned("packages/observability/src/runtime-source-files.ts")).toContain(
+    "scripts/ci/reviewed-source-pins.test.ts",
   );
-  expect(unpinned).toEqual([]);
   expect(pinned("apps/api/src/sandbox/channel-a/a-new-file.ts")).toContain(
     "apps/api/test/channel-a-routes.test.ts",
   );
