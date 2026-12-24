@@ -120,6 +120,10 @@ const STREAM_RENEWAL_MAX_DELAY_MS = 60_000;
 const STREAM_RENEWAL_MIN_DELAY_MS = 10_000;
 const STREAM_RENEWAL_RETRY_MS = 5_000;
 
+function heartbeatIntervalMs(from: { viewerHeartbeatIntervalMs: number }): number {
+  return from.viewerHeartbeatIntervalMs > 0 ? from.viewerHeartbeatIntervalMs : 30_000;
+}
+
 /** When to renew: halfway to the expiry, so a renewal that fails has as long again to
  * be retried. The bounds hold when this clock and the server's disagree. */
 function streamRenewalDelayMs(expiresAt: number): number {
@@ -384,7 +388,7 @@ export function useSessionCapabilities(
     let requestedViewerId: string | null = null;
     // The held id this run's attach re-attaches, if any.
     let reusedViewerId: string | null = null;
-    // The attached desktop stream of a connected machine, when its token can renew.
+    // The attached desktop stream of a connected machine, while the server renews it.
     let desktopStreamUrl: string | null = null;
     const requestAbort = new AbortController();
     const startedAt = Date.now();
@@ -425,14 +429,14 @@ export function useSessionCapabilities(
 
     // The server keeps no holder for a connected machine, so its heartbeat always
     // answers alive:false. Attaching again would replace a running desktop stream
-    // with a new one; its token renewal reports when it has to be opened again.
+    // with a new one. A renewal checks the same access an attach does, so only a
+    // stream the server renews is kept.
     const desktopStillRunning = () =>
       desktopStreamUrl !== null && !personIsAway() && desktopStreamIsLive(desktopStreamUrl);
 
     const startHeartbeat = (caps: SessionCapabilities) => {
       if (!localViewerId || heartbeatTimer !== null) return;
-      const intervalMs =
-        caps.viewerHeartbeatIntervalMs > 0 ? caps.viewerHeartbeatIntervalMs : 30_000;
+      const intervalMs = heartbeatIntervalMs(caps);
       const schedule = () => {
         if (cancelled || !localViewerId) return;
         heartbeatTimer = setTimeout(() => {
@@ -482,6 +486,9 @@ export function useSessionCapabilities(
       ) => {
         let token = firstToken;
         let expiresAt = Date.parse(firstExpiresAt);
+        const setRenewed = (renewed: boolean) => {
+          if (plane === "DesktopStream") desktopStreamUrl = renewed ? holder.dataPlaneUrl : null;
+        };
         const schedule = (delayMs: number) => {
           renewalTimers[plane] = setTimeout(() => {
             void renew(workspaceId, sessionId, holder.viewerId, request(token), {
@@ -493,6 +500,7 @@ export function useSessionCapabilities(
                   terminalRetryRef.current = { active: false, wanted: false };
                 }
                 const [nextToken, nextExpiresAt] = read(renewed);
+                setRenewed(Boolean(nextToken && nextExpiresAt));
                 if (!nextToken || !nextExpiresAt) return;
                 token = nextToken;
                 expiresAt = Date.parse(nextExpiresAt);
@@ -509,10 +517,12 @@ export function useSessionCapabilities(
                 const consent = status === 409 ? requiredAcknowledgment(cause) : null;
                 if (consent) {
                   // The desktop needs consent again; it ends with its token.
+                  setRenewed(false);
                   setAcknowledgmentRequired(consent);
                   return;
                 }
                 if (status === 409) {
+                  setRenewed(false);
                   reacquire();
                   return;
                 }
@@ -523,6 +533,7 @@ export function useSessionCapabilities(
                   status === 403 ||
                   (status === 404 && Date.now() >= expiresAt)
                 ) {
+                  setRenewed(false);
                   if (plane === "Terminal") {
                     const { wanted } = terminalRetryRef.current;
                     terminalRetryRef.current = { active: false, wanted: false };
@@ -535,7 +546,14 @@ export function useSessionCapabilities(
               });
           }, delayMs);
         };
-        schedule(streamRenewalDelayMs(expiresAt));
+        // The first desktop renewal comes before the first heartbeat, which needs to
+        // know whether the server renews this stream.
+        const firstDelayMs = streamRenewalDelayMs(expiresAt);
+        schedule(
+          plane === "DesktopStream"
+            ? Math.min(firstDelayMs, heartbeatIntervalMs(holder) / 2)
+            : firstDelayMs,
+        );
       };
 
       if (holder.transport === "relay-frames" && holder.streamToken && holder.streamExpiresAt) {
@@ -700,10 +718,6 @@ export function useSessionCapabilities(
             setViewerId(holder.viewerId);
             epochRef.current = holder.leaseEpoch;
             startStreamRenewals(holder);
-            desktopStreamUrl =
-              client.renewViewerStreams && holder.transport === "relay-frames"
-                ? holder.dataPlaneUrl
-                : null;
             // Fold the freshly-minted live address(es) into the doc the components
             // read. Desktop fields fold only when a desktop attach was wanted;
             // terminal fields fold the minted ttyd pty-ws url+token when present.

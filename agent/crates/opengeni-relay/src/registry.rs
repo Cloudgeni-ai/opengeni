@@ -160,6 +160,10 @@ struct Direction {
     ring: Option<ReplayRing>,
 }
 
+/// The replay kept for a terminal nobody watches and that prints nothing: enough to
+/// draw its screen again.
+const QUIET_TERMINAL_REPLAY_BYTES: usize = 64 * 1024;
+
 /// One live channel: the two sides + the two directional rings + the epoch floor.
 struct LiveChannel {
     agent: Option<Side>,
@@ -579,10 +583,25 @@ impl ChannelRegistry {
     /// machine is told to close it, which ends the capture. A viewer that comes back
     /// within the timeout finds the same stream. A terminal is kept for as long as its
     /// machine is connected, however quiet it is: the command running in it must outlive
-    /// its viewer, and its replay ring is what a reopened terminal shows.
+    /// its viewer, and its replay is what a reopened terminal shows. Once it has been
+    /// quiet and unwatched for the timeout, only [`QUIET_TERMINAL_REPLAY_BYTES`] of that
+    /// replay stay, so many such terminals do not fill the relay's memory.
     pub fn reap_half_open(&self, now: Instant) -> usize {
         let mut channels = self.channels();
         let timeout = self.pair_timeout;
+        for (key, chan) in channels.iter_mut() {
+            if key.port == PTY_STREAM_PORT
+                && chan.client.is_none()
+                && now.saturating_duration_since(chan.last_touch.max(chan.unwatched_since))
+                    > timeout
+            {
+                for dir in [&mut chan.to_client, &mut chan.to_agent] {
+                    if let Some(ring) = &mut dir.ring {
+                        ring.shrink_to_tail(QUIET_TERMINAL_REPLAY_BYTES);
+                    }
+                }
+            }
+        }
         let stale: Vec<ChannelKey> = channels
             .iter()
             .filter(|(key, c)| {
@@ -1398,6 +1417,37 @@ mod tests {
         .unwrap();
         assert!(sends_for(&reg, &key(), start, 600));
         assert!(agent_rx.try_recv().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_quiet_terminal_without_a_viewer_keeps_only_its_last_output() {
+        let reg = registry();
+        let start = Instant::now();
+        let (agent_tx, _agent_rx) = channel(16, 1024);
+        let agent = reg
+            .attach(
+                &key(),
+                Role::Agent,
+                ViewerEpochs::default(),
+                0,
+                agent_tx,
+                start,
+            )
+            .unwrap();
+        let held = || -> Vec<u64> {
+            let channels = reg.channels();
+            let replay = replay_dir(&channels[&key()].to_client, 0);
+            replay.iter().map(|frame| frame.seq).collect()
+        };
+        let output = "x".repeat(8 * 1024);
+        for seq in 0..60 {
+            reg.try_forward(&key(), Role::Agent, agent.gen, &frame(seq, &output), start);
+        }
+        reg.reap_half_open(start);
+        assert_eq!(held(), (0..60).collect::<Vec<_>>(), "within the timeout");
+
+        assert_eq!(reg.reap_half_open(start + Duration::from_secs(3600)), 0);
+        assert_eq!(held(), (52..60).collect::<Vec<_>>());
     }
 
     #[tokio::test]

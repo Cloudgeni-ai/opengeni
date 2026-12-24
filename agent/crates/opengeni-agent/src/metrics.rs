@@ -46,8 +46,10 @@
 //! host dependency — bounds, the null-when-absent contract, the CPU delta, and
 //! the disk fragment-size unit are all deterministic.
 
+use std::io::Read as _;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opengeni_agent_proto::v1::{GpuSample, MetricsSample};
@@ -425,30 +427,44 @@ fn run_gpu_check(
     let Ok(mut child) = child else {
         return Vec::new();
     };
-    // One short line per card, so the answer fits the pipe before anyone reads it.
-    while matches!(child.try_wait(), Ok(None)) {
+    // Read on a thread of its own: a full pipe would keep the check from finishing.
+    let (answer, answered) = mpsc::channel();
+    let stdout = child.stdout.take();
+    let reader = std::thread::Builder::new()
+        .name("gpu-check-reader".to_string())
+        .spawn(move || {
+            let mut output = Vec::new();
+            if stdout.is_some_and(|mut pipe| pipe.read_to_end(&mut output).is_ok()) {
+                let _ = answer.send(output);
+            }
+        });
+    let output = answered.recv_timeout(limit);
+    while let Ok(output) = &output {
+        if let Ok(Some(status)) = child.try_wait() {
+            return if status.success() {
+                parse_nvidia_smi(&String::from_utf8_lossy(output))
+            } else {
+                Vec::new()
+            };
+        }
         if started.elapsed() >= limit {
-            stuck.store(true, Ordering::Release);
-            let _ = child.kill();
-            // If no thread starts, the check stays marked as stuck and is not run again.
-            let _ = std::thread::Builder::new()
-                .name("gpu-check-reaper".to_string())
-                .spawn(move || {
-                    let _ = child.wait();
-                    stuck.store(false, Ordering::Release);
-                });
-            return Vec::new();
+            break;
         }
         std::thread::sleep(GPU_CHECK_POLL);
     }
-    let Ok(output) = child.wait_with_output() else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    parse_nvidia_smi(&text)
+    stuck.store(true, Ordering::Release);
+    let _ = child.kill();
+    // If no thread starts, the check stays marked as stuck and is not run again.
+    let _ = std::thread::Builder::new()
+        .name("gpu-check-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+            if let Ok(reader) = reader {
+                let _ = reader.join();
+            }
+            stuck.store(false, Ordering::Release);
+        });
+    Vec::new()
 }
 
 /// Parse the CSV `nvidia-smi --query-gpu` output (one GPU per line:
@@ -625,6 +641,14 @@ mod tests {
         }
         let answer = shell("echo 'NVIDIA A100, 50, 1, 2'");
         assert_eq!(run_gpu_check(answer, GPU_CHECK_LIMIT, &STUCK).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gpu_check_with_more_output_than_a_pipe_holds_is_read_in_full() {
+        static STUCK: AtomicBool = AtomicBool::new(false);
+        let answer = shell("yes 'NVIDIA A100, 50, 1, 2' | head -n 20000");
+        assert_eq!(run_gpu_check(answer, GPU_CHECK_LIMIT, &STUCK).len(), 20_000);
     }
 
     #[cfg(unix)]

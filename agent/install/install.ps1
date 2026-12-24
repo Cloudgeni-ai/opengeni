@@ -564,34 +564,65 @@ function Get-VerifiedInteractionRuntime($agentAsset, $tmp, $runtimeDir) {
   }
 }
 
+# Every helper Install-InteractionRuntime replaced: its path, and where the previous
+# one was moved ($null if there was none).
+$script:ReplacedHelpers = @()
+
 # Places the verified helpers. The new agent is already in place and still has to
 # be started, so a helper that cannot be written is reported, not fatal.
 function Install-InteractionRuntime($runtimeDir, $installDir) {
   if (-not (Test-Path -LiteralPath $runtimeDir -PathType Container)) { return }
   try {
     foreach ($file in $InteractionRuntimeFiles) {
+      Copy-Item -LiteralPath (Join-Path $runtimeDir $file) -Destination (Join-Path $installDir "$file.new") -Force
+    }
+    foreach ($file in $InteractionRuntimeFiles) {
       $destination = Join-Path $installDir $file
-      $incoming = "$destination.new"
-      $aside = "$destination.old"
-      Copy-Item -LiteralPath (Join-Path $runtimeDir $file) -Destination $incoming -Force
-      # A running helper cannot be overwritten, but it can be renamed aside.
-      Remove-Item -Force -LiteralPath $aside -ErrorAction SilentlyContinue
+      $previous = $null
+      # A running helper cannot be overwritten, but it can be renamed aside. The name
+      # is new each time, since one from an earlier install may still be running.
       if (Test-Path -LiteralPath $destination -PathType Leaf) {
-        Move-Item -LiteralPath $destination -Destination $aside -Force
+        $previous = "$destination.old-" + [guid]::NewGuid()
+        Move-Item -LiteralPath $destination -Destination $previous
       }
-      Move-Item -LiteralPath $incoming -Destination $destination -Force
-      Remove-Item -Force -LiteralPath $aside -ErrorAction SilentlyContinue
+      $script:ReplacedHelpers += @{ Path = $destination; Previous = $previous }
+      Move-Item -LiteralPath "$destination.new" -Destination $destination
     }
     Log "installed the version-coherent browser/computer runtime in $installDir"
   } catch {
     $why = $_.Exception.Message
-    foreach ($file in $InteractionRuntimeFiles) {
-      $destination = Join-Path $installDir $file
-      if (-not (Test-Path -LiteralPath $destination) -and (Test-Path -LiteralPath "$destination.old")) {
-        Move-Item -LiteralPath "$destination.old" -Destination $destination -ErrorAction SilentlyContinue
-      }
-    }
+    Restore-InteractionRuntime
     Log "could not install the browser/computer runtime: $why. Run this installer again to finish it."
+  }
+}
+
+# Puts the previous helpers back, all of them, so both always come from one release.
+function Restore-InteractionRuntime {
+  foreach ($helper in $script:ReplacedHelpers) {
+    try {
+      if (Test-Path -LiteralPath $helper.Path) {
+        $aside = "$($helper.Path).old-" + [guid]::NewGuid()
+        Move-Item -LiteralPath $helper.Path -Destination $aside
+        Remove-Item -Force -LiteralPath $aside -ErrorAction SilentlyContinue
+      }
+      if ($null -ne $helper.Previous) {
+        Move-Item -LiteralPath $helper.Previous -Destination $helper.Path
+      }
+    } catch {
+      Log "could not put back the previous $(Split-Path $helper.Path -Leaf): $($_.Exception.Message)"
+    }
+  }
+  $script:ReplacedHelpers = @()
+}
+
+# Removes what installs left beside the helpers. One that is still running stays
+# until the next install.
+function Remove-HelperLeftovers($installDir) {
+  foreach ($file in $InteractionRuntimeFiles) {
+    if (-not (Test-Path -LiteralPath (Join-Path $installDir $file) -PathType Leaf)) { continue }
+    Get-ChildItem -LiteralPath $installDir -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -like "$file.old*" -or $_.Name -eq "$file.new" } |
+      ForEach-Object { Remove-Item -Force -LiteralPath $_.FullName -ErrorAction SilentlyContinue }
   }
 }
 
@@ -613,6 +644,7 @@ function Main {
   $asset = Get-Asset
   $tmp = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("og-install-" + [guid]::NewGuid())) -Force
   $staged = $null
+  $installDir = $null
   try {
     Log "installing $asset (version: $Version) from $BaseUrl"
     $binUrl = Get-AssetUrl $asset
@@ -678,6 +710,7 @@ function Main {
     Complete-Install $dest
   } finally {
     if ($null -ne $staged) { Remove-Item -Force -LiteralPath $staged -ErrorAction SilentlyContinue }
+    if ($null -ne $installDir) { Remove-HelperLeftovers $installDir }
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
   }
 }
@@ -702,8 +735,8 @@ function Start-BackgroundAgent($bin) {
 }
 
 # The upgraded agent did not start, and the previous one was running before the
-# install: put the previous binary back and start it again, so the machine ends
-# up where it was. Exits 8 either way: the new agent cannot run here.
+# install: put the previous binary and its helpers back and start it again, so the
+# machine ends up where it was. Exits 8 either way: the new agent cannot run here.
 function Restore-PreviousAgent($bin, $newResult) {
   $newVersion = Get-AgentReleaseVersion $bin
   Log "opengeni-agent $newVersion did not start in the background ($(Format-AgentResult $newResult)); restoring opengeni-agent $($script:PreviousAgentVersion)"
@@ -715,6 +748,7 @@ function Restore-PreviousAgent($bin, $newResult) {
   } catch {
     Fail 8 "opengeni-agent $newVersion cannot run in the background here, and the previous agent could not be put back: $($_.Exception.Message). The previous binary is $($script:PreviousAgent)."
   }
+  Restore-InteractionRuntime
   $restarted = Invoke-Agent $bin @('start', '--restart')
   if ($restarted.ExitCode -eq 0) {
     Remove-Item -Force $failed -ErrorAction SilentlyContinue

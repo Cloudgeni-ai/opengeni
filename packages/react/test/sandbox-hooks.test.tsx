@@ -2320,6 +2320,8 @@ describe("useSessionCapabilities stream renewal", () => {
       terminalToken: "terminal-0",
       terminalExpiresAt: at(LIFETIME_MS),
       terminalTransport: "relay-pty",
+      // Long enough that both streams are first renewed halfway to their expiry.
+      viewerHeartbeatIntervalMs: LIFETIME_MS,
     });
 
   type Plane = "desktop" | "terminal";
@@ -2598,6 +2600,7 @@ describe("useSessionCapabilities stream renewal", () => {
         /** Lets time pass, with a frame each second on the newest stream if asked. */
         advance: (ms: number, frames: boolean) => Promise<void>;
       }) => Promise<void>,
+      refusal?: Error,
     ) {
       await withVirtualClock(async () => {
         const sockets: Socket[] = [];
@@ -2616,12 +2619,15 @@ describe("useSessionCapabilities stream renewal", () => {
               viewerIdleDrainMs: IDLE_MS,
             });
           },
-          renewViewerStreams: async () => ({
-            streamToken: "desktop",
-            streamExpiresAt: at(LIFETIME_MS),
-            terminalToken: null,
-            terminalExpiresAt: null,
-          }),
+          renewViewerStreams: async () => {
+            if (refusal) throw refusal;
+            return {
+              streamToken: "desktop",
+              streamExpiresAt: at(LIFETIME_MS),
+              terminalToken: null,
+              terminalExpiresAt: null,
+            };
+          },
           heartbeatViewer: async () => ({ alive: false }),
           detachViewer: async () => {},
         });
@@ -2698,6 +2704,21 @@ describe("useSessionCapabilities stream renewal", () => {
         expect(sockets).toHaveLength(2);
       });
     });
+
+    for (const [label, status] of [
+      ["a server without renewal", 404],
+      ["a server that refuses the renewal", 403],
+    ] as const) {
+      test(`attaches again at every heartbeat with ${label}`, async () => {
+        await withDesktop(
+          async ({ attaches, advance }) => {
+            await advance(4 * HEARTBEAT_MS + 1_000, true);
+            expect(attaches()).toBe(5);
+          },
+          new OpenGeniApiError(status, "refused"),
+        );
+      });
+    }
 
     test("opens a new stream when an open connection has gone silent", async () => {
       await withDesktop(async ({ attaches, advance }) => {
