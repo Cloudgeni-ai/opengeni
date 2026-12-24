@@ -87,7 +87,12 @@ import {
   publicListenerServesMetrics,
   registerPrometheusMetricsRoute,
 } from "./http/metrics-listener";
-import { readinessCatalogCheck, readinessChecks, runReadinessChecks } from "./http/readiness";
+import {
+  READINESS_PROBE_TIMEOUT_MS,
+  readinessCatalogCheck,
+  readinessChecks,
+  runReadinessChecks,
+} from "./http/readiness";
 import { registeredHandlerRoutePath } from "./http/registered-route-label";
 import { apiRequestBodyLimitBytes, installApiRequestGuards } from "./http/request-guards";
 import { installRequestCompletionLog } from "./http/request-log";
@@ -916,13 +921,16 @@ export function createAppComposition(
   // Kept across probes; dependencies are read when a probe runs, as before.
   const catalogReady = readinessCatalogCheck(deps);
   app.get("/readyz", async (c) => {
-    const result = await runReadinessChecks(readinessChecks(deps, catalogReady), 2_000);
+    const result = await runReadinessChecks(
+      readinessChecks(deps, catalogReady),
+      READINESS_PROBE_TIMEOUT_MS,
+    );
     return c.json(result, result.ok ? 200 : 503);
   });
 
   app.get("/traffic-readyz", async (c) => {
     const { db } = readinessChecks(deps, catalogReady);
-    const result = await runReadinessChecks({ db }, 2_000);
+    const result = await runReadinessChecks({ db }, READINESS_PROBE_TIMEOUT_MS);
     return c.json(result, result.ok ? 200 : 503);
   });
 

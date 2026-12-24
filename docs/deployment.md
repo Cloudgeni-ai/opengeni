@@ -1297,7 +1297,34 @@ replicas in the load balancer while Postgres answers. Watch the API pool for tha
 saturation instead: `opengeni_database_pool_transaction_admission_seconds{pool="api"}`
 is how long an API transaction waited for a runtime connection, and
 `opengeni_database_pool_transactions_waiting{pool="api"}` is how many are
-waiting now, which keeps reporting a pool that admits nothing at all.
+waiting now. `/metrics` reads the automation counts through the same pool, so
+once that read has to queue too, the scrape itself times out.
+
+A readiness connection can also stop answering without closing, when a firewall
+drops its flow or a proxy freezes. The API and the workers replace it: the
+probe that times out fails, and the next one checks Postgres on a new
+connection. The first replacement is immediate. Later ones are at least 30
+seconds apart, doubling to 5 minutes until the stuck check passes, so a slow
+Postgres is not given ever more connections and queries. A pod has one
+readiness connection, and for a few seconds around a replacement up to three
+(the old one, its cancel request and the new one).
+
+The API's runtime connections may have died the same way. After a replacement
+an API pod is therefore ready again only once its runtime pool has started a
+transaction or answered `select 1`, or once the replaced connection answers
+after all. Until then a probe may ask it again after 8 seconds, then after twice
+as long each time; after one answer it asks nothing more. The pod keeps the
+replaced connection until then, so it can have up to four. A pod whose runtime
+pool is full and entirely silent stays out of the load balancer, unless the
+replaced readiness connection ends first, and needs a restart if it stays
+silent: liveness doesn't check Postgres, so nothing restarts it.
+
+One answer is enough, so a pod comes back if some runtime connections still work
+or the pool has room to open a new one. Requests that reach a silent connection
+hang. If the working connections can't carry the load, requests queue while the
+pod stays ready: `opengeni_database_pool_transactions_waiting{pool="api"}`
+climbs, then the pod's `/metrics` scrapes time out. Restart a pod that stays
+ready like that.
 
 After the machine reboots, every service starts at once, and the API and
 workers listen only once Postgres, NATS and Temporal answer. The chart gives
