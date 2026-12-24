@@ -111,6 +111,33 @@ describe("API-direct retained-process route identity", () => {
     ).toBe(false);
   });
 
+  test("matches a local process, whose route carries the SDK's name for the backend", () => {
+    const matches = (providerBackend: string, kind: string) =>
+      directRetainedProcessMatchesBackend(
+        {
+          providerSessionId: 7,
+          providerBackend,
+          providerInstanceId: "/tmp/box",
+          leaseEpoch: 1,
+          routeKind: "active",
+          routeTargetId: null,
+          routeEpoch: 0,
+        },
+        { id: "process-id", providerSessionId: 7 },
+        {
+          session: {},
+          sandboxId: null,
+          kind,
+          leaseEpoch: 1,
+          providerInstanceId: "/tmp/box",
+          activeEpoch: 0,
+        },
+      );
+    expect(matches("local", "unix_local")).toBe(true);
+    expect(matches("docker", "unix_local")).toBe(false);
+    expect(matches("local", "unknown_backend")).toBe(false);
+  });
+
   test("propagates the first durable terminal reason to background-command settlement", () => {
     expect(
       retainedProcessBackgroundSettlement(
