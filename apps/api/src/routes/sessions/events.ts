@@ -386,7 +386,7 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
       throw sessionAuthorizationHttpError(error);
     }
     await assertSessionExists(db, workspaceId, sessionId);
-    const after = eventSequence(c.req.query("after") ?? c.req.header("Last-Event-ID"), 0);
+    const after = streamResumeSequence(c.req.query("after"), c.req.header("Last-Event-ID"));
     return sseSessionStream(db, bus, workspaceId, sessionId, after, liveStreamSignal(c), {
       ...browserSseDeliveryOptions(c.req.query("transport")),
       observability: deps.observability,
@@ -505,6 +505,15 @@ function eventSequence(raw: string | undefined, fallback: number): number {
     return fallback;
   }
   return boundedEventSequence(sequence);
+}
+
+/**
+ * An EventSource reconnects with its original URL plus the last id it saw, so
+ * the furthest cursor wins: a fixed `?after=` must not replay what was read.
+ */
+function streamResumeSequence(after: string | undefined, lastEventId: string | undefined): number {
+  const requested = eventSequence(after, 0);
+  return lastEventId === undefined ? requested : Math.max(requested, eventSequence(lastEventId, 0));
 }
 
 type SessionEventDbPage = Awaited<ReturnType<typeof listSessionEventPage>>;

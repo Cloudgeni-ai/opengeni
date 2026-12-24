@@ -5,15 +5,16 @@ import type { ReactNode } from "react";
 import { PrivacyPreferencesSection } from "./privacy-preferences";
 import { SettingsShell, settingsHomeLink } from "./settings-sidebar";
 import { parseReturnTo, returnToOf, returnToSearch } from "@opengeni/react/app/lib/return-to";
+import type { NavigateOptions } from "@tanstack/react-router";
+import {
+  isSettingsPath,
+  pageBeforeSettings,
+  useDesktopSettingsShortcut,
+  workspaceIdOfPath,
+} from "@/lib/settings-return";
 import { useOptionalAppContext } from "@opengeni/react/app/app-context";
 import { usePersonalSecurityContext } from "@/lib/personal-security-context";
 import { thisComputerSettingsAvailable } from "@/lib/this-computer-page";
-
-/** The workspace a return path is in ("/workspaces/w1/settings?…" → "w1"). */
-export function workspaceIdOfPath(path: string | undefined): string | null {
-  const match = /^\/workspaces\/([^/?#]+)/.exec(path ?? "");
-  return match?.[1] ? decodeURIComponent(match[1]) : null;
-}
 
 /**
  * Personal settings: the settings rail's You section. Account works without
@@ -36,12 +37,26 @@ export function PersonalSettingsShell({
     select: (state) => state.location.search as Record<string, unknown>,
   });
   const returnTo = returnToOf(parseReturnTo(search));
+  const app = useOptionalAppContext();
+  useDesktopSettingsShortcut();
+  const userId = context?.authSession.user?.id;
+  const subjectId = app?.accessContext.subjectId ?? (userId ? `user:${userId}` : null);
+  const before = subjectId ? pageBeforeSettings(subjectId) : null;
   const back = returnTo
     ? { label: returnTo.label, link: returnLink(returnTo.path) }
-    : { label: "Back to Opengeni", link: <Link to="/" /> };
+    : before
+      ? { label: before.label, link: <Link {...before.target} /> }
+      : { label: "Back to Opengeni", link: <Link to="/" /> };
+  // The desktop app's Settings shortcut leaves settings altogether, so not to
+  // the settings page Account was opened from.
+  const leave =
+    before?.target ??
+    (returnTo && isSettingsPath(new URL(returnTo.path, "https://in-app.invalid").pathname)
+      ? { to: "/" }
+      : undefined);
   // Preferences and This computer open through the workspace Account was opened
   // from, when it is one the person can open (not one they manage without access).
-  const workspaces = useOptionalAppContext()?.workspaces;
+  const workspaces = app?.workspaces;
   const returnWorkspaceId = workspaceIdOfPath(returnTo?.path);
   // Without the app's workspace list (managed sign-in renders Account before
   // it), the links stay; the workspace's own page checks access.
@@ -55,6 +70,7 @@ export function PersonalSettingsShell({
       label="Settings"
       windowBarSection="Account settings"
       back={back}
+      {...(leave ? { leave: leave as NavigateOptions } : {})}
       home={settingsHomeLink()}
       sections={[
         {

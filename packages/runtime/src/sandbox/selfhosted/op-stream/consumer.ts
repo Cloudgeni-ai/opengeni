@@ -788,8 +788,8 @@ export class OpConsumer {
       {
         timeoutMs: this.deps.controlTimeoutMs,
         // A start the op's wall abandoned stops retrying in the background.
-        connectionCurrent: async () =>
-          !this.startAbandoned && ((await this.deps.connectionCurrent?.()) ?? true),
+        connectionCurrent: async (options) =>
+          !this.startAbandoned && ((await this.deps.connectionCurrent?.(options)) ?? true),
       },
     );
     if (res.error || !res.result) {
