@@ -128,9 +128,11 @@ export async function* streamSessionEvents(
       attempted = true;
       const body = await transport.openStream(cursor, signal);
       everConnected = true;
+      await goLive(body, options, beforeLiveTimeoutMs);
+      // Only a live connection ends the run of failures: one that opens but
+      // cannot reconcile is another failed attempt.
       failedAttempts = 0;
       delayMs = baseDelayMs;
-      await goLive(body, options, beforeLiveTimeoutMs);
       for await (const message of parseSseStream(
         withStreamInactivityTimeout(body, heartbeatTimeoutMs, signal),
       )) {
@@ -428,9 +430,11 @@ export async function* reconnectingCursorStream<Cursor, Event>(input: {
     try {
       const body = await input.open(cursor, signal);
       everConnected = true;
+      await goLive(body, options, beforeLiveTimeoutMs);
+      // Only a live connection ends the run of failures: one that opens but
+      // cannot reconcile is another failed attempt.
       failures = 0;
       delayMs = baseDelayMs;
-      await goLive(body, options, beforeLiveTimeoutMs);
       for await (const message of parseSseStream(
         withStreamInactivityTimeout(body, heartbeatTimeoutMs, signal),
       )) {

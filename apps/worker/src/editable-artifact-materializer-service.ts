@@ -1,4 +1,5 @@
 import {
+  assertDatabaseUrl,
   dbSearchPath,
   getArtifactMaterializerSettings,
   type ArtifactMaterializerSettings,
@@ -161,6 +162,7 @@ export async function createProductionEditableArtifactMaterializerService(
         fileSizeLimitBytes: options.fileSizeLimitBytes,
       });
   const searchPath = dbSearchPath(options.settings);
+  assertDatabaseUrl(options.databaseUrl, "OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL");
   const dbClient = createDb(options.databaseUrl, {
     serviceName: "artifact-materializer",
     ...(searchPath ? { searchPath } : {}),

@@ -102,6 +102,7 @@ import { DetailSkeleton } from "@opengeni/react/ui/detail-sheet";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { ListRow, RowList } from "@opengeni/react/ui/list-row";
 import { Section } from "@opengeni/react/ui/section";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -788,13 +789,7 @@ export function WorkspaceModelsPageBody({
         {legacyPool.loadError ? (
           <>
             <DetailPageHeader title="Couldn’t load Claude accounts" />
-            <button
-              type="button"
-              className="mt-4 text-sm underline"
-              onClick={() => void legacyPool.refresh()}
-            >
-              Try again
-            </button>
+            <RetryButton className="mt-4" onRetry={() => legacyPool.refresh()} />
           </>
         ) : (
           <DetailSkeleton />

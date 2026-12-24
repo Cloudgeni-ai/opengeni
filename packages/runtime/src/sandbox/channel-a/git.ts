@@ -24,7 +24,12 @@ import {
 } from "../git-capture-reads";
 import { TurnSandboxCommandCancelledError } from "../turn-tool-cancellation/types";
 import { internalBashCommand, settleConcurrentReads } from "./commands";
-import { ChannelANotFoundError, ChannelAUnavailableError, ChannelAValidationError } from "./errors";
+import {
+  ChannelANotFoundError,
+  ChannelAUnavailableError,
+  ChannelAUnsupportedError,
+  ChannelAValidationError,
+} from "./errors";
 import { isImagePath, safeInt, sniffBinary } from "./file-kinds";
 import {
   GIT_COMBINED_DIFF_MAX_BYTES,
@@ -103,6 +108,10 @@ async function readGitFiles<T, R>(
 function assertGitRevision(ref: string): void {
   if (ref.startsWith("-")) throw new ChannelAValidationError("a Git ref cannot start with '-'");
 }
+
+/** Git's built-in empty tree, in each object format. */
+const EMPTY_TREE_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_TREE_SHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
 /** Reads the state of the workspace's repositories. @internal */
 export class ChannelAGit extends ChannelATransfers {
@@ -636,18 +645,50 @@ export class ChannelAGit extends ChannelATransfers {
       pathspec: [],
     });
     const commit = log.commits[0] ?? null;
+    // Without a loaded commit the ref is bad, and the diff below reports it.
+    // A first commit is pinned by its sha: if the ref moved meanwhile, the
+    // diff from the empty tree would list a later commit's whole repository.
+    const range =
+      commit && commit.parents.length === 0
+        ? { fromRef: await this.firstCommitBase(repo, commit.sha), toRef: commit.sha }
+        : { fromRef: `${req.ref}^`, toRef: req.ref };
     const diff = await this.gitDiff({
       path: req.path,
       staged: false,
       includeUntracked: false,
-      fromRef: `${req.ref}^`,
-      toRef: req.ref,
+      ...range,
       mergeBase: false,
       pathspec: [],
       contextLines: 3,
       maxBytesPerFile: req.maxBytesPerFile,
     });
     return { commit, files: diff.files, blob: null, revision: this.revision };
+  }
+
+  /**
+   * What a commit without a parent is compared with: Git's empty tree, so all
+   * its files show as added. The oldest commit of a shallow clone also looks
+   * parentless to `git log`, but its stored header still names the parent.
+   * Showing the whole repository as added by that commit would be wrong.
+   */
+  private async firstCommitBase(repo: string, sha: string): Promise<string> {
+    const { stdout, exitCode } = await this.runInConfinedDirectory(repo, {
+      // LC_ALL=C: BSD sed refuses header bytes that are not valid UTF-8.
+      cmd: `git cat-file commit ${shellQuote(sha)} | LC_ALL=C sed -n -e '/^$/q' -e '/^tree /p' -e '/^parent /p'`,
+    });
+    const header = stdout.split("\n");
+    // The pipe hides a failed `git cat-file`; every commit has a tree line.
+    if ((exitCode !== null && exitCode !== 0) || !header.some((line) => line.startsWith("tree "))) {
+      throw new ChannelAUnavailableError(
+        "Workspace Git data is temporarily unavailable. Retry the operation.",
+      );
+    }
+    if (header.some((line) => line.startsWith("parent "))) {
+      throw new ChannelAUnsupportedError(
+        "This commit's changes can't be shown because the clone doesn't include its parent commit. Fetch more history, for example with git fetch --unshallow, and try again.",
+      );
+    }
+    return sha.length === 64 ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1;
   }
 
   /**

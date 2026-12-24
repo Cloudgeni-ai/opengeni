@@ -42,6 +42,7 @@ import {
   GmailRestInputError,
   GmailRestOutcomeUnknownError,
   GmailRestProviderError,
+  gmailOutcomeUncertain,
   gmailProviderError,
   gmailProviderReason,
   gmailRetryAfter,
@@ -69,7 +70,7 @@ import {
   safeFileName,
   sha256,
 } from "./gmail-rest-mcp/mime";
-import { addPagination, boundedMap, headersRecord } from "./gmail-rest-mcp/requests";
+import { addPagination, boundedMap, headersRecord, unlessDeleted } from "./gmail-rest-mcp/requests";
 import {
   GMAIL_COMPOSE_REVIEW_TOOLS,
   GMAIL_REST_MCP_BRIDGE_DESCRIPTOR,
@@ -118,6 +119,8 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
   readonly bridge: LocalMcpBridgeDescriptor = GMAIL_REST_MCP_BRIDGE_DESCRIPTOR;
   private readonly fetchImpl: FetchLike;
   private pinnedConnectionId?: string;
+  /** What the account was last read to allow, or undefined when it doesn't say. */
+  private lastGrant?: { scopes: readonly string[]; fixed: boolean } | undefined;
   private readonly requestContext = new AsyncLocalStorage<{
     signal: AbortSignal | undefined;
     mutationSubmitted: boolean;
@@ -143,6 +146,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       throw new GmailRestAuthError("Authentication required for Gmail");
     }
     this.options.onResolvedConnectionId?.(result.connectionId);
+    this.rememberGrant(result);
   }
   async close(): Promise<void> {}
   async invalidateToolsCache(): Promise<void> {}
@@ -153,6 +157,17 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         gmailToolAvailableOnDeployment(tool.name, this.options),
       ),
     );
+  }
+
+  private rememberGrant(result: Extract<ResolveCredentialResult, { status: "ok" }>): void {
+    this.lastGrant = result.grantedScopes
+      ? { scopes: result.grantedScopes, fixed: !!result.proxy }
+      : undefined;
+  }
+
+  missingToolAccess(toolName: string): "can_allow" | "fixed" | undefined {
+    if (!this.lastGrant || !gmailToolScopeNeed(toolName, this.lastGrant.scopes)) return undefined;
+    return this.lastGrant.fixed ? "fixed" : "can_allow";
   }
 
   /** update_draft rewrites the whole draft; its approval reads the draft first with get_draft. */
@@ -214,13 +229,14 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     if (GMAIL_COMPOSE_REVIEW_TOOLS.includes(toolName)) {
       // Reading for the preview uses read access when the tool's own is missing.
       const messageTool = readOnly ? "get_message" : toolName;
+      const reply = toolName === "send_draft" ? null : await this.readReply(args, messageTool);
       const raw =
         toolName === "send_draft"
           ? await this.readDraftRaw(
               requiredId(args.draftId, "draftId"),
               readOnly ? "get_draft" : toolName,
             )
-          : await this.composeMime(args, await this.readReply(args, messageTool), messageTool);
+          : await this.composeMime(args, reply, messageTool);
       if (toolName === "send_draft") assertContentHash(raw, args.expectedContentSha256);
       const parsed = await PostalMime.parse(raw, {
         maxHeadersSize: 128 * 1024,
@@ -237,6 +253,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       );
       const clean = (value: string) =>
         value.replaceAll("\u0000", "").replace(/\p{Surrogate}/gu, "�");
+      const answered = reply ? headerMap(reply.payload?.headers) : undefined;
       return {
         protectedFields: ["raw"],
         email: {
@@ -256,6 +273,14 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
                 ? Buffer.byteLength(attachment.content)
                 : attachment.content.byteLength,
           })),
+          ...(answered
+            ? {
+                inReplyTo: {
+                  from: clean(decodeWords(answered.from ?? "")).slice(0, 4096),
+                  subject: clean(decodeWords(answered.subject ?? "")).slice(0, 32768),
+                },
+              }
+            : {}),
         },
       };
     }
@@ -389,7 +414,9 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       )
         throw error;
       const refused =
-        error instanceof GmailRestProviderError && error.status !== undefined && error.status < 500;
+        error instanceof GmailRestProviderError &&
+        error.status !== undefined &&
+        !gmailOutcomeUncertain(error.status);
       if (requestContext.mutationSubmitted && !refused)
         throw new GmailRestOutcomeUnknownError(
           "Gmail mutation was submitted but its result could not be delivered; outcome is uncertain",
@@ -572,13 +599,16 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       detailUrl.searchParams.set("format", "metadata");
       for (const header of MESSAGE_HEADERS)
         detailUrl.searchParams.append("metadataHeaders", header);
-      const detail = await this.request<{ id?: string; messages?: GmailMessage[] }>(
-        "search_threads",
-        detailUrl,
-        {},
-        true,
-        GMAIL_BINARY_RESPONSE_MAX_BYTES,
+      const detail = await unlessDeleted(
+        this.request<{ id?: string; messages?: GmailMessage[] }>(
+          "search_threads",
+          detailUrl,
+          {},
+          true,
+          GMAIL_BINARY_RESPONSE_MAX_BYTES,
+        ),
       );
+      if (!detail) return null;
       return {
         id: detail.id ?? thread.id,
         messages: (detail.messages ?? []).map((message) =>
@@ -616,14 +646,19 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         for (const header of MESSAGE_HEADERS)
           detailUrl.searchParams.append("metadataHeaders", header);
       }
-      const detail = await this.request<{ id?: string; message?: GmailMessage }>(
-        "list_drafts",
-        detailUrl,
-        {},
-        true,
-        full ? GMAIL_BINARY_RESPONSE_MAX_BYTES : GOOGLE_RESPONSE_MAX_BYTES,
+      const detail = await unlessDeleted(
+        this.request<{ id?: string; message?: GmailMessage }>(
+          "list_drafts",
+          detailUrl,
+          {},
+          true,
+          full ? GMAIL_BINARY_RESPONSE_MAX_BYTES : GOOGLE_RESPONSE_MAX_BYTES,
+        ).then(async (found) => {
+          if (full && found.message) await this.hydrateBody(found.message, "list_drafts");
+          return found;
+        }),
       );
-      if (full && detail.message) await this.hydrateBody(detail.message, "list_drafts");
+      if (!detail) return null;
       return {
         ...(detail.message ? projectMessage(detail.message, full ? "full" : "metadata") : {}),
         id: detail.id ?? draft.id,
@@ -824,18 +859,23 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
             "id,threadId,labelIds,snippet,internalDate,sizeEstimate,historyId,payload(headers)",
           );
         }
-        const detail = await this.request<GmailMessage>(
-          tool,
-          detailUrl,
-          { signal: signal ?? null },
-          true,
-          GMAIL_BINARY_RESPONSE_MAX_BYTES,
+        const detail = await unlessDeleted(
+          this.request<GmailMessage>(
+            tool,
+            detailUrl,
+            { signal: signal ?? null },
+            true,
+            GMAIL_BINARY_RESPONSE_MAX_BYTES,
+          ).then(async (found) => {
+            if (view === "full") await this.hydrateBody(found, tool, signal);
+            return found;
+          }),
         );
-        if (view === "full") await this.hydrateBody(detail, tool, signal);
+        if (!detail) return null;
         return projectMessage(detail, view);
       });
       return {
-        messages,
+        messages: messages.filter((message) => message !== null),
         ...(listed.nextPageToken ? { nextPageToken: listed.nextPageToken } : {}),
         resultCountEstimate: listed.resultSizeEstimate ?? null,
       };
@@ -1467,6 +1507,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       throw new GmailRestAuthError("Gmail account changed during this tool session");
     }
     this.pinnedConnectionId = result.connectionId;
+    this.rememberGrant(result);
     return result;
   }
 
@@ -1586,7 +1627,9 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       maxBytes,
       "Gmail REST response",
     ).catch((error) => {
-      if (!replaySafe)
+      // A refusal stays one when its body is not JSON, as Google's front end
+      // answers in HTML: the change did not happen.
+      if (!replaySafe && (response.ok || gmailOutcomeUncertain(response.status)))
         throw new GmailRestOutcomeUnknownError(
           `Gmail mutation returned an unreadable response (${response.status}); outcome is uncertain`,
         );
@@ -1595,10 +1638,12 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         // Keep a refusal's status even when its body is not JSON, so 401/403
         // are still recognized as authentication and access refusals.
         response.ok ? undefined : response.status,
+        undefined,
+        gmailRetryAfter(response.headers.get("retry-after")),
       );
     });
     if (!response.ok) {
-      if (!replaySafe && response.status >= 500)
+      if (!replaySafe && gmailOutcomeUncertain(response.status))
         throw new GmailRestOutcomeUnknownError(
           `Gmail mutation returned ${response.status}; outcome is uncertain`,
         );

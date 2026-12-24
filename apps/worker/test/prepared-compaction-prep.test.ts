@@ -43,7 +43,7 @@ for (const [maintenance, requestTrigger] of [
     expect(remotePrefix.agent).toBe(agent);
     let stopped: unknown;
     try {
-      withPreparedCompactionRequest(agent, () =>
+      await withPreparedCompactionRequest(agent, () =>
         rememberPreparedModelRequest({
           systemInstructions: "actual SDK instructions",
           input: [],
@@ -102,7 +102,7 @@ for (const api of ["anthropic-messages", "responses", "chat"] as const) {
     expect(remotePrefix.agent).toBe(agent);
     let stopped: unknown;
     try {
-      withPreparedCompactionRequest(agent, () =>
+      await withPreparedCompactionRequest(agent, () =>
         rememberPreparedModelRequest({
           systemInstructions: "actual SDK instructions",
           input: [],

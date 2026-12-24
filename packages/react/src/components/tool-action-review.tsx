@@ -33,6 +33,7 @@ import {
   REVIEW_CLAMP_LINES,
   reviewConsequenceIcon,
   reviewFacts,
+  reviewFieldLines,
   type ReviewConsequenceIcon,
   type ReviewSampleIcon,
 } from "../approval-review-model";
@@ -583,7 +584,7 @@ function ReviewFacts({
                   <ChangeCount text={field.preview} />
                 ) : (
                   <ClampedText
-                    lines={REVIEW_CLAMP_LINES}
+                    lines={reviewFieldLines(field)}
                     showAll={t("toolActionReview.showAll")}
                     showLess={t("toolActionReview.showLess")}
                   >

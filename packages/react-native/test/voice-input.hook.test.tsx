@@ -115,6 +115,84 @@ describe("dictation robustness", () => {
     }
   });
 
+  test("a dictation with nothing in it says so, not that the microphone failed", async () => {
+    for (const silent of [false, true]) {
+      const server = new FakeServer();
+      server.heard = "";
+      const { platform, recorders } = fakePlatform(server);
+      const hook = await renderHook(
+        () =>
+          useNativeDictation({
+            client: { transcribeAudio: async () => ({ text: "", languages: [] }) },
+            recordings: server.client,
+            platform,
+            workspaceId: "ws-1",
+            capability: resumableCapability,
+            value: "",
+            setValue: () => undefined,
+          }),
+        undefined,
+      );
+      try {
+        await act(async () => hook.result.current.start());
+        await waitFor(() => hook.result.current.status === "recording");
+        if (silent) await act(async () => recorders[0]!.silence(true));
+        await act(async () => hook.result.current.stop());
+        await waitFor(() => hook.result.current.error !== null);
+        expect(hook.result.current.status).toBe("error");
+        expect(hook.result.current.hasSavedRecording).toBe(false);
+        expect(hook.result.current.error).toBe(
+          silent
+            ? "No sound came from the microphone. Try again."
+            : "No speech was heard. Try again.",
+        );
+      } finally {
+        await hook.unmount();
+      }
+    }
+  });
+
+  test("a recording that can't be read says so, not that the microphone failed", async () => {
+    const server = new FakeServer();
+    const { platform } = fakePlatform(server);
+    // The server refuses the audio, so stopping reports a failed upload.
+    const refusing: typeof platform = {
+      ...platform,
+      createRecorder: (options) => {
+        const recorder = platform.createRecorder(options);
+        const stop = recorder.stop.bind(recorder);
+        recorder.stop = async () => ({
+          ...(await stop())!,
+          failed: { code: "invalid_audio", message: "unreadable" },
+        });
+        return recorder;
+      },
+    };
+    const hook = await renderHook(
+      () =>
+        useNativeDictation({
+          client: { transcribeAudio: async () => ({ text: "", languages: [] }) },
+          recordings: server.client,
+          platform: refusing,
+          workspaceId: "ws-1",
+          capability: resumableCapability,
+          value: "",
+          setValue: () => undefined,
+        }),
+      undefined,
+    );
+    try {
+      await act(async () => hook.result.current.start());
+      await waitFor(() => hook.result.current.status === "recording");
+      await act(async () => hook.result.current.stop());
+      await waitFor(() => hook.result.current.error !== null);
+      expect(hook.result.current.hasSavedRecording).toBe(false);
+      expect(hook.result.current.error).toBe("The recording could not be read. Try again.");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("segments roll over a little under the per-request limit", () => {
     expect(dictationSegmentSeconds(60)).toBe(57);
     expect(dictationSegmentSeconds(10)).toBe(9);
