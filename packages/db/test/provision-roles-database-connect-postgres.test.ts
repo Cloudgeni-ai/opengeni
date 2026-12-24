@@ -292,6 +292,47 @@ realTest(
 );
 
 realTest(
+  "a privileged role created at the same moment is still refused",
+  async () => {
+    // A database without Opengeni, so the role gets no grants to clean up.
+    const target = new URL(fixture!.adminUrl);
+    target.pathname = "/postgres";
+    try {
+      const [error] = await whileHeld(
+        fixture!.admin,
+        `CREATE ROLE ${sharedRole}; GRANT pg_read_all_data TO ${sharedRole}`,
+        "CREATE ROLE",
+        () => [
+          provisionRoles(target.toString(), {
+            targetSchema: schema,
+            rlsStrategy: "force",
+            appRole: sharedRole,
+            appPassword: "shared-app-test-password",
+            hostExportPassword: "",
+            artifactOutboxDispatcherPassword: "",
+            artifactMaterializerPassword: "",
+            temporalPassword: "",
+          }).then(
+            () => "done",
+            (reason: unknown) => reason,
+          ),
+        ],
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain(`Refusing to normalize app role ${sharedRole}`);
+      const [role] = await fixture!.admin`
+        select rolcanlogin as login, rolpassword as password
+        from pg_authid where rolname = ${sharedRole}
+      `;
+      expect(role).toEqual({ login: false, password: null });
+    } finally {
+      await dropShared();
+    }
+  },
+  180_000,
+);
+
+realTest(
   "two first setups can create the same database at the same moment",
   async () => {
     try {

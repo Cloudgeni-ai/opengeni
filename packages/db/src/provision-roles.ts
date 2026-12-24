@@ -169,14 +169,12 @@ export async function provisionRoles(
       // attributes and direct grants, however, are deterministic and are
       // converged below on every run. PostgreSQL 16+'s exact non-runtime-bearing
       // creator-management edge is classified separately.
-      await assertAppRoleSafeToNormalize(sql, appRole);
       await ensureRestrictedAppLoginRole(sql, appRole, appPassword);
       provisionedAppRole = appRole;
     }
 
     let provisionedArtifactOutboxDispatcherRole: string | null = null;
     if (artifactOutboxDispatcherPassword) {
-      await assertAppRoleSafeToNormalize(sql, artifactOutboxDispatcherRole);
       await ensureRestrictedAppLoginRole(
         sql,
         artifactOutboxDispatcherRole,
@@ -195,7 +193,6 @@ export async function provisionRoles(
 
     let provisionedArtifactMaterializerRole: string | null = null;
     if (artifactMaterializerPassword) {
-      await assertAppRoleSafeToNormalize(sql, artifactMaterializerRole);
       await ensureRestrictedAppLoginRole(
         sql,
         artifactMaterializerRole,
@@ -382,6 +379,7 @@ BEGIN
   END IF;
 END $opengeni_login_role$;
 `,
+    () => assertAppRoleSafeToNormalize(sql, role),
   );
 }
 
@@ -400,9 +398,17 @@ function withoutStatement(error: unknown): unknown {
   });
 }
 
-async function executeRoleConvergence(sql: postgres.Sql, statement: string): Promise<void> {
+async function executeRoleConvergence(
+  sql: postgres.Sql,
+  statement: string,
+  assertSafe?: () => Promise<void>,
+): Promise<void> {
   try {
-    await retrySharedCatalogConflicts(() => sql.unsafe(statement));
+    await retrySharedCatalogConflicts(async () => {
+      // Every attempt, because a conflict can mean the role was just created.
+      await assertSafe?.();
+      await sql.unsafe(statement);
+    });
   } catch (error) {
     throw withoutStatement(error);
   }
