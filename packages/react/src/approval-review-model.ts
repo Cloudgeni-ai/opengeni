@@ -192,7 +192,7 @@ const QUIET_FIELD = new RegExp(
     "(e?mail|message|text|html|plain|rich)?(message|text|body|content|html|markdown|comment)(text|html|type|format|plain)?",
     "(attachment|file|image|block)s?(ids?)?",
     "(message|thread|draft|inreplyto|replyto(message)?|parent)(id|ts)",
-    "caption|references|template(model|data|variables)",
+    "caption|references|(dynamic)?template(model|data|variables)",
     "inreplyto|savetosentitems|unfurl(links|media)|parsemode|format|timezone",
     "(is)?html|priority|importance|templateid|idempotencykey|track(opens|clicks)|(send|scheduled)at",
   ]
@@ -214,6 +214,11 @@ const KEEPS_ANSWER =
 /** "push text message", "create message": sends under another verb, unlike "create message template". */
 const MESSAGE_VERB = /^(push|broadcast|post|create)$/;
 const ABOUT_MESSAGES = /^(templates?|rules?|filters?|folders?|commit|drafts?|queues?|schemas?)$/;
+/** "create notification channel", "create message batch": sets something up without sending it. */
+const SETS_UP =
+  /(^| )create( .*)? notifications? .|(^| )create .+ notifications?$|(^| )create( .*)? (message|sms|dm)s? (thread|batch|campaign)(e?s)?$|(^| )notifications? (channel|polic(y|ie)|subscription|setting|preference|config(uration)?)s?$/;
+/** The values a template is filled with. They're content, even when one is an address. */
+const TEMPLATE = /^(dynamic)?template(model|data|variables)$/;
 
 type ToolReach = {
   sends: boolean;
@@ -246,6 +251,7 @@ function toolReach(toolName: string): ToolReach {
       (has(/^(message|sms|dm|notification)s?$/) &&
         has(MESSAGE_VERB) &&
         !has(ABOUT_MESSAGES) &&
+        !SETS_UP.test(phrase) &&
         !has(/^(update|edit|delete|remove|get|list|read|search)$/)) ||
       (send && (message || !(has(NOT_A_MESSAGE) || SERVER_REQUEST.test(phrase)))),
     invites: has(/^(invite|event|meeting|calendar)s?$/),
@@ -267,9 +273,12 @@ export type ApprovalReachFact = {
 
 type ReviewField = ToolActionReview["fields"][number];
 const ADDRESS = /^([^@]*<[^\s@<>]+@[^\s@<>]+>|[^\s@]+@[^\s@]+\.[^\s@]+)$/;
+/** Exactly one person: a name with a comma in it is quoted. */
+const ONE_ADDRESS =
+  /^(("([^"\\]|\\.)*"|[^",@<>]*)\s*<[^\s@<>]+@[^\s@<>]+>|[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+)$/;
 /** Lists and objects of a message that never hold a recipient. */
 const HARMLESS_LIST =
-  /^((attachment|file|image|block|tag|label)s?(ids?)?|references|template(model|data|variables))$/;
+  /^((attachment|file|image|block|tag|label)s?(ids?)?|references|(dynamic)?template(model|data|variables))$/;
 
 /** A list or object the review only counts ("9 items", "3 fields"), so its content isn't known. */
 function unreadable(field: { preview: string; truncated: boolean }): boolean {
@@ -281,15 +290,20 @@ function unreadable(field: { preview: string; truncated: boolean }): boolean {
  * the full card (the inbox): email recipients and subject, a meeting's guests,
  * a message's channel. In the card's order and words. Empty for an action that
  * names nobody. `complete` is false when somebody may be missing from it, and
- * then the surface must not offer Approve.
+ * then the surface must not offer Approve. `unread` names what the review says
+ * it couldn't load ("Event", "Recipients").
  */
 export function approvalReach(
   review: ToolActionReview,
   t: OpenGeniText,
-): { facts: ApprovalReachFact[]; complete: boolean } {
-  const { fields, toolName, moreFields } = wordedToolActionReview(review, t);
+): { facts: ApprovalReachFact[]; complete: boolean; unread: string[] } {
+  const worded = wordedToolActionReview(review, t);
+  const { toolName, moreFields } = worded;
   // An app action's title already asks its whole question.
-  if (toolName === APP_ACTION_TOOL_NAME) return { facts: [], complete: true };
+  if (toolName === APP_ACTION_TOOL_NAME) return { facts: [], complete: true, unread: [] };
+  const isUnread = (field: ReviewField) => field.path.startsWith("/$unread/");
+  const unread = worded.fields.filter(isUnread).map((field) => field.label);
+  const fields = worded.fields.filter((field) => !isUnread(field));
   const plain = (part: string) => part.toLowerCase().replace(/[^a-z]/g, "");
   const name = (field: { path: string; key?: string | undefined }) =>
     plain(field.key ?? field.path.split("/").pop() ?? "");
@@ -301,6 +315,7 @@ export function approvalReach(
   // "account_id" says who sends, but not inside a "bcc".
   const quiet = (field: ReviewField) =>
     within(field, SENDER) ||
+    within(field, TEMPLATE) ||
     (QUIET_FIELD.test(name(field)) &&
       !within(field, MAIN_PEOPLE_FIELD) &&
       !within(field, OTHER_PEOPLE_FIELD));
@@ -315,6 +330,7 @@ export function approvalReach(
   const namesPeople = (field: ReviewField) => {
     const key = name(field);
     if (field.booleanValue !== undefined || field.path.startsWith("/$target/")) return false;
+    if (within(field, TEMPLATE)) return false;
     if (MAIN_PEOPLE_FIELD.test(key) || OTHER_PEOPLE_FIELD.test(key)) return true;
     if (within(field, SENDER)) return false;
     return (
@@ -339,17 +355,25 @@ export function approvalReach(
     isChannel(field) ||
     (sends &&
       DESTINATION_FIELD.test(name(field)) &&
-      !SENDER.test(name(field)) &&
+      !quiet(field) &&
       !empty(field) &&
       // "me" and an account's own address say who sends it.
       !/^(me|primary|default)$|@/i.test(field.preview.trim()));
   const channel = fields.some(isChannel);
   const people = fields.some((field) => namesPeople(field) && !empty(field));
-  let complete = true;
+  let complete = unread.length === 0;
   const facts = fields.flatMap((field): ApprovalReachFact[] => {
     const key = name(field);
     const text = { path: field.path, label: field.label, values: [field.preview], people: false };
-    if (field.path.startsWith("/$target/")) return [text];
+    if (field.path.startsWith("/$target/")) {
+      // A guest list reads like any other recipients; "3 guests" stays as it is.
+      const listed = splitRecipients(field.preview);
+      return [
+        listed.length > 1 && listed.every((entry) => ONE_ADDRESS.test(entry))
+          ? { ...text, values: listed, people: true }
+          : text,
+      ];
+    }
     if (namesPeople(field)) {
       if (empty(field)) return [];
       const listed = splitRecipients(field.preview);
@@ -382,7 +406,8 @@ export function approvalReach(
       return field.booleanValue && !quiet(field) ? [text] : [];
     }
     if (quiet(field)) {
-      if (unreadable(field) && !HARMLESS_LIST.test(key)) complete = false;
+      if (unreadable(field) && !HARMLESS_LIST.test(key) && !within(field, TEMPLATE))
+        complete = false;
       return [];
     }
     // A cut subject still hides nobody; any other cut field may.
@@ -390,11 +415,13 @@ export function approvalReach(
     return [text];
   });
   // Any call but a prepared email, which lists its recipients first, may name
-  // somebody in the fields the review leaves out.
+  // somebody in the fields the review leaves out. Target facts only say who an
+  // event or chat reaches now, not whom the call adds.
   if (
     !email &&
-    !target &&
-    (sends || fields.some((field) => namesPeople(field) && !empty(field) && reaches(field))) &&
+    (sends ||
+      (target && reach.invites) ||
+      fields.some((field) => namesPeople(field) && !empty(field) && reaches(field))) &&
     moreFields > 0
   )
     complete = false;
@@ -411,7 +438,7 @@ export function approvalReach(
     const answers = fields.some((field) => /^(message|thread|e?mail)id$/.test(name(field)));
     if (reach.repliesToAll || (reach.replies && answers && !destination)) complete = false;
   }
-  return { facts, complete };
+  return { facts, complete, unread };
 }
 
 /**

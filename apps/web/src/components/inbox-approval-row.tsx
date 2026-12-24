@@ -108,7 +108,7 @@ function rowState(outcome: ApprovalReviewOutcome | undefined): RowState {
     };
   }
   const { review } = outcome;
-  const { facts, complete } = approvalReach(review, t);
+  const { facts, complete, unread } = approvalReach(review, t);
   if (review.status !== "pending") return { facts, approve: "none", deny: false };
   if (review.availableActions.length === 0) {
     return {
@@ -125,14 +125,22 @@ function rowState(outcome: ApprovalReviewOutcome | undefined): RowState {
   if (!complete) {
     return {
       facts,
-      note: facts.some((fact) => fact.people)
-        ? "Some recipients aren't shown here."
-        : "Couldn't load the recipients.",
+      note:
+        unread.length > 0
+          ? `Couldn't load: ${unread.join(", ")}.`
+          : facts.some((fact) => fact.people || isTarget(fact))
+            ? "Some recipients aren't shown here."
+            : "Couldn't load the recipients.",
       approve: "open-session",
       deny,
     };
   }
   return { facts, approve: "offered", deny };
+}
+
+/** What the review read from the provider: an event and its guests, a chat and its members. */
+function isTarget(fact: ApprovalReachFact): boolean {
+  return fact.path.startsWith("/$target/");
 }
 
 function declineOnlyNote(review: ToolActionReview): string {
@@ -180,7 +188,10 @@ function ReachFacts({ facts }: { facts: ApprovalReachFact[] }) {
             {fact.people ? (
               <Recipients label={fact.label} values={fact.values} />
             ) : (
-              <span className="line-clamp-3">{fact.values.join(", ")}</span>
+              // Never clipped when it may list people.
+              <span className={isTarget(fact) ? undefined : "line-clamp-3"}>
+                {fact.values.join(", ")}
+              </span>
             )}
           </dd>
         </div>

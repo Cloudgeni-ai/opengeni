@@ -1135,6 +1135,23 @@ for (const [name, review, note, deny] of [
     true,
   ],
   [
+    "the event couldn't be loaded",
+    emailReview(
+      [
+        { path: "/$target/0", label: "Calendar", preview: "Team", truncated: false },
+        ...["Event", "Organizer"].map((label, index) => ({
+          path: `/$unread/${index}`,
+          label,
+          preview: "Couldn't be loaded",
+          truncated: false,
+        })),
+      ],
+      { toolName: "delete_event" },
+    ),
+    "Couldn't load: Event, Organizer.",
+    true,
+  ],
+  [
     "the recipient list was cut",
     emailReview([
       field("to", "To", "a@example.com, b@example.com, c@exam", { truncated: true }),
@@ -1163,6 +1180,7 @@ for (const [name, review, note, deny] of [
   test(`the inbox offers no Approve when ${name}`, async () => {
     await withApproval(review, async (view, { decisions }) => {
       expect(view.container.textContent).toContain(note);
+      expect(view.container.textContent).not.toContain("Couldn't be loaded");
       expect(approveButton()).toBeUndefined();
       expect(Boolean(actionButton("Deny"))).toBe(deny);
       expect(Boolean(actionButton("Open session"))).toBe(deny);

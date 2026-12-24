@@ -157,9 +157,9 @@ test("a recipient list that was cut names only whole recipients and is not compl
 
 test("a send that names nobody is not complete, and an action that sends nothing is", () => {
   const draft = saved("me_messages_message_send", { path: { "message-id": "AAMk" } });
-  expect(approvalReach(draft, t)).toEqual({ facts: [], complete: false });
+  expect(approvalReach(draft, t)).toEqual({ facts: [], complete: false, unread: [] });
   const issue = saved("save_issue", { title: "Fix login", team: "Web" });
-  expect(approvalReach(issue, t)).toEqual({ facts: [], complete: true });
+  expect(approvalReach(issue, t)).toEqual({ facts: [], complete: true, unread: [] });
 });
 
 const reaches = (toolName: string, args: unknown) => {
@@ -375,7 +375,7 @@ test("tools that send nobody a message keep Approve", () => {
   ])
     expect([toolName, approvalReach(saved(toolName, { id: "1" }), t)]).toEqual([
       toolName,
-      { facts: [], complete: true },
+      { facts: [], complete: true, unread: [] },
     ]);
 });
 
@@ -409,6 +409,7 @@ test("an empty list names nobody and hides nobody", () => {
   expect(approvalReach(saved("create_event", { title: "Focus", attendees: [] }), t)).toEqual({
     facts: [],
     complete: true,
+    unread: [],
   });
 });
 
@@ -446,6 +447,138 @@ test("a meeting's guests are listed one by one with its title and time", () => {
     attendees: Array.from({ length: 9 }, (_, index) => `p${index}@example.com`),
   });
   expect(approvalReach(many, t).complete).toBe(false);
+});
+
+/** A review that also says what the call's ids reach, and what of that couldn't be read. */
+function reaching(
+  toolName: string,
+  args: unknown,
+  facts: [label: string, value: string][],
+  unread: string[] = [],
+): ToolActionReview {
+  const own = saved(toolName, args);
+  return {
+    ...own,
+    fields: [
+      ...facts.map(([label, preview], index) => ({
+        path: `/$target/${index}`,
+        label,
+        preview,
+        truncated: false,
+      })),
+      ...unread.map((label, index) => ({
+        path: `/$unread/${index}`,
+        label,
+        preview: "Couldn't be loaded",
+        truncated: false,
+      })),
+      ...own.fields,
+    ],
+  };
+}
+
+test("what a call's ids reach is shown, and what couldn't be loaded withholds Approve", () => {
+  const shown = (review: ToolActionReview) => {
+    const { facts, ...rest } = approvalReach(review, t);
+    return { facts: facts.map((fact) => [fact.label, ...fact.values]), ...rest };
+  };
+  const event: [string, string] = ["Event", "Budget review"];
+  const guests = 'Kari <kari@example.com>, "Berg, Ola" <ola@example.com>';
+  // Everyone but the account's owner sees counts.
+  expect(
+    shown(reaching("delete_event", { eventId: "e1" }, [event, ["Guests", "3 guests"]])),
+  ).toEqual({ facts: [event, ["Guests", "3 guests"]], complete: true, unread: [] });
+  expect(shown(reaching("delete_event", { eventId: "e1" }, [event, ["Guests", guests]]))).toEqual({
+    facts: [event, ["Guests", "Kari <kari@example.com>", '"Berg, Ola" <ola@example.com>']],
+    complete: true,
+    unread: [],
+  });
+  // A list that isn't only addresses keeps its own words and count.
+  for (const list of [
+    `${guests} and 12 more`,
+    `${guests} (the list is incomplete)`,
+    "Kari, Ola <ola@example.com>, eva@example.com",
+  ])
+    expect(shown(reaching("delete_event", {}, [["Guests", list]])).facts).toEqual([
+      ["Guests", list],
+    ]);
+  expect(shown(reaching("delete_event", { eventId: "e1" }, [event], ["Organizer"]))).toEqual({
+    facts: [event],
+    complete: false,
+    unread: ["Organizer"],
+  });
+  for (const [tool, label] of [
+    ["delete_event", "Event"],
+    ["me_messages_message_send", "Recipients"],
+    ["chats_chat_createmessages", "Chat members"],
+  ] as const)
+    expect(shown(reaching(tool, {}, [], [label]))).toEqual({
+      facts: [],
+      complete: false,
+      unread: [label],
+    });
+});
+
+test("an update shows the guests it adds, and withholds Approve when they may be cut", () => {
+  const now: [string, string][] = [
+    ["Event", "Budget review"],
+    ["Guests now", "3 guests"],
+  ];
+  const adds = reaching("update_event", { eventId: "e1", attendees: ["eva@example.com"] }, now);
+  const { facts, complete } = approvalReach(adds, t);
+  expect(complete).toBe(true);
+  expect(facts.filter((fact) => fact.people).map((fact) => fact.values)).toEqual([
+    ["eva@example.com"],
+  ]);
+  const cut = { ...reaching("update_event", { eventId: "e1" }, now), moreFields: 2 };
+  expect(approvalReach(cut, t).complete).toBe(false);
+});
+
+test("setting up notifications or batches isn't a send, but creating a message is", () => {
+  const complete = (tool: string, args: unknown) => approvalReach(saved(tool, args), t).complete;
+  for (const tool of [
+    "signoz_create_notification_channel",
+    "signoz_create_notification_policy",
+    "create_notification_subscription",
+    "create_alert_notification",
+    "create_push_notification_config",
+    "set_push_notification_settings",
+    "create_message_batch",
+    "create_message_thread",
+    "create_sms_campaign",
+  ])
+    expect([tool, complete(tool, { name: "Alerts", config: { kind: "slack" } })]).toEqual([
+      tool,
+      true,
+    ]);
+  for (const tool of [
+    "create_notification",
+    "push_notification",
+    "post_message_to_channel",
+    "create_message_in_thread",
+    "send_notification",
+  ])
+    expect([tool, complete(tool, { name: "Alerts" })]).toEqual([tool, false]);
+});
+
+test("a template's values are content, never who the email reaches", () => {
+  const reach = (args: unknown) => approvalReach(saved("send_email_with_template", args), t);
+  const to = "kari@example.com";
+  for (const values of [
+    { intro: "x".repeat(400) },
+    { support_email: "help@example.com", to: "eva@example.com", user_id: "5" },
+    { rows: Array.from({ length: 30 }, () => ({ name: "x" })) },
+  ])
+    for (const key of ["templateModel", "template_data", "dynamic_template_data"]) {
+      const { facts, complete } = reach({ to, [key]: values });
+      expect(complete).toBe(true);
+      expect(facts.map((fact) => fact.values)).toEqual([[to]]);
+    }
+  expect(reach({ template_id: "1", template_data: { email: to } })).toMatchObject({
+    facts: [],
+    complete: false,
+  });
+  expect(reach({ template_id: "1", template_data: { user_id: "5" } }).complete).toBe(false);
 });
 
 test("a meeting's times read as dates in the event's own zone", () => {
