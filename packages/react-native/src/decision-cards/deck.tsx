@@ -388,11 +388,6 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     (current && !swiped && !isRequestCard(current) && panel === "none"
       ? decisionCardSwipeHint(current, decisionCardChoice(current, stack), t)
       : null);
-  const openRequest = current ? knownRequest(client, current) : null;
-  const takesWords =
-    !current ||
-    !isRequestCard(current) ||
-    Boolean(openRequest && requestWordsMove(openRequest, "?", t));
 
   const undoCard =
     undoable &&
@@ -623,7 +618,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     focusPanel={openedHere !== null}
                     text={live ? text : (from?.text ?? "")}
                     onText={live ? setText : nothing}
-                    voice={takesWords ? voice : undefined}
+                    voice={voice}
                   />
                 }
               />

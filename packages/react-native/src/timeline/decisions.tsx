@@ -790,7 +790,8 @@ export function ApprovalStrip({
       <FramedDecision key={request} actions={actions}>
         {content}
         {failed}
-        {lead ? <View style={{ flexDirection: "row" }}>{lead}</View> : null}
+        {/* The link's own padding would set it in from the text above. */}
+        {lead ? <View style={{ flexDirection: "row", marginLeft: -4 }}>{lead}</View> : null}
       </FramedDecision>
     );
   }

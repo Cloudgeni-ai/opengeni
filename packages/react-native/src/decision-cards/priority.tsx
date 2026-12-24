@@ -61,7 +61,7 @@ export function DecisionCardPriorityButton({ card }: { card: DecisionCard }) {
       <PickSheet
         open={open}
         onClose={() => setOpen(false)}
-        title={words}
+        title={t("decisionCards.priorityIs", { priority: words })}
         // Another chat's agent moved it; they agreed that it may, and see why.
         note={
           card.priorityReason

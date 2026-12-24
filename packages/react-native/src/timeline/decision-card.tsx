@@ -413,6 +413,9 @@ export function ClampedText({
 }) {
   const [open, setOpen] = useState(false);
   const [overflows, setOverflows] = useState(false);
+  // The card around it scrolls, so what the person answers is there in full.
+  const whole = useDecisionFrame() !== null;
+  if (whole) return <Text style={style}>{text}</Text>;
   return (
     <View style={{ alignItems: "flex-start" }}>
       <Text

@@ -776,39 +776,7 @@ function QuestionControls({
               >
                 <Selector multi={multi} selected={selected} />
                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <Text
-                    style={{
-                      ...fontStyle(theme, 500),
-                      fontSize: theme.size.md,
-                      lineHeight: 21,
-                      color: c.fg,
-                    }}
-                  >
-                    {option.label}
-                  </Text>
-                  {option.recommended ? (
-                    <View
-                      style={{
-                        alignSelf: "flex-start",
-                        marginTop: 2,
-                        paddingHorizontal: 8,
-                        paddingVertical: 1,
-                        borderRadius: 999,
-                        backgroundColor: c["accent-soft"],
-                      }}
-                    >
-                      <Text
-                        style={{
-                          ...fontStyle(theme, 500),
-                          fontSize: theme.size.sm,
-                          lineHeight: 18,
-                          color: c["accent-strong"],
-                        }}
-                      >
-                        {t("humanInputForm.recommended")}
-                      </Text>
-                    </View>
-                  ) : null}
+                  <OptionName label={option.label} recommended={option.recommended === true} />
                   {option.description ? (
                     <QuestionText text={option.description} tone="muted" style={secondary} />
                   ) : null}
@@ -890,5 +858,56 @@ function QuestionControls({
         </Text>
       ) : null}
     </View>
+  );
+}
+
+/** A choice's label and its "Recommended" mark. */
+function OptionName(props: { label: string; recommended: boolean }) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const framed = useDecisionFrame() !== null;
+  const name = (
+    <>
+      <Text
+        style={{
+          ...fontStyle(theme, 500),
+          fontSize: theme.size.md,
+          lineHeight: 21,
+          color: c.fg,
+        }}
+      >
+        {props.label}
+      </Text>
+      {props.recommended ? (
+        <View
+          style={{
+            alignSelf: framed ? "center" : "flex-start",
+            marginTop: framed ? 0 : 2,
+            paddingHorizontal: 8,
+            paddingVertical: 1,
+            borderRadius: 999,
+            backgroundColor: c["accent-soft"],
+          }}
+        >
+          <Text
+            style={{
+              ...fontStyle(theme, 500),
+              fontSize: theme.size.sm,
+              lineHeight: 18,
+              color: c["accent-strong"],
+            }}
+          >
+            {t("humanInputForm.recommended")}
+          </Text>
+        </View>
+      ) : null}
+    </>
+  );
+  // In a frame the mark stands beside its label while there is room.
+  return framed ? (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 8, rowGap: 2 }}>{name}</View>
+  ) : (
+    name
   );
 }

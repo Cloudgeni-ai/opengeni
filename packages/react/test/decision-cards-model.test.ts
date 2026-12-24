@@ -1244,10 +1244,10 @@ describe("questions and approvals in the stack", () => {
   });
 
   test("the one on screen leaves: its chat says why, unless the person did it", async () => {
-    const words = async (settle: (api: ReturnType<typeof server>) => void) => {
+    const words = async (end: (api: ReturnType<typeof server>) => void) => {
       const api = mixed();
       const store = await open(api);
-      settle(api);
+      end(api);
       await store.refresh();
       await pass(0);
       const { notice } = store.getSnapshot();
@@ -1416,6 +1416,8 @@ describe("the order, one workspace, and news", () => {
       { id: "v", waiting: 2 },
     ]);
     expect(decisionCardsNeedingYou(stack)).toBe(2);
+    // What waits elsewhere keeps its alert and its line in the chat.
+    expect(ids(stack.everywhere)).toEqual(["a", "b", "c"]);
     // A notification's card comes up whatever the filter hides.
     store.open("a");
     expect(store.getSnapshot()).toMatchObject({ only: null, current: { id: "a" } });

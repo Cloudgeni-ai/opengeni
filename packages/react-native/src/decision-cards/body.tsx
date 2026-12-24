@@ -190,7 +190,9 @@ export function DecisionCardWho(props: {
         </LabelText>
       ) : null}
       {workspace && width >= NARROW ? (
-        <LabelText style={{ ...text, maxWidth: "40%", marginLeft: -4, color: c["fg-muted"] }}>
+        <LabelText
+          style={{ ...text, flexShrink: 0, maxWidth: 96, marginLeft: -4, color: c["fg-muted"] }}
+        >
           {`\u00b7 ${workspace}`}
         </LabelText>
       ) : null}

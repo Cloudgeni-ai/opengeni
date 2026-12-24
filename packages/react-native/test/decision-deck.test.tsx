@@ -4,6 +4,7 @@ import { act, createElement, useState, type ReactNode } from "react";
 import {
   createDecisionCardsFixture,
   DECISION_CARDS_FIXTURE_SUBJECT,
+  DECISION_CARDS_FIXTURE_WORKSPACES,
   type DecisionCardsFixture,
 } from "../../react/src/testing/decision-cards-fixture";
 import {
@@ -79,7 +80,8 @@ const connections = new Set<(online: boolean) => void>();
 let platform: "ios" | "android" = "ios";
 const WINDOW = { width: 390, height: 844 };
 let keyboard: { screenY: number; height: number } | undefined;
-const keyboardListeners = new Set<() => void>();
+/** Told of the keyboard, by the name of what they listen for. */
+const keyboardListeners = new Set<{ name: string; tell: () => void }>();
 const backs: (() => boolean)[] = [];
 /** Android's Back button: true when something on the screen took it. */
 const pressBack = async () => {
@@ -92,7 +94,9 @@ const pressBack = async () => {
 const setKeyboard = (shown: typeof keyboard) =>
   actRun(() => {
     keyboard = shown;
-    for (const each of keyboardListeners) each();
+    for (const { name, tell } of keyboardListeners) {
+      if (!/Show$|Hide$/u.test(name) || name.endsWith(shown ? "Show" : "Hide")) tell();
+    }
   });
 
 mock.module("react-native", () => {
@@ -140,6 +144,7 @@ mock.module("react-native", () => {
     },
     ActionSheetIOS: { showActionSheetWithOptions: () => {} },
     ActivityIndicator: () => createElement("i", { "data-spinner": "" }),
+    PanResponder: { create: () => ({ panHandlers: {} }) },
     Alert: { alert: () => {} },
     Animated: {
       View: host("div"),
@@ -165,9 +170,10 @@ mock.module("react-native", () => {
     Image: host("img"),
     Keyboard: {
       dismiss: () => {},
-      addListener: (_name: string, onChange: () => void) => {
-        keyboardListeners.add(onChange);
-        return { remove: () => void keyboardListeners.delete(onChange) };
+      addListener: (name: string, tell: () => void) => {
+        const listener = { name, tell };
+        keyboardListeners.add(listener);
+        return { remove: () => void keyboardListeners.delete(listener) };
       },
       metrics: () => keyboard,
     },
@@ -342,6 +348,8 @@ function Deck() {
     client: fixture.client,
     subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
     markdownFor: () => (text: string) => text,
+    workspaceName: (id: string) =>
+      DECISION_CARDS_FIXTURE_WORKSPACES.find((each) => each.id === id)?.name ?? null,
     onOpenChat: (card: { id: string }) => void opened.push(card.id),
     useVoice: (input: { setValue: (text: string) => void }) => {
       writtenDown = input.setValue;
@@ -361,6 +369,12 @@ async function open(scenario?: Parameters<typeof createDecisionCardsFixture>[0][
   await flush(600);
 }
 
+/** What an approval does is read after the card itself. */
+async function openApproval() {
+  await open("approval");
+  await flush(600);
+}
+
 async function close() {
   await mounted.unmount();
   // The environment gives the page its own window and document back later.
@@ -373,6 +387,8 @@ const text = () =>
     .filter(visible)
     .map((each) => each.textContent)
     .join("\n");
+const fixtureId = (kind: string) =>
+  store.getSnapshot().everywhere.find((card) => card.request?.kind === kind)!.id;
 const buttons = (within: ParentNode = mounted.container) =>
   [...within.querySelectorAll("button")].filter(visible);
 /** Its name as a screen reader says it; numbers keep their word on one line. */
@@ -848,5 +864,183 @@ describe("the stack of decision cards on a phone", () => {
     await tap("Try again");
     await flush(600);
     expect(text()).toContain(MERGE);
+  });
+});
+
+const SERVER = "Which server should the new site run on?";
+const APPROVE = "Send email";
+
+describe("questions and approvals in the stack on a phone", () => {
+  test("a question is answered on its card, and its chat gets the answer", async () => {
+    await open("question");
+    expect(topCard().textContent).toContain(SERVER);
+    await tap("The small one");
+    await tap("Send answer");
+    expect(topCard().textContent).toContain(MERGE);
+    expect(text()).toContain("You: The small one");
+    expect(announced).toContain("You: The small one");
+    expect(fixture.chatAnswers).toEqual([]);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([{ outcome: "answered" }]);
+    expect(fixture.answers).toEqual([]);
+  });
+
+  test("Undo brings the question back as it was, and nothing is sent", async () => {
+    await open("question");
+    await tap("The large one");
+    await tap("Send answer");
+    await tap("Undo");
+    await flush(600);
+    expect(topCard().textContent).toContain(SERVER);
+    expect(
+      buttons(topCard())
+        .filter((each) => each.dataset.checked === "")
+        .map(nameOf),
+    ).toEqual(["The large one"]);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toEqual([]);
+    // It takes an answer again.
+    await tap("Send answer");
+    await flush(6_000);
+    expect(fixture.chatAnswers).toHaveLength(1);
+  });
+
+  test("the agent may decide a question, from under its own buttons", async () => {
+    await open("question");
+    await tap("Let the agent decide");
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([{ outcome: "skipped", agentDecides: true }]);
+  });
+
+  test("an approval is given with its button only, never with a swipe", async () => {
+    await openApproval();
+    expect(await drag(260, { vx: 2 })).toBe(false);
+    expect(await drag(-260, { vx: -2 })).toBe(false);
+    expect(store.getSnapshot().undoable).toBeNull();
+    expect(text()).not.toContain("Swipe");
+
+    await tap(APPROVE);
+    expect(topCard().textContent).toContain(MERGE);
+    expect(text()).toContain(`You: ${APPROVE}`);
+    expect(fixture.chatAnswers).toEqual([]);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([{ decision: "approve" }]);
+  });
+
+  test("an approval shows all of the text it sends", async () => {
+    await openApproval();
+    expect(topCard().textContent).toContain("Best,\nIngrid");
+    expect(button("Show all")).toBeUndefined();
+  });
+
+  test("words begun on an approval stand where its buttons were, until sent or thrown away", async () => {
+    await openApproval();
+    await tap("Say what to change");
+    await actRun(() => typed!("Ask for three months."));
+    expect(button(APPROVE)).toBeUndefined();
+    expect(button("Later")).toBeUndefined();
+    // Another card and back, or a restart of the screen, doesn't hide them.
+    await actRun(() => store.show("merge"));
+    await actRun(() => store.show(fixtureId("approval")));
+    expect(button(APPROVE)).toBeUndefined();
+    expect(text()).toContain("Ask for three months.");
+
+    await tap("Discard");
+    expect(button(APPROVE)).toBeDefined();
+    await tap("Say what to change");
+    await actRun(() => typed!("Ask for three months."));
+    await tap("Send");
+    expect(text()).toContain("You: Ask for three months.");
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([
+      { decision: "reject", message: "Ask for three months." },
+    ]);
+  });
+
+  test("on Android, Back never throws words on an approval away", async () => {
+    platform = "android";
+    await openApproval();
+    await tap("Say what to change");
+    await actRun(() => typed!("Ask for three months."));
+    expect(await pressBack()).toBe(true);
+    expect(button(APPROVE)).toBeUndefined();
+    expect(text()).toContain("Ask for three months.");
+  });
+
+  test("while an answer is typed, only the question's own button stays above the keyboard", async () => {
+    await open("question");
+    expect(button("Later")).toBeDefined();
+    await setKeyboard({ screenY: 500, height: 344 });
+    expect(button("Later")).toBeUndefined();
+    expect(button("Send answer")).toBeDefined();
+    await setKeyboard(undefined);
+    expect(button("Later")).toBeDefined();
+  });
+
+  test("what is done in a chat offers its chat", async () => {
+    await open("access");
+    await tap("Open chat");
+    expect(opened).toHaveLength(1);
+  });
+
+  test("one workspace alone, and back to all of them", async () => {
+    await open("everything");
+    const all = store.getSnapshot().waiting.length;
+    await tap("Workspace: All workspaces");
+    const { id, name } = DECISION_CARDS_FIXTURE_WORKSPACES[1];
+    const mine = store.getSnapshot().waiting.filter((card) => card.workspaceId === id).length;
+    await tap(`${name}, ${mine}`);
+    expect(store.getSnapshot()).toMatchObject({ only: id, elsewhere: all - mine });
+    expect(button(`Workspace: ${name}`)).toBeDefined();
+    await tap(`${mine} cards are waiting. Show all cards`);
+    await tap(`${all - mine} more in your other workspaces. Show all`);
+    expect(store.getSnapshot()).toMatchObject({ only: null, elsewhere: 0 });
+  });
+
+  test("something pressing is told about without taking the screen", async () => {
+    await open("everything");
+    const before = store.getSnapshot().current!.id;
+    fixture.postOnTop();
+    await actRun(() => void store.refresh());
+    await flush(600);
+    const title = "Give the customer who waited two days their money back?";
+    expect(store.getSnapshot().current!.id).toBe(before);
+    expect(announced.at(-1)).toBe(`New, now: ${title}`);
+    // Beside the controls, never over them.
+    expect(button("Workspace: All workspaces")).toBeDefined();
+    await tap(`New, now: ${title}. Open`);
+    expect(store.getSnapshot().current!.title).toBe(title);
+    expect(button(`New, now: ${title}. Open`)).toBeUndefined();
+  });
+
+  test("the person's own priority moves a card, and it stays on screen", async () => {
+    await open();
+    const { current } = store.getSnapshot();
+    await tap("Priority: No hurry");
+    await tap("Now, 5");
+    expect(store.getSnapshot().current!.id).toBe(current!.id);
+    expect(button("Priority: Now")).toBeDefined();
+  });
+
+  test("what an agent went on without can still be changed, or left as it is", async () => {
+    await open("assumed");
+    const chosen = store.getSnapshot().settled.find((each) => each.state === "assumed")!;
+    const change = async () => {
+      await tap("1 card is waiting. Show all cards");
+      await tap(`Change, ${chosen.title}`);
+      expect(topCard().textContent).toContain(chosen.assumed!.pick);
+    };
+    await change();
+    await tap("Leave it");
+    expect(topCard().textContent).toContain(MERGE);
+    expect(fixture.answers).toEqual([]);
+
+    await change();
+    await tap("Session");
+    await tap("Pick Session");
+    expect(topCard().textContent).toContain(MERGE);
+    await flush(6_000);
+    const session = chosen.choices.find((each) => each.label === "Session")!;
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: session.id }]);
   });
 });
