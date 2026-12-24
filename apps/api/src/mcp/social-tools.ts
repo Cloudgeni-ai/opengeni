@@ -106,6 +106,7 @@ export function registerSocialConnectionTools(
   json: (value: unknown) => { content: Array<{ type: "text"; text: string }> },
   can: (permission: Permission) => boolean,
 ): void {
+  const liveDeps = { ...deps, onAccountUse: options.onAccountUse };
   let socialConnectionsPromise: ReturnType<typeof authorizedSocialConnectionsForGrant> | undefined;
 
   const authorizedSocialConnections = () =>
@@ -261,7 +262,7 @@ export function registerSocialConnectionTools(
       async ({ connectionId, query, subreddit, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
         const result = await socialSearchLive(
-          deps,
+          liveDeps,
           {
             workspaceId: grant.workspaceId,
             connectionId,
@@ -286,7 +287,7 @@ export function registerSocialConnectionTools(
       async ({ connectionId, sinceId, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
         const result = await socialMentionsLive(
-          deps,
+          liveDeps,
           {
             workspaceId: grant.workspaceId,
             connectionId,
@@ -311,7 +312,7 @@ export function registerSocialConnectionTools(
       async ({ connectionId, id, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
         const result = await socialThreadLive(
-          deps,
+          liveDeps,
           {
             workspaceId: grant.workspaceId,
             connectionId,
@@ -364,7 +365,7 @@ export function registerSocialConnectionTools(
             connectionId,
           );
           const result = await socialSearchLive(
-            deps,
+            liveDeps,
             {
               workspaceId: grant.workspaceId,
               connectionId,
@@ -390,7 +391,7 @@ export function registerSocialConnectionTools(
             connectionId,
           );
           const result = await socialMentionsLive(
-            deps,
+            liveDeps,
             {
               workspaceId: grant.workspaceId,
               connectionId,
@@ -416,7 +417,7 @@ export function registerSocialConnectionTools(
             connectionId,
           );
           const result = await socialThreadLive(
-            deps,
+            liveDeps,
             {
               workspaceId: grant.workspaceId,
               connectionId,
@@ -447,7 +448,7 @@ export function registerSocialConnectionTools(
       async ({ connectionId, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
         const result = await socialOwnPostsLive(
-          deps,
+          liveDeps,
           {
             workspaceId: grant.workspaceId,
             connectionId,
@@ -493,7 +494,7 @@ export function registerSocialConnectionTools(
       async ({ connectionId, inReplyToId, text }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
         const result = await socialPostReply(
-          deps,
+          liveDeps,
           {
             workspaceId: grant.workspaceId,
             connectionId,
@@ -540,7 +541,7 @@ export function registerSocialConnectionTools(
             connectionId,
           );
           const result = await socialOwnPostsLive(
-            deps,
+            liveDeps,
             {
               workspaceId: grant.workspaceId,
               connectionId,
@@ -584,7 +585,7 @@ export function registerSocialConnectionTools(
             connectionId,
           );
           const result = await socialPostReply(
-            deps,
+            liveDeps,
             {
               workspaceId: grant.workspaceId,
               connectionId,
