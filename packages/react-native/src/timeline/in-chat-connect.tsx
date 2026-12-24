@@ -1,3 +1,4 @@
+import { accessNeededWording } from "@opengeni/react/approval-review-model";
 import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { ChatClient } from "@opengeni/sdk";
@@ -20,8 +21,6 @@ import {
   type ConnectAttempt,
   type ConnectAttemptHints,
   type ConnectController,
-  type ConnectNavigation,
-  type ConnectWindowHost,
   type InChatConnectSource,
 } from "@opengeni/react/in-chat-connect-model";
 import type { MachineMoveChat } from "@opengeni/react/machine-request-model";
@@ -38,7 +37,9 @@ import {
   type RefObject,
 } from "react";
 import { Linking, Pressable, Text, TextInput, View } from "react-native";
+import { allowMoreAccess } from "./allow-more-access";
 import { Button } from "./controls";
+import { nativeConnectWindowHost, type NativeConnectBrowser } from "./connect-window";
 import {
   ConnectionMark,
   bundledConnectionLogos,
@@ -71,16 +72,7 @@ import { LabelText } from "./label-text";
    done the agent continues the request that asked.
    -------------------------------------------------------------------------- */
 
-/** The system sign-in browser the host app provides (for example expo-web-browser). */
-export interface NativeConnectBrowser {
-  /**
-   * Open `url` in the system sign-in browser. Resolve once it closes or hands
-   * back to the app; the result is not read.
-   */
-  openAuthSession(url: string): Promise<unknown>;
-  /** Close a sign-in browser that is still open, where the platform allows it. */
-  dismiss?(): void;
-}
+export { nativeConnectWindowHost, type NativeConnectBrowser } from "./connect-window";
 
 export interface NativeInChatConnectOptions {
   browser: NativeConnectBrowser;
@@ -102,59 +94,6 @@ export interface NativeInChatConnectOptions {
    * request to connect one says so and offers the link to open there.
    */
   shareConversation?: (() => void) | undefined;
-}
-
-function requireHttps(url: string): void {
-  if (!/^https:\/\/[^/@]+(\/|$)/iu.test(url) || /^https:\/\/[^/]*@/iu.test(url))
-    throw new Error("Connect authorization requires an HTTPS destination without credentials");
-}
-
-/**
- * The connect cards' sign-in windows on a phone: the system sign-in browser.
- * `closed` turns true once the browser returns, so the card rechecks the
- * attempt's durable state at once instead of waiting out its poll.
- */
-export function nativeConnectWindowHost(
-  browser: NativeConnectBrowser,
-  hints?: ConnectAttemptHints | undefined,
-): ConnectWindowHost {
-  const window = () => {
-    let opened = false;
-    let closed = false;
-    const close = () => {
-      if (!opened || closed) return;
-      closed = true;
-      try {
-        browser.dismiss?.();
-      } catch {
-        /* The browser may already be gone. */
-      }
-    };
-    const open = (url: string) => {
-      requireHttps(url);
-      opened = true;
-      void Promise.resolve()
-        .then(() => browser.openAuthSession(url))
-        .catch(() => undefined)
-        .finally(() => {
-          closed = true;
-        });
-    };
-    const navigation: ConnectNavigation = {
-      openPopup(url) {
-        open(url);
-        return {
-          close,
-          get closed() {
-            return closed;
-          },
-        };
-      },
-      redirect: open,
-    };
-    return { navigation, close };
-  };
-  return { reserve: window, open: () => window().navigation, ...(hints ? { hints } : {}) };
 }
 
 /**
@@ -326,9 +265,104 @@ export function useNativeInChatConnect({
             options={host}
           />
         );
+      // A connected account that needs more access: allow it right here.
+      if (
+        item.reason === "insufficient_scope" &&
+        item.authoritySource !== "host" &&
+        item.connectionId &&
+        item.scopes.length > 0 &&
+        !item.capability &&
+        !item.setupRequest
+      )
+        return (
+          <NativeMoreAccessCard
+            key={key}
+            client={client}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            item={item}
+            connectionId={item.connectionId}
+            options={host}
+            logo={logo}
+          />
+        );
       return <NativeAuthNeededRow item={item} logo={logo} />;
     },
     [client, workspaceId, sessionId, support, chatConnections, hasChat, readChat, moved, logos],
+  );
+}
+
+/**
+ * A connected account that lacks the access an action needed: Allow opens the
+ * provider's own page in the sign-in browser, and the agent carries on once
+ * the account has it.
+ */
+function NativeMoreAccessCard({
+  client,
+  workspaceId,
+  sessionId,
+  item,
+  connectionId,
+  options,
+  logo,
+}: {
+  client: ChatClient<OpenGeniClient>;
+  workspaceId: string;
+  sessionId: string;
+  item: AuthNeededItem;
+  connectionId: string;
+  options: NativeInChatConnectOptions;
+  logo: string | null;
+}) {
+  const t = useOpenGeniText();
+  const [run, setRun] = useState<{ busy: boolean; done: boolean; error: string | null }>({
+    busy: false,
+    done: false,
+    error: null,
+  });
+  // Presses land before the busy state re-renders. Not ended on unmount: the
+  // conversation may recycle this row while the sign-in browser covers it.
+  const running = useRef(false);
+  const allow = async () => {
+    if (running.current) return;
+    running.current = true;
+    setRun({ busy: true, done: false, error: null });
+    try {
+      await allowMoreAccess({
+        t,
+        client,
+        workspaceId,
+        connectionId,
+        scopes: item.scopes,
+        consent: accessNeededWording(t, item).consent,
+        options,
+        continueAfterSetup: () =>
+          client.continueAfterCapabilitySetup(workspaceId, sessionId, { connectionId }),
+      });
+      setRun({ busy: false, done: true, error: null });
+    } catch (error) {
+      setRun({
+        busy: false,
+        done: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      running.current = false;
+    }
+  };
+  // Asked again later in this chat: only that latest card is shown, as on the web.
+  if (item.askedAgainLater) return null;
+  return (
+    <NativeAuthNeededRow
+      item={item}
+      logo={logo}
+      moreAccess={{
+        busy: run.busy,
+        done: run.done || item.setupFinished === true,
+        error: run.error,
+        onAllow: () => void allow(),
+      }}
+    />
   );
 }
 
@@ -1629,6 +1663,7 @@ export function NativeAuthNeededRow({
   setupUnavailable = false,
   openUrl,
   onShareConversation,
+  moreAccess,
 }: {
   item: AuthNeededItem;
   /** The service's logo (default: its bundled mark, if any). */
@@ -1637,6 +1672,10 @@ export function NativeAuthNeededRow({
   openUrl?: ((url: string) => void) | undefined;
   /** For a computer request: share this chat's link to open on that computer. */
   onShareConversation?: (() => void) | undefined;
+  /** Ask the account's provider for the access from this card, and how that goes. */
+  moreAccess?:
+    | { busy: boolean; done: boolean; error: string | null; onAllow: () => void }
+    | undefined;
 }) {
   const t = useOpenGeniText();
   const text = useText();
@@ -1676,10 +1715,13 @@ export function NativeAuthNeededRow({
       </DecisionCard>
     );
   }
-  const link = presentation.authorizationUrl;
+  const link = moreAccess ? null : presentation.authorizationUrl;
   return (
     <View style={{ gap: 8 }}>
-      <DecisionCard settled={!link} style={{ padding: 16, gap: 12 }}>
+      <DecisionCard
+        settled={!link && (!moreAccess || moreAccess.done)}
+        style={{ padding: 16, gap: 12 }}
+      >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           <ConnectionMark
             name={presentation.provider}
@@ -1710,6 +1752,28 @@ export function NativeAuthNeededRow({
           {presentation.reasonLine}
         </Line>
         {presentation.variablesLine ? <Line tone="small">{presentation.variablesLine}</Line> : null}
+        {moreAccess?.error ? (
+          <Line role="alert" icon="circle-alert">
+            {moreAccess.error}
+          </Line>
+        ) : null}
+        {moreAccess?.done ? (
+          <Line tone="done" role="status" icon="check">
+            {presentation.doneLabel}
+          </Line>
+        ) : moreAccess ? (
+          <DecisionActions
+            style={{ marginTop: 4 }}
+            primary={
+              <DecisionButton
+                kind="primary"
+                label={moreAccess.busy ? presentation.pendingLabel : presentation.actionLabel}
+                busy={moreAccess.busy}
+                onPress={moreAccess.onAllow}
+              />
+            }
+          />
+        ) : null}
         {link ? (
           <DecisionActions
             style={{ marginTop: 4 }}
@@ -1724,7 +1788,7 @@ export function NativeAuthNeededRow({
           />
         ) : null}
       </DecisionCard>
-      {presentation.footnote ? (
+      {presentation.footnote && !moreAccess?.done ? (
         <View style={{ paddingHorizontal: 4 }}>
           <Line tone="small">{presentation.footnote}</Line>
         </View>

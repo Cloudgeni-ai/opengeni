@@ -5,6 +5,7 @@ import type {
   NativePushRule,
   OpenGeniClient,
 } from "@opengeni/sdk";
+import { approvalAccessMissing } from "@opengeni/react/approval-review-model";
 import type { ChatClient } from "@opengeni/sdk";
 import { inboxAttention, inboxBadgeCount } from "@opengeni/sdk";
 import * as Application from "expo-application";
@@ -248,6 +249,16 @@ async function actOnNotification(
     // An MCP server's question is answered in the app, where it is shown; an
     // older lock-screen action must not answer a question asked since.
     if (item.serverQuestion) return false;
+    // Its account lacks the access: the chat asks the provider before approving.
+    if (
+      action === APPROVE_ACTION &&
+      (await approvalAccessMissing(client, {
+        workspaceId: item.workspaceId,
+        sessionId: item.sessionId,
+        approvalId: item.sourceKey,
+      }))
+    )
+      return false;
     await client.sendApprovalDecision(item.workspaceId, item.sessionId, {
       approvalId: item.sourceKey,
       decision: action === APPROVE_ACTION ? "approve" : "reject",
