@@ -23348,6 +23348,7 @@
         "$.commit": "ref(GitCommit)! null",
         "$.files": "array!",
         "$.files[]": "ref(GitFileDiff)",
+        "$.filesTruncated": "boolean?",
         "$.revision": "integer!"
       }
     },
