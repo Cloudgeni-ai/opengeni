@@ -28,7 +28,11 @@
 //!   the archive is never dropped while its sandbox exists. A host
 //!   declared gone that comes back sets such copies aside.
 //! - a sandbox the service forgets, as one whose create its host failed,
-//!   exists nowhere: no host holds a copy of it and it has no archive.
+//!   exists nowhere: no host holds a copy of it and it has no archive;
+//! - a draining host is given no sandbox, not even one it owns already.
+//!
+//! Now and then an operator drains a host, and undrains it a while later;
+//! a wake of a sandbox there mostly has it handed off first.
 //!
 //! Now and then an operator declares a host given up on gone, whether or
 //! not it is. At the end faults stop, the hosts that died for good are
@@ -415,6 +419,7 @@ enum Event {
     AgentStarts(usize),
     PowerOn(usize),
     Resume(usize),
+    Undrain(usize),
 }
 
 #[derive(Debug, Default)]
@@ -443,6 +448,9 @@ struct Stats {
     /// Hosts declared gone, and the copies they set aside on coming back.
     declarations: u64,
     set_aside: u64,
+    /// Hosts drained, and the sandboxes that left one for a wake.
+    drains: u64,
+    left_draining: u64,
     /// Hosts that died for good, and the sandboxes lost with them.
     dead_hosts: u64,
     lost_sandboxes: u64,
@@ -536,6 +544,8 @@ struct Sim {
     /// Each sandbox and host it waited for until that host was declared
     /// gone: what that host wrote of it may be gone with it.
     forsaken: BTreeSet<(SandboxId, HostId)>,
+    /// Hosts draining, which the store gives no sandbox to.
+    draining: BTreeSet<HostId>,
     ghost: Ghost,
     stats: Stats,
     /// What happened to the sandbox `FLEET_SIM_TRACE` names, and to every
@@ -646,6 +656,7 @@ impl Sim {
             declared: BTreeMap::new(),
             left: BTreeMap::new(),
             forsaken: BTreeSet::new(),
+            draining: BTreeSet::new(),
             ghost: Ghost::default(),
             stats: Stats::default(),
             trace: std::env::var("FLEET_SIM_TRACE")
@@ -784,6 +795,7 @@ impl Sim {
             Event::AgentStarts(host) => self.agent_starts(host),
             Event::PowerOn(host) => self.power_on(host),
             Event::Resume(host) => self.resume(host),
+            Event::Undrain(host) => self.undrain(host),
         }
     }
 
@@ -1809,8 +1821,9 @@ impl Sim {
             huge_pages: false,
             offers: compute_fleet::Offers::NONE,
         };
+        let state = self.placed_as(id);
         self.fleet
-            .upsert(id, info, HostState::Live, self.hosts[index].capacity());
+            .upsert(id, info, state, self.hosts[index].capacity());
         self.send(
             index,
             Event::Registered {
@@ -1821,6 +1834,16 @@ impl Sim {
                 verdicts,
             },
         );
+    }
+
+    /// The state placement has host `id` in while it is not given up on:
+    /// one that comes back is still draining, if it was.
+    fn placed_as(&self, id: HostId) -> HostState {
+        if self.draining.contains(&id) {
+            HostState::Draining
+        } else {
+            HostState::Live
+        }
     }
 
     fn store_renew(
@@ -1938,6 +1961,11 @@ impl Sim {
         match row.owner {
             // Its host was given up on: it waits for it to come back.
             Some(owner) if self.lost(owner) => {}
+            // A draining owner hands it off instead, unless the replica the
+            // wake came to has not heard it drains.
+            Some(owner) if self.draining.contains(&owner) && self.rng.chance(3, 4) => {
+                self.request(owner, Op::HandOff, id, row.epoch, tries);
+            }
             Some(owner) => self.request(owner, Op::Wake, id, row.epoch, tries),
             // Only an archive can come back elsewhere. Without one, the
             // only copy is on the host that lost it: wait for it to return.
@@ -1973,6 +2001,9 @@ impl Sim {
             return;
         };
         if op.takes() {
+            if self.draining.contains(&host) {
+                self.fail(id, &format!("{id:?} given to {host:?}, which is draining"));
+            }
             self.sends.entry(id).or_default().send(epoch, stamp);
         }
         let from_files = op == Op::Adopt && !self.rows.get(&id).is_some_and(|row| row.whole_copy());
@@ -2053,6 +2084,11 @@ impl Sim {
             // hand-off the service has not heard of yet, or its copy is
             // behind. Adopt the archive there under a new epoch, so that a
             // late answer about the old one cannot touch the new.
+            // The store refuses that for a draining host, which is asked to
+            // hand it off instead: it holds nothing, so that clears it.
+            Next::AdoptHere(_) if self.draining.contains(&host_id) => {
+                self.request(host_id, Op::HandOff, id, epoch, tries);
+            }
             Next::AdoptHere(change) => {
                 self.set_row(id, change.set, "given back: not found");
                 self.request(host_id, Op::Adopt, id, change.set.epoch, tries);
@@ -2064,6 +2100,9 @@ impl Sim {
                     "cleared: not found"
                 };
                 self.set_row(id, change.set, why);
+                if self.draining.contains(&host_id) {
+                    self.stats.left_draining += 1;
+                }
             }
             // It exists nowhere: no host holds a copy and nothing is
             // archived, or forgetting it loses it.
@@ -2101,7 +2140,7 @@ impl Sim {
         if self.hosts[index].dead {
             return;
         }
-        match self.rng.below(12) {
+        match self.rng.below(13) {
             0..=4 => {
                 let span = 2 * SEC + self.rng.below(40 * SEC);
                 self.hosts[index].cut_until = self.now + span;
@@ -2128,6 +2167,19 @@ impl Sim {
             }
             9 => {}
             // An operator declares a host given up on gone, rightly or not.
+            // An operator drains a host, and undrains it later.
+            12 => {
+                let id = self.hosts[index].id;
+                if self.draining.len() < self.hosts.len() / 4 && self.draining.insert(id) {
+                    if self.fleet.get(id).is_some() && !self.lost(id) {
+                        self.fleet.set_state(id, HostState::Draining);
+                    }
+                    self.host_note(index, "draining");
+                    self.stats.drains += 1;
+                    let back = self.now + 10 * SEC + self.rng.below(60 * SEC);
+                    self.at(back, Event::Undrain(index));
+                }
+            }
             10 if self.lost(self.hosts[index].id) => self.declare_gone(self.hosts[index].id),
             _ => {
                 if !self.hosts[index].machine_up {
@@ -2144,10 +2196,21 @@ impl Sim {
         }
     }
 
+    fn undrain(&mut self, index: usize) {
+        let id = self.hosts[index].id;
+        if self.draining.remove(&id) {
+            if self.fleet.get(id).is_some() && !self.lost(id) {
+                self.fleet.set_state(id, HostState::Live);
+            }
+            self.host_note(index, "undrained");
+        }
+    }
+
     /// Ends every fault but deaths and lets the fleet settle.
     fn heal(&mut self) {
         self.faults = false;
         for index in 0..self.hosts.len() {
+            self.undrain(index);
             let host = &mut self.hosts[index];
             host.cut_until = 0;
             host.stalled_until = 0;
@@ -2279,6 +2342,8 @@ fn run_seeds(params: Params) -> Stats {
         total.slow_registrations += stats.slow_registrations;
         total.declarations += stats.declarations;
         total.set_aside += stats.set_aside;
+        total.drains += stats.drains;
+        total.left_draining += stats.left_draining;
         total.dead_hosts += stats.dead_hosts;
         total.lost_sandboxes += stats.lost_sandboxes;
         total.broken_creates += stats.broken_creates;
@@ -2341,6 +2406,8 @@ fn the_protocol_keeps_every_sandbox_on_one_host_through_faults() {
     );
     // Hosts were declared gone, and some came back to set copies aside.
     assert!(total.declarations > 0 && total.set_aside > 0, "{total:?}");
+    // Hosts drained, and sandboxes left them.
+    assert!(total.drains > 0 && total.left_draining > 0, "{total:?}");
     // Only copies ran on past their hosts' deadlines, some with their
     // marks orphaned by an agent restart, and guards handed over.
     assert!(

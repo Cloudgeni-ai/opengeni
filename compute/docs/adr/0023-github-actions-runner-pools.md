@@ -116,7 +116,9 @@ delivery can be late or missed.
   while the key is at most 40 long, so a warm pool's name is at most 29
   (the service refuses to start otherwise). New runners start from the newest; older templates of the
   pool are deleted, and an image stays while a sandbox still uses it. A
-  failed refresh leaves the last good template in use. The clone's token
+  failed refresh leaves the last good template in use, and the next is due
+  after `--warm-every`. A builder no host has room for is no refresh: it is
+  asked for again a minute later, giving its place back meanwhile. The clone's token
   is given to that one command, never written to the disk the template
   keeps.
   A refresh outlives restarts of the control service, which come with

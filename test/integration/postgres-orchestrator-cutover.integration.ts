@@ -201,6 +201,8 @@ describe("Postgres orchestrator cutover", () => {
        * this returns true (its 30 s marker re-read found the marker).
        */
       temporalSawMarker?: () => boolean;
+      /** Holds a Temporal peek's answer back, so its run is still open meanwhile. */
+      beforeTemporalPeekAnswer?: (answer: { kind: string }) => Promise<void>;
     } = {},
   ) {
     const defaults = {
@@ -213,19 +215,28 @@ describe("Postgres orchestrator cutover", () => {
       ...shared.activities,
     };
     const { runAgentTurn, ...control } = defaults;
+    const fenced = options.temporalSawMarker
+      ? lazilyFencedTemporalSessionActivities(control, () =>
+          options.temporalSawMarker!()
+            ? fenceTemporalSessionActivities(control, { db: database.db, taskQueue })
+            : undefined,
+        )
+      : fenceTemporalSessionActivities(control, { db: database.db, taskQueue });
+    const temporalActivities = {
+      ...fenced,
+      peekSessionWork: async (input: { sessionId: string }) => {
+        const answer = await fenced.peekSessionWork(input);
+        await options.beforeTemporalPeekAnswer?.(answer);
+        return answer;
+      },
+    };
     const [temporalControl, temporalTurns] = await Promise.all([
       Worker.create({
         connection: nativeConnection,
         namespace: "default",
         taskQueue,
         workflowsPath: workflowDefinitionsPath,
-        activities: options.temporalSawMarker
-          ? lazilyFencedTemporalSessionActivities(control, () =>
-              options.temporalSawMarker!()
-                ? fenceTemporalSessionActivities(control, { db: database.db, taskQueue })
-                : undefined,
-            )
-          : fenceTemporalSessionActivities(control, { db: database.db, taskQueue }),
+        activities: temporalActivities,
         maxConcurrentActivityTaskExecutions: CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES,
       }),
       Worker.create({
@@ -642,6 +653,55 @@ describe("Postgres orchestrator cutover", () => {
         ]);
         expect(shared.overlap).toBe(0);
       } finally {
+        await env.stop();
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a session that moves back while its denied Temporal run is closing is run by that run",
+    async () => {
+      const taskQueue = `pg-cutover-${crypto.randomUUID()}`;
+      const shared = sharedSessions();
+      let denied = 0;
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const env = await engines(taskQueue, shared, {
+        beforeTemporalPeekAnswer: async (answer) => {
+          if (answer.kind !== "deleted") return;
+          denied += 1;
+          if (denied === 1) await held;
+        },
+      });
+      try {
+        const target = session(taskQueue);
+        shared.queue(target.sessionId).push("t1");
+        await env.router("postgres").deliver(target, { kind: "queueChanged" });
+        await waitFor(() => shared.ran.length === 1);
+        await waitFor(() => postgresIdle(target.sessionId));
+        // A Temporal run is denied; it has not read the answer yet.
+        const closing = await staleSignalWithStart(target, "e1");
+        await waitFor(() => denied === 1);
+        await waitFor(() => postgresIdle(target.sessionId));
+        // The session moves back, and the start it is owed reaches the closing run.
+        shared.queue(target.sessionId).push("t2");
+        expect(
+          await env.router("temporal").deliver(target, { kind: "userMessage", eventId: "e2" }),
+        ).toBe("temporal");
+        const row = await readOrchestratorSession(database.db, target.sessionId);
+        expect([row?.backend, row?.nextWakeAtMs]).toEqual(["temporal", null]);
+        release();
+        await closing.result();
+        expect(shared.ran.map((entry) => [entry.item, entry.engine])).toEqual([
+          ["t1", "postgres"],
+          ["t2", "temporal"],
+        ]);
+        // Without a further signal a denied run still ends at its first answer.
+        expect(denied).toBe(1);
+        expect(shared.overlap).toBe(0);
+      } finally {
+        release();
         await env.stop();
       }
     },

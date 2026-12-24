@@ -107,8 +107,24 @@ export interface ProviderFieldValue {
   material: SecretMaterial;
 }
 export interface ProviderWriteField {
+  /**
+   * The field to change. On an update, a field without it is new: add it, or
+   * refuse with `provider_conflict` when the item lists a field of that name.
+   * Never match by name instead; the name can belong to another field, as a
+   * mirrored field keeps its name when same-named fields come and go.
+   */
   externalFieldId?: string;
+  /**
+   * The mirrored name. For an existing field it can differ from the listed
+   * one in trailing numbers ("pin (2)" for "pin"), which is no rename
+   * unless `renamed` is set.
+   */
   name: string;
+  /**
+   * The caller gave an existing field another name than its mirrored one. Not
+   * sent to HTTP vault hosts, whose released versions refuse unknown keys.
+   */
+  renamed?: true;
   kind: VaultFieldKind;
   value?: string;
   /**

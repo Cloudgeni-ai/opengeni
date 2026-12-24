@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { expect, spyOn, test } from "bun:test";
 import * as db from "@opengeni/db";
 import { prepareRunInput, type OpenGeniRuntime } from "@opengeni/runtime";
@@ -29,6 +30,7 @@ test("repreparation reuses the last unchanged notice of this turn without rewrit
     });
   const prepare = async (mcpAvailabilityNote: string) => {
     const result = await turnInput({} as db.Database, runtime, {}, trigger, {
+      toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
       turnId,
       mcpAvailabilityNote,
       providerApi: "anthropic-messages",

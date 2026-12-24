@@ -417,28 +417,48 @@ impl Fleet {
         exclude: &HashSet<HostId>,
         rng: &mut Rng,
     ) -> Option<Placement> {
-        let fits = |slot: u32, room: Room| self.fits(slot, demand, exclude, room);
-        let class = demand.class().and_then(|class| self.by_class.get(&class));
-        let ready = demand.shape().and_then(|shape| self.ready.get(&shape));
-        let chosen = [ready, class, Some(&self.live)]
-            .into_iter()
-            .flatten()
-            .find_map(|pool| self.best_of_two(pool, &|slot| fits(slot, Room::Free), demand, rng))
-            .or_else(|| {
-                let fits = |slot| fits(slot, Room::WithCheckpoints);
-                [class, Some(&self.live)]
-                    .into_iter()
-                    .flatten()
-                    .find_map(|pool| self.ends_least(pool, &fits, demand, rng))
-            })
-            .or_else(|| {
-                [class, Some(&self.live)]
-                    .into_iter()
-                    .flatten()
-                    .find_map(|pool| {
-                        self.best_of_two(pool, &|slot| fits(slot, Room::Ever), demand, rng)
+        self.place_now(demand, exclude, rng).or_else(|| {
+            let class = demand.class().and_then(|class| self.by_class.get(&class));
+            let pools = || [class, Some(&self.live)].into_iter().flatten();
+            let fits = |slot, room| self.fits(slot, demand, exclude, room);
+            let chosen = pools()
+                .find_map(|pool| {
+                    let fits = |slot| fits(slot, Room::WithCheckpoints);
+                    self.ends_least(pool, &fits, demand, rng)
+                })
+                .or_else(|| {
+                    pools().find_map(|pool| {
+                        let fits = |slot| fits(slot, Room::Ever);
+                        self.best_of_two(pool, &fits, demand, rng)
                     })
-            })?;
+                })?;
+            self.placement(chosen, demand)
+        })
+    }
+
+    /// As [`Self::place`], but only a host that fits by the view and ends
+    /// no checkpoint for it.
+    pub fn place_now(
+        &self,
+        demand: &Demand,
+        exclude: &HashSet<HostId>,
+        rng: &mut Rng,
+    ) -> Option<Placement> {
+        let fits = |slot| self.fits(slot, demand, exclude, Room::Free);
+        let class = demand.class().and_then(|class| self.by_class.get(&class));
+        let chosen = [
+            demand.shape().and_then(|shape| self.ready.get(&shape)),
+            class,
+            Some(&self.live),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|pool| self.best_of_two(pool, &fits, demand, rng))?;
+        self.placement(chosen, demand)
+    }
+
+    /// The placement of `demand` on the host in slot `chosen`.
+    fn placement(&self, chosen: u32, demand: &Demand) -> Option<Placement> {
         let entry = self.slots[chosen as usize].as_ref()?;
         Some(Placement {
             host: entry.id,
@@ -459,6 +479,15 @@ impl Fleet {
             .items
             .iter()
             .any(|&slot| self.fits(slot, demand, exclude, Room::WithCheckpoints))
+    }
+
+    /// Whether host `id` is live and fits `demand` by the view now, as
+    /// [`Self::fits_now`] counts it.
+    #[must_use]
+    pub fn host_fits_now(&self, id: HostId, demand: &Demand) -> bool {
+        self.by_id
+            .get(&id)
+            .is_some_and(|&slot| self.fits(slot, demand, &HashSet::new(), Room::WithCheckpoints))
     }
 
     /// Whether the host in `slot` is live, outside `exclude`, offers all

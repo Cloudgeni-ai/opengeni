@@ -537,7 +537,13 @@ export async function sessionStartedByPerson(
 export async function sessionToolFacts(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
-): Promise<{ startedByPerson: boolean; agentSetup: { agentSetup: unknown } | null }> {
+): Promise<{
+  startedByPerson: boolean;
+  /** The chat whose agent started it; null for a top-level chat. */
+  parentSessionId: string | null;
+  workspaceSettings: unknown;
+  agentSetup: { agentSetup: unknown } | null;
+}> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
@@ -546,9 +552,11 @@ export async function sessionToolFacts(
         .select({
           createdByKind: schema.sessions.createdByKind,
           parentSessionId: schema.sessions.parentSessionId,
+          workspaceSettings: schema.workspaces.settings,
           agentSetup: sql<unknown>`${schema.sessions.metadata} -> 'agentSetup'`,
         })
         .from(schema.sessions)
+        .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.sessions.workspaceId))
         .where(
           and(
             eq(schema.sessions.id, input.sessionId),
@@ -558,6 +566,8 @@ export async function sessionToolFacts(
         .limit(1);
       return {
         startedByPerson: session?.createdByKind === "subject" && session.parentSessionId === null,
+        parentSessionId: session?.parentSessionId ?? null,
+        workspaceSettings: session?.workspaceSettings ?? null,
         agentSetup:
           session?.agentSetup !== null && session?.agentSetup !== undefined
             ? { agentSetup: session.agentSetup }
@@ -721,7 +731,34 @@ export async function resolveSessionAppActionAuthority(
   | { kind: "confirm" | "read_only"; subjectId: string; permissions: Permission[] }
   | { kind: "unavailable"; reason: SessionAppActionUnavailableReason }
 > {
+  return await resolveTurnAppActionAuthority(
+    db,
+    input,
+    await resolveSessionAdminAuthority(db, input),
+  );
+}
+
+/**
+ * How the session's app-action changes run, for telling the model: the
+ * session's own full access whoever caused this turn, else whether the person
+ * of this turn can confirm them. It grants nothing; every call is still
+ * checked with {@link resolveSessionAppActionAuthority}.
+ */
+export async function resolveSessionPermissionMode(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+): Promise<"full_access" | "approvals" | "nobody_confirms"> {
   const full = await resolveSessionAdminAuthority(db, input);
+  if (full) return "full_access";
+  const turn = await resolveTurnAppActionAuthority(db, input, null);
+  return turn.kind === "confirm" ? "approvals" : "nobody_confirms";
+}
+
+async function resolveTurnAppActionAuthority(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+  full: Awaited<ReturnType<typeof resolveSessionAdminAuthority>>,
+): ReturnType<typeof resolveSessionAppActionAuthority> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },

@@ -119,3 +119,19 @@ export function stateDifference(
   }
   return difference;
 }
+
+/** Runs the read-only check in a section of docs/deployment.md, as an operator would. */
+export async function documentedCheck(
+  admin: postgres.Sql,
+  heading: string,
+): Promise<Record<string, unknown>[]> {
+  const docs = await Bun.file(new URL("../../../../docs/deployment.md", import.meta.url)).text();
+  const query = docs
+    .split(`\n## ${heading}`)[1]!
+    .split("```sql\nbegin transaction read only;\nset local row_security = off;\n")[1]!
+    .split("\nrollback;\n```")[0]!;
+  return await admin.begin("read only", async (tx) => {
+    await tx`set local row_security = off`;
+    return [...(await tx.unsafe(query))];
+  });
+}

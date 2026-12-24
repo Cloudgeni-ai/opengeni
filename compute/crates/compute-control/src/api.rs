@@ -23,7 +23,8 @@
 //!   its memory image, storing nothing first, so its next wake boots it
 //!   from its disk there, ending its running programs. A host from before
 //!   that hands it off as a resize does, even awake. A host busy with it,
-//!   as one handing it off, is answered `409 busy` with why.
+//!   as one handing it off, is answered `409 busy` with why, and so is one
+//!   between hosts whose programs its next wake brings back.
 //! - `POST /v1/sandboxes/{id}/grow-disk` with `{"disk_mib": N}` makes its
 //!   disk at least that long where it is, running or asleep, keeping
 //!   everything in it running: its guest grows its file system as it runs

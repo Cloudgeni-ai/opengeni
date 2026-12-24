@@ -927,6 +927,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         } else {
             self.settle(id);
             self.continue_hand_off(id);
+            self.make_ready(id);
         }
     }
 

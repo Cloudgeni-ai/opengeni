@@ -169,6 +169,9 @@ pub(crate) struct Sandbox {
     pub copied: Option<At>,
     /// Its checkpoints that gave way since then.
     pub yielded: Yielded,
+    /// When its next checkpoint was last asked for at once; see
+    /// [`crate::Input::Checkpoint`].
+    pub copy_asked: Option<At>,
     /// When its VM last started running: what a checkpoint counts from.
     pub running_since: At,
     /// The VM process died while a step was in flight.
@@ -256,6 +259,7 @@ impl Sandbox {
             // checkpointed soon.
             copied: (state.durability == Durability::Remote).then_some(last_activity),
             yielded: Yielded::default(),
+            copy_asked: None,
             running_since: last_activity,
             process_lost: false,
             retry: None,
@@ -552,13 +556,25 @@ impl Sandbox {
             .or_else(|| self.checkpoint_due(now).then_some(Step::Checkpoint))
     }
 
-    /// When its next checkpoint is due, if it runs and has one coming.
+    /// When its next checkpoint is due, if it runs and has one coming: at
+    /// once while its newest copy is older than one asked for.
     pub fn checkpoint_at(&self) -> Option<At> {
+        let due = self.checkpoint_due_by_rules()?;
+        let asked = self
+            .copy_asked
+            .filter(|asked| self.copied.is_none_or(|copied| copied < *asked));
+        Some(asked.map_or(due, |asked| due.min(asked)))
+    }
+
+    /// When its next checkpoint is due by its rules alone: what counts for
+    /// how late it is, since one asked for sooner makes nobody lose more.
+    pub fn checkpoint_due_by_rules(&self) -> Option<At> {
         self.checkpoint_times().map(|(due, _)| due)
     }
 
-    /// When its next checkpoint is due, and how long it took to come due:
-    /// its interval, or until its first copy the shorter time to that.
+    /// When its next checkpoint is due by its rules, and how long it took
+    /// to come due: its interval, or until its first copy the shorter time
+    /// to that.
     fn checkpoint_times(&self) -> Option<(At, Duration)> {
         if self.state.level != Level::Running {
             return None;
@@ -606,7 +622,7 @@ impl Sandbox {
         }
         self.yielded.told = Some(self.yielded.times);
         Some(Notice::CheckpointLate {
-            overdue: now.saturating_since(self.checkpoint_at()?),
+            overdue: now.saturating_since(self.checkpoint_due_by_rules()?),
             gave_way: self.yielded.times,
             to: self.yielded.to,
         })
@@ -671,9 +687,8 @@ impl Sandbox {
                 .map(|after| self.last_activity + after)
         };
         let balloon = self.balloon_retry.map(|(at, _)| at);
-        let times = self.checkpoint_times();
-        let checkpoint = times.map(|(due, _)| due);
-        let starves = times.map(|(due, after)| due + after);
+        let checkpoint = self.checkpoint_at();
+        let starves = self.checkpoint_times().map(|(due, after)| due + after);
         [
             retry,
             lease,

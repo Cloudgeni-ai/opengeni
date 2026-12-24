@@ -45,6 +45,7 @@ import {
   CodemodeCatalogStaleError,
   codemodeSessionRequest,
   isCodemodeGrant,
+  codemodeOperationResponse,
   readCodemodeOperation,
   requireActiveCodemodeCatalog,
   submitAndDispatchCodemodeCall,
@@ -453,7 +454,8 @@ export function registerCodemodeRoutes(app: Hono, routeDeps: ApiRouteDeps): void
       const terminal = ["completed", "failed", "outcome_unknown", "cancelled"].includes(
         submission.operation.state,
       );
-      return c.json(submission, terminal ? 200 : 202);
+      const { operation, headers } = codemodeOperationResponse(submission.operation);
+      return c.json({ ...submission, operation }, terminal ? 200 : 202, headers);
     } catch (error) {
       throw codemodeHttpError(error);
     }
@@ -473,7 +475,8 @@ export function registerCodemodeRoutes(app: Hono, routeDeps: ApiRouteDeps): void
         throw new HTTPException(404, {
           message: "Codemode operation not found",
         });
-      return c.json(operation);
+      const response = codemodeOperationResponse(operation);
+      return c.json(response.operation, 200, response.headers);
     } catch (error) {
       if (error instanceof HTTPException) throw error;
       throw codemodeHttpError(error);

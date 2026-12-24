@@ -48,6 +48,7 @@ export * from "./scheduled-task-run-summaries";
 export * from "./session-target";
 export * from "./session-prompt-persona";
 export * from "./personal-instructions";
+export * from "./private-subject";
 export * from "./session-resource-removal";
 export * from "./session-repository-attach";
 export * from "./github-gateway";
@@ -126,7 +127,11 @@ export {
   sessionHasToolRouterHistory,
   sessionsWithToolRouterHistory,
 } from "./session-tool-router-history";
-export { effectiveSessionPolicyQuery } from "./session-execution-policy";
+export {
+  effectiveSessionPolicyQuery,
+  readEffectiveSessionPolicies,
+  recentSessionPolicyQuery,
+} from "./session-execution-policy";
 export {
   resolveConnectorActionPolicy,
   connectorActionPolicyDecision,
@@ -544,6 +549,7 @@ export * from "./organization-instruction-policies";
 export * from "./company-profile";
 export * from "./company-profile-agent-policy";
 export * from "./workspace-learning-policy";
+export * from "./usage-allowance-balance-check";
 export * from "./usage-allowances";
 export * from "./governed-learning-evaluator";
 export * from "./slack-task-policy";
@@ -564,6 +570,7 @@ export * from "./managed-human-provisioning";
 export * from "./managed-user-setup";
 export * from "./signup-heedeo";
 export * from "./signup-network";
+export { replayStoredSignups, type SignupReplayReport } from "./signup-replay";
 export * from "./verified-signup-trial-switch";
 export * from "./managed-auth-new-signups-switch";
 export * from "./nango-integrations";
@@ -592,6 +599,7 @@ export * from "./workspace-aws-roles";
 export * from "./workspace-cloud-identities";
 export * from "./native-push";
 export * from "./agent-calls";
+export * from "./decision-cards";
 export * from "./inbox";
 export * from "./vaults";
 export * from "./persistence-errors";
@@ -599,6 +607,7 @@ export { retryDatabaseConnectionLoss } from "./connection-loss-retry";
 export * from "./runtime-posture";
 export * from "./ai-processing-consent";
 export * from "./appearance-preferences";
+export * from "./keyboard-shortcuts";
 export * from "./model-picker-preferences";
 export * from "./entra-sso";
 export * from "./organization-auto-join";
@@ -868,10 +877,10 @@ export * from "./computer-sessions";
 export * from "./browser-identities";
 export * from "./browser-state-artifacts";
 export * from "./browser-auth";
+export * from "./interaction-source-sessions";
 export * from "./browser-downloads";
 export * from "./attached-browser-devices";
 export * from "./interaction-revisions";
-export * from "./interaction-placement-loss";
 export * from "./canonical-human-identities";
 export * from "./managed-auth-session-sets";
 export * from "./organization-recovery";
@@ -932,6 +941,10 @@ export {
   SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
 } from "./subscription-core/serving-policy";
 export { readSubscriptionHistoryProvenance } from "./subscription-core/serving-runtime";
+export {
+  isSubscriptionCapacityRefusal,
+  settleSubscriptionTurnCapacityRefusal,
+} from "./subscription-core/turn-refusals";
 export * from "./session-usage-limits";
 export * from "./boot-connect";
 export * from "./teams-conversations";

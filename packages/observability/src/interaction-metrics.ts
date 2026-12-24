@@ -98,6 +98,7 @@ const INTERACTION_MODES = new Set([
   "media",
   "auth",
   "human",
+  "automated",
 ]);
 
 const INTERACTION_AUTH_STATES = new Set([

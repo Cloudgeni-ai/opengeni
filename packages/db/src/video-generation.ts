@@ -22,6 +22,7 @@ import {
   withWorkspaceRls,
   readInWorkspace,
 } from "./database";
+import { privateFileReadable } from "./file-read-authority";
 import * as schema from "./schema";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { creditDebitAttributionForTurn } from "./credit-debit-attribution";
@@ -103,6 +104,10 @@ export async function updateWorkspaceVideoGenerationPolicy(
     defaultModelId: string | null;
   },
 ): Promise<VideoGenerationPolicyValue> {
+  // No stored policy can be at a revision that has no successor.
+  if (!Number.isSafeInteger(input.expectedRevision + 1)) {
+    throw new VideoGenerationConflictError("Video generation policy changed");
+  }
   const requested = VideoGenerationPolicy.parse({
     schemaVersion: 1,
     revision: input.expectedRevision + 1,
@@ -1000,6 +1005,7 @@ export async function getGeneratedVideoArtifact(
         and(
           eq(schema.generatedVideoArtifacts.workspaceId, workspaceId),
           eq(schema.generatedVideoArtifacts.id, artifactId),
+          privateFileReadable(),
         ),
       )
       .limit(1);
