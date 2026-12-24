@@ -1,6 +1,6 @@
 import { Context } from "@temporalio/activity";
 import { errorMessage } from "@opengeni/contracts/values";
-import { recordRigAuditEvent } from "@opengeni/core";
+import { recordRigAuditEvent, rigChangeVerificationWorkflowId } from "@opengeni/core";
 import {
   getRig,
   getRigChange,
@@ -64,7 +64,7 @@ export function createRigVerificationSettlementActivities(
         // During a rollout a run on the previous release can raise the attempt
         // it was started for by one, so the run before counts too.
         for (const candidate of attempt > 1 ? [attempt, attempt - 1] : [attempt]) {
-          const runId = `rig-verification-change-${changeId}-attempt-${candidate}`;
+          const runId = rigChangeVerificationWorkflowId(changeId, candidate);
           if ((await inspectRigVerificationRun(runId)) !== "ended") return false;
         }
         const settled = await settleEndedRigChangeVerification(db, workspaceId, changeId, {

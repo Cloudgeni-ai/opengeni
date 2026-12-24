@@ -71,7 +71,7 @@ async function queuedDocument() {
   return { input: { accountId, workspaceId, documentId }, status };
 }
 
-function documentActivities() {
+function documentActivities(whileReading?: (read: number) => Promise<void>) {
   const reads = { count: 0 };
   const activities = createDocumentActivities(
     async () =>
@@ -85,6 +85,7 @@ function documentActivities() {
           name: "test-parser",
           parse: async (input: Uint8Array) => {
             reads.count += 1;
+            await whileReading?.(reads.count);
             return { text: new TextDecoder().decode(input), metadata: {} };
           },
         },
@@ -98,6 +99,7 @@ async function attempt(
   activities: ReturnType<typeof documentActivities>["activities"],
   input: Parameters<ReturnType<typeof documentActivities>["activities"]["indexDocument"]>[0],
   number: number,
+  request = "first",
 ) {
   let heartbeats = 0;
   const execution = createOrchestratorActivityExecution(
@@ -105,8 +107,8 @@ async function attempt(
       activityId: "index",
       activityType: "indexDocument",
       taskQueue: "test",
-      workflowId: `document-index-${input.documentId}`,
-      workflowRunId: "pg:test",
+      workflowId: `document-index-${input.documentId}-${request}`,
+      workflowRunId: `pg:${request}`,
       workflowType: "documentIndexWorkflow",
       attempt: number,
     },
@@ -119,6 +121,12 @@ async function attempt(
 }
 
 const skip = () => !shared;
+const couldNotBeRead = { status: "failed", error: "The file could not be read. Try again." };
+
+/** What a person's "Try again" does to the row. */
+async function requestAgain(documentId: string) {
+  await shared!.admin`UPDATE documents SET status='queued', error=NULL WHERE id=${documentId}`;
+}
 
 test("a document whose worker died is read again by another worker", async () => {
   if (skip()) return;
@@ -175,10 +183,54 @@ test("a document that lost every read ends as failed, so it can be retried", asy
   const { document } = await attempt(activities, input, 4);
   expect(document.status).toBe("failed");
   expect(reads.count).toBe(0);
-  expect(await status()).toEqual({
-    status: "failed",
-    error: "The file could not be read. Try again.",
+  expect(await status()).toEqual(couldNotBeRead);
+});
+
+test("a read that outlives its request's last attempt leaves the failure as it is", async () => {
+  if (skip()) return;
+  const { input, status } = await queuedDocument();
+  const { activities, reads } = documentActivities(async () => {
+    // Its worker was declared lost, and the attempts ran out meanwhile.
+    expect((await attempt(activities, input, 4)).document.status).toBe("failed");
   });
+  await attempt(activities, input, 3);
+  expect(reads.count).toBe(1);
+  expect(await status()).toEqual(couldNotBeRead);
+  // A new request reads it.
+  const retry = documentActivities();
+  await requestAgain(input.documentId);
+  await attempt(retry.activities, input, 1, "second");
+  expect(await status()).toEqual({ status: "ready", error: null });
+});
+
+test("a request's last attempt leaves a newer request alone", async () => {
+  if (skip()) return;
+  const { input, status } = await queuedDocument();
+  // The first request failed the document, but the engine never heard of it.
+  const failing = documentActivities(async () => {
+    throw new Error("unreadable");
+  });
+  await attempt(failing.activities, input, 3);
+  expect(await status()).toEqual({ status: "failed", error: "unreadable" });
+  await requestAgain(input.documentId);
+  await attempt(failing.activities, input, 4);
+  expect(await status()).toEqual({ status: "queued", error: null });
+  // The same while the newer request is reading.
+  const { activities } = documentActivities(async () => {
+    await attempt(failing.activities, input, 4);
+    expect(await status()).toEqual({ status: "indexing", error: null });
+  });
+  await attempt(activities, input, 1, "second");
+  expect(await status()).toEqual({ status: "ready", error: null });
+});
+
+test("a read left by a worker on the previous release can be ended too", async () => {
+  if (skip()) return;
+  const { input, status } = await queuedDocument();
+  await shared!.admin`UPDATE documents SET status='indexing', indexing_run_id=${crypto.randomUUID()}
+    WHERE id=${input.documentId}`;
+  await attempt(documentActivities().activities, input, 4);
+  expect(await status()).toEqual(couldNotBeRead);
 });
 
 test("a document that was finished is not read again when only the answer was lost", async () => {

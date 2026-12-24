@@ -6,6 +6,7 @@ import {
   classifyRigVerificationOutcome,
   promoteSetupAppendChange,
   recordRigAuditEvent,
+  rigChangeVerificationAttemptOf,
   rigProviderImageBuildRequestId,
   rigProviderImageBuildSupported,
   rigProviderImageContentHash,
@@ -24,6 +25,7 @@ import {
 } from "@opengeni/db";
 import type { TurnSandboxCommandSession } from "@opengeni/runtime/sandbox";
 import type { ControlActivityServices } from "../types";
+import { currentActivityContext } from "../streaming";
 import {
   rigPlatformChecksForSettings,
   runCommand,
@@ -263,12 +265,39 @@ export function createRigVerificationActivities(services: () => Promise<ControlA
         // declared lost keeps running, and by the time it reports, its change
         // may have been settled and verified again.
         const runId = randomUUID();
-        const change = await beginRigChangeVerificationAttempt(
-          db,
-          input.workspaceId,
-          target.change.id,
-          { startedAt, allowAlreadyVerifying: true, runId },
-        );
+        const run = currentActivityContext()?.info;
+        const runAttempt = run?.workflowExecution
+          ? rigChangeVerificationAttemptOf(target.change.id, run.workflowExecution.workflowId)
+          : null;
+        const discardLateResult = async (attempt: number | null): Promise<RigChange> => {
+          observability.warn("late sandbox environment verification result was discarded", {
+            workspaceId: input.workspaceId,
+            changeId: target.change.id,
+            attempt,
+          });
+          if (lifecycle.signal.aborted) throw abortReason(lifecycle.signal);
+          return (await getRigChange(db, input.workspaceId, target.change.id)) ?? target.change;
+        };
+        throwIfAborted(lifecycle.signal);
+        let change: RigChange;
+        try {
+          change = await beginRigChangeVerificationAttempt(
+            db,
+            input.workspaceId,
+            target.change.id,
+            {
+              startedAt,
+              allowAlreadyVerifying: true,
+              runId,
+              ...(run && runAttempt !== null
+                ? { runAttempt, runScheduledAtMs: run.currentAttemptScheduledTimestampMs }
+                : {}),
+            },
+          );
+        } catch (error) {
+          if (!(error instanceof RigVerificationSupersededError)) throw error;
+          return await discardLateResult(runAttempt);
+        }
         const expectedRun: RigVerificationRunIdentity = {
           attempt: Number(change.verification?.attempt),
           runId,
@@ -466,13 +495,7 @@ export function createRigVerificationActivities(services: () => Promise<ControlA
             });
           } catch (writeError) {
             if (!(writeError instanceof RigVerificationSupersededError)) throw writeError;
-            observability.warn("late sandbox environment verification result was discarded", {
-              workspaceId: input.workspaceId,
-              changeId: change.id,
-              attempt: expectedRun.attempt,
-            });
-            if (lifecycle.signal.aborted) throw abortReason(lifecycle.signal);
-            return (await getRigChange(db, input.workspaceId, change.id)) ?? change;
+            return await discardLateResult(expectedRun.attempt);
           }
           await recordRigAuditEvent(db, {
             grant,

@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import type { DocumentServices } from "@opengeni/documents";
 import {
   resolveDocumentIndexAuthority,
@@ -9,6 +10,21 @@ import { DOCUMENT_INDEX_READ_ATTEMPTS } from "@opengeni/core/workflow-activity-o
 import { withActivityLivenessHeartbeat } from "./activity-liveness";
 import { currentActivityContext } from "./streaming";
 import type { ControlActivityServices, IndexDocumentInput } from "./types";
+
+/**
+ * The same id for the same attempt of one request, so the request's last attempt
+ * can tell its own reads from those of a newer request. Version 8, never the
+ * version 4 of a random id.
+ */
+function documentIndexRunId(
+  request: { workflowId: string; runId: string },
+  attempt: number,
+): string {
+  const hex = createHash("sha256")
+    .update(JSON.stringify([request.workflowId, request.runId, attempt]))
+    .digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 export function createDocumentActivities(
   services: () => Promise<ControlActivityServices>,
@@ -23,7 +39,11 @@ export function createDocumentActivities(
       if (!resolveDocumentServices) {
         throw new Error("document services are not configured");
       }
-      const attempt = currentActivityContext()?.info.attempt ?? 1;
+      const activity = currentActivityContext()?.info;
+      const attempt = activity?.attempt ?? 1;
+      const request = activity?.workflowExecution;
+      const runIdOf = (number: number) =>
+        request ? documentIndexRunId(request, number) : randomUUID();
       const [
         { failUnfinishedDocument, getDocumentForIndexing, indexDocumentNow },
         documentServices,
@@ -101,12 +121,19 @@ export function createDocumentActivities(
                 input.documentId,
                 documentServices,
                 access,
+                runIdOf(attempt),
               )
             : await failUnfinishedDocument(
                 db,
                 input.workspaceId,
                 input.documentId,
                 "The file could not be read. Try again.",
+                {
+                  readRunIds: Array.from({ length: DOCUMENT_INDEX_READ_ATTEMPTS }, (_, index) =>
+                    runIdOf(index + 1),
+                  ),
+                  runId: runIdOf(attempt),
+                },
                 access,
               ),
       );

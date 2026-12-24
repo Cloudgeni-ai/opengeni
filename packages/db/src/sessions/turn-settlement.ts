@@ -688,7 +688,7 @@ export async function applySessionTurnSettlement(
         // A resume that settled only some of the step's calls pauses again
         // without listing its other questions. They stay open under this pause,
         // so its generation owns them; an older one could never be answered.
-        await tx
+        const carriedRequests = await tx
           .update(schema.sessionHumanInputRequests)
           .set({ turnGeneration: turn.executionGeneration, updatedAt: new Date() })
           .where(
@@ -700,7 +700,14 @@ export async function applySessionTurnSettlement(
               eq(schema.sessionHumanInputRequests.origin, "tool_call"),
               lt(schema.sessionHumanInputRequests.turnGeneration, turn.executionGeneration),
             ),
-          );
+          )
+          .returning({
+            id: schema.sessionHumanInputRequests.id,
+            questions: schema.sessionHumanInputRequests.questions,
+            allowSkip: schema.sessionHumanInputRequests.allowSkip,
+            expiresAt: schema.sessionHumanInputRequests.expiresAt,
+          });
+        carriedRequests.sort((left, right) => left.id.localeCompare(right.id));
         for (const request of interactionInterventionRequests) {
           try {
             // A savepoint, so a refused request leaves nothing behind.
@@ -740,6 +747,8 @@ export async function applySessionTurnSettlement(
         // (child, turn, generation), so a same-generation re-freeze after an
         // activity retry dedupes and a later generation is a new notice.
         // A refused request resumes the turn at once, so nobody is waited on.
+        // Carried questions are listed again: one still held for the parent
+        // reaches the person when the parent is done with this notice.
         if (!interactionRefusalEvent) {
           await enqueueChildRequiresActionOutboxTx(
             tx as unknown as Database,
@@ -748,7 +757,7 @@ export async function applySessionTurnSettlement(
             {
               turnId: input.turnId,
               turnGeneration: turn.executionGeneration,
-              humanInputRequests,
+              humanInputRequests: [...humanInputRequests, ...carriedRequests],
               newHumanInputRequestIds,
               pendingApprovals: input.runState.pendingApprovals.filter(undecided),
             },

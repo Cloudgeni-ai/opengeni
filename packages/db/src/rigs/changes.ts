@@ -11,6 +11,7 @@ import {
   RigChangeAlreadyVerifyingError,
   RigChangeTransitionError,
   type RigVerificationRunIdentity,
+  RigVerificationSupersededError,
   assertRigVerificationRunCurrent,
   mapRigChange,
 } from "./rigs";
@@ -263,7 +264,9 @@ export async function updateRigChangeStatus(
 /**
  * Makes a change `verifying`. A caller that is about to start a run opens a new
  * attempt; the run itself passes its `runId` and takes over the attempt it was
- * started for, after which only its results are accepted.
+ * started for, after which only its results are accepted. A run that stalled
+ * before this call may be too late: `runAttempt` and `runScheduledAtMs` say which
+ * run it is, and it is refused once a newer one has started.
  */
 export async function beginRigChangeVerificationAttempt(
   db: Database,
@@ -273,6 +276,10 @@ export async function beginRigChangeVerificationAttempt(
     startedAt: string;
     allowAlreadyVerifying?: boolean;
     runId?: string;
+    /** The attempt the run was started for. */
+    runAttempt?: number;
+    /** When the engine scheduled the run; tells two runs of one attempt apart. */
+    runScheduledAtMs?: number;
   },
 ): Promise<RigChange> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
@@ -294,22 +301,44 @@ export async function beginRigChangeVerificationAttempt(
     if (current.status === "merged") {
       throw new RigChangeTransitionError(changeId, current.status, "verifying");
     }
-    const { runId: _previousRunId, ...previousVerification } =
-      (fromPostgresLosslessJson(current.verification, current.verificationCodecVersion) as Record<
-        string,
-        unknown
-      > | null) ?? {};
+    const {
+      runId: _previousRunId,
+      runScheduledAtMs: previousRunScheduledAtMs,
+      ...previousVerification
+    } = (fromPostgresLosslessJson(current.verification, current.verificationCodecVersion) as Record<
+      string,
+      unknown
+    > | null) ?? {};
     const previousAttempt =
       typeof previousVerification.attempt === "number" ? previousVerification.attempt : 0;
+    if (
+      input.runId &&
+      input.runAttempt !== undefined &&
+      (previousAttempt > input.runAttempt ||
+        (previousAttempt === input.runAttempt &&
+          input.runScheduledAtMs !== undefined &&
+          typeof previousRunScheduledAtMs === "number" &&
+          previousRunScheduledAtMs > input.runScheduledAtMs))
+    ) {
+      throw new RigVerificationSupersededError(changeId);
+    }
+    const run = input.runId
+      ? {
+          runId: input.runId,
+          ...(input.runScheduledAtMs !== undefined
+            ? { runScheduledAtMs: input.runScheduledAtMs }
+            : {}),
+        }
+      : null;
     // A run that starts after its change was settled as failed is still that
     // attempt, so it keeps the number.
     const attempt =
-      input.runId && (alreadyVerifying || current.status === "failed")
+      run && (alreadyVerifying || current.status === "failed")
         ? Math.max(1, previousAttempt)
         : previousAttempt + 1;
     const verification = alreadyVerifying
-      ? input.runId
-        ? { ...previousVerification, attempt, runId: input.runId }
+      ? run
+        ? { ...previousVerification, attempt, ...run }
         : undefined
       : {
           ...previousVerification,
@@ -319,7 +348,7 @@ export async function beginRigChangeVerificationAttempt(
           finishedAt: null,
           passed: null,
           error: null,
-          ...(input.runId ? { runId: input.runId } : {}),
+          ...run,
         };
     // Repeating the request for a change that is already verifying still moves
     // `updatedAt`, so a sweep that read the older row cannot settle the restart.
