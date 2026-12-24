@@ -368,7 +368,9 @@ impl<S: Store> Service<S> {
             Ok(Ok(false)) => return WakeSignal::Ineligible,
             Ok(Ok(true)) => return WakeSignal::Wait,
             Ok(Err(error)) => {
-                waited_on.room(format!("no room, and elastic capacity unavailable: {error}"));
+                waited_on.room(format!(
+                    "no room, and elastic capacity unavailable: {error}"
+                ));
             }
             Err(_) => waited_on.room("no room, and the elastic capacity signal timed out"),
         }

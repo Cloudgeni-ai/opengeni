@@ -350,7 +350,8 @@ async fn a_create_whose_sandbox_exists_never_answers_no_capacity() {
     })
     .await;
     let a = fleet.host("host-a.example").await;
-    let asking = |request_id: &str| json!({ "request_id": request_id, "vcpus": 1, "memory_mib": 256 });
+    let asking =
+        |request_id: &str| json!({ "request_id": request_id, "vcpus": 1, "memory_mib": 256 });
     let (status, first) = fleet.post("/v1/sandboxes", asking("again")).await;
     assert_eq!(status, 201, "{first}");
     a.behave(|envelope| match envelope.request {
@@ -361,11 +362,19 @@ async fn a_create_whose_sandbox_exists_never_answers_no_capacity() {
         _ => Act::Ordinary,
     });
     let (status, again) = fleet.post("/v1/sandboxes", asking("again")).await;
-    assert_eq!((status, again["code"].as_str()), (503, Some("unavailable")), "{again}");
+    assert_eq!(
+        (status, again["code"].as_str()),
+        (503, Some("unavailable")),
+        "{again}"
+    );
 
     let mut with_init = asking("with-init");
     with_init["init"] = json!({ "env_vars": {}, "default_workdir": "/workspace" });
     let (status, body) = fleet.post("/v1/sandboxes", with_init).await;
-    assert_eq!((status, body["code"].as_str()), (503, Some("unavailable")), "{body}");
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (503, Some("unavailable")),
+        "{body}"
+    );
     assert_eq!(a.ops().iter().filter(|op| **op == "create").count(), 2);
 }
