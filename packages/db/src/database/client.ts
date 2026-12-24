@@ -50,6 +50,11 @@ export type SessionActivityDatabase = Database & {
 export type DbClient = {
   db: Database;
   close: () => Promise<void>;
+  /**
+   * Close now: outstanding queries reject and their connections drop without
+   * waiting for the server. `createDb` handles have it.
+   */
+  terminate?: () => Promise<void>;
 };
 
 export type ManagedUserProfile = {
@@ -1171,6 +1176,11 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
       stopWarming?.();
       await sessionListChanges?.close();
       await client.end();
+    },
+    terminate: async () => {
+      stopWarming?.();
+      await sessionListChanges?.close();
+      await client.end({ timeout: 0 });
     },
   };
 }

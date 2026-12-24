@@ -1237,6 +1237,15 @@ is how long an API transaction waited for a runtime connection, and
 `opengeni_database_pool_transactions_waiting{pool="api"}` is how many are
 waiting now, which keeps reporting a pool that admits nothing at all.
 
+A readiness connection can also stop answering without closing, when a firewall
+drops its flow or a proxy freezes. The API and the workers replace it: the
+probe that times out fails, and the next one checks Postgres on a new
+connection. The first replacement is immediate. Later ones are at least 30
+seconds apart, doubling to 5 minutes while no check passes, so a slow Postgres
+is not given ever more connections and queries. A pod has one readiness
+connection, and for a few seconds around a replacement up to three (the old
+one, its cancel request and the new one).
+
 After the machine reboots, every service starts at once, and the API and
 workers listen only once Postgres, NATS and Temporal answer. The chart gives
 them startup probes (up to 5 minutes, every profile) so liveness doesn't

@@ -17,6 +17,7 @@
     "./object-storage-fixture": "./src/object-storage-fixture.ts",
     "./shared-pg": "./src/shared-pg.ts",
     "./pg-wire-proxy": "./src/pg-wire-proxy.ts",
+    "./silent-proxy": "./src/silent-proxy.ts",
     "./private-slack-chat": "./src/private-slack-chat.ts",
     "./process": "./src/process.ts",
     "./sse": "./src/sse.ts",

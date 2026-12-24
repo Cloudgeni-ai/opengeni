@@ -29,6 +29,7 @@ import {
   isRetryableRuntimeDatabaseStartupError,
   computeSandboxOfEnrollment,
   createDb,
+  createReadinessPool,
   databasePasswordFileOptions,
   dedicatedDatabasePoolFor,
   observeDatabasePool,
@@ -124,6 +125,7 @@ import type { ApiWebSocketConnection } from "./api-websocket";
 import { InteractionFrameProxyTransport } from "./interaction-frame-proxy";
 import { OfficeWorkbookWebSocketTransport } from "./office-workbooks";
 import { officeWorkbookRelayFor } from "./routes/office-workbooks";
+import { READINESS_PROBE_TIMEOUT_MS } from "./http/readiness";
 import { apiRequestBindingsForTransportPeer } from "./http/request-source";
 import {
   API_SERVER_IDLE_TIMEOUT_SECONDS,
@@ -509,11 +511,15 @@ export async function startApi(options: StartApiOptions = {}) {
     settings.orchestrator === "postgres" ? "postgres_orchestrator" : "temporal";
   // Readiness probes get one connection of their own, so they answer whether
   // this replica can reach a usable database even while every shared
-  // connection is busy (AppDependencies.readinessDb). Opened on first probe.
-  const readinessDbClient = dedicatedDatabasePoolFor(dbClient.db, 1, {
-    onCredentialEvent: observeDatabaseCredentialEvents("api-readiness", observability),
-  });
-  const readinessDb = readinessDbClient?.db ?? dbClient.db;
+  // connection is busy, and it is replaced when it stops answering
+  // (AppDependencies.readinessPool). Opened on first probe.
+  const readinessPool = createReadinessPool(
+    () =>
+      dedicatedDatabasePoolFor(dbClient.db, 1, {
+        onCredentialEvent: observeDatabaseCredentialEvents("api-readiness", observability),
+      })!,
+    { probeTimeoutMs: READINESS_PROBE_TIMEOUT_MS },
+  );
   // GitHub webhooks a replica can't record while GitHub waits are kept and
   // recorded in the background, on connections of their own: the processor's
   // plus one for keeping deliveries. Only where the GitHub App's webhooks
@@ -547,9 +553,11 @@ export async function startApi(options: StartApiOptions = {}) {
           }
         : {}),
       observability,
-      readinessDb,
+      readinessPool,
       readinessChecks: {
-        db: runtimeDatabaseReadyCheck(readinessDb, databasePosture, reportDegradedPosture),
+        db: readinessPool.check((readinessDb) =>
+          runtimeDatabaseReadyCheck(readinessDb, databasePosture, reportDegradedPosture),
+        ),
       },
       ...(githubWebhookIntake ? { githubWebhookIntake } : {}),
     },
@@ -908,7 +916,7 @@ export async function startApi(options: StartApiOptions = {}) {
         workflowClient.close(),
         githubWebhookQueue?.close(),
         dbClient.close(),
-        readinessDbClient?.close(),
+        readinessPool.close(),
       ]);
     },
   };

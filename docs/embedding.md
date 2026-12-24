@@ -1676,6 +1676,14 @@ lifecycle endpoints itself, or provide distinct per-process settings/ports.
 host-owned `db` and broker-backed `bus` so readiness and resource ownership are
 unambiguous; the lower-level factory retains standalone defaults.
 
+Readiness probes use the injected `db` unless the host passes another handle.
+`createReadinessPool(open, { probeTimeoutMs })` from `@opengeni/db` gives them a
+connection of their own that is replaced when it stops answering; `open` returns
+a `createDb` handle with `max: 1`, and `probeTimeoutMs` is the probes' timeout
+(2 seconds unless `readinessTimeoutMs` says otherwise). Pass it as
+`http: { readinessPool }` to the worker or `readinessPool` to the API
+dependencies, and close it after they stop. Without it readiness works as before.
+
 ### Temporal transport
 
 Canonical source: `temporalConnectionOptions(settings)` in
