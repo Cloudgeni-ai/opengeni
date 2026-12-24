@@ -369,10 +369,36 @@ it. `session_events_meaningful_attention_idx` is the 0503 attention index that
 only API processes older than 0527 probed. Each `DROP INDEX` takes its table's
 exclusive lock briefly, under the migrator's 5 s lock timeout.
 
-The other `updated_at` indexes on `sessions` grow when sessions are deleted in
-bulk and their empty pages are only reused, never returned. If
-`pg_stat_user_indexes` shows them far larger than the table needs, rebuild them
-with `REINDEX INDEX CONCURRENTLY`; it takes no exclusive lock.
+The other `updated_at` indexes on `sessions` went with 2210 to 2212 (below).
+
+## Session updates in place (2209 to 2213)
+
+A turn updates its `sessions` row many times. PostgreSQL can write such an
+update beside the old version of the row and leave every index alone (a HOT
+update), but only if no index contains a column that changed and the page has
+room. Three indexes contained `updated_at` or `activity_xid`, which change with
+every update that counts as activity, so each of those updates wrote to every
+index of the table. Lists take their order from `session_event_cursors` (1878),
+so nothing reads the three in order any more.
+
+- 2209 builds `sessions_workspace_creator_idx`, which finds the chats somebody
+  created, the one use that was left.
+- 2210 to 2212 drop `sessions_workspace_activity_xid_idx`,
+  `sessions_workspace_creator_updated_id_idx` and
+  `sessions_workspace_updated_id_idx`, each on its own and without blocking
+  reads or writes.
+- 2213 sets the table's fill factor to 75: pages written from now on keep a
+  quarter free for updates. Full pages change only as their rows are updated,
+  so the share of HOT updates in `pg_stat_user_tables` rises over days on an
+  installation with a long history. Do not run `VACUUM FULL` for it; that
+  blocks the table.
+
+All five are rolling. Like every concurrent index migration, the first four wait
+for transactions that are already open, so a long backup or a forgotten open
+transaction delays the migrator, not the traffic. The previous release's queries
+work with either set of indexes. An index that `pg_stat_user_indexes` still
+shows as used is not always read by a query: the planner looks up the smallest
+and largest `workspace_id` through one of the indexes that start with it.
 
 ## Removing content masking (1259)
 

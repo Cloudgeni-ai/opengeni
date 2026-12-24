@@ -111,6 +111,89 @@ describe("concurrent index snapshot waits", () => {
     }
   }, 180_000);
 
+  test("drops an index while a transaction still reads its table", async () => {
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    const reader = postgres(blank.databaseUrl, { max: 1 });
+    const observer = postgres(blank.databaseUrl, { max: 1 });
+    const readerReady = Promise.withResolvers<void>();
+    const releaseReader = Promise.withResolvers<void>();
+    let reading: Promise<unknown> | undefined;
+    let dropping: Promise<unknown> | undefined;
+    try {
+      await runner.unsafe(`CREATE TABLE drop_target (id integer);
+        CREATE INDEX retired_probe ON drop_target (id);`);
+      await runner`set lock_timeout = '250ms'`;
+      reading = reader.begin(async (tx) => {
+        await tx`select * from drop_target`;
+        readerReady.resolve();
+        await releaseReader.promise;
+      });
+      await readerReady.promise;
+      let completed = false;
+      dropping = executeMigrationFile(
+        runner,
+        "retired_probe.sql",
+        `${header}DROP INDEX CONCURRENTLY IF EXISTS retired_probe;`,
+      ).finally(() => {
+        completed = true;
+      });
+      void dropping.catch(() => undefined);
+      const deadline = Date.now() + 10_000;
+      let retired = false;
+      while (Date.now() < deadline) {
+        if (completed) break;
+        const [index] = await observer`
+          select indisvalid from pg_index where indexrelid = 'retired_probe'::regclass`;
+        retired = index?.indisvalid === false;
+        if (retired) break;
+        await Bun.sleep(10);
+      }
+      expect(retired).toBe(true);
+      // Past the caller's own lock timeout it still waits for the reader, and
+      // nobody else waits for it.
+      await Bun.sleep(350);
+      expect(completed).toBe(false);
+      await observer`set lock_timeout = '250ms'`;
+      await observer`insert into drop_target values (1)`;
+      expect(await observer`select id from drop_target`).toHaveLength(1);
+      releaseReader.resolve();
+      await reading;
+      await dropping;
+      const [gone] = await runner`select to_regclass('retired_probe') as name`;
+      expect(gone?.name).toBeNull();
+      const [setting] = await runner`select current_setting('lock_timeout') as value`;
+      expect(setting?.value).toBe("250ms");
+    } finally {
+      releaseReader.resolve();
+      await reading?.catch(() => undefined);
+      await dropping?.catch(() => undefined);
+      await Promise.all([runner.end(), reader.end(), observer.end()]);
+    }
+  }, 180_000);
+
+  test("a repeated drop leaves another installation's index alone", async () => {
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    try {
+      await runner.unsafe(`CREATE SCHEMA first_install; CREATE SCHEMA second_install;
+        CREATE TABLE first_install.records (id integer);
+        CREATE TABLE second_install.records (id integer);
+        CREATE INDEX shared_name ON first_install.records (id);
+        CREATE INDEX shared_name ON second_install.records (id);`);
+      await runner`set search_path = first_install, second_install`;
+      const statement = `${header}DROP INDEX CONCURRENTLY IF EXISTS shared_name;`;
+      const left = async () =>
+        (
+          await runner`select schemaname from pg_indexes where indexname = 'shared_name' order by 1`
+        ).map((row) => row.schemaname);
+      await executeMigrationFile(runner, "shared_name.sql", statement);
+      expect(await left()).toEqual(["second_install"]);
+      await executeMigrationFile(runner, "shared_name.sql", statement);
+      expect(await left()).toEqual(["second_install"]);
+    } finally {
+      await runner.end();
+    }
+  }, 180_000);
+
   test("rebuilds an invalid index on a table in another schema", async () => {
     const runner = postgres(blank.databaseUrl, { max: 1 });
     try {
