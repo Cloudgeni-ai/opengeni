@@ -14,7 +14,8 @@ export const DEFAULT_XLSX_IMPORT_LIMITS: SpreadsheetXlsxImportLimits = Object.fr
   inspectedXmlBytes: 64 * 1024 * 1024,
   xmlDepth: 128,
   xmlAttributesPerElement: 256,
-  xmlAttributesPerPart: 100_000,
+  // One large sheet may hold what several sheets together may.
+  xmlAttributesPerPart: 500_000,
   xmlAttributes: 500_000,
   xmlElementsPerPart: 1_000_000,
   xmlElements: 2_000_000,
