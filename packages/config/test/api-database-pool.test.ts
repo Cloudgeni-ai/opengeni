@@ -27,6 +27,29 @@ describe("API application database pool capacity", () => {
   );
 });
 
+describe("worker application database pool capacity", () => {
+  const name = "OPENGENI_WORKER_DATABASE_POOL_MAX";
+
+  test("keeps the pool's own maximum when no override is supplied", () => {
+    expect(getSettings({}).workerDatabasePoolMax).toBe(10);
+    expect(getSettings({ [name]: " " }).workerDatabasePoolMax).toBe(10);
+  });
+
+  test("a positive integer changes the worker pool and nothing else", () => {
+    const base = getSettings({});
+    const configured = getSettings({ [name]: "4" });
+    expect(configured.workerDatabasePoolMax).toBe(4);
+    expect({ ...configured, workerDatabasePoolMax: base.workerDatabasePoolMax }).toEqual(base);
+  });
+
+  test.each(["0", "-1", "1.5", "NaN", "Infinity", "abc", "9007199254740992"])(
+    "rejects invalid pool capacity %s",
+    (value) => {
+      expect(() => getSettings({ [name]: value })).toThrow();
+    },
+  );
+});
+
 describe("database prepared statements", () => {
   test("notification connections are opt-in without changing the main database URL", () => {
     expect(getSettings({}).databaseNotificationUrl).toBeUndefined();

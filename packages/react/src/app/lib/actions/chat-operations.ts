@@ -1,4 +1,9 @@
-import { archiveActionLabel, requestSessionArchive } from "../archive-session";
+import {
+  archiveActionLabel,
+  neverArchiveChoice,
+  requestSessionArchive,
+  saveNeverArchive,
+} from "../archive-session";
 /**
  * The chat operations every surface shares: the command menu, chords, the
  * chat header and the sidebar's row menus all copy links, pin, archive and
@@ -17,11 +22,14 @@ import { userErrorText } from "../../../ui/api-error";
 export type ChatOperations = {
   /** "Archive" where this person can archive the chat, otherwise null. */
   archiveLabel?: (chat: SessionListRow) => string | null;
+  /** Whether the chat is never archived automatically; null hides the choice. */
+  neverArchive?: (chat: SessionListRow) => boolean | null;
   /** The chat's shareable address. */
   linkTo(chat: Pick<SessionListRow, "id" | "workspaceId">): string;
   copyLink(chat: Pick<SessionListRow, "id" | "workspaceId">): Promise<void>;
   setPinned(chat: SessionListRow, pinned: boolean): Promise<void>;
   setArchived(chat: SessionListRow, archived: boolean): Promise<void>;
+  setNeverArchive?(chat: SessionListRow, never: boolean): Promise<void>;
   setUnread(chat: SessionListRow, unread: boolean): Promise<void>;
 };
 
@@ -93,6 +101,16 @@ export function useChatOperations(): ChatOperations {
     [context],
   );
   setArchivedRef.current = setArchived;
+  const setNeverArchive = useCallback(
+    async (chat: SessionListRow, never: boolean) => {
+      try {
+        await saveNeverArchive(context, chat, never);
+      } catch (error) {
+        toast.error("Couldn't update the chat.", { description: userErrorText(error) });
+      }
+    },
+    [context],
+  );
   const setUnread = useCallback(
     async (chat: SessionListRow, unread: boolean) => {
       try {
@@ -127,9 +145,11 @@ export function useChatOperations(): ChatOperations {
       copyLink,
       setPinned,
       setArchived,
+      setNeverArchive,
       setUnread,
       archiveLabel: (chat: SessionListRow) => archiveActionLabel(context, chat),
+      neverArchive: (chat: SessionListRow) => neverArchiveChoice(context, chat),
     }),
-    [linkTo, copyLink, setPinned, setArchived, setUnread, context],
+    [linkTo, copyLink, setPinned, setArchived, setNeverArchive, setUnread, context],
   );
 }

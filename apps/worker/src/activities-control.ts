@@ -15,6 +15,7 @@ import { createNangoConnectionSweepActivities } from "./activities/nango-connect
 import { createOrgAgentPublishMoveActivities } from "./activities/org-agent-publish-move";
 import { createRetainedScreenshotMaintenanceActivities } from "./activities/retained-screenshot-reaper";
 import { createRigVerificationActivities } from "./activities/rig-verification/activities";
+import { createRigVerificationSettlementActivities } from "./activities/rig-verification/settle-ended";
 import { createSandboxLeaseActivities } from "./activities/sandbox-lease";
 import { createScheduledTaskActivities } from "./activities/scheduled-tasks/activities";
 import { createSiteAuthMaintenanceActivities } from "./activities/site-auth-maintenance";
@@ -49,6 +50,7 @@ export function createControlActivitiesFromServices(
     ...createGoalActivities(services),
     ...createCodexCapacityActivities(services),
     ...createRigVerificationActivities(services),
+    ...createRigVerificationSettlementActivities(services),
     ...createBrowserStateArtifactMaintenanceActivities(services),
     ...createBrowserDeadlineCheckpointActivities(services),
     ...createBackgroundCommandCredentialActivities(services),

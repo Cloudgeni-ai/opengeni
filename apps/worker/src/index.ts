@@ -160,8 +160,10 @@ import {
   startEditableArtifactPdfConverter,
   type EditableArtifactPdfConverterHandle,
 } from "./editable-artifact-pdf-converter-service";
+import { createRigVerificationRunInspector } from "./rig-verification-runs";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
 import {
+  orchestratorRetainedRuns,
   orchestratorTemporalFallbackStarter,
   type OrchestratorRoutedStarter,
 } from "@opengeni/orchestrator";
@@ -1064,6 +1066,19 @@ export async function createOpenGeniWorkerService(
       jobStarts?.startRigProviderImageRefresh ??
       workspaceStarts?.startRigProviderImageRefresh ??
       null;
+    // Optional: a host that cannot ask every engine leaves lost verifications
+    // as they are.
+    const inspectRigVerificationRun =
+      options.activityDependencies.inspectRigVerificationRun ??
+      (temporalWorkflow || orchestratorEngines?.temporal === false
+        ? createRigVerificationRunInspector({
+            temporal: temporalWorkflow ?? null,
+            postgresRun: orchestratorRetainedRuns(
+              options.activityDependencies.db,
+              settings.dbSchema,
+            ),
+          })
+        : null);
     if (
       !wakeSessionWorkflow ||
       !signalSessionAttemptQuiesced ||
@@ -1089,6 +1104,7 @@ export async function createOpenGeniWorkerService(
       startSessionTitleWorkflow,
       startRecordingWorkflow,
       startRigProviderImageRefresh,
+      inspectRigVerificationRun,
       startBackgroundCommandCredentialRenewal,
       requestWorkerDrain: () => {
         if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");
@@ -1515,6 +1531,7 @@ export async function startWorker() {
     rlsStrategy: settings.rlsStrategy,
     ...poolOptions,
     onCredentialEvent: credentialEvents("worker"),
+    max: settings.workerDatabasePoolMax,
     poolObserver: observeDatabasePool(observability, "worker"),
     // Turns arrive less often than the idle timeout, so without warm
     // connections each claim's parallel reads open new, cold backends.
@@ -1522,7 +1539,7 @@ export async function startWorker() {
   });
   // Readiness must prove PostgreSQL independently of activity demand. Sharing
   // the default application pool makes the probe wait behind live turns when
-  // all ten slots are occupied, even while PostgreSQL itself is healthy. Since
+  // all its slots are occupied, even while PostgreSQL itself is healthy. Since
   // Kubernetes readiness cannot stop Temporal polling, that false negative
   // only wedges rollouts and service health; reserve one probe connection.
   const readinessDbClient = createDb(settings.databaseUrl, {

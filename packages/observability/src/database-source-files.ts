@@ -297,6 +297,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/session-archive/blockers.ts",
   "packages/db/src/session-archive/export.ts",
   "packages/db/src/session-archive/lifecycle.ts",
+  "packages/db/src/session-archive/preview.ts",
   "packages/db/src/session-archive/restore.ts",
   "packages/db/src/session-archive/unarchive.ts",
   "packages/db/src/session-background-commands/admission.ts",
