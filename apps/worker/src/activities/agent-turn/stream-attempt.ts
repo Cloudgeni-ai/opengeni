@@ -10,7 +10,11 @@ import { createRuntimeBatcher, nextStreamEvent } from "../streaming";
 import type { RunAgentTurnResult } from "../types";
 import { PostCompactionContinuationEmptyError } from "./errors/compaction";
 import { safeErrorDiagnostic } from "./errors/diagnostics";
-import { followsResponseUsageCommit, responseSettlementOverlaps } from "./model-call-admission";
+import {
+  followsResponseUsageCommit,
+  repeatsTerminalResponse,
+  responseSettlementOverlaps,
+} from "./model-call-admission";
 import { assertAgentStreamNotCancelled, assertSuccessfulAgentStreamCompletion } from "./quiescence";
 import { runningTurnChecks } from "../running-turn-checks";
 import { startSteerWatch } from "./steer-watch";
@@ -29,7 +33,10 @@ import {
   recordStreamBootstrap,
 } from "./stream-attempt/model-stream";
 import { guardWaitReplies, settlePendingApprovals } from "./stream-attempt/open-waits";
-import { recordAggregateUsage } from "./stream-attempt/response-settlement";
+import {
+  assertServedLatencyMode,
+  recordAggregateUsage,
+} from "./stream-attempt/response-settlement";
 import {
   cancelParallelSessionTitle,
   finishParallelSessionTitle,
@@ -175,6 +182,10 @@ async function runStreamAttempt(
       // An item of the response whose usage is being prepared commits with
       // that usage. Anything else ends the response's items first.
       const sdkEvent = next.value;
+      if (modelStream.openResponseItems?.isOpen() && repeatsTerminalResponse(sdkEvent)) {
+        assertServedLatencyMode(modelStream, sdkEvent);
+        continue;
+      }
       const responseItems =
         modelStream.openResponseItems?.isOpen() && responseSettlementOverlaps(sdkEvent)
           ? modelStream.openResponseItems

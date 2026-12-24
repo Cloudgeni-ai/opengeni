@@ -36,6 +36,18 @@ import {
 } from "./model-stream";
 import { servingProcessingResidency, servingProductModelId, servingProvider } from "./turn-stream";
 
+/** Throws when the provider answered in another latency mode than the turn asked for. */
+export function assertServedLatencyMode(modelStream: StreamAttempt, event: RunStreamEvent): void {
+  const { turnExecutionPolicy } = modelStream.run.deps;
+  const provider = servingProvider(modelStream.run);
+  assertModelResponseLatencyMode({
+    event,
+    requested: turnExecutionPolicy.latencyMode,
+    model: turnExecutionPolicy.productModelId,
+    ...(provider?.id ? { providerId: provider.id } : {}),
+  });
+}
+
 /** Records a finished model response's usage and history, then lets its tools and the next request go ahead. */
 export async function settleModelResponse(
   modelStream: StreamAttempt,
@@ -62,14 +74,7 @@ export async function settleModelResponse(
 
   let responseLatencyFailure: unknown;
   try {
-    assertModelResponseLatencyMode({
-      event: sdkEvent,
-      requested: turnExecutionPolicy.latencyMode,
-      model: turnExecutionPolicy.productModelId,
-      ...(servingProvider(modelStream.run)?.id
-        ? { providerId: servingProvider(modelStream.run)!.id }
-        : {}),
-    });
+    assertServedLatencyMode(modelStream, sdkEvent);
   } catch (error) {
     responseLatencyFailure = error;
   }
