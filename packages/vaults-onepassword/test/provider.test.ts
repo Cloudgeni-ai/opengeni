@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { generateSshKeyPair } from "@opengeni/vaults";
 
 import {
   ONEPASSWORD_REQUEST_COST,
@@ -514,6 +516,20 @@ describe("1Password adapter", () => {
       ]);
     });
 
+    test("a name freed in the same write is saved for the new field or refused, never lost", async () => {
+      const { stored, write } = setup();
+      const added = { name: "pin", kind: "concealed", value: "new" } as const;
+      await expect(
+        write([
+          { externalFieldId: "fb", name: "code", renamed: true, kind: "concealed", value: "b2" },
+          added,
+        ]),
+      ).rejects.toMatchObject({ code: "provider_conflict" });
+      expect(stored().fields.map(({ id, value }) => [id, value])).toEqual([["fb", "b"]]);
+      await write([{ externalFieldId: "fb", name: "pin", kind: "concealed", remove: true }, added]);
+      expect(stored().fields.map(({ title, value }) => [title, value])).toEqual([["pin", "new"]]);
+    });
+
     test("an id the item no longer has is not found, also when the name is listed", async () => {
       const { stored, write } = setup();
       for (const field of [
@@ -560,6 +576,31 @@ describe("1Password adapter", () => {
       expect(stored().fields).toHaveLength(1);
     });
 
+    test("titles with an emoji at the cut, NUL or half a pair are listed as whole characters", async () => {
+      const long = `${"x".repeat(119)}\u{1f600}`;
+      const titles = [long, long, "a\0b", "half\ud83d", "pin"];
+      const { provider, ctx } = setup({
+        title: long,
+        fields: titles.map((title, index) => ({
+          id: `f${index}`,
+          title,
+          fieldType: "Concealed",
+          value: "v",
+        })),
+      });
+      const listed = (await provider.listItems(ctx(), RW)).find(
+        (item) => item.externalItemId === door,
+      )!;
+      expect(listed.name).toBe("x".repeat(119));
+      expect(listed.fields.map((field) => field.name)).toEqual([
+        "x".repeat(119),
+        `${"x".repeat(116)} (2)`,
+        "a-b",
+        "half\ufffd",
+        "pin",
+      ]);
+    });
+
     test("notes are filled when empty and otherwise changed by id only", async () => {
       const { stored, write } = setup({
         notes: "",
@@ -582,6 +623,148 @@ describe("1Password adapter", () => {
         "note",
       );
       expect(full.stored().notes).toBe("changed");
+    });
+
+    test("notes removed and added again in one write stay the item's notes", async () => {
+      for (const name of ["notes", "notes (2)"])
+        for (const kind of ["text", "concealed"] as const) {
+          // The number can come from the user's own field called "notes".
+          const { stored, write } = setup({
+            notes: "old",
+            fields:
+              name === "notes"
+                ? []
+                : [{ id: "fn", title: "notes", fieldType: "Concealed", value: "n" }],
+          });
+          const before = stored().fields.length;
+          await write([
+            { externalFieldId: "@notes", name, kind: "text", remove: true },
+            { name, kind, value: "new" },
+          ]);
+          expect(stored().notes).toBe("new");
+          expect(stored().fields).toHaveLength(before);
+        }
+    });
+  });
+
+  describe("an SSH key's public key and fingerprint", () => {
+    const own = generateSshKeyPair("ed25519");
+    const other = generateSshKeyPair("ed25519");
+    const keyField = { name: "private key", kind: "concealed", value: own.privateKey } as const;
+    type Fields = Parameters<ReturnType<typeof world>["provider"]["writeItem"]>[2]["fields"];
+
+    async function saved() {
+      const made = world();
+      const write = (fields: Fields, externalItemId?: string) =>
+        made.provider.writeItem(made.ctx(), RW, {
+          ...(externalItemId ? { externalItemId } : {}),
+          name: "Deploy key",
+          type: "ssh_key",
+          websites: [],
+          fields,
+        });
+      const item = await write([
+        keyField,
+        { name: "public key", kind: "text", value: `${own.publicKey} me@host` },
+        { name: "fingerprint", kind: "text", value: own.fingerprint },
+      ]);
+      const id = item.externalItemId;
+      const ref = (name: string) => item.fields.find((field) => field.name === name)!;
+      const change = (name: string, patch: { value?: string; remove?: true }) => ({
+        externalFieldId: ref(name).externalFieldId,
+        name,
+        kind: ref(name).kind,
+        ...patch,
+      });
+      return {
+        ...made,
+        write,
+        item,
+        update: (fields: Fields) => write(fields, id),
+        change,
+        stored: () => structuredClone(made.fake.vaults.get(RW)!.items.get(id)!),
+      };
+    }
+    const refused = { code: "provider_conflict" };
+
+    test("are accepted when they are the private key's own", async () => {
+      const { item, update, change, stored } = await saved();
+      expect(item.fields.map((field) => field.name)).toEqual([
+        "private key",
+        "public key",
+        "fingerprint",
+      ]);
+      await update([
+        change("public key", { value: own.publicKey }),
+        change("fingerprint", { value: own.fingerprint }),
+      ]);
+      // A new private key brings its own.
+      await update([
+        change("public key", { value: other.publicKey }),
+        change("fingerprint", { value: other.fingerprint }),
+        change("private key", { value: other.privateKey }),
+      ]);
+      expect(stored().fields.map((field) => field.value)).toEqual([other.privateKey]);
+    });
+
+    test("are refused, with nothing saved, when 1Password would not keep them", async () => {
+      const { write, update, change, stored, fake } = await saved();
+      const before = stored();
+      const count = fake.vaults.get(RW)!.items.size;
+      for (const fields of [
+        [change("fingerprint", { value: other.fingerprint })],
+        [change("public key", { value: other.publicKey })],
+        [change("fingerprint", { value: "" })],
+        [change("public key", { remove: true })],
+        // The old key's details do not belong to the new key.
+        [
+          change("private key", { value: other.privateKey }),
+          change("fingerprint", { value: own.fingerprint }),
+        ],
+      ]) {
+        await expect(update(fields)).rejects.toMatchObject(refused);
+        expect(stored()).toEqual(before);
+      }
+      for (const fields of [
+        [keyField, { name: "fingerprint", kind: "text", value: other.fingerprint }],
+        [keyField, { name: "public key", kind: "text", value: other.publicKey }],
+        [{ name: "public key", kind: "text", value: own.publicKey }],
+      ] as const) {
+        const error = await write([...fields]).catch((caught) => caught);
+        expect(error).toMatchObject(refused);
+        expect(error.message).toContain("from the private key");
+        for (const field of fields) expect(error.message).not.toContain(field.value);
+      }
+      expect(fake.vaults.get(RW)!.items.size).toBe(count);
+    });
+
+    test("go with their private key when all three are removed", async () => {
+      const { update, change, stored } = await saved();
+      await update([
+        change("fingerprint", { remove: true }),
+        change("public key", { remove: true }),
+        change("private key", { remove: true }),
+      ]);
+      expect(stored().fields).toEqual([]);
+    });
+
+    test("of a key only its passphrase opens are refused; the key alone is saved", async () => {
+      const { write } = await saved();
+      const { privateKey } = generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "pem" },
+        privateKeyEncoding: {
+          type: "pkcs8",
+          format: "pem",
+          cipher: "aes-256-cbc",
+          passphrase: "fixture",
+        },
+      });
+      const locked = { name: "private key", kind: "concealed", value: privateKey } as const;
+      await expect(
+        write([locked, { name: "public key", kind: "text", value: own.publicKey }]),
+      ).rejects.toMatchObject(refused);
+      expect((await write([locked])).fields.map((field) => field.name)).toEqual(["private key"]);
     });
   });
 

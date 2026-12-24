@@ -81,6 +81,11 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
                 .strict(),
             )
             .max(100),
+          /** The message a reply answers, from the mailbox itself, never from the call. */
+          inReplyTo: z
+            .object({ from: z.string().max(4096), subject: z.string().max(32768) })
+            .strict()
+            .optional(),
         })
         .strict()
         .optional(),

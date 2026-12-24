@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import type { ChatSession as Session, SessionListTotals } from "@opengeni/sdk";
+import {
+  OpenGeniClient,
+  type ChatSession as Session,
+  type SessionListTotals,
+  type SessionProjectChatsResponse,
+} from "@opengeni/sdk";
 import {
   PROJECT_PREVIEW,
   PROJECT_CHATS_STEP,
@@ -7,15 +12,19 @@ import {
   expandedProjects,
   newestPageFacts,
   pagesToSave,
+  previewPosition,
   withEndRereadFailed,
+  withPreviewRead,
   projectChatCounts,
   projectChatSections,
   projectChatsQuery,
   projectKeyOf,
   projectMore,
+  projectReadFailed,
   projectsToPreview,
   projectWindow,
   readAfterShowMore,
+  readProjectPreviews,
   readProjectWindow,
   readShowMore,
   serialReads,
@@ -949,4 +958,218 @@ test("another menu hears of Show more's rows together with how far they were rea
     expect(expandedProjects(theirs)).toEqual(["default"]);
     expect(theirs.get("default")).toMatchObject({ read: 2, failed: recheck });
   }
+});
+
+const PROJECT_A = "aaaaaaaa-0000-4000-8000-000000000001";
+const PROJECT_B = "bbbbbbbb-0000-4000-8000-000000000002";
+
+/** A server's project reads, recorded; `together` answers the call for all projects. */
+function previewClient(together: () => Promise<Partial<SessionProjectChatsResponse>>) {
+  const calls: string[] = [];
+  return {
+    calls,
+    client: {
+      listProjectChats: async (
+        _workspaceId: string,
+        options: { channelIds: readonly string[]; limit?: number },
+      ) => {
+        calls.push(`together:${options.channelIds.length}:${options.limit}`);
+        return (await together()) as SessionProjectChatsResponse;
+      },
+      listSessionSummaryPage: async (
+        _workspaceId: string,
+        options: { channelId?: string | null; limit?: number },
+      ) => {
+        calls.push(`alone:${options.channelId}:${options.limit}`);
+        return {
+          sessions: [row(`alone-${options.channelId}`, { channelId: options.channelId ?? null })],
+          nextCursor: null,
+        };
+      },
+    },
+  };
+}
+
+test("projects' newest chats come in one call, Default's in its own", async () => {
+  const { client, calls } = previewClient(
+    async () =>
+      ({
+        available: true,
+        projects: [
+          {
+            channelId: PROJECT_A,
+            sessions: [row("a1", { channelId: PROJECT_A })],
+            nextCursor: "after-a1",
+          },
+        ],
+      }) as unknown as SessionProjectChatsResponse,
+  );
+  const [a, fallback, b] = await readProjectPreviews(client, "work", [
+    // The server answers in lower case, however the id was written.
+    PROJECT_A.toUpperCase(),
+    null,
+    PROJECT_B,
+  ]);
+  expect(calls.sort()).toEqual(["alone:null:4", "together:2:4"]);
+  expect(a?.sessions.map((session) => session.id)).toEqual(["a1"]);
+  expect(a?.nextCursor).toBe("after-a1");
+  expect(fallback?.sessions.map((session) => session.id)).toEqual(["alone-null"]);
+  // A project the answer leaves out counts as not read, never as empty.
+  expect(b).toBeNull();
+});
+
+test("a server without the one call reads each project alone; a failed call reads none", async () => {
+  const older = previewClient(async () => ({ available: false, projects: [] }));
+  const read = await readProjectPreviews(older.client, "work", [PROJECT_A, PROJECT_B]);
+  expect(older.calls).toEqual(["together:2:4", `alone:${PROJECT_A}:4`, `alone:${PROJECT_B}:4`]);
+  expect(read.map((each) => each?.sessions[0]?.id)).toEqual([
+    `alone-${PROJECT_A}`,
+    `alone-${PROJECT_B}`,
+  ]);
+  // Offline, one failure doesn't become one more request per project.
+  const failing = previewClient(async () => {
+    throw new Error("offline");
+  });
+  expect(await readProjectPreviews(failing.client, "work", [PROJECT_A, PROJECT_B])).toEqual([
+    null,
+    null,
+  ]);
+  expect(failing.calls).toEqual(["together:2:4"]);
+});
+
+test("one failed request leaves the other projects' chats, and its own offer Retry", async () => {
+  const ids = Array.from({ length: 45 }, (_, index) => `project-${index}`);
+  const signals: (AbortSignal | undefined)[] = [];
+  const { client } = previewClient(async () => ({ available: false, projects: [] }));
+  const { signal } = new AbortController();
+  const read = await readProjectPreviews(
+    {
+      ...client,
+      listProjectChats: async (_workspaceId, options) => {
+        signals.push(options.signal);
+        if (options.channelIds.includes("project-44")) throw new Error("offline");
+        return {
+          available: true,
+          projects: options.channelIds.map((channelId) => ({
+            channelId,
+            sessions: [],
+            nextCursor: null,
+          })),
+        };
+      },
+    },
+    "work",
+    ids,
+    signal,
+  );
+  expect(read.map((each) => each !== null)).toEqual(ids.map((_, index) => index < 40));
+  // Closing the menu ends every one of them.
+  expect(signals).toEqual([signal, signal]);
+
+  const unread = new Set(["project-44"]);
+  expect(projectReadFailed("project-44", undefined, unread)).toBe(true);
+  expect(projectReadFailed("project-0", undefined, unread)).toBe(false);
+  // Its own Show more says more than the preview did.
+  const page = { cursor: null, read: 29, loading: false, failed: false };
+  expect(projectReadFailed("project-44", page, unread)).toBe(false);
+  expect(projectReadFailed("project-0", { ...page, failed: true }, unread)).toBe(true);
+});
+
+test("a refresh that reads a project's chats settles a Retry that failed before it", () => {
+  const page = { cursor: undefined, read: 0, loading: false, failed: true };
+  const pages = new Map<string, ProjectPage>([
+    ["retried", page],
+    ["loading", { ...page, loading: true, failed: false }],
+    ["further", { ...page, cursor: "next", read: 29 }],
+  ]);
+  expect(projectReadFailed("retried", pages.get("retried"), new Set())).toBe(true);
+  const next = withPreviewRead(pages, "retried");
+  expect(projectReadFailed("retried", next.get("retried"), new Set())).toBe(false);
+  expect([...next.keys()]).toEqual(["loading", "further"]);
+  // Reads still loading, projects read further and unknown ones are left alone.
+  for (const key of ["loading", "further", "none"]) expect(withPreviewRead(pages, key)).toBe(pages);
+});
+
+test("many projects cost one request per forty, not one each", async () => {
+  for (const [count, requests] of [
+    [30, 1],
+    [60, 2],
+  ] as const) {
+    const urls: string[] = [];
+    const client = new OpenGeniClient({
+      baseUrl: "https://api.example.test",
+      apiKey: "og_test_key",
+      fetch: (async (input: Request | URL | string, init?: RequestInit) => {
+        const request = new Request(input, init);
+        urls.push(request.url);
+        const asked = (await request.text()) + decodeURIComponent(request.url);
+        const ids = [...new Set(asked.match(/cccccccc-0000-4000-8000-\d{12}/g) ?? [])];
+        return Response.json({
+          available: true,
+          projects: ids.map((channelId) => ({ channelId, sessions: [], nextCursor: null })),
+        });
+      }) as typeof fetch,
+    });
+    const ids = Array.from(
+      { length: count },
+      (_, index) => `cccccccc-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    );
+    const read = await readProjectPreviews(client, "00000000-0000-4000-8000-000000000001", ids);
+    expect(read.filter(Boolean)).toHaveLength(count);
+    expect(urls).toHaveLength(requests);
+  }
+});
+
+test("Show more goes on after the preview, and from the newest once its chats left the lists", async () => {
+  const chats = Array.from({ length: 40 }, (_, index) => `c${index + 1}`);
+  const asked: Array<[string | undefined, number | undefined]> = [];
+  const list = async (options: { cursor?: string; limit?: number }) => {
+    asked.push([options.cursor, options.limit]);
+    const from = options.cursor ? chats.indexOf(options.cursor) + 1 : 0;
+    const sessions = chats.slice(from, from + (options.limit ?? 0));
+    const last = from + sessions.length;
+    return {
+      sessions: sessions.map((id) => row(id, { channelId: "research" })),
+      nextCursor: last < chats.length ? chats[last - 1]! : null,
+    };
+  };
+  const preview = {
+    sessions: chats.slice(0, 4).map((id) => row(id, { channelId: "research" })),
+    nextCursor: "c4",
+  };
+  // One of them was pinned meanwhile: still listed, in Pinned.
+  let lists = {
+    pinned: [preview.sessions[1]!],
+    sessions: preview.sessions.filter((_, i) => i !== 1),
+  };
+  const position = () => previewPosition(preview, lists) ?? { cursor: undefined, read: 0 };
+  expect(position()).toEqual({ cursor: "c4", read: 4 });
+  let ids: string[] = [];
+  let read = 0;
+  const apply = (more: { sessions: { id: string }[]; read: number }) => {
+    ids = more.sessions.map((session) => session.id);
+    read = more.read;
+  };
+  await readShowMore(list, "research", 4, position(), position, apply);
+  expect(asked).toEqual([["c4", PROJECT_CHATS_STEP]]);
+  expect([ids, read]).toEqual([chats.slice(4, 29), 29]);
+  // Another menu's newer rows replaced these: going on from c4 would skip c1 to c4.
+  asked.length = 0;
+  await readShowMore(
+    async (options) => {
+      lists = { pinned: [], sessions: [] };
+      return list(options);
+    },
+    "research",
+    4,
+    position(),
+    position,
+    apply,
+  );
+  expect(asked).toEqual([
+    ["c4", PROJECT_CHATS_STEP],
+    [undefined, 4 + PROJECT_CHATS_STEP],
+  ]);
+  expect([ids, read]).toEqual([chats.slice(0, 29), 29]);
+  expect(previewPosition(undefined, lists)).toBeUndefined();
 });

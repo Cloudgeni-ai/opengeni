@@ -319,6 +319,41 @@ describe("parallel approvals of one pause", () => {
     expect(second.rows.every((row) => row.resultItem != null)).toBe(true);
   });
 
+  test("an attempt that no longer owns the turn runs no approved call", async () => {
+    const scope = await fixture();
+    await pause(scope, await claim(scope, { kind: "next" }));
+    const accepted = await acceptSessionApprovalDecision(client.db, {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      sessionId: scope.sessionId,
+      subjectId: scope.subjectId,
+      payload: { approvalId: "call-delete-a", decision: "approve" },
+      clientEventId: crypto.randomUUID(),
+    });
+    if (accepted.action !== "accepted") throw new Error(accepted.message);
+    const claimed = await claim(scope, { kind: "approval", triggerEventId: accepted.event.id });
+    const { agent, executed } = countingAgent();
+    const { settle, written } = settleFor(scope, claimed);
+    expect(
+      await settleOpenSuffixResumeIfNeeded({
+        modelToolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+        db: client.db,
+        agent,
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        sessionId: scope.sessionId,
+        turnId: claimed.turn.id,
+        executionGeneration: claimed.turn.executionGeneration,
+        attemptId: crypto.randomUUID(),
+        trigger: accepted.event,
+        humanInputResume: null,
+        settle,
+      }),
+    ).toEqual({ action: "cancelled" });
+    expect(executed).toEqual([]);
+    expect(written).toEqual([]);
+  });
+
   test("a decision recorded while the resume settles is never asked again", async () => {
     const scope = await fixture();
     await pause(scope, await claim(scope, { kind: "next" }));

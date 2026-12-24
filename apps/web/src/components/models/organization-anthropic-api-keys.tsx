@@ -16,6 +16,7 @@ import { FormDialog } from "@opengeni/react/ui/form-dialog";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 
 /* ----------------------------------------------------------------------------
    The API keys of the organization's Anthropic API connection. Its own key is
@@ -106,17 +107,7 @@ export function OrganizationAnthropicApiKeys({
         {query.error ? (
           <ErrorMessage
             title="Couldn't load the API keys."
-            action={
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void query.refresh()}
-                className="rounded-[10px] pointer-coarse:h-11"
-              >
-                Try again
-              </Button>
-            }
+            action={<RetryButton onRetry={() => query.refresh()} />}
           >
             {providerRefusalText(query.error)}
           </ErrorMessage>

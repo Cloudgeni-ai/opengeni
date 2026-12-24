@@ -701,6 +701,38 @@ describe("bounded DOCX importer", () => {
     await expect(importDocx(tooManyListLevels)).rejects.toMatchObject({ code: "invalid_package" });
   });
 
+  test("counts the levels of a list definition for every list that shares them", async () => {
+    const withLists = (count: number, text: string) =>
+      buildZip([
+        ["[Content_Types].xml", contentTypes(false)],
+        ["_rels/.rels", rootRelationships()],
+        [
+          "word/_rels/document.xml.rels",
+          relationships(
+            `<Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>`,
+          ),
+        ],
+        [
+          "word/document.xml",
+          xml(
+            `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>`,
+          ),
+        ],
+        [
+          "word/numbering.xml",
+          xml(
+            `<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="${text}"/></w:lvl></w:abstractNum>${Array.from({ length: count }, (_, index) => `<w:num w:numId="${index + 1}"><w:abstractNumId w:val="1"/></w:num>`).join("")}</w:numbering>`,
+          ),
+        ],
+      ]);
+    const limits = { maxProjectedNumberingCharacters: 4_000 };
+    expect((await importDocx(withLists(1, "x".repeat(1_000)), limits)).lists).toHaveLength(1);
+    expect((await importDocx(withLists(10, "%1."), limits)).lists).toHaveLength(10);
+    await expect(importDocx(withLists(4, "x".repeat(1_000)), limits)).rejects.toMatchObject({
+      code: "limit_exceeded",
+    });
+  });
+
   test("projects represented table geometry and rejects unrepresented formatting", async () => {
     const tableDocx = buildZip([
       ["[Content_Types].xml", contentTypes(false)],

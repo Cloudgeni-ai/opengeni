@@ -237,9 +237,14 @@ export type ClientConfig = {
   inferenceFeatures?: InferenceFeatureAvailability[] | undefined;
   /**
    * Present only when this deployment archives idle sessions: after `idleDays`
-   * without activity a session (unless kept live) becomes read-only.
+   * without activity a session (unless kept live) becomes read-only. That is
+   * the deployment's standard; a workspace's own `sessionArchiveIdleDays`
+   * setting replaces it, up to `maxIdleDays`. Older servers omit `maxIdleDays`
+   * and have no workspace setting.
    */
-  sessionArchive?: { enabled: true; idleDays: number } | undefined;
+  sessionArchive?:
+    | { enabled: true; idleDays: number; maxIdleDays?: number | undefined }
+    | undefined;
   /**
    * Present when the server records and enforces per-task usage limits.
    * `enabled: false` refuses new limits but still enforces and clears existing
