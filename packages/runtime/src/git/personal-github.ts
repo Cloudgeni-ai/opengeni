@@ -9,13 +9,17 @@ const PERSONAL_GITHUB_GATEWAY_PATH = "/v1/github/personal/gateway";
  * session's personal GitHub broker routes. Its pass (the broker token file)
  * is the only credential in the sandbox. Null without exactly one personal
  * GitHub broker binding. An unavailable one counts: without a pass gh stops
- * with the reason, and works again once renewal restores the pass.
+ * with the reason, and works again once renewal restores the pass. A
+ * repository its pass doesn't cover isn't part of it: gh stops there.
  */
 export function personalGitHubGatewayDescriptor(
   routes: RuntimeGitHttpBrokerRouteDescriptor[],
 ): { base: string; bindingHash: string; host: string; gitPath: string } | null {
   const github = routes.filter(
-    (route) => route.provider === "github" && route.brokerUri.includes(PERSONAL_GIT_BROKER_PATH),
+    (route) =>
+      !route.closed &&
+      route.provider === "github" &&
+      route.brokerUri.includes(PERSONAL_GIT_BROKER_PATH),
   );
   const hashes = new Set(github.map((route) => route.bindingHash));
   const route = github[0];

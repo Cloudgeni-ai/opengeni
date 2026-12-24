@@ -104,6 +104,13 @@ describe("scheduled-task MCP views", () => {
     );
   });
 
+  test("an automation that interrupts its chat reads as the choice an agent makes for it", () => {
+    expect(scheduledTaskMcpSummary(task({ overlapPolicy: "steer" })).overlapPolicy).toBe("steer");
+    const summary = scheduledTaskMcpSummary(task({ overlapPolicy: "steer", steersAnyTurn: true }));
+    expect(summary.overlapPolicy).toBe("interrupt");
+    expect(summary).not.toHaveProperty("steersAnyTurn");
+  });
+
   test("summaries replace prompts and metadata values with exact byte/count facts", () => {
     const secretMarker = `must-not-echo-${crypto.randomUUID()}`;
     const source = task({

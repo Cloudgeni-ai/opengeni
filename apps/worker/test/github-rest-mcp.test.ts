@@ -244,7 +244,10 @@ describe("buildGitHubRestMcpForTurn", () => {
       uri: "https://github.com/Cloudgeni-ai/opengeni-ops.git",
       githubRepositoryId: 73,
     };
-    const buildFor = (turn: Partial<SessionTurn> & { personalConnectionDelegations: unknown[] }) =>
+    const buildFor = (
+      turn: Partial<SessionTurn> & { personalConnectionDelegations: unknown[] },
+      resources: ResourceRef[] = [appOps, personalResource],
+    ) =>
       buildGitHubRestMcpForTurn({
         db: {} as Database,
         settings: testSettings({ githubRestMcpEnabled: true }),
@@ -253,7 +256,7 @@ describe("buildGitHubRestMcpForTurn", () => {
         sessionId: "00000000-0000-4000-8000-000000000003",
         attemptId: "00000000-0000-4000-8000-000000000004",
         turn: { id: "turn-1", ...turn } as unknown as SessionTurn,
-        resources: [appOps, personalResource],
+        resources,
         tools: [],
         resolveCredential: async () => ({
           status: "auth_needed",
@@ -302,32 +305,58 @@ describe("buildGitHubRestMcpForTurn", () => {
       }
     });
 
-    test("a malformed or ambiguous delegation still fails", async () => {
-      const delegation = {
-        serverId: "github:personal",
-        connectionId: "11111111-1111-4111-8111-111111111111",
-        originWorkspaceId: "00000000-0000-4000-8000-000000000005",
-        ownerSubjectId: "user-1",
-        providerDomain: "github.com",
-        kind: "oauth2",
-        connectionType: "github_personal",
-        userDelegation: { grantId: "grant-1" },
-        personalGitHubRepositorySelection: {
-          credentialBindingId: "22222222-2222-4222-8222-222222222222",
-          connectionAuthorityGeneration: 2,
-          selectionGeneration: 4,
-          repositories: [
-            {
-              repositoryId: "72",
-              fullName: "Cloudgeni-ai/opengeni",
-              canonicalUrl: "https://github.com/Cloudgeni-ai/opengeni",
-              ref: "main",
-              access: "write",
-              selectionGeneration: 4,
-            },
-          ],
-        },
+    const delegation = {
+      serverId: "github:personal",
+      connectionId: "11111111-1111-4111-8111-111111111111",
+      originWorkspaceId: "00000000-0000-4000-8000-000000000005",
+      ownerSubjectId: "user-1",
+      providerDomain: "github.com",
+      kind: "oauth2",
+      connectionType: "github_personal",
+      userDelegation: { grantId: "grant-1" },
+      personalGitHubRepositorySelection: {
+        credentialBindingId: "22222222-2222-4222-8222-222222222222",
+        connectionAuthorityGeneration: 2,
+        selectionGeneration: 4,
+        repositories: [
+          {
+            repositoryId: "72",
+            fullName: "Cloudgeni-ai/opengeni",
+            canonicalUrl: "https://github.com/Cloudgeni-ai/opengeni",
+            ref: "main",
+            access: "write",
+            selectionGeneration: 4,
+          },
+        ],
+      },
+    };
+    test("a repository the person's access doesn't cover loses only its own tools", async () => {
+      const uncovered: ResourceRef = {
+        ...personalResource,
+        uri: "https://github.com/octocat/other",
+        repositoryId: "90",
       };
+      const turn = { source: "user" as const, personalConnectionDelegations: [delegation] };
+      const built = await buildFor(turn, [appOps, uncovered, personalResource]);
+      const write = built.connectorBindings.find(
+        (binding) =>
+          binding.identity.serverId === GITHUB_REST_MCP_PERSONAL_SERVER_ID &&
+          binding.identity.toolName === "pull_request_create",
+      );
+      expect(write?.call("call", { repository: "Cloudgeni-ai/opengeni" })).toMatchObject({
+        connectionId: delegation.connectionId,
+      });
+      expect(() => write?.call("call", { repository: "octocat/other" })).toThrow(
+        "does not match an accepted resource",
+      );
+      expectOnlyAppTools(await buildFor(turn, [appOps, uncovered]));
+      // Covered under other terms is not missing access.
+      await expect(
+        buildFor(turn, [{ ...personalResource, uri: "https://github.com/octocat/renamed" }]),
+      ).rejects.toThrow(GitHubRestAuthorityError);
+    });
+
+    test("a malformed or ambiguous delegation still fails", async () => {
       // The complete delegation on its own builds the personal tools.
       const built = await buildFor({ source: "user", personalConnectionDelegations: [delegation] });
       expect(built.localMcpServers.map((entry) => entry.id)).toContain(

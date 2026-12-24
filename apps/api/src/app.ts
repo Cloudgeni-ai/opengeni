@@ -266,6 +266,7 @@ import {
   registerWorkspaceToolGatewayRoutes,
 } from "./routes/workspace-tool-gateway";
 import { registerWorkspaceRoutes } from "./routes/workspaces";
+import { API_INDEXING_WAIT, apiDocumentParserOptions } from "./document-reading";
 import { createApiSandboxClient, makeResumeBoxById } from "./sandbox/access";
 import { resolveSignedStateSecret } from "./signed-state-secret";
 
@@ -431,7 +432,7 @@ export function createAppComposition(
   let documentServices: DocumentServices | null = deps.documentServices ?? null;
 
   const getDocumentServices = () => {
-    documentServices ??= createDocumentServices(deps.settings);
+    documentServices ??= createDocumentServices(deps.settings, {}, apiDocumentParserOptions());
     return documentServices;
   };
 
@@ -490,6 +491,8 @@ export function createAppComposition(
         documentId,
         getDocumentServices(),
         { viewerSubjectId: authoritySubjectId },
+        crypto.randomUUID(),
+        { wait: API_INDEXING_WAIT, lastTry: true },
       );
       if (
         document.authorityKind !== authorityKind ||

@@ -222,8 +222,9 @@ suspended, or revoked from the organization: a goal continues, or a child
 reports. The turn keeps naming that person for history, billing and
 subscriptions, but they
 [hold nothing here any more](organization-tenancy.md#what-a-turn-may-do-for-its-person),
-so the API and its tools (files, Knowledge, schedules, other chats) refuse every
-call, shared things included; `goal_complete`, `goal_pause` and `wait_for_input`
+so the API and its tools (files, Knowledge, schedules, starting or using other
+chats) refuse every call, shared things included, and say that somebody with
+access must send a message in the chat to continue; `goal_complete`, `goal_pause` and `wait_for_input`
 still work. The rest of the turn goes on, and nothing in it holds the person's
 private things. The readers of private things keep this rule by themselves, also
 below the permission check:

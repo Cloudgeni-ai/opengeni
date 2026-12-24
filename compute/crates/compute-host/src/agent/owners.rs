@@ -455,11 +455,11 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 let waiting = AfterReading::Adopt(id, Box::new(config), owner, from_files, reply);
                 self.after_reading(waiting);
                 // Booked meanwhile, so disk relief frees it.
-                self.want_disk(id.0, Host::first_wake_disk(unclaimed, policy, true));
+                self.want_disk(id.0, Host::first_wake_disk(unclaimed, policy, true), false);
                 return;
             }
             Err(error) => {
-                let _ = reply.send(Err(error));
+                let _ = reply.send(Err(self.adopt_refused(error)));
                 return;
             }
         };
@@ -561,7 +561,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 return;
             }
             Err(refused) => {
-                self.prepared(id, ordinal, Err(refused), reply, None, None);
+                let refused = Err(self.adopt_refused(refused));
+                self.prepared(id, ordinal, refused, reply, None, None);
                 return;
             }
         }
