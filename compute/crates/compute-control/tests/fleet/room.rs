@@ -340,6 +340,101 @@ async fn a_wake_blocked_by_something_else_stays_unavailable() {
     );
 }
 
+/// A host that refuses to adopt for anything but room is no full fleet:
+/// told so, a turn would wait without end for room that is not missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_whose_only_host_is_broken_stays_unavailable() {
+    let (fleet, b, sandboxes) = no_room(1, Duration::from_secs(3)).await;
+    b.behave(|envelope| match envelope.request {
+        Request::Adopt { .. } => Act::Reply(Reply::Error {
+            message: "the disk store does not answer".into(),
+            code: ErrorCode::Unavailable,
+        }),
+        _ => Act::Ordinary,
+    });
+    assert_eq!(
+        wake_codes(&fleet, &sandboxes[0], 1).await,
+        vec![refused_as("unavailable")]
+    );
+    assert!(adopts(&b.ops()) > 0, "{:?}", b.ops());
+}
+
+/// A wake that found room, but whose host adopts it only after the
+/// deadline, no longer waits for room: asked again at once, it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_adopted_past_its_deadline_stays_unavailable() {
+    let (fleet, b, sandboxes) = no_room(1, Duration::from_secs(4)).await;
+    let woken = wake_codes(&fleet, &sandboxes[0], 2);
+    let room = async {
+        // Long enough to be refused as full and wait.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(adopts(&b.ops()), 1, "{:?}", b.ops());
+        b.behave(|envelope| match envelope.request {
+            Request::Adopt { .. } => Act::After(Duration::from_secs(5)),
+            _ => Act::Ordinary,
+        });
+        b.set_capacity(Capacity {
+            sandboxes: 1,
+            ..roomy()
+        });
+    };
+    let (codes, ()) = tokio::join!(woken, room);
+    assert_eq!(codes, vec![refused_as("unavailable"); 2]);
+    let path = format!("/v1/sandboxes/{}/wake", sandboxes[0]);
+    let (status, body) = fleet.post(&path, json!({})).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// The same for one whose full owner hands it off only after the deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_handed_off_past_its_deadline_stays_unavailable() {
+    let fleet = Fleet::start_with(None, |settings| {
+        settings.wake_within = Duration::from_secs(3);
+    })
+    .await;
+    let a = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    let _b = fleet.host("host-b.example").await;
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => Act::After(Duration::from_secs(4)),
+        _ => refuse_wakes(envelope),
+    });
+    assert_eq!(
+        wake_codes(&fleet, &sandbox, 1).await,
+        vec![refused_as("unavailable")]
+    );
+    let (status, body) = fleet
+        .post(&format!("/v1/sandboxes/{sandbox}/wake"), json!({}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["host"], "host-b.example", "{body}");
+}
+
+/// While another host has room, a full owner that fails to hand the
+/// sandbox off is what blocks the wake, not room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_its_full_owner_fails_to_hand_off_stays_unavailable() {
+    let fleet = Fleet::start_with(None, |settings| {
+        settings.wake_within = Duration::from_secs(4);
+    })
+    .await;
+    let a = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    let _b = fleet.host("host-b.example").await;
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => Act::Reply(Reply::Error {
+            message: "the disk store does not answer".into(),
+            code: ErrorCode::Unavailable,
+        }),
+        _ => refuse_wakes(envelope),
+    });
+    assert_eq!(
+        wake_codes(&fleet, &sandbox, 1).await,
+        vec![refused_as("unavailable")]
+    );
+    assert!(a.ops().contains(&"hand_off"), "{:?}", a.ops());
+}
+
 /// "No capacity" from a create means it made nothing. One whose sandbox
 /// exists but finds no room to run stays `unavailable`: a repeated create
 /// waking what the first made, and a create that cannot give its init.

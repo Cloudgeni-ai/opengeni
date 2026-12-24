@@ -284,7 +284,7 @@ impl<S: Store> Service<S> {
         if let Some(to) = to {
             let row = self.get(team, id).await?;
             if row.ownership.owner.is_none()
-                && let Err(failed) = self.adopt(row, Some(to), HashSet::new()).await
+                && let Err(failed) = self.adopt(row, Some(to), HashSet::new(), &mut None).await
             {
                 self.undo_failed_adopt(team, id, to).await;
                 return Err(failed);

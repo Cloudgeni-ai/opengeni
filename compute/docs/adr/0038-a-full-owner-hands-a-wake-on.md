@@ -42,7 +42,10 @@ each time.
   all have room.
 - **A wake that ends still waiting for room answers `no_capacity`.** At
   its deadline a wake answers by what it last waited on: `no_capacity` when
-  only room was missing, `unavailable` (saying on what) otherwise. It used
+  only room was missing, `unavailable` (saying on what) otherwise. A host
+  that refuses the sandbox for another reason, a full owner that fails to
+  hand it off while another host has room, and a hand-off or adopt that
+  ends past the deadline are not missing room. It used
   to answer `unavailable` for both, which a caller asks again at once, so a
   full fleet was asked several more times for each wake and the wait read
   as a fault. A create that already made its sandbox still answers
