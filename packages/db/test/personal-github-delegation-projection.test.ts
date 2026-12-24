@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import type { McpPersonalConnectionDelegation, ResourceRef } from "@opengeni/contracts";
 import {
-  droppedPersonalGitHubOwner,
   lacksPersonalGitHubForResources,
+  narrowedPersonalGitHubOwner,
   ownPersonalGitHubDelegation,
   projectPersonalGitHubDelegationsOntoResources,
+  withOwnPersonalGitHubDelegation,
 } from "../src/personal-github-delegation-projection";
 
 const BINDING = "bbc6992f-3363-4bc3-87a5-2d2daa074318";
@@ -54,6 +55,17 @@ const held = {
   selectionGeneration: 3,
 };
 
+const second = {
+  ...held,
+  repositoryId: "2",
+  fullName: "Cloudgeni-ai/cloudgeni",
+  canonicalUrl: "https://github.com/Cloudgeni-ai/cloudgeni",
+  ref: "main",
+};
+
+const names = (entry: McpPersonalConnectionDelegation | null | undefined) =>
+  entry?.personalGitHubRepositorySelection?.repositories.map((r) => r.fullName);
+
 test("a steer from a session with other repositories fits the receiver's (the a4ff9ccc failure)", () => {
   // The sender's accepted list names its own repositories; the receiver works
   // on opengeni@main. All my repositories (write) covers it.
@@ -61,6 +73,7 @@ test("a steer from a session with other repositories fits the receiver's (the a4
   const [projected] = projectPersonalGitHubDelegationsOntoResources(
     [sender],
     [repository("opengeni", "1", "write")],
+    false,
   );
   expect(projected?.personalGitHubRepositorySelection?.repositories).toEqual([
     { ...held, ref: "main" },
@@ -71,6 +84,7 @@ test("a repository the sender held keeps its accepted entry, with the receiver's
   const [projected] = projectPersonalGitHubDelegationsOntoResources(
     [delegation({ repositories: [held] })],
     [repository("opengeni", "1", "read", "main")],
+    false,
   );
   expect(projected?.personalGitHubRepositorySelection?.repositories).toEqual([
     { ...held, ref: "main", access: "read" },
@@ -84,6 +98,7 @@ test("never beyond the sender's authority: the turn runs without Your GitHub ins
     projectPersonalGitHubDelegationsOntoResources(
       [delegation({ repositories: [readOnly] })],
       [repository("opengeni", "1", "write")],
+      false,
     ),
   ).toEqual([]);
   // A repository the sender never held.
@@ -91,6 +106,7 @@ test("never beyond the sender's authority: the turn runs without Your GitHub ins
     projectPersonalGitHubDelegationsOntoResources(
       [delegation({ repositories: [held] })],
       [repository("cloudgeni", "2", "read")],
+      false,
     ),
   ).toEqual([]);
   // All my repositories at read never grants write.
@@ -98,6 +114,7 @@ test("never beyond the sender's authority: the turn runs without Your GitHub ins
     projectPersonalGitHubDelegationsOntoResources(
       [delegation({ allRepositoriesAccess: "read" })],
       [repository("cloudgeni", "2", "write")],
+      false,
     ),
   ).toEqual([]);
 });
@@ -111,6 +128,7 @@ test("a clone URL ending in .git fits with the worker's canonical name", () => {
         uri: "https://github.com/Cloudgeni-ai/opengeni.git",
       },
     ],
+    false,
   );
   expect(projected?.personalGitHubRepositorySelection?.repositories[0]?.fullName).toBe(
     "Cloudgeni-ai/opengeni",
@@ -120,10 +138,11 @@ test("a clone URL ending in .git fits with the worker's canonical name", () => {
 test("a dropped sender delegation falls back to the chat's own Your GitHub for the same person", () => {
   const sender = [delegation({ repositories: [held] })];
   const resources = [repository("opengeni", "1", "write"), repository("cloudgeni", "2", "write")];
-  const fitted = projectPersonalGitHubDelegationsOntoResources(sender, resources);
+  const fitted = projectPersonalGitHubDelegationsOntoResources(sender, resources, false);
   expect(fitted).toEqual([]);
-  expect(droppedPersonalGitHubOwner(sender, fitted)).toBe("user:bendik");
-  expect(droppedPersonalGitHubOwner(sender, sender)).toBeNull();
+  expect(narrowedPersonalGitHubOwner(sender, fitted, resources)).toBe("user:bendik");
+  const whole = [delegation({ repositories: [held, second] })];
+  expect(narrowedPersonalGitHubOwner(whole, whole, resources)).toBeNull();
 
   const own = delegation({ allRepositoriesAccess: "write" });
   const other = { ...own, ownerSubjectId: "user:other" } as McpPersonalConnectionDelegation;
@@ -132,12 +151,13 @@ test("a dropped sender delegation falls back to the chat's own Your GitHub for t
     [[other], [delegation({ repositories: [held] })], [own]],
     "user:bendik",
     resources,
+    false,
   );
   expect(restored?.personalGitHubRepositorySelection?.repositories.map((r) => r.fullName)).toEqual([
     "Cloudgeni-ai/opengeni",
     "Cloudgeni-ai/cloudgeni",
   ]);
-  expect(ownPersonalGitHubDelegation([[other]], "user:bendik", resources)).toBeNull();
+  expect(ownPersonalGitHubDelegation([[other]], "user:bendik", resources, false)).toBeNull();
 });
 
 test("a sender without Your GitHub still needs the chat's own for personal repositories", () => {
@@ -151,13 +171,59 @@ test("a sender without Your GitHub still needs the chat's own for personal repos
 
 test("other delegations pass through; no personal repositories keeps only All my repositories", () => {
   const social = { ...delegation({}), connectionType: "social" } as McpPersonalConnectionDelegation;
-  expect(projectPersonalGitHubDelegationsOntoResources([social], [])).toEqual([social]);
+  expect(projectPersonalGitHubDelegationsOntoResources([social], [], false)).toEqual([social]);
   expect(
-    projectPersonalGitHubDelegationsOntoResources([delegation({ repositories: [held] })], []),
+    projectPersonalGitHubDelegationsOntoResources(
+      [delegation({ repositories: [held] })],
+      [],
+      false,
+    ),
   ).toEqual([]);
   const all = delegation({ allRepositoriesAccess: "read", repositories: [held] });
   expect(
-    projectPersonalGitHubDelegationsOntoResources([all], [])[0]?.personalGitHubRepositorySelection
-      ?.repositories,
+    projectPersonalGitHubDelegationsOntoResources([all], [], false)[0]
+      ?.personalGitHubRepositorySelection?.repositories,
   ).toEqual([]);
+});
+
+test("partial access keeps the repositories the sender covers and leaves out the others", () => {
+  const resources = [repository("opengeni", "1", "write"), repository("cloudgeni", "2", "write")];
+  const partly = (selection: Parameters<typeof delegation>[0]) =>
+    projectPersonalGitHubDelegationsOntoResources([delegation(selection)], resources, true).map(
+      names,
+    );
+  expect(partly({ repositories: [held] })).toEqual([["Cloudgeni-ai/opengeni"]]);
+  // Reading one of them never becomes writing it.
+  expect(partly({ repositories: [held, { ...second, access: "read" }] })).toEqual([
+    ["Cloudgeni-ai/opengeni"],
+  ]);
+  expect(partly({ repositories: [held], allRepositoriesAccess: "read" })).toEqual([
+    ["Cloudgeni-ai/opengeni"],
+  ]);
+  // None covered: no Your GitHub, and another account's binding covers nothing.
+  expect(partly({ repositories: [{ ...held, repositoryId: "3" }] })).toEqual([]);
+  expect(partly({ repositories: [], allRepositoriesAccess: "read" })).toEqual([]);
+  expect(
+    partly({ repositories: [held, second], credentialBindingId: crypto.randomUUID() }),
+  ).toEqual([]);
+});
+
+test("partial access prefers what covers the most of the chat's repositories", () => {
+  const resources = [repository("opengeni", "1", "write"), repository("cloudgeni", "2", "write")];
+  const sender = [delegation({ repositories: [held] })];
+  const fitted = projectPersonalGitHubDelegationsOntoResources(sender, resources, true);
+  expect(narrowedPersonalGitHubOwner(sender, fitted, resources)).toBe("user:bendik");
+
+  const all = [delegation({ repositories: [held, second] })];
+  const own = ownPersonalGitHubDelegation([sender, all], "user:bendik", resources, true);
+  expect(names(own)).toEqual(["Cloudgeni-ai/opengeni", "Cloudgeni-ai/cloudgeni"]);
+  expect(withOwnPersonalGitHubDelegation(fitted, own)).toEqual([own!]);
+
+  // Nothing better: the newest partial one, and the sender's stays.
+  const onlySecond = [delegation({ repositories: [second] })];
+  const partial = ownPersonalGitHubDelegation([onlySecond, sender], "user:bendik", resources, true);
+  expect(names(partial)).toEqual(["Cloudgeni-ai/cloudgeni"]);
+  expect(withOwnPersonalGitHubDelegation(fitted, partial)).toEqual(fitted);
+  expect(withOwnPersonalGitHubDelegation(fitted, null)).toEqual(fitted);
+  expect(ownPersonalGitHubDelegation([all], "user:other", resources, true)).toBeNull();
 });

@@ -165,6 +165,106 @@ describe("sandbox git credentials", () => {
     await expect(mint(new Error("database is down"))).rejects.toThrow("database is down");
   });
 
+  test("a repository the person's access doesn't cover is closed while the others are minted", async () => {
+    const personal = (name: string, repositoryId: string) => ({
+      kind: "repository" as const,
+      uri: `https://github.com/octocat/${name}`,
+      ref: "main",
+      provider: "github" as const,
+      connectionType: "github_personal" as const,
+      credentialBindingId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      repositoryId,
+      access: "write" as const,
+    });
+    const covered = personal("covered", "101");
+    const uncovered = personal("uncovered", "102");
+    const minterFor = (accepted: string[]) => {
+      const requests: string[][] = [];
+      return {
+        requests,
+        personalGitHubCredentials: async (input: GitCredentialsRequest) => {
+          const uris = input.repositoryRefs!.map((ref) => ref.uri);
+          requests.push(uris);
+          const refused = uris.filter((uri) => !accepted.includes(uri));
+          if (refused.length > 0) {
+            throw new PersonalGitHubUnavailableError(
+              "personal GitHub Git request exceeds the accepted repository authority",
+              refused,
+            );
+          }
+          return {
+            token: "person-pass",
+            workspaceId: input.workspaceId,
+            credentialBindingId: input.credentialBindingId,
+            provider: "github" as const,
+            providerHost: "github.com",
+            transport: {
+              kind: "http_broker" as const,
+              repositories: uris.map((repositoryUri) => ({
+                repositoryUri,
+                brokerUri: `https://app.opengeni.ai/v1/git/personal/${repositoryUri.split("/").at(-1)}`,
+              })),
+            },
+          };
+        },
+      };
+    };
+    const options = {
+      scope,
+      authority,
+      gitCredentials: async () => {
+        throw new Error("the host must not be asked for the person's repository");
+      },
+    };
+    const personalGitHubUnavailable = {
+      brokerOrigin: "https://app.opengeni.ai",
+      setupUrl: "https://app.opengeni.ai/settings",
+    };
+
+    const minter = minterFor([covered.uri]);
+    const minted = await mintRunGitCredentials(provisionedSettings(), [uncovered, covered], {
+      ...options,
+      personalGitHubUnavailable,
+      personalGitHubCredentials: minter.personalGitHubCredentials,
+    });
+    expect(minter.requests).toEqual([[uncovered.uri, covered.uri], [covered.uri]]);
+    expect(minted?.bindings).toHaveLength(1);
+    const binding = minted!.bindings[0]!;
+    expect(binding.token).toBe("person-pass");
+    expect(binding.unavailable).toBeUndefined();
+    expect(binding.closed?.repositoryUris).toEqual([uncovered.uri]);
+    expect(binding.closed?.message).toContain("does not fall back to another GitHub identity");
+    expect(binding.transport?.repositories).toEqual([
+      {
+        repositoryUri: covered.uri,
+        brokerUri: "https://app.opengeni.ai/v1/git/personal/covered",
+      },
+      {
+        repositoryUri: uncovered.uri,
+        brokerUri: expect.stringContaining("/v1/git/personal/opengeni-your-github-unavailable"),
+      },
+    ]);
+
+    // None covered: the whole binding is unavailable, as before.
+    const none = await mintRunGitCredentials(provisionedSettings(), [uncovered], {
+      ...options,
+      personalGitHubUnavailable,
+      personalGitHubCredentials: minterFor([]).personalGitHubCredentials,
+    });
+    expect(none?.bindings).toEqual([
+      expect.objectContaining({ token: "", unavailable: expect.any(String) }),
+    ]);
+    expect(none?.bindings[0]?.closed).toBeUndefined();
+
+    // A run that can't show the reason is still refused as a whole.
+    await expect(
+      mintRunGitCredentials(provisionedSettings(), [uncovered, covered], {
+        ...options,
+        personalGitHubCredentials: minterFor([covered.uri]).personalGitHubCredentials,
+      }),
+    ).rejects.toThrow("exceeds the accepted repository authority");
+  });
+
   test("mixes personal and App repositories with one commit identity per binding", async () => {
     const personal = {
       kind: "repository" as const,
@@ -806,6 +906,35 @@ describe("sandbox git credentials", () => {
           ],
         },
       }),
+    ).toThrow("changed Git HTTP broker routes");
+
+    // A repository closed at the start or since doesn't count as a changed
+    // route; an open one that changes still does.
+    const route = (name: string, broker: string) => ({
+      repositoryUri: `https://github.com/octocat/${name}`,
+      brokerUri: `https://broker.example.test/git/${broker}`,
+    });
+    const binding = (
+      repositories: ReturnType<typeof route>[],
+      closed: ReturnType<typeof route>[],
+    ) => ({
+      credentialBindingId: "person",
+      provider: "github" as const,
+      token: "one",
+      transport: { kind: "http_broker" as const, repositories: [...repositories, ...closed] },
+      ...(closed.length > 0
+        ? { closed: { repositoryUris: closed.map((entry) => entry.repositoryUri), message: "no" } }
+        : {}),
+    });
+    const open = binding([route("one", "1"), route("two", "2")], []);
+    const twoClosed = binding([route("one", "1")], [route("two", "closed")]);
+    expect(() => assertGitCredentialRenewalTransportUnchanged(open, twoClosed)).not.toThrow();
+    expect(() => assertGitCredentialRenewalTransportUnchanged(twoClosed, open)).not.toThrow();
+    expect(() =>
+      assertGitCredentialRenewalTransportUnchanged(
+        twoClosed,
+        binding([route("one", "other"), route("two", "2")], []),
+      ),
     ).toThrow("changed Git HTTP broker routes");
   });
 

@@ -34,10 +34,11 @@ import {
   parseConnectionAccountIntent,
 } from "../../mcp-account-bindings";
 import {
-  droppedPersonalGitHubOwner,
   lacksPersonalGitHubForResources,
+  narrowedPersonalGitHubOwner,
   ownPersonalGitHubDelegation,
   projectPersonalGitHubDelegationsOntoResources,
+  withOwnPersonalGitHubDelegation,
 } from "../../personal-github-delegation-projection";
 import { scheduledTaskRunCausalHumanInTransaction } from "../../scheduled-tasks/runs";
 import { serializeEffectiveSessionControl } from "../../session-control/discovery-control";
@@ -614,7 +615,8 @@ async function loadOwnGitHubDelegation({
   sessionId,
   receiverContext,
   internalPersonalConnectionDelegations,
-  droppedGitHubOwner,
+  narrowedGitHubOwner,
+  partialGitHubAccess,
   scheduledTaskRunId,
   initiatingHumanSubjectId,
 }: {
@@ -624,18 +626,19 @@ async function loadOwnGitHubDelegation({
   sessionId: string;
   receiverContext: DeliveredInput["receiverContext"];
   internalPersonalConnectionDelegations: McpPersonalConnectionDelegation[];
-  droppedGitHubOwner: string | null;
+  narrowedGitHubOwner: string | null;
+  partialGitHubAccess: boolean;
   scheduledTaskRunId: string | null;
   initiatingHumanSubjectId: string | null;
 }) {
-  // A sender's Your GitHub that didn't fit, or a sender without one,
-  // would leave this chat's personal repositories without Git access:
-  // keep what the same person gave this chat in their latest message.
+  // A sender's Your GitHub that doesn't cover every repository, or a sender
+  // without one, would leave this chat's personal repositories without Git
+  // access: keep what the same person gave this chat in their latest message.
   // Scheduled runs keep exactly what their schedule admitted.
   const ownGitHubSubjectId =
     receiverContext || scheduledTaskRunId
       ? null
-      : (droppedGitHubOwner ??
+      : (narrowedGitHubOwner ??
         (lacksPersonalGitHubForResources(internalPersonalConnectionDelegations, session.resources)
           ? initiatingHumanSubjectId
           : null));
@@ -646,9 +649,16 @@ async function loadOwnGitHubDelegation({
       sessionId,
       subjectId: ownGitHubSubjectId,
     });
-    const own = ownPersonalGitHubDelegation(history, ownGitHubSubjectId, session.resources);
-    if (own)
-      internalPersonalConnectionDelegations = [...internalPersonalConnectionDelegations, own];
+    const own = ownPersonalGitHubDelegation(
+      history,
+      ownGitHubSubjectId,
+      session.resources,
+      partialGitHubAccess,
+    );
+    internalPersonalConnectionDelegations = withOwnPersonalGitHubDelegation(
+      internalPersonalConnectionDelegations,
+      own,
+    );
   }
   return { internalPersonalConnectionDelegations };
 }
@@ -1118,6 +1128,7 @@ export async function claimMachineInputTurn(
       `session_system_updates:${workspaceId}:${sessionId}:${authorityUpdate.id}`,
     ),
   );
+  const partialGitHubAccess = input.personalGitHubPartialAccess === true;
   // The receiving context's own authority already fits this session;
   // a sender's (an agent message or steer) is fitted to its repositories.
   let internalPersonalConnectionDelegations = receiverContext
@@ -1125,12 +1136,14 @@ export async function claimMachineInputTurn(
     : projectPersonalGitHubDelegationsOntoResources(
         frozenPersonalConnectionDelegations,
         session.resources,
+        partialGitHubAccess,
       );
-  const droppedGitHubOwner = receiverContext
+  const narrowedGitHubOwner = receiverContext
     ? null
-    : droppedPersonalGitHubOwner(
+    : narrowedPersonalGitHubOwner(
         frozenPersonalConnectionDelegations,
         internalPersonalConnectionDelegations,
+        session.resources,
       );
   const internalXaiAuthority = receiverContext
     ? subscriptionExecutionAuthorityFromTurn(receiverContext, "xai")
@@ -1212,7 +1225,8 @@ export async function claimMachineInputTurn(
     sessionId,
     receiverContext,
     internalPersonalConnectionDelegations,
-    droppedGitHubOwner,
+    narrowedGitHubOwner,
+    partialGitHubAccess,
     scheduledTaskRunId,
     initiatingHumanSubjectId,
   });

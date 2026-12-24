@@ -16,6 +16,7 @@ import {
   repositoryCloneCommand,
   runRepositoryCloneHook,
 } from "../src/index";
+import { closedGitCredentialBindingHash } from "../src/git/credential-bindings";
 import { ghNamedRepositoryCommandLines } from "../src/git/gh-named-repository";
 import { hostShellSession } from "./isolated-git-home-fixture";
 
@@ -325,6 +326,118 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
       });
     }
   }, 60_000);
+
+  test("one account that covers one of two repositories: only the other one stops", async () => {
+    const second = {
+      ...personal,
+      uri: "https://github.com/octocat/second",
+      mountPath: "repos/octocat/second",
+      repositoryId: "102",
+    };
+    const secondRoute = `https://broker.example.test/v1/git/personal/${"b".repeat(43)}`;
+    const reason = `${REASON} It's $(touch pwned) \`x\``;
+    const binding = (brokerUri: string, closed: boolean) => ({
+      ...personalBinding,
+      identity: { name: "Octo Person", email: "person@example.test" },
+      transport: {
+        kind: "http_broker" as const,
+        repositories: [
+          { repositoryUri: PERSONAL_REMOTE, brokerUri: LIVE_ROUTE },
+          { repositoryUri: second.uri, brokerUri },
+        ],
+      },
+      ...(closed ? { closed: { repositoryUris: [second.uri], message: reason } } : {}),
+    });
+    await withBox(async (box) => {
+      const folder = join(box.workspace, "repos/octocat/private");
+      const secondFolder = join(box.workspace, "repos/octocat/second");
+      const appFolder = join(box.workspace, "repos/acme/app");
+      const create = async (path: string, remote: string) =>
+        await box.exec({
+          cmd: `git init -q '${path}' && git -C '${path}' remote add origin ${remote} && git -C '${path}' -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m first`,
+        });
+      await create(folder, PERSONAL_REMOTE);
+      const setup = async (resources: unknown[], bindings: unknown[]) => {
+        const notices: string[] = [];
+        await runRepositoryCloneHook(
+          box.session,
+          resources as never,
+          {
+            environment: {},
+            gitCredentialBindings: bindings,
+            onSetupNotice: (notice: string) => void notices.push(notice),
+          } as never,
+        );
+        return notices;
+      };
+      const all = [personal, second, app];
+      const run = async (cwd: string, cmd: string) =>
+        await box.exec({ cmd: `cd '${cwd}' && ${cmd}` });
+
+      // Twice, as in two turns.
+      for (let turn = 0; turn < 2; turn += 1) {
+        expect(await setup(all, [binding(CLOSED_ROUTE, true), appBinding])).toEqual([
+          `Not cloned or updated in this turn: /workspace/repos/octocat/second. ${reason}`,
+        ]);
+        expect(existsSync(secondFolder)).toBe(false);
+        expect(readFileSync(box.tokenFile, "utf8")).toBe("person-pass");
+        expect((await box.fill(LIVE_ROUTE)).stdout).toContain("password=person-pass");
+        const denied = await box.fill(CLOSED_ROUTE);
+        expect(denied.exitCode).not.toBe(0);
+        expect(denied.stdout).not.toMatch(/^password=./mu);
+        expect(denied.stderr).toContain(reason);
+      }
+      expect(existsSync(join(box.workspace, "pwned"))).toBe(false);
+
+      // A clone from an earlier turn, or made by hand.
+      await create(secondFolder, second.uri);
+      await box.exec({ cmd: `git -C '${appFolder}' remote set-url origin ${APP_REMOTE}` });
+      expect((await run(folder, "gh pr list")).stdout).toBe("GH=opengeni-gateway\n");
+      expect((await run(appFolder, "gh pr list -R octocat/private")).stdout).toBe(
+        "GH=opengeni-gateway\n",
+      );
+      for (const [cwd, cmd] of [
+        [secondFolder, "gh pr list"],
+        [appFolder, "gh pr list -R octocat/second"],
+        [folder, "gh pr list -R octocat/second"],
+      ] as const) {
+        const stopped = await run(cwd, cmd);
+        expect([cmd, stopped.exitCode === 0, stopped.stdout]).toEqual([cmd, false, ""]);
+        expect(stopped.stderr).toContain(reason);
+      }
+      expect((await run(secondFolder, "gh pr list -R acme/app")).stdout).toBe("GH=app-token\n");
+
+      // The next turn has access to it.
+      expect(await setup(all, [binding(secondRoute, false), appBinding])).toEqual([]);
+      expect((await box.fill(secondRoute)).stdout).toContain("password=person-pass");
+      const allowed = await run(secondFolder, "gh pr list");
+      expect(allowed.stdout).toBe("GH=opengeni-gateway\n");
+      const identity = await run(secondFolder, "git config user.name");
+      expect(identity.stdout).toBe("Octo Person\n");
+
+      // And the one after that loses it again: its commits keep their author.
+      await setup(all, [binding(CLOSED_ROUTE, true), appBinding]);
+      expect((await run(secondFolder, "gh pr list")).stderr).toContain(reason);
+      expect((await run(secondFolder, "git config user.name")).stdout).toBe("Octo Person\n");
+      expect(
+        readFileSync(
+          join(
+            box.credentials,
+            `${closedGitCredentialBindingHash(PERSONAL_BINDING)}-token-missing`,
+          ),
+          "utf8",
+        ),
+      ).toBe(`${reason}\n`);
+
+      // The person's account is the only credential of the chat.
+      await setup(
+        [personal, second],
+        [{ ...binding(CLOSED_ROUTE, true), providerBindingCount: 1 }],
+      );
+      expect((await run(secondFolder, "gh pr list")).stderr).toContain(reason);
+      expect((await run(folder, "gh pr list")).stdout).toBe("GH=opengeni-gateway\n");
+    });
+  }, 120_000);
 
   test("two accounts: only the unavailable one stops", async () => {
     const otherRoute = `https://broker.example.test/v1/git/personal/${"b".repeat(43)}`;

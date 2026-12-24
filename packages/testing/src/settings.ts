@@ -600,6 +600,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     githubRestMcpEnabled: false,
     githubPersonalOauthEnabled: false,
     githubPersonalAllRepositoriesEnabled: false,
+    githubPersonalPartialAccessEnabled: false,
     githubPersonalOauthClientId: undefined,
     githubPersonalOauthClientSecret: undefined,
     githubPersonalOauthScopes: "repo workflow",

@@ -1139,9 +1139,12 @@ artifacts pass through `OPENGENI_GITHUB_PERSONAL_OAUTH_ENABLED`,
 `OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID`,
 `OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET`, and (when set)
 `OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES` (default `repo workflow`; only `repo`
-and `workflow` are allowed) and
+and `workflow` are allowed),
 `OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED`, which offers "All my
-repositories" once every API and worker runs a release that supports it;
+repositories", and `OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED`, which
+lets a turn use Your GitHub when the person's access covers only some of the
+chat's repositories. Turn on each of the last two only once every API and
+worker runs a release that supports it;
 enabling the feature also
 requires integrations state signing and environment encryption. See
 [`personal-github.md`](personal-github.md) for the authority and rollout

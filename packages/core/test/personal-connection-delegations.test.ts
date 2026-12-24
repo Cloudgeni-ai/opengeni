@@ -28,6 +28,7 @@ import {
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
 import {
+  PersonalGitHubAccountUnavailableError,
   freezePersonalConnectionDelegations,
   listOwnConnectionAccountsForGrant,
   personalConnectionDelegationSourceForGrant,
@@ -1136,6 +1137,63 @@ describe("personal MCP connection delegation", () => {
         "Your GitHub access doesn't cover every personal repository here",
       );
 
+      // A chat that already has repositories the person can't use: only the
+      // covered ones are frozen, once the deployment allows it.
+      const freezeAttached = async (
+        resources: (typeof resource | typeof unlisted)[],
+        partialAccess: boolean,
+        unusablePersonalRepositories: "reject" | "omit" = "omit",
+      ) =>
+        (
+          await freezePersonalConnectionDelegations({
+            db: client.db,
+            workspaceId: target!.id,
+            settings: {
+              mcpServers: [],
+              githubPersonalOauthEnabled: true,
+              githubPersonalAllRepositoriesEnabled: true,
+              githubPersonalPartialAccessEnabled: partialAccess,
+            },
+            tools: [],
+            resources,
+            source: { kind: "subject" as const, subjectId, accountId: originGrant.accountId },
+            authoritySelections: [],
+            unusablePersonalRepositories,
+          })
+        ).map((delegation) => ({
+          connectionId: delegation.connectionId,
+          repositories: delegation.personalGitHubRepositorySelection?.repositories.map((entry) => [
+            entry.canonicalUrl,
+            entry.access,
+          ]),
+        }));
+      const onlySaved = [
+        { connectionId: connection.id, repositories: [[repository.canonicalUrl, "write"]] },
+      ];
+      expect(await freezeAttached([unlisted, resource], true)).toEqual(onlySaved);
+      expect(await freezeAttached([resource], true)).toEqual(onlySaved);
+      expect(await freezeAttached([unlisted], true)).toEqual([]);
+      expect(await freezeAttached([unlisted, resource], false)).toEqual([]);
+      await expect(freezeAttached([unlisted, resource], true, "reject")).rejects.toThrow(
+        "Your GitHub access doesn't cover every personal repository here",
+      );
+      // Reading everything doesn't cover a repository the chat writes to.
+      await replacePersonalGitHubRepositorySelections(client.db, {
+        accountId: originGrant.accountId,
+        originWorkspaceId: originGrant.workspaceId,
+        subjectId,
+        connectionId: connection.id,
+        expectedConnectionAuthorityGeneration: initialSelection.connectionAuthorityGeneration,
+        expectedSelectionGeneration: allOff.selectionGeneration,
+        idempotencyKey: crypto.randomUUID(),
+        repositories: [repository],
+        allRepositoriesAccess: "read",
+      });
+      expect(await freezeAttached([unlisted, resource], true)).toEqual([
+        { connectionId: connection.id, repositories: [[unlisted.uri, "read"]] },
+      ]);
+      expect(await freezeAttached([resource], true)).toEqual([]);
+
       await sql`
         delete from workspace_memberships
         where workspace_id = ${target!.id} and subject_id = ${subjectId}
@@ -1260,6 +1318,34 @@ describe("personal MCP connection delegation", () => {
         },
       },
     ]);
+    // Of repositories a child only inherits, it gets those the parent turn has.
+    const covered = {
+      kind: "repository" as const,
+      uri: "https://github.com/octocat/private-repository",
+      ref: "main",
+      provider: "github" as const,
+      connectionType: "github_personal" as const,
+      credentialBindingId,
+      repositoryId: "9007199254740993123",
+      access: "write" as const,
+    };
+    const uncovered = { ...covered, uri: "https://github.com/octocat/other", repositoryId: "7" };
+    const otherPerson = { ...covered, credentialBindingId: crypto.randomUUID() };
+    const inheritedBy = (
+      personalGitHubResources: (typeof covered)[],
+      omitUnusableRepositories: boolean,
+    ) =>
+      personalConnectionDelegationsFromParent({
+        servers: [],
+        parentDelegations: [parent],
+        personalGitHubResources,
+        omitUnusableRepositories,
+      });
+    expect(inheritedBy([uncovered, covered], true)).toEqual([parent]);
+    expect(inheritedBy([uncovered, otherPerson], true)).toEqual([]);
+    expect(() => inheritedBy([uncovered, covered], false)).toThrow(
+      PersonalGitHubAccountUnavailableError,
+    );
     // A parent listing the repository for reading, under All my repositories
     // at write, still lets a child write there.
     const allParent: McpPersonalConnectionDelegation = {
