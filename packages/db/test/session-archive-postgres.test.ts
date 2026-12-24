@@ -527,7 +527,16 @@ describe("idle-session archive lifecycle", () => {
         ${cardId}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
         'ship', 'decision', 'Ship it?', '{}'::jsonb
       )`;
+    // Where cards are off nobody can answer one.
+    expect(await count(7)).toEqual({ chats: 1, more: false });
+    await shared.admin`
+      update workspaces set settings = settings || '{"decisionCardsEnabled": true}'::jsonb
+      where id = ${scope.workspaceId}`;
     expect(await count(7)).toEqual({ chats: 0, more: false });
+    // An FYI asks nothing.
+    await shared.admin`update decision_cards set kind = 'fyi' where id = ${cardId}`;
+    expect(await count(7)).toEqual({ chats: 1, more: false });
+    await shared.admin`update decision_cards set kind = 'decision' where id = ${cardId}`;
     await shared.admin`
       update decision_cards set state = 'withdrawn', settled_at = now() where id = ${cardId}`;
     expect(await count(7)).toEqual({ chats: 1, more: false });

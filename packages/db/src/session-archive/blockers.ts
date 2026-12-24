@@ -5,6 +5,7 @@ import {
 } from "@opengeni/contracts/session-titles";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { type Database, rawRows } from "../database";
+import { cardsTurnedOn } from "../decision-cards/read";
 import { fromPostgresLosslessText, toPostgresLosslessText } from "../lossless-json";
 import * as schema from "../schema";
 import { visibleBackgroundCommandAs } from "../session-background-commands/commands";
@@ -288,8 +289,9 @@ export async function readActiveSubChats(
             or exists (select 1 from session_human_input_requests h
               where h.workspace_id = s.workspace_id and h.session_id = s.id and h.status = 'pending')
             or exists (select 1 from decision_cards d
+              join workspaces on workspaces.id = d.workspace_id
               where d.workspace_id = s.workspace_id and d.session_id = s.id
-                and d.kind = 'decision' and d.state = 'waiting')
+                and d.kind = 'decision' and d.state = 'waiting' and ${cardsTurnedOn})
             then 'waiting'
           when exists (select 1 from session_goals g
               where g.workspace_id = s.workspace_id and g.session_id = s.id and g.status = 'active')

@@ -707,32 +707,45 @@ describe("archiving a chat whose sub-chats are in use", () => {
     expect(body.message).toContain("1 sub-chat is still in use");
   });
 
-  test("a sub-chat's decision card holds Archive back until it is settled; news doesn't", async () => {
-    if (!available) return;
-    const chat = await freshChat("idle");
-    const asking = await subChat(chat, "Asks something");
-    const telling = await subChat(chat, "Tells something");
-    await finishedTurn(chat, asking, "agent");
-    await finishedTurn(chat, telling, "agent");
-    for (const [sessionId, kind] of [
-      [asking, "decision"],
-      [telling, "fyi"],
-    ] as const)
-      await admin`insert into decision_cards (
+  test.each([
+    { until: "it is settled", turnedOff: false },
+    { until: "cards are turned off", turnedOff: true },
+  ])(
+    "a sub-chat's decision card holds Archive back until $until; news doesn't",
+    async ({ turnedOff }) => {
+      if (!available) return;
+      const chat = await freshChat("idle");
+      const asking = await subChat(chat, "Asks something");
+      const telling = await subChat(chat, "Tells something");
+      await finishedTurn(chat, asking, "agent");
+      await finishedTurn(chat, telling, "agent");
+      for (const [sessionId, kind] of [
+        [asking, "decision"],
+        [telling, "fyi"],
+      ] as const)
+        await admin`insert into decision_cards (
           id, account_id, workspace_id, session_id, card_key, kind, title, content
         ) values (
           ${crypto.randomUUID()}, ${chat.accountId}, ${chat.workspaceId}, ${sessionId},
           'ship', ${kind}, 'Ship it?', '{}'::jsonb
         )`;
-    const response = await archiveRequest(chat, await bearer(chat, OWNER), { archived: true });
-    expect(response.status).toBe(409);
-    expect(((await response.json()) as { blockers: unknown }).blockers).toEqual([
-      { kind: "active_sub_chat", sessionId: asking, title: "Asks something", reason: "waiting" },
-    ]);
-    await admin`update decision_cards set state = 'withdrawn', settled_at = now()
-      where session_id = ${asking}`;
-    expect((await archive(chat, await bearer(chat, OWNER))).archived).toBe(true);
-  });
+      const cards = async (on: boolean) =>
+        void (await admin`
+        update workspaces set settings = settings || ${admin.json({ decisionCardsEnabled: on })}
+        where id = ${chat.workspaceId}`);
+      await cards(true);
+      const response = await archiveRequest(chat, await bearer(chat, OWNER), { archived: true });
+      expect(response.status).toBe(409);
+      expect(((await response.json()) as { blockers: unknown }).blockers).toEqual([
+        { kind: "active_sub_chat", sessionId: asking, title: "Asks something", reason: "waiting" },
+      ]);
+      if (turnedOff) await cards(false);
+      else
+        await admin`update decision_cards set state = 'withdrawn', settled_at = now()
+        where session_id = ${asking}`;
+      expect((await archive(chat, await bearer(chat, OWNER))).archived).toBe(true);
+    },
+  );
 });
 
 describe("restoring a chat whose work its Archive stopped", () => {

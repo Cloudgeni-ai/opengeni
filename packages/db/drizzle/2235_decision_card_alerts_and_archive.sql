@@ -1,4 +1,5 @@
 -- deployment-mode: rolling
+-- online-safety-exception: nonconcurrent-index: decision_cards holds a few rows per deployment, since decision cards are off by default, and the partial index holds only decisions that still wait
 -- What decision cards needed from a release that knows them everywhere:
 --
 -- 1. The runtime role may call sync_decision_card_pushes_v1, which 2143 created
@@ -8,16 +9,23 @@
 --    when that time comes. The previous release already accepts both granted or
 --    withheld and checks before each use, so they start with this grant too.
 --
--- 2. A chat with a card its person hasn't answered is no longer archived for
+-- 2. list_due_decision_cards_v1 also lists every decision that still waits in a
+--    workspace that turned cards off, whatever its time: nobody can see, answer
+--    or withdraw it there, so the worker takes it back and tells its agent. The
+--    previous release reads such a card and leaves it, unless its time has come.
+--
+-- 3. A chat with a decision its person hasn't answered is no longer archived for
 --    being idle, like a chat with a pending question. Until now the card left
 --    the stack with its chat, without a word to anyone. The routine is 2156's,
---    with that one condition added. Its maintenance claim may read
+--    with that one condition added. Where cards are turned off nobody can
+--    answer one, so it holds nothing back. Its maintenance claim may read
 --    decision_cards (1800); the table's restrictive policy passes through the
 --    chat, which the claim already sees.
 --
 -- Rolling: the previous release calls the same signature and gets fewer
 -- candidates. CREATE OR REPLACE keeps the owner, ACL and signature and takes
--- no table lock. Rerunning changes nothing.
+-- no table lock. The one new index holds up writes to decision_cards while it is
+-- built, over a few rows. Rerunning changes nothing.
 
 DO $decision_card_runtime_grant$
 DECLARE
@@ -41,6 +49,53 @@ BEGIN
     END LOOP;
   END LOOP;
 END $decision_card_runtime_grant$;
+
+SET LOCAL lock_timeout = '5s';
+
+CREATE INDEX IF NOT EXISTS decision_cards_waiting_idx ON decision_cards (workspace_id)
+  WHERE state = 'waiting' AND kind = 'decision';
+
+DO $migration$
+BEGIN
+  EXECUTE pg_catalog.format($definition$
+    CREATE OR REPLACE FUNCTION opengeni_private.list_due_decision_cards_v1(p_limit integer)
+    RETURNS TABLE(account_id uuid, workspace_id uuid, session_id uuid, card_id uuid, revision integer)
+    LANGUAGE plpgsql
+    VOLATILE
+    SECURITY DEFINER
+    SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+    AS $body$
+    #variable_conflict use_column
+    DECLARE
+      maintenance_claim uuid := opengeni_private.maintenance_claim_open('decision_card_assumptions');
+    BEGIN
+      RETURN QUERY
+      WITH due AS (
+        SELECT D.id FROM decision_cards D
+        WHERE D.state = 'waiting' AND D.assume_at <= clock_timestamp()
+        UNION
+        -- Nobody can answer a card where cards were turned off.
+        SELECT D.id
+        FROM decision_cards D JOIN workspaces W ON W.id = D.workspace_id
+        WHERE D.state = 'waiting' AND D.kind = 'decision'
+          AND (W.settings -> 'decisionCardsEnabled' = 'true'::jsonb) IS NOT TRUE
+      )
+      SELECT D.account_id, D.workspace_id, D.session_id, D.id, D.revision
+      FROM due
+      JOIN decision_cards D ON D.id = due.id
+      JOIN sessions S ON S.workspace_id = D.workspace_id AND S.id = D.session_id
+      WHERE S.archived_at IS NULL AND S.content_archive_state IS NULL
+      ORDER BY D.assume_at, D.id
+      LIMIT least(greatest(p_limit, 0), 100);
+      IF maintenance_claim IS NOT NULL THEN
+        DELETE FROM opengeni_private.maintenance_claim_capabilities claim
+        WHERE claim.id = maintenance_claim;
+      END IF;
+    END
+    $body$
+  $definition$, current_schema());
+END
+$migration$;
 
 -- 2233 made the policy that lets a claim read decision_cards.
 INSERT INTO opengeni_private.maintenance_claim_grants (operation, capability)
@@ -112,11 +167,13 @@ BEGIN
     AND NOT EXISTS (
       SELECT 1 FROM session_human_input_requests H
       WHERE H.workspace_id = S.workspace_id AND H.session_id = S.id AND H.status = 'pending')
-    -- Nor may a card its person hasn't answered. An archive a person asked for
+    -- Nor may a decision its person hasn't answered. An archive a person asked for
     -- has already taken the chat's cards out of every stack.
     AND (S.archived_at IS NOT NULL OR NOT EXISTS (
-      SELECT 1 FROM decision_cards D
-      WHERE D.workspace_id = S.workspace_id AND D.session_id = S.id AND D.state = 'waiting'))
+      SELECT 1 FROM decision_cards D JOIN workspaces W ON W.id = D.workspace_id
+      WHERE D.workspace_id = S.workspace_id AND D.session_id = S.id
+        AND D.kind = 'decision' AND D.state = 'waiting'
+        AND W.settings -> 'decisionCardsEnabled' = 'true'::jsonb))
     -- An active goal in a failed chat reads as paused and cannot continue.
     AND NOT EXISTS (
       SELECT 1 FROM session_goals G

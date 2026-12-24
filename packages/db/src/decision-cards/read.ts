@@ -442,6 +442,7 @@ export async function readPlacedDecisionCards(
   });
 }
 
+/** Nobody can see, answer or withdraw a card in a workspace without this. */
 export const cardsTurnedOn = sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`;
 
 /** The account's workspaces that have decision cards turned on. */
