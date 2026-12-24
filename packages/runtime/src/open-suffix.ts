@@ -154,6 +154,21 @@ export type PreparedAgentToolResult = {
   eventOutput: unknown;
 };
 
+/**
+ * What the model reads when the tool of a paused call is gone by the time the
+ * person answers. A call that waited for approval never started; one its
+ * server paused with a question had, so only its end is certain.
+ */
+function missingResumedToolMessage(input: {
+  toolName: string;
+  mcpInputAnswer?: McpInputAnswer;
+}): string {
+  const gone = `${input.toolName} is no longer available: its connector or account changed, or could not be used, while the call waited for the person's answer.`;
+  return input.mcpInputAnswer
+    ? `This call could not continue. ${gone} Check what it did before trying again.`
+    : `This call was not run, so nothing was sent or changed. ${gone} To still do it, find the tool again and make a new call; the approval does not carry over.`;
+}
+
 export async function invokePreparedAgentTool(input: {
   agent: Agent<any, any>;
   toolName: string;
@@ -198,9 +213,7 @@ export async function invokePreparedAgentTool(input: {
       )
     : found;
   if (!tool || tool.type !== "function") {
-    throw new OpenSuffixUnresumableError(
-      `Open suffix cannot invoke missing tool ${input.toolName}`,
-    );
+    throw new OpenSuffixUnresumableError(missingResumedToolMessage(input));
   }
   const invoke = async () =>
     await tool.invoke(new RunContext(), input.argumentsJson, {

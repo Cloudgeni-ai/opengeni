@@ -3634,7 +3634,9 @@ describe("runtime event normalization", () => {
             };
             await expect(
               invokePreparedAgentTool({ agent: other.agent, ...approved }),
-            ).rejects.toThrow(`Open suffix cannot invoke missing tool ${former}`);
+            ).rejects.toThrow(
+              `This call was not run, so nothing was sent or changed. ${former} is no longer available`,
+            );
             const { output } = await invokePreparedAgentTool({ agent: fixture.agent, ...approved });
             expect(JSON.stringify(output)).toContain("example");
             expect(fixture.mcp.calls.splice(0)).toHaveLength(1);
