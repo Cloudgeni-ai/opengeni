@@ -128,10 +128,7 @@ export class ConnectorActionExecutionError extends Error {
 
 const uncertainFailures = new WeakSet<object>();
 
-/**
- * Remembers that a connector action may have taken effect although its call
- * failed with this error, and that no record says so.
- */
+/** Remembers that a connector action may have taken effect although its call failed with this error. */
 export function markConnectorActionUncertain(error: unknown): void {
   if (typeof error === "object" && error !== null) uncertainFailures.add(error);
 }

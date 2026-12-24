@@ -93,8 +93,10 @@ function reviewLines(review: ToolActionReview): string[] {
   const fieldLine = (field: ToolActionReview["fields"][number]) =>
     `${field.label}: ${field.preview}`;
   // What the server found about the target comes right under the question,
-  // before anything the agent sent.
-  const found = (field: ToolActionReview["fields"][number]) => field.path.startsWith("/$target/");
+  // before anything the agent sent. An event's own rows say it in their order.
+  const event = review.fields.some((field) => field.path.startsWith("/$event/"));
+  const found = (field: ToolActionReview["fields"][number]) =>
+    !event && field.path.startsWith("/$target/");
   return (
     [
       review.title,

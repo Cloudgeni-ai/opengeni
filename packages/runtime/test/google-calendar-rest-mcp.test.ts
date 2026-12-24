@@ -671,34 +671,17 @@ describe("Google Calendar REST bridge", () => {
         title: "Agent-supplied title",
       }),
     ).toEqual({
-      samples: [
-        {
-          id: "evt_1",
-          title: "Dentist",
-          subtitle: "Thu 2026-03-19 14:00 to 15:00 (Europe/Oslo)",
-          provenance: "provider_metadata",
-        },
-      ],
+      event: { title: "Dentist", when: "Thu 19 Mar 2026, 14:00–15:00" },
       // What the update changes, from the same read: the title it has now.
       before: { values: { title: "Dentist" } },
       // The event's id names it; it isn't a field the update sets.
       after: { values: {}, replaces: ["eventId"] },
-      affected: {
-        facts: [
-          { label: "Event", value: "Dentist" },
-          { label: "When now", value: "Thu 2026-03-19 14:00 to 15:00 (Europe/Oslo)" },
-          { label: "Guests now", value: "No guests", shared: "No guests" },
-        ],
-        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
-      },
+      affected: { facts: [], sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
     });
     // An event that can't be read is named as such; the person still decides.
     expect(await instance.reviewContext("delete_event", { eventId: "missing" })).toEqual({
       affected: { facts: [], unread: ["Event"] },
     });
-    expect(
-      await instance.reviewContext("create_event", { title: "x", start: "2026-03-19" }),
-    ).toEqual({});
     const { instance: denied } = server({
       fetchImpl: () => Response.json({}, { status: 403 }),
     });
@@ -715,24 +698,101 @@ describe("Google Calendar REST bridge", () => {
       eventId: "evt_1",
       start: "2026-03-19T16:00",
     });
-    expect(moved.before?.values).toMatchObject({
-      start: expect.stringContaining("14:00"),
-      end: expect.stringContaining("15:00"),
+    expect(moved.event).toEqual({
+      title: "Dentist",
+      when: "Thu 19 Mar 2026, 14:00–15:00",
+      movesTo: "Thu 19 Mar 2026, 16:00–17:00",
     });
-    expect(moved.after?.values).toMatchObject({
-      start: expect.stringContaining("16:00"),
-      end: expect.stringContaining("17:00"),
-    });
-    // Start and end are compared as derived values; the sent start isn't also listed raw.
-    expect(moved.after?.replaces).toEqual(["eventId"]);
+    expect(moved.before?.values).toEqual({ when: "Thu 19 Mar 2026, 14:00–15:00" });
+    expect(moved.after?.values).toEqual({ when: "Thu 19 Mar 2026, 16:00–17:00" });
+    // The time is compared as derived; the sent start isn't also listed raw.
+    expect(new Set(moved.after?.replaces)).toEqual(new Set(["eventId", "start"]));
     // The same time written another way isn't a change.
     const same = await instance.reviewContext("update_event", {
       eventId: "evt_1",
       start: "2026-03-19T14:00",
       title: "Dentist again",
     });
-    expect(same.before?.values.start).toBe(same.after?.values.start);
-    expect(same.before?.values.end).toBe(same.after?.values.end);
+    expect(same.before?.values.when).toBe(same.after?.values.when);
+    // A time update_event will refuse isn't given a plain reading.
+    const refused = await instance.reviewContext("update_event", {
+      eventId: "evt_1",
+      end: "2026-03-18",
+    });
+    expect(refused.event).not.toHaveProperty("movesTo");
+  });
+
+  test("a new event's review reads as the event create_event makes", async () => {
+    const { instance } = server({
+      fetchImpl: () => Response.json({ timeZone: "Europe/Oslo" }),
+    });
+    const review = async (args: Record<string, unknown>) =>
+      (await instance.reviewContext("create_event", { title: "Inspection", ...args })).event;
+    expect(
+      await review({
+        start: "2026-12-29T10:00",
+        location: "Main Street 1",
+        attendees: ["kari@example.com"],
+        sendUpdates: "all",
+        description: "Bring the ladder.",
+      }),
+    ).toEqual({
+      title: "Inspection",
+      when: "Tue 29 Dec 2026, 10:00–11:00",
+      where: "Main Street 1",
+      guests: ["kari@example.com"],
+      emails: "all",
+      description: "Bring the ladder.",
+    });
+    expect((await review({ start: "2026-12-29" }))?.when).toBe("Tue 29 Dec 2026, all day");
+    expect((await review({ start: "2026-12-29", end: "2027-01-01" }))?.when).toBe(
+      "Tue 29 Dec 2026 – Thu 31 Dec 2026, all day",
+    );
+    expect((await review({ start: "2026-12-29T22:00", end: "2026-12-30T02:00" }))?.when).toBe(
+      "Tue 29 Dec 2026, 22:00 – Wed 30 Dec 2026, 02:00",
+    );
+    // A time in another zone than the calendar's own says so.
+    expect((await review({ start: "2026-12-29T10:00", timeZone: "Asia/Tokyo" }))?.when).toBe(
+      "Tue 29 Dec 2026, 10:00–11:00 (Asia/Tokyo)",
+    );
+    // What create_event will refuse has no plain reading, and never stops the card.
+    expect(await review({ start: "tomorrow" })).toBeUndefined();
+  });
+
+  test("a deletion's review names the event, its guests and how much of a series goes", async () => {
+    const review = async (event: Record<string, unknown>, args: Record<string, unknown> = {}) =>
+      (
+        await server({
+          fetchImpl: () =>
+            Response.json({
+              ...timed("2026-03-19T14:00:00+01:00", "2026-03-19T15:00:00+01:00"),
+              ...event,
+            }),
+        }).instance.reviewContext("delete_event", { eventId: "evt_1", ...args })
+      ).event;
+    expect(
+      await review(
+        {
+          recurrence: ["RRULE:FREQ=WEEKLY"],
+          attendees: [
+            { email: "me@example.com", self: true },
+            { email: "kari@example.com", displayName: "Kari" },
+            { email: "ola@example.com" },
+          ],
+        },
+        { sendUpdates: "externalOnly" },
+      ),
+    ).toMatchObject({
+      title: "Dentist",
+      guests: ["Kari <kari@example.com>", "ola@example.com"],
+      repeats: "every",
+      emails: "externalOnly",
+    });
+    expect(await review({ recurringEventId: "series" })).toEqual({
+      title: "Dentist",
+      when: "Thu 19 Mar 2026, 14:00–15:00",
+      repeats: "one",
+    });
   });
 
   test("guests aren't compared when the event has more than are read", async () => {
@@ -763,79 +823,79 @@ describe("Google Calendar REST bridge", () => {
         ],
         ...extra,
       });
-    const facts = async (event: unknown, args: Record<string, unknown> = {}) => {
+    const review = async (
+      event: unknown,
+      args: Record<string, unknown> = {},
+      tool = "delete_event",
+    ) => {
       const { instance } = server({ fetchImpl: () => Response.json(event) });
-      const { affected } = await instance.reviewContext("delete_event", {
-        eventId: "evt_1",
-        ...args,
-      });
-      return affected!.facts;
+      const context = await instance.reviewContext(tool, { eventId: "evt_1", ...args });
+      return { guests: context.event?.guests, facts: context.affected!.facts };
     };
+    const names = '"Doe, Ann" <ann@example.com>, bob@example.com';
 
-    test("a deletion names the event, its organizer and every other guest", async () => {
-      expect(await facts(meeting())).toEqual([
-        { label: "Event", value: "Budget review" },
-        { label: "When", value: "Thu 2026-03-19 14:00 to 15:00 (Europe/Oslo)" },
+    test("a deletion names its organizer beside the event's own guests", async () => {
+      expect(await review(meeting())).toEqual({
+        guests: ['"Doe, Ann" <ann@example.com>', "bob@example.com"],
+        facts: [{ label: "Organizer", value: "Kari Boss <boss@example.com>" }],
+      });
+    });
+
+    test("a change names the guests it already has", async () => {
+      expect((await review(meeting(), { title: "Budget" }, "update_event")).facts).toEqual([
         { label: "Organizer", value: "Kari Boss <boss@example.com>" },
-        {
-          label: "Guests",
-          value: '"Doe, Ann" <ann@example.com>, bob@example.com',
-          shared: "2 guests",
-        },
+        { label: "Guests now", value: names, shared: "2 guests" },
       ]);
     });
 
     test("on someone else's calendar, that person is a guest too", async () => {
       // Google marks the calendar's owner as "self", not the account that asks.
-      const guests = (await facts(meeting(), { calendarId: "colleague@example.com" })).at(-1)!;
-      expect(guests.shared).toBe("3 guests");
-      expect(guests.value).toContain("me@example.com");
-      expect(
-        await facts(meeting({ organizer: { email: "colleague@example.com", self: true } }), {
-          calendarId: "colleague@example.com",
-        }),
-      ).toContainEqual({ label: "Organizer", value: "colleague@example.com" });
+      const theirs = { calendarId: "colleague@example.com" };
+      expect((await review(meeting(), theirs)).guests).toContain("me@example.com");
+      const organizer = { email: "colleague@example.com", self: true };
+      expect((await review(meeting({ organizer }), theirs)).facts).toEqual([
+        { label: "Organizer", value: "colleague@example.com" },
+      ]);
     });
 
-    test("a series, an own meeting and a cut guest list say so", async () => {
+    test("a guest list the card can't hold says how many it leaves out", async () => {
+      const own = { organizer: { email: "me@example.com", self: true } };
       expect(
-        (await facts(meeting({ attendeesOmitted: true, attendees: [{ self: true }] }))).at(-1),
+        await review(meeting({ ...own, attendeesOmitted: true, attendees: [{ self: true }] })),
       ).toEqual({
-        label: "Guests",
-        value: "Guest list not available",
-        shared: "Guest list not available",
+        guests: undefined,
+        facts: [
+          {
+            label: "Guests",
+            value: "Guest list not available",
+            shared: "Guest list not available",
+          },
+        ],
       });
       expect(
-        await facts(
-          meeting({
-            recurrence: ["RRULE:FREQ=WEEKLY"],
-            organizer: { email: "me@example.com", self: true },
-            attendeesOmitted: true,
-            attendees: [{ email: "ann@example.com" }],
-          }),
+        await review(
+          meeting({ ...own, attendeesOmitted: true, attendees: [{ email: "ann@example.com" }] }),
         ),
-      ).toEqual([
-        { label: "Event", value: "Budget review (all occurrences)" },
-        { label: "When", value: "Thu 2026-03-19 14:00 to 15:00 (Europe/Oslo)" },
-        {
-          label: "Guests",
-          value: "ann@example.com (the list is incomplete)",
-          shared: "At least 1 guest",
-        },
-      ]);
-      const guests = (
-        await facts(
-          meeting({
-            attendees: Array.from({ length: 200 }, (_, index) => ({
-              email: `guest${index}@example.com`,
-            })),
-          }),
-        )
-      ).at(-1)!;
-      expect(guests.shared).toBe("200 guests");
-      expect(guests.value.length).toBeLessThanOrEqual(1000);
-      const shown = guests.value.split(" and ")[0]!.split(", ").length;
-      expect(guests.value).toEndWith(` and ${200 - shown} more`);
+      ).toEqual({
+        guests: undefined,
+        facts: [
+          {
+            label: "Guests",
+            value: "ann@example.com (the list is incomplete)",
+            shared: "At least 1 guest",
+          },
+        ],
+      });
+      const attendees = Array.from({ length: 200 }, (_, index) => ({
+        email: `guest${index}@example.com`,
+      }));
+      const many = await review(meeting({ ...own, attendees }));
+      expect(many.guests).toBeUndefined();
+      const [guests] = many.facts;
+      expect(guests!.shared).toBe("200 guests");
+      expect(guests!.value.length).toBeLessThanOrEqual(1000);
+      const shown = guests!.value.split(" and ")[0]!.split(", ").length;
+      expect(guests!.value).toEndWith(` and ${200 - shown} more`);
     });
 
     test("an approved change runs only while the event is still what was shown", async () => {
@@ -865,6 +925,8 @@ describe("Google Calendar REST bridge", () => {
         { attendees: [{ email: "ann@example.com" }, { email: "ceo@example.com" }] },
         { start: { dateTime: "2026-03-20T14:00:00+01:00" } },
         { recurrence: ["RRULE:FREQ=WEEKLY"] },
+        { location: "Room 2" },
+        { description: "Bring the numbers" },
       ]) {
         event = meeting(change);
         expect(await confirm()).toBe("changed");

@@ -89,6 +89,30 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
         })
         .strict()
         .optional(),
+      /**
+       * The calendar event the call adds, changes or deletes, in words a person
+       * reads. A new event is what the call creates; for a change or deletion
+       * it is the event as the calendar holds it now, never the call's text.
+       */
+      event: z
+        .object({
+          title: z.string().max(1024),
+          /** "Mon 28 Dec 2026, 10:00–11:00". */
+          when: z.string().max(256),
+          /** The time after a change that sets it, worded the same way. */
+          movesTo: z.string().max(256).optional(),
+          where: z.string().max(1024).optional(),
+          guests: z.array(z.string().max(1024)).max(200).optional(),
+          description: z.string().max(65536).optional(),
+          /** The call acts on one occurrence of a repeating event, or on all of them. */
+          repeats: z.enum(["one", "every"]).optional(),
+          /** Which guests the calendar emails about it; absent when it has no guests. */
+          emails: z.enum(["none", "all", "externalOnly"]).optional(),
+        })
+        .strict()
+        .optional(),
+      /** The mailbox's own names for the label ids the call uses. */
+      labelNames: z.record(primitives.string, z.string().max(256)).optional(),
       samples: z.array(ToolReviewSelectionLabel).max(3).optional(),
       /**
        * What an app action changes, as facts the server read from its own

@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { toolReviewDetails, toolReviewFields } from "../src/tool-action-review";
+import {
+  toolReviewAction,
+  toolReviewDetails,
+  toolReviewFields,
+  type ToolReviewContext,
+} from "../src/tool-action-review";
 
 const api = { kind: "api" } as const;
 const rows = (args: unknown, context: Parameters<typeof toolReviewFields>[1] = api) =>
@@ -600,4 +605,93 @@ test("every field names the argument it stands for, so a host can label it", () 
     toolReviewFields({}, { kind: "generic", targetFacts: [{ label: "Branch", value: "main" }] })
       .fields[0]!.key,
   ).toBeUndefined();
+});
+
+test("a calendar event's card says which event, when and who is emailed", () => {
+  const event = {
+    title: "Site visit",
+    when: "Mon 28 Dec 2026, 10:00–11:00",
+    where: "Main Street 1",
+    guests: ["Kari <kari@example.com>"],
+    emails: "none" as const,
+  };
+  const card = (
+    tool: string,
+    args: Record<string, unknown>,
+    more: Partial<NonNullable<ToolReviewContext["event"]>> = {},
+  ) => {
+    const context = { kind: "generic" as const, event: { ...event, ...more } };
+    const { title, approveLabel } = toolReviewAction(tool, args, context);
+    return [
+      [title, approveLabel],
+      ...toolReviewFields(args, context, tool).fields.map((field) => [field.label, field.preview]),
+    ];
+  };
+  expect(
+    card("create_event", {
+      title: "Site visit",
+      start: "2026-12-28T10:00",
+      timeZone: "Europe/Oslo",
+      attendees: ["kari@example.com"],
+      calendarId: "primary",
+      sendUpdates: "none",
+    }),
+  ).toEqual([
+    ["Create event", "Create event"],
+    ["Event", "Site visit"],
+    ["When", "Mon 28 Dec 2026, 10:00–11:00"],
+    ["Where", "Main Street 1"],
+    ["Guests", "Kari <kari@example.com>"],
+    ["Email to guests", "No"],
+  ]);
+  expect(
+    card("delete_event", { eventId: "ev1", calendarId: "team@example.com" }, { repeats: "every" }),
+  ).toEqual([
+    ["Delete event", "Delete event"],
+    ["Event", "Site visit"],
+    ["When", "Mon 28 Dec 2026, 10:00–11:00"],
+    ["Repeating event", "Every occurrence"],
+    ["Where", "Main Street 1"],
+    ["Guests", "Kari <kari@example.com>"],
+    ["Email to guests", "No"],
+    ["Calendar", "team@example.com"],
+  ]);
+  // A change names the event as it is, then only what the call sets.
+  expect(
+    card(
+      "update_event",
+      {
+        eventId: "ev1",
+        start: "2026-12-28T12:00",
+        location: "",
+        addAttendees: ["ola@example.com"],
+        sendUpdates: "all",
+      },
+      { movesTo: "Mon 28 Dec 2026, 12:00–13:00", emails: "all" },
+    ),
+  ).toEqual([
+    ["Update event", "Update event"],
+    ["Event", "Site visit · Mon 28 Dec 2026, 10:00–11:00"],
+    ["When", "Mon 28 Dec 2026, 12:00–13:00"],
+    ["Where", "None"],
+    ["Add guests", "ola@example.com"],
+    ["Email to guests", "Yes, to every guest"],
+  ]);
+  // A time the calendar would refuse is still shown, as sent.
+  expect(card("update_event", { eventId: "ev1", start: "soon" })).toContainEqual(["Start", "soon"]);
+});
+
+test("a label is named by the mailbox, not by its id", () => {
+  const context = { kind: "gmail" as const, labelNames: { Label_7: "Invoices" } };
+  const args = { threadId: "t-1", labelIds: ["Label_7", "Label_8"] };
+  expect(toolReviewAction("label_thread", args, context).effects).toEqual([
+    "Add label Invoices",
+    "Add label Label_8",
+  ]);
+  expect(
+    toolReviewFields({ labelId: "Label_7" }, context, "delete_label").fields.map((field) => [
+      field.label,
+      field.preview,
+    ]),
+  ).toEqual([["Label", "Invoices"]]);
 });

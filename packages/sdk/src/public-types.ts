@@ -673,6 +673,7 @@ export type {
   ScheduledTaskAgentConfigInput,
   ScheduledTaskDayOfWeek,
   ScheduledTaskOverlapPolicy,
+  ScheduledTaskRunSteerOutcome,
   ScheduledTaskPolicyDrift,
   RefreshScheduledTaskAccessRequest,
   ScheduledTaskRun,

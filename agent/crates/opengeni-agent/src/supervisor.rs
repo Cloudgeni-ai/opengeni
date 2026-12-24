@@ -35,6 +35,7 @@ mod connection;
 mod handover;
 mod lanes;
 mod links;
+mod liveness;
 mod presence;
 mod requests;
 mod signals;

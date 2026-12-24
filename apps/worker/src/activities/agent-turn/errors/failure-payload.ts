@@ -125,6 +125,7 @@ import {
   findSandboxOrganizationBoxLimitError,
   findSandboxServiceFailure,
   hasUncertainMutationOutcome,
+  runCredentialFilesNotRemovedFailure,
   sandboxProcessStartFailure,
   sandboxServiceFailurePayload,
   sandboxSetupAgentUnavailableFailure,
@@ -552,6 +553,8 @@ export function baseAgentRunFailurePayload(
   if (setupAgentUnavailable) return setupAgentUnavailable;
   const processStart = sandboxProcessStartFailure(error);
   if (processStart) return processStart;
+  const credentialFiles = runCredentialFilesNotRemovedFailure(error);
+  if (credentialFiles) return credentialFiles;
   if (error instanceof AnthropicSizeRecoveryExhaustedError) {
     return { error: error.message, code: error.code, retryable: false };
   }

@@ -99,42 +99,54 @@ export type ReviewEvent = {
   when: string;
   recurring: boolean;
   /** Absent when the account organizes the event itself. */
-  organizer?: { name?: unknown; address?: unknown };
+  organizer?: ReviewPerson;
   /** Everyone invited except the account itself; absent when the action doesn't reach them. */
-  guests?: readonly { name?: unknown; address?: unknown }[];
+  guests?: readonly ReviewPerson[];
   /** The provider left guests out of what it returned. */
   guestsIncomplete?: boolean;
 };
+
+type ReviewPerson = { name?: unknown; address?: unknown };
+
+/** Who organizes an event, when that is someone else than the account. */
+export function reviewOrganizerFact(organizer: ReviewPerson): ToolReviewFact[] {
+  const value = reviewAddress(organizer.name, organizer.address);
+  return value ? [{ label: "Organizer", value }] : [];
+}
+
+/** Everyone else invited, with how many aren't listed. "now": an update may set new guests. */
+export function reviewGuestsFact(
+  guests: readonly ReviewPerson[],
+  incomplete: boolean,
+  changes: boolean,
+): ToolReviewFact {
+  const label = changes ? "Guests now" : "Guests";
+  const names = guests.map((guest) => reviewAddress(guest.name, guest.address)).filter(Boolean);
+  const count = reviewCount(names.length, "guest", "guests");
+  if (names.length === 0) {
+    const none = incomplete ? "Guest list not available" : "No guests";
+    return { label, value: none, shared: none };
+  }
+  return incomplete
+    ? {
+        label,
+        value: `${boundedReviewList(names, 900)} (the list is incomplete)`,
+        shared: `At least ${count}`,
+      }
+    : { label, value: boundedReviewList(names, 1000), shared: count };
+}
 
 /** The facts of a calendar event a call names only by id, the same for every calendar. */
 export function reviewEventFacts(event: ReviewEvent, changes: boolean): ToolReviewFact[] {
   const title = reviewLine(event.title) || "(No title)";
   const when = reviewLine(event.when);
-  const organizer = event.organizer && reviewAddress(event.organizer.name, event.organizer.address);
   const facts: ToolReviewFact[] = [
     { label: "Event", value: event.recurring ? `${title} (all occurrences)` : title },
   ];
   // "now": an update's own arguments below may set new times and guests.
   if (when) facts.push({ label: changes ? "When now" : "When", value: when });
-  if (organizer) facts.push({ label: "Organizer", value: organizer });
-  if (event.guests) {
-    const label = changes ? "Guests now" : "Guests";
-    const names = event.guests
-      .map((guest) => reviewAddress(guest.name, guest.address))
-      .filter(Boolean);
-    const count = reviewCount(names.length, "guest", "guests");
-    if (names.length === 0) {
-      const none = event.guestsIncomplete ? "Guest list not available" : "No guests";
-      facts.push({ label, value: none, shared: none });
-    } else if (event.guestsIncomplete) {
-      facts.push({
-        label,
-        value: `${boundedReviewList(names, 900)} (the list is incomplete)`,
-        shared: `At least ${count}`,
-      });
-    } else {
-      facts.push({ label, value: boundedReviewList(names, 1000), shared: count });
-    }
-  }
+  if (event.organizer) facts.push(...reviewOrganizerFact(event.organizer));
+  if (event.guests)
+    facts.push(reviewGuestsFact(event.guests, event.guestsIncomplete === true, changes));
   return facts;
 }

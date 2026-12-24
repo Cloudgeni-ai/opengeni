@@ -598,6 +598,106 @@ describe("bounded PPTX import and regeneration", () => {
     });
   });
 
+  test("counts chart text and empty lines toward the text limit", async () => {
+    const chart = Presentation.create();
+    chart.slides.add().charts.add("bar", {
+      name: "c",
+      title: "T".repeat(50),
+      position: { left: 90, top: 170, width: 700, height: 270 },
+      categories: ["Q".repeat(50), ""],
+      series: [{ name: "S".repeat(50), values: [12, 18] }],
+    });
+    const text = Presentation.create();
+    text.slides.add().shapes.add({
+      geometry: "textbox",
+      name: "t",
+      text: "x",
+      position: { left: 40, top: 30, width: 380, height: 60 },
+    });
+    const lines = (added: string, before: string) =>
+      bytesOf(text).then((source) =>
+        rewriteZipText(source, "ppt/slides/slide1.xml", (xml) => {
+          expect(xml).toContain(before);
+          return xml.replace(before, added.repeat(120) + before);
+        }),
+      );
+    for (const source of [
+      await bytesOf(chart),
+      await lines("<a:p/>", "</p:txBody>"),
+      await lines("<a:br/>", "</a:p>"),
+    ]) {
+      await expect(
+        PresentationFile.importPptx(source, { limits: { textCharacters: 100 } }),
+      ).rejects.toMatchObject({ name: "PresentationSecurityError", code: "limit-exceeded" });
+      const imported = await PresentationFile.importPptx(source, {
+        limits: { textCharacters: 400 },
+      });
+      expect(imported.slides.items).toHaveLength(1);
+    }
+  });
+
+  test("counts content shared by several slides for each slide that shows it", async () => {
+    const deck = Presentation.create();
+    for (let slide = 1; slide <= 20; slide += 1) deck.slides.add().notes.set(`Note ${slide}`);
+    const separate = await rewriteZipText(
+      await bytesOf(deck),
+      "ppt/notesSlides/notesSlide1.xml",
+      (xml) => {
+        expect(xml).toContain("</a:p>");
+        return xml.replace("</a:p>", `${"<a:r/>".repeat(1_000)}</a:p>`);
+      },
+    );
+    let shared = separate;
+    for (let slide = 2; slide <= 20; slide += 1) {
+      shared = await rewriteZipText(shared, `ppt/slides/_rels/slide${slide}.xml.rels`, (xml) => {
+        expect(xml).toContain(`notesSlide${slide}.xml`);
+        return xml.replace(`notesSlide${slide}.xml`, "notesSlide1.xml");
+      });
+    }
+    const limits = { xmlNodes: 15_000 };
+
+    const imported = await PresentationFile.importPptx(separate, { limits });
+    expect(imported.slides.items).toHaveLength(20);
+    await expect(PresentationFile.importPptx(shared, { limits })).rejects.toMatchObject({
+      code: "limit-exceeded",
+      message: expect.stringContaining("XML node limit"),
+    });
+    const unlimited = await PresentationFile.importPptx(shared);
+    expect(unlimited.slides.items[19]!.notes.toString()).toBe("Note 1");
+  });
+
+  test("imports a slide master once when the presentation lists it twice", async () => {
+    const deck = Presentation.create();
+    deck.slides.add();
+    const source = await bytesOf(deck);
+    const masters = (await PresentationFile.importPptx(source)).masters.items.length;
+    const repeated = await rewriteZipText(source, "ppt/presentation.xml", (xml) => {
+      const master = /<p:sldMasterId [^>]*>/.exec(xml)![0];
+      return xml.replace(master, master + master);
+    });
+    const imported = await PresentationFile.importPptx(repeated);
+    expect(imported.masters.items).toHaveLength(masters);
+    expect(imported.slides.items).toHaveLength(1);
+  });
+
+  test("limits the number of chart series", async () => {
+    const deck = Presentation.create();
+    deck.slides.add().charts.add("bar", {
+      name: "c",
+      position: { left: 90, top: 170, width: 700, height: 270 },
+      categories: ["Q1"],
+      series: [{ name: "S", values: [12] }],
+    });
+    const source = await rewriteZipText(await bytesOf(deck), "ppt/charts/chart1.xml", (xml) => {
+      expect(xml).toContain("<c:ser>");
+      return xml.replace("<c:ser>", `${"<c:ser/>".repeat(100_000)}<c:ser>`);
+    });
+    await expect(PresentationFile.importPptx(source)).rejects.toMatchObject({
+      code: "limit-exceeded",
+      message: expect.stringContaining("chart series limit"),
+    });
+  });
+
   test("rejects table grids beyond the model caps before allocating occupancy", async () => {
     const source = await bytesOf(mixedPresentation());
     // Replace the table with an empty grid of the declared size: a few hundred KB of XML at

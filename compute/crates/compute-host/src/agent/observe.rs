@@ -296,10 +296,17 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             gauges.memory[level_index(level)] += bytes;
         }
         let now = Instant::now();
+        let at = self.now();
         for (id, slot) in &self.slots {
             let Some(view) = self.core.sandbox(*id) else {
                 continue;
             };
+            if let Some(due) = view.checkpoint_due {
+                let overdue = at.saturating_since(due).as_millis();
+                gauges.checkpoint_overdue_ms = gauges
+                    .checkpoint_overdue_ms
+                    .max(u64::try_from(overdue).unwrap_or(u64::MAX));
+            }
             gauges.sandboxes[level_index(view.state.level)] += 1;
             gauges.broken += u64::from(view.broken);
             gauges.unsavable += u64::from(view.unsavable);

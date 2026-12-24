@@ -299,3 +299,34 @@ test("whom a connector call reaches comes under the question in Slack, without n
   expect(lines).toContain("Event ID: e1");
   expect(lines.join("\n")).not.toMatch(/Layoffs|@example/u);
 });
+
+test("a calendar event in Slack says which event it is before whom it reaches", () => {
+  const change = { eventId: "e1", title: "Budget" };
+  const context = toolReviewContextForViewer(
+    {
+      kind: "generic",
+      event: { title: "Budget review", when: "Mon 28 Dec 2026, 10:00–11:00" },
+      affected: {
+        facts: [
+          { label: "Organizer", value: "Kari <kari@example.com>" },
+          { label: "Guests now", value: "ann@example.com", shared: "1 guest" },
+        ],
+      },
+    },
+    false,
+  );
+  const text = JSON.stringify(
+    slackToolReviewBlocks(
+      {
+        ...review,
+        ...toolReviewAction("update_event", change, context),
+        ...toolReviewFields(change, context, "update_event"),
+        samples: [],
+      },
+      true,
+    ),
+  );
+  expect(text.indexOf("Event: Budget review")).toBeGreaterThan(-1);
+  expect(text.indexOf("Guests now: 1 guest")).toBeGreaterThan(text.indexOf("Event: Budget review"));
+  expect(text).not.toContain("@example");
+});

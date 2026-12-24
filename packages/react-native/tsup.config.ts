@@ -26,6 +26,7 @@ export default defineConfig({
   entry: [
     "src/index.ts",
     "src/adapters.ts",
+    "src/decision-cards/index.ts",
     "src/expo.ts",
     "src/recordings/index.ts",
     "src/meetings/index.ts",

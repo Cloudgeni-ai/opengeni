@@ -114,12 +114,18 @@ it never posts a replacement under a fresh identity.
 ### Who a call reaches
 
 Some calls name their target only by ID. For these, the review saves what the
-provider says about the target when the call is held: the recipients, subject and
-text of an Outlook draft or reply (`email`), or the event, its time and guests, or
-the Teams chat or channel (`affected`). The read uses the call's own account and
+provider says about the target when the call is held:
+
+- the recipients, subject and text of an Outlook draft or reply (`email`)
+- a Google event, its time and guests (`event`), with its organizer, its current
+  guests on an update, and a long or incomplete guest list in `affected`
+- an Outlook event, its time and guests, or the Teams chat or channel (`affected`)
+
+The read uses the call's own account and
 existing access and stops after 2.5 seconds. A failed read never fails the turn;
 the review says what could not be loaded.
 
+`email` and `event` are shown to everyone who can open the approval, and in Slack.
 Names in `affected` go only to the person whose account was read. Other viewers
 and Slack get its `shared` text, such as "3 guests".
 
