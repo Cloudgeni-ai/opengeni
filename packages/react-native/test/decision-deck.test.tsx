@@ -913,6 +913,24 @@ describe("the stack of decision cards on a phone", () => {
     expect(text()).not.toContain(LOST);
   });
 
+  test("a double press on Dismiss puts away one of two notices", async () => {
+    await open("answered-elsewhere");
+    await tap("Merge");
+    await flush(6_000);
+    await tap("Pick What's left");
+    await flush(6_000);
+    const next = store.getSnapshot().lost[1]!;
+    expect(next.asked.title).toBe(USAGE);
+    await tap("Dismiss");
+    expect(store.getSnapshot().lost).toEqual([next]);
+    await flush(DECISION_CARD_IN_PLACE_MS - 1);
+    await tap("Dismiss");
+    expect(store.getSnapshot().lost).toEqual([next]);
+    await flush(1);
+    await tap("Dismiss");
+    expect(store.getSnapshot().lost).toEqual([]);
+  });
+
   test("without room for both, the page scrolls to the card under the notice", async () => {
     await open("answered-elsewhere");
     await tap("Merge");
@@ -1172,6 +1190,7 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(announced.at(-1)).toBe(`New, now: ${title}`);
     // Beside the controls, never over them.
     expect(button("Workspace: All workspaces")).toBeDefined();
+    await flush(DECISION_CARD_IN_PLACE_MS);
     await tap(`New, now: ${title}. Open`);
     expect(store.getSnapshot().current!.title).toBe(title);
     expect(button(`New, now: ${title}. Open`)).toBeUndefined();

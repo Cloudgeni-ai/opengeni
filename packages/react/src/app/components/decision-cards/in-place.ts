@@ -2,6 +2,7 @@
 // none for a moment, so the second half of a double press never answers it.
 import {
   useRef,
+  useState,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
@@ -57,5 +58,17 @@ export function useOnlyInPlace(inPlace: InPlace) {
       const presses = event.key === "Enter" || event.key === " ";
       if (presses && !isTextEntryTarget(event.target) && !inPlace.counts()) ignore(event);
     },
+  };
+}
+
+/**
+ * For a notice above the card, mounted anew for each one: a press counts when it
+ * has stood a moment. The second half of a double press on the one before would
+ * else put it away unread.
+ */
+export function useOnceItStood(): (run: () => void) => () => void {
+  const [from] = useState(() => performance.now() + DECISION_CARD_IN_PLACE_MS);
+  return (run) => () => {
+    if (performance.now() >= from) run();
   };
 }
