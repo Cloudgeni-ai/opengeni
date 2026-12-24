@@ -46,6 +46,7 @@ function Row(props: {
         onPress={props.onPress}
         style={({ pressed }) => ({
           flex: 1,
+          minHeight: 44,
           flexDirection: "row",
           gap: 10,
           paddingHorizontal: 8,
@@ -62,9 +63,11 @@ function Row(props: {
           >
             {props.card.title}
           </Text>
-          <Text numberOfLines={3} style={{ ...small, color: c["fg-muted"] }}>
-            {props.line}
-          </Text>
+          {props.line ? (
+            <Text numberOfLines={3} style={{ ...small, color: c["fg-muted"] }}>
+              {props.line}
+            </Text>
+          ) : null}
           {props.extra ? (
             <Text
               style={{ ...small, color: props.extraTone === "danger" ? c.danger : c["fg-label"] }}

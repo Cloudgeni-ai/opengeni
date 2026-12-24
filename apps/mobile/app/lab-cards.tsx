@@ -17,6 +17,7 @@ import {
   createDecisionCardsFixture,
   DECISION_CARDS_FIXTURE_CHANGE,
   DECISION_CARDS_FIXTURE_SUBJECT,
+  DECISION_CARDS_FIXTURE_WORKSPACES,
   type DecisionCardsFixtureScenario,
 } from "@opengeni/react/testing/decision-cards";
 import { useLocalSearchParams } from "expo-router";
@@ -99,6 +100,7 @@ function CardsLabBody({ params }: { params: Params }) {
         subjectId={DECISION_CARDS_FIXTURE_SUBJECT}
         markdownFor={() => markdown}
         onOpenChat={() => undefined}
+        workspaceName={workspaceName}
         useVoice={params.voice === "on" ? useSpokenSample : useNoVoice}
         moreWaiting={params.more === "1"}
         keyboardBottomOffset={insets.bottom}
@@ -107,6 +109,9 @@ function CardsLabBody({ params }: { params: Params }) {
     </View>
   );
 }
+
+const workspaceName = (id: string) =>
+  DECISION_CARDS_FIXTURE_WORKSPACES.find((each) => each.id === id)?.name ?? null;
 
 const SILENT = {
   available: false,

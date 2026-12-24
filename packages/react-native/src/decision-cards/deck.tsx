@@ -42,6 +42,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
   FadeIn,
   ReduceMotion,
@@ -137,6 +138,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const calm = useCalm();
+  const insets = useSafeAreaInsets();
   const { persistence } = useOpenGeniReactNativeEnvironment().adapters;
   const stack = useDecisionStack(store)!;
   const { current, news, next, undoable, waiting } = stack;
@@ -651,9 +653,14 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         open={listOpen}
         onClose={() => setListOpen(false)}
         accessibilityLabel={t("decisionCards.allCards")}
+        toEdge
       >
         <BottomSheetScrollView
-          contentContainerStyle={{ paddingHorizontal: 12, paddingTop: 4, paddingBottom: 20 }}
+          contentContainerStyle={{
+            paddingHorizontal: 12,
+            paddingTop: 4,
+            paddingBottom: 20 + insets.bottom,
+          }}
         >
           <DecisionCardList
             stack={stack}
