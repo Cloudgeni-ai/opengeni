@@ -110,6 +110,7 @@ export { QueueDock } from "./queue-dock";
 export { SessionCommandsList, SessionSignals } from "./session-signals";
 export { FeedbackSheet, TurnFeedbackButtons, useTurnRatings } from "./feedback";
 export type { TurnFeedbackTarget } from "./feedback";
+export { useSessionCreators } from "./session-creators";
 export {
   ModelMark,
   SectionLabel,
