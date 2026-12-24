@@ -13,11 +13,14 @@ turned cards on:
   `move` becomes `priority`: the agent's own cards, or another chat's in this
   workspace with a new argument `because`, which the person reads on the card.
 - `post`, `priority` and `list` return `priority`, and `theySetPriority` when the
-  person chose it. `list` gives `priorityBecause` when another agent changed it.
+  person chose it. `list` gives `priorityBecause` when another agent changed it;
+  a shared chat gets only a reason that was written in a shared chat.
   `position` and `waiting` count this workspace's cards.
+- The phone alerts for a decision with priority 5 or 4. Before, it was the card
+  that landed first.
 - `list` and `answer` cover this workspace only. `youKeepTheirStack` is gone.
 
-Description and schema go from 8,148 to 8,265 bytes, and from 2,371 to 2,317
+Description and schema go from 8,148 to 8,252 bytes, and from 2,371 to 2,316
 o200k_base tokens.
 
 Cache: the tool's description and schema change for chats that already have it.

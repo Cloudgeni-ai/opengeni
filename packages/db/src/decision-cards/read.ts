@@ -278,6 +278,28 @@ export async function decisionCardChatAudience(
   return { private: isPrivate, canSee };
 }
 
+/** Which of these chats everyone in the workspace can open. */
+export async function listSharedChats(
+  db: Database,
+  workspaceId: string,
+  sessionIds: readonly string[],
+): Promise<Set<string>> {
+  if (sessionIds.length === 0) return new Set();
+  const chats = await withWorkspaceRls(db, workspaceId, (tx) =>
+    tx
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.workspaceId, workspaceId),
+          anyOf(sessions.id, sessionIds),
+          eq(sessions.visibility, "workspace_shared"),
+        ),
+      ),
+  );
+  return new Set(chats.map((chat) => chat.id));
+}
+
 /** The card a chat posted under this key; null when it has none. */
 export async function getSessionDecisionCard(
   db: Database,
@@ -422,15 +444,15 @@ export type DecisionStackEntry = DecisionCardPlaceRow & {
 };
 
 /**
- * The person's waiting cards from the top, as they themselves see them, and the
- * ids of those they don't: the chat is no longer theirs to open, they left the
- * workspace, or it turned cards off. Such a card keeps its place, but it counts
- * for nothing. With `workspaceId`, only that workspace's cards.
+ * The person's waiting cards from the top, as they themselves see them. A card
+ * whose chat is no longer theirs to open, or whose workspace they left or turned
+ * cards off, keeps its place but isn't among them. With `workspaceId`, only that
+ * workspace's cards.
  */
 export async function readDecisionStack(
   db: Database,
   scope: StackScope & { workspaceId?: string },
-): Promise<{ entries: DecisionStackEntry[]; hidden: Set<string> }> {
+): Promise<DecisionStackEntry[]> {
   const places = (await listDecisionCardPlaces(db, scope)).filter(
     (place) =>
       place.open && (scope.workspaceId === undefined || place.workspaceId === scope.workspaceId),
@@ -474,13 +496,10 @@ export async function readDecisionStack(
       seen.set(id, { ...card, sessionPrivate: visibility === "user_private" });
     }
   }
-  return {
-    entries: places.flatMap((place) => {
-      const card = seen.get(place.cardId);
-      return card ? [{ ...place, ...card }] : [];
-    }),
-    hidden: new Set(places.flatMap((place) => (seen.has(place.cardId) ? [] : [place.cardId]))),
-  };
+  return places.flatMap((place) => {
+    const card = seen.get(place.cardId);
+    return card ? [{ ...place, ...card }] : [];
+  });
 }
 
 /**

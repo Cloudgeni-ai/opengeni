@@ -86,8 +86,7 @@ card that asks several people keeps each one's own choice apart. An updated card
 keeps its priority unless its agent gives another, and its age.
 
 Every write that touches places takes the locks in one order: the chat, the
-cards by id, the stacks by person, then the places. The stack lock decides one
-card at a time whether a new one lands first, which is what alerts a phone.
+cards by id, the stacks by person, then the places.
 
 Until migration 2231 agents placed cards by a sort key, and one chat could keep
 the whole stack. `place` in that `PATCH` is still accepted from older clients and
@@ -103,8 +102,8 @@ workspaces. Why an agent changed a priority is therefore kept on the card, and
 only the person it was changed for gets to read it.
 
 A card keeps its place while its person can't reach it: they left the workspace,
-it turned cards off, or its chat is closed to them. Such a card isn't listed,
-isn't counted, and doesn't keep the next one from being first.
+it turned cards off, or its chat is closed to them. Such a card isn't listed
+and isn't counted.
 
 A host that decides which chats may be opened (`sessionAuthorization`) is asked
 before a card is shown, changed or answered, and answering also needs
@@ -123,14 +122,16 @@ never covers an answer the agent hadn't seen when it posted.
 An agent is told only of the person's cards from its own workspace, never that
 others wait elsewhere. In a shared chat it is told only of cards from shared
 chats, because others can read what it is told; it learns how many more there are
-in the workspace, not what they say.
+in the workspace, not what they say. For the same reason it gets the reason for a
+changed priority only when that was written in a shared chat too.
 
 ## Alerts
 
-A phone alerts for a new decision, one that comes back, or a changed one whose
-priority rose, when it lands first in the stack or has priority 5: once per
-revision. It also alerts when a card the person put away returns. Changing only
-the priority alerts nobody. Answering, withdrawing or putting the
+A phone alerts for a decision with priority 5 or 4 when it is new, when it comes
+back, and when a new version of it has a higher priority: once per revision
+(`decisionCardAlerts`). Everything else waits quietly in the stack, also when it
+lands first. A card the person put away alerts when it returns, whatever its
+priority. Changing only the priority alerts nobody. Answering, withdrawing or putting the
 card away drops an alert no phone has received, and rewording the card changes
 what that alert says. Just before it is sent, the alert is checked once more as
 its person: a deleted chat, a workspace they left, or one that turned cards off

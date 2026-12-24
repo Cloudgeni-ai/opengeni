@@ -629,29 +629,19 @@ describe("who may see and answer", () => {
     const near = await agent({ visibility: "user_private" });
     const far = await agent({ workspaceId: second });
     await far.tool({ action: "post", key: "f", card: card("Far?"), priority: 4 });
+    await near.tool({ action: "post", key: "n", card: card("Near?") });
     const { admin } = shared!;
-    const sync = "opengeni_private.sync_decision_card_pushes_v1(uuid)";
-    await registerPhone(ada);
-    const alerted = async (key: string, priority: number) =>
-      (await near.tool({ action: "post", key, card: card(`${key}?`), priority })).phoneAlerted;
-    await admin.unsafe(`grant execute on function ${sync} to opengeni_app`);
-    try {
-      expect(await alerted("a", 1)).toBe(false);
-      await admin`
-        update workspaces set settings = settings - 'decisionCardsEnabled' where id = ${second}`;
-      expect(await alerted("b", 2)).toBe(true);
-      expect((await stack()).map((each) => each.title)).toEqual(["b?", "a?"]);
-      await admin`
-        update workspaces set settings = jsonb_set(settings, '{decisionCardsEnabled}', 'true')
-        where id = ${second}`;
-      expect((await stack())[0]!.title).toBe("Far?");
-      await admin`
-        delete from workspace_memberships where workspace_id = ${second} and subject_id = ${ada}`;
-      expect(await alerted("c", 3)).toBe(true);
-      expect((await stack())[0]!.title).toBe("c?");
-    } finally {
-      await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
-    }
+    const titles = async () => (await stack()).map((each) => each.title);
+    await admin`
+      update workspaces set settings = settings - 'decisionCardsEnabled' where id = ${second}`;
+    expect(await titles()).toEqual(["Near?"]);
+    await admin`
+      update workspaces set settings = jsonb_set(settings, '{decisionCardsEnabled}', 'true')
+      where id = ${second}`;
+    expect(await titles()).toEqual(["Far?", "Near?"]);
+    await admin`
+      delete from workspace_memberships where workspace_id = ${second} and subject_id = ${ada}`;
+    expect(await titles()).toEqual(["Near?"]);
   });
 
   test("a private chat's card is unknown to everyone else", async () => {
@@ -705,6 +695,45 @@ describe("who may see and answer", () => {
       "Raise?",
       "Ship?",
     ]);
+  });
+
+  test("a shared chat's agent isn't told a reason written in a private chat", async () => {
+    const { ada, agent, stack } = await team();
+    const secret = await agent({ visibility: "user_private" });
+    const open = await agent();
+    const other = await agent();
+    const because = "Ada: we let the supplier go on Friday";
+    const change = { action: "priority", priority: 3, because };
+    const first = await open.tool({ action: "post", key: "a", card: card("A?") });
+    const second = await open.tool({ action: "post", key: "b", card: card("B?") });
+    await secret.tool({ ...change, cardId: first.cardId });
+    await other.tool({ ...change, cardId: second.cardId });
+    const from = async (chat: typeof open) =>
+      (await chat.tool({ action: "list" })).stack as Record<string, unknown>[];
+    for (const chat of [open, other]) {
+      const [a, b] = await from(chat);
+      expect(a).toMatchObject({ title: "A?", priority: 3 });
+      expect(a).not.toHaveProperty("priorityBecause");
+      expect(b).toMatchObject({ title: "B?", priority: 3, priorityBecause: because });
+    }
+    // Their own chat, and they themselves, read both.
+    expect(await from(secret)).toMatchObject([
+      { priorityBecause: because },
+      { priorityBecause: because },
+    ]);
+    expect(await stack(ada)).toMatchObject([
+      { priorityReason: { because } },
+      { priorityReason: { because } },
+    ]);
+    // Nor one from a shared chat the host closes to its agent.
+    await withHost(
+      (input) => input.target.sessionId !== other.session.id,
+      async () => {
+        const [, b] = await from(await agent());
+        expect(b).toMatchObject({ title: "B?", priority: 3 });
+        expect(b).not.toHaveProperty("priorityBecause");
+      },
+    );
   });
 });
 
@@ -1160,10 +1189,10 @@ describe("what the tool returns and refuses", () => {
     try {
       expect(
         await release.tool({ action: "post", key: "b", card: card("B?"), priority: 3 }),
+      ).toMatchObject({ position: 1, phoneAlerted: false });
+      expect(
+        await release.tool({ action: "post", key: "c", card: card("C?"), priority: 4 }),
       ).toMatchObject({ position: 1, phoneAlerted: true });
-      expect(await release.tool({ action: "post", key: "c", card: card("C?") })).toMatchObject({
-        phoneAlerted: false,
-      });
     } finally {
       await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
     }

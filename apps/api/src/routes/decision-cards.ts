@@ -108,7 +108,7 @@ async function priorityOfPlace(
   if (place === "top") return 5;
   if (place === "bottom") return 1;
   const other = "before" in place ? place.before : place.after;
-  const { entries } = await readDecisionStack(deps.db, person);
+  const entries = await readDecisionStack(deps.db, person);
   const found = entries.find((entry) => entry.cardId === other);
   if (!found) throw new HTTPException(422, { message: `Card ${other} is not in this stack` });
   return found.priority;

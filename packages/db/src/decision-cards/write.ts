@@ -19,9 +19,8 @@ import {
   DecisionCardNotFoundError,
 } from "./errors";
 import {
-  DECISION_CARD_PRIORITY_NOW,
+  decisionCardAlerts as alertsPhones,
   defaultDecisionCardPriority,
-  isFirstInStack,
   lockDecisionStacks,
 } from "./order";
 import type { DecisionCardRow } from "./read";
@@ -140,8 +139,6 @@ export type PostDecisionCardInput = DecisionCardScope & {
   replaces: number | null;
   /** How the card stood when the update read it. One settled since is not replaced unseen. */
   replacesState?: DecisionCardRow["state"] | undefined;
-  /** Per decider, the waiting cards in their stack they can't open: none of them is "first". */
-  hidden?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   eventSequence: number;
   now?: Date;
 };
@@ -153,14 +150,14 @@ const storedState = (state: DecisionCardRow["state"]) =>
 /**
  * Post a card, or update the one with the same key. An updated card waits for
  * the person again, with its earlier answers kept. A new or returning decision,
- * or one whose priority rose, alerts a decider's phones when it lands first in
- * their stack or can't wait at all, once per revision; `alerted` says whose
- * phones have that alert on its way.
+ * or one whose priority rose, alerts a decider's phones when its priority calls
+ * for it (`decisionCardAlerts`), once per revision; `alerted` says whose phones
+ * have that alert on its way.
  */
 export async function postDecisionCardInTransaction(
   tx: Database,
   input: PostDecisionCardInput,
-): Promise<{ revision: number; first: string[]; alerted: string[] }> {
+): Promise<{ revision: number; alerted: string[] }> {
   const now = input.now ?? new Date();
   const deciders = [...new Set(input.deciders)].sort();
   const { kind, title, decideBy, ...content } = input.draft;
@@ -239,9 +236,7 @@ export async function postDecisionCardInTransaction(
     if (inserted.length === 0) throw new DecisionCardConflictError("changed", input.cardId);
     await lockDecisionStacks(tx, input.accountId, deciders);
   }
-  const first: string[] = [];
   for (const subjectId of deciders) {
-    const stack = { accountId: input.accountId, subjectId };
     const [standing] = await tx
       .select()
       .from(decisionCardPlaces)
@@ -297,11 +292,7 @@ export async function postDecisionCardInTransaction(
         ],
         set: row,
       });
-    if (stays || away) continue;
-    const hidden = input.hidden?.get(subjectId);
-    const isFirst = await isFirstInStack(tx, stack, { cardId: input.cardId, hidden, now });
-    if (isFirst) first.push(subjectId);
-    if (kind !== "decision" || (!isFirst && theirs < DECISION_CARD_PRIORITY_NOW)) continue;
+    if (stays || away || !alertsPhones(kind, theirs)) continue;
     await tx
       .insert(decisionCardAlerts)
       .values({
@@ -318,7 +309,7 @@ export async function postDecisionCardInTransaction(
       })
       .onConflictDoNothing();
   }
-  return { revision, first, alerted: await syncPushes(tx, [input.cardId]) };
+  return { revision, alerted: await syncPushes(tx, [input.cardId]) };
 }
 
 const alertBody = (content: { ifYouWait?: unknown }): string =>

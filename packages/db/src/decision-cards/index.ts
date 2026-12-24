@@ -18,6 +18,7 @@ export {
   listDecisionCardPlaces,
   listSessionDecisionCards,
   listWorkspacesWithDecisionCards,
+  listSharedChats,
   readDecisionStack,
   readPlacedDecisionCards,
   setDecisionCardKeeper,
