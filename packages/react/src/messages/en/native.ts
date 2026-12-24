@@ -139,6 +139,9 @@ export const nativeMessages = {
   "native.meetings.meetingView.aNewTranscriptFromTheAudio":
     "Makes a new transcript from the audio. Speaker names carry over.",
   "native.meetings.meetingView.delete": "Delete",
+  /** The question before deleting a meeting that this phone still holds photos for. */
+  "native.meetings.meetingView.deletesTheAudioAndUnsentPhotos":
+    "The audio, transcript, speaker names and photos that haven't been uploaded are deleted. This can't be undone.",
   "native.meetings.meetingView.makePrivate": "Make private",
   "native.meetings.meetingView.nameSpeaker": "Name speaker",
   /** Turns down, for now, remembering the voice of a speaker someone just named. */

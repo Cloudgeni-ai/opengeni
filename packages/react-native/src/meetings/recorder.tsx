@@ -298,7 +298,8 @@ function RecorderHost({
 /**
  * The account's waiting photos for the screens, sent with its client: at
  * once, whenever one is taken, when the app is back in front, when a
- * recording starts or stops, and again a while after a failure. While a meeting records, `takePhoto` adds one to it.
+ * recording starts or stops, and again a while after a failure. While a
+ * meeting records, `takePhoto` adds one to it.
  */
 function useMeetingPhotos({
   store,

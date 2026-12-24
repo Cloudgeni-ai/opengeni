@@ -469,9 +469,13 @@ export function useMeetingView({
       );
     }
     if (id === "delete") {
+      // Only the photos the question told about are removed with the meeting.
+      const unsentPhotos = (phonePhotos ?? []).filter((photo) => photo.recordingId === recordingId);
       Alert.alert(
         msg("meetings.deleteDialog.deleteMeeting"),
-        msg("meetings.deleteDialog.thisDeletesTheAudioEvery"),
+        unsentPhotos.length > 0
+          ? msg("native.meetings.meetingView.deletesTheAudioAndUnsentPhotos")
+          : msg("meetings.deleteDialog.thisDeletesTheAudioEvery"),
         [
           { text: msg("meetings.recorderPanel.cancel"), style: "cancel" },
           {
@@ -481,10 +485,7 @@ export function useMeetingView({
               void meeting
                 .remove()
                 .then(() => {
-                  // The photos it was still waiting for go with it.
-                  for (const photo of phonePhotos ?? []) {
-                    if (photo.recordingId === recordingId) recorder?.removePhoto(photo.imageId);
-                  }
+                  for (const photo of unsentPhotos) recorder?.removePhoto(photo.imageId);
                   onDeleted?.();
                 })
                 .catch(() =>
