@@ -10,7 +10,8 @@ import type { Database } from "./client";
  * throw its scope away again: BEGIN, the scope, the read, COMMIT. Reads that run
  * under the same scope at about the same time can use one transaction instead.
  * Its statements go out without waiting for each other, and a read is done when
- * its own rows are back, not when a COMMIT is.
+ * its own rows are back, not when a COMMIT is. A read that says what it asks
+ * first sends that together with BEGIN, if it comes before BEGIN is sent.
  *
  * What a read can rely on stays the same:
  *
@@ -35,11 +36,15 @@ const JOIN_WINDOW_MS = 100;
  * transaction, as it would have anyway. */
 const MAX_READS_IN_FLIGHT = 4;
 
+type SendFirst = (opening: Database) => void;
+
 type SharedReadTransaction<Context> = {
   /** The scoped transaction, or null when it could not be opened. */
   opened: Promise<{ db: Database; context: Context } | null>;
   openedAt: number;
   inFlight: number;
+  /** What its reads send together with BEGIN. */
+  first: Set<SendFirst>;
   /** Set once it takes no more reads: it is about to commit, or it failed. */
   closed: boolean;
   /** Lets the transaction commit once no read is left. */
@@ -99,6 +104,11 @@ function release(transaction: SharedReadTransaction<never>): void {
   });
 }
 
+type OpenSharedRead<Context> = (
+  body: (db: Database, context: Context) => Promise<void>,
+  sendFirst: SendFirst,
+) => Promise<void>;
+
 /**
  * Run `read` in the shared transaction for `scopeKey`, opening one with `open`
  * when none takes another read, or alone with `alone` when sharing failed.
@@ -110,8 +120,11 @@ export async function shareRead<T, Context>(input: {
   /** Whether the opened transaction is the scope this read asked for. */
   fits: (context: Context) => boolean;
   read: (db: Database, context: Context) => Promise<T>;
+  /** Sends what `read` asks first. Without a call, or after another transaction
+   * than the one `read` gets, `read` asks it itself. */
+  sendFirst?: SendFirst | undefined;
   /** Opens the read-only transaction and keeps it open until `body` settles. */
-  open: (body: (db: Database, context: Context) => Promise<void>) => Promise<void>;
+  open: OpenSharedRead<Context>;
   alone: () => Promise<T>;
 }): Promise<T> {
   const registry = sharedReads.getStore();
@@ -120,8 +133,11 @@ export async function shareRead<T, Context>(input: {
   if (!byScope) registry.set(input.db, (byScope = new Map()));
   const open = (byScope.get(input.scopeKey) ?? []).filter((candidate) => !candidate.closed);
   let transaction = open.find(mayShareAnotherRead) as SharedReadTransaction<Context> | undefined;
-  if (!transaction) {
-    transaction = openSharedRead(input.open);
+  const { sendFirst } = input;
+  if (transaction) {
+    if (sendFirst) transaction.first.add(sendFirst);
+  } else {
+    transaction = openSharedRead(input.open, sendFirst);
     open.push(transaction as SharedReadTransaction<never>);
   }
   byScope.set(input.scopeKey, open);
@@ -136,13 +152,16 @@ export async function shareRead<T, Context>(input: {
     }
     transaction.closed = true;
   } finally {
+    // The pool may repeat the transaction, and this read is done with it.
+    if (sendFirst) transaction.first.delete(sendFirst);
     release(transaction as SharedReadTransaction<never>);
   }
   return await input.alone();
 }
 
 function openSharedRead<Context>(
-  open: (body: (db: Database, context: Context) => Promise<void>) => Promise<void>,
+  open: OpenSharedRead<Context>,
+  sendFirst: SendFirst | undefined,
 ): SharedReadTransaction<Context> {
   const opened = Promise.withResolvers<{ db: Database; context: Context } | null>();
   const finished = Promise.withResolvers<void>();
@@ -150,13 +169,19 @@ function openSharedRead<Context>(
     opened: opened.promise,
     openedAt: performance.now(),
     inFlight: 0,
+    first: new Set(sendFirst ? [sendFirst] : []),
     closed: false,
     finish: finished.resolve,
   };
-  void open(async (db, context) => {
-    opened.resolve({ db: withoutNesting(db), context });
-    await finished.promise;
-  }).then(
+  void open(
+    async (db, context) => {
+      opened.resolve({ db: withoutNesting(db), context });
+      await finished.promise;
+    },
+    (opening) => {
+      for (const send of transaction.first) send(opening);
+    },
+  ).then(
     () => undefined,
     () => {
       // Never opened: each read opens its own and reports what it meets there.

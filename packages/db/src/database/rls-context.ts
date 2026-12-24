@@ -726,9 +726,12 @@ export async function withRlsScope<T>(
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
   transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
-  const mayShare =
-    transactionConfig?.sharedRead && !transactionConfig.sendFirst && !proveTenantAtEnd;
-  if (!mayShare || !readsAreShared() || isTransactionHandle(db)) {
+  if (
+    !transactionConfig?.sharedRead ||
+    proveTenantAtEnd ||
+    !readsAreShared() ||
+    isTransactionHandle(db)
+  ) {
     return await withOwnRlsScope(db, { ...scope, proveTenantAtEnd }, fn, transactionConfig);
   }
   // The transaction resolves the account from the workspace, so a read that
@@ -743,7 +746,13 @@ export async function withRlsScope<T>(
     scopeKey: JSON.stringify([rlsScopeValues(shared), scope.locks, sharedConfig]),
     fits: (context) => scope.accountId === null || scope.accountId === context.accountId,
     read: fn,
-    open: (body) => withOwnRlsScope(db, shared, body, { ...sharedConfig, accessMode: "read only" }),
+    sendFirst: transactionConfig.sendFirst,
+    open: (body, sendFirst) =>
+      withOwnRlsScope(db, shared, body, {
+        ...sharedConfig,
+        accessMode: "read only",
+        sendFirst,
+      }),
     alone: () => withOwnRlsScope(db, scope, fn, transactionConfig),
   });
 }

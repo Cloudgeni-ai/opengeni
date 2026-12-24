@@ -45,7 +45,8 @@ export type RlsTransactionConfig = PgTransactionConfig & {
    * with BEGIN, so that they are not waited for separately. `opening` is for
    * statements sent before `sendFirst` returns (see sent-together.ts), and they
    * must leave nothing behind outside a transaction: locks and reads. A
-   * savepoint never calls it, nor does a pool that cannot send with BEGIN.
+   * savepoint never calls it, nor does a pool that cannot send with BEGIN, nor
+   * a `sharedRead` that joins a transaction whose BEGIN has left already.
    */
   sendFirst?: ((opening: Database) => void) | undefined;
 };
