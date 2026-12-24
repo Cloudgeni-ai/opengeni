@@ -79,7 +79,11 @@ mock.module("react-native", () => {
       {
         type: "button",
         disabled: props.disabled,
-        onClick: () => props.onPress?.(),
+        // The innermost control takes a press here, never the row behind it too.
+        onClick: (event: { stopPropagation: () => void }) => {
+          event.stopPropagation();
+          props.onPress?.();
+        },
         "aria-label": props.accessibilityLabel,
         "aria-busy": props.accessibilityState?.busy ? "true" : undefined,
         "data-role": props.accessibilityRole,
@@ -100,7 +104,11 @@ mock.module("react-native", () => {
     KeyboardAvoidingView: hostElement("div"),
     Animated: {
       View: hostElement("div"),
-      Value: function AnimatedValue() {},
+      Value: class AnimatedValue {
+        interpolate() {
+          return 0;
+        }
+      },
       timing: () => ({ start: () => {} }),
     },
     Easing: { out: () => (value: number) => value, cubic: (value: number) => value },
@@ -833,5 +841,176 @@ describe("the standard approval card on React Native", () => {
     expect(text()).not.toContain("row 0.");
     await act(async () => button("Show changes")!.click());
     expect(text()).toContain("row 0.");
+  });
+});
+
+const COMPOSE = "https://www.googleapis.com/auth/gmail.compose";
+const NEEDS_GMAIL = {
+  connectionId: "conn-1",
+  providerDomain: "gmailmcp.googleapis.com",
+  scopes: [COMPOSE],
+};
+
+describe("approving an action whose account lacks access", () => {
+  /** A strip whose provider page answers when the test says so. */
+  function asking(approvals: PendingApproval[] = [item("a")]) {
+    const asked: { scopes: readonly string[]; signal: AbortSignal }[] = [];
+    const decided: string[] = [];
+    const answers: { allow: () => void; refuse: (message: string) => void }[] = [];
+    const element = (waiting = approvals) =>
+      createElement(ApprovalStrip, {
+        approvals: waiting,
+        loadReview: async (approval: PendingApproval) =>
+          review(approval.id, {
+            title: `Send email (${approval.id})`,
+            approveLabel: "Send email",
+            accessNeeded: NEEDS_GMAIL,
+          }),
+        onAllowAccess: (access, _approval, signal) => {
+          asked.push({ scopes: access.scopes, signal });
+          return new Promise<boolean>((resolve, reject) =>
+            answers.push({
+              allow: () => resolve(true),
+              refuse: (message) => reject(new Error(message)),
+            }),
+          );
+        },
+        onDecide: async (id, decision) => {
+          decided.push(`${id}:${decision}`);
+        },
+      });
+    return { asked, decided, answers, element };
+  }
+
+  test("one press asks the provider, and the approval goes through once it is allowed", async () => {
+    const h = asking();
+    mounted = await renderComponent(h.element());
+    await flush();
+    expect(text()).toContain(
+      "Google will ask you to allow Opengeni to write and send email from your Gmail (one time).",
+    );
+    await act(async () => {
+      const send = button("Send email")!;
+      send.click();
+      send.click();
+    });
+    expect(h.asked.map((each) => each.scopes)).toEqual([[COMPOSE]]);
+    expect(h.decided).toEqual([]);
+    expect(button("Waiting for Google…")!.getAttribute("aria-busy")).toBe("true");
+    await act(async () => h.answers[0]!.allow());
+    expect(h.decided).toEqual(["a:approve"]);
+  });
+
+  test("a refused consent says so, approves nothing, and can be tried again", async () => {
+    const h = asking();
+    mounted = await renderComponent(h.element());
+    await flush();
+    await act(async () => button("Send email")!.click());
+    await act(async () => h.answers[0]!.refuse("Google didn't give Opengeni the access."));
+    expect(h.decided).toEqual([]);
+    expect(text()).toContain("Google didn't give Opengeni the access.");
+    expect(text()).not.toContain("Couldn't send");
+    await act(async () => button("Try again")!.click());
+    await act(async () => h.answers[1]!.allow());
+    expect(h.decided).toEqual(["a:approve"]);
+  });
+
+  test("Decline ends the wait for the provider and declines", async () => {
+    const h = asking();
+    mounted = await renderComponent(h.element());
+    await flush();
+    await act(async () => button("Send email")!.click());
+    await act(async () => button("Decline")!.click());
+    expect(h.asked[0]!.signal.aborted).toBe(true);
+    // The provider's late answer changes nothing.
+    await act(async () => h.answers[0]!.allow());
+    expect(h.decided).toEqual(["a:reject"]);
+  });
+
+  test("an action decided elsewhere stops its wait", async () => {
+    const h = asking([item("a"), item("b")]);
+    mounted = await renderComponent(h.element());
+    await flush();
+    await act(async () => button("Send email")!.click());
+    await mounted.rerender(h.element([item("b")]));
+    expect(h.asked[0]!.signal.aborted).toBe(true);
+    await act(async () => h.answers[0]!.allow());
+    expect(h.decided).toEqual([]);
+  });
+
+  test("one consent covers the other waiting actions on the same account", async () => {
+    const h = asking([item("a"), item("b")]);
+    mounted = await renderComponent(h.element());
+    await flush();
+    await act(async () => button("Send email")!.click());
+    await act(async () => h.answers[0]!.allow());
+    await mounted.rerender(h.element([item("b")]));
+    await flush();
+    expect(text()).not.toContain("Google will ask you");
+    await act(async () => button("Send email")!.click());
+    expect(h.asked).toHaveLength(1);
+    expect(h.decided).toEqual(["a:approve", "b:approve"]);
+  });
+});
+
+describe("approving from the phone's inbox", () => {
+  const entry = {
+    id: "entry-1",
+    kind: "approval",
+    title: "Send email",
+    body: "",
+    sessionId: "session-1",
+    workspaceId: "workspace-1",
+    sourceKey: "approval-1",
+    needsYou: true,
+    unread: false,
+    snoozedUntil: null,
+    createdAt: "2026-11-17T10:00:00.000Z",
+    updatedAt: "2026-11-17T10:00:00.000Z",
+  };
+  async function approveWith(accessNeeded: typeof NEEDS_GMAIL | undefined) {
+    const { NativeInboxList } = await import("../src/timeline/inbox");
+    const seen = { decisions: [] as unknown[], notices: [] as string[], opened: [] as string[] };
+    const client = {
+      getToolActionReview: async (_workspaceId: string, _sessionId: string, id: string) =>
+        review(id, { accessNeeded }),
+      sendApprovalDecision: async (_workspaceId: string, _sessionId: string, input: unknown) => {
+        seen.decisions.push(input);
+      },
+      updateInboxItem: async () => undefined,
+    };
+    mounted = await renderComponent(
+      createElement(NativeInboxList, {
+        client: client as never,
+        inbox: {
+          data: { items: [entry] },
+          loading: false,
+          error: null,
+          refresh: async () => undefined,
+          patch: () => undefined,
+        } as never,
+        onNotice: (notice: string) => seen.notices.push(notice),
+        onOpenSession: (opened: { id: string }) => seen.opened.push(opened.id),
+      } as never),
+    );
+    await flush();
+    await act(async () => button("Approve")!.click());
+    await flush();
+    return seen;
+  }
+
+  test("an account without the access opens the chat and keeps the approval", async () => {
+    const seen = await approveWith(NEEDS_GMAIL);
+    expect(seen.decisions).toEqual([]);
+    expect(seen.opened).toEqual(["entry-1"]);
+    expect(seen.notices).toEqual([
+      "Gmail hasn't given Opengeni access for this yet; you'll be asked to allow it.",
+    ]);
+  });
+
+  test("an account with the access is approved in place", async () => {
+    const seen = await approveWith(undefined);
+    expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
+    expect(seen.opened).toEqual([]);
   });
 });
