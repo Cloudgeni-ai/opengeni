@@ -39,7 +39,6 @@ export {
   AnswerDecisionCardRequest,
   UpdateDecisionCardRequest,
   DecisionCardConflict,
-  DecisionCardSettings,
   SessionCardPostedPayload,
   SessionCardWithdrawnPayload,
 } from "./decision-cards";

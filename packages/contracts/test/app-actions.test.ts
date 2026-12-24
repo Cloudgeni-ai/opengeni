@@ -57,12 +57,7 @@ test("a person's decision cards can't be read or answered as an app action", () 
   ]) {
     expect([name, findAppAction(name)]).toEqual([name, undefined]);
   }
-  // Who keeps their stack is a setting like any other.
-  expect(
-    ACTION_CATALOG.filter((entry) => entry.path.includes("decision-card")).map(
-      (entry) => entry.path,
-    ),
-  ).toEqual(["GET", "PUT"].map(() => "/v1/workspaces/:workspaceId/decision-card-settings"));
+  expect(ACTION_CATALOG.filter((entry) => entry.path.includes("decision-card"))).toEqual([]);
 });
 
 test("opening a checkout needs no confirmation in the chat; a billing portal link still does", () => {

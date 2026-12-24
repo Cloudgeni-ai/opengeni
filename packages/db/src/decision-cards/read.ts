@@ -19,7 +19,6 @@ import {
   decisionCardAlerts,
   decisionCardPlaces,
   decisionCards,
-  decisionCardSettings,
   sessions,
   workspaces,
 } from "../schema";
@@ -548,49 +547,4 @@ export async function decisionCardAlertStands(
   );
   if (!alert) return false;
   return !(await namedSubjectLeftWorkspace(db, { ...input, accountId: alert.accountId }));
-}
-
-export type DecisionCardKeeper = { workspaceId: string; sessionId: string };
-
-/** The chat the person chose as keeper; stored for older clients, it does nothing (2231). */
-export async function getDecisionCardKeeper(
-  db: Database,
-  scope: StackScope,
-): Promise<DecisionCardKeeper | null> {
-  return await withRlsContext(db, { accountId: scope.accountId }, async (tx) => {
-    const [row] = await tx
-      .select()
-      .from(decisionCardSettings)
-      .where(
-        and(
-          eq(decisionCardSettings.accountId, scope.accountId),
-          eq(decisionCardSettings.subjectId, scope.subjectId),
-        ),
-      )
-      .limit(1);
-    return row?.keeperWorkspaceId && row.keeperSessionId
-      ? { workspaceId: row.keeperWorkspaceId, sessionId: row.keeperSessionId }
-      : null;
-  });
-}
-
-export async function setDecisionCardKeeper(
-  db: Database,
-  scope: StackScope,
-  keeper: DecisionCardKeeper | null,
-): Promise<void> {
-  const values = {
-    keeperWorkspaceId: keeper?.workspaceId ?? null,
-    keeperSessionId: keeper?.sessionId ?? null,
-    updatedAt: new Date(),
-  };
-  await withRlsContext(db, { accountId: scope.accountId }, async (tx) => {
-    await tx
-      .insert(decisionCardSettings)
-      .values({ ...scope, ...values })
-      .onConflictDoUpdate({
-        target: [decisionCardSettings.accountId, decisionCardSettings.subjectId],
-        set: values,
-      });
-  });
 }

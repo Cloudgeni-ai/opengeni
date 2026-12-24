@@ -1,7 +1,6 @@
 import type {
   AnswerDecisionCardRequest,
   DecisionCard,
-  DecisionCardSettings,
   ListDecisionCardsResponse,
   UpdateDecisionCardRequest,
 } from "../types";
@@ -49,26 +48,6 @@ export class DecisionCardsApi extends InboxApi {
       "PATCH",
       `/v1/workspaces/${card.workspaceId}/decision-cards/${card.id}`,
       request,
-    );
-  }
-
-  /** The person's own card settings in the workspace's organization. */
-  async getDecisionCardSettings(workspaceId: string): Promise<DecisionCardSettings> {
-    return await this.requestJson<DecisionCardSettings>(
-      "GET",
-      `/v1/workspaces/${workspaceId}/decision-card-settings`,
-    );
-  }
-
-  /** Choose the chat in this workspace whose agent keeps the person's stack, or nobody. */
-  async setDecisionCardSettings(
-    workspaceId: string,
-    settings: DecisionCardSettings,
-  ): Promise<DecisionCardSettings> {
-    return await this.requestJson<DecisionCardSettings>(
-      "PUT",
-      `/v1/workspaces/${workspaceId}/decision-card-settings`,
-      settings,
     );
   }
 }

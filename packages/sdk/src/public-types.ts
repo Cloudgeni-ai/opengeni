@@ -437,7 +437,6 @@ export type {
   DecisionCardPriority,
   DecisionCardRequest,
   DecisionCardRequestKind,
-  DecisionCardSettings,
   DecisionCardState,
   ListDecisionCardsResponse,
   UpdateDecisionCardRequest,

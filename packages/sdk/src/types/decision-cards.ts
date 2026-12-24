@@ -167,21 +167,10 @@ export type UpdateDecisionCardRequest = {
   awayUntil?: string | null | undefined;
   /** Theirs from now on: the agent no longer changes it. */
   priority?: DecisionCardPriority | undefined;
-  /**
-   * @deprecated Use `priority`. Gives the card the priority that place now means:
-   * 5 at the top, 1 at the bottom, the other card's beside it.
-   */
-  place?: "top" | "bottom" | { before: string } | { after: string } | undefined;
 };
 
 /** The body of a 409: the card as it is now. */
 export type DecisionCardConflict = {
   reason: "answered" | "changed" | "withdrawn";
   card: DecisionCard;
-};
-
-/** @deprecated Stored and returned, but it does nothing: a stack orders itself by priority. */
-export type DecisionCardSettings = {
-  /** A chat chosen earlier; null when there is none. */
-  keeper: { workspaceId: string; sessionId: string } | null;
 };

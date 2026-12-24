@@ -379,24 +379,11 @@ export const UpdateDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
       awayUntil: z.string().datetime({ offset: true }).nullable().optional(),
       /** Theirs from now on: the agent no longer changes it. */
       priority: DecisionCardPriority.optional(),
-      /**
-       * @deprecated Use `priority`. Gives the card the priority that place now
-       * means: 5 at the top, 1 at the bottom, the other card's beside it.
-       */
-      place: z
-        .union([
-          z.enum(["top", "bottom"]),
-          z.object({ before: primitives.uuid }).strict(),
-          z.object({ after: primitives.uuid }).strict(),
-        ])
-        .optional(),
     })
     .strict()
-    .refine(
-      (value) =>
-        value.awayUntil !== undefined || value.priority !== undefined || value.place !== undefined,
-      { message: "Nothing to change" },
-    ),
+    .refine((value) => value.awayUntil !== undefined || value.priority !== undefined, {
+      message: "Nothing to change",
+    }),
 );
 
 export type UpdateDecisionCardRequest = z.infer<typeof UpdateDecisionCardRequest>;
@@ -416,22 +403,6 @@ export const DecisionCardConflict = /* @__PURE__ */ defineSchema(() =>
 );
 
 export type DecisionCardConflict = z.infer<typeof DecisionCardConflict>;
-
-/**
- * @deprecated A stack orders itself by each card's priority, so no chat keeps
- * it. The setting is still stored and returned, but does nothing.
- */
-export const DecisionCardSettings = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    /** A chat chosen earlier; null when there is none. */
-    keeper: z
-      .object({ workspaceId: primitives.uuid, sessionId: primitives.uuid })
-      .strict()
-      .nullable(),
-  }),
-);
-
-export type DecisionCardSettings = z.infer<typeof DecisionCardSettings>;
 
 /** `session.card.posted`: an agent posted a card in its chat, or updated one. */
 export const SessionCardPostedPayload = /* @__PURE__ */ defineSchema(() =>

@@ -6,7 +6,6 @@ import {
   type DecisionCard,
   DecisionCardConflict,
   type DecisionCardPriority,
-  DecisionCardSettings,
   ListDecisionCardsResponse,
   UpdateDecisionCardRequest,
 } from "@opengeni/contracts";
@@ -31,16 +30,13 @@ import {
   DecisionCardConflictError,
   DecisionCardNotFoundError,
   getDecisionCard,
-  getDecisionCardKeeper,
   getStackRequest,
   listDecisionCardPlaces,
   listStackRequests,
   listWorkspacesWithDecisionCards,
   type PlacedDecisionCardRow,
-  readDecisionStack,
   readPlacedDecisionCards,
   requestsInStack,
-  setDecisionCardKeeper,
   type StackRequestRow,
   updateDecisionCardPlace,
   updateStackRequest,
@@ -134,22 +130,6 @@ function dueAt({ decideBy, assume }: DecisionCard): string | null {
 
 async function presentOne(deps: ApiRouteDeps, card: PlacedDecisionCardRow): Promise<DecisionCard> {
   return presentDecisionCard(card, await decisionCardLabels(deps.db, [card]));
-}
-
-/** What an older client's place in the stack means now that a priority orders it. */
-async function priorityOfPlace(
-  deps: ApiRouteDeps,
-  person: { accountId: string; subjectId: string },
-  place: UpdateDecisionCardRequest["place"],
-): Promise<DecisionCardPriority | undefined> {
-  if (place === undefined) return undefined;
-  if (place === "top") return 5;
-  if (place === "bottom") return 1;
-  const other = "before" in place ? place.before : place.after;
-  const entries = await readDecisionStack(deps.db, person);
-  const found = entries.find((entry) => entry.cardId === other);
-  if (!found) throw new HTTPException(422, { message: `Card ${other} is not in this stack` });
-  return found.priority;
 }
 
 export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void {
@@ -257,8 +237,10 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
       const request = await getStackRequest(deps.db, { ...person, workspaceId, id: cardId });
       if (request) {
         await requireOpenChat(deps, grant, request.sessionId);
-        const priority = change.priority ?? (await priorityOfPlace(deps, person, change.place));
-        await updateStackRequest(deps.db, person, request, { awayUntil, priority });
+        await updateStackRequest(deps.db, person, request, {
+          awayUntil,
+          priority: change.priority,
+        });
         const changed = await getStackRequest(deps.db, { ...person, workspaceId, id: cardId });
         if (!changed) throw new DecisionCardNotFoundError();
         return c.json(presentStackRequest(changed));
@@ -269,7 +251,7 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
         workspaceId,
         cardId,
         awayUntil,
-        priority: change.priority ?? (await priorityOfPlace(deps, person, change.place)),
+        priority: change.priority,
       });
       const card = await getDecisionCard(deps.db, { workspaceId, cardId, subjectId });
       if (!card) throw new DecisionCardNotFoundError();
@@ -277,44 +259,6 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
     } catch (error) {
       return await cardErrorResponse(c, deps, error, { workspaceId, subjectId });
     }
-  });
-
-  // Kept for older clients: the keeper it stores no longer does anything.
-  app.get("/v1/workspaces/:workspaceId/decision-card-settings", async (c) => {
-    const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
-    const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "sessions:read");
-    c.header("cache-control", "private, no-store");
-    return c.json(
-      DecisionCardSettings.parse({
-        keeper: await getDecisionCardKeeper(deps.db, { accountId: grant.accountId, subjectId }),
-      }),
-    );
-  });
-
-  app.put("/v1/workspaces/:workspaceId/decision-card-settings", async (c) => {
-    const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
-    const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
-    const settings = parseRequestBody(DecisionCardSettings, await c.req.json().catch(() => null), {
-      status: 422,
-      message: "Invalid card settings",
-    });
-    const { keeper } = settings;
-    if (keeper) {
-      if (keeper.workspaceId !== workspaceId) {
-        throw new HTTPException(422, { message: "Set the keeper from its own workspace" });
-      }
-      const [decision] = await requireSessionAuthorizations(deps, grant, {
-        sessionIds: [keeper.sessionId],
-        operation: "session.read",
-        surface: "http",
-      });
-      if (decision?.status !== "fulfilled") {
-        throw new HTTPException(404, { message: "Session not found" });
-      }
-    }
-    await setDecisionCardKeeper(deps.db, { accountId: grant.accountId, subjectId }, keeper);
-    return c.json(DecisionCardSettings.parse(settings));
   });
 }
 

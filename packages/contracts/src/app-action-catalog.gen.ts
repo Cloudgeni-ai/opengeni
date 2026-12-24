@@ -4172,16 +4172,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
-    "id": "getDecisionCardSettings",
-    "method": "GET",
-    "path": "/v1/workspaces/:workspaceId/decision-card-settings",
-    "request": [],
-    "response": [
-      "DecisionCardSettings"
-    ],
-    "permission": "sessions:read"
-  },
-  {
     "id": "getDocumentBase",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/document-bases/:baseId",
@@ -10674,18 +10664,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [],
     "permission": "connections:write"
-  },
-  {
-    "id": "setDecisionCardSettings",
-    "method": "PUT",
-    "path": "/v1/workspaces/:workspaceId/decision-card-settings",
-    "request": [
-      "DecisionCardSettings"
-    ],
-    "response": [
-      "DecisionCardSettings"
-    ],
-    "permission": "sessions:read"
   },
   {
     "id": "setMemberAllowance",

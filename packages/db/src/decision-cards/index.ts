@@ -5,7 +5,6 @@ export {
 } from "./errors";
 export {
   type DecisionCardAnswerRow,
-  type DecisionCardKeeper,
   type DecisionCardPlaceRow,
   type DecisionCardRow,
   type DecisionStackEntry,
@@ -13,7 +12,6 @@ export {
   decisionCardAlertStands,
   decisionCardChatAudience,
   getDecisionCard,
-  getDecisionCardKeeper,
   getSessionDecisionCard,
   listDecisionCardPlaces,
   listSessionDecisionCards,
@@ -21,7 +19,6 @@ export {
   listSharedChats,
   readDecisionStack,
   readPlacedDecisionCards,
-  setDecisionCardKeeper,
 } from "./read";
 export {
   type DueDecisionCard,

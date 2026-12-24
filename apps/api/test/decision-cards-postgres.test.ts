@@ -682,7 +682,7 @@ describe("who may see and answer", () => {
   });
 
   test("an agent learns nothing of what waits for its person in another workspace", async () => {
-    const { ada, second, agent, stack, http } = await team();
+    const { second, agent, stack } = await team();
     const near = await agent({ visibility: "user_private" });
     const far = await agent({ workspaceId: second, visibility: "user_private" });
     const there = await far.tool({ action: "post", key: "f", card: card("Far?"), priority: 5 });
@@ -699,12 +699,6 @@ describe("who may see and answer", () => {
         answer: { answer: "yes", theirWords: "Yes" },
       }),
     ).rejects.toThrow("not waiting");
-    // An older choice of keeper gives it no more.
-    const settings = `/v1/workspaces/${near.workspaceId}/decision-card-settings`;
-    const keeper = { workspaceId: near.workspaceId, sessionId: near.session.id };
-    expect(await http(ada, "PUT", settings, { keeper })).toMatchObject({ status: 200 });
-    expect(await http(ada, "GET", settings)).toMatchObject({ json: { keeper } });
-    expect(await near.tool({ action: "list" })).toEqual(listed);
     // The person's own stack has both.
     expect((await stack()).map((each) => each.title)).toEqual(["Far?", "A?"]);
   });
@@ -960,22 +954,6 @@ describe("the agent's tool", () => {
     await expect(two.tool({ ...change, because, cardId: crypto.randomUUID() })).rejects.toThrow(
       "not waiting in the stack",
     );
-  });
-
-  test("an older client's place becomes the priority it now means", async () => {
-    const { ada, agent, stack, http } = await team();
-    const release = await agent();
-    const a = await release.tool({ action: "post", key: "a", card: card("A?") });
-    const b = await release.tool({ action: "post", key: "b", card: card("B?"), priority: 3 });
-    const put = (place: unknown) =>
-      http(ada, "PATCH", `/v1/workspaces/${release.workspaceId}/decision-cards/${a.cardId}`, {
-        place,
-      });
-    expect((await put("top")).json).toMatchObject({ priority: 5 });
-    expect((await stack())[0]!.title).toBe("A?");
-    expect((await put("bottom")).json).toMatchObject({ priority: 1 });
-    expect((await put({ before: b.cardId })).json).toMatchObject({ priority: 3 });
-    expect((await put({ after: crypto.randomUUID() })).status).toBe(422);
   });
 
   test("it withdraws a card that no longer needs them", async () => {

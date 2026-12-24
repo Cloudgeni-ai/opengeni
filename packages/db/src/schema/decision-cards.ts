@@ -228,7 +228,7 @@ export const decisionRequestPriorities = pgTable(
   }),
 );
 
-/** A person's own decision-card settings in one account. The keeper no longer does anything (2231). */
+/** Once held the chat that kept a person's stack; nothing reads or writes it since 2231. */
 export const decisionCardSettings = pgTable(
   "decision_card_settings",
   {

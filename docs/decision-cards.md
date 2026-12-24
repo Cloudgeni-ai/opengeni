@@ -120,9 +120,8 @@ Every write that touches places takes the locks in one order: the chat, the
 cards by id, the stacks by person, then the places.
 
 Until migration 2231 agents placed cards by a sort key, and one chat could keep
-the whole stack. `place` in that `PATCH` is still accepted from older clients and
-sets the priority the place now means. `decision-card-settings` still stores its
-keeper, which does nothing.
+the whole stack. Nothing reads or writes `decision_card_settings`, which stored
+that chat, any more.
 
 ## Who sees a card
 
