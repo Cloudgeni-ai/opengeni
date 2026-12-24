@@ -799,6 +799,13 @@ list would rest on timing (every process checks within 30 s), and a delayed
 or failing process would miss the move and run Temporal peeks unfenced
 while Postgres owns the session, which risks a double run.
 
+**Turn slots.** Both engines take their turns from one set of slots per turn
+worker (`OPENGENI_TURN_WORKER_MAX_CONCURRENT_TURNS`, and what its memory
+allows). A poll that a worker keeps open at Temporal holds a slot although
+nothing runs in it, so a turn worker keeps two of them
+(`TURN_WORKER_MAX_ACTIVITY_POLLS`); the other free slots are there for
+either engine.
+
 **Cost once activated.** A process whose engine started for the list keeps
 it running until the list is empty and its Postgres-owned work is gone,
 even while the listed workspaces are idle. Measured on PostgreSQL 17 with
