@@ -559,6 +559,8 @@ deliberate sync checks the provider again.
 ## Moving and copying
 
 Copying requires the destination to support the item's type and fields.
+A connected destination does not get the item's expiry date or chosen primary
+field; those stay with the original.
 Moving also requires recoverable removal at the source. These operations
 are not a transaction across providers. For a versioned connected source,
 Opengeni first checks that its synced field list matches the provider's current

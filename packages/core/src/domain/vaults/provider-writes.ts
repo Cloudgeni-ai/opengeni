@@ -226,6 +226,7 @@ export function refuseHostedOnlyChanges(
     type: VaultItemType;
     expiresAt: string | null;
     fields: readonly VaultFieldRow[];
+    primaryFieldId: string | null;
   } | null,
 ): void {
   if (
@@ -253,10 +254,24 @@ export function refuseHostedOnlyChanges(
       }
     },
   );
-  const primary = providerPrimaryFieldId({
-    type,
-    fields: [...fields].map(([externalFieldId, field]) => ({ externalFieldId, ...field })),
-  });
+  const picked = (from: ReadonlyMap<string, { name: string; kind: VaultFieldKind }>) =>
+    providerPrimaryFieldId({
+      type,
+      fields: [...from].map(([externalFieldId, field]) => ({ externalFieldId, ...field })),
+    });
+  // The mirror keeps an item's primary field when same-named fields come in
+  // another order, so it stays while this save changes neither it nor the pick.
+  const mirrored = existing?.fields.find(({ id }) => id === existing.primaryFieldId);
+  const kept = mirrored && fields.get(mirrored.id);
+  let primary = picked(fields);
+  if (
+    mirrored &&
+    kept?.kind === mirrored.kind &&
+    secretNameKey(kept.name) === secretNameKey(mirrored.name) &&
+    primary === picked(new Map(existing!.fields.map((field) => [field.id, field])))
+  ) {
+    primary = mirrored.id;
+  }
   const name = primary === null ? undefined : fields.get(primary)?.name;
   if (name === undefined || secretNameKey(name) !== secretNameKey(change.primaryFieldName)) {
     throw new VaultError(

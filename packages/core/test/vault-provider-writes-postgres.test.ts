@@ -816,11 +816,32 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         subjectId: `user:${userId}`,
       };
       const fake = createFakeVaultProvider({
-        vaults: [{ externalVaultId: "host-rw", name: "Host RW", items: [] }],
+        vaults: [
+          {
+            externalVaultId: "host-rw",
+            name: "Host RW",
+            items: [
+              {
+                name: "Twins",
+                fields: ["first", "second"].map((value) => ({
+                  externalFieldId: value,
+                  name: "pin",
+                  value,
+                })),
+              },
+            ],
+          },
+        ],
       });
       const written: ProviderWriteItem[] = [];
+      let reordered = false;
       const host: VaultProvider = {
         ...fake,
+        listItems: async (ctx, vaultRef) => {
+          const items = await fake.listItems(ctx, vaultRef);
+          if (!reordered) return items;
+          return items.map((item) => ({ ...item, fields: [...item.fields].reverse() }));
+        },
         writeItem: async (ctx, vaultRef, item) => {
           written.push(item);
           return await fake.writeItem(ctx, vaultRef, item);
@@ -920,6 +941,27 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(await sent({ name: "x", value: "8" }, { name, remove: true })).toEqual([
         { name, kind: "text", remove: true },
       ]);
+
+      // The primary field stays its own when same-named fields are reordered.
+      const [{ id: twinsId }] = await shared.admin<[{ id: string }]>`
+        select id from vault_items where vault_id = ${vault.id} and name = 'Twins'`;
+      reordered = true;
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+      const twins = await service.getItem(actor, grant.workspaceId, twinsId);
+      expect(twins.fields.map((field) => field.name)).toEqual(["pin (2)", "pin"]);
+      expect(twins.primaryFieldId).toBe(twins.fields[1]!.id);
+      const twin = (primaryFieldName: string, fields: object[] = []) =>
+        service.updateItem(actor, grant.workspaceId, twinsId, {
+          expectedGeneration: twins.generation,
+          fields: fields as never,
+          primaryFieldName,
+        });
+      expect(await refusal(twin("pin (2)"))).toEqual(primary);
+      const gone = { fieldId: twins.fields[1]!.id, name: "pin", remove: true };
+      expect(await refusal(twin("pin", [gone]))).toEqual(primary);
+      const added = { name: "password", kind: "concealed", value: "p" };
+      expect(await refusal(twin("pin", [added]))).toEqual(primary);
+      await twin("pin");
     });
   },
 );
