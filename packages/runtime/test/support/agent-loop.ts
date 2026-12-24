@@ -1,11 +1,18 @@
-import type {
+import {
   Agent,
-  AgentInputItem,
-  CallModelInputFilter,
-  ModelProvider,
-  ModelResponse,
-  StreamEvent,
+  tool,
+  type AgentInputItem,
+  type AgentOutputItem,
+  type CallModelInputFilter,
+  type Model,
+  type ModelProvider,
+  type ModelRequest,
+  type ModelResponse,
+  type RunStreamEvent,
+  type StreamEvent,
+  type Tool,
 } from "@openai/agents";
+import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import type { StreamedRunResult } from "../../src/agent-loop/result";
 import { Runner as AgentLoop, type RunOptions } from "../../src/agent-loop/run";
 
@@ -26,6 +33,60 @@ export async function* streamed(output: ModelResponse["output"]): AsyncGenerator
       output,
     },
   } as StreamEvent;
+}
+
+/** A tool the model can call without arguments. A failure ends the run instead of becoming a result. */
+export function testTool(
+  name: string,
+  execute: (signal: AbortSignal) => unknown,
+  more: Record<string, unknown> = {},
+) {
+  return tool({
+    name,
+    description: name,
+    parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+    strict: false,
+    errorFunction: null,
+    execute: async (_input, _context, details) => execute(details!.signal!),
+    ...more,
+  });
+}
+
+/** An agent whose model makes these calls, and then answers "done". */
+export function agentThatCalls(calls: AgentOutputItem[], tools: Tool<any>[]) {
+  const model = new ScriptedModel([{ output: calls }, { outputText: "done" }]);
+  return { model, agent: new Agent({ name: "loop", model, tools }) };
+}
+
+/** A model whose calls stream what the test writes for each of them; the last one repeats. */
+export function modelThatStreams(
+  ...calls: ((request: ModelRequest) => AsyncIterable<StreamEvent>)[]
+): Model & { requests: ModelRequest[] } {
+  const requests: ModelRequest[] = [];
+  return {
+    requests,
+    getResponse: () => Promise.reject(new Error("The loop always streams")),
+    getStreamedResponse: (request) => {
+      requests.push(request);
+      return calls[Math.min(requests.length, calls.length) - 1]!(request);
+    },
+  };
+}
+
+/** Reads a run to its end: what it streamed, and the error that ended it. */
+export async function readRun(result: StreamedRunResult) {
+  const events: RunStreamEvent[] = [];
+  let error: unknown;
+  try {
+    for await (const event of result) events.push(event);
+    await result.completed;
+  } catch (failure) {
+    error = failure;
+  }
+  const names = events.flatMap((event) =>
+    event.type === "run_item_stream_event" ? [event.name] : [],
+  );
+  return { events, names, error };
 }
 
 /**

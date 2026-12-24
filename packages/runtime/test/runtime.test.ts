@@ -2979,11 +2979,14 @@ describe("runtime event normalization", () => {
         const model = new ScriptedModel([
           {
             output: [
-              scriptedFunctionCall(
-                INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME,
-                JSON.parse(argumentsJson),
-                "handoff-call",
-              ),
+              {
+                ...scriptedFunctionCall(
+                  INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME,
+                  {},
+                  "handoff-call",
+                ),
+                arguments: argumentsJson,
+              } as AgentOutputItem,
             ],
           },
           { outputText: "corrected" },
@@ -3004,6 +3007,16 @@ describe("runtime event normalization", () => {
       const fed = JSON.stringify(invalid.requests[1]!.input);
       expect(fed).toContain("Invalid interaction_request_human arguments: expiresInSeconds");
       expect(fed).toContain("Nothing was requested");
+
+      // Arguments that aren't JSON come back the same way.
+      for (const unreadable of [`{"operation": `, ""]) {
+        const broken = await runWith(unreadable);
+        expect(broken.result.interruptions).toHaveLength(0);
+        expect(broken.result.finalOutput).toBe("corrected");
+        expect(JSON.stringify(broken.requests[1]!.input)).toContain(
+          "Invalid interaction_request_human arguments: they are not valid JSON.",
+        );
+      }
 
       // Valid arguments still pause for the person, and the recorded request
       // is exactly what the model sent.
