@@ -1095,6 +1095,10 @@ describe("approving from the phone's inbox", () => {
     field("subject", "Subject", "Lunch on Friday"),
   ];
   const shown = () => text().replaceAll("\u00a0", " ");
+  const event = (key: string, label: string, preview: string) => ({
+    ...field(key, label, preview),
+    path: `/$event/${key}`,
+  });
 
   test("an email says who gets it and its subject before Approve", async () => {
     const { seen } = await inboxWith(() =>
@@ -1161,6 +1165,19 @@ describe("approving from the phone's inbox", () => {
         ),
       "Couldn't load: Event.",
     ],
+    [
+      "a change emails guests it doesn't name",
+      () =>
+        email(
+          [
+            event("event", "Event", "Planning · Tue 5 Jan 2027, 10:00–11:00"),
+            event("title", "Title", "New title"),
+            event("sendUpdates", "Email to guests", "Yes, to every guest"),
+          ],
+          { toolName: "update_event" },
+        ),
+      "Couldn't load the recipients.",
+    ],
   ] as const)
     test(`opening the chat replaces Approve when ${name}`, async () => {
       const { seen } = await inboxWith(read);
@@ -1172,6 +1189,22 @@ describe("approving from the phone's inbox", () => {
       await press("Deny");
       expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "reject" }]);
     });
+
+  test("a calendar event names its guests before Approve", async () => {
+    await inboxWith(() =>
+      email(
+        [
+          event("title", "Event", "Planning"),
+          event("when", "When", "Tue 5 Jan 2027, 10:00–11:00"),
+          event("guests", "Guests", "a@example.com, b@example.com"),
+          event("sendUpdates", "Email to guests", "Yes, to every guest"),
+        ],
+        { toolName: "delete_event" },
+      ),
+    );
+    expect(shown()).toContain("Guestsa@example.com, b@example.com");
+    expect(button("Approve")!.disabled).toBe(false);
+  });
 
   test("Approve waits for the details, Deny doesn't", async () => {
     const waiting = Promise.withResolvers<ToolActionReview>();
@@ -1227,4 +1260,25 @@ test("the chat's card shows an event's times as dates in the event's own zone", 
   const shown = text().replaceAll("\u00a0", " ");
   expect(shown).toContain("5 Jan 2027, 10:00");
   expect(shown).not.toContain("2027-01-05T10:00");
+});
+
+test("the chat's card shows a calendar event's rows as the server worded them", async () => {
+  const fields = [
+    ["event", "Event", "Planning · Tue 5 Jan 2027, 10:00–11:00"],
+    ["when", "When", "Wed 6 Jan 2027, 09:00–10:00"],
+    ["addAttendees", "Add guests", "c@example.com"],
+    ["sendUpdates", "Email to guests", "Yes, to every guest"],
+  ].map(([key, label, preview]) => ({
+    path: `/$event/${key}`,
+    key,
+    label,
+    preview,
+    truncated: false,
+  }));
+  mounted = await renderComponent(
+    strip([item("a")], { overrides: { toolName: "update_event", fields: fields as never } }),
+  );
+  await flush();
+  const shown = text().replaceAll("\u00a0", " ");
+  for (const { label, preview } of fields) expect(shown).toContain(`${label}${preview}`);
 });

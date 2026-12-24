@@ -127,6 +127,23 @@ for (const [name, read] of [
     expect(labels()).toEqual([["Open session", "Deny"]]);
   });
 
+test("a change to a meeting with guests opens the app; one without guests is approved", async () => {
+  const event = (...rows: [string, string][]) =>
+    review(
+      "update_event",
+      rows.map(([key, preview]) => ({ ...field(key, preview), path: `/$event/${key}` })),
+    );
+  const change: [string, string][] = [
+    ["event", "Planning · Tue 5 Jan 2027, 10:00–11:00"],
+    ["title", "New title"],
+  ];
+  await notifying(async () => event(...change, ["sendUpdates", "Yes, to every guest"]));
+  expect(labels()).toEqual([["Open session", "Deny"]]);
+  FakeNotification.shown = [];
+  await notifying(async () => event(...change));
+  expect(labels()).toEqual([["Approve", "Deny"]]);
+});
+
 test("a server's question keeps its buttons without reading a review", async () => {
   let reads = 0;
   await notifying(

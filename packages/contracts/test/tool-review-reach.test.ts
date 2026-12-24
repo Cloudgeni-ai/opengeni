@@ -90,3 +90,66 @@ test("facts read from the provider name guests one by one, and say what is missi
   expect(toolReviewReach(missing)).toEqual({ facts: [], complete: false, unread: ["Event"] });
   expect(approvableUnseen(missing)).toBe(false);
 });
+
+/** A calendar event's card, as the server words it from the event it read. */
+const calendar = (
+  toolName: string,
+  args: object,
+  event: object,
+  extra: ReturnType<typeof row>[] = [],
+) => {
+  const context = { event: { title: "Planning", when: "Tue 5 Jan 2027, 10:00–11:00", ...event } };
+  const { fields, moreFields } = toolReviewFields(args, context as never, toolName);
+  return saved(toolName, {}, { fields: [...fields, ...extra], moreFields });
+};
+const GUESTS = { guests: ["a@example.com", "b@example.com"], emails: "all" };
+
+test("a new or deleted event names its guests, and one without guests reaches nobody", () => {
+  for (const [toolName, args] of [
+    ["create_event", { title: "Planning", start: "2027-01-05T10:00" }],
+    ["delete_event", { eventId: "e1" }],
+  ] as const) {
+    const meeting = calendar(toolName, args, GUESTS);
+    expect(toolReviewReach(meeting)).toMatchObject({
+      facts: [
+        { label: "Event", values: ["Planning"] },
+        { label: "Guests", values: ["a@example.com", "b@example.com"], people: true },
+      ],
+      complete: true,
+    });
+    expect(approvableUnseen(meeting)).toBe(false);
+    const alone = calendar(toolName, args, {});
+    expect(toolReviewReach(alone)).toEqual({ facts: [], complete: true, unread: [] });
+    expect(approvableUnseen(alone)).toBe(true);
+  }
+});
+
+test("a change that emails guests is complete only once it names who they are", () => {
+  for (const emails of ["all", "externalOnly"]) {
+    const renamed = calendar(
+      "update_event",
+      { eventId: "e1", title: "New" },
+      { ...GUESTS, emails },
+    );
+    expect(toolReviewReach(renamed)).toEqual({ facts: [], complete: false, unread: [] });
+    expect(approvableUnseen(renamed)).toBe(false);
+  }
+  const adds = { eventId: "e1", addAttendees: ["c@example.com"] };
+  expect(toolReviewReach(calendar("update_event", adds, GUESTS))).toMatchObject({
+    facts: [{ label: "Add guests", values: ["c@example.com"] }],
+    complete: false,
+  });
+  const now = [row("/$target/0", "Guests now", "a@example.com, b@example.com")];
+  expect(toolReviewReach(calendar("update_event", adds, GUESTS, now)).complete).toBe(true);
+  // Naming only the organizer leaves the guests out.
+  const organizer = [row("/$target/0", "Organizer", "kari@example.com")];
+  expect(toolReviewReach(calendar("update_event", adds, GUESTS, organizer)).complete).toBe(false);
+});
+
+test("a change nobody is emailed about can be approved in its row, but not unseen", () => {
+  const args = { eventId: "e1", title: "New" };
+  const quiet = calendar("update_event", args, { ...GUESTS, emails: "none" });
+  expect(toolReviewReach(quiet).complete).toBe(true);
+  expect(approvableUnseen(quiet)).toBe(false);
+  expect(approvableUnseen(calendar("update_event", args, {}))).toBe(true);
+});

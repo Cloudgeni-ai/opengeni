@@ -152,6 +152,9 @@ function unreadable(field: { preview: string; truncated: boolean }): boolean {
   return field.truncated && /^[1-9][\d,]* (item|field)s?$/.test(field.preview);
 }
 
+/** Whether the calendar emails an event's guests. The review has this row only for an event with guests. */
+const GUEST_EMAILS = "/$event/sendUpdates";
+
 /**
  * Who an action reaches and about what, for a surface that shows less than
  * the full card (the inbox, a notification): email recipients and subject, a
@@ -275,6 +278,17 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
     if (field.truncated && !SUBJECT_FIELDS.has(key) && !HARMLESS_LIST.test(key)) complete = false;
     return [text];
   });
+  // A change emails the guests the event already has, whom its own rows don't
+  // name: only the event's guests, or its guests now, say who they are.
+  const emailsGuests = fields.some(
+    (field) => field.path === GUEST_EMAILS && field.preview !== "No",
+  );
+  const namesGuests = fields.some(
+    (field) =>
+      field.path === "/$event/guests" ||
+      (field.path.startsWith("/$target/") && /^guests/i.test(field.label)),
+  );
+  if (emailsGuests && !namesGuests) complete = false;
   // Any call but a prepared email, which lists its recipients first, may name
   // somebody in the fields the review leaves out. Target facts only say who an
   // event or chat reaches now, not whom the call adds.
@@ -367,6 +381,8 @@ export function approvableUnseen(review: ToolActionReview): boolean {
     )
   )
     return false;
+  // Its guests see the change in their calendar, emailed or not.
+  if (review.fields.some((field) => field.path === GUEST_EMAILS)) return false;
   const { facts, complete } = toolReviewReach(review);
   return complete && facts.length === 0;
 }
