@@ -57,22 +57,17 @@ test("API database reads stalled pages only when every API pod is stuck", async 
   const rule = group.rules.find((candidate: any) => candidate.alert === alertname);
   const labels = (pod: string) =>
     `namespace="fixture",release="fixture",environment="${group.labels.environment}",component="api",pod="${pod}"`;
-  // One sample a minute, stamped with the time of the previous one.
-  const refreshed = (pod: string, values: string) => ({
-    series: `opengeni_automation_runs_refreshed_timestamp_seconds{${labels(pod)}}`,
-    values,
-  });
   const waiting = (pod: string, values: string) => ({
     series: `opengeni_database_pool_transactions_waiting{${labels(pod)},pool="api"}`,
     values,
   });
-  const fresh = "0+60x40";
-  const admitted = (pod: string, values: string) => ({
-    series: `opengeni_database_pool_transaction_admission_seconds_count{${labels(pod)},pool="api",outcome="completed"}`,
+  const admitted = (pod: string, le: "10" | "+Inf", values: string) => ({
+    series: `opengeni_database_pool_transaction_admission_seconds_bucket{${labels(pod)},pool="api",outcome="completed",le="${le}"}`,
     values,
   });
-  const stuckAt10 = "0+60x10 600+0x29";
+  // At minute 10 a pod gets stuck: requests wait and none is admitted.
   const waitingFrom10 = "0+0x10 20+5x29";
+  const admittedTo10 = "0+50x10 500+0x29";
   const quiet = (minutes: number) => ({ eval_time: `${minutes}m`, alertname, exp_alerts: [] });
   const fired = {
     exp_labels: { ...group.labels, ...rule.labels, namespace: "fixture", release: "fixture" },
@@ -80,30 +75,49 @@ test("API database reads stalled pages only when every API pod is stuck", async 
   };
   const tests = [
     {
-      name: "every pod stuck pages, and stops once one pod reads again",
+      name: "every pod stuck pages, and stops once one pod serves again",
       interval: "1m",
       input_series: [
-        refreshed("api-a", "0+60x10 600+0x9 1200+60x20"),
         waiting("api-a", "0+0x10 20+5x9 0+0x20"),
-        refreshed("api-b", stuckAt10),
         waiting("api-b", waitingFrom10),
-        // Requests were admitted until the pods got stuck.
-        admitted("api-a", "0+50x10 500+0x9 500+50x20"),
-        admitted("api-b", "0+50x10 500+0x29"),
+        admitted("api-a", "10", "0+50x10 500+0x9 500+50x20"),
+        admitted("api-b", "10", admittedTo10),
       ],
       alert_rule_test: [quiet(15), { eval_time: "18m", alertname, exp_alerts: [fired] }, quiet(22)],
     },
     {
-      // After a failover, each pod's count read can hang on an old connection.
-      name: "a count read stuck on every pod while requests are served does not page",
+      // Most connections went silent. The others keep serving, but the queue
+      // only grows, so every request waits longer than 10 seconds.
+      name: "every pod serving only a growing queue pages",
       interval: "1m",
       input_series: [
-        refreshed("api-a", stuckAt10),
+        ...["api-a", "api-b"].flatMap((pod) => [
+          waiting(pod, "0+0x10 500+2000x29"),
+          admitted(pod, "10", admittedTo10),
+          admitted(pod, "+Inf", "0+50x40"),
+        ]),
+      ],
+      alert_rule_test: [quiet(15), { eval_time: "18m", alertname, exp_alerts: [fired] }],
+    },
+    ...[1, 2, 3].map((minutes) => ({
+      // Afterwards one request on each pod still hangs on an old connection.
+      name: `a ${minutes} minute failover that leaves silent connections does not page`,
+      interval: "1m",
+      input_series: ["api-a", "api-b"].flatMap((pod) => [
+        waiting(pod, `0+0x10 20+0x${minutes - 1} 1+0x29`),
+        admitted(pod, "10", `0+50x10 500+0x${minutes - 1} 550+50x29`),
+      ]),
+      alert_rule_test: [quiet(12), quiet(14), quiet(16), quiet(18), quiet(35)],
+    })),
+    {
+      // No visitors: only the count read each scrape starts gets a connection.
+      name: "a silent connection on every idle pod does not page",
+      interval: "1m",
+      input_series: [
         waiting("api-a", "0+0x10 1+0x29"),
-        refreshed("api-b", stuckAt10),
         waiting("api-b", "0+0x10 1+0x29"),
-        admitted("api-a", "0+50x10 500+0x2 550+50x27"),
-        admitted("api-b", "0+50x10 500+0x29"),
+        admitted("api-a", "10", "0+2x10 20+0x1 21+2x27"),
+        admitted("api-b", "10", "0+2x10 20+0x1 21+2x27"),
       ],
       alert_rule_test: [quiet(18), quiet(35)],
     },
@@ -111,26 +125,26 @@ test("API database reads stalled pages only when every API pod is stuck", async 
       name: "one stuck pod beside a working one does not page",
       interval: "1m",
       input_series: [
-        refreshed("api-a", fresh),
         waiting("api-a", "3+0x40"),
-        refreshed("api-b", stuckAt10),
+        admitted("api-a", "10", "0+50x40"),
         waiting("api-b", waitingFrom10),
+        admitted("api-b", "10", admittedTo10),
       ],
       alert_rule_test: [quiet(18), quiet(35)],
     },
     {
-      name: "a count query that fails while requests are served does not page",
+      name: "a quiet API that nothing waits for does not page",
       interval: "1m",
       input_series: [
-        refreshed("api-a", stuckAt10),
         waiting("api-a", "0 2 0 1 0 0 3 0 1 0 0 2 0 1 0 0 1 0 0 2 0 1 0 0 1 0 0 1 0 0 1 0 0 1 0"),
+        admitted("api-a", "10", admittedTo10),
       ],
       alert_rule_test: [quiet(18), quiet(30)],
     },
     {
-      name: "a busy pool that keeps reading does not page",
+      name: "a busy pool that keeps up does not page",
       interval: "1m",
-      input_series: [refreshed("api-a", fresh), waiting("api-a", "30+0x40")],
+      input_series: [waiting("api-a", "30+0x40"), admitted("api-a", "10", "0+500x40")],
       alert_rule_test: [quiet(18), quiet(35)],
     },
   ];

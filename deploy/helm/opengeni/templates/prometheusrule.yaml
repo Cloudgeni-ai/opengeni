@@ -1838,28 +1838,25 @@ spec:
             next_step: 'Check the {{ "{{ $labels.job }}" }} pods (crash, OOM, failed deploy) and their health endpoint; roll back if it followed a deploy.'
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # The API answers /metrics even when its request pool admits nothing,
-        # so OpenGeniServiceDown does not see that outage. Old counts and
-        # waiting requests are needed on every pod, and no request may have got
-        # a connection on any: one count read on a connection that stopped
-        # answering makes both of the first two true while the API works.
+        # so OpenGeniServiceDown does not see that outage. Requests must wait
+        # on every pod while none, on any pod, gets a connection within 10
+        # seconds. A few working connections behind an endless queue are an
+        # outage too, so slower admissions do not count. A pod that works
+        # admits at least the count read each scrape starts.
         - alert: OpenGeniApiDatabaseReadsStalled
           expr: |
-            min by (namespace, release) (
-              time() - opengeni_automation_runs_refreshed_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
-            ) > 300
-            and
             min by (namespace, release) (
               min_over_time(opengeni_database_pool_transactions_waiting{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api"}[5m])
             ) > 0
             unless
             sum by (namespace, release) (
-              increase(opengeni_database_pool_transaction_admission_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api",outcome="completed"}[5m])
+              increase(opengeni_database_pool_transaction_admission_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api",outcome="completed",le="10"}[5m])
             ) > 0
           for: 1m
           labels:
             severity: critical
           annotations:
-            summary: 'No API request has got a database connection for more than 5 minutes, and requests are waiting on every API pod.'
+            summary: 'No API request has got a database connection within 10 seconds for more than 5 minutes, and requests are waiting on every API pod.'
             headline: 'API: database requests stuck'
             user_impact: 'Pages and chats hang, because API requests wait for a database connection they do not get.'
             next_step: 'Check that the database is up and what its connections wait on; if it is healthy, restart the API pods one at a time, because a pod does not always replace connections that stopped answering.'

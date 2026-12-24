@@ -8,7 +8,11 @@ import type { HttpServerDrain } from "./server-drain";
 type PrometheusSource = { prometheusMetrics(): Promise<string> };
 type MetricsSettings = Pick<
   Settings,
-  "serviceName" | "environment" | "deploymentRevision" | "observabilityMetricsEnabled"
+  | "serviceName"
+  | "environment"
+  | "deploymentRevision"
+  | "observabilityMetricsEnabled"
+  | "apiDatabasePoolMax"
 >;
 
 const AUTOMATION_TRIGGERS = [
@@ -22,36 +26,56 @@ const AUTOMATION_TRIGGERS = [
   "other",
 ] as const;
 const AUTOMATION_OUTCOMES = ["ok", "failed", "skipped"] as const;
+/** How long a count read may go unanswered before a scrape starts another. */
+const COUNT_READ_RETRY_MS = 60_000;
+const COUNT_READS_MAX = 3;
 
 /**
  * Each API replica reads the same durable deployment-wide counter.
  *
  * The returned function never waits for PostgreSQL: it answers with the last
- * counts read and starts the next read in the background, one at a time, so a
- * request pool that admits nothing can neither block a scrape nor collect
- * reads. Until a first read succeeds it exports nothing rather than zeroes, a
- * false reset. A failed read keeps the last counts; the timestamp shows their age.
+ * counts read and starts the next read in the background. Until a first read
+ * succeeds it exports nothing rather than zeroes, a false reset. A failed read
+ * keeps the last counts; the timestamp shows their age.
+ *
+ * A read on a connection that stopped answering may never settle, so after a
+ * minute the next scrape tries another connection. Unsettled reads are limited
+ * to a third of the request pool and never more than three: a stuck pool does
+ * not collect them, and once all of them are stuck the counts stay as they are.
  */
 export function automationRunMetrics(db: Database, settings: MetricsSettings): () => string {
   if (!settings.observabilityMetricsEnabled) return () => "";
+  const maxReads = Math.min(
+    COUNT_READS_MAX,
+    Math.max(1, Math.floor(settings.apiDatabasePoolMax / 3)),
+  );
   let text = "";
-  let refreshing = false;
-  const refresh = async () => {
+  let unsettled = 0;
+  let newest = { id: 0, startedAt: 0, settled: true };
+  let shownId = 0;
+  const refresh = async (read: typeof newest) => {
     // The counts are at least as new as the moment the read started.
-    const startedAt = Date.now();
     try {
-      text = automationRunExposition(await readAutomationRunCounts(db), settings, startedAt);
+      const counts = await readAutomationRunCounts(db);
+      // A read that was overtaken must not bring back older counts.
+      if (read.id > shownId) {
+        shownId = read.id;
+        text = automationRunExposition(counts, settings, read.startedAt);
+      }
     } catch {
       // PostgreSQL is unreachable: the next scrape tries again.
     } finally {
-      refreshing = false;
+      read.settled = true;
+      unsettled -= 1;
     }
   };
   return () => {
     const last = text;
-    if (!refreshing) {
-      refreshing = true;
-      void refresh();
+    const now = Date.now();
+    if (unsettled < maxReads && (newest.settled || now - newest.startedAt >= COUNT_READ_RETRY_MS)) {
+      newest = { id: newest.id + 1, startedAt: now, settled: false };
+      unsettled += 1;
+      void refresh(newest);
     }
     return last;
   };
