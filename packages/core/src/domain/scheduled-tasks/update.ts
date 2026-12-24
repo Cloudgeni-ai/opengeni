@@ -33,6 +33,7 @@ import { HTTPException } from "hono/http-exception";
 import { isDeepStrictEqual } from "node:util";
 import type { AccessGrantAuthorization } from "../../access";
 import { prepareExternalLinkTaskAdmission } from "../../application/external-link-work-admission";
+import { assertReasoningEffortOffered } from "../../default-session-model";
 import type { ObjectStorageDependency } from "../../dependencies";
 import { SITE_ORIGIN_METADATA_KEY, withSiteOriginMetadata } from "../../site-session-origin";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
@@ -664,6 +665,10 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       ...(model !== undefined && model !== null ? { model } : {}),
       ...(patch.reasoningEffort !== undefined ? { reasoningEffort: patch.reasoningEffort } : {}),
     };
+    // Only an effort this edit names is refused; one kept from before a model
+    // change is fitted when the schedule runs.
+    if (patch.reasoningEffort !== undefined && update.agentConfig.model)
+      assertReasoningEffortOffered(input.settings, update.agentConfig.model, patch.reasoningEffort);
     // Validation performs asynchronous authority checks before persistence.
     // Reuse the locked-row CAS so that merging this snapshot cannot erase a
     // concurrent config edit. The caller receives 409, never an automatic retry.
@@ -694,6 +699,17 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
         : {}),
       githubPersonalFetch: input.githubPersonalFetch,
     });
+    // A full form save may carry an effort saved before; runs fit that one.
+    if (
+      nextAgentConfig.model &&
+      (nextAgentConfig.model !== input.existing.agentConfig.model ||
+        nextAgentConfig.reasoningEffort !== input.existing.agentConfig.reasoningEffort)
+    )
+      assertReasoningEffortOffered(
+        input.settings,
+        nextAgentConfig.model,
+        nextAgentConfig.reasoningEffort,
+      );
     if (
       materializedReusable &&
       (input.existing.agentConfig.slackBotConnectionId ?? null) !==
