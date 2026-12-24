@@ -1501,6 +1501,7 @@ export async function startWorker() {
     rlsStrategy: settings.rlsStrategy,
     ...poolOptions,
     onCredentialEvent: credentialEvents("worker"),
+    max: settings.workerDatabasePoolMax,
     poolObserver: observeDatabasePool(observability, "worker"),
     // Turns arrive less often than the idle timeout, so without warm
     // connections each claim's parallel reads open new, cold backends.
@@ -1508,7 +1509,7 @@ export async function startWorker() {
   });
   // Readiness must prove PostgreSQL independently of activity demand. Sharing
   // the default application pool makes the probe wait behind live turns when
-  // all ten slots are occupied, even while PostgreSQL itself is healthy. Since
+  // all its slots are occupied, even while PostgreSQL itself is healthy. Since
   // Kubernetes readiness cannot stop Temporal polling, that false negative
   // only wedges rollouts and service health; reserve one probe connection.
   const readinessDbClient = createDb(settings.databaseUrl, {
