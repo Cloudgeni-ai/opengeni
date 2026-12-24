@@ -7,6 +7,7 @@ import {
   createDb,
   createVault,
   ensureManagedAccessForUser,
+  getVault,
   getVaultItem,
   linkProviderVault,
   type DbClient,
@@ -16,6 +17,7 @@ import {
   createProviderCallBudget,
   createVaultProviderRegistry,
   sshPublicKeyFromPrivateKey,
+  VaultProviderError,
 } from "@opengeni/vaults";
 import { createFakeVaultProvider } from "@opengeni/vaults/testing/fake-provider";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -182,6 +184,189 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       });
       expect(archived.archived).toBe(true);
       expect(await host.listItems(ctx, "host-rw")).toEqual([]);
+    });
+
+    test("new secrets go to the connected vault a person chose, or are refused", async () => {
+      if (!client) return;
+      const db = client.db;
+      const userId = `vault-new-secrets-${crypto.randomUUID()}`;
+      const access = await ensureManagedAccessForUser(db, {
+        userId,
+        email: `${userId}@example.test`,
+        name: "New secrets",
+      });
+      const grant = access.workspaceGrants[0]!;
+      const { accountId, workspaceId } = grant;
+      const subjectId = `user:${userId}`;
+      const context: VaultDbContext = { kind: "subject", accountId, workspaceId, subjectId };
+      const principal: SecretPrincipal = {
+        kind: "human",
+        accountId,
+        workspaceId,
+        subjectId,
+        verifiedHuman: true,
+        viaApiKey: false,
+      };
+      const actor = { grant, accountAdmin: false };
+      const host = createFakeVaultProvider({
+        vaults: [
+          { externalVaultId: "one", name: "One" },
+          { externalVaultId: "two", name: "Two" },
+          { externalVaultId: "shared", name: "Team" },
+        ],
+      });
+      let down = false;
+      const providers = createVaultProviderRegistry({
+        host: async () =>
+          down
+            ? {
+                ...host,
+                writeItem: async () => {
+                  throw new VaultProviderError(
+                    "provider_unavailable",
+                    "The server did not answer.",
+                  );
+                },
+              }
+            : host,
+      });
+      const service = createVaultService({
+        db,
+        encryptionKey: new Uint8Array(32).fill(7),
+        providers,
+      });
+      const link = async (name: string, ownerKind: "user" | "workspace") => {
+        const vault = await linkProviderVault(db, context, {
+          ownerKind,
+          name,
+          source: "host",
+          providerVaultRef: name === "Team" ? "shared" : name.toLowerCase(),
+          mode: "read_write",
+        });
+        await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+        return vault.id;
+      };
+      const [one, two, team] = [
+        await link("One", "user"),
+        await link("Two", "user"),
+        await link("Team", "workspace"),
+      ];
+      const choose = async (vaultId: string, takesNewSecrets = true) => {
+        const { generation } = await getVault(db, context, { vaultId });
+        return await service.update(actor, workspaceId, vaultId, {
+          expectedGeneration: generation,
+          takesNewSecrets,
+        });
+      };
+      const save = async (item: string, more: Record<string, unknown> = {}) =>
+        (
+          await service.saveForAgent(
+            principal,
+            SecretSaveInput.parse({ item, fields: [{ name: "password", value: "p" }], ...more }),
+          )
+        ).item;
+      const refusal = async (work: Promise<unknown>) =>
+        await work.then(
+          () => null,
+          (error) => (isVaultError(error) ? { code: error.code, message: error.message } : error),
+        );
+
+      // Without a choice: Private, as before.
+      const old = await save("Old login");
+      const privateVault = await getVault(db, context, { vaultId: old.vaultId });
+      expect(privateVault).toMatchObject({ source: "opengeni", isDefault: true });
+
+      // One choice per person, and the last one counts.
+      expect(await choose(one)).toMatchObject({ takesNewSecrets: true });
+      await choose(two);
+      const listed = await service.list(actor, workspaceId);
+      expect(listed.filter((vault) => vault.takesNewSecrets).map((vault) => vault.id)).toEqual([
+        two,
+      ]);
+      expect((await save("New login")).vaultId).toBe(two);
+      expect((await save("Same scope", { saveTo: "user" })).vaultId).toBe(two);
+      expect((await save("New login", { username: "changed" })).vaultId).toBe(two);
+      expect(
+        (await host.listItems({ connectionId: null, budget: createProviderCallBudget(5) }, "two"))
+          .map((item) => item.name)
+          .sort(),
+      ).toEqual(["New login", "Same scope"]);
+
+      // What Private has stays there, and other places are untouched by the choice.
+      expect((await save("Old login", { username: "changed" })).id).toBe(old.id);
+      expect((await save("Named", { vault: "One" })).vaultId).toBe(one);
+      const workspaceItem = await save("For all", { saveTo: "workspace" });
+      expect([one, two, privateVault.id]).not.toContain(workspaceItem.vaultId);
+      expect(
+        (
+          await save("example.test passkey", {
+            type: "passkey",
+            fields: [
+              { name: "rpId", kind: "text", value: "example.test" },
+              { name: "credentialId", kind: "text", value: "AAAA" },
+              { name: "privateKey", kind: "concealed", value: "AAAA" },
+            ],
+          })
+        ).vaultId,
+      ).toBe(privateVault.id);
+
+      // Unreachable, unavailable here or read-only: refused, and saved nowhere else.
+      const text = (reason: string) =>
+        `New secrets are saved in Two, which this person chose, and it can't be used now: ${reason}. Nothing was saved. Try again later, or ask the person before saving somewhere else with \`vault\`.`;
+      down = true;
+      expect(await refusal(save("Lost"))).toEqual({
+        code: "provider_unavailable",
+        message: text("The server did not answer"),
+      });
+      down = false;
+      const admin = shared!.admin;
+      const [other] = await admin<{ id: string }[]>`
+        insert into workspaces (account_id, name) values (${accountId}::uuid, 'Elsewhere')
+        returning id::text as id`;
+      await admin`
+        insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+        values (${accountId}::uuid, ${other!.id}::uuid, ${subjectId}, 'member',
+          ${JSON.stringify(["sessions:create", "sessions:read", "secrets:use"])}::text::jsonb)`;
+      const elsewhere = { ...principal, workspaceId: other!.id };
+      const lost = SecretSaveInput.parse({
+        item: "Lost",
+        fields: [{ name: "password", value: "p" }],
+      });
+      await admin`update vaults set allowed_workspace_ids = null where id = ${two}::uuid`;
+      expect((await service.saveForAgent(elsewhere, lost)).item.vaultId).toBe(two);
+      await admin`update vaults set allowed_workspace_ids = '{}' where id = ${two}::uuid`;
+      expect(
+        await refusal(service.saveForAgent(elsewhere, { ...lost, item: "Lost elsewhere" })),
+      ).toEqual({
+        code: "secret_save_forbidden",
+        message: text(
+          "it isn't available to this chat (the person can change where it is available on its page, under Available in…)",
+        ),
+      });
+      await admin`update vaults set allowed_workspace_ids = null, mode = 'read_only' where id = ${two}::uuid`;
+      expect(await refusal(save("Lost again"))).toEqual({
+        code: "secret_save_forbidden",
+        message: text("it is read-only"),
+      });
+      await admin`update vaults set mode = 'read_write' where id = ${two}::uuid`;
+      const inPrivate = await service.listItems(actor, workspaceId, privateVault.id, {});
+      expect(inPrivate.items.map((item) => item.name).sort()).toEqual([
+        "Old login",
+        "example.test passkey",
+      ]);
+
+      // Only a person's own connected vaults can be chosen.
+      expect(await refusal(choose(team))).toMatchObject({ code: "vault_permission_denied" });
+      expect(await refusal(choose(privateVault.id))).toMatchObject({
+        code: "vault_permission_denied",
+      });
+
+      // Ending the choice, or unlinking the vault, goes back to Private.
+      await choose(two, false);
+      expect((await save("After")).vaultId).toBe(privateVault.id);
+      await choose(two);
+      await service.remove(actor, workspaceId, two, "Two");
+      expect((await save("After unlinking")).vaultId).toBe(privateVault.id);
     });
 
     test("secret_move and the move route cross into and out of a connected vault", async () => {

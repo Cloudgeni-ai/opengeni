@@ -34773,6 +34773,7 @@
         "$.reachableVaults[].syncErrorCode": "string! null",
         "$.reachableVaults[].syncErrorMessage": "string! null",
         "$.reachableVaults[].syncStatus": "ref(VaultSyncStatus)!",
+        "$.reachableVaults[].takesNewSecrets": "boolean?",
         "$.reachableVaults[].updatedAt": "string!",
         "$.reachableVaults[].workspaceId": "string!",
         "$.taskItems": "array!",
@@ -39860,6 +39861,7 @@
         "$.syncErrorCode": "string! null",
         "$.syncErrorMessage": "string! null",
         "$.syncStatus": "ref(VaultSyncStatus)!",
+        "$.takesNewSecrets": "boolean?",
         "$.updatedAt": "string!",
         "$.workspaceId": "string!"
       }
