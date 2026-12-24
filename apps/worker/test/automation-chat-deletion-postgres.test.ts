@@ -653,7 +653,8 @@ test("the automation of a deleted Only me chat stays hidden from colleagues", as
   expect(await visible(third)).toEqual([stillOpen.taskId]);
   expect(await visible(member)).toEqual([stillOpen.taskId]);
 
-  for (const session of [secret, open])
+  // The shared chat goes first: its record says nothing about the other's.
+  for (const session of [open, secret])
     expect((await remove(own, session.id)).status).toBe("deleted");
   expect(await visible(third)).toEqual([stillOpen.taskId]);
   // Each owner still has their own, and nobody has the one without an owner.
@@ -671,6 +672,33 @@ test("the automation of a deleted Only me chat stays hidden from colleagues", as
       visibility: row.id === stillOpen.taskId ? "workspace_shared" : "user_private",
       status: "active",
     });
+});
+
+test("an automation whose chat left no deletion record becomes Only me", async () => {
+  const { grant } = await fixture();
+  const ctx = await automation(grant, "reusable_session");
+  const chat = await createSession(app.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId!,
+    visibility: "workspace_shared",
+    createdBy: { kind: "subject", subjectId: grant.subjectId },
+    subjectId: grant.subjectId,
+    initialMessage: "",
+    resources: [],
+    tools: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  await shared.admin`update scheduled_tasks set reusable_session_id = ${chat.id} where id = ${ctx.taskId}`;
+  // Not through the app, which always writes the record.
+  await shared.admin`delete from sessions where id = ${chat.id}`;
+  const [row] = await shared.admin`select visibility, reusable_session_id,
+    (select count(*)::int from deleted_sessions where session_id = ${chat.id}) as records
+    from scheduled_tasks where id = ${ctx.taskId}`;
+  expect(row).toEqual({ visibility: "user_private", reusable_session_id: null, records: 0 });
 });
 
 test("an automation that leaves its chat keeps its audience, and Only me with a chat needs an owner", async () => {
