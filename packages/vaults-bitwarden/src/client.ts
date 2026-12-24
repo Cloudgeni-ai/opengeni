@@ -521,9 +521,15 @@ function parseJson(body: Uint8Array, what: string): unknown {
   return value;
 }
 
+/** The longest a 429 is honored, whatever its `Retry-After` says. */
+const MAX_RETRY_AFTER_MS = 60 * 60_000;
+
 export function rateLimited(headers: Headers, what: string): VaultProviderError {
   const seconds = Number(headers.get("retry-after"));
-  const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : 60_000;
+  const retryAfterMs =
+    Number.isFinite(seconds) && seconds > 0
+      ? Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS)
+      : 60_000;
   return new VaultProviderError(
     "provider_rate_limited",
     `Bitwarden is limiting requests (${what}); try again shortly`,

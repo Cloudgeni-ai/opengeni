@@ -92,6 +92,8 @@ failing don't use up its limits for other connections:
 - **Connecting again** in Opengeni asks the server at once, and clears both in
   every process: they are kept for one version of the connection
   (`connectionState`).
+- **Verifying the connection** also asks the server every time, and a good
+  answer clears both in that process.
 
 An outage or a missing item is asked for again at each use.
 

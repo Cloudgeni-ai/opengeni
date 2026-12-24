@@ -63,7 +63,14 @@ async function account() {
     authority,
     ...extra,
   });
-  const provider = () => createBitwardenVaultProvider({ credentials, fetch, now: () => now });
+  /** Without a state, as "Verify connection" makes it. */
+  const provider = (connectionState: string | null = "connection@1") =>
+    createBitwardenVaultProvider({
+      credentials,
+      fetch,
+      now: () => now,
+      ...(connectionState ? { connectionState } : {}),
+    });
   fake.requests.length = 0;
   return {
     fake,
@@ -543,6 +550,99 @@ describe("what the server refuses", () => {
     },
   );
 
+  const limited = (seconds: number) =>
+    new Response("{}", { status: 429, headers: { "retry-after": String(seconds) } });
+
+  test("a check a person starts always asks the server, and its answer ends the refusal", async () => {
+    const it = await account();
+    const id = it.fake.addCipher(it.fake.login("Token", { password: "p" }));
+    let requests = 0;
+    it.intercept(() => {
+      requests += 1;
+      return limited(600);
+    });
+    expect(await codeOf(it.read(id))).toBe("provider_rate_limited");
+    for (const asked of [2, 3]) {
+      expect(await codeOf(it.provider(null).validate(it.context({ forceRefresh: true })))).toBe(
+        "provider_rate_limited",
+      );
+      expect(requests).toBe(asked);
+    }
+    expect(await codeOf(it.read(id))).toBe("provider_rate_limited");
+    expect(requests).toBe(3);
+    it.intercept(null);
+    expect(await it.provider(null).validate(it.context({ forceRefresh: true }))).toBeDefined();
+    expect(await it.read(id)).toBe("p");
+  });
+
+  test("a check a person starts is not remembered for the connection's commands", async () => {
+    const it = await account();
+    const id = it.fake.addCipher(it.fake.login("Token", { password: "p" }));
+    it.intercept(() => limited(600));
+    expect(await codeOf(it.provider(null).validate(it.context({ forceRefresh: true })))).toBe(
+      "provider_rate_limited",
+    );
+    it.intercept(null);
+    expect(await it.read(id)).toBe("p");
+  });
+
+  test("a 429 is honored for an hour at most", async () => {
+    const it = await account();
+    const id = it.fake.addCipher(it.fake.login("Token", { password: "p" }));
+    it.intercept(() => limited(1_000_000));
+    // Also what the caller stores as the vault's own wait.
+    expect(
+      await it.read(id).then(
+        () => null,
+        (error: VaultProviderError) => error.retryAfterMs,
+      ),
+    ).toBe(3_600_000);
+    it.intercept(null);
+    it.pass(3_599_999);
+    expect(await codeOf(it.read(id))).toBe("provider_rate_limited");
+    it.pass(1);
+    expect(await it.read(id)).toBe("p");
+  });
+
+  test("a shorter wait that arrives later doesn't replace a longer one", async () => {
+    const it = await account();
+    const long = it.fake.addCipher(it.fake.login("Long", { password: "l" }));
+    const short = it.fake.addCipher(it.fake.login("Short", { password: "s" }));
+    const both = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<void>();
+    let waiting = 0;
+    it.intercept(async (path) => {
+      if (!path.startsWith("/api/ciphers/")) return null;
+      if ((waiting += 1) === 2) both.resolve();
+      await both.promise;
+      if (path.includes(long)) return limited(600);
+      await first.promise;
+      return limited(5);
+    });
+    const later = codeOf(it.read(short));
+    expect(await codeOf(it.read(long))).toBe("provider_rate_limited");
+    first.resolve();
+    expect(await later).toBe("provider_rate_limited");
+    it.intercept(null);
+    it.pass(599_999);
+    expect(await codeOf(it.read(long))).toBe("provider_rate_limited");
+    it.pass(1);
+    expect(await it.read(long)).toBe("l");
+  });
+
+  test("a 429 on the server's configuration stops the next requests too", async () => {
+    const it = await account();
+    const id = it.fake.addCipher(it.fake.login("Token", { password: "p" }));
+    it.intercept((path) => (path.endsWith("/config") ? limited(20) : null));
+    await codeOf(it.provider().listVaults(it.context()));
+    const sent = it.fake.requests.length;
+    expect(await codeOf(it.read(id))).toBe("provider_rate_limited");
+    expect(it.fake.requests).toHaveLength(sent);
+    it.intercept(null);
+    it.pass(20_000);
+    expect(await it.read(id)).toBe("p");
+  });
+
   test("an answer read before a 429 is still used", async () => {
     const it = await account();
     const kept = it.fake.addCipher(it.fake.login("Kept", { password: "kept" }));
@@ -568,6 +668,7 @@ describe("what the server refuses", () => {
     const id = it.fake.addCipher(it.fake.login("Token", { password: "p" }));
     const other = createBitwardenVaultProvider({
       credentials: { ...it.credentials, clientSecret: "another-secret-0123456789" },
+      connectionState: "other@1",
       fetch: it.fake.fetch,
     });
     expect(await codeOf(other.listVaults(it.context({ connectionId: "other" })))).toBe(

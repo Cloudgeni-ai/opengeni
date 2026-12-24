@@ -21,9 +21,12 @@ import {
   createDb,
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
+  getConnectionMetadata,
   getVault,
   linkProviderVault,
+  listVaultItems,
   revokeConnection,
+  updateConnection,
   type DbClient,
   type VaultDbContext,
 } from "@opengeni/db";
@@ -90,7 +93,11 @@ async function person() {
 }
 
 /** A workspace connection to the fake server, as connecting it in Opengeni stores it. */
-async function connectFake(p: Awaited<ReturnType<typeof person>>, fake: FakeBitwarden) {
+async function connectFake(
+  p: Awaited<ReturnType<typeof person>>,
+  fake: FakeBitwarden,
+  fetch: (url: string, init: RequestInit) => Promise<Response> = fake.fetch,
+) {
   const { credentials } = await connectBitwarden(
     {
       serverUrl: FAKE_SERVER,
@@ -132,10 +139,70 @@ async function connectFake(p: Awaited<ReturnType<typeof person>>, fake: FakeBitw
     hostVaultProvider: null,
     onePasswordVaultProvider: null,
     externalVaultProviders: createNativeExternalVaultFactories(settings, {
-      bitwarden: { fetch: fake.fetch },
+      bitwarden: { fetch },
     }),
   });
   return { connection, access };
+}
+
+/** Two linked vaults on one connection, and a server whose answers the test can hold up. */
+async function twoVaults() {
+  const p = await person();
+  const fake = await FakeBitwarden.create();
+  const teams = [fake.addCollection("Team 0"), fake.addCollection("Team 1")];
+  let before: (path: string) => Promise<void> = async () => {};
+  const { connection, access } = await connectFake(p, fake, async (url, init) => {
+    const path = new URL(url).pathname;
+    const answer = await fake.fetch(url, init);
+    await before(path);
+    return answer;
+  });
+  const vaults: { id: string }[] = [];
+  const sync = (index: number, force = true) =>
+    syncLinkedProviderVault({
+      db: p.db,
+      encryptionKey: key,
+      context: p.context,
+      vaultId: vaults[index]!.id,
+      providers: access.providers,
+      force,
+    });
+  for (const [index, providerVaultRef] of teams.entries()) {
+    vaults.push(
+      await linkProviderVault(p.db, p.context, {
+        ownerKind: "workspace",
+        name: `Linked ${index}`,
+        source: "bitwarden",
+        providerConnectionId: connection.id,
+        providerVaultRef,
+        mode: "read_write",
+      }),
+    );
+    await sync(index);
+  }
+  const service = createVaultService({ db: p.db, encryptionKey: key, providers: access.providers });
+  return {
+    p,
+    fake,
+    teams,
+    sync,
+    hold: (next: typeof before) => (before = next),
+    save: (index: number, item: string) =>
+      service.saveForAgent(
+        p.principal,
+        SecretSaveInput.parse({
+          item,
+          vault: `Linked ${index}`,
+          type: "login",
+          fields: [{ name: "password", value: "v" }],
+          mode: "create",
+        }),
+      ),
+    listed: async (index: number) =>
+      (await listVaultItems(p.db, p.context, { vaultId: vaults[index]!.id })).items
+        .map((item) => item.name)
+        .sort(),
+  };
 }
 
 async function value(resolver: SecretResolver, path: string) {
@@ -259,6 +326,100 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       // What every other process checks before it uses an answer it kept.
       expect(await epoch()).toBeGreaterThan(before);
       expect(await value(resolver, "Linked 1/Deploy/password")).toBe("new");
+    });
+
+    test("items saved at once in two vaults of one connection, or in one vault, are all listed", async () => {
+      const it = await twoVaults();
+      // A server that takes its time, so that each write lands during the other's refresh.
+      it.hold(async (path) => {
+        await Bun.sleep(path.endsWith("/sync") ? 400 : 60);
+      });
+      const saved = await Promise.all([it.save(0, "In zero"), it.save(1, "In one")]);
+      expect(saved.map((entry) => entry.item.name)).toEqual(["In zero", "In one"]);
+      await Promise.all([it.save(0, "First"), it.save(0, "Second")]);
+      expect(await it.listed(0)).toEqual(["First", "In zero", "Second"]);
+      expect(await it.listed(1)).toEqual(["In one"]);
+    });
+
+    test("a vault refreshed while another one on its connection is written still gets its news", async () => {
+      const it = await twoVaults();
+      it.fake.addCipher(it.fake.login("News", {}, it.fake.orgKey, it.fake.orgId), [it.teams[1]!]);
+      const read = Promise.withResolvers<void>();
+      const written = Promise.withResolvers<void>();
+      let held = false;
+      it.hold(async (path) => {
+        // After the account's download, which the write would otherwise wait for.
+        if (held || !path.endsWith("/config")) return;
+        held = true;
+        read.resolve();
+        await written.promise;
+      });
+      const refreshing = it.sync(1);
+      await read.promise;
+      await it.save(0, "Written meanwhile");
+      written.resolve();
+      expect(await refreshing).toMatchObject({ status: "synced", overtaken: true });
+      expect(await it.listed(1)).toEqual(["News"]);
+    });
+
+    test("a refused sign-in is remembered for the connection's version, and connecting again ends it", async () => {
+      const p = await person();
+      const fake = await FakeBitwarden.create();
+      fake.addCipher(fake.login("Token", { password: "p" }));
+      let refusing = false;
+      let refused = 0;
+      const { connection, access } = await connectFake(p, fake, async (url, init) => {
+        if (refusing && url.endsWith("/connect/token")) {
+          refused += 1;
+          return new Response(JSON.stringify({ error: "invalid_client" }), { status: 400 });
+        }
+        return fake.fetch(url, init);
+      });
+      const vault = await linkProviderVault(p.db, p.context, {
+        ownerKind: "workspace",
+        name: "Linked",
+        source: "bitwarden",
+        providerConnectionId: connection.id,
+        providerVaultRef: "personal",
+        mode: "read_only",
+      });
+      await syncLinkedProviderVault({
+        db: p.db,
+        encryptionKey: key,
+        context: p.context,
+        vaultId: vault.id,
+        providers: access.providers,
+      });
+      const resolver = createSecretResolver(
+        { db: p.db, encryptionKey: key, providers: access.providers },
+        p.principal,
+        { capabilityEnabled: true, attemptBudget: access.attemptBudget },
+      );
+      fake.revokeTokens();
+      refusing = true;
+      const used = () => value(resolver, "Linked/Token/password");
+      for (let command = 0; command < 20; command += 1) await expect(used()).rejects.toThrow();
+      expect(refused).toBe(1);
+      refusing = false;
+      await expect(used()).rejects.toThrow();
+      // Connected again in another process: only the stored version tells this one.
+      const stored = await getConnectionMetadata(
+        p.db,
+        p.scope.workspaceId,
+        connection.id,
+        p.subjectId,
+      );
+      const [row] = await shared!.admin<{ credential: string }[]>`
+        select credential_encrypted as credential from connections where id = ${connection.id}`;
+      const updated = await updateConnection(p.db, {
+        workspaceId: p.scope.workspaceId,
+        connectionId: connection.id,
+        visibleToSubjectId: p.subjectId,
+        expectedVersion: stored!.version,
+        credentialEncrypted: row!.credential,
+      });
+      expect(updated!.version).toBeGreaterThan(stored!.version);
+      expect(await used()).toBe("p");
     });
 
     test("the turn's own request limit says so, and is not mistaken for the vault's", async () => {

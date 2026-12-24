@@ -1214,6 +1214,7 @@ export function registerVaultProviderRoutes(
           currentCredentials: loaded.currentCredentials,
           pendingCredentials: loaded.pendingCredentials,
           isNew: false,
+          reconnected: true,
         });
         return c.json(result.body, result.status);
       } catch (error) {
@@ -1299,8 +1300,8 @@ export function registerVaultProviderRoutes(
         const context = vaultContextFor(authorization, workspaceId);
         const rows = await listVaultsForSubject(tx, context, { workspaceId });
         const unlinked: string[] = [];
-        for (const row of rows.filter(
-          (candidate) => candidate.providerConnectionId === connectionId,
+        for (const row of inLockOrder(
+          rows.filter((candidate) => candidate.providerConnectionId === connectionId),
         )) {
           await deleteVault(tx, context, {
             vaultId: row.id,
@@ -1394,6 +1395,8 @@ export function registerVaultProviderRoutes(
     currentCredentials: StoredVaultProviderCredentials | null;
     pendingCredentials?: StoredVaultProviderCredentials | null;
     isNew: boolean;
+    /** A person connected it again, possibly with the same credentials. */
+    reconnected?: boolean;
   }): Promise<{ body: InstallVaultProviderResponse; status: 200 | 201 | 202 }> {
     const { authorization, workspaceId } = input;
     const { grant } = authorization;
@@ -1427,8 +1430,11 @@ export function registerVaultProviderRoutes(
       const nextStatus = pending ? connection.status : ("active" as const);
       const previousDetails = externalVaultConnectionDetails(connection.metadata);
       // A read-only verification must not invalidate in-flight provider calls.
-      // Actual credential, status or capability changes still advance the fence.
+      // Actual credential, status or capability changes still advance the fence,
+      // and so does connecting again: every process then drops what the
+      // provider refused to the version before.
       const generationChanged =
+        (input.reconnected === true && ready !== undefined) ||
         !isDeepStrictEqual(nextBundle, storedBundle) ||
         nextStatus !== connection.status ||
         !isDeepStrictEqual(previousDetails?.operations, nextMetadata.operations);
@@ -1656,11 +1662,18 @@ export function registerVaultProviderRoutes(
     connectionId: string,
   ): Promise<(VaultRow & { providerVaultRef: string })[]> {
     const rows = await listVaultsForSubject(db, context, { workspaceId });
-    return rows.filter(
-      (row): row is VaultRow & { providerVaultRef: string } =>
-        row.source !== "opengeni" &&
-        row.providerConnectionId === connectionId &&
-        row.providerVaultRef !== null,
+    return inLockOrder(
+      rows.filter(
+        (row): row is VaultRow & { providerVaultRef: string } =>
+          row.source !== "opengeni" &&
+          row.providerConnectionId === connectionId &&
+          row.providerVaultRef !== null,
+      ),
     );
   }
+}
+
+/** A write locks a connection's vaults by id (set_vault_sync_status); deleting them does the same. */
+function inLockOrder<Row extends { id: string }>(rows: Row[]): Row[] {
+  return rows.sort((a, b) => (a.id < b.id ? -1 : 1));
 }
