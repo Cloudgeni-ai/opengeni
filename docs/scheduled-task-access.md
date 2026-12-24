@@ -147,8 +147,11 @@ pending schedule. A pause is the exception: undoing it would set the task
 active again while its schedule keeps firing, so a refused pause is kept and
 reconciled like an unreachable scheduler (fires check the saved status, so the
 saved pause already stops runs); it succeeds even when its reconciliation
-cannot be queued, and the next sync of the task brings the scheduler in line. Other scheduler errors keep their `500`
-(`scheduled_task_scheduler_error`, not retryable); either error says whether
+cannot be queued, and the next sync of the task brings the scheduler in line. A schedule that can't be
+built as written (on Temporal, a one-time run outside the years 2000 to 2100) is
+undone too and fails with a `422 validation_failed`. Other scheduler errors keep
+their `500`. Both have `details.code` `scheduled_task_scheduler_error` and are not
+retryable; every one of these errors says whether
 the change was saved, with `outcomeUnknown` when it could not be undone. A new task's schedule
 registration commits with its row (`scheduled_task_schedule_outbox`, due after
 a short grace), and the create settles it once the schedule is registered. A

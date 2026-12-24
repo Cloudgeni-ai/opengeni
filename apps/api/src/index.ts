@@ -105,7 +105,10 @@ import {
 import { startWorkspaceDeletionCleanupPump } from "./workspace-deletion-cleanup";
 import { closeNativeExternalVaultProviders } from "./integrations/external-vault-providers";
 import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
-import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
+import {
+  createTemporalScheduleSynchronizer,
+  temporalScheduleSpecFailure,
+} from "./temporal-schedule-sync";
 import { startNativePushDispatchPump } from "./native-push-dispatch";
 import { startWorkspaceWebhookDispatchPump } from "./workspace-webhook-dispatch";
 import { startAppSyncPump } from "./app-sync/run";
@@ -216,8 +219,13 @@ export async function createTemporalWorkflowClient(
           .getHandle(task.temporalScheduleId)
           .update(() => temporalScheduleUpdateOptions(options));
       } catch (error) {
-        if (!shouldCreateScheduleAfterUpdateError(error)) throw error;
-        await temporal.schedule.create(options);
+        if (!shouldCreateScheduleAfterUpdateError(error))
+          throw temporalScheduleSpecFailure(error, task.schedule);
+        try {
+          await temporal.schedule.create(options);
+        } catch (createError) {
+          throw temporalScheduleSpecFailure(createError, task.schedule);
+        }
       }
     },
     remove: async (temporalScheduleId: string) => {
