@@ -321,13 +321,17 @@ Approvals, waiting questions and access start at priority 3: work stands still. 
 person can choose another. An agent can too, with a reason they see: on the
 question itself, and with `action priority` for another chat's item. The number is
 kept beside the request (`decision_request_priorities`), one for everyone it asks
-and one for each person who chose their own. The person puts a request away with
-the inbox's own snooze, through the same `PATCH` as a card.
+and one for each person who chose their own. The choice ends with the request, so the next
+paused goal, or an approval whose call id comes back, starts at 3 again; for an
+account to connect it lasts until the account is connected, since every turn takes
+that card back and posts it again. The person puts a request away with the inbox's
+own snooze, through the same `PATCH` as a card.
 
 One rule alerts phones for all of them: priority 5 or 4 when it is new. An
-approval, or a question the turn waits on, also alerts at 3 when the person wrote
-in that chat, or in the one that started it, during the last 30 minutes: they are
-working with it, and it stands still (`decisionRequestAlerts`). The alert is
+approval, a question the turn waits on or an account to connect also alerts at 3
+when the person wrote, answered or approved something in that chat, or in the one
+that started it, during the last 30 minutes: they are working with it, and it
+stands still (`decisionRequestAlerts`). The alert is
 queued as before cards and checked against this rule just before it is sent. When
 one event asks several things, the most pressing decides. One item alerts once,
 whichever way it is shown.

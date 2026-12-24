@@ -9,6 +9,7 @@ import {
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import {
+  appendSessionEvents,
   applySessionTurnSettlement,
   claimSessionWorkForAttempt,
   createDb,
@@ -1771,7 +1772,7 @@ describe("questions and approvals in the stack", () => {
   });
 
   test("a phone alerts at 4 and 5, and at 3 while the person is in that chat", async () => {
-    const { ada, bea, agent } = await team();
+    const { ada, bea, http, agent } = await team();
     const { admin } = shared!;
     const [asks, buys] = [await agent(), await agent()];
     const requestId = await asks.pause({ question: "Which box?" });
@@ -1834,9 +1835,85 @@ describe("questions and approvals in the stack", () => {
     await wroteLast(main, 31);
     expect(await approval()).toBe(false);
 
+    // Answering and approving count as writing there, in a turn from long ago too.
+    const says = async (of: typeof asks, event: Record<string, unknown>) =>
+      expect(
+        (
+          await http(
+            ada,
+            "POST",
+            `/v1/workspaces/${of.workspaceId}/sessions/${of.session.id}/events`,
+            event,
+          )
+        ).status,
+      ).toBe(202);
+    const longAgo = async (table: "answers" | "decisions") =>
+      await admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        await (table === "answers"
+          ? sql`update session_human_input_requests set responded_at = now() - interval '31 minutes'
+              where id = ${requestId}`
+          : sql`update session_events set occurred_at = now() - interval '31 minutes'
+              where session_id = ${buys.session.id} and type = 'user.approvalDecision'`);
+      });
+    const gmail = {
+      key: "connection-card:gmail",
+      title: "Connect Gmail",
+      body: "",
+      urgency: "normal",
+    };
+    await appendSessionEvents(client.db, asks.workspaceId, asks.session.id, [
+      { type: "session.notification.posted", payload: gmail },
+      { type: "session.notification.posted", payload: { ...gmail, key: "done", title: "Done" } },
+    ]);
+    const access = async (key: string) => {
+      const events = await listSessionEvents(client.db, asks.workspaceId, asks.session.id, 0, 500);
+      return await requestAlertStands(client.db, {
+        workspaceId: asks.workspaceId,
+        subjectId: ada,
+        sessionId: asks.session.id,
+        sequence: events.find((event) => (event.payload as { key?: string }).key === key)!.sequence,
+      });
+    };
+    // An account to connect follows the rule; a plain notification alerts as always.
+    expect([await access(gmail.key), await access("done")]).toEqual([false, true]);
+    await says(asks, {
+      type: "user.humanInputResponse",
+      payload: {
+        requestId,
+        response: { outcome: "answered", answers: [{ questionId: "box", values: ["s"] }] },
+      },
+    });
+    expect(await access(gmail.key)).toBe(true);
+    await longAgo("answers");
+    expect(await access(gmail.key)).toBe(false);
+    await says(buys, {
+      type: "user.approvalDecision",
+      payload: { approvalId: "call-a", decision: "approve" },
+    });
+    expect(await approval()).toBe(true);
+    await longAgo("decisions");
+    expect(await approval()).toBe(false);
+
     // Without decision cards nothing changes: every one alerts.
     await admin`update workspaces set settings = '{}'::jsonb where id = ${asks.workspaceId}`;
     expect([await question(), await approval()]).toEqual([true, true]);
+  });
+
+  test("one in a chat the person can no longer see isn't listed", async () => {
+    const { ada, bea, agent, wholeStack } = await team();
+    const asks = await agent();
+    const sourceKey = crypto.randomUUID();
+    for (const subjectId of [ada, bea]) {
+      await inboxItem(asks, subjectId, { kind: "question", sourceKey, title: "Which box?" });
+    }
+    expect(titles(await wholeStack(bea))).toEqual(["Which box?"]);
+    await shared!.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set visibility = 'user_private' where id = ${asks.session.id}`;
+    });
+    expect(await wholeStack(bea)).toEqual([]);
+    expect(titles(await wholeStack(ada))).toEqual(["Which box?"]);
   });
 });
 
