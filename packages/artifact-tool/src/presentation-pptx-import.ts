@@ -77,6 +77,7 @@ export async function importPresentationPptx(
     nestedEntries: 0,
     retainedBytes: bytes.byteLength,
     themeColors: DEFAULT_THEME_COLORS,
+    layoutPlaceholders: new Map(),
   };
 
   await preflightPackage(context);

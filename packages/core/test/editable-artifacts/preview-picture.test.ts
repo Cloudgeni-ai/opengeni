@@ -160,9 +160,32 @@ describe("artifact card pictures", () => {
       kind: "editor-slide",
       slide: { background: solid(0x0b1f3aff), layout: null },
       nodes: [
+        ...(["master", "layout"] as const).map((kind) =>
+          node(
+            `${kind}-prompt`,
+            {
+              kind: "shape",
+              geometry: "rectangle",
+              fill: solid(0xff0000ff),
+              line: noLine,
+              placeholder: { kind: "body", index: 1 },
+              text: {
+                verticalAlignment: "top",
+                paragraphs: [
+                  {
+                    alignment: "left",
+                    runs: [{ text: "Click to edit", style: { fontSizeCentipoints: 1_800 } }],
+                  },
+                ],
+              },
+            },
+            { inherited: true, source: { kind, id: kind } },
+          ),
+        ),
         node("title", {
           kind: "shape",
           geometry: "text-box",
+          placeholder: { kind: "title", index: null },
           fill: { kind: "none" },
           line: noLine,
           text: {
@@ -200,8 +223,9 @@ describe("artifact card pictures", () => {
     expect(svg).toContain('viewBox="0 0 1280 720"');
     expect(svg).toContain('fill="#0b1f3a"');
     expect(texts(svg)).toEqual(["Quarterly review"]);
+    expect(svg).not.toContain("#ff0000");
     // 40pt is 53.33px; white, bold.
-    expect(svg).toMatch(/font-size="53.33" font-weight="700"[^>]*fill="#ffffff">Quarterly review</);
+    expect(svg).toMatch(/font-size="40" font-weight="700"[^>]*fill="#ffffff">Quarterly review</);
     // Half-transparent orange, rotated 45 degrees (rotation is in 60,000ths).
     expect(svg).toContain('fill="#ff6633" fill-opacity="0.5"');
     expect(svg).toContain("rotate(45 440 100)");

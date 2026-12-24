@@ -83,6 +83,34 @@ describe("editable artifact Office import adapter", () => {
     );
   });
 
+  test("imports a file whose upload declared no checksum, and still checks its bytes", async () => {
+    const undeclared = storage();
+    undeclared.headFile = async () => ({
+      ContentLength: sourceBytes.byteLength,
+      ContentType: MIME,
+      Metadata: {},
+      VersionToken: "generation-1",
+    });
+    const imports = (objectStorage: ObjectStorage) =>
+      new EditableArtifactOfficeImportAdapter({
+        db: {} as never,
+        objectStorage,
+        runtime: runtime(),
+        sourceObjects: writer("source", []),
+        snapshotObjects: writer("snapshot", []),
+        readFiles: async () => [file()],
+        prepareOffice: async () => prepared(),
+      }).prepare(request());
+    await imports(undeclared);
+
+    // The bytes still have to match the file's own checksum.
+    undeclared.getFileRange = async (_file, range) =>
+      new Uint8Array(range.end + 1 - range.start).fill(7);
+    await expect(imports(undeclared)).rejects.toEqual(
+      new EditableArtifactOfficeImportError("source_changed"),
+    );
+  });
+
   test("maps only a typed unsupported Office source to user input failure", async () => {
     const adapter = new EditableArtifactOfficeImportAdapter({
       db: {} as never,

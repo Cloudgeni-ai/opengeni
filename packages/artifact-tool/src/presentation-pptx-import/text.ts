@@ -14,8 +14,9 @@ export function parseTextBody(
   context: ImportContext,
   body: PptxXmlElement | undefined,
   partName: string,
+  inherited: PresentationTextStyle = {},
 ): { value: string; style: PresentationTextStyle } {
-  if (!body) return { value: "", style: {} };
+  if (!body) return { value: "", style: { ...inherited } };
   const paragraphs: string[] = [];
   const styles: PresentationTextStyle[] = [];
   let paragraphAlignment: PresentationTextStyle["alignment"];
@@ -30,7 +31,7 @@ export function parseTextBody(
         consumeText(context, text.length, partName);
         parts.push(text);
         const properties = pptxXmlChild(child, "rPr");
-        if (properties) styles.push(parseTextStyle(context, properties, body));
+        if (properties) styles.push(parseTextStyle(context, properties, body, inherited));
       } else if (child.localName === "br") parts.push("\n");
     }
     paragraphs.push(parts.join(""));
@@ -46,6 +47,7 @@ export function parseTextBody(
   return {
     value,
     style: {
+      ...inherited,
       ...firstStyle,
       ...(paragraphAlignment ? { alignment: paragraphAlignment } : {}),
       ...(verticalAlignment ? { verticalAlignment } : {}),
@@ -53,25 +55,70 @@ export function parseTextBody(
   };
 }
 
-function parseTextStyle(
+/** The first-level text style of a list style, with only what it sets itself. */
+export function parseListStyle(
+  context: ImportContext,
+  list: PptxXmlElement | undefined,
+): PresentationTextStyle {
+  const level = pptxXmlChild(list, "lvl1pPr");
+  const properties = pptxXmlChild(level, "defRPr");
+  const alignment = mapTextAlignment(pptxXmlAttribute(level, "algn"));
+  return {
+    ...(properties ? parseSetTextStyle(context, properties) : {}),
+    ...(alignment ? { alignment } : {}),
+  };
+}
+
+/** What a placeholder's own text body sets for the text inside it. */
+export function parseBodyDefaults(
+  context: ImportContext,
+  body: PptxXmlElement | undefined,
+): PresentationTextStyle {
+  const verticalAlignment = mapVerticalAlignment(
+    pptxXmlAttribute(pptxXmlChild(body, "bodyPr"), "anchor"),
+  );
+  return {
+    ...parseListStyle(context, pptxXmlChild(body, "lstStyle")),
+    ...(verticalAlignment ? { verticalAlignment } : {}),
+  };
+}
+
+function parseSetTextStyle(
   context: ImportContext,
   properties: PptxXmlElement,
-  body: PptxXmlElement,
 ): PresentationTextStyle {
   const size = optionalNumber(pptxXmlAttribute(properties, "sz"));
   const font = pptxXmlAttribute(pptxXmlChild(properties, "latin"), "typeface");
   const fill = parseFill(context, properties, undefined);
   const underline = pptxXmlAttribute(properties, "u");
+  return {
+    ...(font && !font.startsWith("+") ? { fontFamily: font } : {}),
+    ...(size !== undefined ? { fontSize: size / 75 } : {}),
+    ...(pptxXmlAttribute(properties, "b") !== undefined
+      ? { bold: booleanAttribute(properties, "b") }
+      : {}),
+    ...(pptxXmlAttribute(properties, "i") !== undefined
+      ? { italic: booleanAttribute(properties, "i") }
+      : {}),
+    ...(underline !== undefined ? { underline: underline !== "none" } : {}),
+    ...(fill && fill !== "none" ? { color: typeof fill === "string" ? fill : fill.color } : {}),
+  };
+}
+
+function parseTextStyle(
+  context: ImportContext,
+  properties: PptxXmlElement,
+  body: PptxXmlElement,
+  inherited: PresentationTextStyle,
+): PresentationTextStyle {
   const verticalAlignment = mapVerticalAlignment(
     pptxXmlAttribute(pptxXmlChild(body, "bodyPr"), "anchor"),
   );
   return {
-    ...(font && !font.startsWith("+") ? { fontFamily: font } : {}),
-    ...(size !== undefined ? { fontSize: size / 75 } : {}),
-    bold: booleanAttribute(properties, "b"),
-    italic: booleanAttribute(properties, "i"),
-    underline: underline !== undefined && underline !== "none",
-    ...(fill && fill !== "none" ? { color: typeof fill === "string" ? fill : fill.color } : {}),
+    bold: inherited.bold ?? false,
+    italic: inherited.italic ?? false,
+    underline: inherited.underline ?? false,
+    ...parseSetTextStyle(context, properties),
     ...(verticalAlignment ? { verticalAlignment } : {}),
   };
 }

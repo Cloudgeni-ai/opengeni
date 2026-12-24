@@ -248,7 +248,9 @@ async function readVerifiedWorkspaceFile(
   if (
     before.ContentLength !== file.sizeBytes ||
     before.ContentType !== file.contentType ||
-    before.Metadata?.sha256 !== file.sha256 ||
+    // An upload that declared no checksum has none in storage. The bytes read
+    // below are checked against the file's own checksum either way.
+    (before.Metadata?.sha256 !== undefined && before.Metadata.sha256 !== file.sha256) ||
     typeof before.VersionToken !== "string" ||
     before.VersionToken.length < 1
   ) {
