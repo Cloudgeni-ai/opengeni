@@ -1131,6 +1131,10 @@ describe("writes", () => {
       error: null,
       websites: [next, other],
     });
+    // A client may send the whole item back with only the list changed.
+    const same = { ...id, ...website, value: old };
+    expect(await save([old], [same], [other])).toEqual({ error: null, websites: [other] });
+    expect(await save([old], [same], [])).toEqual({ error: null, websites: [] });
     expect(await save([old], [change], [other])).toEqual({
       error: "provider_conflict",
       websites: [old],

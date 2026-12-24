@@ -891,10 +891,11 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
     }
     setEntryValue(entry, source, field, title);
     // The website list and a website field are the same places in Keeper. A
-    // new list wins, so it must hold the field's new value too.
+    // new list wins, so it must hold a changed field's new value too.
     if (entry.type === "url" && websitesChanged) {
       const value = listed(textValue(field));
-      if (value && !websites.some((url) => listed(url) === value)) {
+      const changed = value !== listed(target.value ?? "");
+      if (value && changed && !websites.some((url) => listed(url) === value)) {
         throw new VaultProviderError(
           "provider_conflict",
           `The save changes both the item's websites and "${target.name}"; change only one of them`,
