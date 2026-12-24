@@ -94,7 +94,10 @@ async fn in_use(
     // A clone from before that shares hardly any blocks, so its end would
     // free none of the room these tests count on.
     let clone = lab.sandbox_dir(id(1)).join("checkpoint.disk");
-    assert!(!clone.exists(), "a checkpoint began before its disk was full");
+    assert!(
+        !clone.exists(),
+        "a checkpoint began before its disk was full"
+    );
     (lab, observer, told)
 }
 
