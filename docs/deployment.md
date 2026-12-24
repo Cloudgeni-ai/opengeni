@@ -369,10 +369,60 @@ it. `session_events_meaningful_attention_idx` is the 0503 attention index that
 only API processes older than 0527 probed. Each `DROP INDEX` takes its table's
 exclusive lock briefly, under the migrator's 5 s lock timeout.
 
-The other `updated_at` indexes on `sessions` grow when sessions are deleted in
-bulk and their empty pages are only reused, never returned. If
-`pg_stat_user_indexes` shows them far larger than the table needs, rebuild them
-with `REINDEX INDEX CONCURRENTLY`; it takes no exclusive lock.
+The other `updated_at` indexes on `sessions` went with 2210 to 2212 (below).
+
+## Session updates in place (2145 and 2209 to 2212)
+
+A turn updates its `sessions` row many times. PostgreSQL can write such an
+update beside the old version of the row and leave every index alone (a HOT
+update), but only if no index contains a column that changed and the page has
+room. Three indexes contained `updated_at` or `activity_xid`, which change with
+every update that counts as activity, so each of those updates wrote to every
+index of the table. Lists take their order from `session_event_cursors` (1878),
+so nothing reads the three in order any more.
+
+- 2145 sets the table's fill factor to 75: pages written from now on keep a
+  quarter free for updates. Full pages change only as their rows are updated,
+  so the share of HOT updates in `pg_stat_user_tables` rises over days on an
+  installation with a long history. Do not run `VACUUM FULL` for it; that
+  blocks the table.
+- 2209 builds `sessions_workspace_creator_idx`, which finds the chats somebody
+  created, the one use that was left.
+- 2210 to 2212 drop `sessions_workspace_activity_xid_idx`,
+  `sessions_workspace_creator_updated_id_idx` and
+  `sessions_workspace_updated_id_idx`, each on its own and without blocking
+  reads or writes.
+
+All five are rolling. Like every concurrent index migration, the last four wait
+for transactions that are already open, so a long backup or a forgotten open
+transaction delays the migrator, not the traffic. The rollout waits too if they
+run before it, which they do when a later migration in the same release has to
+run before the rollout. The previous release's queries work with either set of
+indexes. An index that `pg_stat_user_indexes` still shows as used is not always
+read by a query: the planner looks up the smallest and largest `workspace_id`
+through one of the indexes that start with it.
+
+## Three indexes nothing needs (2228, 2229 and 2230)
+
+Each is dropped on its own, without blocking reads or writes. Together they were
+2.9 GB on an installation with 42 million numbered session events.
+
+- 2228 drops `session_events_command_output_page_idx`. Command output is found
+  through `session_events_command_output_client_idx`, by the client event id.
+  The dropped index had the command's ID from the payload as its key, and row
+  security keeps the application's role from looking that up in an index. The
+  check that decides whether a sandbox is idle still asked that way and so read
+  all output of the chat when a command was silent. It now asks by client event
+  id and time.
+- 2229 drops `session_history_items_turn_position_idx`. Every reader of one
+  turn's items also names the workspace and the chat, which
+  `session_history_items_scope_turn_position_idx` serves in the same order. The
+  foreign key on the turn uses `session_history_items_turn_id_idx`.
+- 2230 drops `usage_events_workspace_metric_idx`, the first three columns of
+  `usage_events_workspace_metric_page_idx`.
+
+All three are rolling and wait for open transactions like the ones above. The
+previous release reads the same way with and without them.
 
 ## Removing content masking (1259)
 

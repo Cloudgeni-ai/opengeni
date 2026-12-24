@@ -8,6 +8,7 @@ import { sql } from "drizzle-orm";
 import { type Database, rawRows, withRlsContext } from "../database";
 import { crashedWorkerOrphanAdmissionSql } from "../session-attempt-writers";
 import { unobservableRetainedProcessOutcomeSql } from "../session-background-commands/commands";
+import { commandPrintedWithinSql } from "../session-command-output";
 import { evaluateSessionWriteAdmissionControl } from "../session-control/write-admission";
 import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { readLease } from "./lease-rows";
@@ -174,20 +175,17 @@ export async function sandboxGroupIdleForCommandContainmentTx(
                 and admission.lease_epoch = lease.lease_epoch)
           ) < now() - (${input.windowMs}::bigint * interval '1 millisecond'), false)
           -- A command that printed inside the window is working, not idle.
-          -- Only each command's newest output row is read (backward over the
-          -- output page index), so the cost does not grow with its history.
           and not exists (
             select 1 from sandbox_retained_processes busy
             where busy.lease_id = ${input.leaseId} and busy.state = 'active'
-              and (
-                select output.created_at from session_events output
-                where output.workspace_id = busy.workspace_id
-                  and output.session_id = busy.session_id
-                  and output.type = 'sandbox.command.output.delta'
-                  and output.payload->>'commandId' = busy.id::text
-                order by output.sequence desc
-                limit 1
-              ) >= now() - (${input.windowMs}::bigint * interval '1 millisecond')
+              and ${commandPrintedWithinSql(
+                {
+                  workspaceId: sql`busy.workspace_id`,
+                  sessionId: sql`busy.session_id`,
+                  commandId: sql`busy.id`,
+                },
+                input.windowMs,
+              )}
           ) as idle,
         array(select id from member_sessions order by id) as session_ids,
         array(select distinct turn.session_id from session_turns turn

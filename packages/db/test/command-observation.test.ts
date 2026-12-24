@@ -102,15 +102,11 @@ test("migration enforces terminal-only observation and installs exact command pa
       await shared.admin`update session_background_commands set completion_observed_at=now() where id=${command.commandId}`)(),
   ).rejects.toThrow("session_background_commands_observation_check");
   const [index] =
-    await shared.admin`select indexdef from pg_indexes where indexname=${"session_events_command_output_page_idx"}`;
-  expect(index!.indexdef).toContain("commandId");
+    await shared.admin`select indexdef from pg_indexes where indexname=${"session_events_command_output_client_idx"}`;
+  expect(index!.indexdef).toContain("client_event_id");
   expect(index!.indexdef).toContain("sequence");
   expect(index!.indexdef).toContain("sandbox.command.output.delta");
-  const plan = await shared.admin.begin(async (tx) => {
-    await tx`set local enable_seqscan = off`;
-    return await tx`explain select sequence, payload from session_events where workspace_id=${workspaceId} and session_id=${sessionId} and type=${"sandbox.command.output.delta"} and payload ->> 'commandId' = ${command.commandId} and sequence >= 0 order by sequence limit 65`;
-  });
-  expect(JSON.stringify(plan)).toContain("session_events_command_output_page_idx");
+  // command-output-page-plan.test.ts shows that the reads use it.
 });
 
 test("concurrent finish and observation obey whichever terminal state was actually observed", async () => {

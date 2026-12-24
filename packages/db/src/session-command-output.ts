@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { type SQL, and, eq, inArray, sql } from "drizzle-orm";
 import type { SessionEvent } from "@opengeni/contracts";
 import {
   isSecretRedactionInRange,
@@ -35,6 +35,32 @@ export type SessionCommandOutputInput = {
  * Readers bound their scan by it (byte order), so it must never change. */
 export function commandOutputClientEventIdPrefix(commandId: string) {
   return `command-output:${commandId}:`;
+}
+
+/**
+ * Whether a command stored output within the last `windowMs`. The command is
+ * given as SQL, so one statement can ask for each command it finds.
+ *
+ * The output is found by its client event id and its time. The payload's
+ * `commandId` would not do: under row security only leakproof comparisons
+ * narrow an index scan, and `->>` is not one. Keep this a scalar subquery: a
+ * join would put the command's column inside `||`, which is not leakproof
+ * either. ";" is the byte after ":".
+ */
+export function commandPrintedWithinSql(
+  command: { workspaceId: SQL; sessionId: SQL; commandId: SQL },
+  windowMs: number,
+) {
+  return sql`coalesce((
+    select true from session_events output
+    where output.workspace_id = ${command.workspaceId}
+      and output.session_id = ${command.sessionId}
+      and output.type = 'sandbox.command.output.delta'
+      and output.client_event_id collate "C" >= 'command-output:' || ${command.commandId}::text || ':'
+      and output.client_event_id collate "C" < 'command-output:' || ${command.commandId}::text || ';'
+      and output.created_at >= now() - (${windowMs}::bigint * interval '1 millisecond')
+    limit 1
+  ), false)`;
 }
 
 /** Frames stored per transaction by a connected capture: a statement-size

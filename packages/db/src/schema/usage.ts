@@ -73,11 +73,6 @@ export const usageEvents = pgTable(
   },
   (table) => ({
     idempotency: uniqueIndex("usage_events_idempotency_idx").on(table.idempotencyKey),
-    workspaceMetric: index("usage_events_workspace_metric_idx").on(
-      table.workspaceId,
-      table.eventType,
-      table.occurredAt,
-    ),
     workspaceMetricPage: index("usage_events_workspace_metric_page_idx").on(
       table.workspaceId,
       table.eventType,
