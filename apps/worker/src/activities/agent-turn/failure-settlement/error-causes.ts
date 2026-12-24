@@ -28,13 +28,21 @@ export function hasErrorCodeInCauseChain(
   error: unknown,
   matches: (code: string) => boolean,
 ): boolean {
+  return findErrorCodeInCauseChain(error, matches) !== null;
+}
+
+/** The first matching error code in the cause chain, outermost first. */
+export function findErrorCodeInCauseChain(
+  error: unknown,
+  matches: (code: string) => boolean,
+): string | null {
   let current = error;
   for (let depth = 0; depth < 6 && current && typeof current === "object"; depth += 1) {
     const code = (current as { code?: unknown }).code;
-    if (typeof code === "string" && matches(code)) return true;
+    if (typeof code === "string" && matches(code)) return code;
     current = (current as { cause?: unknown }).cause;
   }
-  return false;
+  return null;
 }
 
 const CORE_DISPATCH_AUTHORITY_LOST_CODES = new Set([

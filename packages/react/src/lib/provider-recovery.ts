@@ -11,6 +11,7 @@ export type ProviderRecoveryCondition =
   | "overloaded"
   | "unavailable"
   | "unresponsive"
+  | "incomplete"
   | "rate_limited";
 
 export type ProviderRecoveryFacts = {
@@ -96,6 +97,7 @@ function condition(
     recorded === "overloaded" ||
     recorded === "unavailable" ||
     recorded === "unresponsive" ||
+    recorded === "incomplete" ||
     recorded === "rate_limited"
   )
     return recorded;
@@ -163,7 +165,9 @@ export function providerRecoverySubject(t: OpenGeniText, facts: ProviderRecovery
         ? t("lib.providerRecovery.modelIsOverloadedAt", { model, at })
         : facts.condition === "unresponsive"
           ? t("lib.providerRecovery.modelStoppedRespondingAt", { model, at })
-          : t("lib.providerRecovery.modelIsTemporarilyUnavailableAt", { model, at });
+          : facts.condition === "incomplete"
+            ? t("lib.providerRecovery.modelSResponseWasCutOffAt", { model, at })
+            : t("lib.providerRecovery.modelIsTemporarilyUnavailableAt", { model, at });
     case "provider_unknown_finish_reason":
       return t("lib.providerRecovery.modelEndedItsResponseUnexpectedly", { model });
     case "post_compaction_continuation_empty":

@@ -1,23 +1,31 @@
 import { CodexStreamingTerminalError } from "@opengeni/codex";
+import { AnthropicStreamInterruptedError } from "@opengeni/runtime";
 import { XAI_STREAM_INTERRUPTED_CODE } from "@opengeni/xai-subscription";
 import { agentRunFailurePayload } from "../errors/failure-payload";
+import type { ProviderCondition } from "../provider-recovery-copy";
 import type { CodexSubscriptionCoreTurn } from "../turn-context";
-import { findInCauseChain, hasErrorCodeInCauseChain } from "./error-causes";
+import {
+  findErrorCodeInCauseChain,
+  findInCauseChain,
+  hasErrorCodeInCauseChain,
+} from "./error-causes";
 
 /**
  * Failure codes that mean the response stream broke (ended without its
  * terminal event, or went silent after it began) rather than a provider
- * answer. Each provider classifies them as terminal on their own; with this
- * attempt's own settled request as the only obstacle they are recovered.
+ * answer. Most are terminal on their own; with this attempt's own settled
+ * request as the only obstacle they are recovered. Each names which of the
+ * two happened, so the retry status can say it.
  */
-const INTERRUPTED_RESPONSE_CODES = new Set([
-  "invalid_sse_terminal",
-  "codex_response_timeout",
-  "xai_response_stream_idle_timeout",
-  "xai_hosted_tool_continuation_stalled",
-  XAI_STREAM_INTERRUPTED_CODE,
-  "antigravity_stream_interrupted",
-  "anthropic_stream_interrupted",
+const INTERRUPTED_RESPONSE_CONDITIONS: ReadonlyMap<string, ProviderCondition> = new Map([
+  ["invalid_sse_terminal", "incomplete"],
+  ["codex_response_timeout", "unresponsive"],
+  ["xai_response_stream_idle_timeout", "unresponsive"],
+  ["xai_hosted_tool_continuation_stalled", "unresponsive"],
+  [XAI_STREAM_INTERRUPTED_CODE, "incomplete"],
+  ["antigravity_stream_interrupted", "incomplete"],
+  // Claude's code covers both; a silent stream also carries how long it waited.
+  ["anthropic_stream_interrupted", "incomplete"],
 ]);
 
 /**
@@ -40,23 +48,29 @@ export function ownInterruptedCoreRequestRecovery(
   if (findInCauseChain(error, CodexStreamingTerminalError)?.code === "response_incomplete") {
     return null;
   }
-  const interrupted = {
+  const interrupted = (condition?: ProviderCondition) => ({
     error: `The ${options.displayName} response was interrupted before it finished`,
     code: "provider_unavailable",
     retryable: true,
-  };
+    ...(condition ? { providerCondition: condition } : {}),
+  });
+  const streamCode = findErrorCodeInCauseChain(error, (code) =>
+    INTERRUPTED_RESPONSE_CONDITIONS.has(code),
+  );
+  if (streamCode) {
+    const silentClaude =
+      findInCauseChain(error, AnthropicStreamInterruptedError)?.idleTimeoutMs !== undefined;
+    return interrupted(
+      silentClaude ? "unresponsive" : INTERRUPTED_RESPONSE_CONDITIONS.get(streamCode),
+    );
+  }
   // After an interrupted request the tracker refuses the SDK's own retry with
   // the native unknown-outcome error; the SDK retried, so the cause was
-  // transient.
+  // transient. What broke the first request is no longer known here.
   if (
-    hasErrorCodeInCauseChain(
-      error,
-      (code) =>
-        code === "subscription_core_request_outcome_unknown" ||
-        INTERRUPTED_RESPONSE_CODES.has(code),
-    )
+    hasErrorCodeInCauseChain(error, (code) => code === "subscription_core_request_outcome_unknown")
   ) {
-    return interrupted;
+    return interrupted();
   }
   let failure: ReturnType<typeof agentRunFailurePayload>;
   try {
@@ -64,6 +78,7 @@ export function ownInterruptedCoreRequestRecovery(
   } catch {
     return null;
   }
-  if (failure.code && INTERRUPTED_RESPONSE_CODES.has(failure.code)) return interrupted;
+  const failed = failure.code && INTERRUPTED_RESPONSE_CONDITIONS.get(failure.code);
+  if (failed) return interrupted(failed);
   return failure.retryable === true ? failure : null;
 }

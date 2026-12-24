@@ -6,7 +6,10 @@ import {
   AnthropicRequestError,
   AnthropicStreamInterruptedError,
 } from "@opengeni/runtime";
-import { XaiSubscriptionStreamIdleTimeoutError } from "@opengeni/xai-subscription";
+import {
+  XaiSubscriptionStreamIdleTimeoutError,
+  XaiSubscriptionStreamInterruptedError,
+} from "@opengeni/xai-subscription";
 import * as parentWake from "../src/activities/parent-wake";
 import { classifyClaudeProviderError } from "../src/activities/agent-turn/errors/codex-credentials";
 import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
@@ -1192,7 +1195,10 @@ describe("an interrupted response recovers within the turn on every core provide
     Claude: [
       [
         "an idle stream",
-        () => new AnthropicStreamInterruptedError("Claude stream timed out waiting for data"),
+        () =>
+          new AnthropicStreamInterruptedError("Claude stream timed out waiting for data", {
+            idleTimeoutMs: 300_000,
+          }),
       ],
       [
         "a stream that ended early",
@@ -1222,6 +1228,7 @@ describe("an interrupted response recovers within the turn on every core provide
             300_000,
           ),
       ],
+      ["a stream that ended early", () => new XaiSubscriptionStreamInterruptedError("request-1")],
       [
         "a dropped socket",
         () =>
@@ -1260,6 +1267,7 @@ describe("an interrupted response recovers within the turn on every core provide
                 code: "provider_unavailable",
                 retryable: true,
                 error: `The ${provider} response was interrupted before it finished`,
+                providerCondition: name === "an idle stream" ? "unresponsive" : "incomplete",
               }
             : { retryable: true },
         );

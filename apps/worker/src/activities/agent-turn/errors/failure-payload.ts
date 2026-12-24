@@ -27,7 +27,6 @@ import {
   AnthropicSizeRecoveryExhaustedError,
   AnthropicStreamInterruptedError,
   CompactionProviderResponseError,
-  IncompleteChatCompletionError,
   type MaterializationVerificationDiagnostic,
   PROVIDER_QUOTA_EXHAUSTED_CODE,
   type ProviderQuotaScope,
@@ -238,7 +237,11 @@ function withProviderCondition(
   if (failure.timeoutClass) return { ...failure, providerCondition: "unresponsive" };
   return {
     ...failure,
-    providerCondition: isProviderOverloadError(error) ? "overloaded" : "unavailable",
+    providerCondition: isProviderOverloadError(error)
+      ? "overloaded"
+      : classifyModelProviderFailure(error)?.incomplete
+        ? "incomplete"
+        : "unavailable",
   };
 }
 
@@ -724,8 +727,9 @@ export function baseAgentRunFailurePayload(
     };
   }
   if (isXaiSubscriptionStreamInterruptedError(error)) {
-    // Upstream work may already have happened, as for the other streams that
-    // end without a terminal event.
+    // Upstream work may already have happened, so this is terminal on its own.
+    // When it is this attempt's own settled request, the settlement recovers
+    // the turn (`ownInterruptedCoreRequestRecovery`).
     return {
       error: "The SuperGrok response was cut off before it finished.",
       code: XAI_STREAM_INTERRUPTED_CODE,
@@ -887,22 +891,13 @@ export function baseAgentRunFailurePayload(
       detail: streamIdle.message,
     };
   }
-  if (error instanceof AnthropicStreamInterruptedError) {
-    if (error.idleTimeoutMs !== undefined) {
-      return {
-        error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
-        code: "provider_unavailable",
-        retryable: true,
-        timeoutClass: "idle_stream",
-        responseObserved: true,
-        detail: error.message,
-      };
-    }
-    // As for a Chat stream without terminal evidence below.
+  if (error instanceof AnthropicStreamInterruptedError && error.idleTimeoutMs !== undefined) {
     return {
-      error: "Claude's response was cut off before it finished.",
-      code: error.code,
-      retryable: false,
+      error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
+      code: "provider_unavailable",
+      retryable: true,
+      timeoutClass: "idle_stream",
+      responseObserved: true,
       detail: error.message,
     };
   }
@@ -918,11 +913,6 @@ export function baseAgentRunFailurePayload(
       timeoutClass: "transport",
       detail: message,
     };
-  }
-  if (error instanceof IncompleteChatCompletionError) {
-    // No terminal evidence means upstream work may already have happened.
-    // Stop without executing the partial tools or authorizing another request.
-    return { error: error.message, code: error.code, retryable: false };
   }
   if (code === UNKNOWN_MODEL_FINISH_REASON_CODE) {
     return {

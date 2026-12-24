@@ -1,5 +1,6 @@
 import { HTTP2_CONNECTION_LOST_CODES } from "@opengeni/network";
 import { AnthropicRequestError } from "./anthropic-request-error";
+import { INCOMPLETE_MODEL_RESPONSE_CODE } from "./model-provider-errors";
 import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
 
 /**
@@ -15,7 +16,8 @@ import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
  * - `unavailable`: a provider-side fault (HTTP 5xx or a server error code).
  * - `unreachable`: the endpoint could not be reached at all (no route,
  *   temporary name lookup failure, refused connection).
- * - `connection_lost`: a connection that opened and then dropped or stalled.
+ * - `connection_lost`: a connection that opened and then dropped or stalled,
+ *   or a response stream that closed without its final event.
  * - `rejected`: any other answer; the same request cannot succeed by itself.
  */
 export type ModelProviderFailureClass =
@@ -45,6 +47,8 @@ export type ModelProviderFailure = {
   status?: number;
   /** HTTP 529, `overloaded_error` or the provider's own "overloaded" wording. Presentation only. */
   overloaded?: boolean;
+  /** The response stream closed before its final event. Presentation only. */
+  incomplete?: boolean;
   /** Bounded provider text that established a safety refusal or a context overflow. */
   detail?: string;
   /** The provider's closed context-overflow code, when it sent one. */
@@ -85,6 +89,15 @@ const TRANSIENT_TRANSPORT_CODE =
   /^(?:ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENETUNREACH|EHOSTUNREACH|ENETDOWN)$/i;
 /** ECONNRESET's counterparts on a multiplexed HTTP/2 connection. */
 const HTTP2_CONNECTION_LOST_CODE: ReadonlySet<string> = new Set(HTTP2_CONNECTION_LOST_CODES);
+/**
+ * Our own codes for a response stream that closed, or went silent, before its
+ * final event. A proxy in between often turns a dropped connection into such a
+ * clean close, so it means the same: nothing after it will arrive.
+ */
+const INTERRUPTED_STREAM_CODE: ReadonlySet<string> = new Set([
+  INCOMPLETE_MODEL_RESPONSE_CODE,
+  "anthropic_stream_interrupted",
+]);
 
 /**
  * The provider's own wording, in the OpenAI-compatible error format, for a
@@ -202,7 +215,9 @@ function transientTransportCode(error: unknown): string | undefined {
     const value = current as { code?: unknown; cause?: unknown };
     if (
       typeof value.code === "string" &&
-      (TRANSIENT_TRANSPORT_CODE.test(value.code) || HTTP2_CONNECTION_LOST_CODE.has(value.code))
+      (TRANSIENT_TRANSPORT_CODE.test(value.code) ||
+        HTTP2_CONNECTION_LOST_CODE.has(value.code) ||
+        INTERRUPTED_STREAM_CODE.has(value.code))
     ) {
       return value.code;
     }
@@ -353,6 +368,7 @@ export function classifyModelProviderFailure(error: unknown): ModelProviderFailu
     return {
       failureClass: "connection_lost",
       evidence: fetchMessage ? "fetch_message" : "transport_code",
+      ...(transportCode && INTERRUPTED_STREAM_CODE.has(transportCode) ? { incomplete: true } : {}),
     };
   }
   return {

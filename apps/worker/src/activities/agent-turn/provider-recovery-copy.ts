@@ -8,7 +8,13 @@
  */
 
 /** Closed provider condition recorded on model-provider recovery payloads. */
-export type ProviderCondition = "overloaded" | "unavailable" | "unresponsive" | "rate_limited";
+export type ProviderCondition =
+  | "overloaded"
+  | "unavailable"
+  | "unresponsive"
+  /** Its response stream closed before the provider's final event. */
+  | "incomplete"
+  | "rate_limited";
 
 /** Failure codes whose transient condition belongs to the turn's model route. */
 export const MODEL_PROVIDER_RECOVERY_CODES: ReadonlySet<string> = new Set([
@@ -43,7 +49,9 @@ export function providerRecoverySubject(input: ProviderRecoveryCopyInput): strin
         ? `${model} is overloaded${at}`
         : input.providerCondition === "unresponsive"
           ? `${model} stopped responding${at}`
-          : `${model} is temporarily unavailable${at}`;
+          : input.providerCondition === "incomplete"
+            ? `${model}'s response was cut off${at}`
+            : `${model} is temporarily unavailable${at}`;
     case "provider_unknown_finish_reason":
       return `${model} ended its response unexpectedly`;
     case "post_compaction_continuation_empty":

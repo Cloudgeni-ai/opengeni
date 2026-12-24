@@ -88,6 +88,16 @@ test("live retry status names the model, provider condition and attempt", () => 
   );
 });
 
+test("answers that never end are named, live and once the retries are spent", () => {
+  const facts = parseProviderRecovery({ ...recoveryPayload(2), providerCondition: "incomplete" })!;
+  expect(providerRecoveryRetryingText(englishText, facts)).toBe(
+    "Claude Opus 5.5's response was cut off at the provider (Amazon Bedrock) — retrying (attempt 2\u00a0of 5)…",
+  );
+  expect(providerRecoveryExhaustedText(englishText, { ...facts, attempt: 5 })).toBe(
+    "Claude Opus 5.5's response was cut off at the provider (Amazon Bedrock). Opengeni retried 5\u00a0times without success. Try again in a few minutes, or switch to another model.",
+  );
+});
+
 test("a turn parked behind a sandbox rotation says why it is waiting", () => {
   const facts = parseProviderRecovery({
     reason: "sandbox_deadline_rotation",
