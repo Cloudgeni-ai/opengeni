@@ -1497,7 +1497,18 @@ describe("questions and approvals in the stack", () => {
     const [release, asks, buys] = [await agent(), await agent(), await agent()];
     await release.tool({ action: "post", key: "a", card: card("Today?"), priority: 4 });
     await release.tool({ action: "post", key: "b", card: card("Some day?"), priority: 2 });
-    const expiresAt = new Date(Date.now() + 3_600_000);
+    const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+    // Its agent goes on without them before its own deadline and the question's.
+    await release.tool({
+      action: "post",
+      key: "c",
+      card: card("Soon?", {
+        decideBy: inMinutes(90).toISOString(),
+        assume: { pick: "Wait", at: inMinutes(30).toISOString() },
+      }),
+      priority: 3,
+    });
+    const expiresAt = inMinutes(60);
     const questionId = await asks.pause({ question: "Which box?", expiresAt });
     await buys.pause({ approvals: ["call-mail"] });
     // An account to connect asks; a plain notice doesn't.
@@ -1509,18 +1520,19 @@ describe("questions and approvals in the stack", () => {
     });
     await inboxItem(blocked, ada, { kind: "notification", sourceKey: "done", title: "Done" });
 
-    expect(titles(await stack())).toEqual(["Today?", "Some day?"]);
+    expect(titles(await stack())).toEqual(["Today?", "Soon?", "Some day?"]);
     const all = await wholeStack();
-    // What has a deadline comes first among equals.
-    expect(titles(all)[1]).toBe("Which box?");
+    // The nearest deadline comes first among equals, then what has one.
+    expect(titles(all).slice(0, 3)).toEqual(["Today?", "Soon?", "Which box?"]);
     expect(all.map((each) => [each.priority, each.request?.kind ?? null])).toEqual([
       [4, null],
+      [3, null],
       [3, "question"],
       [3, "approval"],
       [3, "access"],
       [2, null],
     ]);
-    expect(all[1]).toMatchObject({
+    expect(all[2]).toMatchObject({
       kind: "decision",
       state: "waiting",
       sessionId: asks.session.id,
@@ -1528,7 +1540,7 @@ describe("questions and approvals in the stack", () => {
       request: { kind: "question", sourceKey: questionId, round: null },
       answers: [],
     });
-    expect(all[2]!.request.sourceKey).toBe("call-mail");
+    expect(all[3]!.request.sourceKey).toBe("call-mail");
   });
 
   test("a paused goal is shown unless its chat already asks something", async () => {

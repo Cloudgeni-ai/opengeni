@@ -122,12 +122,19 @@ function oneStack(
   const asked = requests.filter(
     (each) => each.kind !== "goal_paused" || !asking.has(each.sessionId),
   );
+  const waiting = [...cards.filter(waits), ...asked.map((each) => presentStackRequest(each, now))];
   return [
-    ...[...cards.filter(waits), ...asked.map((each) => presentStackRequest(each, now))].sort(
-      compareInStack,
+    ...waiting.sort((a, b) =>
+      compareInStack({ ...a, decideBy: dueAt(a) }, { ...b, decideBy: dueAt(b) }),
     ),
     ...cards.filter((card) => !waits(card)),
   ];
+}
+
+/** Whichever comes first: the deadline, or when the agent goes on without them. */
+function dueAt({ decideBy, assume }: DecisionCard): string | null {
+  if (!assume?.at) return decideBy;
+  return decideBy && Date.parse(decideBy) <= Date.parse(assume.at) ? decideBy : assume.at;
 }
 
 async function presentOne(deps: ApiRouteDeps, card: PlacedDecisionCardRow): Promise<DecisionCard> {

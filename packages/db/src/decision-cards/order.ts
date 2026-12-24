@@ -41,6 +41,7 @@ export const stackOrder = () => [
 type StackPosition = {
   id: string;
   priority: DecisionCardPriority;
+  /** The deadline, or when the agent goes on without them, whichever comes first. */
   decideBy: string | null;
   createdAt: string;
 };
