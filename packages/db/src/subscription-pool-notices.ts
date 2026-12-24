@@ -216,7 +216,11 @@ async function syncShortage(
   db: Database,
   person: { accountId: string; provider: Provider; workspaceId: string },
   key: string,
-  low: { pools: SubscriptionShortagePools; swept: readonly SweptPool[] } | null,
+  low: {
+    pools: SubscriptionShortagePools;
+    absorbed: readonly string[];
+    swept: readonly SweptPool[];
+  } | null,
 ): Promise<number> {
   const at = (value: number | null) => (value === null ? null : new Date(value).toISOString());
   let state: "clear" | "dry" | "running_out" = "clear";
@@ -256,6 +260,7 @@ async function syncShortage(
     facts = {
       facts: text.facts,
       pools: low.pools,
+      absorbed: low.absorbed,
       // Without a time from the provider, a week is the longest an allowance lasts.
       endsAt: at(Math.max(...pools.map((pool) => pool.returnsAt ?? Date.now() + WEEK_MS))),
       // The link opens the workspace that runs out first, if the reader is in it.
@@ -423,9 +428,10 @@ async function tellSwept(
     try {
       const plan = planSubscriptionShortages(person.pools, person.told, clock());
       for (const key of plan.close) await syncShortage(db, person, key, null);
-      for (const { key, pools: low } of plan.tell) {
+      for (const { key, pools: low, absorbed } of plan.tell) {
         result.opened += await syncShortage(db, person, key ?? crypto.randomUUID(), {
           pools: low,
+          absorbed,
           swept: Object.keys(low).map((poolKey) => person.swept.get(poolKey)!),
         });
       }

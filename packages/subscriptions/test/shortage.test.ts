@@ -83,6 +83,11 @@ describe("one person's low pools as shortages", () => {
       close: ["new"],
       tell: ["old ab bc cd"],
     });
+    // It takes over what the other one told, also when nothing else changed.
+    const joined = told("old", ["ab", "bc", "cd"], { startedAt: NOW - 5 * HOUR });
+    expect(
+      planSubscriptionShortages(low("ab", "bc", "cd"), [told("new", ["cd"]), joined], NOW).tell,
+    ).toMatchObject([{ key: "old", absorbed: ["new"] }]);
   });
 
   test("nothing low closes it; low again before its end reopens it", () => {

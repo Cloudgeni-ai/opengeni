@@ -16,7 +16,8 @@
 --   text). `period_ends_at` is when the shortage is over: the latest refill
 --   among the pools it opened with. It can come closer but never moves away, so
 --   what is low after it is told anew. `emptied` is every workspace told as empty:
---   each brings the notice back as unread once, also after a dismissal.
+--   each brings the notice back as unread once, also after a dismissal. A
+--   shortage that takes in others also takes over theirs.
 -- * `claim_subscription_pool_notice_sweep_v1` also returns, for each pool, its
 --   workspaces, who is told about it (the rule is 2111's) and which of the
 --   workspaces that person is in, so that nobody reads the name of another one.
@@ -25,8 +26,8 @@
 --   number of organizations, and no single slow one, keeps the others from being
 --   told. `subscription_pool_notice_sweep` remembers how far the round has come.
 -- * `sync_subscription_pool_notice_v1` writes one person's notice. `p_facts` is
---   an object with the facts, the pools, the shortage's end and the workspace
---   the link opens.
+--   an object with the facts, the pools, the shortage's end, the workspace the
+--   link opens and the shortages it takes in.
 --
 -- Rolling: the signatures, owners and grants stay, and no released runtime could
 -- run either routine yet, so the table is empty. A worker of the previous
@@ -371,6 +372,7 @@ BEGIN
       v_key text := 'subscription-pool:' || p_provider || ':' || p_pool_key;
       v_path text;
       v_unread integer;
+      v_known uuid[];
       v_emptied uuid[];
       v_news boolean;
       v_news_seen boolean;
@@ -380,7 +382,7 @@ BEGIN
       IF jsonb_typeof(p_facts) IS DISTINCT FROM 'object' THEN
         RETURN 0;
       END IF;
-      SELECT notice.state, notice.pools, notice.emptied INTO v_told
+      SELECT notice.state INTO v_told
       FROM opengeni_private.subscription_pool_notices notice
       WHERE notice.account_id = p_account_id AND notice.provider = p_provider
         AND notice.pool_key = p_pool_key AND notice.workspace_id = p_workspace_id
@@ -436,16 +438,20 @@ BEGIN
           RETURN 0;
         END IF;
       END IF;
-      -- Which workspaces have run out, and whether that is news: their pool still
-      -- had something left when it was last told, and they haven't been told as
-      -- empty in this shortage before.
+      -- Which workspaces have run out, and whether that is news: it is unless they
+      -- were told as empty before, in this shortage or in one it takes in.
+      SELECT coalesce(array_agg(DISTINCT workspace.id), '{}') INTO v_known
+      FROM opengeni_private.subscription_pool_notices notice
+      CROSS JOIN LATERAL unnest(notice.emptied) workspace(id)
+      WHERE notice.account_id = p_account_id AND notice.provider = p_provider
+        AND notice.workspace_id = p_workspace_id
+        AND (notice.pool_key = p_pool_key OR p_facts -> 'absorbed' ? notice.pool_key);
       SELECT coalesce(array_agg(DISTINCT used.id), '{}'), coalesce(bool_or(used.news), false),
           coalesce(bool_or(used.news AND used.seen), false)
         INTO v_emptied, v_news, v_news_seen
       FROM (
         SELECT workspace.id::uuid AS id, pool.value -> 'sees' ? workspace.id AS seen,
-          (v_told.pools -> pool.key ->> 'state') IS DISTINCT FROM 'dry'
-            AND workspace.id::uuid <> ALL (coalesce(v_told.emptied, '{}')) AS news
+          workspace.id::uuid <> ALL (v_known) AS news
         FROM jsonb_each(p_facts -> 'pools') pool(key, value)
         CROSS JOIN LATERAL jsonb_array_elements_text(pool.value -> 'workspaceIds') workspace(id)
         WHERE pool.value ->> 'state' = 'dry'
@@ -456,7 +462,7 @@ BEGIN
       ) VALUES (
         p_account_id, p_provider, p_pool_key, p_workspace_id, p_state, p_runs_out_at,
         p_returns_at, now(), (p_facts ->> 'endsAt')::timestamptz, p_facts -> 'pools',
-        v_emptied
+        v_known || v_emptied
       )
       ON CONFLICT (account_id, provider, pool_key) DO UPDATE
       SET state = excluded.state, runs_out_at = excluded.runs_out_at,

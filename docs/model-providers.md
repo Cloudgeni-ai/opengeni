@@ -84,13 +84,14 @@ A pool is an exact set of accounts, so workspaces that share most of their accou
 different pools in one shortage. Each person gets one notice per shortage: their low
 pools of one provider that share accounts, with the first time any of them runs out. A
 pool that joins later updates the notice without another push. When a workspace the
-reader is in runs out, the notice is visible and unread again, also after a dismissal,
-once for each workspace in a shortage and never with a push. A shortage lasts at most
-until the latest refill among the pools it opened with; what is low after that is a new
-notice, and what is low again before it reopens the old one. A pool's notice goes to the
-people who connected the accounts while they can still manage them, otherwise to the
-organization's owners and admins; for a person's own accounts, only to them. It names
-only workspaces the reader is in and counts the others.
+reader is in runs out, or joins a pool that has, the notice is visible and unread again,
+also after a dismissal, once for each workspace in a shortage and never with a push.
+That holds when two shortages become one, too. A shortage lasts at most until the latest
+refill among the pools it opened with; what is low after that is a new notice, and what
+is low again before it reopens the old one. A pool's notice goes to the people who
+connected the accounts while they can still manage them, otherwise to the organization's
+owners and admins; for a person's own accounts, only to them. It names only workspaces
+the reader is in and counts the others.
 
 The notice changes in place when a time moves by at least an hour and a quarter of the
 time left, says so when a pool has run out, and closes when capacity returns or the

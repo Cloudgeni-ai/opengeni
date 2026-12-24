@@ -262,6 +262,13 @@ async function due(batchSize: number) {
     set claimed_at = '-infinity', after_account_id = null, batch_size = ${batchSize}`;
 }
 
+/** How many organizations the next claim takes. */
+async function batchSize() {
+  const [row] = await shared.admin<{ size: number }[]>`
+    select batch_size as size from opengeni_private.subscription_pool_notice_sweep`;
+  return row!.size;
+}
+
 /** One check, as the worker runs it. It takes one organization first, then two, four, ... */
 async function sweep() {
   await due(1);
@@ -554,6 +561,98 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     expect(await pushes(org.owner.authSessionId)).toHaveLength(1);
   });
 
+  test("shortages that become one remember which workspaces were told", async () => {
+    const org = await organization();
+    const refill = new Date(Date.now() + 100 * HOUR);
+    const one = await workspace(org, "One", org.owner);
+    const two = await workspace(org, "Two", org.owner);
+    const three = await workspace(org, "Three");
+    const accounts: string[] = [];
+    for (const used of [one, two]) {
+      const id = await connectClaude(org, null, `join-${crypto.randomUUID()}@example.test`);
+      accounts.push(id);
+      await assign(org, id, [used]);
+      await markUsed(org, used);
+      await weekly(org, id, 100, [7, 7, 7, 7], refill);
+    }
+    expect(await sweep()).toMatchObject({ opened: 2 });
+    const dismiss = async () => {
+      for (const { id } of await notices(org, org.owner.subjectId)) {
+        const attention = { itemId: id, accountId: org.accountId, subjectId: org.owner.subjectId };
+        expect(await updateInboxItemAttention(client.db, { ...attention, dismissed: true })).toBe(
+          true,
+        );
+      }
+    };
+    await dismiss();
+
+    // A workspace the reader isn't in has both accounts: one shortage now, and no news.
+    await assign(org, accounts[0]!, [one, three]);
+    await assign(org, accounts[1]!, [two, three]);
+    await markUsed(org, three);
+    const open = async () => {
+      const rows = await shared.admin<{ emptied: string[] }[]>`
+        select emptied from opengeni_private.subscription_pool_notices
+        where account_id = ${org.accountId}::uuid and state <> 'clear'`;
+      return rows.map(({ emptied }) => emptied.sort());
+    };
+    await sweep();
+    expect(await open()).toEqual([[one, two, three].sort()]);
+    await sweep();
+    expect((await items(org)).map((row) => [row.status, row.content_version])).toEqual([
+      ["dismissed", 1],
+      ["dismissed", 1],
+    ]);
+    expect(await notices(org, org.owner.subjectId)).toEqual([]);
+
+    // One the reader is in is news, still without a push.
+    const four = await workspace(org, "Four", org.owner);
+    await assign(org, accounts[0]!, [one, three, four]);
+    await markUsed(org, four);
+    await sweep();
+    expect(await notices(org, org.owner.subjectId)).toMatchObject([
+      { title: "Claude has run out in 4 workspaces", unread: true },
+    ]);
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(2);
+  });
+
+  test("a workspace that loses its last account with something left brings the notice back", async () => {
+    const org = await organization();
+    const refill = new Date(Date.now() + 100 * HOUR);
+    const one = await workspace(org, "One", org.owner);
+    const two = await workspace(org, "Two", org.owner);
+    const empty = await connectClaude(org, null, `empty-${crypto.randomUUID()}@example.test`);
+    const spare = await connectClaude(org, null, `spare-${crypto.randomUUID()}@example.test`);
+    await assign(org, empty, [one, two]);
+    await assign(org, spare, [two]);
+    for (const id of [one, two]) await markUsed(org, id);
+    await weekly(org, empty, 100, [7, 7, 7, 7], refill);
+    await weekly(org, spare, 20, [0], refill);
+    expect(await sweep()).toMatchObject({ opened: 1 });
+    const [notice] = await notices(org, org.owner.subjectId);
+    const attention = {
+      itemId: notice!.id,
+      accountId: org.accountId,
+      subjectId: org.owner.subjectId,
+    };
+    expect(await updateInboxItemAttention(client.db, { ...attention, dismissed: true })).toBe(true);
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(1);
+    // The first push is long gone; coming back still sends none.
+    await shared.admin`
+      delete from opengeni_private.native_push_deliveries
+      where auth_session_id = ${org.owner.authSessionId}`;
+
+    await assign(org, spare, []);
+    await sweep();
+    expect(await notices(org, org.owner.subjectId)).toMatchObject([
+      { id: notice!.id, title: "Claude has run out", unread: true },
+    ]);
+    expect(await pushes(org.owner.authSessionId)).toEqual([]);
+    expect(await updateInboxItemAttention(client.db, { ...attention, dismissed: true })).toBe(true);
+    await sweep();
+    expect(await notices(org, org.owner.subjectId)).toEqual([]);
+  });
+
   test("an organization that takes too long keeps no other from being told", async () => {
     const slow = await organization();
     const org = await organization();
@@ -567,6 +666,19 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
       create policy test_slow on subscription_connections as restrictive for select
       using (account_id <> '${slow.accountId}' or (select true from pg_sleep(6)))`);
     try {
+      // A check that runs into the limit tries a tenth as many next.
+      const [organizations] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from (
+          select account_id from opengeni_private.activity_scopes
+          union select account_id from opengeni_private.subscription_pool_notices
+          where state <> 'clear') due`;
+      expect(organizations!.count).toBeGreaterThan(3);
+      await due(100);
+      await shared.admin.begin(async (tx) => {
+        await tx`set local statement_timeout = '3s'`;
+        await tx`select opengeni_private.claim_subscription_pool_notice_sweep_v1(600)`;
+      });
+      expect(await batchSize()).toBe(Math.max(1, Math.floor(organizations!.count / 10)));
       await due(100);
       await sweepSubscriptionPoolNotices(client.db, {
         periodSeconds: 600,
@@ -606,6 +718,8 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
       update workspace_memberships set role = ${role}
       where workspace_id = ${workspaceId}::uuid and subject_id = ${colleague.subjectId}`;
     await assign(org, everyone, [own, theirs, managed]);
+    // One of the other provider, for every workspace: in none of these pools.
+    await connect(org, null, `codex-${crypto.randomUUID()}@example.test`, "codex");
     await shared.admin.begin(async (tx) => {
       await tx`set local session_replication_role = 'replica'`;
       await tx`
@@ -667,6 +781,8 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     for (let next = await claim(); next !== null; next = await claim()) {
       told.push(...next);
       batches++;
+      // Twice as many each time, up to a hundred.
+      expect(await batchSize()).toBe(Math.min(2 ** batches, 100));
     }
     expect(batches).toBeGreaterThan(1);
     // Each organization once, in order, also when someone else asks for the next ones.
@@ -830,7 +946,7 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     expect(await pushes(org.owner.authSessionId)).toHaveLength(2);
     expect((await items(org)).map((row) => row.content_version).sort()).toEqual([1, 2]);
 
-    // One more workspace shares the empty accounts. It was read as news already, and the
+    // One more workspace shares the empty accounts: news once, without a push, and the
     // shortage still ends when it was going to.
     await shared.admin`
       update opengeni_private.subscription_pool_notices set period_ends_at = ${soon}
@@ -842,7 +958,9 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     await markUsed(org, late);
     await sweep();
     expect([...(await byTitle()).keys()]).toContain("Claude has run out in 2 of 7 workspaces");
-    expect((await items(org)).map((row) => row.content_version).sort()).toEqual([1, 2]);
+    await sweep();
+    expect((await items(org)).map((row) => row.content_version).sort()).toEqual([1, 3]);
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(2);
     const [ends] = await shared.admin<{ at: Date }[]>`
       select period_ends_at as at from opengeni_private.subscription_pool_notices
       where account_id = ${org.accountId}::uuid and provider = 'claude'`;
