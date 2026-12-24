@@ -107,6 +107,7 @@ test("auth recovery keeps exact execution alias and adds only frozen canonical i
     ...payload,
     canonicalServerId: "mail",
     connectionSubjectScope: "subject",
+    accountLabel: "alice@example.test",
   });
   expect(
     accountRouteAuthNeededPayload({ ...payload, serverId: workspace.serverId }, [workspace]),
