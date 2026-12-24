@@ -288,7 +288,12 @@ jobs:
           set -euo pipefail
           jq '{schemaVersion, unitTests: .prSharedUnitTests}' "$RUNNER_TEMP/pr-plan/pr-plan.json" > "$RUNNER_TEMP/pr-shared-plan.json"
           bun scripts/ci/batch-setup.ts postgres
-          timeout --signal=TERM --kill-after=30s "${SHARD_SECONDS}s" bun scripts/ci/run-unit-shard.ts --plan "$RUNNER_TEMP/pr-shared-plan.json" --shard "$SHARD_INDEX" --shards "$SHARD_TOTAL"
+          bun scripts/ci/profile-command.ts --name "shared-$SHARD_INDEX" --output "$RUNNER_TEMP/pr-shared-profile.json" --timeout-seconds "$SHARD_SECONDS" -- \
+            bun scripts/ci/run-unit-shard.ts --plan "$RUNNER_TEMP/pr-shared-plan.json" --shard "$SHARD_INDEX" --shards "$SHARD_TOTAL" || {
+              code=$?
+              if [ "$code" = 124 ]; then echo "::error::Unit test shard $SHARD_INDEX hit its limit of $SHARD_SECONDS seconds and was stopped."; fi
+              exit "$code"
+            }
 
   # Batch's "React warning-free test gate" (ci.yml test-suite): the same
   # command over every React unit file, at Batch's test concurrency, whenever

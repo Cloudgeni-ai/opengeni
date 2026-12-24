@@ -1,1 +1,0 @@
-Temporary: proves PR CI's dependency-patch path. Removed before review.

@@ -145,7 +145,8 @@ test("PR shared-module tests run the plan's shards through the fast checks' unit
   expect(shard.env.SHARD_SECONDS).toBe(
     `\${{ matrix.total > ${PR_SHARED_SHARD_CAP} && 1200 || 840 }}`,
   );
-  expect(shard.run).toContain('timeout --signal=TERM --kill-after=30s "${SHARD_SECONDS}s" bun');
+  expect(shard.run).toContain('--timeout-seconds "$SHARD_SECONDS" --');
+  expect(shard.run).toContain('exit "$code"');
   expect(job.strategy["fail-fast"]).toBe(false);
   expect(job.strategy.matrix.include).toBe("${{ fromJSON(needs.plan.outputs.shared_matrix) }}");
   const plan = jobs.plan.steps.find((step: any) => step.id === "plan").run as string;
