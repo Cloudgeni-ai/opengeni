@@ -379,6 +379,74 @@ describe("chats that can go on", () => {
     // Reading each idle chat even once would add at least 3,000 index steps.
     expect(amongIdleChats - alone).toBeLessThan(1_500);
   });
+
+  test("a Resume cancelled halfway leaves the workspace paused, and the next one works", async () => {
+    const scope = await workspace();
+    const chats = Array.from({ length: 5 }, () => ({ ...idle(), goal: "active" }));
+    await store(scope, chats);
+    const control = (action: "pause" | "resume", started?: (pid: number) => void) =>
+      withWorkspaceSessionActivityRls(client.db, scope.workspaceId, async (db) => {
+        const [backend] = await rawRows<{ pid: number }>(db, sql`select pg_backend_pid() as pid`);
+        started?.(backend!.pid);
+        return await mutateWorkspaceControlInTransaction(db, {
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          actor: { type: "human", subjectId: scope.subjectId },
+          operationKey: crypto.randomUUID(),
+          action,
+        });
+      });
+    const state = async () => {
+      const [stored] = await admin`
+        select workspace_state, workspace_pause_revision::int as pause, revision::int as revision,
+          (select count(*)::int from workspace_control_events event
+            where event.workspace_id = control.workspace_id) as events,
+          (select coalesce(jsonb_object_agg(wake.session_id, wake.wake_revision), '{}')
+            from session_workflow_wake_outbox wake
+            where wake.workspace_id = control.workspace_id) as wakes
+        from workspace_inference_controls control
+        where control.workspace_id = ${scope.workspaceId}`;
+      return stored!;
+    };
+    await control("resume");
+    await control("pause");
+    const paused = await state();
+    expect(paused.workspace_state).toBe("paused");
+    expect(Object.keys(paused.wakes as object)).toHaveLength(5);
+
+    // Hold the last wake, so that Resume has changed the workspace and its
+    // other wakes, and is still in the middle when it is cancelled.
+    const last = chats
+      .map((chat) => chat.id)
+      .sort()
+      .at(-1)!;
+    const cancelled = await admin.begin(async (tx) => {
+      await tx`select 1 from session_workflow_wake_outbox where session_id = ${last} for update`;
+      let started!: (pid: number) => void;
+      const backend = new Promise<number>((resolve) => (started = resolve));
+      const outcome = control("resume", started).then(
+        () => "resumed",
+        () => "cancelled",
+      );
+      const pid = await backend;
+      for (;;) {
+        const [waiting] = await tx<{ blocked: boolean }[]>`
+          select pg_backend_pid() = any(pg_blocking_pids(${pid})) as blocked`;
+        if (waiting!.blocked) break;
+        await Bun.sleep(20);
+      }
+      await tx`select pg_cancel_backend(${pid})`;
+      return await outcome;
+    });
+    expect(cancelled).toBe("cancelled");
+    expect(await state()).toEqual(paused);
+
+    expect(await control("resume")).toMatchObject({
+      outcome: "changed",
+      workspaceState: "active",
+      wakeCount: 5,
+    });
+  });
 });
 
 /** Index and table blocks of `sessions` this transaction has asked for. */
