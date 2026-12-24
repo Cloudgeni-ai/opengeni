@@ -88,6 +88,7 @@ describe("home resolver recovery through real SDK function tools", () => {
         getStream: () => stream as never,
         getModelRunSettings: () => testSettings({ sandboxBackend: "none" }),
         getExecutionGeneration: () => 1,
+        observability: { warn: () => {}, incrementCounter: () => {} },
         media: {
           retainNativeGeneratedImagesFromHistory: async () => undefined,
           retainedScreenshotReceiptsByCallId: new Map(),
