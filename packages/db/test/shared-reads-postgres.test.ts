@@ -14,6 +14,7 @@ import {
 import { withSharedReads } from "../src/database/shared-reads";
 import { bootstrapWorkspace } from "../src/index";
 import { withOrgAgentsVisible } from "../src/organization-agent-runtime";
+import * as schema from "../src/schema";
 
 // Reads marked `sharedRead` use one read-only transaction inside
 // `withSharedReads`. Each must get exactly what its own transaction gave it:
@@ -250,6 +251,76 @@ describe("shared reads", () => {
     expect(last).toMatchObject({ status: "fulfilled", value: { notes: 1 } });
     expect(broken.status).toBe("rejected");
     expect(String((broken as PromiseRejectedResult).reason.cause)).toContain("division by zero");
+  });
+
+  test("another read's database error leaves no gap in a read that catches errors", async () => {
+    // Drizzle reads the rows of a built query in another way than those of raw SQL.
+    const lookups: Record<string, (scoped: Database) => Promise<unknown[]>> = {
+      raw: (scoped) => rawRows(scoped, sql`select note from shared_read_probe`),
+      built: async (scoped) =>
+        await scoped.select({ id: schema.workspaces.id }).from(schema.workspaces).limit(1),
+    };
+    const answers: Record<string, (rows: Promise<unknown[]>) => Promise<unknown>> = {
+      "goes on without it": async (rows) => (await rows.catch(() => [])).length,
+      "throws an error of its own": async (rows) => {
+        const found = await rows.catch(() => {
+          throw new Error("no notes");
+        });
+        return found.length;
+      },
+    };
+    const cases = Object.entries(answers).flatMap(([name, answer]) =>
+      Object.entries(lookups).flatMap(([kind, lookUp]) =>
+        // The failure comes before the read's first statement, or before its second.
+        [0, 1].map((answered) => ({ name, answer, kind, lookUp, answered })),
+      ),
+    );
+    for (const { name, answer, kind, lookUp, answered } of cases) {
+      const [reader, broken] = await withSharedReads(async () => {
+        const failed = Promise.withResolvers<void>();
+        const reading = withWorkspaceRls(
+          db,
+          tenantA.workspaceId,
+          async (scoped) => {
+            for (let done = 0; done < answered; done += 1) await lookUp(scoped);
+            await failed.promise;
+            return await answer(lookUp(scoped));
+          },
+          SHARED,
+        );
+        const breaking = read(tenantA.workspaceId, sql`select 1 / 0`).finally(failed.resolve);
+        return await Promise.allSettled([reading, breaking]);
+      });
+      expect([name, kind, answered, reader]).toEqual([
+        name,
+        kind,
+        answered,
+        { status: "fulfilled", value: 1 },
+      ]);
+      expect(broken.status).toBe("rejected");
+    }
+  });
+
+  test("a read that catches its own error answers as it does alone", async () => {
+    const reading = () =>
+      withWorkspaceRls(
+        db,
+        tenantA.workspaceId,
+        async (scoped) => {
+          const before = await look(scoped);
+          await scoped.execute(sql`select 1 / 0`).catch(() => undefined);
+          return before.notes;
+        },
+        SHARED,
+      );
+    // A failed statement fails its whole transaction, caught or not.
+    const [alone] = await Promise.allSettled([reading()]);
+    const [beside, other] = await withSharedReads(() =>
+      Promise.allSettled([reading(), read(tenantA.workspaceId)]),
+    );
+    expect(alone.status).toBe("rejected");
+    expect(beside).toEqual(alone);
+    expect(other).toMatchObject({ status: "fulfilled", value: { notes: 1 } });
   });
 
   test("an application error passes unchanged, runs once and leaves the others alone", async () => {

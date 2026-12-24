@@ -28,8 +28,9 @@ import { EarlyReadHandle, driverOf } from "./early-read";
  *   before it wrote anything.
  * - A database failure aborts the transaction for everyone in it, so each of its
  *   reads runs once more in an ordinary transaction of its own and gets its
- *   own result or error there. Reads can be repeated; that is why only they may
- *   share, and why one may start before its transaction is certain.
+ *   own result or error there, also when it caught the failure and answered
+ *   without what it could not get. Reads can be repeated; that is why only they
+ *   may share, and why one may start before its transaction is certain.
  *
  * A shared read must leave the transaction as it is. A statement that changes a
  * setting or takes an advisory lock would do so for the other reads as well, and
@@ -109,12 +110,35 @@ export function enteredSharedRead<Scope, Context>(
 /** Notes that a read needs a transaction of its own, and says why. */
 type Refuse = (reason: string) => NotSharableReadError;
 
-function withoutChanges(driver: postgres.Sql, refuse: Refuse): postgres.Sql {
+/** Whether one of a read's own statements failed. One that got every answer is
+ * whole, whatever happened to the transaction afterwards. */
+type Attempt = { failed: boolean };
+
+/** What Drizzle uses of a statement, which is sent when it is awaited. */
+type Statement = PromiseLike<unknown> & { values(): PromiseLike<unknown> };
+
+function noting(attempt: Attempt, answer: PromiseLike<unknown>): PromiseLike<unknown> {
+  return {
+    then: (resolve, reject) =>
+      answer
+        .then(undefined, (error: unknown) => {
+          attempt.failed = true;
+          throw error;
+        })
+        .then(resolve, reject),
+  };
+}
+
+/** The driver as a shared read may use it. */
+function sharedDriver(driver: postgres.Sql, attempt: Attempt, refuse: Refuse): postgres.Sql {
   const unsafe = (...statement: Parameters<postgres.Sql["unsafe"]>) => {
     if (CHANGES_TRANSACTION.test(statement[0])) {
       throw refuse("a shared read cannot change its transaction");
     }
-    return driver.unsafe(...statement);
+    const query = driver.unsafe(...statement) as unknown as Statement;
+    return Object.assign(noting(attempt, query), {
+      values: () => noting(attempt, query.values()),
+    });
   };
   return { unsafe } as unknown as postgres.Sql;
 }
@@ -194,17 +218,23 @@ export async function shareRead<T, Context>(input: {
     return new NotSharableReadError(reason);
   };
   const { scope } = input;
-  const handleFor = (driver: postgres.Sql) => input.handleFor(withoutChanges(driver, refuse));
+  const handleFor = (attempt: Attempt) => (driver: postgres.Sql) =>
+    input.handleFor(sharedDriver(driver, attempt, refuse));
 
   // Started again when the pool repeats a BEGIN that did not succeed.
-  let early: { handle: EarlyReadHandle<Context>; answer: Promise<T> } | undefined;
+  let early: { handle: EarlyReadHandle<Context>; answer: Promise<T>; attempt: Attempt } | undefined;
   // The transaction may have been opened by another read, so this one keeps its
   // own actor, signal and timing.
   const startEarly = AsyncLocalStorage.bind((opening: Database) => {
     early?.handle.abandon();
-    const handle = new EarlyReadHandle<Context>(opening, handleFor);
+    const attempt = { failed: false };
+    const handle = new EarlyReadHandle<Context>(opening, handleFor(attempt));
     const db = sharedReadHandle(handle.db, { scope, context: handle.context }, refuse);
-    early = { handle, answer: sent((async () => await input.read(db, input.earlyContext))()) };
+    early = {
+      handle,
+      answer: sent((async () => await input.read(db, input.earlyContext))()),
+      attempt,
+    };
   });
   if (transaction) {
     transaction.early.add(startEarly);
@@ -215,30 +245,32 @@ export async function shareRead<T, Context>(input: {
   byScope.set(input.scopeKey, open);
 
   transaction.inFlight += 1;
+  let attempt: Attempt = { failed: false };
   try {
     const opened = await transaction.opened;
     if (opened && input.fits(opened.context)) {
       const { db, context } = opened;
       early?.handle.continueIn(db, context);
+      attempt = early?.attempt ?? attempt;
       const answer = await (early?.answer ??
         input.read(
           sharedReadHandle(
-            handleFor(driverOf(db)),
+            handleFor(attempt)(driverOf(db)),
             { scope, context: Promise.resolve(context) },
             refuse,
           ),
           context,
         ));
-      if (!refused) return answer;
+      if (!refused && !attempt.failed) return answer;
     } else {
       early?.handle.abandon();
     }
   } catch (error) {
-    if (!refused && !(error instanceof NotSharableReadError)) {
-      if (!isDatabasePersistenceFailure(error)) throw error;
-      transaction.closed = true;
-    }
+    if (isDatabasePersistenceFailure(error)) attempt.failed = true;
+    if (!refused && !attempt.failed && !(error instanceof NotSharableReadError)) throw error;
   } finally {
+    // A database failure ended the transaction for everyone.
+    if (attempt.failed) transaction.closed = true;
     // The pool may repeat the transaction, and this read is done with it.
     transaction.early.delete(startEarly);
     release(transaction as SharedReadTransaction<never>);
