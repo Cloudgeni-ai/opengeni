@@ -136,40 +136,48 @@ test("walks every page, keeps a live chat's sandbox, and tells each chat", async
     expect(event.payload).toMatchObject({ drainReason: "group_end", persisted: false });
 }, 60_000);
 
-test("one sandbox that cannot be forgotten is reported and does not stop the rest", async () => {
-  if (!shared) return;
-  const chats = await archivedChats(4);
-  const stuck = chats[1]!;
-  await admin.unsafe(`create function test_refuse_lease_delete() returns trigger language plpgsql
+// In one page a failure must not skip the rows after it; in pages of one it
+// must also move the cursor on.
+test.each([
+  ["in the same page", {}],
+  ["in later pages", { pageSize: 1 }],
+])(
+  "one sandbox that cannot be forgotten does not stop the rest %s",
+  async (_name, options) => {
+    if (!shared) return;
+    const chats = await archivedChats(4);
+    const stuck = chats[1]!;
+    await admin.unsafe(`create function test_refuse_lease_delete() returns trigger language plpgsql
     as $$ begin raise exception 'refused by the test'; end $$`);
-  await admin.unsafe(`create trigger test_refuse_lease_delete before delete on sandbox_leases
+    await admin.unsafe(`create trigger test_refuse_lease_delete before delete on sandbox_leases
     for each row when (old.sandbox_group_id = '${stuck.sandboxGroupId}')
     execute function test_refuse_lease_delete()`);
-  const { observability, warnings } = recorder();
-  try {
-    // Pages of one: a failure must also move the cursor on.
-    expect(await forgetColdSandboxesOfArchivedChats(db, observability, { pageSize: 1 })).toEqual({
-      examined: 4,
-      forgotten: 3,
-      failed: 1,
+    const { observability, warnings } = recorder();
+    try {
+      expect(await forgetColdSandboxesOfArchivedChats(db, observability, options)).toEqual({
+        examined: 4,
+        forgotten: 3,
+        failed: 1,
+      });
+      expect(await kept(chats)).toEqual([false, true, false, false]);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.attributes).toMatchObject({
+        workspaceId: stuck.workspaceId,
+        sandboxGroupId: stuck.sandboxGroupId,
+      });
+    } finally {
+      await admin.unsafe("drop trigger test_refuse_lease_delete on sandbox_leases");
+      await admin.unsafe("drop function test_refuse_lease_delete()");
+    }
+    // The next pass takes it.
+    expect(await forgetColdSandboxesOfArchivedChats(db, observability)).toEqual({
+      examined: 1,
+      forgotten: 1,
+      failed: 0,
     });
-    expect(await kept(chats)).toEqual([false, true, false, false]);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]!.attributes).toMatchObject({
-      workspaceId: stuck.workspaceId,
-      sandboxGroupId: stuck.sandboxGroupId,
-    });
-  } finally {
-    await admin.unsafe("drop trigger test_refuse_lease_delete on sandbox_leases");
-    await admin.unsafe("drop function test_refuse_lease_delete()");
-  }
-  // The next pass takes it.
-  expect(await forgetColdSandboxesOfArchivedChats(db, observability)).toEqual({
-    examined: 1,
-    forgotten: 1,
-    failed: 0,
-  });
-}, 60_000);
+  },
+  60_000,
+);
 
 test("a pass stops at its time budget, and the next one takes the rest", async () => {
   if (!shared) return;
