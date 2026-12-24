@@ -92,7 +92,11 @@ export function useGoal(
   const [error, setError] = useState<Error | null>(null);
   // The latest read (or a delete) established that this conversation has no goal.
   const [readAbsent, setReadAbsent] = useState(false);
-  const { run, mutating, mutationError, clearMutationError } = useMutationRunner();
+  // A pause, resume or clear belongs to the conversation it was sent for: its
+  // result must not land on another one opened meanwhile.
+  const { run, mutating, mutationError, clearMutationError } = useMutationRunner(
+    `${workspaceId}\u0000${sessionId ?? ""}`,
+  );
   const generation = useRef(0);
   const targetKeyRef = useRef<string | null>(null);
   // True after the server answered that no goal exists. Only a goal event can
@@ -339,16 +343,14 @@ export function useGoal(
       if (!sessionId || !(await aimedAtCurrentGoal())) {
         return null;
       }
-      const result = await run(() =>
-        client.updateGoal(workspaceId, sessionId, {
-          status: "paused",
-          ...(rationale !== undefined ? { rationale } : {}),
-        }),
+      return await run(
+        () =>
+          client.updateGoal(workspaceId, sessionId, {
+            status: "paused",
+            ...(rationale !== undefined ? { rationale } : {}),
+          }),
+        setGoal,
       );
-      if (result) {
-        setGoal(result);
-      }
-      return result;
     },
     [client, workspaceId, sessionId, run, aimedAtCurrentGoal],
   );
@@ -357,32 +359,29 @@ export function useGoal(
     if (!sessionId || !(await aimedAtCurrentGoal())) {
       return null;
     }
-    const result = await run(() => client.updateGoal(workspaceId, sessionId, { status: "active" }));
-    if (result) {
-      setGoal(result);
-    }
-    return result;
+    return await run(
+      () => client.updateGoal(workspaceId, sessionId, { status: "active" }),
+      setGoal,
+    );
   }, [client, workspaceId, sessionId, run, aimedAtCurrentGoal]);
 
   const clearGoal = useCallback(async (): Promise<void> => {
     if (!sessionId || !(await aimedAtCurrentGoal())) {
       return;
     }
-    // deleteGoal resolves void, so distinguish success (a truthy sentinel) from
-    // mutation.run's null-on-failure. Only a SUCCESSFUL delete hides the goal:
-    // a failed one leaves the pill up so its mutationError renders. And invalidate
-    // any in-flight load first so a slower getGoal started before the delete can't
-    // commit and repopulate the just-cleared goal.
-    const ok = await run(async () => {
-      await client.deleteGoal(workspaceId, sessionId);
-      return true as const;
-    });
-    if (ok) {
-      retireLoads();
-      setReadAbsent(true);
-      setGoal(null);
-      setError(null);
-    }
+    // Only a SUCCESSFUL delete hides the goal: a failed one leaves the pill up
+    // so its mutationError renders. And invalidate any in-flight load first so a
+    // slower getGoal started before the delete can't commit and repopulate the
+    // just-cleared goal.
+    await run(
+      () => client.deleteGoal(workspaceId, sessionId),
+      () => {
+        retireLoads();
+        setReadAbsent(true);
+        setGoal(null);
+        setError(null);
+      },
+    );
   }, [client, workspaceId, sessionId, run, retireLoads, aimedAtCurrentGoal]);
 
   return {

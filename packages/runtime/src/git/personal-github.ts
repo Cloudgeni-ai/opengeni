@@ -8,7 +8,8 @@ const PERSONAL_GITHUB_GATEWAY_PATH = "/v1/github/personal/gateway";
  * Where `gh` reaches GitHub as the person: the Opengeni API that serves the
  * session's personal GitHub broker routes. Its pass (the broker token file)
  * is the only credential in the sandbox. Null without exactly one personal
- * GitHub broker binding.
+ * GitHub broker binding. An unavailable one counts: without a pass gh stops
+ * with the reason, and works again once renewal restores the pass.
  */
 export function personalGitHubGatewayDescriptor(
   routes: RuntimeGitHttpBrokerRouteDescriptor[],

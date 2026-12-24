@@ -20,6 +20,7 @@ import {
   GoalStoppedWithFailedChatError,
   SessionContextBusyError,
   SessionControlConflictError,
+  SessionGoalNotFoundError,
   clearSessionContext,
   clearSessionGoal,
   getSession,
@@ -188,6 +189,9 @@ export function registerSessionGoalRoutes(app: Hono, deps: SessionRouteDeps): vo
         await publishDurableSessionEvents(bus, workspaceId, sessionId, result.events);
         return c.json({ revision: result.revision, replay: result.replay });
       } catch (error) {
+        if (error instanceof SessionGoalNotFoundError) {
+          throw new HTTPException(404, { message: "goal rewrite proposal not found" });
+        }
         if (error instanceof SessionControlConflictError) {
           throw new HTTPException(409, { message: error.message, cause: error });
         }

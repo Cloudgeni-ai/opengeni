@@ -5,6 +5,7 @@ import { withoutProviderTrackingInText } from "@opengeni/contracts/citation-urls
 import { withoutProviderCitationHandles } from "@opengeni/contracts/provider-citation-handles";
 import {
   claimNativePushDeliveries,
+  decisionCardAlertStands,
   listSessionHumanInputRequests,
   nativePushReplyRead,
   pruneNativePushDeliveries,
@@ -37,6 +38,8 @@ const MAX_ATTEMPTS = 6;
 const PRUNE_EVERY_MS = 600_000;
 /** How a reply push that is not sent because its person already read the answer is settled. */
 export const REPLY_ALREADY_READ = "Not sent: the reply was already read";
+/** How a push about a decision card that its person can't see any more is settled. */
+export const CARD_ALERT_GONE = "Not sent: the card no longer needs them";
 
 export type NativePushSendResult = { outcome: NativePushOutcome; error?: string };
 
@@ -172,6 +175,26 @@ function replyReadCheck(db: Database): (delivery: ClaimedNativePushDelivery) => 
   };
 }
 
+/**
+ * Why a push must not go out after all, or null when it may. A decision card's
+ * push is checked against the card's alert at the last moment, as its person: a
+ * deleted chat, or someone who left the workspace, leaves its push queued. A
+ * check that fails throws, so the push waits instead of showing what it may not.
+ */
+async function decisionCardPushRefusal(
+  db: Database,
+  { payload }: ClaimedNativePushDelivery,
+): Promise<string | null> {
+  if (!payload.cardId || !payload.cardAlertKey) return null;
+  const stands = await decisionCardAlertStands(db, {
+    workspaceId: payload.workspaceId,
+    subjectId: payload.subjectId,
+    cardId: payload.cardId,
+    alertKey: payload.cardAlertKey,
+  });
+  return stands ? null : CARD_ALERT_GONE;
+}
+
 export type NativePushDispatchDeps = {
   db: Database;
   settings: Settings;
@@ -293,6 +316,7 @@ export function nativePushData(payload: NativePushPayload) {
       : {}),
     ...(payload.eventType ? { eventType: payload.eventType } : {}),
     ...(payload.sequence ? { sequence: payload.sequence } : {}),
+    ...(payload.cardId ? { cardId: payload.cardId } : {}),
     ...(payload.callId ? { callId: payload.callId } : {}),
     ...(payload.ringUntil ? { ringUntil: payload.ringUntil } : {}),
   };
@@ -719,18 +743,24 @@ export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): P
       const rangOut =
         delivery.payload.rule === "call" &&
         Date.parse(delivery.payload.ringUntil ?? "") <= Date.now();
-      const result: NativePushSendResult = rangOut
-        ? { outcome: "failed", error: "The call stopped ringing before it could be sent" }
-        : sender
-          ? await sender(delivery, { deadline }).catch((error: unknown) => ({
-              outcome: "retry" as const,
-              error: String(error),
-            }))
+      const send = async (): Promise<NativePushSendResult> => {
+        if (rangOut) {
+          return { outcome: "failed", error: "The call stopped ringing before it could be sent" };
+        }
+        const refusal = await decisionCardPushRefusal(deps.db, delivery);
+        if (refusal) return { outcome: "failed", error: refusal };
+        return sender
+          ? await sender(delivery, { deadline })
           : { outcome: "failed", error: `No ${delivery.platform} push credentials configured` };
+      };
+      const result = await send().catch((error: unknown) => ({
+        outcome: "retry" as const,
+        error: String(error),
+      }));
       const outcome =
         result.outcome === "retry" && delivery.attempts >= MAX_ATTEMPTS ? "failed" : result.outcome;
       if (outcome === "delivered") delivered += 1;
-      else
+      else if (result.error !== CARD_ALERT_GONE)
         deps.observability?.warn("Native push not delivered", {
           platform: delivery.platform,
           outcome,

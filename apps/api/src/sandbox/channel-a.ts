@@ -62,7 +62,7 @@ import {
   waitWhileLeaseWarming,
   withSandboxProviderReadLock,
 } from "@opengeni/db";
-import { appendAndPublishEvents } from "@opengeni/events";
+import { appendAndPublishEvents, publishDurableEventsBySession } from "@opengeni/events";
 import {
   sandboxCaptureWaitMetricObserver,
   sandboxLeaseTelemetryKey,
@@ -796,6 +796,7 @@ async function withChannelAOperation<T>(
               expectedInstanceId: live.instanceId,
             }).catch(() => null);
             if (marked?.status === "marked") {
+              await publishDurableEventsBySession(bus, workspaceId, marked.backgroundCommandEvents);
               await appendAndPublishEvents(db, bus, workspaceId, session.id, [
                 {
                   type: "sandbox.box.lost",
@@ -921,6 +922,7 @@ async function withChannelAOperation<T>(
         expectedInstanceId: live.instanceId!,
       });
       if (marked.status === "marked") {
+        await publishDurableEventsBySession(bus, workspaceId, marked.backgroundCommandEvents);
         await appendAndPublishEvents(db, bus, workspaceId, session.id, [
           {
             type: "sandbox.box.lost",

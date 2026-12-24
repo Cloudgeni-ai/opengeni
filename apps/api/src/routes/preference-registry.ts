@@ -17,9 +17,11 @@ import {
 } from "@opengeni/contracts";
 import {
   authorizationHoldsOrganizationAdministration,
+  authorizationWorkspaceLimit,
   hasPermission,
   requireAccessGrant,
   requireAccessGrantAuthorization,
+  requireReachWithinLimit,
   type AccessGrantAuthorization,
   type ApiRouteDeps,
   MissingPermissionRefusal,
@@ -154,6 +156,8 @@ export function authorizePreferenceRegistryScopeMutation(
     if (!authorizationHoldsOrganizationAdministration(access)) {
       throw new MissingPermissionRefusal("account:admin");
     }
+    // It works in every workspace unless narrowed later.
+    requireReachWithinLimit(authorizationWorkspaceLimit(access), null, "An organization Skill");
     return;
   }
   if (scope === "workspace" && !hasPermission(grant.permissions, workspacePermission)) {

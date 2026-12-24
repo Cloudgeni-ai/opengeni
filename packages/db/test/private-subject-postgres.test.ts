@@ -195,3 +195,18 @@ test("only a person who provably left loses their private things", async () => {
     where account_id = ${scope.accountId} and subject_id = ${external.subjectId}`;
   expect(await usable({ ...scope, workspaceId: home }, [external.subjectId])).toEqual([null]);
 });
+
+test("a membership read that fails is an error, never a person who left", async () => {
+  const { scope, join } = await organization();
+  const active = await join("member");
+  const failed = shared.admin.begin(async (tx) => {
+    await tx`select set_config('search_path', ${shared.schema}, true)`;
+    await tx`create or replace function list_self_organization_memberships(p_subject_id text)
+      returns jsonb language plpgsql security definer as
+      $$ begin raise exception 'memberships unavailable'; end $$`;
+    return await tx`select opengeni_private.private_subject(
+      ${scope.accountId}::uuid, ${scope.workspaceId}::uuid, ${active.subjectId})`;
+  });
+  await expect(failed).rejects.toThrow("memberships unavailable");
+  expect(await usable(scope, [active.subjectId])).toEqual([active.subjectId]);
+});

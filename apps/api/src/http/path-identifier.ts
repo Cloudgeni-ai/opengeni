@@ -78,10 +78,14 @@ export function invalidQueryIdentifierHttpError(
   });
 }
 
-/** A path whose percent-encoding is malformed (`%E0%A4%A`) names no resource. */
+/**
+ * A path whose percent-encoding is malformed (`%E0%A4%A`) names no resource.
+ * Several routes decode a parameter the router already decoded, so a path that
+ * is only malformed the second time (`%25`) fails the same way.
+ */
 function undecodablePathHttpError(pathname: string): ApiHttpError | null {
   try {
-    decodeURIComponent(pathname);
+    decodeURIComponent(decodeURIComponent(pathname));
     return null;
   } catch {
     return new ApiHttpError(404, {
