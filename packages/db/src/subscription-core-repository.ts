@@ -527,27 +527,30 @@ export async function writeSubscriptionSessionBinding(
  */
 export async function advanceSubscriptionBindingCacheClock(
   db: Database,
-  input: {
-    workspaceId: string;
-    sessionId: string;
-    provider: ProviderId;
-    connectionId: string;
-    at: Date;
-    /** A placement on the account: may start a cleared clock. */
-    restart?: boolean;
-  },
+  input: SubscriptionBindingCacheUse,
 ): Promise<boolean> {
+  return (await rawRows(db, subscriptionBindingCacheClockUpdate(input))).length > 0;
+}
+
+type SubscriptionBindingCacheUse = {
+  workspaceId: string;
+  sessionId: string;
+  provider: ProviderId;
+  connectionId: string;
+  at: Date;
+  /** A placement on the account: may start a cleared clock. */
+  restart?: boolean;
+};
+
+/** The statement of `advanceSubscriptionBindingCacheClock`, for a caller that sends it itself. */
+export function subscriptionBindingCacheClockUpdate(input: SubscriptionBindingCacheUse): SQL {
   const at = sql`${input.at.toISOString()}::timestamptz`;
-  const rows = await rawRows<{ advanced: boolean }>(
-    db,
-    sql`update subscription_session_bindings
+  return sql`update subscription_session_bindings
       set last_model_call_at = ${at}
       where workspace_id = ${input.workspaceId}::uuid and session_id = ${input.sessionId}::uuid
         and provider = ${input.provider} and connection_id = ${input.connectionId}::uuid
         and ${input.restart === true ? sql`(last_model_call_at is null or last_model_call_at < ${at})` : sql`last_model_call_at < ${at}`}
-      returning true as advanced`,
-  );
-  return rows.length > 0;
+      returning true as advanced`;
 }
 
 export type SubscriptionTurnLeaseIdentity = {

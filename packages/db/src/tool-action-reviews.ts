@@ -256,7 +256,11 @@ async function reviewSnapshot(db: Database, input: ReviewScope) {
       // the attempt that created the request. Without that proof the arguments
       // stay hidden and decline remains the only response.
       if (record.request.reviewArguments !== null && record.request.reviewContext === null) {
-        const context = await catalogReviewContext(scoped, input, record);
+        // Its own savepoint: a statement that fails in there would otherwise
+        // fail this whole read instead of leaving the arguments hidden.
+        const context = await scoped
+          .transaction((tx) => catalogReviewContext(tx as unknown as Database, input, record))
+          .catch(() => null);
         if (context) record.request.reviewContext = context;
         else record.request.reviewArguments = null;
       }
@@ -273,52 +277,48 @@ async function catalogReviewContext(
     turn: typeof schema.sessionTurns.$inferSelect;
   },
 ): Promise<ToolReviewContext | null> {
-  try {
-    const { request, turn } = record;
-    const [stored] = await scoped
-      .select({
-        catalog: schema.sessionAttemptToolCatalogs.catalog,
-        contentRefs: schema.sessionAttemptToolCatalogs.contentRefs,
-      })
-      .from(schema.sessionAttemptToolCatalogs)
-      .where(
-        and(
-          eq(schema.sessionAttemptToolCatalogs.accountId, input.accountId),
-          eq(schema.sessionAttemptToolCatalogs.workspaceId, input.workspaceId),
-          eq(schema.sessionAttemptToolCatalogs.sessionId, input.sessionId),
-          eq(schema.sessionAttemptToolCatalogs.turnId, request.turnId),
-          eq(schema.sessionAttemptToolCatalogs.attemptId, request.creationAttemptId),
-          eq(
-            schema.sessionAttemptToolCatalogs.executionGeneration,
-            request.creationExecutionGeneration,
-          ),
+  const { request, turn } = record;
+  const [stored] = await scoped
+    .select({
+      catalog: schema.sessionAttemptToolCatalogs.catalog,
+      contentRefs: schema.sessionAttemptToolCatalogs.contentRefs,
+    })
+    .from(schema.sessionAttemptToolCatalogs)
+    .where(
+      and(
+        eq(schema.sessionAttemptToolCatalogs.accountId, input.accountId),
+        eq(schema.sessionAttemptToolCatalogs.workspaceId, input.workspaceId),
+        eq(schema.sessionAttemptToolCatalogs.sessionId, input.sessionId),
+        eq(schema.sessionAttemptToolCatalogs.turnId, request.turnId),
+        eq(schema.sessionAttemptToolCatalogs.attemptId, request.creationAttemptId),
+        eq(
+          schema.sessionAttemptToolCatalogs.executionGeneration,
+          request.creationExecutionGeneration,
         ),
-      )
-      .limit(1);
-    if (!stored) return null;
-    const entries = parseVerifiedAttemptToolCatalog(
-      await hydrateStoredAttemptToolCatalog(scoped, stored),
-    ).entries.filter(
-      (item) =>
-        item.identity.serverId === request.serverId && item.identity.toolName === request.toolName,
-    );
-    if (entries.length !== 1) return null;
-    const entry = entries[0]!;
-    const bindings = McpConnectionAccountBindings.safeParse(turn.mcpAccountBindings);
-    const binding = bindings.success
-      ? bindings.data.find((item) => item.serverId === request.serverId)
-      : undefined;
-    return toolReviewContextFromSchema(entry.inputSchema, {
-      kind:
-        entry.source === "mcp" && binding?.providerDomain === "gmailmcp.googleapis.com"
-          ? "gmail"
-          : "generic",
-      ...(entry.title ? { title: entry.title } : {}),
-      ...(binding?.accountLabel ? { accountLabel: binding.accountLabel } : {}),
-    });
-  } catch {
-    return null;
-  }
+      ),
+    )
+    .limit(1);
+  if (!stored) return null;
+  const entries = parseVerifiedAttemptToolCatalog(
+    await hydrateStoredAttemptToolCatalog(scoped, stored),
+  ).entries.filter(
+    (item) =>
+      item.identity.serverId === request.serverId && item.identity.toolName === request.toolName,
+  );
+  if (entries.length !== 1) return null;
+  const entry = entries[0]!;
+  const bindings = McpConnectionAccountBindings.safeParse(turn.mcpAccountBindings);
+  const binding = bindings.success
+    ? bindings.data.find((item) => item.serverId === request.serverId)
+    : undefined;
+  return toolReviewContextFromSchema(entry.inputSchema, {
+    kind:
+      entry.source === "mcp" && binding?.providerDomain === "gmailmcp.googleapis.com"
+        ? "gmail"
+        : "generic",
+    ...(entry.title ? { title: entry.title } : {}),
+    ...(binding?.accountLabel ? { accountLabel: binding.accountLabel } : {}),
+  });
 }
 
 /**

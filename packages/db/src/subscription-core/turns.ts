@@ -9,7 +9,7 @@
  * cache facts. The connection's `refresh_generation` advances on every
  * persisted refresh and fences quota observations.
  */
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { subscriptionModelListNames, subscriptionTurnCatalogEntries } from "./known-model-list";
 import { recordSubscriptionUsageReading, withSubscriptionUsageReading } from "./usage-reading";
 import type { SubscriptionCoreOperationLeaseRef } from "./operations";
@@ -1319,10 +1319,10 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
    * turn's frozen v2 entry for this provider. A no-op without that entry, for service and
    * ownerless turns.
    */
-  async function authorizeSubscriptionCoreFrozenPersonal(
-    tx: Database,
+  /** The call that decides it, or nothing when the turn has no personal authority here. */
+  function subscriptionCoreFrozenPersonalAccess(
     identity: SubscriptionCoreTurnIdentity,
-  ): Promise<boolean> {
+  ): SQL | undefined {
     const personal = subscriptionPersonalAuthorityForProviderV2(
       identity.acceptedAuthorityV2,
       providerId as SubscriptionPersonalAuthorityV2["personal"][number]["provider"],
@@ -1334,17 +1334,22 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
       (identity.sessionOwnerMembershipId !== personal.ownerMembershipId &&
         personal.sharedSessionChoice?.sessionId !== identity.sessionId)
     ) {
-      return false;
+      return undefined;
     }
-    const [row] = await rawRows<{ authorized: boolean }>(
-      tx,
-      sql`select opengeni_private.authorize_subscription_personal_placement_access(
+    return sql`opengeni_private.authorize_subscription_personal_placement_access(
         ${identity.accountId}::uuid, ${identity.workspaceId}::uuid,
         ${identity.sessionId}::uuid, ${identity.turnId}::uuid, ${providerId},
         ${personal.ownerMembershipId}::uuid, ${personal.authorityGeneration}::bigint,
-        ${identity.sessionOwnerSubjectId}, ${identity.initiatingHumanSubjectId}
-      ) as authorized`,
-    );
+        ${identity.sessionOwnerSubjectId}, ${identity.initiatingHumanSubjectId})`;
+  }
+
+  async function authorizeSubscriptionCoreFrozenPersonal(
+    tx: Database,
+    identity: SubscriptionCoreTurnIdentity,
+  ): Promise<boolean> {
+    const access = subscriptionCoreFrozenPersonalAccess(identity);
+    if (!access) return false;
+    const [row] = await rawRows<{ authorized: boolean }>(tx, sql`select ${access} as authorized`);
     return row?.authorized === true;
   }
 
@@ -1738,6 +1743,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     quarantineSubscriptionCoreConnection,
     recordSubscriptionCoreModelCooldown,
     authorizeSubscriptionCoreFrozenPersonal,
+    subscriptionCoreFrozenPersonalAccess,
     loadSubscriptionCoreCredential,
     refreshSubscriptionCoreCredential,
     recordSubscriptionCoreQuotaObservation,

@@ -14,10 +14,10 @@ export type TransactionOpening = {
   modes: string;
   planFamily?: PlanFamily | undefined;
   /**
-   * Sends one query together with BEGIN, which saves waiting for BEGIN alone.
+   * Sends queries together with BEGIN, which saves waiting for BEGIN alone.
    * The transaction's callback still starts only after BEGIN succeeded. If BEGIN
-   * fails, this query runs outside a transaction, so it must leave nothing behind
-   * there: settings local to the transaction, transaction locks and reads.
+   * fails, these queries run outside a transaction, so they must leave nothing
+   * behind there: settings local to the transaction, transaction locks and reads.
    */
   first?: ((sql: postgres.Sql) => void) | undefined;
 };
