@@ -160,6 +160,25 @@ async function takeMemory(
   }
 }
 
+/** The library stays outside bundles, so its own location is looked up here. */
+function libraryPath(): string {
+  return createRequire(import.meta.url).resolve("@llamaindex/liteparse");
+}
+
+let installed: boolean | undefined;
+/** Whether this process has the library at all; some server images leave it out. */
+export function fileReaderInstalled(): boolean {
+  if (installed === undefined) {
+    try {
+      libraryPath();
+      installed = true;
+    } catch {
+      installed = false;
+    }
+  }
+  return installed;
+}
+
 /** One reading of a file within exact limits. */
 export async function readFileTextWithin(
   bytes: Uint8Array,
@@ -167,8 +186,7 @@ export async function readFileTextWithin(
   signal?: AbortSignal,
 ): Promise<string> {
   if (!isolatedProcessAvailable()) return await readFileTextHere(bytes);
-  // The library stays outside bundles, so its own location is looked up here.
-  const library = createRequire(import.meta.url).resolve("@llamaindex/liteparse");
+  const library = libraryPath();
   try {
     const text = await runIsolatedProcess({
       script: SCRIPT,

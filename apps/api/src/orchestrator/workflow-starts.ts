@@ -49,6 +49,7 @@ export type NonSessionWorkflowClientMethods = Pick<
   | "scheduleSessionArchiveRestore"
   | "startAccountDeletion"
   | "scheduleTransientObjectDeletion"
+  | "startKnowledgeFileRead"
 >;
 
 export type ApiNonSessionWorkflowStarts = {
@@ -263,6 +264,16 @@ export function createApiNonSessionWorkflowStarts(options: {
           workflowId: `transient-object-deletion-${workspaceId}-${digest}`,
           startDelay: Math.max(0, deleteAfter.getTime() - Date.now()),
           args: [{ workspaceId, objectKeys: keys }],
+        }),
+      );
+    },
+    startKnowledgeFileRead: async (input) => {
+      await ignoreAlreadyStarted(
+        temporal.workflow.start("knowledgeFileReadWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId: `knowledge-file-read-${input.readId}`,
+          workflowIdReusePolicy: "REJECT_DUPLICATE",
+          args: [input],
         }),
       );
     },

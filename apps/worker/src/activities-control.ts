@@ -1,4 +1,5 @@
 import { createKnowledgeIndexingActivities } from "./activities/knowledge-indexing";
+import { createKnowledgeFileReadActivities } from "./activities/knowledge-file-read";
 import { createAccountDeletionActivities } from "./activities/account-deletion";
 import { createSharedActivityServices } from "./activity-services";
 import { createCodexCapacityActivities } from "./activities/codex-capacity";
@@ -42,6 +43,7 @@ export function createControlActivitiesFromServices(
     ...createAccountDeletionActivities(services),
     ...createDocumentActivities(services, resolveDocumentServices),
     ...createKnowledgeIndexingActivities(services, resolveDocumentServices),
+    ...createKnowledgeFileReadActivities(services, resolveDocumentServices),
     ...createSessionStateActivities(services),
     ...createSessionStorageActivities(services),
     ...createSessionArchiveActivities(services),

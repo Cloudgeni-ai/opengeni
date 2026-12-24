@@ -6,7 +6,12 @@ import {
 } from "./limits";
 import { decodeDocumentText } from "./text-decoding";
 import { FairTurns, type TurnWait } from "./fair-turns";
-import { type DocumentParserMemory, DocumentReadWaitingError, readFileText } from "./file-text";
+import {
+  type DocumentParserMemory,
+  DocumentReadWaitingError,
+  fileReaderInstalled,
+  readFileText,
+} from "./file-text";
 import type { DocumentChunk, ParsedDocument } from "./types";
 
 /** How long a read waits for others, and how many files may wait with it. */
@@ -29,6 +34,8 @@ export type DocumentTurnFile = Pick<FileAsset, "workspaceId" | "filename" | "con
 
 export type DocumentParser = {
   name: string;
+  /** False when this process lacks what reading this file takes. Without it, every file is read. */
+  readsHere?: (file: DocumentTurnFile) => boolean;
   /**
    * Runs `task`, which downloads and parses this file, once the parser has a
    * place for it. A wait that ends first rejects with `DocumentReadWaitingError`
@@ -68,6 +75,10 @@ export class LiteParseDocumentParser implements DocumentParser {
   readonly name = DEFAULT_DOCUMENT_PARSER;
 
   constructor(private readonly options: LiteParseOptions = {}) {}
+
+  readsHere(file: DocumentTurnFile): boolean {
+    return isTextLike(file) || fileReaderInstalled();
+  }
 
   async turn<T>(
     file: DocumentTurnFile,
