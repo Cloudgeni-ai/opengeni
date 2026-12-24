@@ -30,6 +30,8 @@ let updates = 0;
 /** Files that exist but can't be read now, by name. */
 const locked = new Set<string>();
 let closing = false;
+/** Whether files answer as in Expo SDK 58, where `write` finishes later. */
+let sdk58 = false;
 
 const pathOf = (part: string | { uri: string }) =>
   (typeof part === "string" ? part : part.uri).replace(/^file:\/\//u, "");
@@ -65,7 +67,14 @@ class File extends Entry {
   create() {
     writeFileSync(this.path, "", { flag: "wx" });
   }
-  write(text: string) {
+  write(text: string): void | Promise<void> {
+    if (sdk58) return Bun.sleep(1).then(() => writeFileSync(this.path, text));
+    this.writeNow(text);
+  }
+  get writeSync() {
+    return sdk58 ? this.writeNow : undefined;
+  }
+  private writeNow(text: string) {
     if (closing) {
       // The app is closed halfway through writing.
       writeFileSync(this.path, text.slice(0, 10));
@@ -145,6 +154,7 @@ beforeEach(() => {
   container = "";
   locked.clear();
   closing = false;
+  sdk58 = false;
   uploads.length = 0;
   storageAnswers.length = 0;
   updateApp();
@@ -223,6 +233,19 @@ test("a photo survives several updates before it can be sent", async () => {
     expect(await offline).toBe(false);
   }
   expect((await launch()).photos().map((photo) => photo.imageId)).toEqual(["a"]);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+});
+
+test("a photo's details are complete once it is kept, also where writing takes a while", async () => {
+  sdk58 = true;
+  savedPhoto("a", "picture a");
+  const camera = join(container, "camera.jpg");
+  writeFileSync(camera, "picture a");
+  const queue = await launch();
+  const { uri: _uri, ...photo } = queue.photos()[0]!;
+  await queue.add(photo, `file://${camera}`);
+  expect((await launch()).photos().map((each) => each.imageId)).toEqual(["a"]);
+  await Bun.sleep(5);
   expect(kept()).toEqual(["a.jpg", "a.json"]);
 });
 
