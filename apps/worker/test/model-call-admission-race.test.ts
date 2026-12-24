@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import { Agent, Runner, tool } from "@openai/agents";
 import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
-import {
-  ModelRequestCaptureModel,
-  withModelCallLifecycle,
-} from "../../../packages/runtime/src/model-request-capture";
+import { withModelCallLifecycle } from "../../../packages/runtime/src/model-call-lifecycle";
+import { ModelRequestCaptureModel } from "../../../packages/runtime/src/model-request-capture";
 import { installLazyToolRuntime } from "../../../packages/runtime/src/lazy-tool-transport";
 import type { LazyToolTransport } from "../../../packages/runtime/src/lazy-tool-transport";
 import { createModelCallAdmission } from "../src/activities/agent-turn/model-call-admission";

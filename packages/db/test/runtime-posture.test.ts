@@ -5121,7 +5121,11 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
     report([]);
     expect(gauges).toEqual([0, 1, 1, 1, 0, 0]);
     expect(logs.map((log) => log.level)).toEqual(["warn", "warn", "info"]);
-    expect(logs[0]!.attributes).toEqual({ source: "test", findingCount: 1, findings: missing });
+    expect(logs[0]!.attributes).toEqual({
+      source: "test",
+      findingCount: 1,
+      databasePostureFindings: missing,
+    });
     expect(logs[2]!.attributes).toEqual({ source: "test", previousFindingCount: 1 });
 
     // A blanket revoke names a bounded number of findings and keeps the count.
@@ -5134,8 +5138,43 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
     expect(logs.at(-1)!.attributes).toEqual({
       source: "test",
       findingCount: 25,
-      findings: `${many.slice(0, 20).join("; ")}; and 5 more`,
+      databasePostureFindings: `${many.slice(0, 20).join("; ")}; and 5 more`,
     });
+  });
+
+  test("the reporter names what keeps a process unready", () => {
+    const logs: { level: string; message: string; attributes: Record<string, unknown> }[] = [];
+    let clock = 0;
+    const report = runtimePosture.reportRuntimeDatabaseDegraded(
+      {
+        setGauge: () => {},
+        warn: (message, attributes) => logs.push({ level: "warn", message, attributes }),
+        info: (message, attributes) => logs.push({ level: "info", message, attributes }),
+      },
+      "test",
+      { logIntervalMs: 1_000, now: () => clock },
+    );
+    const unknown =
+      "unknown routine opengeni_private.newer_v1(uuid) exposes SECURITY DEFINER execution";
+    report([missing], [unknown]);
+    report([missing], [unknown]);
+    expect(logs.map((log) => log.attributes)).toEqual([
+      { source: "test", findingCount: 1, databasePostureFindings: unknown },
+      { source: "test", findingCount: 1, databasePostureFindings: missing },
+    ]);
+    expect(logs[0]!.message).toContain("stays unready");
+    clock = 1_000;
+    report([], []);
+    expect(logs.slice(2).map((log) => [log.level, log.message])).toEqual([
+      ["info", "Runtime database schema and roles match this version again"],
+      ["info", "Runtime database posture is no longer degraded"],
+    ]);
+
+    // The line survives a role name the log boundary would refuse, and a finding of any length.
+    report([], ["table x owner someone@example.com", "y".repeat(10_000)]);
+    const text = logs.at(-1)!.attributes.databasePostureFindings as string;
+    expect(text).toStartWith("table x owner someone?example.com; yyy");
+    expect(text.length).toBeLessThanOrEqual(4_096);
   });
 });
 
