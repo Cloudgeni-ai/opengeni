@@ -35,7 +35,7 @@ export const REVIEW_CLAMP_LINES = 6;
 const REVIEW_MESSAGE_CLAMP_LINES = 16;
 /** How many lines a field's value shows before "Show all". */
 export function reviewFieldLines(field: { path: string }): number {
-  return field.path === "/$email/textBody" || field.path === "/$email/htmlBody"
+  return ["/$email/textBody", "/$email/htmlBody", "/$event/description"].includes(field.path)
     ? REVIEW_MESSAGE_CLAMP_LINES
     : REVIEW_CLAMP_LINES;
 }
@@ -99,10 +99,10 @@ export function reviewFacts(review: ToolActionReview) {
   const fields = selection
     ? review.fields.filter((field) => !SELECTION_PATHS.has(field.path))
     : review.fields;
-  // Every part of an email is what the person approves: none waits in Details.
+  // Every part of an email or event is what the person approves: none waits in Details.
   const shown = review.detailsAvailable
     ? fields.filter(
-        (field, index) => index < VISIBLE_REVIEW_FIELDS || field.path.startsWith("/$email/"),
+        (field, index) => index < VISIBLE_REVIEW_FIELDS || /^\/\$(email|event)\//.test(field.path),
       )
     : fields;
   const samples = (review.samples ?? []).slice(0, VISIBLE_REVIEW_SAMPLES);

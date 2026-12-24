@@ -1030,6 +1030,68 @@ describe("Gmail review snapshots", () => {
       ).rejects.toThrow();
     }
   });
+  test("a conversation, a draft and a label are named, never only by id", async () => {
+    const reads: string[] = [];
+    const draft = Buffer.from("To: kari@example.test\r\nSubject: Old offer\r\n\r\nHello Kari.");
+    const server = make(async (input, init) => {
+      const url = new URL(input.toString());
+      expect(init?.method ?? "GET").toBe("GET");
+      const path = url.pathname.split("/users/me/")[1]!;
+      reads.push(path);
+      if (path === "labels")
+        return Response.json({ labels: [{ id: "Label_7", name: "Invoices" }, { id: "INBOX" }] });
+      if (path === "drafts/r-1")
+        return Response.json({
+          id: "r-1",
+          message: { id: "m-9", raw: draft.toString("base64url") },
+        });
+      if (path === "threads/t-1")
+        return Response.json({
+          id: "t-1",
+          messages: [
+            {
+              id: "m-1",
+              payload: {
+                headers: [
+                  { name: "Subject", value: "Roof offer" },
+                  { name: "From", value: "kari@example.test" },
+                ],
+              },
+            },
+            { id: "m-2", payload: { headers: [{ name: "Subject", value: "Re: Roof offer" }] } },
+          ],
+        });
+      return Response.json({ error: { message: "Missing" } }, { status: 404 });
+    });
+    const conversation = {
+      id: "t-1",
+      title: "Roof offer",
+      subtitle: "kari@example.test",
+      provenance: "provider_metadata",
+    };
+    expect(await server.reviewContext("trash_thread", { threadId: "t-1" })).toEqual({
+      samples: [conversation],
+      selectionLabels: [conversation],
+    });
+    // Gmail's own labels name themselves, so nothing more is read.
+    expect(reads).toEqual(["threads/t-1"]);
+    expect(
+      await server.reviewContext("label_thread", { threadId: "t-1", labelIds: ["Label_7"] }),
+    ).toMatchObject({ samples: [conversation], labelNames: { Label_7: "Invoices" } });
+    expect(await server.reviewContext("delete_label", { labelId: "Label_7" })).toEqual({
+      labelNames: { Label_7: "Invoices" },
+    });
+    expect((await server.reviewContext("delete_draft", { draftId: "r-1" })).email).toMatchObject({
+      to: "kari@example.test",
+      subject: "Old offer",
+      textBody: expect.stringContaining("Hello Kari."),
+    });
+    // What can't be found never stops the question.
+    expect(await server.reviewContext("delete_draft", { draftId: "gone" })).toEqual({});
+    expect(await server.reviewContext("trash_thread", { threadId: "gone" })).toEqual({
+      samples: [],
+    });
+  });
   test("send-draft facts include original recipients and body only after exact content hash matches", async () => {
     const bytes = Buffer.from(
       "From: owner@example.test\r\nTo: recipient@example.test\r\nBcc: hidden@example.test\r\nSubject: Review this draft\r\n\r\nThe exact body.",
