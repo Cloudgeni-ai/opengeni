@@ -17,8 +17,8 @@
 //! holds; the store's answer goes back to the host, so it retries what the
 //! store asks it to. Without a store the route does not exist.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, Extension, FromRequestParts, Json, State};
@@ -69,6 +69,7 @@ pub struct HostMetrics {
     url: String,
     client: reqwest::Client,
     metrics: Arc<Metrics>,
+    named: Named,
 }
 
 impl HostMetrics {
@@ -92,7 +93,35 @@ impl HostMetrics {
             url: url.to_owned(),
             client,
             metrics,
+            named: Named::default(),
         })
+    }
+}
+
+/// How many hosts [`Named`] remembers before it starts over.
+const NAMED_HOSTS: usize = 1024;
+
+/// What each host sent that this release does not know, so each is logged
+/// once and not at every export.
+#[derive(Debug, Default)]
+struct Named(Mutex<HashMap<String, BTreeSet<String>>>);
+
+impl Named {
+    /// Those of `names` that `host` had not sent before. A host is
+    /// remembered for [`host_metrics::UNKNOWN_NAMED`] names and no more.
+    fn first(&self, host: &str, names: &BTreeSet<String>) -> Vec<String> {
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let mut hosts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if hosts.len() >= NAMED_HOSTS && !hosts.contains_key(host) {
+            hosts.clear();
+        }
+        let known = hosts.entry(host.to_owned()).or_default();
+        let room = host_metrics::UNKNOWN_NAMED.saturating_sub(known.len());
+        let first: Vec<String> = names.difference(known).take(room).cloned().collect();
+        known.extend(first.iter().cloned());
+        first
     }
 }
 
@@ -554,7 +583,9 @@ pub fn router<S: Store>(
 /// Passes a host's metrics on to the metrics store, and its answer back:
 /// only what [`host_metrics::check`] keeps, under the host's own name.
 /// Data points it leaves out are reported back as rejected, the way an
-/// OTLP collector reports a partial success, so the host counts them.
+/// OTLP collector reports a partial success, so the host counts them. What
+/// a newer host sends that this release does not know is no loss of the
+/// host's: it is counted and logged here instead.
 async fn pass_metrics<S: Store>(
     State(api): State<HostApi<S>>,
     Peer(names): Peer,
@@ -575,6 +606,16 @@ async fn pass_metrics<S: Store>(
         }
     };
     to.metrics.left_out(checked.rejected);
+    to.metrics.unknown(checked.unknown);
+    let host = names.first().map_or("", String::as_str);
+    let first = to.named.first(host, &checked.unknown_names);
+    if !first.is_empty() {
+        tracing::info!(
+            host,
+            names = ?first,
+            "a host sends metrics this release does not know, as a newer one does"
+        );
+    }
     if checked.kept == 0 {
         if checked.rejected > 0 {
             to.metrics.passed(Passed::Refused);
@@ -730,6 +771,26 @@ mod tests {
     use crate::authority::{generate, verify};
     use crate::identity::tests::{Google, claims};
     use crate::store::MemoryStore;
+
+    #[test]
+    fn what_a_host_sends_unknown_is_named_once_and_within_bounds() {
+        let set = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let named = Named::default();
+        assert_eq!(named.first("a", &set(&["one", "two"])), ["one", "two"]);
+        assert_eq!(named.first("a", &set(&["one", "two"])).len(), 0);
+        assert_eq!(named.first("a", &set(&["one", "three"])), ["three"]);
+        assert_eq!(named.first("b", &set(&["one"])), ["one"]);
+
+        let many = |from: usize| (from..from + 20).map(|at| format!("{at:03}")).collect();
+        let told: usize = (0..100)
+            .map(|at| named.first("c", &many(at * 20)).len())
+            .sum();
+        assert_eq!(told, host_metrics::UNKNOWN_NAMED);
+        for host in 0..NAMED_HOSTS * 2 {
+            assert_eq!(named.first(&host.to_string(), &set(&["one"])), ["one"]);
+        }
+        assert!(named.0.lock().unwrap().len() <= NAMED_HOSTS);
+    }
 
     struct Api {
         router: Router,

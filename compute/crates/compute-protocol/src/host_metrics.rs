@@ -6,6 +6,15 @@
 //! speaks only for itself and cannot add series beyond what is listed here.
 //! [`check`] is that test: it rebuilds an export from what keeps to this
 //! list, and nothing else of what the host sent goes on.
+//!
+//! A host may run a newer release than the service, whose list then lacks
+//! some of what it sends. That is no fault of the export: a value the
+//! service does not know goes on as [`OTHER`], a label it does not know is
+//! taken off, and a metric it does not know is left out. Data points that
+//! are alike after that are joined into one, as [`Joined`] says.
+
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -20,7 +29,23 @@ pub enum Kind {
     Histogram,
 }
 
-/// A label and every value it takes.
+/// How data points of one metric become one when the labels that told them
+/// apart are not known here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joined {
+    /// Added up: counts, histograms, and readings of an amount.
+    Added,
+    /// The largest of them: ages, times and limits, which mean nothing
+    /// added up.
+    Largest,
+}
+
+/// The value a label goes on with when a host sent one that is not listed.
+/// No label lists it. What the host sent is never passed on, so a host
+/// adds at most this one value to a label.
+pub const OTHER: &str = "other";
+
+/// A label and every value it takes, but for [`OTHER`].
 #[derive(Clone, Copy, Debug)]
 pub struct Label {
     /// Its name, an OTLP attribute key.
@@ -42,6 +67,8 @@ pub struct Metric {
     pub description: &'static str,
     /// Its labels: every data point carries each of them and no other.
     pub labels: &'static [Label],
+    /// How data points that differ only in what is not listed are joined.
+    pub joined: Joined,
 }
 
 /// Every duration histogram's bucket bounds, in seconds.
@@ -203,6 +230,7 @@ const fn sum(name: &'static str, unit: &'static str, description: &'static str) 
         unit,
         description,
         labels: &[],
+        joined: Joined::Added,
     }
 }
 
@@ -213,6 +241,7 @@ const fn gauge(name: &'static str, unit: &'static str, description: &'static str
         unit,
         description,
         labels: &[],
+        joined: Joined::Added,
     }
 }
 
@@ -223,11 +252,19 @@ const fn histogram(name: &'static str, description: &'static str) -> Metric {
         unit: "s",
         description,
         labels: &[],
+        joined: Joined::Added,
     }
 }
 
 const fn by(metric: Metric, labels: &'static [Label]) -> Metric {
     Metric { labels, ..metric }
+}
+
+const fn largest(metric: Metric) -> Metric {
+    Metric {
+        joined: Joined::Largest,
+        ..metric
+    }
 }
 
 /// Every metric a host exports: its own, and its process's as
@@ -284,11 +321,11 @@ pub const METRICS: [Metric; 47] = [
         &[STEP],
     ),
     by(
-        gauge(
+        largest(gauge(
             "compute.step.oldest_age",
             "s",
             "How long the oldest unfinished step has run.",
-        ),
+        )),
         &[STEP],
     ),
     by(
@@ -370,11 +407,11 @@ pub const METRICS: [Metric; 47] = [
         &[CANARY_PATH],
     ),
     by(
-        gauge(
+        largest(gauge(
             "compute.canary.last_run",
             "s",
             "When each canary path last ran, in Unix time.",
-        ),
+        )),
         &[CANARY_PATH],
     ),
     by(
@@ -394,16 +431,16 @@ pub const METRICS: [Metric; 47] = [
             },
         ],
     ),
-    gauge(
+    largest(gauge(
         "compute.sample.time",
         "s",
         "When the agent last sampled, in Unix time.",
-    ),
-    gauge(
+    )),
+    largest(gauge(
         "compute.sample.age",
         "s",
         "Time since the agent last sampled.",
-    ),
+    )),
     by(
         gauge("compute.sandbox.count", "{sandbox}", "Sandboxes per level."),
         &[LEVEL],
@@ -516,11 +553,11 @@ pub const METRICS: [Metric; 47] = [
         }],
     ),
     by(
-        gauge(
+        largest(gauge(
             "compute.memory.level",
             "By",
             "Borrowed memory each running sandbox may keep now.",
-        ),
+        )),
         &[ACTIVITY],
     ),
     by(
@@ -632,11 +669,24 @@ pub struct Checked {
     pub export: Vec<u8>,
     /// How many data points it kept.
     pub kept: u64,
-    /// How many it left out.
+    /// How many it left out as not being what hosts send.
     pub rejected: u64,
     /// Why the first one left out was.
     pub problem: Option<String>,
+    /// How many carried a metric, label or value that is not listed.
+    /// Those of an unlisted metric were left out, the others kept; none
+    /// counts as rejected.
+    pub unknown: u64,
+    /// What was not listed: `metric`, `metric{label}` or
+    /// `metric{label=value}`, at most [`UNKNOWN_NAMED`] of them and each
+    /// part shortened. This is the host's own text, for a log only.
+    pub unknown_names: BTreeSet<String>,
 }
+
+/// How many unlisted names [`check`] tells of.
+pub const UNKNOWN_NAMED: usize = 32;
+/// How many characters of each it tells.
+const UNKNOWN_LENGTH: usize = 100;
 
 /// Why [`check`] refused an export whole.
 #[derive(Debug, PartialEq, Eq)]
@@ -695,6 +745,8 @@ pub fn check(export: &[u8], names: &[String]) -> Result<Checked, Refused> {
         kept: checked.kept,
         rejected: checked.rejected,
         problem: checked.problem,
+        unknown: checked.unknown,
+        unknown_names: checked.unknown_names,
     })
 }
 
@@ -722,7 +774,12 @@ struct Checking {
     kept: u64,
     rejected: u64,
     problem: Option<String>,
+    unknown: u64,
+    unknown_names: BTreeSet<String>,
 }
+
+/// One metric's data points, by the values of its labels.
+type Points<P> = BTreeMap<Vec<&'static str>, P>;
 
 impl Checking {
     fn reject(&mut self, points: usize, problem: impl FnOnce() -> String) {
@@ -735,11 +792,44 @@ impl Checking {
         }
     }
 
+    /// Tells of something that is not listed.
+    fn name_unknown(&mut self, name: impl FnOnce() -> String) {
+        if self.unknown_names.len() < UNKNOWN_NAMED {
+            self.unknown_names.insert(name());
+        }
+    }
+
+    /// Keeps `point`, joined with the one already kept under the same
+    /// label values, if there is one.
+    fn keep<P>(
+        &mut self,
+        listed: &Metric,
+        points: &mut Points<P>,
+        values: Vec<&'static str>,
+        point: P,
+        join: impl FnOnce(&P, &P) -> Option<P>,
+    ) {
+        match points.entry(values) {
+            Entry::Vacant(free) => {
+                free.insert(point);
+            }
+            Entry::Occupied(mut kept) => {
+                let Some(joined) = join(kept.get(), &point) else {
+                    self.reject(1, || format!("{} data points do not add up", listed.name));
+                    return;
+                };
+                kept.insert(joined);
+            }
+        }
+        self.kept += 1;
+    }
+
     /// The part of `metric` that keeps to its listing, if any does.
     fn metric(&mut self, metric: InMetric) -> Option<OutMetric> {
         let points = metric.points();
         let Some(listed) = self::metric(&metric.name) else {
-            self.reject(points, || format!("hosts do not export {}", metric.name));
+            self.unknown += points as u64;
+            self.name_unknown(|| shortened(&metric.name));
             return None;
         };
         let data = match (listed.kind, metric.sum, metric.gauge, metric.histogram) {
@@ -782,7 +872,7 @@ impl Checking {
     }
 
     fn numbers(&mut self, listed: &Metric, points: Vec<InNumber>, count: bool) -> Vec<OutNumber> {
-        let mut kept = Vec::with_capacity(points.len());
+        let mut kept = Points::new();
         for point in points {
             let value = match (point.as_int, point.as_double) {
                 (Some(Int(whole)), None) if !count || whole >= 0 => {
@@ -799,22 +889,24 @@ impl Checking {
                 });
                 continue;
             };
-            let Some(attributes) = self.labels(listed, &point.attributes) else {
+            let Some(values) = self.labels(listed, &point.attributes) else {
                 continue;
             };
-            self.kept += 1;
-            kept.push(OutNumber {
-                attributes,
+            let point = OutNumber {
+                attributes: labelled(listed, &values),
                 start_time_unix_nano: point.start_time_unix_nano,
                 time_unix_nano: point.time_unix_nano,
                 value,
+            };
+            self.keep(listed, &mut kept, values, point, |kept, point| {
+                kept.join(point, listed.joined)
             });
         }
-        kept
+        kept.into_values().collect()
     }
 
     fn histograms(&mut self, listed: &Metric, points: Vec<InHistogram>) -> Vec<OutHistogram> {
-        let mut kept = Vec::with_capacity(points.len());
+        let mut kept = Points::new();
         for point in points {
             let counted = point
                 .bucket_counts
@@ -838,64 +930,81 @@ impl Checking {
                 });
                 continue;
             }
-            let Some(attributes) = self.labels(listed, &point.attributes) else {
+            let Some(values) = self.labels(listed, &point.attributes) else {
                 continue;
             };
-            self.kept += 1;
-            kept.push(OutHistogram {
-                attributes,
+            let point = OutHistogram {
+                attributes: labelled(listed, &values),
                 start_time_unix_nano: point.start_time_unix_nano,
                 time_unix_nano: point.time_unix_nano,
                 count: point.count,
                 sum: point.sum,
                 bucket_counts: point.bucket_counts,
                 explicit_bounds: &BOUNDS,
-            });
+            };
+            self.keep(listed, &mut kept, values, point, OutHistogram::join);
         }
-        kept
+        kept.into_values().collect()
     }
 
-    /// A data point's labels, when they are exactly the metric's, each
-    /// with one of its values.
-    fn labels(&mut self, listed: &Metric, attributes: &[KeyValue]) -> Option<Vec<KeyValue>> {
+    /// The values of a data point's labels, in the metric's order, when it
+    /// carries each of them once as text. One that is not listed is
+    /// [`OTHER`], and labels that are not the metric's are passed over.
+    fn labels(&mut self, listed: &Metric, attributes: &[KeyValue]) -> Option<Vec<&'static str>> {
         let mut kept = Vec::with_capacity(listed.labels.len());
         for label in listed.labels {
-            let mut values = attributes
+            let mut sent = attributes
                 .iter()
                 .filter(|attribute| attribute.key == label.name);
-            let value = match (values.next(), values.next()) {
+            let value = match (sent.next(), sent.next()) {
                 (Some(attribute), None) => attribute.value.string_value.as_deref(),
                 _ => None,
             };
-            match value {
-                Some(value) if label.values.contains(&value) => kept.push(text(label.name, value)),
-                _ => {
-                    self.reject(1, || {
-                        format!(
-                            "a {} data point's {} is not one of its values",
-                            listed.name, label.name
-                        )
-                    });
-                    return None;
-                }
+            let Some(value) = value else {
+                self.reject(1, || {
+                    format!(
+                        "a {} data point does not have one {} in text",
+                        listed.name, label.name
+                    )
+                });
+                return None;
+            };
+            kept.push(label.listed(value).unwrap_or(OTHER));
+        }
+        let mut known = true;
+        for KeyValue { key, value } in attributes {
+            let value = value.string_value.as_deref().unwrap_or_default();
+            match listed.labels.iter().find(|label| label.name == key) {
+                Some(label) if label.listed(value).is_some() => continue,
+                Some(label) => self.name_unknown(|| {
+                    format!("{}{{{}={}}}", listed.name, label.name, shortened(value))
+                }),
+                None => self.name_unknown(|| format!("{}{{{}}}", listed.name, shortened(key))),
             }
+            known = false;
         }
-        if attributes.len() != listed.labels.len() {
-            self.reject(1, || {
-                format!(
-                    "a {} data point has labels beyond {:?}",
-                    listed.name,
-                    label_names(listed)
-                )
-            });
-            return None;
-        }
+        self.unknown += u64::from(!known);
         Some(kept)
     }
 }
 
-fn label_names(metric: &Metric) -> Vec<&'static str> {
-    metric.labels.iter().map(|label| label.name).collect()
+impl Label {
+    /// `value` as this label lists it, if it does.
+    fn listed(&self, value: &str) -> Option<&'static str> {
+        self.values.iter().find(|listed| **listed == value).copied()
+    }
+}
+
+/// `metric`'s labels with `values`, as attributes.
+fn labelled(metric: &Metric, values: &[&'static str]) -> Vec<KeyValue> {
+    let labels = metric.labels.iter().zip(values);
+    labels
+        .map(|(label, value)| text(label.name, value))
+        .collect()
+}
+
+fn shortened(name: &str) -> String {
+    name.chars().take(UNKNOWN_LENGTH).collect()
 }
 
 /// Cumulative aggregation, OTLP's `AGGREGATION_TEMPORALITY_CUMULATIVE`,
@@ -904,8 +1013,14 @@ pub const CUMULATIVE: u8 = 2;
 
 /// A 64-bit integer, which OTLP's JSON mapping writes as a decimal string
 /// and decoders also accept as a number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Int(i64);
+
+impl Int {
+    fn plus(self, other: Self) -> Option<Self> {
+        self.0.checked_add(other.0).map(Self)
+    }
+}
 
 impl<'de> Deserialize<'de> for Int {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -1110,11 +1225,21 @@ enum OutData {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum OutValue {
     AsInt(Int),
     AsDouble(f64),
+}
+
+/// The sum of two finite numbers, if that is one.
+fn plus(one: f64, other: f64) -> Option<f64> {
+    Some(one + other).filter(|sum| sum.is_finite())
+}
+
+/// When joined counts began: with the first of them.
+fn began(one: Option<Int>, other: Option<Int>) -> Option<Int> {
+    one.into_iter().chain(other).min()
 }
 
 #[derive(Serialize)]
@@ -1126,6 +1251,34 @@ struct OutNumber {
     time_unix_nano: Int,
     #[serde(flatten)]
     value: OutValue,
+}
+
+impl OutNumber {
+    /// This data point and `other`, which has the same labels, as one.
+    /// `None` when they are not of one type, or too large together.
+    fn join(&self, other: &Self, how: Joined) -> Option<Self> {
+        let value = match (self.value, other.value, how) {
+            (OutValue::AsInt(one), OutValue::AsInt(other), Joined::Added) => {
+                OutValue::AsInt(one.plus(other)?)
+            }
+            (OutValue::AsInt(one), OutValue::AsInt(other), Joined::Largest) => {
+                OutValue::AsInt(one.max(other))
+            }
+            (OutValue::AsDouble(one), OutValue::AsDouble(other), Joined::Added) => {
+                OutValue::AsDouble(plus(one, other)?)
+            }
+            (OutValue::AsDouble(one), OutValue::AsDouble(other), Joined::Largest) => {
+                OutValue::AsDouble(one.max(other))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            attributes: self.attributes.clone(),
+            start_time_unix_nano: began(self.start_time_unix_nano, other.start_time_unix_nano),
+            time_unix_nano: self.time_unix_nano.max(other.time_unix_nano),
+            value,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -1140,6 +1293,30 @@ struct OutHistogram {
     sum: Option<f64>,
     bucket_counts: Vec<Int>,
     explicit_bounds: &'static [f64],
+}
+
+impl OutHistogram {
+    /// This data point and `other`, which has the same labels and bounds,
+    /// as one: its buckets, count and sum added up. `None` when they are
+    /// too large together.
+    fn join(&self, other: &Self) -> Option<Self> {
+        let sum = match (self.sum, other.sum) {
+            (Some(one), Some(other)) => Some(plus(one, other)?),
+            _ => None,
+        };
+        let buckets = self.bucket_counts.iter().zip(&other.bucket_counts);
+        Some(Self {
+            attributes: self.attributes.clone(),
+            start_time_unix_nano: began(self.start_time_unix_nano, other.start_time_unix_nano),
+            time_unix_nano: self.time_unix_nano.max(other.time_unix_nano),
+            count: self.count.plus(other.count)?,
+            sum,
+            bucket_counts: buckets
+                .map(|(one, other)| one.plus(*other))
+                .collect::<Option<_>>()?,
+            explicit_bounds: self.explicit_bounds,
+        })
+    }
 }
 
 #[cfg(test)]
