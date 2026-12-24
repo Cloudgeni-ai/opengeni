@@ -282,6 +282,8 @@ export {
 export {
   deleteKnowledgeFileText,
   KNOWLEDGE_FILE_PARSER_VERSION,
+  KNOWLEDGE_FILE_READ_ATTEMPTS,
+  KNOWLEDGE_FILE_READ_MS,
   type KnowledgeFileReadInput,
   runKnowledgeFileRead,
 } from "./domain/knowledge-file-reads";

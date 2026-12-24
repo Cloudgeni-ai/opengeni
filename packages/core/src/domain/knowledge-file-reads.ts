@@ -60,11 +60,17 @@ const ReadResult = z.union([
 ]);
 type ReadResult = z.infer<typeof ReadResult>;
 
-export type KnowledgeFileReadInput = { workspaceId: string; fileId: string; readId: string };
+export type KnowledgeFileReadInput = {
+  workspaceId: string;
+  fileId: string;
+  readId: string;
+  parserVersion: string;
+};
 
-const notePath = (folder: string) => `${folder}text/${KNOWLEDGE_FILE_PARSER_VERSION}/read.json`;
-const resultPath = (folder: string, readId: string) =>
-  `${folder}text/${KNOWLEDGE_FILE_PARSER_VERSION}/${readId}.json`;
+const notePath = (folder: string, version = KNOWLEDGE_FILE_PARSER_VERSION) =>
+  `${folder}text/${version}/read.json`;
+const resultPath = (folder: string, readId: string, version = KNOWLEDGE_FILE_PARSER_VERSION) =>
+  `${folder}text/${version}/${readId}.json`;
 const fileFolder = (workspaceId: string, fileId: string) =>
   `workspaces/${workspaceId}/files/${fileId}/`;
 
@@ -172,7 +178,12 @@ export async function readKnowledgeFileInWorker(
   if (!result) {
     try {
       // Asking again is a no-op, and starts a read whose first start was lost.
-      await reader.start({ workspaceId, fileId: file.id, readId: note.readId });
+      await reader.start({
+        workspaceId,
+        fileId: file.id,
+        readId: note.readId,
+        parserVersion: KNOWLEDGE_FILE_PARSER_VERSION,
+      });
     } catch (cause) {
       if (created) {
         await discardRead(storage, folder, note.readId);
@@ -252,22 +263,23 @@ let workerReads = 0;
 export async function runKnowledgeFileRead(
   storage: ObjectStorage,
   parser: DocumentParser,
-  { workspaceId, fileId, readId }: KnowledgeFileReadInput,
+  { workspaceId, fileId, readId, parserVersion }: KnowledgeFileReadInput,
   { attempt, signal }: { attempt: number; signal?: AbortSignal | undefined },
 ): Promise<void> {
   const folder = fileFolder(workspaceId, fileId);
   const loadNote = async () => {
-    const note = await loadJson(storage, notePath(folder), ReadNote);
+    const note = await loadJson(storage, notePath(folder, parserVersion), ReadNote);
     return note?.readId === readId && note.file.workspaceId === workspaceId ? note : null;
   };
   const note = await loadNote();
-  if (!note || (await loadJson(storage, resultPath(folder, readId), ReadResult))) return;
+  const resultKey = resultPath(folder, readId, parserVersion);
+  if (!note || (await loadJson(storage, resultKey, ReadResult))) return;
   const write = async (result: ReadResult) => {
     // Deleted meanwhile, with its original or as given up: leave nothing behind.
     if (!(await loadNote())) return;
     const body = new TextEncoder().encode(JSON.stringify(result));
     await storage.putObject({
-      key: resultPath(folder, readId),
+      key: resultKey,
       contentType: "application/json",
       body,
       sha256: createHash("sha256").update(body).digest("hex"),
@@ -277,6 +289,9 @@ export async function runKnowledgeFileRead(
   if (left <= 0) return;
   if (attempt > KNOWLEDGE_FILE_READ_ATTEMPTS)
     return await write({ code: "knowledge_file_interrupted" });
+  // Only during a rollout: another attempt may reach a worker of that version.
+  if (parserVersion !== KNOWLEDGE_FILE_PARSER_VERSION)
+    throw new Error("This worker has another version of the parser");
   if (workerReads >= WORKER_READS) return await write({ code: "knowledge_file_busy" });
   const deadline = AbortSignal.timeout(left);
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;

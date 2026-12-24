@@ -6,6 +6,7 @@ export type KnowledgeFileReadWorkflowInput = {
   workspaceId: string;
   fileId: string;
   readId: string;
+  parserVersion: string;
 };
 
 const readActivity = proxyActivities<Pick<typeof activities, "readKnowledgeFile">>(

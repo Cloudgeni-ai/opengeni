@@ -131,6 +131,7 @@ export type SessionWorkflowClient = {
     workspaceId: string;
     fileId: string;
     readId: string;
+    parserVersion: string;
   }) => Promise<void>;
   startAccountDeletion?: (requestId: string) => Promise<void>;
   /**
