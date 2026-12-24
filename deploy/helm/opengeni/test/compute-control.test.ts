@@ -394,6 +394,7 @@ describe("computeControl", () => {
         ["postgres://user:p@s3cret@db.invalid/app", "2"],
         ["postgres://user:s3cret#pw/x@db.invalid/app", "2"],
         ["postgres://user:s3cret/x@db.invalid/app", "2"],
+        ["postgres://user:p@s3cret/x@db.invalid", "2"],
         ["postgres://user:s3cret%zz@db.invalid/app", "3"],
       ] as const) {
         const refused = await run(url, ready);
@@ -407,6 +408,7 @@ describe("computeControl", () => {
       const provisioned = await run(good);
       expect(provisioned.exitCode).toBe(0);
       expect(provisioned.stdout).toContain("provisioned");
+      expect((await run("postgres://user:s3cret@db.invalid/my@app")).exitCode).toBe(0);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -35,6 +35,8 @@ describe("assertDatabaseUrl", () => {
     "postgres://user:12?s3cretpw@db.internal/app",
     "postgres://user:12#s3cretpw@db.internal/app",
     "postgres://user:s3@cret/pw@db.internal/app",
+    "postgres://user:s3@cret/pw@db.internal",
+    "postgres://user:s3@cret/pw@db:5432",
     "postgres://user:p@s3cret,pw@db.internal/app",
     "postgres://user:p@s3cret%2Cpw@db.internal/app",
     "postgres://user:s3cret@$`x@db.internal/app",
@@ -68,6 +70,8 @@ describe("assertDatabaseUrl", () => {
     "postgres://user:p$&w@db/app",
     "postgres://user:pw@[::1]:5432/app",
     "postgres://db/app?user=name@tenant",
+    "postgres://user:pw@db/my@app",
+    "postgres://user:p@w@db:5432/my@app?sslmode=require",
     "postgres://user:pw@db/app?options=a@b",
   ])("accepts %s", (url) => {
     expect(() => assertDatabaseUrl(url, NAME)).not.toThrow();

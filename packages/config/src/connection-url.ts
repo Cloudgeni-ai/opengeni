@@ -63,7 +63,11 @@ function misreadsCredentials(url: string): boolean {
   if (fragment.join("#").includes("@")) return true;
   const queryStart = beforeFragment.indexOf("?");
   const path = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
-  if (path.includes("@")) return true;
+  // A database name may contain an `@`, as in `/my@db`. Refuse it when there is
+  // no earlier `@` to end the password, or when a host seems to follow it.
+  if (path.includes("@") && (!rest.slice(0, end).includes("@") || /@.*[/.:]/s.test(path))) {
+    return true;
+  }
   // An `@` inside a parameter value is fine, as in `?options=a@b`.
   const query = queryStart === -1 ? "" : beforeFragment.slice(queryStart + 1);
   return /(^|&)[^=&]*@/.test(query) || /@[^&=]*\//.test(query);
