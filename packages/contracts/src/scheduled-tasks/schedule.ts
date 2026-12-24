@@ -45,7 +45,8 @@ export type ScheduledTaskRunAs = z.infer<typeof ScheduledTaskRunAs>;
  * `steer`, the default for new automations, hands this automation's
  * own running turn over at its next model step, like a person's Steer, so the
  * agent sees the new run with the work so far; a turn anyone else started
- * still finishes first, and the run follows it. In a chat, `allow_concurrent`
+ * still finishes first, and the run follows it, unless `steersAnyTurn` is set
+ * beside it. In a chat, `allow_concurrent`
  * and `buffer_one` both deliver the run when the current turn finishes,
  * together with anything else that waited. `skip` drops a run that finds the
  * chat busy.
@@ -55,6 +56,21 @@ export const ScheduledTaskOverlapPolicy = /* @__PURE__ */ /* @__PURE__ */ define
 );
 
 export type ScheduledTaskOverlapPolicy = z.infer<typeof ScheduledTaskOverlapPolicy>;
+
+/**
+ * What a run of an automation that interrupts its chat (`steersAnyTurn`) does
+ * there, decided when the run is delivered. `interrupts`: it reaches the chat
+ * at its next model step whoever started the turn. The others wait for a turn
+ * someone else started, as `steer` alone does, because the automation may not
+ * steer the chat (`waits_no_access`), because the chat runs on someone else's
+ * personal machine (`waits_personal_machine`), or because this chat itself
+ * caused every event of the run (`waits_own_event`).
+ */
+export const ScheduledTaskRunSteerOutcome = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["interrupts", "waits_no_access", "waits_personal_machine", "waits_own_event"]),
+);
+
+export type ScheduledTaskRunSteerOutcome = z.infer<typeof ScheduledTaskRunSteerOutcome>;
 
 export const ScheduledTaskTriggerType = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z.enum(["scheduled", "manual", "initial", "provider_event", "retry", "repair", "event"]),

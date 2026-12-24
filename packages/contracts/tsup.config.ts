@@ -51,6 +51,7 @@ export default defineConfig({
     "src/console-sign-in.ts",
     "src/analytics-consent-report.ts",
     "src/connection-account-label.ts",
+    "src/external-member-defaults.ts",
     "src/personal-integration-setup.ts",
     "src/connection-authority.ts",
     "src/connector-attachments.ts",

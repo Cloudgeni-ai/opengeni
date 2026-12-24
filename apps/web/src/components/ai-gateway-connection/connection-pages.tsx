@@ -28,6 +28,7 @@ import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
 import { SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { KeyRoundIcon, UnplugIcon } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import {
@@ -209,17 +210,7 @@ export function ProviderConnectionPage({
           <DetailSection>
             <ErrorMessage
               title={`Couldn't check ${config.title}.`}
-              action={
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void state.refreshConnection()}
-                  className="rounded-[10px] pointer-coarse:h-11"
-                >
-                  Try again
-                </Button>
-              }
+              action={<RetryButton onRetry={() => state.refreshConnection()} />}
               {...apiErrorDetails(state.error)}
             >
               {apiErrorAdvice(state.error)}

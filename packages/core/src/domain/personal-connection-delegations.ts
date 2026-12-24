@@ -1,3 +1,4 @@
+import { HTTPException } from "hono/http-exception";
 import type { McpServerConfig, Settings } from "@opengeni/config";
 import type {
   AccessGrant,
@@ -440,10 +441,15 @@ export function personalConnectionDelegationsFromVisibleConnections(input: {
   return delegations;
 }
 
+const PARENT_PERSONAL_GITHUB_UNAVAILABLE =
+  "This turn has no Your GitHub access to pass on for that repository.";
+
 export function personalConnectionDelegationsFromParent(input: {
   servers: McpServerConfig[];
   parentDelegations: McpPersonalConnectionDelegation[];
   personalGitHubResources?: ResourceRef[];
+  /** Leave out the repositories the parent turn can't pass on instead of throwing. */
+  omitUnusableRepositories?: boolean;
   targetSessionId?: string;
 }): McpPersonalConnectionDelegation[] {
   const mcp = input.servers.flatMap((server) => {
@@ -476,7 +482,7 @@ export function personalConnectionDelegationsFromParent(input: {
     // All my repositories travels with child work even without attached
     // repositories, so the child can use the github_personal tools too.
     if (requestedGitHub.length === 0 && !allRepositoriesAccess) return [];
-    const repositories = requestedGitHub.map((resource) => {
+    const repositories = requestedGitHub.flatMap((resource) => {
       // The ref is only which branch the child checks out; the repository
       // and its access are the authority.
       const parent = snapshot.repositories.find(
@@ -484,28 +490,34 @@ export function personalConnectionDelegationsFromParent(input: {
           candidate.repositoryId === resource.repositoryId &&
           candidate.canonicalUrl === resource.uri,
       );
-      if (resource.credentialBindingId !== snapshot.credentialBindingId) {
-        throw new Error("agent-created personal GitHub repository exceeds parent authority");
-      }
-      if (parent && (resource.access !== "write" || parent.access === "write")) {
-        return { ...parent, ref: resource.ref, access: resource.access };
+      const sameAccount = resource.credentialBindingId === snapshot.credentialBindingId;
+      if (sameAccount && parent && (resource.access !== "write" || parent.access === "write")) {
+        return [{ ...parent, ref: resource.ref, access: resource.access }];
       }
       // Not covered by the parent's own list: All my repositories decides.
       if (
+        sameAccount &&
         allRepositoriesAccess &&
         (resource.access !== "write" || allRepositoriesAccess === "write")
       ) {
-        return {
-          repositoryId: resource.repositoryId,
-          fullName: personalGitHubFullNameFromUri(resource.uri),
-          canonicalUrl: resource.uri,
-          ref: resource.ref,
-          access: resource.access,
-          selectionGeneration: snapshot.selectionGeneration,
-        };
+        return [
+          {
+            repositoryId: resource.repositoryId,
+            fullName: personalGitHubFullNameFromUri(resource.uri),
+            canonicalUrl: resource.uri,
+            ref: resource.ref,
+            access: resource.access,
+            selectionGeneration: snapshot.selectionGeneration,
+          },
+        ];
       }
-      throw new Error("agent-created personal GitHub repository exceeds parent authority");
+      if (input.omitUnusableRepositories) return [];
+      throw new PersonalGitHubAccountUnavailableError(
+        "selection_unavailable",
+        PARENT_PERSONAL_GITHUB_UNAVAILABLE,
+      );
     });
+    if (requestedGitHub.length > 0 && repositories.length === 0) return [];
     return [
       {
         ...delegation,
@@ -515,9 +527,13 @@ export function personalConnectionDelegationsFromParent(input: {
   });
   if (
     requestedGitHub.length > 0 &&
+    !input.omitUnusableRepositories &&
     !inherited.some((delegation) => delegation.connectionType === "github_personal")
   ) {
-    throw new Error("agent-created personal GitHub repository authority is unavailable");
+    throw new PersonalGitHubAccountUnavailableError(
+      "selection_unavailable",
+      PARENT_PERSONAL_GITHUB_UNAVAILABLE,
+    );
   }
   return inherited;
 }
@@ -601,15 +617,18 @@ async function personalGitHubAllRepositoriesDelegation(input: {
  * stays that way until a person acts: no active account matches its
  * repositories ("account_inactive"), or what they chose no longer covers it
  * ("selection_unavailable"). Read from the database only, so
- * GitHub being unreachable never ends up here.
+ * GitHub being unreachable never ends up here. The message is shown to the
+ * person (HTTP 422).
  */
-export class PersonalGitHubAccountUnavailableError extends Error {
+export class PersonalGitHubAccountUnavailableError extends HTTPException {
   override name = "PersonalGitHubAccountUnavailableError";
   constructor(
-    message: string,
     readonly reason: "account_inactive" | "selection_unavailable",
+    message = reason === "account_inactive"
+      ? "A personal repository here was added with a GitHub account that isn't connected. Connect it, or leave the repository out."
+      : "Your GitHub access doesn't cover every personal repository here. Update it under Your GitHub, or leave out the ones it doesn't cover.",
   ) {
-    super(message);
+    super(422, { message });
   }
 }
 
@@ -621,13 +640,18 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
   resources: ResourceRef[];
   /** The deployment offers All my repositories. */
   allRepositoriesEnabled: boolean;
+  /** Leave out the repositories this person's account doesn't cover instead of throwing. */
+  omitUnusableRepositories: boolean;
   authoritySelection?: McpConnectionAccountSelection;
 }): Promise<McpPersonalConnectionDelegation | null> {
   const resources = personalGitHubRepositoryResources(input.resources);
   if (resources.length === 0) {
     if (!input.allRepositoriesEnabled) {
       if (input.authoritySelection) {
-        throw new Error("personal GitHub connection authority requires selected repositories");
+        throw new PersonalGitHubAccountUnavailableError(
+          "selection_unavailable",
+          "The selected GitHub account has no repositories to use here.",
+        );
       }
       return null;
     }
@@ -640,15 +664,18 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
     });
     if (!all && input.authoritySelection) {
       throw new PersonalGitHubAccountUnavailableError(
-        "personal GitHub connection authority requires selected repositories",
         "selection_unavailable",
+        "The selected GitHub account has no repositories to use here.",
       );
     }
     return all;
   }
   const bindingIds = new Set(resources.map((resource) => resource.credentialBindingId));
   if (bindingIds.size !== 1) {
-    throw new Error("accepted work may use only one personal GitHub account");
+    throw new PersonalGitHubAccountUnavailableError(
+      "selection_unavailable",
+      "A chat can use personal repositories from only one GitHub account.",
+    );
   }
   const authoritySelection = input.authoritySelection;
   const credentialBindingId = [...bindingIds][0]!;
@@ -682,10 +709,7 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
         },
       );
     }
-    throw new PersonalGitHubAccountUnavailableError(
-      "personal GitHub connection authority selection is unavailable",
-      "account_inactive",
-    );
+    throw new PersonalGitHubAccountUnavailableError("account_inactive");
   }
   const metadata = PersonalGitHubConnectionMetadata.parse(connection.metadata);
   if (metadata.credentialBindingId !== credentialBindingId) {
@@ -703,10 +727,7 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
     selection.credentialBindingId !== credentialBindingId ||
     selection.providerPrincipalId !== metadata.providerPrincipalId
   ) {
-    throw new PersonalGitHubAccountUnavailableError(
-      "personal GitHub repository selection changed or is unavailable",
-      "selection_unavailable",
-    );
+    throw new PersonalGitHubAccountUnavailableError("selection_unavailable");
   }
   const selectedById = new Map(
     selection.repositories.map((repository) => [repository.repositoryId, repository]),
@@ -714,17 +735,16 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
   const allRepositoriesAccess = input.allRepositoriesEnabled
     ? selection.allRepositoriesAccess
     : null;
-  const repositories = resources.map((resource) => {
+  const uncovered = () => {
+    if (input.omitUnusableRepositories) return [];
+    throw new PersonalGitHubAccountUnavailableError("selection_unavailable");
+  };
+  const repositories = resources.flatMap((resource) => {
     if (allRepositoriesAccess) {
       // All my repositories: GitHub decides on every use (the Git broker,
       // credentials and tools recheck it live), so admission does not wait
       // on GitHub here.
-      if (resource.access === "write" && allRepositoriesAccess !== "write") {
-        throw new PersonalGitHubAccountUnavailableError(
-          "personal GitHub repository resource is outside the selected authority",
-          "selection_unavailable",
-        );
-      }
+      if (resource.access === "write" && allRepositoriesAccess !== "write") return uncovered();
       const selected = selectedById.get(resource.repositoryId);
       return {
         repositoryId: resource.repositoryId,
@@ -744,10 +764,7 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
       selected.canonicalUrl !== resource.uri ||
       (resource.access === "write" && selected.selectedAccess !== "write")
     ) {
-      throw new PersonalGitHubAccountUnavailableError(
-        "personal GitHub repository resource is outside the selected authority",
-        "selection_unavailable",
-      );
+      return uncovered();
     }
     return {
       repositoryId: selected.repositoryId,
@@ -758,6 +775,9 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
       selectionGeneration: selected.selectionGeneration,
     };
   });
+  if (repositories.length === 0) {
+    throw new PersonalGitHubAccountUnavailableError("selection_unavailable");
+  }
   return {
     serverId: PERSONAL_GITHUB_CONNECTION_SURFACE_ID,
     connectionId: connection.id,
@@ -798,7 +818,7 @@ type ConnectionCredentialResolver = (
 
 function personalAuthorityUnavailable(
   request: ResolveConnectionCredentialInput,
-): ResolveConnectionCredentialResult {
+): Extract<ResolveConnectionCredentialResult, { status: "auth_needed" }> {
   const ref = request.connectionRef;
   return {
     status: "auth_needed",
@@ -811,11 +831,25 @@ function personalAuthorityUnavailable(
   };
 }
 
+/** Failures of the frozen account itself, which its owner fixes on that account. */
+const ACCOUNT_FAILURE_REASONS: ReadonlySet<string> = new Set([
+  "expired",
+  "refresh_failed",
+  "insufficient_scope",
+]);
+
 /**
  * Resolves subject-owned MCP credentials only through the exact authority
  * frozen on the causal turn. A direct human subject, worker Codemode caller,
  * retry, or recovery can identify the caller, but none may widen or replace
  * the persisted connection UUID.
+ *
+ * When the frozen account itself is what fails (its sign-in lapsed, or it lacks
+ * access), the refusal keeps that reason and names the account, so the chat can
+ * offer to fix that one: the person may have several accounts, and the others
+ * can be fine. A lapse also ends the account's frozen generation, so later
+ * requests of the turn are refused without a cause; they repeat the lapse.
+ * Every other refusal stays generic.
  */
 export function withFrozenPersonalConnectionDelegations(input: {
   resolveCredential: ConnectionCredentialResolver;
@@ -829,6 +863,10 @@ export function withFrozenPersonalConnectionDelegations(input: {
    */
   ownerHasWorkspaceMembership: (subjectId: string) => Promise<boolean>;
 }): ConnectionCredentialResolver {
+  const lapsed = new Map<
+    string,
+    Extract<ResolveConnectionCredentialResult, { status: "auth_needed" }>["reason"]
+  >();
   return async (request) => {
     let effectiveRequest = request;
     const nativeSubjectAuthority = isNativeSubjectConnectionRef(request.connectionRef);
@@ -895,7 +933,20 @@ export function withFrozenPersonalConnectionDelegations(input: {
     if (result.status === "ok" || !nativeSubjectAuthority) {
       return result;
     }
-    return personalAuthorityUnavailable(request);
+    const refusal = personalAuthorityUnavailable(request);
+    const connectionId = effectiveRequest.connectionRef.connectionId;
+    if (!connectionId) return refusal;
+    if (result.connectionId === connectionId && ACCOUNT_FAILURE_REASONS.has(result.reason)) {
+      if (result.reason !== "insufficient_scope") lapsed.set(connectionId, result.reason);
+      return {
+        ...refusal,
+        reason: result.reason,
+        connectionId,
+        ...(result.scopes ? { scopes: result.scopes } : {}),
+      };
+    }
+    const reason = lapsed.get(connectionId);
+    return reason ? { ...refusal, reason, connectionId } : refusal;
   };
 }
 
@@ -1226,11 +1277,27 @@ export async function freezePersonalConnectionDelegations(input: {
   db: Database;
   workspaceId: string;
   settings: Pick<Settings, "mcpServers"> &
-    Partial<Pick<Settings, "githubPersonalOauthEnabled" | "githubPersonalAllRepositoriesEnabled">>;
+    Partial<
+      Pick<
+        Settings,
+        | "githubPersonalOauthEnabled"
+        | "githubPersonalAllRepositoriesEnabled"
+        | "githubPersonalPartialAccessEnabled"
+      >
+    >;
   tools: ToolRef[];
   resources?: ResourceRef[];
   source: PersonalConnectionDelegationSource;
   authoritySelections?: McpConnectionAccountSelection[];
+  /**
+   * What happens when whoever the work runs for can't use some of the personal
+   * GitHub repositories in `resources`. "omit" leaves those repositories out of
+   * the access it freezes, so only Git for them stops in its turn (all of Your
+   * GitHub until `githubPersonalPartialAccessEnabled` is on): used when the
+   * chat already has them, because one person's repository must not stop
+   * everyone else's messages. Defaults to "reject".
+   */
+  unusablePersonalRepositories?: "reject" | "omit";
   /** Exact target for successor-mode projection (`session` never crosses it). */
   targetSessionId?: string;
   /**
@@ -1258,19 +1325,34 @@ export async function freezePersonalConnectionDelegations(input: {
   const servers = selectedPersonalConnectionServers(input.settings, input.tools);
   const includeFirstPartyConnections = input.tools.some((tool) => tool.id === "opengeni");
   const personalGitHubResources = personalGitHubRepositoryResources(input.resources ?? []);
-  if (personalGitHubResources.length > 0 && input.settings.githubPersonalOauthEnabled !== true) {
-    throw new Error("personal GitHub repository authority is not enabled");
-  }
-  if (personalGitHubResources.length > 0 && input.source.kind === "none") {
-    throw new Error("personal GitHub repository authority requires an authenticated causal human");
+  const omitUnusableRepositories = input.unusablePersonalRepositories === "omit";
+  // A worker from an earlier release fails a turn whose access covers only some
+  // of its repositories. Until the deployment turns this on, such a turn gets
+  // no Your GitHub at all.
+  const partialAccess =
+    omitUnusableRepositories && input.settings.githubPersonalPartialAccessEnabled === true;
+  const personalGitHubEnabled = input.settings.githubPersonalOauthEnabled === true;
+  if (personalGitHubResources.length > 0 && !omitUnusableRepositories) {
+    if (!personalGitHubEnabled) {
+      throw new PersonalGitHubAccountUnavailableError(
+        "selection_unavailable",
+        "Your GitHub is not enabled on this deployment.",
+      );
+    }
+    if (input.source.kind === "none") {
+      throw new PersonalGitHubAccountUnavailableError(
+        "account_inactive",
+        "A personal GitHub repository can only be used by a signed-in person.",
+      );
+    }
   }
   // All my repositories can give any of the person's chats Your GitHub. Until
   // the deployment offers it, no turn is given that delegation shape (older
   // releases cannot read it), even for a person who chose it earlier.
   const allRepositoriesEnabled =
-    input.settings.githubPersonalOauthEnabled === true &&
-    input.settings.githubPersonalAllRepositoriesEnabled === true;
-  const mayUsePersonalGitHub = personalGitHubResources.length > 0 || allRepositoriesEnabled;
+    personalGitHubEnabled && input.settings.githubPersonalAllRepositoriesEnabled === true;
+  const mayUsePersonalGitHub =
+    (personalGitHubResources.length > 0 && personalGitHubEnabled) || allRepositoriesEnabled;
   if (servers.length === 0 && !includeFirstPartyConnections && !mayUsePersonalGitHub) {
     return [];
   }
@@ -1283,7 +1365,7 @@ export async function freezePersonalConnectionDelegations(input: {
         "agent-created work inherits connection authority from its exact parent turn",
       );
     }
-    const inherited = personalConnectionDelegationsFromParent({
+    const parent = {
       servers,
       parentDelegations: await getSessionTurnPersonalConnectionDelegations(
         input.db,
@@ -1291,9 +1373,22 @@ export async function freezePersonalConnectionDelegations(input: {
         input.source.sessionId,
         input.source.turnId,
       ),
-      personalGitHubResources,
       ...(input.targetSessionId ? { targetSessionId: input.targetSessionId } : {}),
-    });
+      omitUnusableRepositories: partialAccess,
+    };
+    let inherited: McpPersonalConnectionDelegation[];
+    try {
+      inherited = personalConnectionDelegationsFromParent({ ...parent, personalGitHubResources });
+    } catch (error) {
+      if (!omitUnusableRepositories || !(error instanceof PersonalGitHubAccountUnavailableError))
+        throw error;
+      inherited = personalConnectionDelegationsFromParent({
+        ...parent,
+        parentDelegations: parent.parentDelegations.filter(
+          (delegation) => delegation.connectionType !== "github_personal",
+        ),
+      });
+    }
     return inherited.filter((item) => {
       if (item.serverId === GOOGLE_DRIVE_PUBLICATION_SERVER_ID) {
         return false;
@@ -1324,8 +1419,11 @@ export async function freezePersonalConnectionDelegations(input: {
         { version: 1, reason: "owner_access_unavailable", accounts: [] },
       );
     }
-    if (personalGitHubResources.length > 0) {
-      throw new Error("personal GitHub repository authority requires live causal user authority");
+    if (personalGitHubResources.length > 0 && !omitUnusableRepositories) {
+      throw new PersonalGitHubAccountUnavailableError(
+        "account_inactive",
+        "A personal GitHub repository needs your access to this workspace.",
+      );
     }
     return [];
   }
@@ -1387,9 +1485,14 @@ export async function freezePersonalConnectionDelegations(input: {
         connections: visibleConnections,
         resources: input.resources ?? [],
         allRepositoriesEnabled,
+        omitUnusableRepositories: partialAccess,
         ...(personalGitHubAuthoritySelection
           ? { authoritySelection: personalGitHubAuthoritySelection }
           : {}),
+      }).catch((error: unknown) => {
+        if (omitUnusableRepositories && error instanceof PersonalGitHubAccountUnavailableError)
+          return null;
+        throw error;
       });
   if (!includeFirstPartyConnections) {
     return [...mcp, ...(personalGitHub ? [personalGitHub] : [])];

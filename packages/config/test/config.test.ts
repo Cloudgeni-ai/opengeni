@@ -1268,6 +1268,12 @@ describe("personal GitHub OAuth settings", () => {
         () => getSettings(),
       ).githubPersonalAllRepositoriesEnabled,
     ).toBe(true);
+    expect(withEnv({}, () => getSettings()).githubPersonalPartialAccessEnabled).toBe(false);
+    expect(
+      withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED: "true" }, () =>
+        getSettings(),
+      ).githubPersonalPartialAccessEnabled,
+    ).toBe(true);
     expect(withEnv(enabled, () => getSettings())).toMatchObject({
       githubRestMcpEnabled: true,
       githubPersonalOauthEnabled: true,
@@ -2061,6 +2067,25 @@ describe("sandbox preparation profiles", () => {
     expect(result).toBe("connected");
     expect(calls).toBe(3);
     expect(retries).toEqual(["NATS:1/4:0", "NATS:2/4:0"]);
+  });
+
+  test("reports a startup dependency that neither answers nor fails", async () => {
+    const waited: string[] = [];
+    let answer: (value: string) => void = () => {};
+    const connected = retryStartupDependency(
+      "NATS",
+      () => new Promise<string>((resolve) => (answer = resolve)),
+      {
+        waitingReportMs: 5,
+        onWaiting: ({ label }) => {
+          waited.push(label);
+          if (waited.length === 2) answer("connected");
+        },
+      },
+    );
+    expect(await connected).toBe("connected");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(waited).toEqual(["NATS", "NATS"]);
   });
 
   test("throws the final startup dependency error after all attempts fail", async () => {

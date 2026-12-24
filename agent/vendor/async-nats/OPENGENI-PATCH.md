@@ -24,6 +24,11 @@ The local changes are confined to four source files and synthetic tests:
   including cancellation, panic and closure. A replacement socket cannot redeem
   an old receipt. Commands not yet handled have not been dispatched and retain
   the client's ordinary queue behavior.
+- `connection.rs` also splits what it writes to a websocket into messages of at
+  most 16 KiB. The websocket stream accepts a message whole, so `out_bytes`
+  counted a large reply as sent long before it left, and a slow link looked
+  idle. NATS reads the messages as one byte stream, so where they split has no
+  meaning.
 - `connector.rs` makes a `ws://` or `wss://` attempt dial the resolved socket
   address the connector is trying. The websocket client otherwise resolves the
   host again and always dials its first answer, so an unreachable first address

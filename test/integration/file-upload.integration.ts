@@ -743,6 +743,7 @@ describe("file upload crash, concurrency, RLS, and object cleanup", () => {
         reconcileRecentModelCallFacts: async () => ({}),
         recordRecentTurnTimingProfiles: async () => ({}),
         sweepUnusedNangoConnections: async () => ({}),
+        settleEndedRigVerifications: async () => ({}),
       },
     });
     const run = worker.run();

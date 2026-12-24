@@ -533,7 +533,7 @@
    activity→turn remounted and duration/facets caught up. */
 @keyframes og-settle-chip {
   from {
-    background-color: color-mix(in oklch, var(--color-og-surface-1, transparent) 55%, transparent);
+    background-color: color-mix(in oklch, var(--og-color-surface-1, transparent) 55%, transparent);
   }
   to {
     background-color: transparent;

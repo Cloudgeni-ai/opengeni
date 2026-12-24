@@ -1,6 +1,7 @@
 import {
   dbSearchPath,
   environmentsEncryptionKeyBytes,
+  assertConnectionSettings,
   getSettings,
   resolveNatsComponentAuth,
   retryStartupDependency,
@@ -14,6 +15,7 @@ import {
   assertRuntimeDatabaseReadiness,
   isRetryableRuntimeDatabaseStartupError,
   createDb,
+  createReadinessPool,
   databasePasswordFileOptions,
   databasePoolOptions,
   observeDatabaseCredentialEvents,
@@ -22,8 +24,10 @@ import {
   markSessionWorkflowWakeDelivered,
   summarizeSessionRecoveryBacklog,
   type Database,
+  type ReadinessPool,
   type RuntimeDatabaseDegradedListener,
   type RuntimeDatabasePostureOptions,
+  settleSubscriptionRefreshes,
 } from "@opengeni/db";
 import {
   createNatsEventBus,
@@ -35,6 +39,8 @@ import {
   installCpuSamplingSignal,
   installEventLoopBlockLog,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
+  type StartupDependencyWaitingEvent,
   type Observability,
 } from "@opengeni/observability";
 import {
@@ -67,6 +73,7 @@ import type {
   StartSandboxReaperWorkflow,
   StartVideoGenerationWorkflow,
   StartRecordingWorkflow,
+  StartDocumentIndexRound,
   StartRigProviderImageRefresh,
   StartSessionTitleWorkflow,
   StartBackgroundCommandCredentialRenewal,
@@ -96,6 +103,7 @@ import {
   natsReadyCheck,
   startWorkerHttpServer,
   temporalReadyCheck,
+  WORKER_READINESS_PROBE_TIMEOUT_MS,
   type WorkerLifecycleState,
 } from "./http";
 import { controlSignedEventBusOptions } from "./control-signing";
@@ -137,6 +145,7 @@ import {
 import {
   armWorkerProcessExitDeadline,
   closeWithinBudget,
+  SUBSCRIPTION_REFRESH_SETTLE_MS,
   resolveWorkerShutdownTiming,
   runWorkerProcessEntrypoint,
   temporalWorkerShutdownOptions,
@@ -157,8 +166,10 @@ import {
   startEditableArtifactPdfConverter,
   type EditableArtifactPdfConverterHandle,
 } from "./editable-artifact-pdf-converter-service";
+import { createRigVerificationRunInspector } from "./rig-verification-runs";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
 import {
+  orchestratorRetainedRuns,
   orchestratorTemporalFallbackStarter,
   type OrchestratorRoutedStarter,
 } from "@opengeni/orchestrator";
@@ -370,6 +381,7 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
       {
         ...startupRetryOptions(settings),
         onRetry: (event) => logStartupDependencyRetry(observability, event),
+        onWaiting: (event) => logStartupDependencyWaiting(observability, event),
       },
     );
   }
@@ -394,6 +406,7 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         {
           ...startupRetryOptions(settings),
           onRetry: (event) => logStartupDependencyRetry(observability, event),
+          onWaiting: (event) => logStartupDependencyWaiting(observability, event),
         },
       ),
     async (connection) => {
@@ -564,6 +577,7 @@ export async function createWorkerWorkflowSignaler(
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  startDocumentIndexRound: StartDocumentIndexRound;
   /** The client's `workflow`, for starts routed by workspace (orchestrator/jobs/worker-jobs.ts). */
   temporalWorkflow?: WorkflowClient;
   startBackgroundCommandCredentialRenewal?: StartBackgroundCommandCredentialRenewal;
@@ -844,7 +858,17 @@ export type OpenGeniWorkerServiceOptions = Omit<WorkerOptions, "activityDependen
    * from making an otherwise healthy Temporal worker fail Kubernetes readiness.
    * The embedding host retains ownership of this handle.
    */
-  http?: false | { readinessTimeoutMs?: number; readinessDb?: Database };
+  http?:
+    | false
+    | {
+        readinessTimeoutMs?: number;
+        readinessDb?: Database;
+        /**
+         * Takes the place of `readinessDb` with a connection that is replaced
+         * when it stops answering (`createReadinessPool`). The host closes it.
+         */
+        readinessPool?: ReadinessPool;
+      };
 };
 
 export type OpenGeniWorkerService = {
@@ -880,7 +904,11 @@ export async function createOpenGeniWorkerService(
   const observability =
     options.activityDependencies.observability ??
     createObservability(settings, { component: `worker-${options.role}` });
-  const retryOptions = startupRetryOptions(settings);
+  const retryOptions = {
+    ...startupRetryOptions(settings),
+    onWaiting: (event: StartupDependencyWaitingEvent) =>
+      logStartupDependencyWaiting(observability, event),
+  };
   const onRetry = (event: Parameters<typeof logStartupDependencyRetry>[1]) =>
     logStartupDependencyRetry(observability, event);
   let lifecycle: WorkerServiceLifecycle | undefined;
@@ -1055,6 +1083,25 @@ export async function createOpenGeniWorkerService(
       jobStarts?.startRigProviderImageRefresh ??
       workspaceStarts?.startRigProviderImageRefresh ??
       null;
+    // Optional: without it, documents wait for their turn in the worker.
+    const startDocumentIndexRound =
+      options.activityDependencies.startDocumentIndexRound ??
+      jobStarts?.startDocumentIndexRound ??
+      workspaceStarts?.startDocumentIndexRound ??
+      null;
+    // Optional: a host that cannot ask every engine leaves lost verifications
+    // as they are.
+    const inspectRigVerificationRun =
+      options.activityDependencies.inspectRigVerificationRun ??
+      (temporalWorkflow || orchestratorEngines?.temporal === false
+        ? createRigVerificationRunInspector({
+            temporal: temporalWorkflow ?? null,
+            postgresRun: orchestratorRetainedRuns(
+              options.activityDependencies.db,
+              settings.dbSchema,
+            ),
+          })
+        : null);
     if (
       !wakeSessionWorkflow ||
       !signalSessionAttemptQuiesced ||
@@ -1080,6 +1127,8 @@ export async function createOpenGeniWorkerService(
       startSessionTitleWorkflow,
       startRecordingWorkflow,
       startRigProviderImageRefresh,
+      startDocumentIndexRound,
+      inspectRigVerificationRun,
       startBackgroundCommandCredentialRenewal,
       requestWorkerDrain: () => {
         if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");
@@ -1235,15 +1284,24 @@ export async function createOpenGeniWorkerService(
     }
 
     if (options.http !== false) {
+      const onDegraded =
+        options.onDegradedDatabasePosture ?? reportRuntimeDatabaseDegraded(observability, "worker");
+      const databaseReadyOn = (db: Database, readCatalog: () => Promise<unknown>) =>
+        dbReadyCheck(
+          db,
+          options.databasePosture,
+          async () => {
+            await readCatalog();
+          },
+          onDegraded,
+        );
       const readinessDb = options.http?.readinessDb ?? options.activityDependencies.db;
-      const databaseReady = dbReadyCheck(
-        readinessDb,
-        options.databasePosture,
-        async () => {
-          await resolveCatalogSettings(readinessDb, settings);
-        },
-        options.onDegradedDatabasePosture ?? reportRuntimeDatabaseDegraded(observability, "worker"),
-      );
+      const databaseReady = options.http?.readinessPool
+        ? options.http.readinessPool.check((db) =>
+            // In a transaction, so an abandoned read is cancelled on the server too.
+            databaseReadyOn(db, () => db.transaction((tx) => resolveCatalogSettings(tx, settings))),
+          )
+        : databaseReadyOn(readinessDb, () => resolveCatalogSettings(readinessDb, settings));
       httpServer = startWorkerHttpServer({
         settings,
         observability,
@@ -1333,7 +1391,12 @@ export async function createOpenGeniWorkerService(
           () => activeSignaler?.close(),
           () => activeOrchestrator?.close(),
           ...schedules.map((schedule) => () => schedule.close()),
-        ].map((close) => closeWithinBudget(close)),
+        ]
+          .map((close) => closeWithinBudget(close))
+          // A subscription token refresh outlives the turn that started it, and
+          // only this process holds the new token until it is stored. The
+          // host closes the database after this.
+          .concat(closeWithinBudget(settleSubscriptionRefreshes, SUBSCRIPTION_REFRESH_SETTLE_MS)),
       );
     },
     onReady: () => {
@@ -1485,7 +1548,11 @@ export async function startWorker() {
   // activity boundaries own failures, while process exit causes cross-session
   // lease loss for every turn assigned to this shared worker pod.
   const disposeUnhandledRejectionBoundary = installWorkerUnhandledRejectionBoundary();
-  const retryOptions = startupRetryOptions(settings);
+  const retryOptions = {
+    ...startupRetryOptions(settings),
+    onWaiting: (event: StartupDependencyWaitingEvent) =>
+      logStartupDependencyWaiting(observability, event),
+  };
   const onRetry = (event: Parameters<typeof logStartupDependencyRetry>[1]) =>
     logStartupDependencyRetry(observability, event);
   const searchPath = dbSearchPath(settings);
@@ -1495,12 +1562,14 @@ export async function startWorker() {
     ...databasePasswordFileOptions(settings),
   };
   const credentialEvents = (pool: string) => observeDatabaseCredentialEvents(pool, observability);
+  assertConnectionSettings(settings);
   const dbClient = createDb(settings.databaseUrl, {
     serviceName: `worker-${role}`,
     ...(searchPath ? { searchPath } : {}),
     rlsStrategy: settings.rlsStrategy,
     ...poolOptions,
     onCredentialEvent: credentialEvents("worker"),
+    max: settings.workerDatabasePoolMax,
     poolObserver: observeDatabasePool(observability, "worker"),
     // Turns arrive less often than the idle timeout, so without warm
     // connections each claim's parallel reads open new, cold backends.
@@ -1508,17 +1577,22 @@ export async function startWorker() {
   });
   // Readiness must prove PostgreSQL independently of activity demand. Sharing
   // the default application pool makes the probe wait behind live turns when
-  // all ten slots are occupied, even while PostgreSQL itself is healthy. Since
+  // all its slots are occupied, even while PostgreSQL itself is healthy. Since
   // Kubernetes readiness cannot stop Temporal polling, that false negative
   // only wedges rollouts and service health; reserve one probe connection.
-  const readinessDbClient = createDb(settings.databaseUrl, {
-    serviceName: `worker-${role}`,
-    ...(searchPath ? { searchPath } : {}),
-    rlsStrategy: settings.rlsStrategy,
-    ...poolOptions,
-    onCredentialEvent: credentialEvents("worker-readiness"),
-    max: 1,
-  });
+  // It is replaced when it stops answering.
+  const readinessPool = createReadinessPool(
+    () =>
+      createDb(settings.databaseUrl, {
+        serviceName: `worker-${role}`,
+        ...(searchPath ? { searchPath } : {}),
+        rlsStrategy: settings.rlsStrategy,
+        ...poolOptions,
+        onCredentialEvent: credentialEvents("worker-readiness"),
+        max: 1,
+      }),
+    { probeTimeoutMs: WORKER_READINESS_PROBE_TIMEOUT_MS },
+  );
   const databasePosture = {
     rlsStrategy: settings.rlsStrategy,
     expectedRole: settings.runtimeDatabaseRole,
@@ -1556,7 +1630,7 @@ export async function startWorker() {
       settings,
       databasePosture,
       onDegradedDatabasePosture: reportDegradedPosture,
-      http: { readinessDb: readinessDbClient.db },
+      http: { readinessPool },
       activityDependencies: {
         observability,
         db: dbClient.db,
@@ -1569,7 +1643,7 @@ export async function startWorker() {
         [
           ["external_vaults", () => closeNativeExternalVaultProviders()],
           ["nats", () => bus?.close()],
-          ["readiness_database", () => readinessDbClient.close()],
+          ["readiness_database", () => readinessPool.close()],
           ["database", () => dbClient.close()],
         ] as const
       ).map(async ([reason, close]) => [reason, await closeWithinBudget(close)] as const),

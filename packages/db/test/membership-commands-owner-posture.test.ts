@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type postgres from "postgres";
 import {
   acceptOrganizationInvitation,
+  addSessionSystemUpdate,
   changeMachineAudience,
   claimSessionWorkForAttempt,
   createOrganizationInvitation,
@@ -16,6 +17,7 @@ import {
   ensureManagedAccessForUser,
   initializeSessionStartAtomically,
   listSelfOrganizationMemberships,
+  materializeGoalContinuation,
   putOrganizationWorkspaceMember,
   removeEnrollment,
   removeWorkspaceMember,
@@ -667,6 +669,116 @@ describe("a member an earlier release suspended or offboarded without their priv
     }
   };
 
+  const refused = "initiating human lacks target-workspace membership";
+  /** Everything a chat had waiting or running ended long ago; with `turns`, its messages too. */
+  const ended = async (chat: { id: string; turnId: string }, turns: boolean) =>
+    await database.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns set status = 'cancelled', active_attempt_id = null,
+          finished_at = now()
+        where session_id = ${chat.id} and (id = ${chat.turnId} or ${turns})`;
+      await tx`update session_turn_attempts set state = 'closed', outcome = 'cancelled',
+        closed_at = now(), quiesced_at = now() where turn_id = ${chat.turnId}`;
+      if (turns) await tx`delete from session_system_updates where session_id = ${chat.id}`;
+      await tx`update sessions set status = ${turns ? "idle" : "queued"}, active_turn_id = null
+        where id = ${chat.id}`;
+    });
+  type Chat = Organization["chats"]["queued"];
+  /** A child chat this one started before ends now. */
+  const childResult = async (client: DbClient, { accountId, workspaceId, id, turnId }: Chat) => {
+    const childSessionId = crypto.randomUUID();
+    const added = await addSessionSystemUpdate(client.db, {
+      accountId,
+      workspaceId,
+      sessionId: id,
+      kind: "child_terminal_result",
+      classification: "success",
+      sourceId: childSessionId,
+      dedupeKey: `child:${childSessionId}`,
+      summary: "Child completed",
+      payload: { type: "child_terminal_result", childSessionId, status: "idle" },
+      lineage: { parentSessionId: id, childSessionId, parentTurnId: turnId },
+    });
+    expect(added).toMatchObject({ added: true });
+  };
+  const goalContinues = async (client: DbClient, { accountId, workspaceId, id }: Chat) => {
+    const continued = await materializeGoalContinuation(client.db, {
+      accountId,
+      workspaceId,
+      sessionId: id,
+      workflowId: `session-${id}`,
+      budgetBlocked: null,
+      policy: {
+        model: "test-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        tools: [],
+        sandboxBackend: "none",
+      },
+      prompt: () => "Continue",
+    });
+    expect(continued).toMatchObject({ action: "continue" });
+  };
+
+  // Whoever owns the database: an operator may change it at any time.
+  for (const kind of ["suspend", "offboard"] as const)
+    test(`${kind}: a message or goal that was skipped doesn't start, a result that comes later does`, async () => {
+      const org = await underOwnerPosture(database, "nobypassrls", async (client) => {
+        const created = await organization(client);
+        await asBefore2121(client, created, kind);
+        return created;
+      });
+      const { queued, appQueued, personalChat } = org.chats;
+      const chats = [queued, appQueued, personalChat];
+      const starts = async () => {
+        const found: (string | undefined)[] = [];
+        for (const posture of ownerPostures)
+          for (const chat of chats)
+            found.push(
+              await underOwnerPosture(
+                database,
+                posture,
+                async (client) => await start(client, chat),
+              ),
+            );
+        return found;
+      };
+      const all = (outcome: string) => Array.from({ length: 6 }, () => outcome);
+      await ended(personalChat, false);
+      expect(await starts()).toEqual(all(refused));
+      for (const chat of chats) await ended(chat, true);
+      for (const chat of chats)
+        await underOwnerPosture(database, "nobypassrls", async (client) => {
+          await childResult(client, chat);
+        });
+      expect(await starts()).toEqual(all("claimed"));
+      // A chat of theirs from an app counts as their own when it is shared too.
+      await database.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        const shared = await tx`
+          update sessions set visibility = 'workspace_shared'
+          where id = ${appQueued.id} and site_access_root_id is not null returning 1`;
+        expect(shared).toHaveLength(1);
+        await tx`
+          insert into session_goals (account_id, workspace_id, session_id, text)
+          values (${org.accountId}, ${org.workspaceId}, ${appQueued.id}, 'goal')`;
+      });
+      for (const chat of chats) {
+        await ended(chat, true);
+        await underOwnerPosture(database, "nobypassrls", async (client) => {
+          await goalContinues(client, chat);
+        });
+      }
+      expect(await starts()).toEqual(all(refused));
+      // A goal in a chat they shared goes on: it is the others' work too.
+      await database.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update sessions set visibility = 'workspace_shared', site_access_root_id = null
+          where id in ${tx(chats.map((chat) => chat.id))}`;
+      });
+      expect(await starts()).toEqual(all("claimed"));
+    }, 240_000);
+
   test("a command leaves nothing the check counts", async () => {
     for (const posture of ownerPostures)
       for (const kind of ["suspend", "offboard"] as const)
@@ -692,25 +804,12 @@ describe("a member an earlier release suspended or offboarded without their priv
     await underOwnerPosture(database, "nobypassrls", async (client) => {
       const org = await organization(client);
       const { queued, appQueued, personalChat } = org.chats;
-      // The turn that ran when the person was suspended ended long ago.
-      await database.admin.begin(async (tx) => {
-        await tx`set local session_replication_role = replica`;
-        await tx`update session_turns set status = 'cancelled', active_attempt_id = null
-          where id = ${personalChat.turnId}`;
-        await tx`update session_turn_attempts set state = 'closed', outcome = 'cancelled',
-          closed_at = now(), quiesced_at = now() where turn_id = ${personalChat.turnId}`;
-        await tx`update sessions set status = 'queued', active_turn_id = null
-          where id = ${personalChat.id}`;
-      });
+      await ended(personalChat, false);
       await asBefore2121(client, org, "suspend");
-      const unseen = "preference snapshot requires exact immutable initiating-human authority";
       for (const chat of [queued, appQueued, personalChat])
-        expect(await start(client, chat)).toBe(unseen);
+        expect(await start(client, chat)).toBe(refused);
       await transition(client, org, "reactivate");
-      for (const chat of [queued, appQueued])
-        expect(await start(client, chat)).toBe(
-          "initiating human lacks target-workspace membership",
-        );
+      for (const chat of [queued, appQueued]) expect(await start(client, chat)).toBe(refused);
       expect(await start(client, personalChat)).toBe("claimed");
       await transition(client, org, "suspend");
       expect(await stillOpen(org)).toEqual([]);

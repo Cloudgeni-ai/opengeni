@@ -635,12 +635,12 @@ describe("Claude refusal settlement on the core", () => {
     }
   });
 
-  test("an account that says it is out but is not held back uses up the bound", async () => {
+  test.each([
+    ["is not held back", async () => ({ heldBack: false, repeats: 4 })],
+    ["can't be read", async () => Promise.reject(new Error("unreadable"))],
+  ] as const)("an account that says it is out but %s uses up the bound", async (_name, settled) => {
     coreRuntime({ refusals: SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT });
-    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
-      heldBack: false,
-      repeats: 4,
-    });
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockImplementation(settled);
     const recovery = spy(db, "requestSessionTurnRecovery");
     spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
     spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);

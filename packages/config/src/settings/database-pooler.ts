@@ -1,3 +1,4 @@
+import { invalidConnectionSetting } from "../connection-url";
 import type { Settings } from "./schema";
 
 type PooledDatabaseSettings = Pick<
@@ -68,10 +69,10 @@ function parsePostgresUrl(value: string, name: string): URL {
   try {
     url = new URL(value);
   } catch {
-    throw new Error(`${name} must be a postgres:// URL with a single host`);
+    throw invalidConnectionSetting(name, "must be a postgres:// URL with a single host");
   }
   if ((url.protocol !== "postgres:" && url.protocol !== "postgresql:") || !url.hostname) {
-    throw new Error(`${name} must be a postgres:// URL with a single host`);
+    throw invalidConnectionSetting(name, "must be a postgres:// URL with a single host");
   }
   return url;
 }

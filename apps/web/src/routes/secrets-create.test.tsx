@@ -31,7 +31,7 @@ const context = {
 
 mock.module("@opengeni/react", () => ({
   ...reactApi,
-  useVaults: () => ({ api, vaults: [vault], refresh, loading: false, error: null }),
+  useVaults: () => ({ api, vaults: [shownVault], refresh, loading: false, error: null }),
   useVault: () => ({ vault: null, refresh, loading: false, error: null }),
   useVaultItems: () => ({ items: [], refresh: refreshItems, loading: false, error: null }),
 }));
@@ -41,9 +41,11 @@ mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => con
 const { SecretsRoute } = await import("./secrets");
 const { RouterFrame } = await import("@/lib/list-search-test-router");
 
+let shownVault = vault;
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
+  shownVault = vault;
   createItem.mockReset().mockImplementation(async () => created);
   refresh.mockReset().mockImplementation(async () => undefined);
   refreshItems.mockClear();
@@ -244,29 +246,8 @@ test("an ordinary failure can be corrected and saved", async () => {
 });
 
 test("a new SSH key can ask Opengeni to generate its key pair", async () => {
-  host = document.createElement("div");
-  document.body.append(host);
-  root = createRoot(host);
-  await act(async () =>
-    root.render(
-      <RouterFrame>
-        <SecretsRoute
-          workspaceId={state.workspaceId}
-          vaultId={vault.id}
-          view="new-item"
-          type="ssh_key"
-        />
-      </RouterFrame>,
-    ),
-  );
-  const name = host.querySelector<HTMLInputElement>('input:not([type="hidden"])')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-      name,
-      "Deploy key",
-    );
-    name.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await renderSshKeyEditor(vault);
+  await type("Name", "Deploy key");
   const generate = [...host.querySelectorAll("button")].find(
     (button) => button.textContent === "Generate key pair",
   )!;
@@ -291,3 +272,68 @@ test("a new SSH key can ask Opengeni to generate its key pair", async () => {
   // The public key and fingerprint are derived, never sent from the form.
   expect(request.fields.some((field) => field.name === "fingerprint" && field.value)).toBe(false);
 });
+
+test("1Password and Proton Pass are not asked for an SSH key's public key", async () => {
+  for (const [source, asked] of [
+    ["opengeni", true],
+    ["onepassword", false],
+    ["protonpass", false],
+  ] as const) {
+    await renderSshKeyEditor(state.vaults.find((each) => each.source === source)!);
+    expect([source, Boolean(input("Public key"))]).toEqual([source, asked]);
+    await act(async () => root.unmount());
+    host.remove();
+  }
+
+  await renderSshKeyEditor(vault);
+  await type("Name", "Deploy key");
+  await act(async () =>
+    [...host.querySelectorAll("button")]
+      .find((button) => button.textContent?.trim() === "Add field")!
+      .click(),
+  );
+  await type("Field name", "Public key");
+  await type("Public key value", "ssh-ed25519 AAAA");
+  await act(async () => {
+    host
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(createItem).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("Proton Pass fills this in from the private key.");
+});
+
+async function renderSshKeyEditor(target: typeof vault) {
+  shownVault = target;
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <RouterFrame>
+        <SecretsRoute
+          workspaceId={state.workspaceId}
+          vaultId={target.id}
+          view="new-item"
+          type="ssh_key"
+        />
+      </RouterFrame>,
+    ),
+  );
+}
+
+function input(label: string): HTMLInputElement | null {
+  const found = [...host.querySelectorAll("label")].find((each) =>
+    each.textContent!.trim().startsWith(label),
+  );
+  return found ? host.querySelector<HTMLInputElement>(`[id="${found.htmlFor}"]`) : null;
+}
+
+async function type(label: string, value: string) {
+  const target = input(label)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(target, value);
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}

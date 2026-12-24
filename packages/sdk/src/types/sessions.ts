@@ -684,7 +684,9 @@ export type UpdateSessionUnattendedRequest = {
 /**
  * `archived: true` archives a root chat and its sub-chats; it is refused
  * (409 `session_archive_blocked`, blockers of kind `active_sub_chat`) while a
- * sub-chat is still in use, unless each is listed in `confirmActiveSubChats`.
+ * sub-chat is still in use, unless each is listed in `confirmActiveSubChats`,
+ * and (blockers of kind `keep_live`) while a chat is kept live, unless each is
+ * listed in `confirmKeepLive`.
  * `archived: false` brings the chat back at any time: exactly as it was within
  * the undo window, and later with stored content restored in the background.
  */
@@ -692,6 +694,8 @@ export type UpdateSessionArchiveRequest = {
   archived: boolean;
   /** Ids of sub-chats still in use to archive (and stop) too. */
   confirmActiveSubChats?: string[];
+  /** Only when a person asked to archive these kept chats: their ids. The mark stays. */
+  confirmKeepLive?: string[];
   /** Ignored; kept for older clients. */
   clientEventId?: string;
   /** Ignored; there is one kind of archive. Kept for older clients. */

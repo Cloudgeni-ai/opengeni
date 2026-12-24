@@ -17,12 +17,14 @@ import { useErrorMessage } from "../lib/error-message";
 import {
   accessAlreadyAllowed,
   approvalAnswerLabels,
+  approvalReviewOutcome,
   approvalToolName,
   approveAllOffered,
   unchangedApproval,
   bulkApprovalDecisions,
   formatApprovalToolName,
   pendingApprovalReview,
+  reviewUndecidable,
   type ApprovalReviewOutcome,
 } from "../approval-review-model";
 import {
@@ -156,14 +158,6 @@ export type ApprovalField = { key: string; label: string; value: string };
 /** Backoff for re-reading a waiting review that offered no decision. */
 const UNDECIDABLE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 8_000];
 
-function reviewUndecidable(review: ToolActionReview | undefined): review is ToolActionReview {
-  return (
-    review?.status === "pending" &&
-    !review.availableActions.includes("approve") &&
-    !review.availableActions.includes("reject")
-  );
-}
-
 type ReviewLoader = NonNullable<ApprovalSurfaceProps["loadReview"]>;
 /** What one read of an approval's review settled to, as its card shows it. */
 type ReviewOutcome = ApprovalReviewOutcome;
@@ -179,16 +173,11 @@ function reviewOutcome(
   approval: PendingApproval,
   settled: { review: ToolActionReview | null | undefined } | { error: unknown },
 ): ReviewOutcome {
-  if ("error" in settled) {
-    const { error } = settled;
-    if (error instanceof OpenGeniApiError && error.status === 404) return { kind: "legacy" };
-    if (error instanceof OpenGeniApiError && (error.status === 401 || error.status === 403))
-      return { kind: "denied" };
-    return { kind: "failed" };
-  }
-  const { review } = settled;
-  if (review === null || review === undefined) return { kind: "legacy" };
-  return review.id === approval.id ? { kind: "review", review } : { kind: "failed" };
+  if (!("error" in settled)) return approvalReviewOutcome(approval.id, settled);
+  const { error } = settled;
+  return approvalReviewOutcome(approval.id, {
+    status: error instanceof OpenGeniApiError ? error.status : undefined,
+  });
 }
 
 type BulkFailure = { id: string; title: string; cause: unknown };

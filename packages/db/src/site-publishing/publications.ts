@@ -182,6 +182,22 @@ export async function getSitePublication(
   return await withRlsContext(db, scope, (tx) => publicationRow(tx, scope, siteId));
 }
 
+/** A Site with its publication, both in one transaction (null when there is none). */
+export async function getPublishedSiteWithPublication(
+  db: Database,
+  scope: SitePublishingScope,
+  siteId: string,
+): Promise<{ publication: SitePublicationRecord; site: PublishedSiteRecord } | null> {
+  if (!UUID.test(siteId)) return null;
+  return await withRlsContext(db, scope, async (tx) => {
+    const [publication, site] = await Promise.all([
+      publicationRow(tx, scope, siteId),
+      siteRow(tx, scope, siteId),
+    ]);
+    return publication && site ? { publication, site } : null;
+  });
+}
+
 /** The Site itself (any audience); callers decide whether it may be published or served. */
 export async function getPublishedSite(
   db: Database,

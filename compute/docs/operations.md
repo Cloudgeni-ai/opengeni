@@ -99,7 +99,8 @@ for making them yourself.
    replica that has read no hosts from the database for three renewal
    intervals (10 s) cannot tell which hosts renew: it answers creates and wakes 503
    `unavailable` ("has not read its hosts from the store"), not
-   `no_capacity`.
+   `no_capacity`. Once it reads them again it places on them at once:
+   the time it read nothing does not count as a host's silence.
 2. **Its keys.** API keys are `team key` lines in a Secret
    (`computeControl.keys.existingSecret`, entry `keys`); the service
    stores their digests at every start. Make one key for Opengeni's team
@@ -241,7 +242,8 @@ for making them yourself.
    (Opengeni's never does) is checkpointed to the store after every ten
    minutes it runs: losing its host costs it what it did since its newest
    copy (ADR 18). A checkpoint copies the disk alone and never pauses the
-   VM (ADR 34). Memory is saved nowhere by default: an idle sandbox stays
+   VM (ADR 34), and ends early when a wake or create needs the disk it
+   books (ADR 52). Memory is saved nowhere by default: an idle sandbox stays
    paused in host RAM, its VM process ends when the host needs the memory,
    and its next wake boots from its files. Memory is saved for a sandbox
    in use that is handed off, for an explicit sleep, and for one created
@@ -900,10 +902,11 @@ stored image names that build.
   A drain also clears a sandbox its host owns but never took (an adopt
   that never landed), once no adopt can still land there.
   `POST /v1/hosts/<name>/undrain` takes the host
-  back. A drained host stays drained until then, even if it is given up
-  on meanwhile (its lease lapsed, or it was fenced) and registers again:
-  it comes back draining, so a host on its way out never takes new
-  sandboxes.
+  back and tells it that its sandboxes stay; if the log says that it could
+  not be told, undrain it again. A drained host stays drained until then,
+  even if it is given up on meanwhile (its lease lapsed, or it was fenced)
+  and registers again: it comes back draining, so a host on its way out
+  never takes new sandboxes.
 - **Resizing a sandbox.** A deployment that creates sandboxes at a new
   shape leaves older ones at theirs. `POST /v1/sandboxes/<id>/resize`
   with any of `vcpus`, `memory_mib`, `memory_request_mib`,
@@ -1399,16 +1402,22 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     certificate does (`host.name`, which the host sets to its name in the
     fleet), and passes on only the metrics hosts send (the list in
     `compute-protocol`'s `host_metrics`): each with its kind, cumulative
-    counters, exactly its labels with their listed values, plain values
+    counters, its labels with their listed values or `other`, plain values
     and the shared histogram bounds, under the host's own name and with
     no resource attributes but the service's name and the host's. A host
     cannot pass off the control service's or the fleet's series, another
     host's, or labels of its own, and cannot add series by varying what it
     says about itself: its zone, memory profile and CPU template come from
     its registration, on the leader's `compute_fleet_host_info`. Data
-    points left out are answered as an OTLP partial
-    success and counted in
-    `compute_control_host_metric_points_left_out_total`. It passes them on to `--host-metrics-to`
+    points that are not as hosts send them are left out, answered as an
+    OTLP partial success and counted in
+    `compute_control_host_metric_points_left_out_total`.
+    A host may run a newer release than the service, so what the service
+    merely does not know is not refused: a label value goes on as `other`,
+    a label is taken off, and a metric is left out. Such data points are
+    counted in `compute_control_host_metric_points_unknown_total`, and what
+    was unknown is logged once per host. The host does not count them as
+    dropped. The service passes the metrics on to `--host-metrics-to`
     (`computeControl.metrics.hostsTo`): Prometheus's OTLP receiver,
     `/api/v1/otlp/v1/metrics`, which `deploy/observability`'s
     `values.compute.yaml` turns on with `host.name` promoted to the
@@ -1508,10 +1517,14 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   subtracting worst-case sandbox growth and the host's reserve from available
   space, not the filesystem's free bytes. Placement also counts
   `compute_fleet_host_disk_reclaimable_bytes`: saved idle copies and unused
-  caches it can safely release. Both remain useful capacity diagnostics.
+  caches it can safely release. When no host has room with both, it also
+  uses `compute_fleet_host_disk_from_checkpoints_bytes`, what running
+  checkpoints book, which then start over. All remain useful capacity
+  diagnostics.
   A small unbooked fraction on one host does not prove a full filesystem or
   failed fleet placement, so it does not alert by itself.
   `OpenGeniComputeNoCapacity` still alerts on sustained actual fleet refusals;
+  a wake that found no room until its deadline counts there too;
   host alarms and unhealthy-sandbox alerts remain.
   `compute_fleet_host_disk_available_bytes` measures the state filesystem's
   available bytes before bookings and reserve. Hosts keep idle copies,
@@ -1590,6 +1603,25 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     in a minute`).
   - `compute.step.oldest_age` above the step's usual time, for example
     ten minutes for an archive.
+  - `compute.checkpoint.overdue` (seconds) above two checkpoint intervals,
+    20 minutes by default: some sandbox's checkpoint gets no room for the
+    disk it books, though after three intervals it gives way to nothing
+    any more ([ADR 52](adr/0052-a-checkpoint-gives-way.md)), or it keeps
+    failing.
+    Losing the host now would cost it its work since. The
+    `compute.checkpoint.late` events name the sandbox, how overdue it is
+    (`compute.checkpoint.overdue_us`), how many of its checkpoints gave
+    way since the last one done (`compute.checkpoint.gave_way`) and what
+    the last gave way to (`compute.checkpoint.gave_way_to`: `wake` or
+    `create`). Many of them say the host's disk is too small for what it
+    runs.
+  - `compute.wake.refused` rising: the host refuses wakes, its own
+    sandboxes' and those of sandboxes to bring here, because it is full.
+    `compute.reason` says what was short: `memory`, `disk`, `inodes`,
+    `cpu`, or `late_checkpoint` for a wake that would fit but for the disk
+    a checkpoint three intervals late keeps
+    ([ADR 52](adr/0052-a-checkpoint-gives-way.md)). Each time it is refused
+    counts, so a caller that tries again counts again.
   - `compute.sandbox.unhealthy` above zero: sandboxes broken, blocked or
     unsavable need a person. A sandbox blocked as `not recovered, tried
     again later` after an agent restart is tried again on its own, about
@@ -1664,7 +1696,12 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   for the week rule, `sleep` for a sandbox's own sleep policy. Many
   `relief` events say the host's disk is too small for what it runs, and
   templates removed that way are built again by the next create of their
-  shape.
+  shape. Running checkpoints give way after all of these, and show as
+  cancelled `checkpoint` steps
+  ([ADR 52](adr/0052-a-checkpoint-gives-way.md)). What they would free is
+  in the status apart (`disk.from_checkpoints`) and in the lease report
+  (`disk_from_checkpoints_mib`), and placement sends a sandbox there for it
+  only when no host has room without.
 - **Disks fetched over their image** ([ADR 8](adr/0008-lazy-wake-with-a-working-set.md)):
   a sandbox woken from object storage starts its disk as a clone of the
   image it was created from, and writes only what differs. Each fetch logs
@@ -1871,7 +1908,16 @@ just filesystem space, for a disk refusal.
   Its schema has versions (table `compute_schema`): each replica, as it
   starts, applies the versions it knows and the database lacks, in order,
   in one transaction under an advisory lock, so two starting replicas
-  never both migrate. A released version is never changed; a schema change
+  never both migrate. A replica with nothing to apply waits for neither
+  that lock nor a table. A version waits three seconds for each lock on a
+  table it changes, since every read and write of the table, the hosts'
+  renewals too, queues behind it meanwhile. If something holds the table
+  longer, such as a `pg_dump`, nothing is applied and the starting replica
+  exits with `the schema stays at version …`; the running ones carry on.
+  Kubernetes starts it again, less often each time, until the table is
+  free. `select pid, relation::regclass, mode from pg_locks where granted
+  and relation::regclass::text like 'compute_%'` shows what holds it.
+  A released version is never changed; a schema change
   is a new version that keeps what the previous release reads, so old
   replicas keep working beside new ones during a rollout, and a rollback
   to the previous image starts (it logs that the schema is newer than it

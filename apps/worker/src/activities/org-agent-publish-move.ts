@@ -5,8 +5,9 @@
  * Chats are read in batches of `ORG_AGENT_PUBLISH_MOVE_BATCH_SIZE` per
  * workspace, in id order, and each is moved in its own transaction. A chat
  * with a running turn or one waiting on a person (an approval or a question)
- * is deferred: the workflow scans again with backoff until none remain or
- * its time runs out, then counts what is left as failed. A newer publish
+ * is deferred, and so is one whose move failed: the workflow scans again with
+ * backoff until none remain or its time runs out, then counts what is left as
+ * failed, so an operation succeeds only when every chat moved. A newer publish
  * stops the move (its own operation moves the chats).
  */
 import { ORG_AGENT_PUBLISH_MOVE_BATCH_SIZE, type OrgAgentVersionConfig } from "@opengeni/contracts";
@@ -18,6 +19,7 @@ import {
   readOrgAgentPublishedVersion,
   readOrgAgentPublishOperation,
   readOrgAgentVersion,
+  type OrgAgentRuntimeVersion,
   updateOrgAgentPublishOperation,
 } from "@opengeni/db";
 import { recordOrgAgentPublishMove } from "@opengeni/observability";
@@ -44,8 +46,8 @@ export type OrgAgentPublishMoveBatchResult = {
   done: boolean;
   cursor: OrgAgentPublishMoveCursor;
   moved: number;
+  /** Busy or failed to move: a later scan tries again. */
   deferred: number;
-  failed: number;
   /** A newer publish replaced this one: stop. */
   superseded: boolean;
 };
@@ -92,7 +94,6 @@ export function createOrgAgentPublishMoveActivities(
         cursor: input.cursor,
         moved: 0,
         deferred: 0,
-        failed: 0,
         superseded: false,
       };
       const published = await readOrgAgentPublishedVersion(db, input);
@@ -111,14 +112,12 @@ export function createOrgAgentPublishMoveActivities(
       if (!to) return { ...result, done: true, superseded: true };
       const toConfig = parseOrgAgentVersionConfig(to.config);
       const fromConfigs = new Map<number, OrgAgentVersionConfig | null>();
-      const fromConfig = async (version: number) => {
+      const fromConfig = async (
+        version: number,
+        read: (version: number) => Promise<OrgAgentRuntimeVersion | null>,
+      ) => {
         if (!fromConfigs.has(version)) {
-          const row = await readOrgAgentVersion(db, {
-            accountId: input.accountId,
-            workspaceId: null,
-            agentId: input.agentId,
-            version,
-          });
+          const row = await read(version);
           let config: OrgAgentVersionConfig | null = null;
           try {
             config = row ? parseOrgAgentVersionConfig(row.config) : null;
@@ -162,7 +161,7 @@ export function createOrgAgentPublishMoveActivities(
           if (outcome === "moved") result.moved += 1;
           else if (outcome === "deferred") result.deferred += 1;
         } catch (error) {
-          result.failed += 1;
+          result.deferred += 1;
           observability.warn("Organization agent chat move failed", {
             sessionId: candidate.sessionId,
             workspaceId,
@@ -172,13 +171,11 @@ export function createOrgAgentPublishMoveActivities(
       }
       recordOrgAgentPublishMove(observability, "moved", result.moved);
       recordOrgAgentPublishMove(observability, "deferred", result.deferred);
-      recordOrgAgentPublishMove(observability, "failed", result.failed);
-      if (result.moved > 0 || result.failed > 0) {
+      if (result.moved > 0) {
         await updateOrgAgentPublishOperation(db, {
           accountId: input.accountId,
           operationId: input.operationId,
           moved: result.moved,
-          failed: result.failed,
         });
       }
       const last = candidates[candidates.length - 1];

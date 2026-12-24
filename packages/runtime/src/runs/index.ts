@@ -9,7 +9,6 @@ export {
   type AgentSegmentInput,
   type PreparedAgentInput,
   type PrepareInputOptions,
-  restoreInterruptedRunState,
   prepareRunInput,
 } from "./run-input";
 export type { RunAgentStreamOptions } from "./run-options";
@@ -22,6 +21,6 @@ export {
   SESSION_TITLE_GENERATION_INSTRUCTIONS,
   generateSessionTitle,
 } from "./session-title";
-export { maxTurnsExceededRunState } from "./stopped-run-state";
+export { isMaxTurnsExceeded } from "./max-turns";
 export { type AgentToolCallTimingEvent, observeAgentToolCallTiming } from "./tool-call-timing";
 export { discardHeldSoftSetupFailureNotices } from "./turn-notices";

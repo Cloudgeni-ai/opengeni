@@ -14,6 +14,13 @@ export const questionsMessages = {
     "{consent} will ask you to allow {product} more access to {provider} (one time).",
   "approvalSurface.accessStillMissing":
     "{provider} hasn't given {product} access for this yet; you'll be asked to allow it.",
+  /** The person closed or declined the provider's page; {consent} as "Google". */
+  "approvalSurface.accessNotAllowed":
+    "{consent} didn't give {product} the access, so nothing was done. You can try again.",
+  "approvalSurface.accessCouldNotBeAsked":
+    "{product} couldn't ask {consent} for the access. Try again.",
+  "approvalSurface.accessNeedsWeb":
+    "This access can't be allowed here. Open the chat on a computer to allow it.",
   "approvalSurface.approveAction": "Approve action",
   /** Approves every waiting action the person may approve, one decision each. */
   "approvalSurface.approveAll": "Approve all {length}",
@@ -59,6 +66,12 @@ export const questionsMessages = {
   "approvalSurface.viewFullDetails": "View full details",
   "approvalSurface.youDonTHaveAccess":
     "You don't have access to review this action. Ask someone with access to this chat to decide.",
+  /** After sending an answer to a question that somebody else answered first. */
+  "humanInput.alreadyAnswered": "This question was already answered. Your answer wasn't sent.",
+  /** After sending an answer to a question that expired or was withdrawn. */
+  "humanInput.noLongerOpen": "This question is no longer open. Your answer wasn't sent.",
+  /** Keeps what the person typed when their answer wasn't sent. */
+  "humanInput.youWrote": "You wrote: {text}",
   "humanInputDelegation.message": "Let the agent decide: {question}",
   "humanInputDelegation.messageWithMore": "Let the agent decide: {question} (+{more} more)",
   "humanInputForm.back": "Back",

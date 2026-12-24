@@ -12,6 +12,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use bytes::Bytes;
+use compute_control::e2b::lifecycle::State;
 use compute_control::e2b::{self, Front, Settings, Template};
 use compute_control::store::{MemoryStore, Store as _};
 use compute_guest::{ENVD_PORT, GATEWAY_PORT, gateway as guest_gateway};
@@ -24,7 +25,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
 use crate::support::{
     Act, FakeHost, Fleet, GuestStream, KEY, OTHER_KEY, TEAM, captured_from, host_status,
-    sandbox_status, until,
+    sandbox_status, steady, until,
 };
 
 /// What the fake guest saw.
@@ -238,6 +239,15 @@ impl Door {
 
     /// A front door with `settings`, but a quick sweeper and short pauses.
     async fn start_with(fleet: &Fleet, settings: Settings) -> Self {
+        let door = Self::start_without_sweeper(fleet, settings).await;
+        tokio::spawn(e2b::ops::sweep(Arc::clone(&door.front)));
+        door
+    }
+
+    /// A front door with `settings` and short pauses whose sweeper never
+    /// runs, for tests that do its work themselves: a running one may join
+    /// a pause under way, and its save may land after the pause is answered.
+    async fn start_without_sweeper(fleet: &Fleet, settings: Settings) -> Self {
         let settings = Settings {
             pause_within: Duration::from_secs(5),
             sweep_every: Duration::from_millis(100),
@@ -251,7 +261,6 @@ impl Door {
         let address = listener.local_addr().unwrap();
         let router = e2b::router(Arc::clone(&front));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        tokio::spawn(e2b::ops::sweep(Arc::clone(&front)));
         Self {
             address,
             front,
@@ -327,7 +336,7 @@ fn envd_answer(sandbox: &Value) -> String {
 }
 
 async fn fleet_with_guest() -> (Fleet, FakeHost, Arc<Mutex<Levels>>, Arc<Seen>, Door) {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (host, levels) = host(&fleet, &seen).await;
     let door = Door::start(&fleet).await;
@@ -339,7 +348,7 @@ async fn fleet_with_guest() -> (Fleet, FakeHost, Arc<Mutex<Levels>>, Arc<Seen>, 
 /// image.
 #[tokio::test]
 async fn a_template_with_a_disk_size_gives_its_sandboxes_that_disk() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (host, _levels) = host(&fleet, &seen).await;
     let mut settings = Settings::default();
@@ -385,7 +394,7 @@ async fn a_template_with_a_disk_size_gives_its_sandboxes_that_disk() {
 /// one of its sandboxes guarantees the sandboxes started from it the same.
 #[tokio::test]
 async fn a_template_and_its_snapshots_guarantee_what_it_names() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (host, _levels) = host(&fleet, &seen).await;
     let mut settings = Settings::default();
@@ -461,6 +470,7 @@ async fn a_template_and_its_snapshots_guarantee_what_it_names() {
 #[tokio::test]
 async fn an_e2b_create_reaches_the_offers_its_team_is_given() {
     let fleet = Fleet::start_with(None, |settings| {
+        steady(settings);
         settings.reach = BTreeMap::from([(
             TEAM.to_owned(),
             BTreeSet::from(["builds".to_owned(), "previews".to_owned()]),
@@ -507,6 +517,7 @@ async fn an_e2b_create_reaches_the_offers_its_team_is_given() {
 #[tokio::test]
 async fn only_e2b_sandboxes_that_pause_at_their_timeout_sleep_or_are_checkpointed() {
     let fleet = Fleet::start_with(None, |settings| {
+        steady(settings);
         settings.sleep.checkpoint_every_ms = Some(600_000);
     })
     .await;
@@ -1131,7 +1142,7 @@ async fn timeouts_kill_or_pause() {
 /// still applies a later timeout: every round reads past them.
 #[tokio::test]
 async fn pauses_that_cannot_finish_do_not_hold_up_later_timeouts() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (_host, levels) = host(&fleet, &seen).await;
     let mut settings = Settings::default();
@@ -1234,7 +1245,9 @@ async fn a_request_whose_connect_outlasts_a_pause_leaves_it_paused() {
 /// sandbox.
 #[tokio::test]
 async fn pause_work_from_before_a_resume_leaves_the_sandbox_running() {
-    let (fleet, _host, levels, _seen, door) = fleet_with_guest().await;
+    let fleet = Fleet::start().await;
+    let (_host, levels) = host(&fleet, &Arc::new(Seen::default())).await;
+    let door = Door::start_without_sweeper(&fleet, Settings::default()).await;
     let sandbox = door
         .create(json!({"templateID": "base", "autoPause": true}))
         .await;
@@ -1276,7 +1289,9 @@ async fn pause_work_from_before_a_resume_leaves_the_sandbox_running() {
 /// ones kept saved are left alone.
 #[tokio::test]
 async fn paused_sandboxes_found_awake_are_paused_again() {
-    let (fleet, _host, levels, _seen, door) = fleet_with_guest().await;
+    let fleet = Fleet::start().await;
+    let (_host, levels) = host(&fleet, &Arc::new(Seen::default())).await;
+    let door = Door::start_without_sweeper(&fleet, Settings::default()).await;
     let saves = |levels: &Arc<Mutex<Levels>>| {
         let levels = levels.lock().unwrap();
         levels
@@ -1300,21 +1315,36 @@ async fn paused_sandboxes_found_awake_are_paused_again() {
     for id in &ids[..2] {
         levels.lock().unwrap().at.insert(*id, LevelName::Running);
     }
+    let states = async || {
+        let mut states = Vec::new();
+        for id in &ids {
+            let row = fleet.store.lifecycle(*id).await.unwrap().unwrap();
+            states.push(row.record.state);
+        }
+        states
+    };
+    // A check finds those two, and only them.
+    e2b::ops::check_paused(&door.front).await;
+    assert_eq!(
+        states().await,
+        [State::Pausing, State::Pausing, State::Paused]
+    );
+    e2b::ops::sweep_round(&door.front).await;
     until(
         Duration::from_secs(10),
         "the awake ones are paused again",
-        async || {
-            let levels = levels.lock().unwrap();
-            ids.iter().all(|id| levels.at[id] == LevelName::Saved)
-        },
+        async || states().await == [State::Paused; 3],
     )
     .await;
-    // Over several more checks, nothing else is saved again.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Over several more checks, nothing is paused again.
+    for _ in 0..3 {
+        e2b::ops::check_paused(&door.front).await;
+        assert_eq!(states().await, [State::Paused; 3]);
+    }
     assert_eq!(saves(&levels), before + 2);
+    let levels = levels.lock().unwrap();
     for id in &ids {
-        let row = fleet.store.lifecycle(*id).await.unwrap().unwrap();
-        assert_eq!(row.record.state, e2b::lifecycle::State::Paused);
+        assert_eq!(levels.at[id], LevelName::Saved);
     }
 }
 
@@ -1443,7 +1473,7 @@ async fn a_sweep_of_a_record_read_before_the_timeout_moved_changes_nothing() {
 /// reaches them.
 #[tokio::test]
 async fn the_front_door_serves_https_for_the_api_and_sandbox_host_names() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (_host, _levels) = host(&fleet, &seen).await;
     let certified =
@@ -1612,7 +1642,7 @@ async fn a_filesystem_snapshot_is_a_template_creates_start_from() {
 async fn an_e2b_create_waits_for_its_image_before_its_deadline_starts() {
     const SOURCE: &str = "registry.example/sandbox@sha256:\
         00000000000000000000000000000000000000000000000000000000000000ab";
-    let fleet = Fleet::start_with_sources(&[("sandbox", SOURCE)], |_| {}).await;
+    let fleet = Fleet::start_with_sources(&[("sandbox", SOURCE)], steady).await;
     let mut settings = Settings::default();
     settings.templates.insert(
         "sandbox".into(),

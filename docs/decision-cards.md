@@ -4,8 +4,9 @@ Owner doc for the person's one stack of things that need them: how agents post
 cards, how a person answers them, and how the order is kept. The code is the
 authority: `packages/contracts/src/notifications/decision-cards.ts`,
 `packages/db/src/decision-cards/`, `packages/core/src/domain/decision-cards.ts`,
-`apps/api/src/mcp/decision-card-tool.ts` and
-`apps/api/src/routes/decision-cards.ts`.
+`apps/api/src/mcp/decision-card-tool.ts`,
+`apps/api/src/routes/decision-cards.ts` and
+`packages/react/src/decision-cards-model.ts`.
 
 A workspace turns cards on with the `decisionCardsEnabled` setting. It is off
 by default; while it is off, no agent has the tool and nobody has a stack.
@@ -57,48 +58,81 @@ the card again meanwhile.
 
 ## The order
 
-Each person has one stack per organization, across its workspaces. Decisions
-come first, then FYIs, each in one order. Agents place a card at the top, at
-the bottom, or before or after another card; there are no scores. A change of
-the order holds a lock on that person's stack, so agents placing cards at the
-same moment are applied one after the other. Every write that touches places
-takes the locks in one order: the chat, the cards by id, the stacks by person,
-then the places. Deleting a chat or workspace takes no stack lock, so spacing the
-order out again skips a place that is being deleted instead of waiting for it.
+Each person has one stack per organization, across its workspaces. Every card
+has a priority, from what waiting costs the person:
 
-An agent places its own cards. A person can let one chat keep the whole stack
-(`PUT /v1/workspaces/{id}/decision-card-settings`); only its agent moves other
-chats' cards.
+| Priority | Meaning |
+| --- | --- |
+| 5 | Something is being lost or is broken right now. |
+| 4 | After today it costs money, a deadline or a promise. |
+| 3 | Someone, or an agent, stands still until they answer. |
+| 2 | No hurry. What a decision has unless its agent says otherwise. |
+| 1 | Good to know. What an FYI has unless its agent says otherwise. |
+
+The highest priority comes first, then the nearest `decideBy`, then the oldest
+card. So the order follows from the cards alone: no agent places a card next to
+another, and none has to look at the others first. An FYI the person must know
+soon may stand above a decision.
+
+An agent sets the priority of its own cards, when it posts them or later. It can
+also change another chat's card in its workspace for the person it works for, as
+they have agreed: in that person's stack only, and with a reason they see
+(`priorityReason`). That holds while the card waits, until the card's own agent
+gives it another number. So one agent can look after the whole stack without the
+others undoing it.
+
+The person can set any card's (`PATCH /v1/workspaces/{id}/decision-cards/{cardId}`
+with `priority`); theirs then stays for that card, also when it comes back. A
+card that asks several people keeps each one's own choice apart. An updated card
+keeps its priority unless its agent gives another, and its age.
+
+Every write that touches places takes the locks in one order: the chat, the
+cards by id, the stacks by person, then the places.
+
+Until migration 2231 agents placed cards by a sort key, and one chat could keep
+the whole stack. `place` in that `PATCH` is still accepted from older clients and
+sets the priority the place now means. `decision-card-settings` still stores its
+keeper, which does nothing.
 
 ## Who sees a card
 
 A card, its answers and its phone alerts follow the row security of its chat: a
 private chat's card is visible to that chat's person alone. A card's place in
-the stack holds ids, times and a sort key, never text, because one stack spans
-workspaces.
+the stack holds ids, times and its priority, never text, because one stack spans
+workspaces. Why an agent changed a priority is therefore kept on the card, and
+only the person it was changed for gets to read it.
 
 A card keeps its place while its person can't reach it: they left the workspace,
-it turned cards off, or its chat is closed to them. Such a card isn't listed,
-isn't counted, and doesn't keep the next one from being first.
+it turned cards off, or its chat is closed to them. Such a card isn't listed
+and isn't counted.
 
 A host that decides which chats may be opened (`sessionAuthorization`) is asked
-before a card is shown, put away, moved or answered, and answering also needs
+before a card is shown, changed or answered, and answering also needs
 `session.append`. When it refuses, the card is not found.
 
 Only the people a card asks (its deciders) can answer it. Each must be able to
 open the chat, and anyone other than the person the agent works for must have
 allowed other members' agents to reach them.
 
-An agent in a shared chat is told only of cards from its workspace's shared
-chats, because others can read what it is told. It learns how many more there
-are, not what they say. Behind such a host it is told of no other workspace's
-cards, because the host can only be asked about chats of its own workspace.
+A card has one key in its chat, whoever it asks. In a shared chat, a turn for one
+person can't post on a card that asks only someone else, unless `deciders` names
+who it is for; that moves the card to them. Calls at the same moment with one key
+are applied one after the other, each on the card as the last one left it. A post
+never covers an answer the agent hadn't seen when it posted.
+
+An agent is told only of the person's cards from its own workspace, never that
+others wait elsewhere. In a shared chat it is told only of cards from shared
+chats, because others can read what it is told; it learns how many more there are
+in the workspace, not what they say. For the same reason it gets the reason for a
+changed priority only when that was written in a shared chat too.
 
 ## Alerts
 
-A phone alerts when a decision lands first in the stack, once per revision, and
-when a card the person put away returns. Moving a card, or posting an unchanged
-one in another place, alerts nobody. Answering, withdrawing or putting the
+A phone alerts for a decision with priority 5 or 4 when it is new, when it comes
+back, and when a new version of it has a higher priority: once per revision
+(`decisionCardAlerts`). Everything else waits quietly in the stack, also when it
+lands first. A card the person put away alerts when it returns, whatever its
+priority. Changing only the priority alerts nobody. Answering, withdrawing or putting the
 card away drops an alert no phone has received, and rewording the card changes
 what that alert says. Just before it is sent, the alert is checked once more as
 its person: a deleted chat, a workspace they left, or one that turned cards off
@@ -110,16 +144,47 @@ run it, because the release before it would not start next to one that can run.
 Phones are alerted once a later release grants it; until then cards wait in the
 stack without a phone alert.
 
+## On the person's screens
+
+`packages/react/src/decision-cards-model.ts` holds what every screen agrees on:
+the stack store, what an answer says, how far a swipe goes and the words for
+dates. Screens only draw it.
+
+- An answer is held for five seconds so it can be undone, then sent. It is kept
+  on the device until the server has it, so losing the connection or closing
+  the app loses nothing; an id the device made keeps it from counting twice.
+- Someone else's answer, or a card the agent changed, replaces what was on
+  screen and says so. The store binds an answer, a pick and spoken words to the
+  version of the card the person had in front of them, and sends none of them
+  for another; what they wrote or said stays on the card, unsent.
+- Unsent words belong to a card and stay on the device until the person sends or
+  erases them, or the card is finished: also when the app is closed, the card is
+  put away, or a button or somebody else answered it. Signing out of the phone
+  app says how many cards have any, and deletes them.
+- The stack is read with the inbox. Where nobody has cards on, a timer asks only
+  every five minutes, and a hint that something changed asks at once.
+- What isn't a card yet (tool approvals, questions, notifications) stays one tap
+  away and says so above the cards.
+
+The phone app's Inbox is the stack where cards are on
+(`packages/react-native/src/decision-cards/`, `apps/mobile/app/inbox.tsx`). A
+swipe right gives the card's suggested answer and left its refusal; the drag
+runs on the UI thread. `react-native-gesture-handler` is a peer dependency of
+that entry point alone. `opengeni://lab-cards` shows the stack over fixture
+data, without a server.
+
 ## The agent's tool
 
-`decision_card` has five actions: `post`, `move`, `withdraw`, `list` and
+`decision_card` has five actions: `post`, `priority`, `withdraw`, `list` and
 `answer`. It belongs to the `notifications` capability. Sub-sessions don't have
 it: their lead decides what a person is asked.
 
-`post` and `move` return where the card now stands. When a new or changed card is
-posted, `phoneAlerted` is true only if an alert is on its way to a phone of the
+`post` and `priority` return the card's priority and where it now stands among the
+person's cards from this workspace; `theySetPriority` says the priority is the
+person's own, and `list` gives the reason another agent changed it for. When a
+new or changed card is posted, `phoneAlerted` is true only if an alert is on its way to a phone of the
 person the agent works for.
-`list` returns the top of the stack and the chat's own latest cards with their
+`list` returns the top of their cards from this workspace and the chat's own latest cards with their
 newest answers, long ones shortened, and counts what it leaves out. Every write
 is held to the turn that made the call, so an attempt that was replaced changes
 nothing.
@@ -129,3 +194,154 @@ own chat or of another chat in the workspace. The answer is kept as the
 person's, with the chat it came through. Tool approvals are not cards and no
 agent can answer them. Reading and answering cards are no app actions either
 (`admin_action_call`), where an agent's answer would count as the person's own.
+
+## One stack for everything that needs the person
+
+Status: designed, not built. Everything here applies only where
+`decisionCardsEnabled` is on. Where it is off, the tools, instructions, model
+requests, events, API answers and packaged chat stay as they are. An embedding
+product that wants the stack asks for it in its own code; the packaged chat never
+shows it by itself.
+
+**The rule.** Whatever needs the person is in the stack once and stays where it
+belongs in its chat. An answer in either place settles both, and nothing is
+asked twice.
+
+### What is in the stack
+
+| What | Stored as | Answered with |
+| --- | --- | --- |
+| A question the agent can work past | a decision card | a message into the chat |
+| A question the turn waits on (`request_human_input`), also a secret | the request, as today | `user.humanInputResponse` |
+| A tool call that needs approval, also an email | the approval, as today | `user.approvalDecision` |
+| Access an agent waits for | its connection card, as today | connecting |
+| A goal paused for the person | the inbox item, as today, for people who show paused goals | the chat |
+
+Finished replies, notes from schedules and billing notices stay in the inbox
+list below the stack.
+
+Only the first row is a decision card. The others are already inbox items
+(`needsYou`), and stay the only record of themselves: the stack reads them and
+shows them as cards. `GET /v1/decision-cards` returns them in the same list and
+order as cards, with `request` set:
+
+```ts
+request: {
+  kind: "question" | "approval" | "access" | "goal_paused";
+  /** The request or approval to answer, through the chat's own route. */
+  sourceKey: string;
+  /** Which of the call's questions this is, when an MCP server asks. */
+  round: number | null;
+} | null
+```
+
+The app reads the rest where the chat reads it: the question from
+`getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws
+the frame, the order and Undo; the middle and the buttons are the same component
+as in the chat, so the two never say different things. An item leaves the stack
+when its record settles, whoever settled it and wherever: app, chat, Slack, a
+phone notification, voice or expiry.
+
+A chat that has another item in the stack doesn't show its paused goal as well.
+
+### Which question to use
+
+The agent chooses, and both tools say when:
+
+- **It can go on:** a card. `assume` says what it goes with if nobody answers, and
+  when: `{ pick, choiceId?, at? }`. The card shows "Otherwise: A, today at 15:00".
+- **It must wait:** `request_human_input`. The turn stands still, as today.
+- **It no longer matters:** `withdraw` with `because`, one line the person can
+  read under Earlier.
+
+At `at` the server closes the card as `assumed` and wakes the agent with an
+update that says what to go with. If the agent goes on earlier, it closes the card
+itself: `withdraw` with `chose`. Either way the card moves to Earlier with "Went
+with A" and a Change button. An answer given there reaches the chat as one message
+that says both what the agent had gone on with and what the person now chose.
+
+Time never gives permission. A card with a `draft` can't have `assume`, a tool
+call that needs approval still asks when the agent makes it, and an approval that
+runs out of time is a no.
+
+### Approvals and email
+
+The approval is the card. The agent makes the call and posts no card about it,
+so the person is asked once, about the exact content. Where they set the tool to
+Allow nothing asks: they chose that, and an agent that still wants a yes posts a
+card with the draft.
+
+- Only the person approves: with a button that says what happens ("Send"), never
+  by swiping, by expiry or through another agent.
+- After the button the app holds the decision for five seconds and shows Undo.
+  Nothing has been released until then. Leaving the app sends it at once. If the
+  app is killed within the five seconds, nothing was sent and the card still waits.
+  An approval that didn't get through is not kept for later, because the world
+  may have changed: the card waits again and says so.
+- A message into the waiting chat replaces the turn, which lets go of its
+  approvals and questions, as today. They leave the stack at the same moment.
+
+**Edited text.** A review names the fields the person may edit. The decision
+carries the edits and the review's `actionDigest`. In the transaction that
+accepts it, the server checks both, writes the new arguments and their
+fingerprint on the stored action and keeps the original beside them. The gateway
+runs the stored arguments, so what the person saw is what goes out, character for
+character. The tool result tells the agent that the text was changed and what was
+sent. The call the model wrote is never rewritten. A decision with edits for a
+field that isn't named, or for an older digest, is refused.
+
+What the person types is literal: a secret reference they write goes out as
+written and is never looked up. A reference the agent wrote stays one, and the
+card shows it as a reference, never the value behind it.
+
+### Answered in the chat
+
+A person may just write their answer in the chat. When a message of theirs starts
+a turn in a chat with waiting cards, the agent is told which they are (key and
+title only, after everything already sent to the model). It records the answer with their own
+words (`answer`, `theirWords`), and the card shows "Answered for you" with the quote and Take back. Take back makes
+the card wait again and tells the agent. No model reads replies to find questions:
+the tool text says that a decision belongs on a card, with a short mention in
+the reply.
+
+### Order, alerts and the count
+
+Approvals, waiting questions and access start at priority 3: work stands still. The
+person can choose another. An agent can too, with a reason they see: on the
+question itself, and with `action priority` for another chat's item. The number is
+kept on the inbox item.
+
+One rule alerts phones for all of them (`decisionCardAlerts`): priority 5 or 4, when
+it is new, comes back or got more pressing. An approval, or a question the turn
+waits on, also alerts at 3 when the person wrote in that chat during the last 30
+minutes: they are working with it, and it stands still. One item alerts once,
+whichever way it is shown.
+
+The badge counts what waits in the stack and needs an answer.
+
+### What the person sees when something else happens
+
+| What happens | On the card | The agent |
+| --- | --- | --- |
+| Two places answer at the same moment | The first counts. The other shows what was answered, and by whom | gets one answer |
+| Someone else it asks answers first | "Bea answered: Ship it" | gets one answer |
+| A question expires | It leaves, with "It went on without an answer" | gets `expired`, as today |
+| The chat is stopped, or a message replaces the turn | The items leave | gets nothing more |
+| The chat is archived | Its items leave; restoring brings cards back, not a turn's questions | |
+| The agent takes a card back | "No longer needed", with the reason | |
+| The turn moves to another machine | Nothing changes | keeps the same request |
+| Offline | Answers to cards and questions are kept and sent later; an approval can't be decided | |
+
+### How each part is proven
+
+- **One item, two places:** the same request answered from the stack and the chat
+  at once, 20 rounds on real PostgreSQL: one decision, one wake, no item left.
+- **Assume:** the time passes with the app closed; an answer in the same second;
+  a correction afterwards; the server restarted across the moment.
+- **Approval:** Undo within five seconds sends nothing; an agent's token, a swipe
+  and expiry can't approve; the same decision twice releases once.
+- **Edited text:** the bytes the provider got equal what the card showed.
+- **Off means unchanged:** tool definitions, instructions, a whole model request,
+  the events and API answers of a chat with a question and an approval, and the
+  packaged chat's markup, compared byte for byte with the version before cards.
+

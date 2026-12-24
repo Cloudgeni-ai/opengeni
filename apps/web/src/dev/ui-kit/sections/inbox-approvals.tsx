@@ -1,7 +1,9 @@
-import type { InboxItem } from "@opengeni/sdk";
+import type { InboxItem, ToolActionReview } from "@opengeni/sdk";
+import type { ApprovalReviewOutcome } from "@opengeni/react/approval-review-model";
 import { CheckIcon, XIcon } from "lucide-react";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import { RowButton } from "@opengeni/react/ui/page-actions";
+import { InboxApprovalRowView } from "@/components/inbox-approval-row";
 import { InboxRow, KindIcon } from "@/components/inbox-row";
 
 import { KitSection, StateCell, StatesGrid } from "../kit";
@@ -38,6 +40,60 @@ function approval(id: string, title: string, body: string): InboxItem {
     updatedAt: updated,
     resolvedAt: null,
   };
+}
+
+/** A Gmail approval's saved review with these fields. */
+function email(fields: [key: string, label: string, preview: string][]): ApprovalReviewOutcome {
+  return {
+    kind: "review",
+    review: {
+      version: 1,
+      id: "kit",
+      actionDigest: "kit",
+      revision: "1",
+      status: "pending",
+      title: "Send email",
+      toolName: "send_message",
+      effects: [],
+      fields: fields.map(([key, label, preview]) => ({
+        path: `/$email/${key}`,
+        key,
+        label,
+        preview,
+        truncated: false,
+      })),
+      moreFields: 0,
+      reason: "",
+      createdAt: updated,
+      updatedAt: updated,
+      approveLabel: "Send email",
+      availableActions: ["approve", "reject"],
+      detailsAvailable: true,
+    } satisfies ToolActionReview,
+  };
+}
+
+const colleagues = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
+
+/** The inbox's own approval row, for what reading its review came to. */
+function ApprovalRow(props: { item: InboxItem; outcome: ApprovalReviewOutcome | undefined }) {
+  return (
+    <ul className="w-full">
+      <InboxApprovalRowView
+        item={props.item}
+        outcome={props.outcome}
+        icon={<KindIcon item={props.item} />}
+        unread={false}
+        title={props.item.title}
+        meta={[props.item.body, props.item.sessionTitle ?? "Untitled session"]}
+        when={props.item.updatedAt}
+        menu={<DropdownMenuItem>Open session</DropdownMenuItem>}
+        pending={undefined}
+        onDecide={() => undefined}
+        onOpen={() => undefined}
+      />
+    </ul>
+  );
 }
 
 function Row({ item, before }: { item: InboxItem; before?: boolean }) {
@@ -81,6 +137,37 @@ function Row({ item, before }: { item: InboxItem; before?: boolean }) {
 export default function InboxApprovalsSection() {
   return (
     <KitSection sectionKey="inbox-approvals">
+      <StatesGrid title="Who an email reaches" columns={1}>
+        <StateCell label="Every recipient field" align="stretch">
+          <ApprovalRow
+            item={approval("e1", "Send email", "Gmail")}
+            outcome={email([
+              ["to", "To", "Kari Nordmann <kari@example.com>"],
+              ["cc", "Cc", "board@example.com"],
+              ["bcc", "Bcc", "archive@example.com"],
+              ["subject", "Subject", "Lunch on Friday"],
+            ])}
+          />
+        </StateCell>
+        <StateCell label="Long list" align="stretch">
+          <ApprovalRow
+            item={approval("e2", "Send email", "Gmail")}
+            outcome={email([
+              ["to", "To", colleagues.join(", ")],
+              ["subject", "Subject", "Q4 numbers"],
+            ])}
+          />
+        </StateCell>
+        <StateCell label="Loading" align="stretch">
+          <ApprovalRow item={approval("e3", "Send draft", "Gmail")} outcome={undefined} />
+        </StateCell>
+        <StateCell label="Details can't be read" align="stretch">
+          <ApprovalRow item={approval("e4", "Send draft", "Gmail")} outcome={{ kind: "failed" }} />
+        </StateCell>
+        <StateCell label="No access" align="stretch">
+          <ApprovalRow item={approval("e5", "Send draft", "Gmail")} outcome={{ kind: "denied" }} />
+        </StateCell>
+      </StatesGrid>
       <StatesGrid title="After" columns={1}>
         <StateCell label="Gmail, several messages" align="stretch">
           <Row item={approval("a1", "Move 3 messages to Trash", "Gmail")} />

@@ -30,6 +30,7 @@ import {
   releaseLeaseHolder,
   touchComputerSessionController,
 } from "@opengeni/db";
+import { interactionUse } from "../../interaction-use";
 import {
   BrowserControlClient,
   type BrowserControlPlacementSession,
@@ -615,6 +616,7 @@ export function createActiveComputerControllers(
         workspaceId,
         computerSessionId,
         controllerGeneration: binding.controllerGeneration,
+        ...interactionUse(grant),
       });
       if (!admitted) {
         throw new ComputerSessionStateError("ComputerSession controller authority changed", {

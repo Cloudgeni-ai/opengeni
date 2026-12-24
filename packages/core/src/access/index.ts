@@ -3,6 +3,7 @@ export {
   isAppCredentialGrant,
   type DelegatedHumanAuthorization,
   type AccessDeps,
+  type TurnPerson,
   type AccessGrantAuthorization,
 } from "./access-context";
 export {
@@ -89,5 +90,12 @@ export {
   requireLiteralPermission,
   hasLiteralPermission,
   hasPermission,
+  turnPersonRefusalFor,
+  withheldFromTurnPerson,
 } from "./permission-checks";
+export {
+  limitGrantToTurnPerson,
+  permissionsToHandOn,
+  toolPermissionWithheldFromTurnPerson,
+} from "./turn-person";
 export * from "./workspace-settings";

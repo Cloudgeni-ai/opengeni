@@ -54,13 +54,30 @@ function fixture(
     hold?: Promise<void>;
     /** While set, a list read answers with the list as it was when it started, once this settles. */
     holdRead?: { current: Promise<void> | null };
+    /**
+     * The server's review of the one waiting approval, or how reading it ends;
+     * without it the server has none.
+     */
+    review?: unknown;
   } = {},
 ) {
   const updates: [string, unknown][] = [];
+  const decisions: unknown[] = [];
   let listed = items;
   let reads = 0;
+  const reviewReads: string[] = [];
   const context = {
     client: {
+      getToolActionReview: async (_workspace: string, _session: string, approvalId: string) => {
+        reviewReads.push(approvalId);
+        if (typeof options.review === "function") return options.review();
+        if (options.review) return options.review;
+        throw Object.assign(new Error("Review not found"), { status: 404 });
+      },
+      sendApprovalDecision: async (_workspaceId: string, _sessionId: string, decision: unknown) => {
+        decisions.push(decision);
+        return {};
+      },
       listInbox: async (): Promise<ListInboxResponse> => {
         reads += 1;
         const then = listed;
@@ -107,7 +124,11 @@ function fixture(
     },
     workspaces: [{ id: workspaceId, accountId, name: "Personal" }],
   } as unknown as AppContextValue;
-  return { context, updates, reads: () => reads };
+  /** Someone settled it elsewhere, so the server stops listing it. */
+  const drop = (id: string) => {
+    listed = listed.filter((each) => each.id !== id);
+  };
+  return { context, updates, decisions, reviewReads, reads: () => reads, drop };
 }
 
 async function render(context: AppContextValue, page: () => ReactNode, at = "/") {
@@ -534,6 +555,366 @@ test("an inbox refresh behind the Answer dialog keeps the person at the question
   }
 });
 
+/** The Answer dialog open on one question, with `submit` standing in for the server. */
+async function answering(
+  submit: (clientEventId: string | undefined) => Promise<{ clientEventId: string | null }>,
+  statusAfter = "answered",
+  pendingReads = 1,
+) {
+  const question = item(1, {
+    kind: "question",
+    title: "Why did it fail?",
+    sourceKey: "30000000-0000-4000-8000-000000000002",
+    choices: [],
+  });
+  const { context, drop } = fixture([question]);
+  let reads = 0;
+  Object.assign(context.client, {
+    getHumanInputRequest: async () => ({
+      id: question.sourceKey,
+      workspaceId,
+      sessionId: question.sessionId,
+      status: reads++ < pendingReads ? "pending" : statusAfter,
+      allowSkip: true,
+      questions: [
+        {
+          id: "reason",
+          kind: "text",
+          prompt: "Why did it fail?",
+          label: null,
+          helpText: null,
+          options: [],
+          required: true,
+        },
+      ],
+    }),
+    submitHumanInputResponse: async (
+      _workspaceId: string,
+      _sessionId: string,
+      _requestId: string,
+      _response: unknown,
+      options?: { clientEventId?: string },
+    ) => {
+      const event = await submit(options?.clientEventId);
+      drop(question.id);
+      return event;
+    },
+  });
+  const toasts: string[] = [];
+  const { toast } = await import("sonner");
+  const seen = new Set(toast.getHistory().map((each) => each.id));
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  await settle();
+  const press = async (root: Element, label: RegExp) => {
+    await actRun(() =>
+      [...root.querySelectorAll("button")]
+        .find((button) => label.test(button.textContent?.trim() ?? ""))!
+        .click(),
+    );
+    await settle();
+  };
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+  await press(view.container, /^Answer$/);
+  const type = async (text: string) => {
+    const field = dialog()!.querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+    const key = Object.keys(field).find((name) => name.startsWith("__reactProps$"))!;
+    await actRun(() =>
+      (field as unknown as Record<string, { onChange: (event: unknown) => void }>)[key]!.onChange({
+        target: field,
+        currentTarget: field,
+      }),
+    );
+  };
+  await type("The disk was full");
+  return {
+    view,
+    dialog,
+    type,
+    reopen: async () => {
+      await press(dialog()!, /^Close$/);
+      expect(dialog()).toBeNull();
+      await press(view.container, /^Answer$/);
+    },
+    send: () => press(dialog()!, /^(Send|Submit)/),
+    toasts: () => {
+      for (const each of toast.getHistory()) {
+        if (!seen.has(each.id) && "title" in each) {
+          seen.add(each.id);
+          toasts.push(String(each.title));
+        }
+      }
+      return toasts;
+    },
+  };
+}
+
+test("an answer that came after someone else's says so, keeps the text and claims no success", async () => {
+  // The server accepts it and returns the earlier answer's event.
+  const { view, dialog, send, toasts } = await answering(async () => ({
+    clientEventId: "someone-else",
+  }));
+  try {
+    await send();
+    expect(dialog()!.textContent).toContain(
+      "This question was already answered. Your answer wasn't sent.",
+    );
+    expect(dialog()!.textContent).toContain("The disk was full");
+    expect(dialog()!.querySelector("textarea")).toBeNull();
+    expect(toasts()).not.toContain("Answer sent");
+    expect(rows(view.container, "Needs you")).toHaveLength(0);
+  } finally {
+    await view.unmount();
+  }
+});
+
+/** An answer still on its way when the person tries to leave the question. */
+async function sendingSlowly() {
+  let finish!: {
+    resolve: (event: { clientEventId: string }) => void;
+    reject: (error: Error) => void;
+  };
+  let sends = 0;
+  const open = await answering(() => {
+    sends += 1;
+    return new Promise((resolve, reject) => {
+      finish = { resolve, reject };
+    });
+  });
+  await open.send();
+  const act = async (run: () => void) => {
+    await actRun(run);
+    await settle();
+  };
+  const close = async () => {
+    await act(() =>
+      [...open.dialog()!.querySelectorAll("button")]
+        .find((button) => button.textContent?.trim() === "Close")!
+        .click(),
+    );
+    await act(() =>
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    );
+  };
+  return {
+    ...open,
+    close,
+    sends: () => sends,
+    late: () => act(() => finish.resolve({ clientEventId: "someone-else" })),
+    fail: () => act(() => finish.reject(new Error("network"))),
+  };
+}
+
+test("the dialog stays until its answer is settled, so a late result can't land elsewhere", async () => {
+  const { view, dialog, close, late, sends } = await sendingSlowly();
+  try {
+    await close();
+    expect(dialog()).not.toBeNull();
+    await late();
+    expect(dialog()!.textContent).toContain(
+      "This question was already answered. Your answer wasn't sent.",
+    );
+    expect(dialog()!.textContent).toContain("The disk was full");
+    expect(sends()).toBe(1);
+    await close();
+    expect(dialog()).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("after a failed send the dialog keeps the text and can be closed", async () => {
+  const { view, dialog, close, fail } = await sendingSlowly();
+  try {
+    await close();
+    await fail();
+    expect(dialog()!.querySelector("textarea")!.value).toBe("The disk was full");
+    await close();
+    expect(dialog()).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("leaving the page mid-send still says the answer wasn't sent", async () => {
+  const { view, late, toasts } = await sendingSlowly();
+  await view.unmount();
+  await late();
+  expect(toasts()).toContain("This question was already answered. Your answer wasn't sent.");
+});
+
+test("an answer to a question that closed says it is no longer open", async () => {
+  const { view, dialog, send, toasts } = await answering(async () => {
+    throw Object.assign(new Error("conflict"), { status: 409 });
+  }, "cancelled");
+  try {
+    await send();
+    expect(dialog()!.textContent).toContain(
+      "This question is no longer open. Your answer wasn't sent.",
+    );
+    expect(dialog()!.textContent).toContain("The disk was full");
+    expect(toasts()).not.toContain("Answer sent");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("sending again after a lost reply counts as sent: it is the same answer", async () => {
+  const ids: (string | undefined)[] = [];
+  const { view, dialog, send, toasts } = await answering(async (clientEventId) => {
+    ids.push(clientEventId);
+    if (ids.length === 1) throw new Error("network");
+    return { clientEventId: clientEventId ?? null };
+  });
+  try {
+    await send();
+    expect(dialog()!.querySelector("textarea")!.value).toBe("The disk was full");
+    await send();
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
+    expect(dialog()).toBeNull();
+    expect(toasts()).toContain("Answer sent");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the same answer still counts as sent after closing and reopening the question", async () => {
+  let kept: string | undefined;
+  const { view, dialog, reopen, type, send, toasts } = await answering(
+    async (clientEventId) => {
+      if (kept) return { clientEventId: kept };
+      kept = clientEventId;
+      throw new Error("network");
+    },
+    "answered",
+    2,
+  );
+  try {
+    await send();
+    await reopen();
+    await type("The disk was full");
+    await send();
+    expect(dialog()).toBeNull();
+    expect(toasts()).toContain("Answer sent");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an answer edited after a lost reply never passes for the one the server kept", async () => {
+  let kept: string | undefined;
+  const { view, dialog, type, send, toasts } = await answering(async (clientEventId) => {
+    if (kept) return { clientEventId: kept };
+    kept = clientEventId;
+    throw new Error("network");
+  });
+  try {
+    await send();
+    await type("The network was down");
+    await send();
+    expect(dialog()!.textContent).toContain(
+      "This question was already answered. Your answer wasn't sent.",
+    );
+    expect(dialog()!.textContent).toContain("The network was down");
+    expect(toasts()).not.toContain("Answer sent");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the same one-tap answer after a lost reply counts as sent", async () => {
+  const question = item(1, {
+    kind: "question",
+    sourceKey: "30000000-0000-4000-8000-000000000002",
+    choices: [{ id: "north", label: "North" }],
+  });
+  const { context, drop } = fixture([question]);
+  let kept: string | undefined;
+  Object.assign(context.client, {
+    getHumanInputRequest: async () => ({
+      status: kept ? "answered" : "pending",
+      questions: [{ id: "region" }],
+    }),
+    submitHumanInputResponse: async (
+      _workspaceId: string,
+      _sessionId: string,
+      _requestId: string,
+      _response: unknown,
+      options?: { clientEventId?: string },
+    ) => {
+      if (kept) {
+        drop(question.id);
+        return { clientEventId: kept };
+      }
+      kept = options?.clientEventId;
+      throw new Error("network");
+    },
+  });
+  const { toast } = await import("sonner");
+  const seen = new Set(toast.getHistory().map((each) => each.id));
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  const tap = async () => {
+    await actRun(() =>
+      [...view.container.querySelectorAll("button")]
+        .find((button) => button.textContent?.trim() === "North")!
+        .click(),
+    );
+    await settle();
+  };
+  try {
+    await settle();
+    await tap();
+    await tap();
+    const titles = toast
+      .getHistory()
+      .filter((each) => !seen.has(each.id))
+      .map((each) => ("title" in each ? each.title : null));
+    expect(titles).toContain("Answered: North");
+    expect(titles).not.toContain("That question was already answered");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a one-tap answer that came after someone else's claims no success", async () => {
+  const question = item(1, {
+    kind: "question",
+    sourceKey: "30000000-0000-4000-8000-000000000002",
+    choices: [{ id: "north", label: "North" }],
+  });
+  const { context, drop } = fixture([question]);
+  let status = "pending";
+  Object.assign(context.client, {
+    getHumanInputRequest: async () => ({ status, questions: [{ id: "region" }] }),
+    submitHumanInputResponse: async () => {
+      status = "answered";
+      drop(question.id);
+      return { clientEventId: "someone-else" };
+    },
+  });
+  const { toast } = await import("sonner");
+  const seen = new Set(toast.getHistory().map((each) => each.id));
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    await settle();
+    await actRun(() =>
+      [...view.container.querySelectorAll("button")]
+        .find((button) => button.textContent?.trim() === "North")!
+        .click(),
+    );
+    await settle();
+    const titles = toast
+      .getHistory()
+      .filter((each) => !seen.has(each.id))
+      .map((each) => ("title" in each ? each.title : null));
+    expect(titles).toEqual(["That question was already answered"]);
+    expect(rows(view.container, "Needs you")).toHaveLength(0);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("Inbox settings live in Preferences; the Inbox page has no subtitle and one settings icon", async () => {
   const { context } = fixture([item(1)]);
   const inbox = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
@@ -592,4 +973,293 @@ test("Inbox settings live in Preferences; the Inbox page has no subtitle and one
   } finally {
     await without.unmount();
   }
+});
+
+const sendEmail = item(1, {
+  kind: "approval",
+  sourceKey: "approval-1",
+  title: "Send email",
+  sessionTitle: "Reply to Kari",
+  body: "Gmail",
+});
+const field = (key: string, label: string, preview: string, more = {}) => ({
+  path: `/$email/${key}`,
+  key,
+  label,
+  preview,
+  truncated: false,
+  ...more,
+});
+const emailReview = (fields: unknown[], more = {}) => ({
+  version: 1,
+  id: "approval-1",
+  actionDigest: "digest-1",
+  status: "pending",
+  title: "Send email",
+  toolName: "send_message",
+  effects: [],
+  fields,
+  moreFields: 0,
+  availableActions: ["approve", "reject"],
+  detailsAvailable: true,
+  ...more,
+});
+const toKari = [
+  field("from", "From", "sam@example.com"),
+  field("to", "To", "Kari <kari@example.com>"),
+  field("subject", "Subject", "Lunch on Friday"),
+  field("textBody", "Message", "See you at noon."),
+];
+const actionButton = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+    (each) => each.textContent?.trim() === label,
+  );
+const approveButton = () => actionButton("Approve")!;
+/** The row's facts, "Label: value" each. */
+const factsOf = (container: Element) =>
+  [...container.querySelectorAll("dt")].map(
+    (each) => `${each.textContent}: ${each.nextElementSibling?.textContent}`,
+  );
+
+/** Shows the inbox with the one waiting email and `review`, its row on screen, then runs `check`. */
+async function withApproval(
+  review: unknown,
+  check: (
+    view: Awaited<ReturnType<typeof render>>,
+    made: ReturnType<typeof fixture>,
+  ) => Promise<void> | void,
+  /** Called with how to scroll the row into view; without it the row is on screen. */
+  offScreen?: (scrollTo: () => void) => void,
+) {
+  const made = fixture([sendEmail], { review });
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class {
+    show: () => void;
+    constructor(callback: IntersectionObserverCallback) {
+      this.show = () =>
+        callback(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        );
+    }
+    observe() {
+      if (offScreen) offScreen(this.show);
+      else this.show();
+    }
+    disconnect() {}
+  } as unknown as typeof IntersectionObserver;
+  const view = await render(made.context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    await settle();
+    await settle();
+    await check(view, made);
+  } finally {
+    await view.unmount();
+    globalThis.IntersectionObserver = original;
+  }
+}
+
+test("approving from the inbox never uses up an action whose account lacks the access", async () => {
+  await withApproval(
+    emailReview(toKari, {
+      accessNeeded: {
+        connectionId: "conn-1",
+        providerDomain: "gmailmcp.googleapis.com",
+        scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+      },
+    }),
+    async (view, { decisions }) => {
+      await actRun(() => approveButton().click());
+      await settle();
+      await actRun(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      // Its card in the chat asks the provider first, so the chat opens instead.
+      expect(decisions).toEqual([]);
+      expect(view.router.state.location.pathname).toBe(
+        `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
+      );
+    },
+  );
+});
+
+test("an email approval says who gets it and its subject before Approve", async () => {
+  const fields = [
+    toKari[0],
+    toKari[1],
+    field("cc", "Cc", "board@example.com"),
+    field("bcc", "Bcc", "archive@example.com"),
+    field("replyTo", "Reply-To", "ir@example.com"),
+    toKari[2],
+    toKari[3],
+  ];
+  await withApproval(emailReview(fields), async (view, { decisions }) => {
+    expect(factsOf(view.container)).toEqual([
+      "To: Kari <kari@example.com>",
+      "Cc: board@example.com",
+      "Bcc: archive@example.com",
+      "Reply-To: ir@example.com",
+      "Subject: Lunch on Friday",
+    ]);
+    expect(actionButton("Open session")).toBeUndefined();
+    await actRun(() => approveButton().click());
+    await settle();
+    expect(decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
+    expect(view.router.state.location.pathname).toBe("/");
+  });
+});
+
+test("a long recipient list says exactly how many more there are and shows them all on request", async () => {
+  const everyone = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
+  const review = emailReview([field("to", "To", everyone.join(", ")), toKari[2]]);
+  await withApproval(review, async (view) => {
+    expect(factsOf(view.container)[0]).toBe(`To: ${everyone.slice(0, 3).join(", ")} and 9 more`);
+    const more = actionButton("and 9 more")!;
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    await actRun(() => more.click());
+    expect(factsOf(view.container)[0]).toBe(`To: ${everyone.join(", ")} Show less`);
+    expect(actionButton("Show less")!.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+for (const [name, review, note, deny] of [
+  ["there is no saved review", undefined, "Couldn't load these details.", true],
+  [
+    "the review can't be read",
+    () => Promise.reject(Object.assign(new Error("Unavailable"), { status: 503 })),
+    "Couldn't load these details.",
+    true,
+  ],
+  [
+    "a saved draft's recipients are unknown",
+    emailReview([], { toolName: "me_messages_message_send" }),
+    "Couldn't load the recipients.",
+    true,
+  ],
+  [
+    "the event couldn't be loaded",
+    emailReview(
+      [
+        { path: "/$target/0", label: "Calendar", preview: "Team", truncated: false },
+        ...["Event", "Organizer"].map((label, index) => ({
+          path: `/$unread/${index}`,
+          label,
+          preview: "Couldn't be loaded",
+          truncated: false,
+        })),
+      ],
+      { toolName: "delete_event" },
+    ),
+    "Couldn't load: Event, Organizer.",
+    true,
+  ],
+  [
+    "the recipient list was cut",
+    emailReview([
+      field("to", "To", "a@example.com, b@example.com, c@exam", { truncated: true }),
+      toKari[2],
+    ]),
+    "Some recipients aren't shown here.",
+    true,
+  ],
+  [
+    "only the account's owner can approve",
+    emailReview(toKari, {
+      availableActions: ["reject"],
+      approvedBy: "account_owner",
+      accountOwnerLabel: "Kari",
+    }),
+    "Only Kari can approve this, because it runs on their own account. You can decline it.",
+    true,
+  ],
+  [
+    "the person can't see the chat's details",
+    () => Promise.reject(Object.assign(new Error("Forbidden"), { status: 403 })),
+    "You don't have access to review this action. Ask someone with access to this chat to decide.",
+    false,
+  ],
+] as const)
+  test(`the inbox offers no Approve when ${name}`, async () => {
+    await withApproval(review, async (view, { decisions }) => {
+      expect(view.container.textContent).toContain(note);
+      expect(view.container.textContent).not.toContain("Couldn't be loaded");
+      expect(approveButton()).toBeUndefined();
+      expect(Boolean(actionButton("Deny"))).toBe(deny);
+      expect(Boolean(actionButton("Open session"))).toBe(deny);
+      if (!deny) return;
+      await actRun(() => actionButton("Open session")!.click());
+      await settle();
+      expect(decisions).toEqual([]);
+      expect(view.router.state.location.pathname).toBe(
+        `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
+      );
+    });
+  });
+
+test("Approve waits for the details, Deny doesn't", async () => {
+  const review = Promise.withResolvers<unknown>();
+  await withApproval(
+    () => review.promise,
+    async (view, { decisions }) => {
+      expect(approveButton().disabled).toBe(true);
+      expect(factsOf(view.container)).toEqual([]);
+      expect(actionButton("Deny")!.disabled).toBe(false);
+      review.resolve(emailReview(toKari));
+      await settle();
+      expect(approveButton().disabled).toBe(false);
+      expect(factsOf(view.container)[0]).toBe("To: Kari <kari@example.com>");
+      await actRun(() => actionButton("Deny")!.click());
+      await settle();
+      expect(decisions).toEqual([{ approvalId: "approval-1", decision: "reject" }]);
+    },
+  );
+});
+
+test("a press that began while Approve was still waiting doesn't approve", async () => {
+  const review = Promise.withResolvers<unknown>();
+  await withApproval(
+    () => review.promise,
+    async (_view, { decisions }) => {
+      const press = (type: string) =>
+        approveButton().dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1 }));
+      const click = () =>
+        approveButton().dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      await actRun(() => void press("pointerdown"));
+      review.resolve(emailReview(toKari));
+      await settle();
+      await actRun(() => {
+        press("pointerup");
+        click();
+      });
+      await settle();
+      expect(decisions).toEqual([]);
+      await actRun(() => {
+        press("pointerdown");
+        press("pointerup");
+        click();
+      });
+      await settle();
+      expect(decisions).toHaveLength(1);
+    },
+  );
+});
+
+test("an approval's details are read when its row is near the screen, and once", async () => {
+  let scrollTo: (() => void) | undefined;
+  await withApproval(
+    emailReview(toKari),
+    async (view, { context, reviewReads, reads }) => {
+      expect(reviewReads).toEqual([]);
+      await actRun(() => scrollTo!());
+      await settle();
+      expect(reviewReads).toEqual(["approval-1"]);
+      const before = reads();
+      await actRun(() => inboxStoreFor(context).refresh());
+      await settle();
+      expect(reads()).toBeGreaterThan(before);
+      expect(reviewReads).toEqual(["approval-1"]);
+      expect(factsOf(view.container)[0]).toBe("To: Kari <kari@example.com>");
+    },
+    (show) => {
+      scrollTo = show;
+    },
+  );
 });
