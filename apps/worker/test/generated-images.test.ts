@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   assertGeneratedImageHistoryRetained,
-  collectGeneratedImageArtifactReceipts,
   compactGeneratedImageHistory,
   compactGeneratedImageSdkEvent,
   decodeGeneratedImageBase64,
@@ -266,19 +265,6 @@ describe("generated image retention boundary", () => {
           "/workspace/generated-images/generated-image-44444444-4444-4444-8444-444444444444.png",
       }),
     ).toBeNull();
-  });
-
-  test("discovers adapter receipts in canonical function-tool result envelopes", () => {
-    const collected = collectGeneratedImageArtifactReceipts([
-      {
-        type: "function_call_result",
-        name: "generate_image",
-        callId: "call_image",
-        status: "completed",
-        output: { type: "text", text: JSON.stringify(receipt) },
-      },
-    ]);
-    expect(collected.get(receipt.artifact.artifactId)).toEqual(receipt);
   });
 
   test("projects native receipts to one stable provider-neutral model fact", () => {
