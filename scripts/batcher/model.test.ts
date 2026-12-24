@@ -1007,6 +1007,71 @@ describe("decide", () => {
     expect(left[1]?.kind === "build" && left[1].members.map((p) => p.number)).toEqual([2]);
   });
 
+  test("a batch that lost a PR is built again at once, ahead of a waiting CI change", () => {
+    // As when a 28-PR batch lost one member and the other 27, two of them
+    // with priority, had to wait for a CI change tested alone.
+    const waiting = pull(9, { controlPlane: true, queuedAt: NOW - 60 * MINUTE });
+    const rest = [pull(2), pull(3, { priority: true }), pull(4)];
+    const running = () => batch([3, 1, 2, 4], { runs: [run({ status: "in_progress" })] });
+    const members = (action?: Action) =>
+      action?.kind === "build" ? action.members.map((p) => p.number) : action;
+    for (const [changed, reason] of [
+      [[], "#1 left the queue"],
+      [[pull(1, { headSha: sha(77), greenAt: null })], "#1 has a new head"],
+      [[pull(1, { parked: { reason: "x", noted: true } })], "#1 conflicts with main"],
+    ] as const) {
+      const actions = decide(observe([...changed, waiting, ...rest], [running()]));
+      expect(actions[0]).toMatchObject({ kind: "abandon", reason, changed: 1 });
+      expect(actions[1]).toMatchObject({ kind: "build", pending: [], restarted: true });
+      expect(actions[1]).not.toHaveProperty("aheadOfBisection");
+      expect(members(actions[1])).toEqual([3, 2, 4]);
+    }
+    // A priority PR queued meanwhile doesn't cancel that either; it is built on
+    // it as on any running batch.
+    const urgent = pull(5, { priority: true });
+    expect(members(decide(observe([waiting, urgent, ...rest], [running()]))[1])).toEqual([3, 2, 4]);
+  });
+
+  test("a batch restarted again lets a waiting CI change or priority PR go first", () => {
+    const members = (action?: Action) =>
+      action?.kind === "build" ? action.members.map((p) => p.number) : action;
+    const again = batch([1, 2, 3], { runs: [run({ status: "in_progress" })] });
+    again.manifest.restarted = true;
+    const ciChange = pull(9, { controlPlane: true });
+    // PR 1 left: the second time in a row, so the CI change has its turn.
+    const turn = decide(observe([pull(2), pull(3), ciChange], [again]));
+    expect(members(turn[1])).toEqual([9]);
+    expect(turn[1]).toMatchObject({ pending: [[2, 3]], aheadOfBisection: true });
+    expect(turn[1]).not.toHaveProperty("restarted");
+    expect(
+      members(
+        decide(observe([pull(2), pull(3), ciChange, pull(5, { priority: true })], [again]))[1],
+      ),
+    ).toEqual([5]);
+    // Then the rest goes next, as after any CI change ahead of waiting groups.
+    const alone = batch([9], { runs: [run()] }, [[2, 3]]);
+    alone.manifest.aheadOfBisection = true;
+    const back = decide(observe([pull(2), pull(3), ciChange], [alone]));
+    expect(back[0]).toMatchObject({ kind: "land" });
+    expect(members(back[1])).toEqual([2, 3]);
+    // With nothing waiting, the rest is built again at once every time.
+    expect(members(decide(observe([pull(2), pull(3)], [again]))[1])).toEqual([2, 3]);
+  });
+
+  test("a bisection that lost a PR still takes turns with a CI change", () => {
+    const ciChange = pull(9, { controlPlane: true });
+    const pulls = [pull(2), pull(3), pull(4), ciChange];
+    const half = batch([1, 2], { runs: [run({ status: "in_progress" })] }, [[3, 4]]);
+    const last = batch([1, 2], { runs: [run({ status: "in_progress" })] });
+    last.manifest.blame = ["Unit tests (shard 1/12)"];
+    for (const running of [half, last]) {
+      const actions = decide(observe(pulls, [running]));
+      expect(actions[0]).toMatchObject({ kind: "abandon", changed: 1 });
+      expect(actions[1]).toMatchObject({ kind: "build", aheadOfBisection: true });
+      expect(actions[1]?.kind === "build" && actions[1].members.map((p) => p.number)).toEqual([9]);
+    }
+  });
+
   test("a ready priority PR waits for the running batch, then goes next, filled", () => {
     const running = batch([1], {
       runs: [run({ status: "in_progress", conclusion: null })],
@@ -1248,6 +1313,11 @@ describe("manifest and titles", () => {
     expect(parseManifest(renderManifest(ahead))).toEqual(ahead);
     expect(
       parseManifest(renderManifest({ ...manifest, aheadOfBisection: false as unknown as true })),
+    ).toBeNull();
+    const restarted = { ...manifest, restarted: true as const };
+    expect(parseManifest(renderManifest(restarted))).toEqual(restarted);
+    expect(
+      parseManifest(renderManifest({ ...manifest, restarted: false as unknown as true })),
     ).toBeNull();
     expect(parseManifest("Batch-Manifest: {")).toBeNull();
     expect(parseManifest("no trailer")).toBeNull();
