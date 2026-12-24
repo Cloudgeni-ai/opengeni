@@ -445,7 +445,8 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
  * Tests that read the source tree itself: a folder's file list, a digest of a
  * file, a pattern no file may contain. No import leads from a new, moved or
  * edited file to them, so the graph can't select them. Each takes at most a
- * few seconds. Pinned like the inventory tests.
+ * few seconds, except the session event writer audit (about 15). Pinned like
+ * the inventory tests.
  */
 export const PR_SOURCE_TREE_TESTS: readonly { test: string; areas: readonly string[] }[] = [
   ...sourceTreeTests(
@@ -529,7 +530,8 @@ export const PR_SOURCE_TREE_TESTS: readonly { test: string; areas: readonly stri
     ["apps/web/src/", "packages/react/src/", "packages/react/styles/", "packages/react/demo/"],
     ["test/realtime-public-ownership.test.ts"],
   ),
-  // It scans every package, app and script, but only these hold event writers.
+  // It scans every package, app and script; these hold nearly all it lists.
+  // The one other, scripts/dev-seed-design-preview.ts, already selects it.
   ...sourceTreeTests(
     ["packages/db/src/", "scripts/operator/"],
     ["packages/db/test/session-event-writer-audit.test.ts"],
