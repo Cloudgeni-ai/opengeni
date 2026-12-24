@@ -76,6 +76,8 @@ export class SpreadsheetXlsxCodec {
       leftOutOfWorkbook(excelWorkbook, {
         comments: preflight.comments.length > 0,
         shapes: preflight.shapes,
+        namedRanges: preflight.namedRanges,
+        printNames: preflight.printNames,
         features: preflight.opaqueContent.features,
         defaultFont: defaultExcelFont(excelWorkbook),
       }),

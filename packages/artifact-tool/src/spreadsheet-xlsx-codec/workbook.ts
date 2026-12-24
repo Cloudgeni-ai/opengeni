@@ -193,14 +193,13 @@ function cellValueReader(limits: ImportedTextLimits): (value: ExcelJS.CellValue)
   };
 }
 
-type SparseExcelRow = {
-  number: number;
-  height?: number;
+type SparseExcelRow = Pick<ExcelJS.Row, "number" | "height" | "hidden" | "outlineLevel"> & {
+  style?: Partial<ExcelJS.Style>;
   _cells: Array<ExcelJS.Cell | undefined>;
 };
 
 /** ExcelJS's own storage: arrays by row and column number, with holes for what is absent. */
-type SparseExcelSheet = {
+export type SparseExcelSheet = {
   _rows: Array<SparseExcelRow | undefined>;
   _merges: Record<string, { range: string }>;
 };
@@ -209,7 +208,7 @@ type SparseExcelSheet = {
  * The filled entries of a sparse array, in order. ExcelJS's own iteration and `model` visit
  * every index up to the last row or column, however few of them a sheet uses.
  */
-function presentEntries<T>(entries: ReadonlyArray<T | undefined>): T[] {
+export function presentEntries<T>(entries: ReadonlyArray<T | undefined>): T[] {
   const present: T[] = [];
   for (const [index, entry] of Object.entries(entries)) {
     // Leaves out a row without a number, as ExcelJS's own iteration does.

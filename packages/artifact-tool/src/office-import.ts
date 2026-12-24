@@ -60,7 +60,7 @@ export type PreparedArtifactOfficeImport = Readonly<{
         kernelVersion: string;
         nativeRevision: number;
       }>;
-  /** Kinds of content the source holds and the snapshot does not. Absent when there are none. */
+  /** Known kinds of content the source holds and the snapshot does not; it can hold others. */
   leftOut?: readonly OfficeLeftOutContent[];
 }>;
 

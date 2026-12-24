@@ -415,6 +415,24 @@ describe("XLSX codec", () => {
     expect(await leftOut(() => {})).toEqual([]);
     expect(await leftOut(() => {}, otherDefaultFont)).toEqual([]);
     expect(await leftOut(picture, textBox)).toEqual(["pictures", "shapes"]);
+    expect(
+      await leftOut(
+        () => {},
+        (bytes) =>
+          editXlsx(bytes, {
+            "xl/worksheets/sheet1.xml": (xml) =>
+              xml.replace(
+                "</sheetData>",
+                '</sheetData><hyperlinks><hyperlink ref="A1" location="S!B1"/></hyperlinks>',
+              ),
+          }),
+      ),
+    ).toEqual(["links"]);
+    const yellow: ExcelJS.Fill = {
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: "FFFFFF00" },
+    };
     const cases: ReadonlyArray<readonly [string, (sheet: Sheet, book: ExcelJS.Workbook) => void]> =
       [
         [
@@ -426,18 +444,24 @@ describe("XLSX codec", () => {
         ["pictures", picture],
         ["formatting", (sheet) => (sheet.getCell("A1").font = { bold: true })],
         ["formatting", (sheet) => (sheet.getCell("B1").numFmt = "0.00%")],
-        [
-          "formatting",
-          (sheet) =>
-            (sheet.getCell("B1").fill = {
-              type: "pattern",
-              pattern: "solid",
-              fgColor: { argb: "FFFFFF00" },
-            }),
-        ],
+        ["formatting", (sheet) => (sheet.getCell("B1").fill = yellow)],
         ["formatting", (sheet) => (sheet.getCell("B1").border = { top: { style: "thin" } })],
         ["formatting", (sheet) => (sheet.getCell("A1").alignment = { horizontal: "center" })],
+        ["formatting", (sheet) => (sheet.getCell("B9").fill = yellow)],
+        ["formatting", (sheet) => Object.assign(sheet.getRow(9), { height: 15, fill: yellow })],
+        ["formatting", (sheet) => (sheet.getColumn(9).fill = yellow)],
+        ["formatting", (sheet) => (sheet.properties.tabColor = { argb: "FFFF0000" })],
+        ["formatting", (sheet) => (sheet.views = [{ state: "normal", showGridLines: false }])],
         ["merged_cells", (sheet) => sheet.mergeCells("A3:B3")],
+        ["filters", (sheet) => (sheet.autoFilter = "A1:C1")],
+        ["protection", (sheet) => void sheet.protect("", {})],
+        ["page_setup", (sheet) => (sheet.headerFooter.oddFooter = "Page &P")],
+        ["page_setup", (sheet) => (sheet.pageSetup.orientation = "landscape")],
+        ["page_setup", (sheet) => (sheet.pageSetup.printArea = "A1:B2")],
+        ["page_setup", (sheet) => sheet.getRow(1).addPageBreak()],
+        ["named_ranges", (_sheet, workbook) => workbook.definedNames.add("S!$A$1", "Total")],
+        ["groups", (sheet) => (sheet.getRow(1).outlineLevel = 1)],
+        ["groups", (sheet) => (sheet.getColumn(2).outlineLevel = 1)],
         ["frozen_panes", (sheet) => (sheet.views = [{ state: "frozen", ySplit: 1 }])],
         [
           "input_rules",

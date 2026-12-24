@@ -45,6 +45,9 @@ export async function preflightXlsx(
   relationships: readonly InspectedRelationship[];
   /** Whether a sheet draws shapes, text boxes or connectors. */
   shapes: boolean;
+  /** Whether the workbook names ranges, and whether it sets what to print. */
+  namedRanges: boolean;
+  printNames: boolean;
 }> {
   if (bytes.byteLength > limits.compressedBytes) {
     throw securityError(
@@ -94,6 +97,8 @@ export async function preflightXlsx(
   const opaqueFeatures = new Set<string>();
   const mediaTypes = new Map<string, string>();
   let shapes = false;
+  let namedRanges = false;
+  let printNames = false;
   for (const entry of entries) {
     if (entry.directory) {
       await verifyBoundedZipEntry(bytes, entry, 0, xlsxZipFailure);
@@ -205,6 +210,8 @@ export async function preflightXlsx(
     const xml = decodeXml(xmlBytes, entry.name);
     shapes ||= DRAWING_PART.test(entry.name) && DRAWN_SHAPE.test(xml);
     const counts = inspectXml(xml, entry.name, limits, entryNames);
+    namedRanges ||= counts.namedRanges;
+    printNames ||= counts.printNames;
     xmlAttributes += counts.attributes;
     xmlElements += counts.elements;
     xmlTextCharacters += counts.textCharacters;
@@ -367,6 +374,8 @@ export async function preflightXlsx(
     comments: importedComments,
     relationships: allRelationships,
     shapes,
+    namedRanges,
+    printNames,
   };
 }
 

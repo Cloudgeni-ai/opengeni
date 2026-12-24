@@ -1,4 +1,4 @@
-/** Kinds of content an Office file can hold that its editable copy does not. */
+/** Known kinds of content an Office file can hold that its editable copy does not. */
 export const OFFICE_LEFT_OUT_CONTENT = [
   "tables",
   "comments",
@@ -9,6 +9,12 @@ export const OFFICE_LEFT_OUT_CONTENT = [
   "merged_cells",
   "frozen_panes",
   "input_rules",
+  "filters",
+  "protection",
+  "page_setup",
+  "named_ranges",
+  "groups",
+  "links",
   "hidden_items",
   "formulas",
   "typography",
@@ -28,7 +34,7 @@ export function recordLeftOut(artifact: object, content: ReadonlySet<OfficeLeftO
     );
 }
 
-/** What the import of this artifact left out, in a fixed order; empty when nothing was. */
+/** The known kinds of content the import of this artifact left out, in a fixed order. */
 export function leftOutOnImport(artifact: object): readonly OfficeLeftOutContent[] {
   return LEFT_OUT.get(artifact) ?? [];
 }

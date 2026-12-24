@@ -57,6 +57,8 @@ export function inspectXml(
     cellStyles: 0,
     styleRecords: 0,
     workbookSheets: [],
+    namedRanges: false,
+    printNames: false,
     comments: [],
     relationships: [],
     contentTypes: [],
@@ -166,6 +168,11 @@ export function inspectXml(
         );
       }
       result.workbookSheets.push({ name, relationshipId });
+    }
+    if (/^xl\/workbook\.xml$/i.test(entryName) && localName === "definedName") {
+      const name = attributes.get("name") ?? "";
+      if (/^_xlnm\.Print_/i.test(name)) result.printNames = true;
+      else if (!/^_xlnm\./i.test(name)) result.namedRanges = true;
     }
     if (/^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i.test(entryName) && localName === "comment") {
       if (activeComment) {
