@@ -19,6 +19,7 @@ export type ImportBudget = {
   blocks: number;
   textCharacters: number;
   nextBlockId: number;
+  hasTabCharacter: boolean;
 };
 
 export type ParseContext = {

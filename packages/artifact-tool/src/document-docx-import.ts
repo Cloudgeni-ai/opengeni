@@ -45,12 +45,12 @@ import {
   validatePartNames,
   validateRelationshipCoverage,
   validateRelationships,
-  validateSettings,
 } from "./document-docx-import/package";
 import {
   resolveSectionStoryInheritance,
   validateProjectedStories,
 } from "./document-docx-import/sections";
+import { type ImportedSettings, validateSettings } from "./document-docx-import/settings";
 import { parseStyles } from "./document-docx-import/styles";
 import { compareStrings } from "./document-docx-import/values";
 import {
@@ -116,6 +116,7 @@ export async function importDocx(
     blocks: 0,
     textCharacters: 0,
     nextBlockId: 1,
+    hasTabCharacter: false,
   };
   const parsedParts = new Set<string>();
   const readXml = async (partName: string): Promise<XmlElement> => {
@@ -168,9 +169,9 @@ export async function importDocx(
     validateEmptyNotePart(await readXml("word/footnotes.xml"), "footnote", "word/footnotes.xml");
   if (partNames.has("word/endnotes.xml"))
     validateEmptyNotePart(await readXml("word/endnotes.xml"), "endnote", "word/endnotes.xml");
-  const settings = partNames.has("word/settings.xml")
+  const settings: ImportedSettings = partNames.has("word/settings.xml")
     ? validateSettings(await readXml("word/settings.xml"))
-    : { evenAndOddHeaders: false, trackRevisions: false };
+    : { evenAndOddHeaders: false, trackRevisions: false, unrepresentedTabStop: false };
   let totalRelationships = 0;
   const readRelationships = async (partName: string): Promise<Relationship[]> => {
     const parsed = parseRelationships(
@@ -294,6 +295,13 @@ export async function importDocx(
       "invalid_package",
       "commentsExtended.xml exists without comments.xml",
       "word/commentsExtended.xml",
+    );
+  }
+  if (settings.unrepresentedTabStop && budget.hasTabCharacter) {
+    throw new DocxImportError(
+      "unsupported_feature",
+      "Text with tabs and a custom default tab stop is not represented",
+      "word/settings.xml",
     );
   }
   validateCommentReferences(main.blocks, headers, footers, comments);

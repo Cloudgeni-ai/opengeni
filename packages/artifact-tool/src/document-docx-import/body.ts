@@ -120,6 +120,7 @@ function parseParagraph(element: XmlElement, context: ParseContext): ImportedPar
     if (run.kind === "run") {
       textOffset += run.text.length;
       consumeText(context.budget, run.text.length);
+      if (run.text.includes("\t")) context.budget.hasTabCharacter = true;
     }
   };
   const parseChildren = (parent: XmlElement, change?: ChangeMetadata): void => {
