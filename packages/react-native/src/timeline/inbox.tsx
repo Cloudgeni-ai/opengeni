@@ -7,7 +7,12 @@ import {
   parseNotificationText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
-import { accessNeededWording, approvalAccessMissing } from "@opengeni/react/approval-review-model";
+import {
+  accessNeededWording,
+  approvalAccessMissing,
+  settleToolReviewDraft,
+  toolReviewDraftEdits,
+} from "@opengeni/react/approval-review-model";
 import type { InboxEntry } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -478,6 +483,14 @@ export function NativeInboxList({
 
   const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
+      // The row shows the agent's email. A version the person changed is read and sent in its chat.
+      if (decision === "approve") {
+        const version = toolReviewDraftEdits(item.sourceKey);
+        if (!version.ok || version.edits) {
+          open(item);
+          return;
+        }
+      }
       // Its account lacks the access: approving would use the decision up on a
       // call that is sure to fail. The chat can ask the provider first.
       const { getToolActionReview } = client;
@@ -505,6 +518,7 @@ export function NativeInboxList({
           ? { elicitationRound: item.serverQuestion.round }
           : {}),
       });
+      settleToolReviewDraft(item.sourceKey);
       leave(item);
       onNotice?.(
         decision === "reject"

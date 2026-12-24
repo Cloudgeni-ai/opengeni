@@ -5,7 +5,6 @@ import {
 import {
   type ApprovalAccessNeeded,
   type ApprovalReviewOutcome,
-  REVIEW_CLAMP_LINES,
   accessAlreadyAllowed,
   accessNeededWording,
   approvalAnswerLabels,
@@ -14,31 +13,34 @@ import {
   approveAllOffered,
   bulkApprovalDecisions,
   pendingApprovalReview,
-  reviewConsequenceIcon,
-  reviewFacts,
-  reviewFieldLines,
+  settleEditConflict,
+  settleToolReviewDraft,
+  showToolReviewProblem,
+  toolReviewDraftEdits,
+  type ToolReviewEdit,
   unchangedApproval,
+  useToolReviewEdit,
 } from "@opengeni/react/approval-review-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { PendingApproval } from "@opengeni/react/session";
-import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Text, type TextStyle, View } from "react-native";
+import { OpenGeniApiError, type ToolActionReview, type ToolReviewEdits } from "@opengeni/sdk";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, Text, View } from "react-native";
 import { useApprovalReviews } from "./approval-reviews";
 import {
-  ClampedText,
   DecisionActions,
   DecisionButton,
   DecisionCard,
   DecisionLink,
   DecisionMeta,
 } from "./decision-card";
+import { FramedDecision, useDecisionFrame } from "./decision-frame";
 import { type ApprovalStripProps, defaultApprovalStripMessages } from "./decisions/messages";
+import { NativeReviewContent } from "./decisions/review-content";
 import {
-  CONSEQUENCE_ICONS,
   FoldButton,
   FoldedDecisionBar,
   ReviewBody,
-  SAMPLE_ICONS,
   SHRINK,
   StackAction,
   StackEdges,
@@ -48,8 +50,7 @@ import {
   useApprovalStripCollapse,
   useFoldDrag,
 } from "./decisions/strip-parts";
-import { Icon } from "./icon";
-import { LabelText } from "./label-text";
+import { UnsentToolReviewNotices } from "./decisions/unsent-reviews";
 import {
   type McpQuestionDraft,
   McpQuestionFields,
@@ -78,6 +79,21 @@ export { useApprovalStripCollapse } from "./decisions/strip-parts";
 const keyOf = (approval: PendingApproval) =>
   approval.elicitation ? `${approval.id}:${JSON.stringify(approval.elicitation)}` : approval.id;
 
+/** The person's version of the action the card shows; its own component, so the hook always runs. */
+function WithReviewEdit({
+  review,
+  enabled,
+  waiting,
+  children,
+}: {
+  review: ToolActionReview;
+  enabled: boolean;
+  waiting: readonly string[];
+  children: (edit: ToolReviewEdit | null) => ReactNode;
+}) {
+  return children(useToolReviewEdit(review, { enabled, waiting }));
+}
+
 /** Access to ask an account's provider for before approving, and who asks. */
 type AccessFirst = { needed: ApprovalAccessNeeded; consent: string };
 
@@ -91,9 +107,25 @@ type AccessFirst = { needed: ApprovalAccessNeeded; consent: string };
  * call its MCP server paused to ask something shows that question and its
  * form instead.
  */
-export function ApprovalStrip({
+export function ApprovalStrip({ unsentEditsScope, onCopy, ...props }: ApprovalStripProps) {
+  const ownScope = useId();
+  const scope = unsentEditsScope ?? ownScope;
+  // In a frame what became of their own version is told above the card.
+  const framed = useDecisionFrame() !== null;
+  const waiting = useMemo(() => props.approvals.map((approval) => approval.id), [props.approvals]);
+  return (
+    <>
+      {framed ? null : <UnsentToolReviewNotices scope={scope} waiting={waiting} onCopy={onCopy} />}
+      {props.approvals.length > 0 ? <WaitingApprovals {...props} scope={scope} /> : null}
+    </>
+  );
+}
+
+function WaitingApprovals({
+  scope,
   approvals,
   onDecide,
+  onApproveEdited,
   onAllowAccess,
   messages: overrides,
   loadReview,
@@ -101,7 +133,7 @@ export function ApprovalStrip({
   collapsed: collapsedProp,
   onCollapsedChange,
   allowApproveAll = true,
-}: ApprovalStripProps) {
+}: Omit<ApprovalStripProps, "unsentEditsScope" | "onCopy"> & { scope: string }) {
   const t = useOpenGeniText();
   const messages = { ...defaultApprovalStripMessages(t), ...overrides };
   const theme = useNativeTimelineTheme();
@@ -119,7 +151,10 @@ export function ApprovalStrip({
   // review, so only the answer buttons are pinned and they always fit above
   // the composer, however small the screen. At ordinary sizes the title
   // stays pinned above the review as before.
-  const headerScrolls = useTextLayoutKey() === "accessibility";
+  const largeText = useTextLayoutKey() === "accessibility";
+  // In a frame everything but the buttons scrolls, at every size.
+  const framed = useDecisionFrame() !== null;
+  const headerScrolls = largeText || framed;
   const [pending, setPending] = useState<Record<string, "approve" | "reject">>({});
   const [settled, setSettled] = useState<Record<string, "approve" | "reject">>({});
   const [details, setDetails] = useState<Record<string, boolean>>({});
@@ -136,7 +171,7 @@ export function ApprovalStrip({
         decision: "approve" | "reject";
         /** The access was not allowed: nothing was sent, and `message` says so itself. */
         access?: boolean | undefined;
-        retry: () => void;
+        retry: (() => void) | null;
       }
     >
   >({});
@@ -183,13 +218,20 @@ export function ApprovalStrip({
     if (waiting && !approvals.some((approval) => keyOf(approval) === waiting.key))
       waiting.controller.abort();
   }, [approvals]);
-  if (approvals.length === 0) return null;
+  // The person's own version of an email goes with every way to approve it.
+  const versionToSend = (id: string, decision: "approve" | "reject") => {
+    if (decision === "reject" || !onApproveEdited) return { ok: true as const, edits: null };
+    const version = toolReviewDraftEdits(id);
+    if (!version.ok) showToolReviewProblem(id, version.problem);
+    return version;
+  };
   const decide = async (
     id: string,
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
     key = id,
     access?: AccessFirst & { approval: PendingApproval },
+    edits?: ToolReviewEdits,
   ): Promise<boolean> => {
     // Declining while the provider's page is open ends that wait.
     if (decision === "reject" && consentRef.current?.key === key) {
@@ -243,11 +285,31 @@ export function ApprovalStrip({
         };
         setAllowedCount((count) => count + 1);
       }
-      await (answer ? onDecide(id, decision, answer) : onDecide(id, decision));
+      await (edits
+        ? onApproveEdited!(id, edits)
+        : answer
+          ? onDecide(id, decision, answer)
+          : onDecide(id, decision));
+      settleToolReviewDraft(id);
       if (mounted.current) setSettled((current) => ({ ...current, [key]: decision }));
       return true;
     } catch (error) {
-      if (!mounted.current || consentSignal?.aborted) return false;
+      if (consentSignal?.aborted) return false;
+      // The person's version met a decision or a change made first.
+      const conflict = Boolean(edits) && error instanceof OpenGeniApiError && error.status === 409;
+      if (conflict && loadReview) {
+        const read = latest.current.find((approval) => approval.id === id);
+        const told = await settleEditConflict({
+          id,
+          scope,
+          cause: error,
+          loadReview: async () => (read ? await loadReview(read) : null),
+        });
+        // Told on its own; the card waits for its removal.
+        if (told) return true;
+        if (mounted.current) reviews.retry(id);
+      }
+      if (!mounted.current) return false;
       const message = error instanceof Error && error.message ? error.message : String(error);
       setFailures((current) => ({
         ...current,
@@ -255,7 +317,16 @@ export function ApprovalStrip({
           message,
           decision,
           access: asking,
-          retry: () => void decide(id, decision, answer, key, access),
+          // An edit made to what the action was is never sent again as it is;
+          // the card offers it for the new version.
+          retry: conflict
+            ? null
+            : () => {
+                // What the card shows now: the text may have been changed since.
+                const version = versionToSend(id, decision);
+                if (version.ok)
+                  void decide(id, decision, answer, key, access, version.edits ?? undefined);
+              },
         },
       }));
       return false;
@@ -306,7 +377,18 @@ export function ApprovalStrip({
       if (!current) continue;
       setBulk({ decision, index, length: snapshot.length });
       // Each action is its own decision through the host's ordinary path.
-      if (!(await decide(current.id, decision, undefined, keyOf(current)))) failed.push(current.id);
+      const version = versionToSend(current.id, decision);
+      const sent =
+        version.ok &&
+        (await decide(
+          current.id,
+          decision,
+          undefined,
+          keyOf(current),
+          undefined,
+          version.edits ?? undefined,
+        ));
+      if (!sent) failed.push(current.id);
     }
     bulkRef.current = false;
     if (!mounted.current) return;
@@ -322,7 +404,7 @@ export function ApprovalStrip({
   const body = {
     ...fontStyle(theme),
     fontSize: theme.size.base,
-    lineHeight: 20,
+    lineHeight: framed ? 22 : 20,
   };
   // A decided card leaves at once, before the host drops it from the list:
   // the next undecided action takes its place (the one after it, otherwise
@@ -368,7 +450,7 @@ export function ApprovalStrip({
   // The composer bounds the strip by the space under the chat header,
   // keyboard included (see `SessionComposer`), rather than a share of the
   // window: a card is as tall as its review until it would not fit.
-  if (collapsed) {
+  if (collapsed && !framed) {
     return (
       <FoldedDecisionBar
         icon={approval.elicitation ? "message-circle-question" : "shield-check"}
@@ -389,10 +471,10 @@ export function ApprovalStrip({
     review.accessNeeded && !accessAllowed(review.accessNeeded)
       ? { needed: review.accessNeeded, ...accessNeededWording(t, review.accessNeeded) }
       : undefined;
-  const busy = Boolean(pending[key]) || Boolean(settled[key]) || bulk !== null;
-  const facts = reviewFacts(review);
-  const consequence = review.consequence?.trim() || undefined;
-  const consequenceIcon = reviewConsequenceIcon(review);
+  // A frame shows a decision on its way itself; the provider's page it does not.
+  const busy = framed
+    ? asking !== null
+    : Boolean(pending[key]) || Boolean(settled[key]) || bulk !== null;
   // A loaded review that offers a decision says whether Approve is offered
   // (only an account's owner may approve some actions). One read between
   // states offers none: the approval's own facts decide. A request without
@@ -432,15 +514,19 @@ export function ApprovalStrip({
           };
         })()
       : null;
-  const send = () => {
-    if (!answering)
+  const send = (edit: ToolReviewEdit | null) => {
+    if (!answering) {
+      const version = edit?.resolve() ?? { ok: true as const, edits: null };
+      if (!version.ok) return;
       return void decide(
         approval.id,
         "approve",
         undefined,
         key,
         access ? { needed: access.needed, consent: access.consent, approval } : undefined,
+        version.edits ?? undefined,
       );
+    }
     const resolved = mcpQuestionAnswer(answering.elicitation, answering.draft);
     if (!resolved.ok) return answering.update(answering.draft, resolved.problem);
     answering.update(answering.draft);
@@ -451,15 +537,6 @@ export function ApprovalStrip({
       key,
     );
   };
-  const clamp = (text: string, style: TextStyle, lines = REVIEW_CLAMP_LINES) => (
-    <ClampedText
-      text={text}
-      lines={lines}
-      style={style}
-      showAll={t("toolActionReview.showAll")}
-      showLess={t("toolActionReview.showLess")}
-    />
-  );
   const header = (
     <View
       // A drag inside the scrolling review scrolls it; only a pinned
@@ -468,7 +545,9 @@ export function ApprovalStrip({
       style={{ gap: 4 }}
     >
       {/* The quiet status line, with the stack's pager and the fold at its end. */}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 30 }}>
+      <View
+        style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: framed ? 0 : 30 }}
+      >
         <View style={{ flex: 1, minWidth: 0 }}>
           <DecisionMeta
             waiting
@@ -490,7 +569,7 @@ export function ApprovalStrip({
             onSelect={(index) => setSelectedId(approvals[index]!.id)}
           />
         ) : null}
-        <FoldButton onFold={fold} />
+        {framed ? null : <FoldButton onFold={fold} />}
       </View>
       {/* Grows like a heading, and a word too wide for the line makes it
           grow less instead of splitting. */}
@@ -499,8 +578,9 @@ export function ApprovalStrip({
         maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
         style={{
           ...fontStyle(theme, 600),
-          fontSize: theme.size.md,
-          lineHeight: 22,
+          fontSize: framed ? 20 : theme.size.md,
+          lineHeight: framed ? 26 : 22,
+          ...(framed ? { letterSpacing: -0.24 } : {}),
           color: c.fg,
         }}
       >
@@ -558,361 +638,278 @@ export function ApprovalStrip({
       ) : null}
     </View>
   ) : null;
-  const card = (
-    // A press runs whatever its button does when the finger lifts. Drawing a new
-    // card for a new request (another question or other arguments on the same
-    // call) ends a press that began on the old one.
-    <DecisionCard
-      key={JSON.stringify([approval.id, approval.name, approval.arguments, approval.elicitation])}
-      accessibilityLabel={review.title}
-      style={SHRINK}
-    >
-      <View style={{ padding: 16, paddingTop: 12, gap: 12, ...SHRINK }}>
-        {headerScrolls ? null : header}
-        {/* The title and the buttons stay pinned; a long review scrolls
-            between them so the buttons are never pushed off screen. At
-            accessibility sizes the title scrolls too. */}
-        <ReviewBody>
-          {headerScrolls ? header : null}
-          {answering ? (
-            <>
-              <McpQuestionFields
-                elicitation={answering.elicitation}
-                draft={answering.draft}
-                disabled={busy}
-                onChange={(requestId, name, value) =>
-                  answering.update({
-                    ...answering.draft,
-                    [requestId]: { ...answering.draft[requestId], [name]: value },
-                  })
-                }
-              />
-              {answering.problem ? (
-                <Text accessibilityRole="alert" style={{ ...small, color: c["status-failed"] }}>
-                  {answering.problem}
-                </Text>
-              ) : null}
-            </>
-          ) : null}
-          {read.status === "failed" ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
-              <Text accessibilityRole="alert" style={{ ...small, color: c["fg-muted"] }}>
-                {t("native.timeline.decisions.summaryUnavailable")}{" "}
-              </Text>
-              <DecisionLink
-                label={t("approvalSurface.tryAgain")}
-                onPress={() => reviews.retry(approval.id)}
-              />
-            </View>
-          ) : null}
-          {canApprove && review.approvedBy === "you" && !answering ? (
-            <Text style={{ ...body, color: c.fg }}>{t("toolActionReview.onlyYouCanApprove")}</Text>
-          ) : null}
-          {facts.samples.length > 0 && !answering ? (
-            <View style={{ gap: 6 }}>
-              {/* The named records sit together in one quiet box, one row
-                  each, each led by a small icon tile. */}
-              <View
-                accessibilityLabel={t("toolActionReview.includes")}
-                testID="og-review-samples"
-                style={{
-                  overflow: "hidden",
-                  borderRadius: theme.radius.md,
-                  backgroundColor: withAlpha(c.fg, 0.035),
-                }}
-              >
-                {facts.samples.map((sample, index) => (
-                  <View
-                    key={sample.id}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 12,
-                      paddingHorizontal: 12,
-                      paddingVertical: 10,
-                      borderTopWidth: index === 0 ? 0 : 1,
-                      borderTopColor: c.border,
-                    }}
-                  >
-                    <View
-                      accessibilityElementsHidden
-                      importantForAccessibility="no-hide-descendants"
-                      style={{
-                        minWidth: 36,
-                        minHeight: 36,
-                        padding: 9,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderRadius: theme.radius.sm,
-                        borderWidth: 1,
-                        borderColor: c.border,
-                        backgroundColor: c["surface-1"],
-                      }}
-                    >
-                      <Icon
-                        scaleWithText
-                        name={SAMPLE_ICONS[facts.sampleIcon]}
-                        size={16}
-                        color={c["fg-muted"]}
-                      />
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <LabelText style={{ ...fontStyle(theme, 500), ...body, color: c.fg }}>
-                        {sample.title}
-                      </LabelText>
-                      {sample.subtitle ? (
-                        <LabelText style={{ ...small, color: c["fg-muted"] }}>
-                          {sample.subtitle}
-                        </LabelText>
-                      ) : null}
-                    </View>
-                  </View>
-                ))}
-              </View>
-              {facts.moreSamples > 0 ? (
-                <Text style={{ ...small, color: c["fg-muted"] }}>
-                  {t("toolActionReview.and")} {facts.moreSamples.toLocaleString(t.locale)}{" "}
-                  {t("toolActionReview.more")}
-                </Text>
-              ) : null}
-            </View>
-          ) : null}
-          {consequence && !answering ? (
-            <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-              <View style={{ paddingTop: 2 }}>
-                <Icon
-                  scaleWithText
-                  name={CONSEQUENCE_ICONS[consequenceIcon]}
-                  size={16}
-                  color={consequenceIcon === "note" ? c["fg-subtle"] : c["status-waiting"]}
-                />
-              </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                {clamp(consequence, { ...body, color: c.fg })}
-              </View>
-            </View>
-          ) : null}
-          {facts.effects.length > 0 && !answering ? (
-            <View accessibilityLabel={t("toolActionReview.alsoChanges")} style={{ gap: 2 }}>
-              {facts.effects.map((effect) => (
-                <Text key={effect} style={{ ...body, color: c.fg }}>
-                  {"\u2022 "}
-                  {effect}
-                </Text>
-              ))}
-            </View>
-          ) : null}
-          {facts.shown.length > 0 && !answering ? (
-            <View style={{ gap: 12 }}>
-              {facts.shown.map((field) => (
-                <View key={field.path} style={{ gap: 1 }}>
-                  <Text style={{ ...small, color: c["fg-muted"] }}>{field.label}</Text>
-                  {/* A long value shows its first lines, the rest one tap away. */}
-                  {field.protected ? (
-                    <Text style={{ ...body, color: c["fg-muted"] }}>
-                      {t("toolActionReview.hidden")}
-                    </Text>
-                  ) : (
-                    clamp(field.preview, { ...body, color: c.fg }, reviewFieldLines(field))
-                  )}
-                </View>
-              ))}
-              {facts.hiddenFields > 0 ? (
-                <Text style={{ ...small, color: c["fg-muted"] }}>
-                  {facts.hiddenFields === 1
-                    ? t("toolActionReview.n1MoreValue")
-                    : t("toolActionReview.hiddenfieldsMoreValues", {
-                        hiddenFields: facts.hiddenFields,
-                      })}
-                </Text>
-              ) : null}
-            </View>
-          ) : null}
-          {/* Why only Decline is offered, from what the review states, as on
-              the web. Offering just Decline says nothing about the action's
-              age. `approvedBy` names the account owner; a host's own plain
-              reason (no `reasonCode`) stands alone. A coded policy reason
-              says why the action asks first, not why it can't be approved,
-              so it gets the neutral line, as does a review with no reason. */}
-          {!canApprove && !answering ? (
-            <Text style={{ ...body, color: c.fg }}>
-              {review.approvedBy === "account_owner"
-                ? review.accountOwnerLabel
-                  ? t("toolActionReview.onlyNameCanApprove", {
-                      name: review.accountOwnerLabel,
-                    })
-                  : t("toolActionReview.onlyTheAccountOwnerCanApprove")
-                : (!review.reasonCode && review.reason.trim()) || t("toolActionReview.declineOnly")}
-            </Text>
-          ) : null}
-          {/* An update's details lead with what it changes, as on the web;
-              the values sent stay one tap away. */}
-          {showDetails && changes.length > 0 ? (
-            <View style={{ gap: 12 }}>
-              {review.status === "pending" && review.changedSinceRequested ? (
-                <View accessibilityRole="alert" style={{ gap: 2 }}>
-                  <Text style={{ ...body, ...fontStyle(theme, 500), color: c.fg }}>
-                    {t("toolActionReview.changedSinceRequested")}
-                  </Text>
-                  <Text style={{ ...small, color: c["fg-muted"] }}>
-                    {t("toolActionReview.changedSinceRequestedDetail")}
-                  </Text>
-                </View>
-              ) : null}
-              <NativeReviewChanges changes={changes} />
-              {otherFields.length > 0 ? (
-                <Text style={{ ...small, color: c["fg-muted"] }}>
-                  {t("toolActionReview.alsoSets", { fields: otherFields.join(", ") })}
-                </Text>
-              ) : null}
-              <View style={{ flexDirection: "row" }}>
-                <DecisionLink
-                  label={
-                    showSent
-                      ? t("toolActionReview.hideSentValues")
-                      : t("toolActionReview.showSentValues")
-                  }
-                  onPress={() => setSentToggled((all) => ({ ...all, [approval.id]: !showSent }))}
-                />
-              </View>
-            </View>
-          ) : null}
-          {showDetails && showSent ? (
-            <View
-              style={{
-                padding: 12,
-                borderRadius: theme.radius.md,
-                borderWidth: 1,
-                borderColor: c.border,
-                backgroundColor: withAlpha(c.fg, 0.035),
-              }}
-            >
-              <Text
-                selectable
-                style={{
-                  ...fontStyle(theme, 400, "mono"),
-                  fontSize: theme.size.sm,
-                  lineHeight: 20,
-                  color: c["fg-muted"],
-                }}
-              >
-                {payload}
-              </Text>
-            </View>
-          ) : null}
-        </ReviewBody>
-        {access && canApprove && !failure ? (
-          // Said before the press: approving opens the provider's own page.
-          <Text style={{ ...small, color: c["fg-muted"] }}>
-            {onAllowAccess ? access.line : access.missingLine}
-          </Text>
-        ) : null}
-        {failure ? (
-          // Pinned above the buttons, so it is seen with them.
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
+  const content = (edit: ToolReviewEdit | null) => (
+    <>
+      {headerScrolls ? header : null}
+      {answering ? (
+        <>
+          <McpQuestionFields
+            elicitation={answering.elicitation}
+            draft={answering.draft}
+            disabled={busy}
+            onChange={(requestId, name, value) =>
+              answering.update({
+                ...answering.draft,
+                [requestId]: { ...answering.draft[requestId], [name]: value },
+              })
+            }
+          />
+          {answering.problem ? (
             <Text accessibilityRole="alert" style={{ ...small, color: c["status-failed"] }}>
-              {failure.access
-                ? failure.message
-                : t(
-                    failure.decision === "approve"
-                      ? "approvalSurface.couldntSendApproval"
-                      : "approvalSurface.couldntSendDecline",
-                    { error: failure.message },
-                  )}{" "}
+              {answering.problem}
             </Text>
+          ) : null}
+        </>
+      ) : null}
+      {read.status === "failed" ? (
+        <View
+          style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 4 }}
+        >
+          <Text accessibilityRole="alert" style={{ ...small, color: c["fg-muted"] }}>
+            {t("native.timeline.decisions.summaryUnavailable")}{" "}
+          </Text>
+          <DecisionLink
+            label={t("approvalSurface.tryAgain")}
+            onPress={() => reviews.retry(approval.id)}
+          />
+        </View>
+      ) : null}
+      {answering ? null : (
+        <NativeReviewContent review={review} edit={edit} busy={busy} canApprove={canApprove} />
+      )}
+      {/* An update's details lead with what it changes, as on the web;
+              the values sent stay one tap away. */}
+      {!edit?.editing && showDetails && changes.length > 0 ? (
+        <View style={{ gap: 12 }}>
+          {review.status === "pending" && review.changedSinceRequested ? (
+            <View accessibilityRole="alert" style={{ gap: 2 }}>
+              <Text style={{ ...body, ...fontStyle(theme, 500), color: c.fg }}>
+                {t("toolActionReview.changedSinceRequested")}
+              </Text>
+              <Text style={{ ...small, color: c["fg-muted"] }}>
+                {t("toolActionReview.changedSinceRequestedDetail")}
+              </Text>
+            </View>
+          ) : null}
+          <NativeReviewChanges changes={changes} />
+          {otherFields.length > 0 ? (
+            <Text style={{ ...small, color: c["fg-muted"] }}>
+              {t("toolActionReview.alsoSets", { fields: otherFields.join(", ") })}
+            </Text>
+          ) : null}
+          <View style={{ flexDirection: "row" }}>
+            <DecisionLink
+              label={
+                showSent
+                  ? t("toolActionReview.hideSentValues")
+                  : t("toolActionReview.showSentValues")
+              }
+              onPress={() => setSentToggled((all) => ({ ...all, [approval.id]: !showSent }))}
+            />
+          </View>
+        </View>
+      ) : null}
+      {showDetails && showSent && edit && !edit.editing && edit.changed.length > 0 ? (
+        <Text style={{ ...small, color: c["fg-muted"] }}>
+          {t("toolActionReview.edit.detailsAreOriginal")}
+        </Text>
+      ) : null}
+      {!edit?.editing && showDetails && showSent ? (
+        <View
+          style={{
+            padding: 12,
+            borderRadius: theme.radius.md,
+            borderWidth: 1,
+            borderColor: c.border,
+            backgroundColor: withAlpha(c.fg, 0.035),
+          }}
+        >
+          <Text
+            selectable
+            style={{
+              ...fontStyle(theme, 400, "mono"),
+              fontSize: theme.size.sm,
+              lineHeight: 20,
+              color: c["fg-muted"],
+            }}
+          >
+            {payload}
+          </Text>
+        </View>
+      ) : null}
+    </>
+  );
+  const notes = (
+    <>
+      {access && canApprove && !failure ? (
+        // Said before the press: approving opens the provider's own page.
+        <Text style={{ ...small, color: c["fg-muted"] }}>
+          {onAllowAccess ? access.line : access.missingLine}
+        </Text>
+      ) : null}
+      {failure ? (
+        // Pinned above the buttons, so it is seen with them.
+        <View
+          style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 4 }}
+        >
+          <Text accessibilityRole="alert" style={{ ...small, color: c["status-failed"] }}>
+            {failure.access
+              ? failure.message
+              : t(
+                  failure.decision === "approve"
+                    ? "approvalSurface.couldntSendApproval"
+                    : "approvalSurface.couldntSendDecline",
+                  { error: failure.message },
+                )}{" "}
+          </Text>
+          {failure.retry ? (
             <DecisionLink
               label={t("approvalSurface.tryAgain")}
               disabled={busy}
               onPress={failure.retry}
             />
-          </View>
-        ) : null}
-        <DecisionActions
-          pair
-          style={{ marginTop: 4 }}
-          primary={
-            canApprove || answering ? (
-              <DecisionButton
-                kind="primary"
-                label={
-                  asking
-                    ? // Half a phone wide: the provider's name only fits when read aloud.
-                      t("timeline.toolPresentation.waiting")
-                    : settled[key] === "approve"
-                      ? messages.approved
-                      : answering
-                        ? answering.kind === "form"
-                          ? t("approvalSurface.sendAnswer")
-                          : t("approvalSurface.allow")
-                        : approveLabel
-                }
-                accessibilityLabel={
-                  asking
-                    ? t("messageTimeline.waitingForConsent", { consent: asking.consent })
-                    : undefined
-                }
-                busy={pending[key] === "approve"}
-                disabled={busy || loading}
-                onPress={send}
-              />
-            ) : undefined
-          }
-          secondary={
-            <DecisionButton
-              label={
-                settled[key] === "reject"
-                  ? messages.rejected
-                  : answering
-                    ? t("approvalSurface.decline")
-                    : rejectLabel
-              }
-              busy={pending[key] === "reject"}
-              disabled={busy && !asking}
-              onPress={() => void decide(approval.id, "reject", undefined, key)}
-            />
-          }
-          lead={
-            loading ? (
-              // The host's summary is on its way; Approve waits for it.
-              <View
-                accessibilityRole="progressbar"
-                accessibilityLabel={t("approvalSurface.loadingActionDetails")}
-                accessibilityState={{ busy: true }}
-                style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 36 }}
-              >
-                <ActivityIndicator size="small" color={c["fg-subtle"]} />
-                <Text style={{ ...small, color: c["fg-subtle"] }}>
-                  {t("approvalSurface.loadingActionDetails")}
-                </Text>
-              </View>
-            ) : review.detailsAvailable ? (
-              <DecisionLink
-                label={
-                  showDetails ? t("approvalSurface.backToReview") : t("toolActionReview.details")
-                }
-                onPress={() =>
-                  setDetails((current) => ({
-                    ...current,
-                    [approval.id]: !showDetails,
-                  }))
-                }
-              />
-            ) : null
-          }
-        />
-      </View>
-    </DecisionCard>
+          ) : null}
+        </View>
+      ) : null}
+    </>
   );
+  const lead = (edit: ToolReviewEdit | null) =>
+    loading ? (
+      // The host's summary is on its way; Approve waits for it.
+      <View
+        accessibilityRole="progressbar"
+        accessibilityLabel={t("approvalSurface.loadingActionDetails")}
+        accessibilityState={{ busy: true }}
+        style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 36 }}
+      >
+        <ActivityIndicator size="small" color={c["fg-subtle"]} />
+        <Text style={{ ...small, color: c["fg-subtle"] }}>
+          {t("approvalSurface.loadingActionDetails")}
+        </Text>
+      </View>
+    ) : review.detailsAvailable && !edit?.editing ? (
+      // While editing, the room goes to the text.
+      <DecisionLink
+        label={showDetails ? t("approvalSurface.backToReview") : t("toolActionReview.details")}
+        onPress={() =>
+          setDetails((current) => ({
+            ...current,
+            [approval.id]: !showDetails,
+          }))
+        }
+      />
+    ) : null;
+  const actions = (edit: ToolReviewEdit | null) => (
+    <DecisionActions
+      pair
+      style={{ marginTop: 4 }}
+      primary={
+        canApprove || answering ? (
+          <DecisionButton
+            kind="primary"
+            label={
+              asking
+                ? // Half a phone wide: the provider's name only fits when read aloud.
+                  t("timeline.toolPresentation.waiting")
+                : !framed && settled[key] === "approve"
+                  ? messages.approved
+                  : answering
+                    ? answering.kind === "form"
+                      ? t("approvalSurface.sendAnswer")
+                      : t("approvalSurface.allow")
+                    : approveLabel
+            }
+            accessibilityLabel={
+              asking
+                ? t("messageTimeline.waitingForConsent", { consent: asking.consent })
+                : undefined
+            }
+            busy={pending[key] === "approve"}
+            disabled={busy || loading}
+            onPress={() => send(edit)}
+          />
+        ) : undefined
+      }
+      middle={
+        edit && !answering ? (
+          <DecisionButton
+            label={edit.editing ? t("toolActionReview.edit.done") : t("toolActionReview.edit")}
+            disabled={busy}
+            onPress={edit.editing ? edit.finish : edit.start}
+          />
+        ) : undefined
+      }
+      secondary={
+        <DecisionButton
+          label={
+            !framed && settled[key] === "reject"
+              ? messages.rejected
+              : answering
+                ? t("approvalSurface.decline")
+                : rejectLabel
+          }
+          busy={pending[key] === "reject"}
+          disabled={busy && !asking}
+          onPress={() => void decide(approval.id, "reject", undefined, key)}
+        />
+      }
+      lead={framed ? null : lead(edit)}
+    />
+  );
+  // A press runs whatever its button does when the finger lifts. Drawing a new
+  // card for a new request (another question or other arguments on the same
+  // call) ends a press that began on the old one.
+  const request = JSON.stringify([
+    approval.id,
+    approval.name,
+    approval.arguments,
+    approval.elicitation,
+  ]);
+  const card = (edit: ToolReviewEdit | null) => {
+    if (framed) {
+      const link = lead(edit);
+      return (
+        <FramedDecision key={request} editing={edit?.editing === true} actions={actions(edit)}>
+          {content(edit)}
+          {notes}
+          {link ? <View style={{ flexDirection: "row" }}>{link}</View> : null}
+        </FramedDecision>
+      );
+    }
+    return (
+      <DecisionCard key={request} accessibilityLabel={review.title} style={SHRINK}>
+        <View style={{ padding: 16, paddingTop: 12, gap: 12, ...SHRINK }}>
+          {headerScrolls ? null : header}
+          {/* The title and the buttons stay pinned; a long review scrolls
+              between them so the buttons are never pushed off screen. At
+              accessibility sizes the title scrolls too. */}
+          <ReviewBody editing={edit?.editing === true}>{content(edit)}</ReviewBody>
+          {notes}
+          {actions(edit)}
+        </View>
+      </DecisionCard>
+    );
+  };
+  const shown = (
+    <WithReviewEdit
+      review={review}
+      enabled={Boolean(onApproveEdited && loaded && !answering)}
+      waiting={approvals.map((waiting) => waiting.id)}
+    >
+      {card}
+    </WithReviewEdit>
+  );
+  if (framed) return shown;
   return (
     <StripFrame>
       {stacked ? (
         // Several waiting: two card edges peek out above the one on top.
         <View style={{ ...SHRINK, paddingTop: 8 }}>
           <StackEdges />
-          {card}
+          {shown}
         </View>
       ) : (
-        card
+        shown
       )}
       {bulkRow}
     </StripFrame>

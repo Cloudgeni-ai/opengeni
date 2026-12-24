@@ -6,39 +6,69 @@ import {
   OpenGeniApiError,
   type AnswerDecisionCardRequest,
   type DecisionCard,
+  type DecisionCardAnswer,
   type DecisionCardConflict,
   type DecisionCardPicture,
+  type DecisionCardPriority,
   type OpenGeniClient,
 } from "@opengeni/sdk";
+import {
+  isOwnOutcome,
+  isRequestCard,
+  readDecisionCardRequestOutcome,
+  requestAnsweredWords,
+  sendRequestMove,
+  sentOnce,
+  type DecisionCardRequestAnswered,
+  type DecisionCardRequestOutcome,
+  type DecisionCardRequestsClient,
+  type RequestAddress,
+  type RequestCard,
+  type RequestMove,
+} from "./decision-card-requests";
+import {
+  DECISION_CARDS_OFF_RECHECK_MS,
+  DECISION_CARDS_UNSENT_PREFIX,
+  rememberDecisionCards,
+  rememberedDecisionCards,
+  type DecisionCardStorage,
+} from "./decision-cards-enabled";
 import type { OpenGeniText } from "./messages/runtime";
+import { settleEditConflict } from "./tool-review-conflict";
+import { settleToolReviewDraft } from "./tool-review-edit-model";
+import { dismissUnsentToolReview } from "./tool-review-unsent-model";
+
+export {
+  DECISION_CARDS_UNSENT_PREFIX,
+  decisionCardsNeedingYou,
+  entriesBesideCards,
+  type DecisionCardStorage,
+} from "./decision-cards-enabled";
 
 /** How long an answer waits on the device before it is sent, so it can be undone. */
 export const DECISION_CARD_UNDO_MS = 5_000;
 
+/** How long a card takes to its place on top. */
+export const DECISION_CARD_ARRIVES_MS = 280;
+/**
+ * A press, a swipe or a key counts only on a card that has been in its place
+ * this long: the second half of a double press never answers the next card.
+ */
+export const DECISION_CARD_IN_PLACE_MS = 600;
+/** The least a card is given: lower, it shows its buttons and not what they are about. */
+export const DECISION_CARD_MIN_HEIGHT = 320;
+
 /** Waits between tries of an answer the network lost; the last one repeats. */
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 
-/** Where an app keeps answers that have not reached the server, one entry per person. */
-export const DECISION_CARDS_UNSENT_PREFIX = "opengeni:decision-cards:unsent:";
 /** Where an app keeps what the person wrote on cards and has not sent, one entry per person. */
 export const DECISION_CARDS_DRAFTS_PREFIX = "opengeni:decision-cards:drafts:";
-/** Whether the person had decision cards last time, so an app opens on the right screen. */
-const ENABLED_PREFIX = "opengeni:decision-cards:enabled:";
-
-/** How often someone without decision cards is asked about again when nothing hints at a change. */
-const CARDS_OFF_RECHECK_MS = 5 * 60_000;
 
 export type DecisionCardsClient = Pick<
   OpenGeniClient,
-  "listDecisionCards" | "answerDecisionCard" | "updateDecisionCard"
->;
-
-/** Where unsent answers are kept, so they survive a restart of the app. */
-export type DecisionCardStorage = {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-};
+  "listDecisionCards" | "answerDecisionCard" | "updateDecisionCard" | "takeBackDecisionCardAnswer"
+> &
+  DecisionCardRequestsClient;
 
 /** What the person did with a card. */
 export type DecisionCardMove =
@@ -49,7 +79,30 @@ export type DecisionCardMove =
       text?: string | undefined;
       dictationRecordingIds?: string[] | undefined;
     }
-  | { kind: "away"; until: string };
+  | { kind: "away"; until: string }
+  /** An answer to a question or an approval in its chat. */
+  | RequestMove;
+
+/** What a card offered when it was answered, so that the answer can still be put in words without it. */
+export type DecisionCardAsked = Pick<
+  DecisionCard,
+  "title" | "kind" | "yesLabel" | "noLabel" | "suggestedChoiceId"
+> & { choices: readonly Pick<DecisionCard["choices"][number], "id" | "label">[] };
+
+const askedBy = (card: DecisionCard): DecisionCardAsked => ({
+  title: card.title,
+  kind: card.kind,
+  yesLabel: card.yesLabel,
+  noLabel: card.noLabel,
+  suggestedChoiceId: card.suggestedChoiceId,
+  choices: card.choices.map(({ id, label }) => ({ id, label })),
+});
+
+/** What the person wrote or said with a move; it is back on the card when the move doesn't count. */
+const wordsOf = (move: DecisionCardMove): string => {
+  if (move.kind === "away") return "";
+  return (move.kind === "answer" ? move.text : move.words) ?? "";
+};
 
 /** A move that has not reached the server yet. */
 export type UnsentDecisionCardMove = {
@@ -59,6 +112,10 @@ export type UnsentDecisionCardMove = {
   cardId: string;
   revision: number;
   move: DecisionCardMove;
+  /** What it answers: the card may be gone before the answer is sent. */
+  asked: DecisionCardAsked;
+  /** Set when it goes to a chat's question or approval. */
+  request?: Pick<RequestAddress, "sessionId" | "request"> | undefined;
   /** Not sent before this moment (epoch ms); until then it can be undone. */
   sendAt: number;
   timeZone?: string | undefined;
@@ -66,18 +123,60 @@ export type UnsentDecisionCardMove = {
   delayed?: boolean | undefined;
 };
 
-/** Something the person should hear about once. */
+/** What happened to a card instead of the person's answer. */
+export type DecisionCardInstead =
+  | {
+      kind: "answered";
+      /** By the person themselves, on another device. */
+      mine: boolean;
+      /** By an agent, for the person. */
+      agent: boolean;
+      /** Null when only their chat knows who it was. */
+      by: string | null;
+      given: Pick<DecisionCardAnswer, "answer" | "said"> | DecisionCardRequestAnswered;
+    }
+  /** The agent changed it; it waits again. */
+  | { kind: "changed" }
+  | { kind: "withdrawn"; because: string | null }
+  | { kind: "expired" }
+  /** It didn't get through and isn't kept; the card waits again. */
+  | { kind: "not_sent" }
+  | { kind: "refused"; message: string };
+
+/** An answer that didn't count. It is told until the person has put it away. */
+export type DecisionCardLost = {
+  /** Of the move. */
+  id: string;
+  cardId: string;
+  asked: DecisionCardAsked;
+  move: DecisionCardMove;
+  instead: DecisionCardInstead;
+};
+
+/** Something about a card on screen that the person should hear about once. */
 export type DecisionCardNotice = { key: number; card: DecisionCard } & (
   | {
-      /** Someone else, or the person on another device, answered first. */
+      /** Someone else, or the person on another device, answered it. */
       kind: "answered";
       by: string;
+      answer: DecisionCardAnswer["answer"];
       said: string;
     }
-  /** The agent changed the card before the answer arrived; it waits again. */
+  /** An agent answered it for the person, who can take that back. */
+  | { kind: "answered_for_you"; answer: DecisionCardAnswer["answer"]; said: string }
+  /** The person answered it themselves since, on another device. */
+  | { kind: "answered_by_you"; answer: DecisionCardAnswer["answer"]; said: string }
+  /** The agent changed the card; it waits again. */
   | { kind: "changed" }
   | { kind: "withdrawn" }
-  /** The server refused the answer; the card waits again. */
+  /** Nobody answered in time, so the agent went on. */
+  | { kind: "assumed"; pick: string }
+  /** A question or approval that was answered in its chat, or on another device. */
+  | { kind: "settled"; answer: DecisionCardRequestAnswered }
+  /** A question or approval whose time ran out. */
+  | { kind: "expired" }
+  /** What the person did with the card, other than answering it, didn't get through. */
+  | { kind: "not_sent" }
   | { kind: "refused"; message: string }
 );
 
@@ -95,13 +194,31 @@ export type DecisionStackSnapshot = {
   current: DecisionCard | null;
   /** The card shown underneath, which comes up after this one. */
   next: DecisionCard | null;
-  /** Every card waiting for the person, in order. */
+  /** Every card waiting for the person, in order; with a filter, those of that workspace. */
   waiting: readonly DecisionCard[];
+  /** Every card waiting for the person, whatever the filter. */
+  everywhere: readonly DecisionCard[];
+  /** The workspace the person looks at alone; null for all of them. */
+  only: string | null;
+  /** Every workspace where something waits, and how much; also the one looked at alone when nothing does. */
+  workspaces: readonly { id: string; waiting: number }[];
+  /** How much waits in the workspaces the filter leaves out. */
+  elsewhere: number;
+  /** What an answer is needed for, in every workspace. */
+  needsYou: number;
+  /** The questions, approvals and other requests that stand or just stood here, so nothing else lists them too. */
+  requestIds: ReadonlySet<string>;
+  /** Something pressing that came while another card was on screen. */
+  news: DecisionCard | null;
+  /** An answer the agent went on without is being changed: it is on screen, though it isn't waiting. */
+  changing: boolean;
+  /** What agents answered for the person lately, newest first; in no other list. */
+  forYou: readonly DecisionCard[];
   /** Answered; the agent has it, or gets it as soon as it is sent. */
   withAgents: readonly DecisionCard[];
   /** Put away until a time, soonest first. */
   away: readonly DecisionCard[];
-  /** Finished or taken back lately, newest first. */
+  /** Finished, taken back or gone on without lately, newest first. */
   settled: readonly DecisionCard[];
   /** The move that can still be undone. */
   undoable: UnsentDecisionCardMove | null;
@@ -109,15 +226,61 @@ export type DecisionStackSnapshot = {
   /** What the person picked, by card; it counts on that version of the card only. */
   picks: ReadonlyMap<string, DecisionCardPick>;
   notice: DecisionCardNotice | null;
+  /** Answers that didn't count and that the person hasn't put away, oldest first. */
+  lost: readonly DecisionCardLost[];
+  /** By answer: what the agent got for a question, when that isn't what was pressed here. */
+  given: ReadonlyMap<string, DecisionCardRequestAnswered>;
 };
 
 /** A choice the person picked, and the version of the card they picked it on. */
 export type DecisionCardPick = { revision: number; choiceId: string };
 
+/** From here a new card is told about while another is being read. */
+const NEWS_PRIORITY = 4;
+/** So that an inbox read a moment before a request left the stack doesn't list it as something new. */
+const REQUEST_REMEMBERED_MS = 60_000;
+/** What the person answered in chats, remembered until the app starts again. */
+const ANSWERED_MAX = 50;
+/** Nobody reads more than a few of these; the oldest goes first. */
+const LOST_MAX = 20;
+
+/** A question or approval as it was answered; the next one of the same call is another. */
+const requestKey = (card: RequestCard): string => `${card.id}:${card.request.round ?? 0}`;
+
+/** Whether two copies of a card ask the same thing in the same words. */
+const sameVersion = (a: DecisionCard, b: DecisionCard): boolean =>
+  a.revision === b.revision && a.request?.round === b.request?.round;
+
+/** The levels a card can stand at, the most pressing first. */
+export const DECISION_CARD_PRIORITIES = [5, 4, 3, 2, 1] as const satisfies DecisionCardPriority[];
+
+/** What a card stands at: a server from before priorities says nothing. */
+export const decisionCardPriority = (card: DecisionCard): DecisionCardPriority =>
+  card.priority ?? (card.kind === "fyi" ? 1 : 2);
+
+/** The deadline, or when the agent goes on without them, whichever comes first. */
+const dueBy = (card: DecisionCard): number =>
+  Math.min(...[card.decideBy, card.assume?.at].map((time) => (time ? Date.parse(time) : Infinity)));
+
+/** The server's order: the most pressing first, then the nearest deadline, then the oldest. */
+function compareInStack(a: DecisionCard, b: DecisionCard): number {
+  const deadlines = dueBy(a) === dueBy(b) ? 0 : dueBy(a) - dueBy(b);
+  return (
+    decisionCardPriority(b) - decisionCardPriority(a) ||
+    deadlines ||
+    Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+    (a.id < b.id ? -1 : 1)
+  );
+}
+
 /** The server's list, before what happened on this device. */
 type Loaded = { enabled: boolean; cards: readonly DecisionCard[] };
 
-type StoredMoves = { version: 1; moves: UnsentDecisionCardMove[] };
+type StoredMoves = {
+  version: 1;
+  moves: UnsentDecisionCardMove[];
+  lost?: DecisionCardLost[] | undefined;
+};
 
 /**
  * The card that comes up when `current` leaves: the first one from the top
@@ -132,13 +295,6 @@ export function nextDecisionCard(
 ): DecisionCard | null {
   const others = waiting.filter((card) => card.id !== currentId);
   return others.find((card) => !passed.has(card.id)) ?? others[0] ?? null;
-}
-
-/** How many cards wait on the person: what an app's badge counts. Things to know don't. */
-export function decisionCardsNeedingYou(
-  stack: Pick<DecisionStackSnapshot, "enabled" | "waiting"> | null,
-): number {
-  return stack?.enabled ? stack.waiting.filter((card) => card.kind === "decision").length : 0;
 }
 
 /** What is selected on a card: the person's pick on this version of it, else what the agent suggests. */
@@ -156,6 +312,16 @@ export function decisionCardEarlierAnswer(card: DecisionCard) {
   return card.answers.at(-1) ?? null;
 }
 
+/** The answer an agent gave for this person, while it counts and they can take it back. */
+export function decisionCardAnsweredForYou(
+  card: DecisionCard,
+  subjectId: string,
+): DecisionCardAnswer | null {
+  if (card.state !== "with_agent" && card.state !== "done") return null;
+  const last = card.answers.at(-1);
+  return last?.agentSessionId && last.by.subjectId === subjectId ? last : null;
+}
+
 /** A time a card can be put away until. */
 export type DecisionCardAwayOption = {
   key: "hours" | "tonight" | "tomorrow" | "week" | "month";
@@ -164,7 +330,7 @@ export type DecisionCardAwayOption = {
   tooLate: boolean;
 };
 
-const at = (from: Date, days: number, hour: number): Date => {
+const dayAt = (from: Date, days: number, hour: number): Date => {
   const date = new Date(from);
   date.setDate(date.getDate() + days);
   date.setHours(hour, 0, 0, 0);
@@ -173,7 +339,7 @@ const at = (from: Date, days: number, hour: number): Date => {
 
 /** The same day of next month, or its last day when that month is shorter. */
 const nextMonth = (from: Date): Date => {
-  const date = at(from, 0, 8);
+  const date = dayAt(from, 0, 8);
   const day = date.getDate();
   date.setDate(1);
   date.setMonth(date.getMonth() + 2, 0);
@@ -195,17 +361,17 @@ export function decisionCardAwayOptions(
   return [
     // From seven in the evening, eight o'clock is no longer worth waiting for.
     now.getHours() < 19
-      ? option("tonight", at(now, 0, 20))
+      ? option("tonight", dayAt(now, 0, 20))
       : option("hours", new Date(now.getTime() + 2 * 3_600_000)),
-    option("tomorrow", at(now, 1, 8)),
-    option("week", at(now, 7, 8)),
+    option("tomorrow", dayAt(now, 1, 8)),
+    option("week", dayAt(now, 7, 8)),
     option("month", nextMonth(now)),
   ];
 }
 
 /** Eight in the morning of a day picked in a calendar. */
 export function decisionCardAwayDay(day: Date): Date {
-  return at(day, 0, 8);
+  return dayAt(day, 0, 8);
 }
 
 /** A refusal that says so itself; everything else may pass and is tried again. */
@@ -219,6 +385,18 @@ function refusal(error: unknown): OpenGeniApiError | null {
   return status >= 400 ? error : null;
 }
 
+/** What the server said, without the status and reference that are for support. */
+function refusalWords(error: OpenGeniApiError): string {
+  try {
+    const body = JSON.parse(error.body) as { error?: { message?: unknown }; message?: unknown };
+    const message = body.error?.message ?? body.message;
+    if (typeof message === "string" && message.trim()) return message;
+  } catch {
+    // Not the server's own answer.
+  }
+  return error.message;
+}
+
 function conflictOf(error: OpenGeniApiError): DecisionCardConflict | null {
   if (error.status !== 409) return null;
   try {
@@ -227,6 +405,17 @@ function conflictOf(error: OpenGeniApiError): DecisionCardConflict | null {
   } catch {
     return null;
   }
+}
+
+/** Whether an answer the server has is the one the person gave here too. */
+function sameAnswer(
+  given: DecisionCardAnswer,
+  move: Extract<DecisionCardMove, { kind: "answer" }>,
+): boolean {
+  if (given.answer !== move.answer || given.choiceId !== (move.choiceId ?? null)) return false;
+  const words = move.text?.trim();
+  if (move.answer === "words") return given.said.trim() === words;
+  return words ? given.said.endsWith(`\n\n${words}`) : !given.said.includes("\n\n");
 }
 
 export type DecisionStackOptions = {
@@ -266,40 +455,47 @@ export class DecisionStackStore {
   /** When the last read began (epoch ms). */
   private readAt: number | null = null;
   private stopped = false;
+  /** The workspace the person looks at alone. */
+  private filter: string | null = null;
+  /** Something pressing that came while another card was on screen. */
+  private newsId: string | null = null;
+  /** The requests in the stack, and those that left it lately, with when they were last read. */
+  private readonly requestsSeen = new Map<string, number>();
+  /** The card whose answer the person changes after its agent went on without one. */
+  private changingId: string | null = null;
+  /** Priorities the person chose that the server hasn't confirmed. */
+  private chosen = new Map<string, DecisionCardPriority>();
+  /** Questions and approvals the person answered here: gone from the server's list, kept in ours. */
+  private answered = new Map<string, DecisionCard>();
+  /** What each unsent move answers: a read may take the card away before it is sent. */
+  private moved = new Map<string, DecisionCard>();
+  /** What the agent got for them, when that is not what was pressed here. */
+  private given: ReadonlyMap<string, DecisionCardRequestAnswered> = new Map();
+  /** Answers that didn't count, until the person has put them away. */
+  private lost: DecisionCardLost[];
+  /** Who waits to hear whether a move went out. */
+  private waiters = new Map<string, ((sent: boolean) => void)[]>();
   /** Whether the last write to storage worked, so it can be believed. */
   private storing: boolean;
   private readonly storageKey: string;
   private readonly draftsKey: string;
-  private readonly enabledKey: string;
   private remembered: boolean | null;
 
   constructor(private readonly options: DecisionStackOptions) {
     this.storageKey = `${DECISION_CARDS_UNSENT_PREFIX}${options.subjectId}`;
     this.storing = Boolean(options.storage);
-    this.moves = this.readStored();
+    const stored = this.readStored();
+    this.moves = stored.moves;
+    this.lost = stored.lost ?? [];
     this.draftsKey = `${DECISION_CARDS_DRAFTS_PREFIX}${options.subjectId}`;
     this.drafts = new Map(Object.entries(this.readDrafts()));
-    this.enabledKey = `${ENABLED_PREFIX}${options.subjectId}`;
-    this.remembered = this.recall();
-  }
-
-  private recall(): boolean | null {
-    try {
-      const known = this.options.storage?.getItem(this.enabledKey) ?? null;
-      return known === null ? null : known === "1";
-    } catch {
-      return null;
-    }
+    this.remembered = rememberedDecisionCards(options.storage, options.subjectId);
   }
 
   private remember(enabled: boolean): void {
     if (this.remembered === enabled) return;
     this.remembered = enabled;
-    try {
-      this.options.storage?.setItem(this.enabledKey, enabled ? "1" : "0");
-    } catch {
-      // Only the first moment of the next start depends on it.
-    }
+    rememberDecisionCards(this.options.storage, this.options.subjectId, enabled);
   }
 
   /** Read the stack, and send what an earlier run of the app left unsent. */
@@ -316,36 +512,91 @@ export class DecisionStackStore {
 
   getSnapshot = (): DecisionStackSnapshot => (this.cached ??= this.build());
 
+  /** The server's cards as they are here: without what was answered, at the priority the person chose. */
+  private cards(): DecisionCard[] {
+    const cards = (this.loaded?.cards ?? []).filter(
+      (card) => !isRequestCard(card) || !this.answered.has(requestKey(card)),
+    );
+    // Only a card the person moved changes place; the rest keep the server's order.
+    for (const [id, priority] of this.chosen) {
+      const from = cards.findIndex((card) => card.id === id);
+      if (from < 0) continue;
+      const [card] = cards.splice(from, 1);
+      const moved = { ...card!, priority, priorityReason: null };
+      const below = cards.findIndex(
+        (each) => each.state !== "waiting" || compareInStack(moved, each) < 0,
+      );
+      cards.splice(moved.state !== "waiting" ? from : below < 0 ? cards.length : below, 0, moved);
+    }
+    return cards;
+  }
+
   private build(): DecisionStackSnapshot {
     const unsent = new Map(this.moves.map((move) => [move.cardId, move]));
-    const waiting: DecisionCard[] = [];
+    const waitingEverywhere: DecisionCard[] = [];
+    const forYou: DecisionCard[] = [];
     const withAgents: DecisionCard[] = [];
     const away: DecisionCard[] = [];
     const settled: DecisionCard[] = [];
-    for (const card of this.loaded?.cards ?? []) {
-      const move = card.state === "waiting" || card.state === "away" ? unsent.get(card.id) : null;
+    const inView = (card: DecisionCard) => !this.filter || card.workspaceId === this.filter;
+    let changing: DecisionCard | null = null;
+    for (const card of this.cards()) {
+      const open = card.state === "waiting" || card.state === "away" || card.state === "assumed";
+      const move = open ? unsent.get(card.id) : null;
+      if (!move && card.state === "waiting") waitingEverywhere.push(card);
+      if (!inView(card)) continue;
       if (move?.move.kind === "away") {
         away.push({ ...card, state: "away", awayUntil: move.move.until });
       } else if (move) withAgents.unshift(card);
-      else if (card.state === "waiting") waiting.push(card);
       else if (card.state === "away") away.push(card);
+      else if (decisionCardAnsweredForYou(card, this.options.subjectId)) forYou.push(card);
       else if (card.state === "with_agent") withAgents.push(card);
-      else settled.push(card);
+      else if (card.state !== "waiting") {
+        settled.push(card);
+        if (card.id === this.changingId && card.state === "assumed") changing = card;
+      }
     }
+    for (const card of this.answered.values()) if (inView(card)) settled.unshift(card);
+    const answeredAt = (card: DecisionCard) => Date.parse(card.answers.at(-1)!.createdAt);
+    forYou.sort((a, b) => answeredAt(b) - answeredAt(a));
     away.sort((a, b) => (a.awayUntil ?? "").localeCompare(b.awayUntil ?? ""));
-    const current =
+    const waiting = waitingEverywhere.filter(inView);
+    const reading =
       waiting.find((card) => card.id === this.currentId) ??
       nextDecisionCard(waiting, null, this.passed);
     // Remembered, so a card that lands on top later doesn't push it away.
-    this.currentId = current?.id ?? null;
+    this.currentId = reading?.id ?? null;
+    if (!changing) this.changingId = null;
+    const current = changing ?? reading;
+    const counts = new Map<string, number>();
+    for (const { workspaceId } of waitingEverywhere) {
+      counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1);
+    }
+    // The way back to all of them stays when the last one here is answered.
+    if (this.filter && !counts.has(this.filter)) counts.set(this.filter, 0);
     return {
       enabled: this.loaded?.enabled ?? this.remembered,
       loaded: this.loaded !== null,
       loading: this.loaded === null && this.error === null,
       error: this.error,
       current,
-      next: current ? nextDecisionCard(waiting, current.id, this.passed) : null,
+      next: changing
+        ? reading
+        : reading
+          ? nextDecisionCard(waiting, reading.id, this.passed)
+          : null,
       waiting,
+      only: this.filter,
+      everywhere: waitingEverywhere,
+      workspaces: [...counts].map(([id, count]) => ({ id, waiting: count })),
+      elsewhere: waitingEverywhere.length - waiting.length,
+      needsYou: waitingEverywhere.filter((card) => card.kind === "decision").length,
+      requestIds: new Set(this.requestsSeen.keys()),
+      news:
+        waitingEverywhere.find((card) => card.id === this.newsId && card.id !== current?.id) ??
+        null,
+      changing: changing !== null,
+      forYou,
       withAgents,
       away,
       settled,
@@ -353,6 +604,8 @@ export class DecisionStackStore {
       unsent,
       picks: this.picks,
       notice: this.notice,
+      lost: this.lost,
+      given: this.given,
     };
   }
 
@@ -366,14 +619,20 @@ export class DecisionStackStore {
     for (const listener of [...this.listeners]) listener();
   }
 
-  private readStored(): UnsentDecisionCardMove[] {
+  private readStored(): StoredMoves {
+    let stored: Partial<StoredMoves> | null = null;
     try {
       const raw = this.options.storage?.getItem(this.storageKey);
-      const stored = raw ? (JSON.parse(raw) as Partial<StoredMoves>) : null;
-      return stored?.version === 1 && Array.isArray(stored.moves) ? stored.moves : [];
+      stored = raw ? (JSON.parse(raw) as Partial<StoredMoves>) : null;
     } catch {
-      return [];
+      // Unreadable: nothing is left of it.
     }
+    const { moves, lost } = stored?.version === 1 ? stored : {};
+    return {
+      version: 1,
+      moves: Array.isArray(moves) ? moves : [],
+      lost: Array.isArray(lost) ? lost : [],
+    };
   }
 
   /**
@@ -381,13 +640,26 @@ export class DecisionStackStore {
    * may have stored some too, so each list gets the change, not a copy.
    */
   private keep(change: (moves: UnsentDecisionCardMove[]) => UnsentDecisionCardMove[]): void {
-    const { storage } = this.options;
     this.moves = change(this.moves);
+    this.write((stored) => ({ ...stored, moves: change(stored.moves) }));
+  }
+
+  /** The same for the answers that didn't count. */
+  private keepLost(change: (lost: DecisionCardLost[]) => DecisionCardLost[]): void {
+    this.lost = change(this.lost);
+    this.write((stored) => ({ ...stored, lost: change(stored.lost ?? []) }));
+  }
+
+  private write(change: (stored: StoredMoves) => StoredMoves): void {
+    const { storage } = this.options;
     if (!storage) return;
     try {
-      const moves = change(this.readStored());
-      const stored: StoredMoves = { version: 1, moves };
-      if (moves.length === 0) storage.removeItem(this.storageKey);
+      const changed = change(this.readStored());
+      // What goes out once at most is never written down.
+      const moves = changed.moves.filter(({ move }) => !sentOnce(move));
+      const lost = (changed.lost ?? []).filter(({ move }) => !sentOnce(move));
+      const stored: StoredMoves = { version: 1, moves, ...(lost.length > 0 ? { lost } : {}) };
+      if (moves.length + lost.length === 0) storage.removeItem(this.storageKey);
       else storage.setItem(this.storageKey, JSON.stringify(stored));
       this.storing = true;
     } catch {
@@ -412,8 +684,10 @@ export class DecisionStackStore {
   }
 
   /** Whether another window of the app has sent this move, or taken it back. */
-  private goneElsewhere(id: string): boolean {
-    return this.storing && !this.readStored().some((move) => move.id === id);
+  private goneElsewhere({ id, move }: UnsentDecisionCardMove): boolean {
+    return (
+      this.storing && !sentOnce(move) && !this.readStored().moves.some((each) => each.id === id)
+    );
   }
 
   /**
@@ -424,7 +698,7 @@ export class DecisionStackStore {
   poll = async (): Promise<void> => {
     const { enabled } = this.getSnapshot();
     const age = this.readAt === null ? Number.POSITIVE_INFINITY : Date.now() - this.readAt;
-    if (enabled === false && age < CARDS_OFF_RECHECK_MS) return;
+    if (enabled === false && age < DECISION_CARDS_OFF_RECHECK_MS) return;
     return await this.refresh();
   };
 
@@ -448,13 +722,18 @@ export class DecisionStackStore {
     this.readAgain = false;
     const read = ++this.reads;
     try {
-      const { enabled, cards } = await this.options.client.listDecisionCards();
+      const { enabled, cards } = await this.options.client.listDecisionCards({
+        requests: true,
+      });
       if (this.outdated(read)) return;
       const shown = this.getSnapshot().current;
+      const before = this.loaded;
       this.loaded = { enabled: enabled === true, cards: Array.isArray(cards) ? cards : [] };
       this.remember(this.loaded.enabled);
       this.error = null;
+      this.noteRequests(this.loaded.cards);
       this.forgetOldDrafts();
+      if (before) this.noteNews(before.cards, shown);
       if (shown) this.tellWhatBecameOf(shown);
       this.showAsked(read);
     } catch (error) {
@@ -483,7 +762,7 @@ export class DecisionStackStore {
    */
   open = (cardId: string): void => {
     this.asked = null;
-    if (this.getSnapshot().waiting.some((card) => card.id === cardId)) return this.show(cardId);
+    if (this.waits(cardId)) return this.show(cardId);
     this.asked = { id: cardId, after: this.reads };
     void this.refresh();
   };
@@ -492,18 +771,110 @@ export class DecisionStackStore {
     const { asked } = this;
     if (!asked) return;
     this.cached = null;
-    const here = this.getSnapshot().waiting.some((card) => card.id === asked.id);
+    const here = this.waits(asked.id);
     if (here || read > asked.after) this.asked = null;
     if (here) this.show(asked.id);
   }
 
+  /** Whether this card waits for the person, in any workspace. */
+  private waits(cardId: string): boolean {
+    const unsent = this.moves.some((move) => move.cardId === cardId);
+    return !unsent && this.cards().some((card) => card.id === cardId && card.state === "waiting");
+  }
+
   /** Look at another waiting card. Those above it count as looked past. */
   show = (cardId: string): void => {
-    const { waiting } = this.getSnapshot();
+    if (!this.waits(cardId)) return;
+    const { filter } = this;
+    if (filter && this.cards().find((card) => card.id === cardId)?.workspaceId !== filter) {
+      this.filter = null;
+      this.cached = null;
+    }
+    if (this.newsId === cardId) this.newsId = null;
+    const { waiting, current } = this.getSnapshot();
+    if (cardId === current?.id) return this.filter === filter ? undefined : this.changed();
     const index = waiting.findIndex((card) => card.id === cardId);
-    if (index < 0 || cardId === this.currentId) return;
     this.passed = new Set(waiting.slice(0, index).map((card) => card.id));
+    this.changingId = null;
     this.currentId = cardId;
+    this.changed();
+  };
+
+  /** Look at one workspace's cards alone, or at all of them again. */
+  only = (workspaceId: string | null): void => {
+    if (this.filter === workspaceId) return;
+    this.filter = workspaceId;
+    this.changingId = null;
+    this.changed();
+  };
+
+  /** The person has seen that something pressing came, and reads on. */
+  heard = (): void => {
+    if (!this.newsId) return;
+    this.newsId = null;
+    this.changed();
+  };
+
+  private noteRequests(cards: readonly DecisionCard[]): void {
+    const now = Date.now();
+    for (const card of cards) if (isRequestCard(card)) this.requestsSeen.set(card.id, now);
+    for (const [id, at] of this.requestsSeen) {
+      if (now - at > REQUEST_REMEMBERED_MS) this.requestsSeen.delete(id);
+    }
+  }
+
+  private noteNews(before: readonly DecisionCard[], shown: DecisionCard | null): void {
+    const waited = new Set(
+      before.filter((card) => card.state === "waiting").map((card) => card.id),
+    );
+    const fresh = this.cards().find(
+      (card) =>
+        card.state === "waiting" &&
+        card.id !== shown?.id &&
+        !waited.has(card.id) &&
+        decisionCardPriority(card) >= NEWS_PRIORITY,
+    );
+    if (fresh) this.newsId = fresh.id;
+  }
+
+  /** Bring a card its agent went on without on screen, to answer it after all. */
+  change = (card: DecisionCard): void => {
+    if (card.state !== "assumed") return;
+    this.changingId = card.id;
+    this.changed();
+  };
+
+  /** Leave the agent's choice as it is. */
+  leave = (): void => {
+    if (!this.changingId) return;
+    this.changingId = null;
+    this.changed();
+  };
+
+  /**
+   * How much waiting costs, in the person's own judgement: the card takes its
+   * place at once, and the one on screen stays there.
+   */
+  setPriority = async (card: DecisionCard, priority: DecisionCardPriority): Promise<void> => {
+    if (decisionCardPriority(card) === priority && !this.chosen.has(card.id)) return;
+    this.chosen.set(card.id, priority);
+    this.changed();
+    try {
+      const now = await this.options.client.updateDecisionCard(card, { priority });
+      // A later choice of theirs is on its way.
+      if (this.chosen.get(card.id) !== priority) return;
+      this.chosen.delete(card.id);
+      this.replace(now);
+      void this.refresh();
+    } catch (error) {
+      if (this.stopped || this.chosen.get(card.id) !== priority) return;
+      this.chosen.delete(card.id);
+      const refused = refusal(error);
+      const base = { key: ++this.noticeKey, card };
+      this.notice = refused
+        ? { ...base, kind: "refused", message: refusalWords(refused) }
+        : { ...base, kind: "not_sent" };
+    }
     this.changed();
   };
 
@@ -553,12 +924,23 @@ export class DecisionStackStore {
    * `card` is the version the person had in front of them. When the agent has
    * changed it since, nothing is sent: what they wrote stays on the card, they
    * are told, and this returns false.
+   *
+   * What they had written on the card goes along with a button, so nobody says
+   * yes to something with a condition that the agent never gets.
    */
-  move = (card: DecisionCard, move: DecisionCardMove): boolean => {
+  move = (card: DecisionCard, given: DecisionCardMove): boolean => {
+    const written = this.draft(card.id).trim();
+    const move =
+      given.kind === "answer" && !given.text && written ? { ...given, text: written } : given;
     const known = this.loaded?.cards.find((each) => each.id === card.id);
-    if (known && known.revision !== card.revision) {
-      if (move.kind === "answer" && move.text) this.setDraft(card.id, move.text);
-      this.notice = { key: ++this.noticeKey, card: known, kind: "changed" };
+    if (known && !sameVersion(known, card)) {
+      if (wordsOf(move)) this.setDraft(card.id, wordsOf(move));
+      if (move.kind === "away") {
+        this.notice = { key: ++this.noticeKey, card: known, kind: "changed" };
+      } else {
+        const id = crypto.randomUUID();
+        this.lose({ id, cardId: card.id, move, asked: askedBy(card) }, { kind: "changed" });
+      }
       this.changed();
       return false;
     }
@@ -570,19 +952,37 @@ export class DecisionStackStore {
       cardId: card.id,
       revision: card.revision,
       move,
+      asked: askedBy(card),
+      ...(isRequestCard(card) && move.kind !== "away"
+        ? { request: { sessionId: card.sessionId, request: card.request } }
+        : {}),
       sendAt: Date.now() + DECISION_CARD_UNDO_MS,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
     this.keep((moves) => [...moves.filter((each) => each.cardId !== card.id), unsent]);
     this.latestId = unsent.id;
-    // Words that aren't in it stay on the card, also when it is put away or a
-    // button answered it.
-    if (move.kind === "answer" && move.text) this.setDraft(card.id, "");
+    this.moved.set(unsent.id, card);
+    // Put away, the card keeps them.
+    if (wordsOf(move)) this.setDraft(card.id, "");
     if (this.currentId === card.id) this.currentId = next?.id ?? null;
+    if (this.changingId === card.id) this.changingId = null;
     this.notice = null;
     this.schedule(unsent);
     this.changed();
     return true;
+  };
+
+  /**
+   * Whether the answer to this card went out: true once its chat has it, false
+   * when the person took it back or it was refused. For the chat's own form,
+   * which keeps what was typed until its answer counts.
+   */
+  sent = (cardId: string): Promise<boolean> => {
+    const move = this.moves.find((each) => each.cardId === cardId);
+    if (!move) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      this.waiters.set(move.id, [...(this.waiters.get(move.id) ?? []), resolve]);
+    });
   };
 
   /** Take the last move back; its card is on screen again. */
@@ -590,11 +990,13 @@ export class DecisionStackStore {
     const { undoable } = this.getSnapshot();
     if (!undoable) return null;
     this.forget(undoable);
-    if (undoable.move.kind === "answer" && undoable.move.text) {
-      this.setDraft(undoable.cardId, undoable.move.text);
-    }
-    this.currentId = undoable.cardId;
+    const words = wordsOf(undoable.move);
+    if (words) this.setDraft(undoable.cardId, words);
     const card = this.loaded?.cards.find((each) => each.id === undoable.cardId);
+    if (card?.state === "assumed") this.changingId = card.id;
+    else this.currentId = undoable.cardId;
+    // It was answered where the filter didn't hide it.
+    if (card && this.filter && card.workspaceId !== this.filter) this.filter = null;
     if (card && card.revision !== undoable.revision) {
       this.notice = { key: ++this.noticeKey, card, kind: "changed" };
     }
@@ -602,16 +1004,86 @@ export class DecisionStackStore {
     return this.getSnapshot().current;
   };
 
-  /** Bring a card that was put away back now, on screen. */
+  /** Bring a card that was put away back now, on screen. Rejects as {@link takeBack} does. */
   bringBack = async (card: DecisionCard): Promise<void> => {
     const unsent = this.moves.find((move) => move.cardId === card.id);
     if (unsent && !this.sending.has(unsent.id)) this.forget(unsent);
     else {
-      this.replace(await this.options.client.updateDecisionCard(card, { awayUntil: null }));
+      try {
+        this.replace(await this.options.client.updateDecisionCard(card, { awayUntil: null }));
+      } catch (error) {
+        if (await this.hasLeft(card, error)) return;
+        throw error;
+      }
     }
     this.currentId = card.id;
     this.changed();
   };
+
+  /**
+   * Take back an answer an agent gave for the person: the agent is told, and
+   * the card is on screen to be answered. When something else stands by now,
+   * the person hears what. Rejects when it wasn't taken back
+   * ({@link decisionCardCouldntWords}).
+   */
+  takeBack = async (card: DecisionCard): Promise<void> => {
+    const answer = decisionCardAnsweredForYou(card, this.options.subjectId);
+    if (!answer) return;
+    let now: DecisionCard;
+    try {
+      now = await this.options.client.takeBackDecisionCardAnswer(card, answer.id);
+    } catch (error) {
+      const refused = refusal(error);
+      const conflict = refused && conflictOf(refused);
+      if (!conflict) {
+        if (await this.hasLeft(card, error)) return;
+        throw error;
+      }
+      now = conflict.card;
+    }
+    this.replace(now);
+    // That line was about the answer they just had taken back.
+    if (this.notice?.card.id === card.id && this.notice.kind === "answered_for_you") {
+      this.notice = null;
+    }
+    const instead = this.standsInstead(now, card, answer);
+    if (instead) this.notice = { key: ++this.noticeKey, card: now, ...instead };
+    if (now.state === "waiting") {
+      if (this.filter && now.workspaceId !== this.filter) this.filter = null;
+      this.changingId = null;
+      this.currentId = now.id;
+    } else if (now.state === "assumed") this.changingId = now.id;
+    this.changed();
+  };
+
+  /** What stands on a card by now other than the answer that was to be taken back. */
+  private standsInstead(now: DecisionCard, before: DecisionCard, answer: DecisionCardAnswer) {
+    if (now.state === "withdrawn") return { kind: "withdrawn" } as const;
+    if (now.state === "waiting" || now.state === "away") {
+      return sameVersion(now, before) ? null : ({ kind: "changed" } as const);
+    }
+    if (now.state === "assumed") {
+      return now.assumed && now.assumed.at !== before.assumed?.at
+        ? ({ kind: "assumed", pick: now.assumed.pick } as const)
+        : null;
+    }
+    const last = now.answers.at(-1);
+    if (!last || last.id === answer.id) return null;
+    const { answer: given, said } = last;
+    return last.by.subjectId === this.options.subjectId && !last.agentSessionId
+      ? ({ kind: "answered_by_you", answer: given, said } as const)
+      : this.answeredBy(last);
+  }
+
+  /** The server doesn't know this card any more, as when its chat is gone: it leaves, and the person hears. */
+  private async hasLeft(card: DecisionCard, error: unknown): Promise<boolean> {
+    if (refusal(error)?.status !== 404) return false;
+    await this.refresh();
+    if (this.stopped || this.loaded?.cards.some((each) => each.id === card.id)) return false;
+    this.notice = { key: ++this.noticeKey, card, kind: "withdrawn" };
+    this.changed();
+    return true;
+  }
 
   /** Send what can still be undone now: the person is leaving, or has moved on. */
   flush = (): void => {
@@ -691,10 +1163,13 @@ export class DecisionStackStore {
     );
   }
 
-  private forget(move: UnsentDecisionCardMove): void {
+  private forget(move: UnsentDecisionCardMove, sent = false): void {
     clearTimeout(this.timers.get(move.id));
     this.timers.delete(move.id);
     this.tries.delete(move.id);
+    this.moved.delete(move.id);
+    for (const tell of this.waiters.get(move.id) ?? []) tell(sent);
+    this.waiters.delete(move.id);
     this.keep((moves) => moves.filter((each) => each.id !== move.id));
   }
 
@@ -718,7 +1193,7 @@ export class DecisionStackStore {
     clearTimeout(this.timers.get(move.id));
     this.timers.delete(move.id);
     if (this.stopped) return Promise.resolve();
-    if (this.goneElsewhere(move.id)) {
+    if (this.goneElsewhere(move)) {
       this.forget(move);
       this.changed();
       return this.refresh();
@@ -733,6 +1208,13 @@ export class DecisionStackStore {
   }
 
   private async deliver({ id, move, ...unsent }: UnsentDecisionCardMove): Promise<void> {
+    if (move.kind === "question" || move.kind === "approval") {
+      const { workspaceId, request } = unsent;
+      const entry = this.moves.find((each) => each.id === id);
+      if (entry && request) return this.deliverToChat(entry, { workspaceId, ...request }, move);
+      if (entry) this.forget(entry);
+      return;
+    }
     const { client } = this.options;
     const target = { workspaceId: unsent.workspaceId, id: unsent.cardId };
     const entry = this.moves.find((each) => each.id === id);
@@ -751,42 +1233,269 @@ export class DecisionStackStore {
                 : {}),
               ...(unsent.timeZone ? { timeZone: unsent.timeZone } : {}),
             });
-      if (entry) this.forget(entry);
+      if (entry) this.forget(entry, true);
       this.replace(card);
       this.changed();
     } catch (error) {
       if (this.stopped) return;
       const refused = refusal(error);
       if (!refused) return this.delay(id);
-      const known = this.loaded?.cards.find((card) => card.id === unsent.cardId);
-      if (entry) this.forget(entry);
-      // What they wrote is still there when they look at the card again.
-      if (move.kind === "answer" && move.text) this.setDraft(unsent.cardId, move.text);
       const conflict = conflictOf(refused);
-      const card = conflict?.card ?? known;
+      const card =
+        conflict?.card ?? this.loaded?.cards.find((each) => each.id === unsent.cardId) ?? null;
+      if (move.kind === "answer") {
+        const instead = this.insteadOf(card, conflict, refused);
+        const last = card?.answers.at(-1);
+        // The same answer from another device of theirs counts.
+        if (instead.kind !== "answered" || !instead.mine || !last || !sameAnswer(last, move)) {
+          this.lose({ id, cardId: unsent.cardId, move, asked: unsent.asked }, instead);
+          // What they wrote is still there when they look at the card again.
+          if (move.text) this.setDraft(unsent.cardId, move.text);
+        }
+      } else if (card) this.tell(card, conflict, refused);
+      if (entry) this.forget(entry);
       if (conflict) this.replace(conflict.card);
-      if (card) this.tell(card, conflict, refused);
       this.changed();
       void this.refresh();
     }
   }
 
+  /** Answer a question or an approval in its chat, which is where it is settled. */
+  private async deliverToChat(
+    entry: UnsentDecisionCardMove,
+    at: RequestAddress,
+    move: RequestMove,
+  ): Promise<void> {
+    const { client, subjectId } = this.options;
+    const card =
+      this.loaded?.cards.find((each) => each.id === entry.cardId) ?? this.moved.get(entry.id);
+    let failure: unknown = null;
+    try {
+      if (await sendRequestMove(client, at, move, entry.id)) {
+        this.settle(entry, card, move);
+        return this.changed();
+      }
+    } catch (error) {
+      if (this.stopped) return;
+      failure = error;
+      // A question's answer waits for the connection. An approval, or a secret, doesn't.
+      if (!refusal(error) && !sentOnce(move)) return this.delay(entry.id);
+    }
+    if (move.kind === "approval" && move.edits) {
+      const became = await this.versionOf(at, move, entry.id, failure);
+      if (this.stopped) return;
+      if (became === "sent") {
+        this.settle(entry, card, move);
+        return this.changed();
+      }
+      if (became === "told") return await this.letGo(entry);
+    }
+    const outcome = await readDecisionCardRequestOutcome(client, at).catch(() => undefined);
+    if (this.stopped) return;
+    if (outcome && !(move.kind === "approval" && move.edits)) {
+      if (isOwnOutcome(outcome, move, subjectId)) {
+        this.settle(entry, card, move);
+        this.changed();
+        return void this.refresh();
+      }
+    }
+    // Refused while it waits: what the person changed is no longer what is asked.
+    const changed =
+      outcome === null &&
+      move.kind === "approval" &&
+      move.edits &&
+      refusal(failure)?.status === 409;
+    this.lose(entry, changed ? { kind: "changed" } : insteadOfRequest(outcome, failure, subjectId));
+    // It waits again, with what they wrote.
+    if (!outcome && move.words) this.setDraft(entry.cardId, move.words);
+    // Theirs from another device: that is the answer the agent has.
+    if (outcome?.kind === "answered" && outcome.by === subjectId) {
+      this.settle(entry, card, move, outcome.answer);
+    } else if (outcome) return await this.letGo(entry);
+    else this.forget(entry);
+    this.changed();
+    void this.refresh();
+  }
+
+  /** The card was settled by somebody else: it doesn't come back for the moment until a read says so. */
+  private async letGo(entry: UnsentDecisionCardMove): Promise<void> {
+    this.changed();
+    await this.refresh();
+    this.forget(entry);
+    this.changed();
+  }
+
+  /**
+   * What became of the person's own version of an email that didn't get through.
+   * "told" where the notice about unsent versions says it, with what was sent
+   * instead; null where the card still waits, or nobody could say.
+   */
+  private async versionOf(
+    at: RequestAddress,
+    move: Extract<RequestMove, { kind: "approval" }>,
+    id: string,
+    failure: unknown,
+  ): Promise<"sent" | "told" | null> {
+    const { client } = this.options;
+    const { sessionId, workspaceId } = at;
+    const { sourceKey } = at.request;
+    let cause: unknown = failure ?? new OpenGeniApiError(409, "{}");
+    if (!refusal(cause)) {
+      // The connection went, perhaps after it was taken. Approved alone wouldn't say whose
+      // version it was; the server knows this very answer again.
+      try {
+        if (await sendRequestMove(client, at, move, id)) return "sent";
+        cause = new OpenGeniApiError(409, "{}");
+      } catch (error) {
+        cause = error;
+      }
+    }
+    const told = await settleEditConflict({
+      id: sourceKey,
+      scope: sessionId,
+      cause,
+      loadReview: () => client.getToolActionReview(workspaceId, sessionId, sourceKey),
+    });
+    if (told) return "told";
+    // The stack tells it itself, so it isn't told twice.
+    dismissUnsentToolReview(sourceKey);
+    return null;
+  }
+
+  /** The chat has the answer: the card is behind them, and no late read brings it back. */
+  private settle(
+    entry: UnsentDecisionCardMove,
+    card: DecisionCard | undefined,
+    move: RequestMove,
+    /** What the agent got, when that is not what was pressed here. */
+    given?: DecisionCardRequestAnswered,
+  ): void {
+    this.forget(entry, !given);
+    this.reads += 1;
+    // Their version is not offered again, also where the card is gone from the screen.
+    if (move.kind === "approval" && entry.request) {
+      settleToolReviewDraft(entry.request.request.sourceKey);
+    }
+    if (!card || !isRequestCard(card)) return;
+    const now = new Date().toISOString();
+    const by = { subjectId: this.options.subjectId, label: "" };
+    this.answered.set(requestKey(card), {
+      ...card,
+      state: "done",
+      updatedAt: now,
+      answers: [
+        {
+          id: entry.id,
+          revision: card.revision,
+          by,
+          agentSessionId: null,
+          answer: "words",
+          choiceId: null,
+          said: move.said,
+          createdAt: now,
+        },
+      ],
+    });
+    if (given) this.given = new Map(this.given).set(entry.id, given);
+    for (const key of this.answered.keys()) {
+      if (this.answered.size <= ANSWERED_MAX) break;
+      this.answered.delete(key);
+    }
+  }
+
+  /** This answer didn't count: the person hears what they gave, and what happened instead. */
+  private lose(
+    { id, cardId, asked, move }: Pick<UnsentDecisionCardMove, "id" | "cardId" | "asked" | "move">,
+    instead: DecisionCardInstead,
+  ): void {
+    const entry = { id, cardId, asked, move, instead };
+    this.keepLost((lost) => [...lost.filter((each) => each.id !== id), entry].slice(-LOST_MAX));
+    // It says more than the line about the same card.
+    this.notice = null;
+  }
+
+  /** The person has seen that this answer didn't count. */
+  dismissLost = (id: string): void => {
+    if (!this.lost.some((each) => each.id === id)) return;
+    this.keepLost((lost) => lost.filter((each) => each.id !== id));
+    this.changed();
+  };
+
+  /** Say what became of a question or an approval that left without the person. */
+  private tellOutcome(card: DecisionCard, outcome: DecisionCardRequestOutcome): void {
+    const base = { key: ++this.noticeKey, card };
+    if (outcome.kind === "answered") {
+      this.notice = { ...base, kind: "settled", answer: outcome.answer };
+    } else if (outcome.kind === "expired") this.notice = { ...base, kind: "expired" };
+    else this.notice = { ...base, kind: "withdrawn" };
+  }
+
+  /** The question or approval on screen left without the person: its chat knows why. */
+  private async tellWhatBecameOfRequest(shown: RequestCard): Promise<void> {
+    // The others leave when the person does what they ask, wherever they do it.
+    if (shown.request.kind !== "question" && shown.request.kind !== "approval") return;
+    const { client, subjectId } = this.options;
+    const outcome = await readDecisionCardRequestOutcome(client, shown).catch(() => null);
+    if (!outcome || this.stopped) return;
+    if (outcome.kind === "answered" && outcome.by === subjectId) return;
+    this.tellOutcome(shown, outcome);
+    this.changed();
+  }
+
   /** The card on screen changed or left without the person: say so. */
   private tellWhatBecameOf(shown: DecisionCard): void {
     const now = this.loaded?.cards.find((card) => card.id === shown.id);
+    if (!now && isRequestCard(shown)) return void this.tellWhatBecameOfRequest(shown);
     const last = now?.answers.at(-1);
     const base = { key: this.noticeKey + 1, card: now ?? shown };
     if (now?.state === "waiting") {
-      if (now.revision === shown.revision) return;
+      if (sameVersion(now, shown)) return;
       this.notice = { ...base, kind: "changed" };
+    } else if (now?.state === "assumed") {
+      if (shown.state === "assumed" || !now.assumed) return;
+      this.notice = { ...base, kind: "assumed", pick: now.assumed.pick };
     } else if (!now || now.state === "withdrawn") this.notice = { ...base, kind: "withdrawn" };
-    else if (now.state !== "away" && last && last.by.subjectId !== this.options.subjectId) {
-      this.notice = { ...base, kind: "answered", by: last.by.label, said: last.said };
+    else if (now.state === "away" || !last) return;
+    else if (last.by.subjectId !== this.options.subjectId || last.agentSessionId) {
+      this.notice = { ...base, ...this.answeredBy(last) };
     } else return;
     this.noticeKey += 1;
   }
 
-  /** Say once why an answer didn't count. */
+  /** Who answered a card before the person did: an agent for them, or somebody else. */
+  private answeredBy({ agentSessionId, answer, by, said }: DecisionCardAnswer) {
+    return agentSessionId && by.subjectId === this.options.subjectId
+      ? ({ kind: "answered_for_you", answer, said } as const)
+      : ({ kind: "answered", by: by.label, answer, said } as const);
+  }
+
+  /** What happened to this card instead of the person's answer. */
+  private insteadOf(
+    card: DecisionCard | null,
+    conflict: DecisionCardConflict | null,
+    error: OpenGeniApiError,
+  ): DecisionCardInstead {
+    const last = conflict?.reason === "answered" ? card?.answers.at(-1) : undefined;
+    if (last) {
+      const own = last.by.subjectId === this.options.subjectId;
+      const agent = own && last.agentSessionId !== null;
+      return {
+        kind: "answered",
+        mine: own && !agent,
+        agent,
+        by: last.by.label,
+        given: { answer: last.answer, said: last.said },
+      };
+    }
+    if (conflict?.reason === "changed") return { kind: "changed" };
+    // Gone, or its chat is: nothing waits for an answer any more.
+    if (conflict?.reason === "withdrawn" || error.status === 404) {
+      return { kind: "withdrawn", because: card?.withdrawnBecause ?? null };
+    }
+    return { kind: "refused", message: refusalWords(error) };
+  }
+
+  /** Say once why a card wasn't put away. */
   private tell(
     card: DecisionCard,
     conflict: DecisionCardConflict | null,
@@ -795,12 +1504,12 @@ export class DecisionStackStore {
     const base = { key: ++this.noticeKey, card };
     const last = card.answers.at(-1);
     if (conflict?.reason === "answered" && last) {
-      this.notice = { ...base, kind: "answered", by: last.by.label, said: last.said };
+      this.notice = { ...base, ...this.answeredBy(last) };
     } else if (conflict?.reason === "changed") this.notice = { ...base, kind: "changed" };
     // Gone, or its chat is: nothing waits for an answer any more.
     else if (conflict?.reason === "withdrawn" || error.status === 404) {
       this.notice = { ...base, kind: "withdrawn" };
-    } else this.notice = { ...base, kind: "refused", message: error.message };
+    } else this.notice = { ...base, kind: "refused", message: refusalWords(error) };
   }
 
   private delay(id: string): void {
@@ -813,9 +1522,27 @@ export class DecisionStackStore {
   }
 }
 
+/** What happened to a question or an approval instead. `undefined`: its chat couldn't be read. */
+function insteadOfRequest(
+  outcome: DecisionCardRequestOutcome | null | undefined,
+  failure: unknown,
+  subjectId: string,
+): DecisionCardInstead {
+  const refused = failure ? refusal(failure) : null;
+  if (outcome?.kind === "answered") {
+    const mine = outcome.by === subjectId;
+    return { kind: "answered", mine, agent: false, by: null, given: outcome.answer };
+  }
+  if (outcome?.kind === "expired") return { kind: "expired" };
+  if (outcome?.kind === "gone" || refused?.status === 404) {
+    return { kind: "withdrawn", because: null };
+  }
+  return refused ? { kind: "refused", message: refusalWords(refused) } : { kind: "not_sent" };
+}
+
 /** The calendar days between two moments, in the person's own time zone. */
 function daysBetween(from: Date, to: Date): number {
-  return Math.round((at(to, 0, 12).getTime() - at(from, 0, 12).getTime()) / 86_400_000);
+  return Math.round((dayAt(to, 0, 12).getTime() - dayAt(from, 0, 12).getTime()) / 86_400_000);
 }
 
 export function decisionCardTime(when: Date, t: OpenGeniText): string {
@@ -842,9 +1569,22 @@ export function decisionCardWhen(when: Date, t: OpenGeniText, now = new Date()):
   return t("decisionCards.dayAtTime", { day, time });
 }
 
+const PRIORITY_WORDS = {
+  5: "decisionCards.priorityNow",
+  4: "decisionCards.priorityToday",
+  3: "decisionCards.priorityWorkIsWaiting",
+  2: "decisionCards.priorityNoHurry",
+  1: "decisionCards.goodToKnow",
+} as const satisfies Record<DecisionCardPriority, string>;
+
+/** What a level says about waiting: "Now", "Today", "Work is waiting". */
+export function decisionCardPriorityWords(priority: DecisionCardPriority, t: OpenGeniText): string {
+  return t(PRIORITY_WORDS[priority]);
+}
+
 /** The way to say yes to a card: its button and what it sends. Null while a choice is missing. */
 export function decisionCardYes(
-  card: DecisionCard,
+  card: DecisionCardAsked,
   choiceId: string | null,
   t: OpenGeniText,
 ): { label: string; move: DecisionCardMove | null } {
@@ -877,16 +1617,34 @@ export function decisionCardNo(
 
 /** What the person did, in the words they pressed, wrote or said. */
 export function decisionCardMoveWords(
-  card: DecisionCard,
+  card: DecisionCardAsked,
   move: DecisionCardMove,
   t: OpenGeniText,
 ): string {
+  if (move.kind === "question" || move.kind === "approval") return move.said;
   if (move.kind === "away") {
     return t("decisionCards.bringItBackWhen", { when: decisionCardWhen(new Date(move.until), t) });
   }
-  if (move.text) return move.text;
-  if (move.answer === "no") return card.noLabel ?? t("decisionCards.no");
-  return decisionCardYes(card, move.choiceId ?? null, t).label;
+  if (move.answer === "words") return move.text ?? "";
+  const button =
+    move.answer === "no"
+      ? (card.noLabel ?? t("decisionCards.no"))
+      : decisionCardYes(card, move.choiceId ?? null, t).label;
+  return buttonAndWords(button, move.text ?? "", t);
+}
+
+/** "Merge. Only after the backup is done": the button, then what they added. */
+function buttonAndWords(button: string, words: string, t: OpenGeniText): string {
+  if (!words) return button;
+  if (/[.!?…]$/.test(button)) return `${button} ${words}`;
+  return t("decisionCards.buttonAndWords", { button, words });
+}
+
+/** An answer the server has, as one sentence. It keeps the words a paragraph below the button. */
+function saidWords(given: Pick<DecisionCardAnswer, "answer" | "said">, t: OpenGeniText): string {
+  const end = given.said.indexOf("\n\n");
+  if (end < 0 || given.answer === "words" || given.answer === "seen") return given.said;
+  return buttonAndWords(given.said.slice(0, end), given.said.slice(end + 2), t);
 }
 
 /** Which way a card leaves: yes right, no left, words up, and put away down. */
@@ -894,6 +1652,8 @@ export type DecisionCardWay = "right" | "left" | "up" | "down";
 
 export function decisionCardWay(move: DecisionCardMove): DecisionCardWay {
   if (move.kind === "away") return "down";
+  if (move.kind === "question") return move.no ? "left" : "right";
+  if (move.kind === "approval") return move.decision === "approve" ? "right" : "left";
   if (move.answer === "words") return "up";
   return move.answer === "no" ? "left" : "right";
 }
@@ -964,6 +1724,13 @@ export function decisionCardAdvice(
     const value = when.charAt(0).toLocaleUpperCase(t.locale) + when.slice(1);
     rows.push({ label: t("decisionCards.answerBy"), value });
   }
+  if (card.assume && card.state !== "assumed") {
+    const { pick, at } = card.assume;
+    const value = at
+      ? t("decisionCards.otherwiseAt", { pick, when: decisionCardWhen(new Date(at), t) })
+      : pick;
+    rows.push({ label: t("decisionCards.otherwise"), value });
+  }
   if (card.ifYouWait) rows.push({ label: t("decisionCards.ifYouWait"), value: card.ifYouWait });
   return rows;
 }
@@ -976,29 +1743,40 @@ export function decisionCardEarlierWords(
 ): string | null {
   const earlier = decisionCardEarlierAnswer(card);
   if (!earlier) return null;
-  const { said } = earlier;
-  if (earlier.agentSessionId) return t("decisionCards.answeredForYou", { said });
-  return earlier.by.subjectId === subjectId
-    ? t("decisionCards.youSaid", { said })
-    : t("decisionCards.personSaid", { name: earlier.by.label, said });
+  const said = saidWords(earlier, t);
+  if (earlier.by.subjectId !== subjectId) {
+    return t("decisionCards.personSaid", { name: earlier.by.label, said });
+  }
+  if (earlier.takenBackAt) return t("decisionCards.youTookBack", { said });
+  return earlier.agentSessionId
+    ? t("decisionCards.answeredForYouSaid", { said })
+    : t("decisionCards.youSaid", { said });
 }
 
 /** How a card's last answer reads in the list: the person's own, or who gave it. */
 export function decisionCardLastWords(
   card: DecisionCard,
-  stack: Pick<DecisionStackSnapshot, "unsent">,
+  stack: Pick<DecisionStackSnapshot, "unsent" | "given">,
   subjectId: string,
   t: OpenGeniText,
 ): string {
-  if (card.state === "withdrawn") return t("decisionCards.takenAway");
+  if (card.state === "withdrawn") {
+    return card.withdrawnBecause || t("decisionCards.takenAway");
+  }
   const move = stack.unsent.get(card.id)?.move;
   if (move) return t("decisionCards.youWhat", { what: decisionCardMoveWords(card, move, t) });
+  if (card.state === "assumed" && card.assumed) {
+    return t("decisionCards.wentWith", { pick: card.assumed.pick });
+  }
   const last = card.answers.at(-1);
   if (!last) return "";
-  if (last.agentSessionId) return t("decisionCards.answeredForYou", { said: last.said });
-  return last.by.subjectId === subjectId
-    ? t("decisionCards.youWhat", { what: last.said })
-    : t("decisionCards.personWhat", { name: last.by.label, what: last.said });
+  const given = stack.given.get(last.id);
+  const said = given ? requestAnsweredWords(given, t) : saidWords(last, t);
+  if (last.by.subjectId !== subjectId) {
+    return t("decisionCards.personWhat", { name: last.by.label, what: said });
+  }
+  // Those stand under a title that says who answered.
+  return last.agentSessionId ? said : t("decisionCards.youWhat", { what: said });
 }
 
 /** What still has to go out once there is a connection; null when all of it did. */
@@ -1010,17 +1788,109 @@ export function decisionCardsUnsentWords(
   return count > 0 ? t("decisionCards.unsentCount", { count }) : null;
 }
 
+/** Why a card wasn't taken back or brought back: the server's own reason, or the connection. */
+export function decisionCardCouldntWords(
+  what: "take_back" | "bring_back",
+  error: unknown,
+  t: OpenGeniText,
+): string {
+  const refused = refusal(error);
+  const why = refused
+    ? refusalWords(refused)
+    : t(
+        error instanceof OpenGeniApiError
+          ? "decisionCards.whyLater"
+          : "decisionCards.whyConnection",
+      );
+  return t(
+    what === "take_back" ? "decisionCards.couldnTTakeBack" : "decisionCards.couldnTBringItBack",
+    { why },
+  );
+}
+
 /** What to tell the person about a card that changed, left or refused their answer. */
 export function decisionCardNoticeWords(notice: DecisionCardNotice, t: OpenGeniText): string {
   switch (notice.kind) {
     case "answered":
-      return t("decisionCards.noticeAnswered", { name: notice.by, said: notice.said });
+      return t("decisionCards.noticeAnswered", {
+        name: notice.by,
+        said: saidWords(notice, t),
+      });
+    case "answered_for_you":
+      return t("decisionCards.noticeAnsweredForYou", { said: saidWords(notice, t) });
+    case "answered_by_you":
+      return t("decisionCards.lostYouAnswered", { said: saidWords(notice, t) });
     case "changed":
       return t("decisionCards.noticeChanged");
     case "withdrawn":
-      return t("decisionCards.noticeWithdrawn", { title: notice.card.title });
+      return notice.card.withdrawnBecause
+        ? t("decisionCards.noticeWithdrawnBecause", {
+            title: notice.card.title,
+            because: notice.card.withdrawnBecause,
+          })
+        : t("decisionCards.noticeWithdrawn", { title: notice.card.title });
+    case "assumed":
+      return t("decisionCards.noticeAssumed", { pick: notice.pick });
+    case "settled":
+      return t("decisionCards.noticeSettled", { said: requestAnsweredWords(notice.answer, t) });
+    case "expired":
+      return t("decisionCards.noticeExpired");
+    case "not_sent":
+      return t("decisionCards.noticeNotSent");
     case "refused":
       return t("decisionCards.noticeRefused", { message: notice.message });
+  }
+}
+
+/** What to tell the person about an answer of theirs that didn't count. */
+export function decisionCardLostWords(
+  { asked, instead, move }: DecisionCardLost,
+  t: OpenGeniText,
+): {
+  /** What they pressed or picked; empty when it was words alone. */
+  did: string;
+  /** What happened instead. */
+  instead: string;
+  /** What they wrote themselves, for them to copy. */
+  words: string;
+} {
+  const typed = move.kind === "question" ? move.typed : undefined;
+  const words =
+    typed?.words ?? ((move.kind === "approval" ? move.typed : undefined) || wordsOf(move));
+  // Their own words stand by themselves, below what they pressed.
+  const button =
+    move.kind === "answer" && move.answer !== "words" ? { ...move, text: undefined } : move;
+  const did = typed ? typed.picked : decisionCardMoveWords(asked, button, t);
+  return { did: did === words ? "" : did, instead: insteadWords(instead, t), words };
+}
+
+function insteadWords(instead: DecisionCardInstead, t: OpenGeniText): string {
+  switch (instead.kind) {
+    case "answered": {
+      const { agent, by, given, mine } = instead;
+      if ("decision" in given) {
+        if (given.decision === "reject") return t("decisionCards.lostDeclined");
+        return t(given.edited ? "decisionCards.lostApprovedEdited" : "decisionCards.lostApproved");
+      }
+      const said = "said" in given ? saidWords(given, t) : requestAnsweredWords(given, t);
+      if (mine) return t("decisionCards.lostYouAnswered", { said });
+      if (agent) return t("decisionCards.lostAgentAnswered", { said });
+      return by
+        ? t("decisionCards.lostPersonAnswered", { name: by, said })
+        : t("decisionCards.lostAnswered", { said });
+    }
+    case "changed":
+      return t("decisionCards.lostChanged");
+    case "withdrawn":
+      return instead.because
+        ? t("decisionCards.lostWithdrawnBecause", { because: instead.because })
+        : t("decisionCards.lostWithdrawn");
+    case "expired":
+      return t("decisionCards.lostExpired");
+    case "not_sent":
+      return t("decisionCards.lostNotSent");
+    case "refused":
+      return t("decisionCards.lostRefused", { message: instead.message });
   }
 }
 

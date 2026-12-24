@@ -1361,6 +1361,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             vaultAccess,
             skillCatalog: toolRuntime.skillCatalog,
             mcpServers: toolRuntime.mcpServers,
+            questionToolKnowsCards: toolRuntime.questionToolKnowsCards,
             input,
             db,
             bus,
@@ -1726,6 +1727,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                 toolRuntime.selectsAppActions &&
                 session.createdBy.kind === "subject" &&
                 session.parentSessionId === null,
+              postsDecisionCards: toolRuntime.postsDecisionCards,
               unattended: sessionUnattendedNow(session),
               fileAuthoritySubjectId,
               activeSandboxBackend,

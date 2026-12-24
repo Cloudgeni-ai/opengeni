@@ -1,4 +1,8 @@
-import type { McpElicitationApprovalRequest, McpElicitationContent } from "@opengeni/contracts";
+import type {
+  McpElicitationApprovalRequest,
+  McpElicitationContent,
+  ToolReviewEdits,
+} from "@opengeni/contracts";
 import type { McpConnectionAccountSelection } from "./connections";
 import type { SubmitHumanInputResponseRequest } from "./human-input";
 import type { LatencyMode, ReasoningEffort } from "./models";
@@ -436,6 +440,11 @@ export type UserApprovalDecisionEventInput = {
     content?: McpElicitationContent | undefined;
     /** The `elicitation.round` an approval answers; required to approve one. */
     elicitationRound?: number | undefined;
+    /**
+     * The person's own version of an action whose review has `editable`, with
+     * that review's `actionDigest`; only with `approve`. Exactly it runs.
+     */
+    edits?: ToolReviewEdits | undefined;
     /** Server-owned header rotation applied atomically when the response is accepted. */
     mcpCredentialUpdates?: SessionMcpCredentialUpdateInput[] | undefined;
   };

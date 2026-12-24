@@ -381,6 +381,7 @@ export const sessionsMessages = {
   "sessionChrome.waitDetails": "Wait details",
   "sessionChrome.waitDue": "Due",
   "sessionChrome.waitEnded": "Wait ended",
+  "sessionChrome.nobodyAnswered": "Nobody answered in time",
   "sessionChrome.waitFallback": "Waiting for work in progress",
   "sessionChrome.waitLabel": "{reason}. {detail}",
   "sessionChrome.waiting": "Waiting",

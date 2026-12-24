@@ -6,7 +6,6 @@
 import type {
   ChatLineageNode as LineageNode,
   SessionEvent,
-  SessionEventType,
   ChatSession as SessionSummary,
   WorkspaceSessionListEvent,
 } from "@opengeni/sdk";
@@ -16,24 +15,10 @@ import { awaitsPerson } from "./needs-you";
 
 export { awaitsConnection } from "./needs-you";
 
-/**
- * Every event that opens or closes a question or an approval. A sub-session's
- * newest page of these is enough to rebuild what it waits on, exactly as its
- * own page projects it from the full log.
- */
-export const DESCENDANT_REQUEST_EVENT_TYPES: SessionEventType[] = [
-  "session.humanInput.requested",
-  "user.humanInputResponse",
-  "session.requiresAction",
-  "user.approvalDecision",
-  "turn.completed",
-  "turn.failed",
-  "turn.cancelled",
-  "turn.superseded",
-];
-
-/** Newest request events read per waiting sub-session. */
-export const DESCENDANT_REQUEST_EVENT_LIMIT = 20;
+export {
+  OPEN_REQUEST_EVENT_LIMIT as DESCENDANT_REQUEST_EVENT_LIMIT,
+  OPEN_REQUEST_EVENT_TYPES as DESCENDANT_REQUEST_EVENT_TYPES,
+} from "../../request-events";
 
 /**
  * A sub-session that waits on a person: blocked on a question, an approval or

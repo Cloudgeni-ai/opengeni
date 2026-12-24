@@ -1,5 +1,6 @@
 import type {
   DecisionCardAnswerKind,
+  DecisionCardAssumed,
   DecisionCardKind,
   DecisionCardPriority,
   DecisionCardPriorityReason,
@@ -36,6 +37,10 @@ export type DecisionCardAnswerRow = {
   choiceId: string | null;
   said: string;
   createdAt: string;
+  /** When the person took back an answer an agent gave for them. */
+  takenBackAt: string | null;
+  /** The turn that last told the chat so, also when it was removed and the answer counts again. */
+  takenBackTurnId: string | null;
 };
 
 /** A card without anyone's place in it. */
@@ -60,7 +65,10 @@ export type DecisionCardRow = {
   priorityReasons: Record<string, DecisionCardPriorityReason>;
   revision: number;
   /** `answered` splits by what became of the turn that carries the answer. */
-  state: "waiting" | "with_agent" | "done" | "withdrawn";
+  state: "waiting" | "with_agent" | "done" | "withdrawn" | "assumed";
+  /** What its agent went on with without an answer; kept when one came afterwards. */
+  assumed: DecisionCardAssumed | null;
+  withdrawnBecause: string | null;
   failed: boolean;
   deciders: string[];
   /** Oldest first; only the newest ones when the reader asked for fewer. */
@@ -98,7 +106,9 @@ type CardRecord = {
   priority: DecisionCardPriority;
   priority_reasons: Record<string, DecisionCardPriorityReason>;
   revision: number;
-  state: "waiting" | "answered" | "withdrawn";
+  state: "waiting" | "answered" | "withdrawn" | "assumed";
+  assumed: DecisionCardAssumed | null;
+  withdrawn_because: string | null;
   turn_status: string | null;
   deciders: string[];
   answers: DecisionCardAnswerRow[];
@@ -138,9 +148,15 @@ function mapCard(row: CardRecord): DecisionCardRow {
         : status !== null && WORKING.has(status)
           ? "with_agent"
           : "done",
+    assumed: row.assumed,
+    withdrawnBecause: row.withdrawn_because,
     failed: row.state === "answered" && status !== null && STOPPED.has(status),
     deciders: row.deciders,
-    answers: row.answers.map((answer) => ({ ...answer, createdAt: iso(answer.createdAt) })),
+    answers: row.answers.map((answer) => ({
+      ...answer,
+      createdAt: iso(answer.createdAt),
+      takenBackAt: answer.takenBackAt === null ? null : iso(answer.takenBackAt),
+    })),
     answersTotal: row.answers_total,
     eventSequence: row.event_sequence,
     createdAt: iso(row.created_at),
@@ -173,7 +189,7 @@ async function readCards(
         session.visibility = 'user_private' as session_private,
         card.card_key, card.kind, card.title, card.content, card.decide_by, card.priority,
         card.priority_reasons,
-        card.revision, card.state, card.event_sequence, card.created_at, card.updated_at,
+        card.revision, card.state, card.assumed, card.withdrawn_because, card.event_sequence, card.created_at, card.updated_at,
         coalesce(joined.status, turn.status) as turn_status,
         (select coalesce(jsonb_agg(place.subject_id order by place.subject_id), '[]'::jsonb)
           from decision_card_places place
@@ -181,7 +197,9 @@ async function readCards(
         (select coalesce(jsonb_agg(jsonb_build_object(
             'id', given.id, 'revision', given.card_revision, 'subjectId', given.subject_id,
             'agentSessionId', given.agent_session_id, 'answer', given.answer,
-            'choiceId', given.choice_id, 'said', given.said, 'createdAt', given.created_at)
+            'choiceId', given.choice_id, 'said', given.said, 'createdAt', given.created_at,
+            'takenBackAt', given.taken_back_at,
+            'takenBackTurnId', given.taken_back_turn_id)
             order by given.created_at, given.id), '[]'::jsonb)
           from (select * from decision_card_answers each
             where each.workspace_id = card.workspace_id and each.card_id = card.id
@@ -349,6 +367,9 @@ export type DecisionCardPlaceRow = {
   priority: DecisionCardPriority;
   /** Whether `priority` is the person's own choice. */
   priorityByPerson: boolean;
+  /** The deadline, or when its agent goes on without them, whichever comes first. */
+  decideBy: string | null;
+  createdAt: string;
 };
 
 /** The person's places in stack order, then what was settled lately, newest first. */
@@ -381,6 +402,8 @@ export async function listDecisionCardPlaces(
       awayUntil: row.awayUntil?.toISOString() ?? null,
       priority: row.priority,
       priorityByPerson: row.priorityByPerson,
+      decideBy: row.decideBy?.toISOString() ?? null,
+      createdAt: row.createdAt.toISOString(),
     }));
   });
 }
@@ -419,7 +442,7 @@ export async function readPlacedDecisionCards(
   });
 }
 
-const cardsTurnedOn = sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`;
+export const cardsTurnedOn = sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`;
 
 /** The account's workspaces that have decision cards turned on. */
 export async function listWorkspacesWithDecisionCards(

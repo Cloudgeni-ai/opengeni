@@ -37,6 +37,7 @@ import {
   scheduledTurnFirstPartyMcpTools,
   scheduledTurnMcpServerIds,
   serviceConnectionCredentialReferences,
+  sessionListsDecisionCards,
   withFrozenPersonalConnectionDelegations,
 } from "@opengeni/core";
 import {
@@ -52,6 +53,7 @@ import {
   namedSubjectHasLiveWorkspaceAuthority,
   persistAttemptToolCatalog,
   prepareConnectorActionApproval,
+  readApprovedConnectorActionEdits,
   previewConnectorActionApproval,
   readPreparedBotMessage,
   type PrivateSubjectId,
@@ -160,6 +162,7 @@ import {
   githubRepositoryAttachUri,
   withRepositoryAttachApproval,
 } from "../repository-attach-approval";
+import { questionToolKnowsCards } from "../question-tool-cards";
 import { repositorySkillReaderMode } from "../repository-skill-reader";
 import { waitForTurnOperation } from "../sandbox-provision";
 import type { sandboxArtifactRuntimeAdmission } from "../sandbox-route";
@@ -725,6 +728,8 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         }
         return await prepareConnectorActionApproval(db, connectorActionIdentity, call);
       },
+      approvedEdits: async (call) =>
+        await readApprovedConnectorActionEdits(db, connectorActionIdentity, call),
       begin: async (call) =>
         await beginConnectorActionExecution(
           db,
@@ -1751,12 +1756,24 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   } else {
     activatePreparedToolEnvironment(eventing.preparedTools);
   }
+  const postsDecisionCards =
+    selectedFirstPartyMcpTools.includes("decision_card") &&
+    sessionListsDecisionCards({ parentSessionId: session.parentSessionId, workspaceSettings });
   return {
     attemptConnectorActionBindings,
     connectorActionPolicy,
     mcpServers: runSettings.mcpServers,
     mcpAvailabilityNote,
     selectsAppActions: selectedFirstPartyMcpTools.includes("admin_action_call"),
+    postsDecisionCards,
+    questionToolKnowsCards: questionToolKnowsCards({
+      // A failed read was warned of above.
+      epoch: await turnStartReads.promptEpochs.take().then(
+        (epochs) => epochs.current,
+        () => null,
+      ),
+      postsDecisionCards,
+    }),
     generateSessionTitleInParallel: titleToolPlan.generateTitleInParallel,
     postToolPreparationStartedAt,
     // Set when buildTurnAgent reports the "tools" step at the eager list join.
