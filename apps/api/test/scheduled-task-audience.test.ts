@@ -477,6 +477,17 @@ test("an automation whose chat became Only me stays Only me when it leaves that 
   const id = await hiddenWithItsChat();
   expect(await edit(id, { ...newChats, visibility: "workspace" })).toBe("workspace");
   expect(await read(f.other.headers, id)).toBe("workspace");
+  // The chat an automation keeps for all its runs counts the same way.
+  const kept = await f.create(f.owner.headers, {
+    name: "Weekly check-in",
+    runMode: "reusable_session",
+  });
+  expect(kept.status).toBe(201);
+  const reusing = ((await kept.json()) as { id: string }).id;
+  const own = await start("user_private");
+  await shared.admin`update scheduled_tasks set reusable_session_id = ${own.id} where id = ${reusing}`;
+  expect(await read(f.other.headers, reusing)).toBe(404);
+  expect(await read(f.owner.headers, reusing)).toBe("private");
   // An edit that leaves it there, such as a new name, records it too, so a
   // later move doesn't depend on that chat.
   const renamed = await hiddenWithItsChat();

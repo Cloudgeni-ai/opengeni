@@ -1,6 +1,10 @@
 import { sql } from "drizzle-orm";
 import type { SessionEvent } from "@opengeni/contracts";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import {
+  chatsBarredFromNotices,
+  withdrawBarredScheduledTaskNotice,
+} from "./scheduled-task-notice-chats";
 import { appendSessionEvents, type AppendEventInput } from "./sessions/event-append";
 
 // Migration 0792. A schedule's newest settled scheduled run is reviewed once.
@@ -165,32 +169,6 @@ function turnFailure(value: unknown): ScheduledTaskBlockerTurnFailure | null {
   };
 }
 
-type NoticeChat = { visibility: string; ownerSubjectId: string | null };
-
-/**
- * Which of `chatIds` can't carry a notice that names this automation. An
- * automation is Only me when it says so or when the chat it runs in is Only
- * me; then only an Only me chat of the one person who sees it will do. A chat
- * that can't be read counts as one.
- */
-function chatsNotToNotify(
-  task: { visibility: string; ownerSubjectId: string | null; chatId: string | null },
-  chats: ReadonlyMap<string, NoticeChat>,
-  chatIds: readonly string[],
-): string[] {
-  const own = task.chatId === null ? null : chats.get(task.chatId);
-  const onlyMe =
-    task.visibility !== "workspace_shared" ||
-    (own !== null && own?.visibility !== "workspace_shared");
-  if (!onlyMe) return [];
-  const reader =
-    task.visibility === "workspace_shared" ? (own?.ownerSubjectId ?? null) : task.ownerSubjectId;
-  return chatIds.filter((id) => {
-    const chat = chats.get(id);
-    return chat?.visibility !== "user_private" || chat.ownerSubjectId !== reader;
-  });
-}
-
 /**
  * Review one schedule under its task lock (the lock run admission also takes),
  * so a decision never races a freshly accepted run or a concurrent edit.
@@ -300,29 +278,14 @@ export async function reviewScheduledTaskBlockers(
           ].filter((id) => id !== null),
         ),
       ];
-      const chatRows =
-        chatIds.length === 0
-          ? []
-          : await rawRows<{ id: string; visibility: string; owner_subject_id: string | null }>(
-              exec,
-              sql`select id, visibility, owner_subject_id from sessions
-                where workspace_id = ${workspaceId} and id in (${sql.join(
-                  chatIds.map((id) => sql`${id}::uuid`),
-                  sql`, `,
-                )})`,
-            );
-      const barred = chatsNotToNotify(
+      const barred = await chatsBarredFromNotices(
+        exec,
+        workspaceId,
         {
           visibility: task.visibility,
           ownerSubjectId: task.owner_subject_id,
           chatId: task.reusable_session_id,
         },
-        new Map(
-          chatRows.map((chat) => [
-            chat.id,
-            { visibility: chat.visibility, ownerSubjectId: chat.owner_subject_id },
-          ]),
-        ),
         chatIds,
       );
       const decision = decide({
@@ -387,12 +350,9 @@ export async function reviewScheduledTaskBlockers(
       }
 
       const notice = decision.notice;
-      // An earlier notice in a chat that may no longer name the automation
-      // goes; once it is withdrawn, the trigger tells the owner in the inbox.
-      const withdrawEarlier =
-        notice === null &&
-        review?.noticeSessionId != null &&
-        barred.includes(review.noticeSessionId);
+      // Without a chat for this notice the owner is told in the inbox, which
+      // the trigger does once no chat carries an earlier one.
+      const withdrawEarlier = notice === null && review?.noticeSessionId != null;
       await exec.execute(sql`
         insert into scheduled_task_blocker_reviews (
           task_id, account_id, workspace_id, reviewed_run_id, state, reason, message,
@@ -469,6 +429,8 @@ export async function getPendingScheduledTaskBlockerNotice(
   taskId: string,
 ): Promise<PendingScheduledTaskBlockerNotice | null> {
   return withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    // Its audience may have narrowed since the review.
+    await withdrawBarredScheduledTaskNotice(scopedDb, workspaceId, taskId);
     const [row] = await rawRows<{
       notice_session_id: string;
       notice_key: string;

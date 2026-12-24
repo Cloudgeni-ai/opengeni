@@ -37,9 +37,13 @@ Rules:
    refused while the target chat is private. This also holds when the chat
    becomes Only me later: the API then reports the schedule as Only me, and it
    stays Only me when an edit takes it out of that chat, unless the same edit
-   chooses the workspace. A notice that names an Only me schedule is posted
-   only in an Only me chat of the one person who sees the schedule; otherwise
-   its owner is told alone, in the inbox.
+   chooses the workspace. A notice that an Only me schedule needs attention or
+   paused itself is posted only in an Only me chat of the one person who sees
+   the schedule; otherwise its owner is told alone, in the inbox. One already
+   in another chat is withdrawn when the schedule is made Only me, or at its
+   next review when its chat is. Notices
+   about a schedule's event triggers don't follow this yet: they go to the
+   chat it runs in, or its latest run's.
 3. An Only me schedule runs as its owner. Each run rechecks that the owner is
    still an active member who can create Only me chats, exactly like the
    existing personal-knowledge schedule path, and the run's chat is created
