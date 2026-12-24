@@ -23,7 +23,7 @@ export type DocxImportLimits = {
   maxStyles: number;
   maxStyleInheritanceDepth: number;
   maxNumberingDefinitions: number;
-  /** Characters of all lists together, each counted with the levels it shares. */
+  /** Characters of the levels copied into all lists together. */
   maxProjectedNumberingCharacters: number;
   maxComments: number;
   maxProjectedCommentWork: number;
