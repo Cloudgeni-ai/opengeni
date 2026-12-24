@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { startPgWireProxy, type PgWireProxy } from "@opengeni/testing/pg-wire-proxy";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { sql } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import {
   acceptOrganizationInvitation,
   createDb,
@@ -21,11 +21,15 @@ import {
 import { rawRows } from "../src/database/raw-rows";
 import { readsTogether } from "../src/database/reads-together";
 import { nestedPostgresSqlState } from "../src/persistence-errors";
+import * as schema from "../src/schema";
+import { sent } from "../src/sent-together";
 import {
   HIDDEN_ANCESTOR_DISPLAY_NAME,
   loadAncestryNodes,
+  loadTargetAncestryRows,
   readOutsideViewerVisibility,
 } from "../src/session-control/ancestry";
+import { evaluateSessionDiscoveryControls } from "../src/session-control/discovery-control";
 import { evaluateSessionControls } from "../src/session-control/effective-control";
 
 let shared: SharedTestDatabase;
@@ -210,33 +214,63 @@ describe("a session list sends reads that don't need each other together", () =>
     expect(statements[settings[0]! + 1]).toContain("with recursive targets(id)");
   }, 60_000);
 
+  /** One row only its owner may see, asked for in each way our code sends a read. */
+  const looks = (id: string): Record<string, (db: Database) => Promise<number>> => {
+    const query = sql`select id from sessions where id = ${id} /* neighbour */`;
+    return {
+      awaited: async (db) => (await db.execute(query)).length,
+      raw: async (db) => (await rawRows(db, query)).length,
+      sent: async (db) => (await sent(db.execute(query))).length,
+      built: async (db) =>
+        (
+          await db
+            .select({ id: schema.sessions.id })
+            .from(schema.sessions)
+            .where(eq(schema.sessions.id, id))
+        ).length,
+      builtAndSent: async (db) =>
+        (
+          await sent(
+            db
+              .select({ id: schema.sessions.id })
+              .from(schema.sessions)
+              .where(eq(schema.sessions.id, id)),
+          )
+        ).length,
+    };
+  };
+
   test("reads in flight on the transaction never see what the lifted read sees", async () => {
     const org = await organization();
     const { parent } = await hiddenParent(org);
-    const visible = async (db: Database) =>
-      (await db.execute(sql`select id from sessions where id = ${parent.id}`)).length;
+    const query = sql`select id from sessions where id = ${parent.id}`;
     const seen = await withWorkspaceSubjectRls(
       client.db,
       org.workspaceId,
       org.member,
       readsTogether(async (db, start) => {
-        const ordinary = Array.from({ length: 40 }, (_, reader) =>
-          start(
-            (async () => {
-              const found: number[] = [];
-              for (let read = 0; read < 10; read += 1) {
-                for (let step = 0; step < (reader * 7 + read) % 5; step += 1) await null;
-                found.push(await visible(db));
-              }
-              return found;
-            })(),
+        const ordinary = Array.from({ length: 8 }, (_, reader) =>
+          Object.values(looks(parent.id)).map((look) =>
+            start(
+              (async () => {
+                const found: number[] = [];
+                for (let read = 0; read < 10; read += 1) {
+                  for (let step = 0; step < (reader * 7 + read) % 5; step += 1) await null;
+                  found.push(await look(db));
+                }
+                return found;
+              })(),
+            ),
           ),
-        );
+        ).flat();
         const lifted: number[] = [];
-        for (let round = 0; round < 8; round += 1) {
-          lifted.push((await readOutsideViewerVisibility(db, () => visible(db)))!);
-        }
-        return { ordinary: (await Promise.all(ordinary)).flat(), lifted, after: await visible(db) };
+        for (let round = 0; round < 8; round += 1)
+          lifted.push((await readOutsideViewerVisibility(db, query))!.length);
+        return {
+          ordinary: (await Promise.all(ordinary)).flat(),
+          lifted,
+          after: (await db.execute(query)).length,
+        };
       }),
     );
     expect(new Set(seen.lifted)).toEqual(new Set([1]));
@@ -245,45 +279,121 @@ describe("a session list sends reads that don't need each other together", () =>
     expect(seen.after).toBe(0);
   }, 60_000);
 
-  test("a read that starts just after the lifted one sees nothing of it either", async () => {
+  /** PostgreSQL must receive lift, the lifted query and restore back to back, `times` times. */
+  function expectBackToBack(statements: string[], query: string, times: number) {
+    const settings = statements.flatMap((text, index) =>
+      /^\s*select set_config\('opengeni\.subject_id', \$1, true\)\s*$/.test(text) ? [index] : [],
+    );
+    expect(settings).toHaveLength(times * 2);
+    for (let pair = 0; pair < settings.length; pair += 2) {
+      expect(settings[pair + 1]! - settings[pair]!).toBe(2);
+      expect(statements[settings[pair]! + 1]).toContain(query);
+    }
+  }
+
+  test("nothing started around a lifted read gets between its three statements", async () => {
     const org = await organization();
     const { parent } = await hiddenParent(org);
-    const visible = async (db: Database) =>
-      (await db.execute(sql`select id from sessions where id = ${parent.id}`)).length;
-    const seen = await withWorkspaceSubjectRls(
-      client.db,
-      org.workspaceId,
-      org.member,
-      readsTogether(async (db, start) => {
-        const neighbours: Promise<number>[] = [];
-        let statement = 0;
-        const noticed = new Proxy(db, {
-          get(target, key) {
-            const value = Reflect.get(target, key, target);
-            if (key !== "execute") return value;
-            return (...input: Parameters<Database["execute"]>) => {
-              statement += 1;
-              // The viewer is known; this statement lifts the visibility.
-              if (statement === 2)
-                for (let steps = 0; steps <= 8; steps += 1)
-                  neighbours.push(
-                    start(
-                      (async () => {
-                        for (let step = 0; step < steps; step += 1) await null;
-                        return await visible(target);
-                      })(),
-                    ),
-                  );
-              return target.execute(...input);
-            };
-          },
-        });
-        const lifted = await readOutsideViewerVisibility(noticed, () => visible(db));
-        return { lifted, neighbours: await Promise.all(neighbours) };
-      }),
-    );
-    expect(seen).toEqual({ lifted: 1, neighbours: Array.from({ length: 9 }, () => 0) });
-  }, 60_000);
+    const query = sql`select id from sessions where id = ${parent.id} /* lifted */`;
+    // From lift to restore only our own calls run, so these are the last moments
+    // before them. Each neighbour waits a different number of steps, so they are
+    // due before the three statements, along with them and after them.
+    for (const [side, at] of [
+      ["before", 1],
+      ["after", 1],
+      ["before", 2],
+    ] as const) {
+      const neighbours: Promise<number>[] = [];
+      proxy.reset();
+      const lifted = await withWorkspaceSubjectRls(
+        client.db,
+        org.workspaceId,
+        org.member,
+        readsTogether(async (db, start) => {
+          const crowd = () => {
+            for (const look of Object.values(looks(parent.id)))
+              for (let steps = 0; steps <= 15; steps += 1)
+                neighbours.push(
+                  start(
+                    (async () => {
+                      for (let step = 0; step < steps; step += 1) await null;
+                      return await look(db);
+                    })(),
+                  ),
+                );
+          };
+          let statement = 0;
+          let interrupted = false;
+          const noticed = new Proxy(db, {
+            get(target, key) {
+              const value = Reflect.get(target, key, target);
+              if (key !== "execute") return value;
+              return (...input: Parameters<Database["execute"]>) => {
+                statement += 1;
+                if (statement === 2) queueMicrotask(() => (interrupted = true));
+                if (statement === 4) expect(interrupted).toBe(false);
+                if (statement === at && side === "before") crowd();
+                const running = target.execute(...input);
+                if (statement === at && side === "after") crowd();
+                return running;
+              };
+            },
+          });
+          const rows = await readOutsideViewerVisibility(noticed, query);
+          expect(statement).toBe(4);
+          return rows!.length;
+        }),
+      );
+      expect(lifted).toBe(1);
+      expect(neighbours).toHaveLength(80);
+      expect(new Set(await Promise.all(neighbours))).toEqual(new Set([0]));
+      expectBackToBack(proxy.statements(), "/* lifted */", 1);
+    }
+  }, 120_000);
+
+  test("every read of a hidden parent's pause keeps its neighbours out", async () => {
+    const org = await organization();
+    const { parent, children } = await hiddenParent(org);
+    const ids = children.map((child) => child.id);
+    const reads: Record<string, (db: Database) => Promise<unknown>> = {
+      one: async (db) => await loadTargetAncestryRows(db, org.workspaceId, ids),
+      nodes: async (db) => await loadAncestryNodes(db, org.workspaceId, ids),
+      discovery: async (db) => await evaluateSessionDiscoveryControls(db, org.workspaceId, ids),
+    };
+    for (const read of Object.values(reads)) {
+      const crowded = (crowd: boolean) =>
+        withWorkspaceSubjectRls(
+          client.db,
+          org.workspaceId,
+          org.member,
+          readsTogether(async (db, start) => {
+            const all = looks(parent.id);
+            const reading = { over: false };
+            const others = Object.values(crowd ? all : {}).map((look, index) =>
+              start(
+                (async () => {
+                  const found: number[] = [];
+                  for (let count = 0; !reading.over; count += 1) {
+                    for (let step = 0; step < (index * 3 + count) % 5; step += 1) await null;
+                    found.push(await look(db));
+                  }
+                  return found;
+                })(),
+              ),
+            );
+            const answer = await read(db).finally(() => (reading.over = true));
+            return { answer, seen: (await Promise.all(others)).flat() };
+          }),
+        );
+      const alone = await crowded(false);
+      proxy.reset();
+      const { answer, seen } = await crowded(true);
+      expect(answer).toEqual(alone.answer);
+      expect(seen.length).toBeGreaterThan(4);
+      expect(new Set(seen)).toEqual(new Set([0]));
+      expectBackToBack(proxy.statements(), "with recursive targets(id)", 1);
+    }
+  }, 120_000);
 
   test("a hidden parent of many chats tells its pause, not its title or reason", async () => {
     const org = await organization();
@@ -368,9 +478,9 @@ describe("a session list sends reads that don't need each other together", () =>
             and database = (select oid from pg_database where datname = current_database())`;
         waiting = row!.waiting;
       }
-      const sent = proxy.statements();
-      expect(sent.some((text) => text.includes("pg_advisory_xact_lock_shared"))).toBe(true);
-      expect(sent.some((text) => text.includes("with recursive targets"))).toBe(false);
+      const received = proxy.statements();
+      expect(received.some((text) => text.includes("pg_advisory_xact_lock_shared"))).toBe(true);
+      expect(received.some((text) => text.includes("with recursive targets"))).toBe(false);
       release.resolve();
       await holder;
       const controls = await reading;
@@ -384,17 +494,22 @@ describe("a session list sends reads that don't need each other together", () =>
     }
   }, 60_000);
 
-  test("a lifted read that throws before it sends anything leaves no visibility lifted", async () => {
+  test("a lifted query that can't be built leaves no visibility lifted", async () => {
     const org = await organization();
     const { parent } = await hiddenParent(org);
+    const unbuildable = {
+      getSQL(): SQL {
+        throw new Error("could not build the query");
+      },
+    };
     const seen = await withWorkspaceSubjectRls(
       client.db,
       org.workspaceId,
       org.member,
       async (db) => {
-        const failure = await readOutsideViewerVisibility(db, () => {
-          throw new Error("could not build the query");
-        }).catch((error: Error) => error.message);
+        const failure = await readOutsideViewerVisibility(db, sql`select ${unbuildable}`).catch(
+          (error: Error) => error.message,
+        );
         const rows = await db.execute(sql`select id from sessions where id = ${parent.id}`);
         return { failure, rows: rows.length };
       },
