@@ -1013,6 +1013,38 @@ describe("useSessionEvents", () => {
     await hook.unmount();
   });
 
+  test("cancelling a jump whose request never answers returns to live at once", async () => {
+    const store = Array.from({ length: 3000 }, (_, i) => event(i + 1));
+    const { client, streamCalls } = scriptedClient({
+      store,
+      listEvents: async (options) => {
+        if (options.before === 101 || options.after === 100) await new Promise(() => undefined);
+        return listPage(store, options);
+      },
+    });
+    const hook = await renderHook(
+      () => useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    await flush(20);
+    const controller = new AbortController();
+    let pending!: Promise<boolean>;
+    await actRun(async () => {
+      pending = hook.result.current.jumpToSequence(100, { signal: controller.signal });
+    });
+    expect(hook.result.current.loadingTarget).toBe(true);
+    const streams = streamCalls.length;
+    controller.abort();
+    await actRun(async () => expect(await pending).toBe(false));
+    await flush(20);
+    // The live feed is read again, from the newest message already here.
+    expect(streamCalls.length).toBeGreaterThan(streams);
+    expect(streamCalls.at(-1)).toBe(3000);
+    expect(hook.result.current.loadingTarget).toBe(false);
+    expect(hook.result.current.events.at(-1)?.sequence).toBe(3000);
+    await hook.unmount();
+  });
+
   test("an aborted target does not disturb a newer navigation that superseded it", async () => {
     const store = Array.from({ length: 5000 }, (_, i) => event(i + 1));
     let releaseFirst!: () => void;

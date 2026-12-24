@@ -9,6 +9,8 @@ import {
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import {
+  appendSessionEvents,
+  applySessionTurnSettlement,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
@@ -16,11 +18,16 @@ import {
   ensureCanonicalHumanIdentityForAuthUser,
   getCanonicalHumanExactLoginBindingForAuthUser,
   initializeSessionStartAtomically,
+  listDueDecisionCards,
   listSessionEvents,
   registerNativePushDevice,
+  requestAlertStands,
   sessionToolFacts,
   setMemberNotificationsAllowed,
+  setStackRequestPriorityInTransaction,
+  settleDueDecisionCard,
   synchronizeCanonicalHumanLoginBindings,
+  withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -31,6 +38,9 @@ import { registerDecisionCardTool } from "../src/mcp/decision-card-tool";
 
 const PERSON: Permission[] = ["workspace:read", "sessions:read", "sessions:control"];
 setDefaultTimeout(60_000);
+
+/** Lists the cards whose time has come; a later release grants it (2233). */
+const LIST = "opengeni_private.list_due_decision_cards_v1(integer)";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;
@@ -53,6 +63,7 @@ const workflowClient: SessionWorkflowClient = {
 beforeAll(async () => {
   shared = await acquireSharedTestDatabase("api-decision-cards");
   if (!shared) throw new Error("Real PostgreSQL is required");
+  await shared.admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
   client = createDb(shared.appUrl, { max: 8 });
   deps = {
     settings: testSettings({
@@ -305,10 +316,100 @@ async function team() {
       );
     /** From here on another attempt has taken the turn over. */
     const replace = () => void (replaced = true);
-    return { session, workspaceId, tool, messages, replace, turnId: claimed.turn.id, attemptId };
+    /** The turn that runs was started by this person's message. */
+    const worksFor = async (subjectId: string) =>
+      await shared!.admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        await sql`update session_turns set initiating_human_subject_id = ${subjectId},
+          initiator_subject_id = ${subjectId} where id = ${claimed.turn.id}`;
+      });
+    /** The turn stops for the person: a question, approvals, or both at once. */
+    const pause = async (
+      asks: {
+        question?: string;
+        expiresAt?: Date;
+        priority?: { level: 1 | 2 | 3 | 4 | 5; because: string };
+        approvals?: string[];
+      } = {},
+    ) => {
+      const questions = [
+        {
+          id: "box",
+          kind: "single_select" as const,
+          prompt: asks.question ?? "",
+          options: [
+            { id: "s", label: "Small box" },
+            { id: "l", label: "Large box" },
+          ],
+          required: true,
+          allowOther: true,
+        },
+      ];
+      const request = {
+        id: crypto.randomUUID(),
+        toolCallId: "call-question",
+        questions,
+        allowSkip: false,
+        expiresAt: asks.expiresAt ?? null,
+      };
+      const approvals = (asks.approvals ?? []).map((id) => ({ id, name: "send_email" }));
+      const settled = await applySessionTurnSettlement(client.db, workspaceId, {
+        sessionId: session.id,
+        turnId: claimed.turn.id,
+        triggerEventId: claimed.turn.triggerEventId,
+        attemptId,
+        turnStatus: "requires_action",
+        sessionStatus: "requires_action",
+        activeTurnId: claimed.turn.id,
+        runState: {
+          serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
+          pendingApprovals: approvals,
+          humanInputRequests: asks.question ? [{ ...request, priority: asks.priority }] : [],
+        },
+        events: [
+          ...(asks.question
+            ? [
+                {
+                  type: "session.humanInput.requested" as const,
+                  payload: {
+                    request: {
+                      ...request,
+                      toolCallId: undefined,
+                      expiresAt: request.expiresAt?.toISOString() ?? null,
+                    },
+                  },
+                },
+              ]
+            : []),
+          ...(approvals.length
+            ? [{ type: "session.requiresAction" as const, payload: { approvals } }]
+            : []),
+          { type: "session.status.changed", payload: { status: "requires_action" } },
+        ],
+      });
+      expect(settled.action).toBe("settled");
+      return request.id;
+    };
+    return {
+      session,
+      workspaceId,
+      tool,
+      messages,
+      pause,
+      replace,
+      worksFor,
+      turnId: claimed.turn.id,
+      attemptId,
+    };
   };
   const stack = async (subjectId = ada) => {
     const listed = await http(subjectId, "GET", "/v1/decision-cards");
+    expect(listed.status).toBe(200);
+    return listed.json.cards as Record<string, any>[];
+  };
+  /** The stack as a client reads it that shows questions and approvals too. */
+  const wholeStack = async (subjectId = ada) => {
+    const listed = await http(subjectId, "GET", "/v1/decision-cards?requests=true");
     expect(listed.status).toBe(200);
     return listed.json.cards as Record<string, any>[];
   };
@@ -324,7 +425,7 @@ async function team() {
       `/v1/workspaces/${of.workspaceId}/decision-cards/${cardId}/answers`,
       { answerId: crypto.randomUUID(), revision: 1, ...body },
     );
-  return { accountId, main, second, ada, bea, http, agent, stack, answer };
+  return { accountId, main, second, ada, bea, http, agent, stack, wholeStack, answer };
 }
 
 describe("a card from post to answer", () => {
@@ -566,9 +667,9 @@ describe("who may see and answer", () => {
       async () => {
         const asks = await agent({ visibility: "user_private" });
         const listed = await asks.tool({ action: "list" });
-        // Chats of another workspace can't be asked about here, so they stay out too.
         expect(listed.stack.map((each: { title: string }) => each.title)).toEqual(["Open?"]);
-        expect(listed.notShownHere).toBe(2);
+        // It learns of the closed chat's card that it exists, of another workspace's nothing.
+        expect(listed.notShownHere).toBe(1);
         await expect(
           asks.tool({
             action: "answer",
@@ -576,46 +677,56 @@ describe("who may see and answer", () => {
             answer: { answer: "yes", theirWords: "Yes" },
           }),
         ).rejects.toThrow("not waiting");
-        await expect(
-          asks.tool({
-            action: "post",
-            key: "p",
-            card: card("P?"),
-            place: { before: hidden.cardId },
-          }),
-        ).rejects.toThrow("not in the stack");
       },
     );
   });
 
+  test("an agent learns nothing of what waits for its person in another workspace", async () => {
+    const { ada, second, agent, stack, http } = await team();
+    const near = await agent({ visibility: "user_private" });
+    const far = await agent({ workspaceId: second, visibility: "user_private" });
+    const there = await far.tool({ action: "post", key: "f", card: card("Far?"), priority: 5 });
+    const posted = await near.tool({ action: "post", key: "a", card: card("A?") });
+    expect(posted).toMatchObject({ position: 1, waiting: 1, priority: 2 });
+    const listed = await near.tool({ action: "list" });
+    expect(listed.stack.map((each: { title: string }) => each.title)).toEqual(["A?"]);
+    expect(JSON.stringify(listed)).not.toContain("Far?");
+    expect(listed.notShownHere).toBeUndefined();
+    await expect(
+      near.tool({
+        action: "answer",
+        cardId: there.cardId,
+        answer: { answer: "yes", theirWords: "Yes" },
+      }),
+    ).rejects.toThrow("not waiting");
+    // An older choice of keeper gives it no more.
+    const settings = `/v1/workspaces/${near.workspaceId}/decision-card-settings`;
+    const keeper = { workspaceId: near.workspaceId, sessionId: near.session.id };
+    expect(await http(ada, "PUT", settings, { keeper })).toMatchObject({ status: 200 });
+    expect(await http(ada, "GET", settings)).toMatchObject({ json: { keeper } });
+    expect(await near.tool({ action: "list" })).toEqual(listed);
+    // The person's own stack has both.
+    expect((await stack()).map((each) => each.title)).toEqual(["Far?", "A?"]);
+  });
+
   test("cards of a workspace the person left, or that turned them off, count for nothing", async () => {
-    const { ada, main, second, agent } = await team();
+    const { ada, second, agent, stack } = await team();
     const near = await agent({ visibility: "user_private" });
     const far = await agent({ workspaceId: second });
-    await far.tool({ action: "post", key: "f", card: card("Far?") });
-    expect(await near.tool({ action: "post", key: "a", card: card("A?") })).toMatchObject({
-      position: 2,
-      waiting: 2,
-    });
-    const alone = async (key: string) => {
-      const posted = await near.tool({ action: "post", key, card: card(`${key}?`), place: "top" });
-      expect(posted.position).toBe(1);
-      const listed = await near.tool({ action: "list" });
-      expect(listed.stack.map((each: { title: string }) => each.title)).not.toContain("Far?");
-      expect(listed.notShownHere).toBeUndefined();
-      expect(posted.waiting).toBe(listed.stack.length);
-    };
-    await shared!.admin`
+    await far.tool({ action: "post", key: "f", card: card("Far?"), priority: 4 });
+    await near.tool({ action: "post", key: "n", card: card("Near?") });
+    const { admin } = shared!;
+    const titles = async () => (await stack()).map((each) => each.title);
+    await admin`
       update workspaces set settings = settings - 'decisionCardsEnabled' where id = ${second}`;
-    await alone("b");
-    await shared!.admin`
+    expect(await titles()).toEqual(["Near?"]);
+    await admin`
       update workspaces set settings = jsonb_set(settings, '{decisionCardsEnabled}', 'true')
       where id = ${second}`;
-    expect((await near.tool({ action: "list" })).stack).toHaveLength(3);
-    await shared!.admin`
+    expect(await titles()).toEqual(["Far?", "Near?"]);
+    await admin`
       delete from workspace_memberships where workspace_id = ${second} and subject_id = ${ada}`;
-    await alone("c");
-    expect(main).not.toBe(second);
+    expect(await titles()).toEqual(["Near?"]);
   });
 
   test("a private chat's card is unknown to everyone else", async () => {
@@ -670,6 +781,67 @@ describe("who may see and answer", () => {
       "Ship?",
     ]);
   });
+
+  test("a reason written for one person is not told to another", async () => {
+    const { ada, bea, agent, stack, accountId, main } = await team();
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: ada,
+      allowed: true,
+    });
+    const [ship, keeper] = [await agent(), await agent()];
+    await ship.worksFor(bea);
+    const both = { deciders: [ada, bea] };
+    const { cardId } = await ship.tool({ action: "post", key: "a", card: card("A?"), ...both });
+    const because = "Ada: after her holiday";
+    await keeper.tool({ action: "priority", cardId, priority: 1, because });
+    const seen = async () => (await ship.tool({ action: "list" })).stack[0];
+    expect(await seen()).toMatchObject({ title: "A?", priority: 2 });
+    expect(await seen()).not.toHaveProperty("priorityBecause");
+    expect((await stack(bea))[0]).toMatchObject({ priority: 2, priorityReason: null });
+    await ship.worksFor(ada);
+    expect(await seen()).toMatchObject({ title: "A?", priority: 1, priorityBecause: because });
+  });
+
+  test("a shared chat's agent isn't told a reason written in a private chat", async () => {
+    const { ada, agent, stack } = await team();
+    const secret = await agent({ visibility: "user_private" });
+    const open = await agent();
+    const other = await agent();
+    const because = "Ada: we let the supplier go on Friday";
+    const change = { action: "priority", priority: 3, because };
+    const first = await open.tool({ action: "post", key: "a", card: card("A?") });
+    const second = await open.tool({ action: "post", key: "b", card: card("B?") });
+    await secret.tool({ ...change, cardId: first.cardId });
+    await other.tool({ ...change, cardId: second.cardId });
+    const from = async (chat: typeof open) =>
+      (await chat.tool({ action: "list" })).stack as Record<string, unknown>[];
+    for (const chat of [open, other]) {
+      const [a, b] = await from(chat);
+      expect(a).toMatchObject({ title: "A?", priority: 3 });
+      expect(a).not.toHaveProperty("priorityBecause");
+      expect(b).toMatchObject({ title: "B?", priority: 3, priorityBecause: because });
+    }
+    // Their own chat, and they themselves, read both.
+    expect(await from(secret)).toMatchObject([
+      { priorityBecause: because },
+      { priorityBecause: because },
+    ]);
+    expect(await stack(ada)).toMatchObject([
+      { priorityReason: { because } },
+      { priorityReason: { because } },
+    ]);
+    // Nor one from a shared chat the host closes to its agent.
+    await withHost(
+      (input) => input.target.sessionId !== other.session.id,
+      async () => {
+        const [, b] = await from(await agent());
+        expect(b).toMatchObject({ title: "B?", priority: 3 });
+        expect(b).not.toHaveProperty("priorityBecause");
+      },
+    );
+  });
 });
 
 describe("the agent's tool", () => {
@@ -698,28 +870,112 @@ describe("the agent's tool", () => {
     });
   });
 
-  test("it orders its cards around others; only the chosen keeper moves theirs", async () => {
-    const { ada, main, second, agent, stack, http } = await team();
+  test("it says what waiting costs, and the person's own priority stays", async () => {
+    const { ada, agent, stack, http } = await team();
     const one = await agent();
-    const two = await agent({ workspaceId: second, visibility: "user_private" });
+    const two = await agent();
     const a = await one.tool({ action: "post", key: "a", card: card("A?") });
-    const b = await two.tool({
-      action: "post",
-      key: "b",
-      card: card("B?"),
-      place: { before: a.cardId },
+    expect(a).toMatchObject({ priority: 2, position: 1 });
+    const b = await two.tool({ action: "post", key: "b", card: card("B?"), priority: 3 });
+    expect(b).toMatchObject({ priority: 3, position: 1, waiting: 2 });
+    const titles = async () => (await stack()).map((each) => each.title);
+    expect(await titles()).toEqual(["B?", "A?"]);
+    // The same card with another priority is moved, not asked again.
+    expect(
+      await one.tool({ action: "post", key: "a", card: card("A?"), priority: 4 }),
+    ).toMatchObject({ unchanged: true, priority: 4, position: 1 });
+    expect(await two.tool({ action: "priority", key: "b", priority: 5 })).toMatchObject({
+      ok: true,
+      priority: 5,
+      position: 1,
     });
-    expect(b).toMatchObject({ position: 1, waiting: 2 });
-    expect((await stack()).map((each) => each.title)).toEqual(["B?", "A?"]);
-    const move = { action: "move", cardId: a.cardId, place: "top" };
-    await expect(two.tool(move)).rejects.toThrow("Only the agent");
-    const kept = await http(ada, "PUT", `/v1/workspaces/${second}/decision-card-settings`, {
-      keeper: { workspaceId: second, sessionId: two.session.id },
+    expect((await stack()).map((each) => [each.title, each.revision])).toEqual([
+      ["B?", 1],
+      ["A?", 1],
+    ]);
+    // A key is this chat's own.
+    await expect(two.tool({ action: "priority", key: "a", priority: 1 })).rejects.toThrow(
+      "no card with the key a",
+    );
+
+    const path = `/v1/workspaces/${two.workspaceId}/decision-cards/${b.cardId}`;
+    expect(await http(ada, "PATCH", path, { priority: 1 })).toMatchObject({
+      status: 200,
+      json: { priority: 1 },
     });
-    expect(kept.status).toBe(200);
-    expect(await two.tool(move)).toMatchObject({ ok: true, position: 1 });
-    expect((await stack()).map((each) => each.title)).toEqual(["A?", "B?"]);
-    expect(main).not.toBe(second);
+    expect(await two.tool({ action: "priority", key: "b", priority: 5 })).toMatchObject({
+      priority: 1,
+      theySetPriority: true,
+      position: 2,
+    });
+    expect((await one.tool({ action: "list" })).stack).toMatchObject([
+      { title: "A?", priority: 4 },
+      { title: "B?", priority: 1, theySetPriority: true },
+    ]);
+    for (const priority of [0, 6, 2.5]) {
+      expect((await http(ada, "PATCH", path, { priority })).status).toBe(422);
+    }
+  });
+
+  test("it changes another chat's card for the person, with a reason they see", async () => {
+    const { ada, agent, stack, http } = await team();
+    const one = await agent();
+    const two = await agent();
+    const a = await one.tool({ action: "post", key: "a", card: card("A?"), priority: 3 });
+    await two.tool({ action: "post", key: "b", card: card("B?") });
+    const change = { action: "priority", cardId: a.cardId, priority: 1 };
+    await expect(two.tool(change)).rejects.toThrow("needs because");
+    const because = "You said: releases can wait until Monday";
+    expect(await two.tool({ ...change, because })).toMatchObject({
+      ok: true,
+      priority: 1,
+      position: 2,
+      waiting: 2,
+    });
+    expect(await stack()).toMatchObject([
+      { title: "B?", priorityReason: null },
+      { title: "A?", priority: 1, priorityReason: { agentSessionId: two.session.id, because } },
+    ]);
+    // The agent that asked learns it, and repeating its own number changes nothing.
+    expect(
+      await one.tool({ action: "post", key: "a", card: card("A?"), priority: 3 }),
+    ).toMatchObject({ unchanged: true, priority: 1 });
+    expect((await one.tool({ action: "list" })).stack).toMatchObject([
+      { title: "B?" },
+      { title: "A?", priority: 1, priorityBecause: because },
+    ]);
+    // Its own card needs no reason, by id either.
+    expect(await one.tool({ action: "priority", cardId: a.cardId, priority: 4 })).toMatchObject({
+      priority: 4,
+      position: 1,
+    });
+    expect((await stack())[0]).toMatchObject({ title: "A?", priorityReason: null });
+
+    const path = `/v1/workspaces/${one.workspaceId}/decision-cards/${a.cardId}`;
+    await http(ada, "PATCH", path, { priority: 2 });
+    expect(await two.tool({ ...change, because })).toMatchObject({
+      priority: 2,
+      theySetPriority: true,
+    });
+    await expect(two.tool({ ...change, because, cardId: crypto.randomUUID() })).rejects.toThrow(
+      "not waiting in the stack",
+    );
+  });
+
+  test("an older client's place becomes the priority it now means", async () => {
+    const { ada, agent, stack, http } = await team();
+    const release = await agent();
+    const a = await release.tool({ action: "post", key: "a", card: card("A?") });
+    const b = await release.tool({ action: "post", key: "b", card: card("B?"), priority: 3 });
+    const put = (place: unknown) =>
+      http(ada, "PATCH", `/v1/workspaces/${release.workspaceId}/decision-cards/${a.cardId}`, {
+        place,
+      });
+    expect((await put("top")).json).toMatchObject({ priority: 5 });
+    expect((await stack())[0]!.title).toBe("A?");
+    expect((await put("bottom")).json).toMatchObject({ priority: 1 });
+    expect((await put({ before: b.cardId })).json).toMatchObject({ priority: 3 });
+    expect((await put({ after: crypto.randomUUID() })).status).toBe(422);
   });
 
   test("it withdraws a card that no longer needs them", async () => {
@@ -769,6 +1025,175 @@ describe("the agent's tool", () => {
   });
 });
 
+describe("an answer an agent gave for the person", () => {
+  const theirWords = "Yes, ship the release.";
+
+  /** A card that another chat's agent has answered for Ada. */
+  async function answeredForAda() {
+    const rig = await team();
+    const asks = await rig.agent();
+    const hears = await rig.agent();
+    const { cardId } = await asks.tool({ action: "post", key: "r", card: card("Ship?") });
+    await hears.tool({ action: "answer", cardId, answer: { answer: "yes", theirWords } });
+    const [settled] = await rig.stack();
+    const answerId = settled!.answers[0].id as string;
+    const back = (subjectId = rig.ada, of = answerId) =>
+      rig.http(
+        subjectId,
+        "POST",
+        `/v1/workspaces/${asks.workspaceId}/decision-cards/${cardId}/answers/${of}/take-back`,
+      );
+    return { ...rig, asks, hears, cardId, answerId, back };
+  }
+
+  test("taken back, once or three times at once: its chat hears it once and the card waits", async () => {
+    const { ada, answer, asks, back, cardId, hears, stack } = await answeredForAda();
+    expect(await asks.messages()).toHaveLength(0);
+    const taken = await Promise.all([back(), back(), back()]);
+    expect(taken.map((each) => each.status)).toEqual([200, 200, 200]);
+    const messages = await asks.messages();
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.payload).toMatchObject({
+      text: `Taken back: Ship it\n\n${theirWords}`,
+      modelContext: `This message takes back an answer to your decision card "Ship?" (key "r"). An agent recorded ${JSON.stringify(`Ship it\n\n${theirWords}`)} as their answer. Stop anything you are doing because of it. Undo what you did because of it where that is safe, and tell them what stays done. The card waits for them again.`,
+    });
+    const [waits] = await stack();
+    expect(waits).toMatchObject({ id: cardId, state: "waiting", revision: 1 });
+    expect(waits!.answers).toEqual([
+      expect.objectContaining({
+        agentSessionId: hears.session.id,
+        by: { subjectId: ada, label: "Ada" },
+        takenBackAt: expect.any(String),
+      }),
+    ]);
+    // Every agent that lists it learns that the answer was wrong.
+    const said = `Ship it\n\n${theirWords}`;
+    expect((await hears.tool({ action: "list" })).stack).toEqual([
+      expect.objectContaining({ cardId, theyTookBack: said }),
+    ]);
+    const { stack: own, yourCards } = await asks.tool({ action: "list" });
+    expect(own[0]).toMatchObject({ key: "r", theyTookBack: said });
+    expect(yourCards[0].answers).toEqual([expect.objectContaining({ said, takenBack: true })]);
+    // Their own answer counts, and is not marked.
+    expect((await answer(asks, cardId, { answer: "no" })).status).toBe(200);
+    const [settled] = await stack();
+    expect(settled!.answers.map((each: { said: string }) => each.said)).toEqual([said, "Hold it"]);
+    expect(settled!.answers[1].takenBackAt).toBeNull();
+    // Too late to take the first one back again, and nothing changes.
+    expect(await back()).toMatchObject({ status: 200, json: { state: "with_agent" } });
+    expect(await asks.messages()).toHaveLength(2);
+  });
+
+  test("removed from the queue before the agent read it: the answer counts again", async () => {
+    const { ada, asks, back, http, stack } = await answeredForAda();
+    const path = `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}/queue`;
+    const remove: Record<string, Record<string, unknown>> = {
+      delete: {},
+      edit: { expectedDraftRevision: 0, replaceDraft: true },
+    };
+    // Each time it can be taken back anew, and its chat hears of that too.
+    for (const [how, body] of Object.entries(remove)) {
+      expect(await back()).toMatchObject({ status: 200, json: { state: "waiting" } });
+      const { items } = (await http(ada, "GET", path)).json as {
+        items: { id: string; version: number }[];
+      };
+      expect(items).toHaveLength(1);
+      const removed = await http(ada, "POST", `${path}/${items[0]!.id}/${how}`, {
+        clientEventId: crypto.randomUUID(),
+        expectedTurnVersion: items[0]!.version,
+        ...body,
+      });
+      expect([how, removed.status]).toEqual([how, 200]);
+      expect((await stack())[0]).toMatchObject({
+        state: "done",
+        answers: [{ takenBackAt: null }],
+      });
+      expect((await asks.tool({ action: "list" })).stack).toEqual([]);
+    }
+    expect((await back()).json).toMatchObject({ state: "waiting" });
+    expect((await http(ada, "GET", path)).json.items).toHaveLength(1);
+  });
+
+  test.each([
+    { first: "take back", left: { state: "done", answers: [{ takenBackAt: null }] }, waits: 0 },
+    // The agent still hears that the answer was taken back.
+    { first: "none", left: { state: "waiting", answers: [{}] }, waits: 1 },
+  ])(
+    "their own answer after it removed too, $first before it: the card and its chat agree",
+    async ({ first, left, waits }) => {
+      const { ada, answer, asks, back, cardId, http, stack } = await answeredForAda();
+      const path = `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}/queue`;
+      const queue = async () =>
+        (await http(ada, "GET", path)).json.items as { id: string; version: number }[];
+      const remove = async (id: string) => {
+        const turn = (await queue()).find((each) => each.id === id);
+        const removed = await http(ada, "POST", `${path}/${id}/delete`, {
+          clientEventId: crypto.randomUUID(),
+          expectedTurnVersion: turn!.version,
+        });
+        expect(removed.status).toBe(200);
+      };
+      expect((await back()).status).toBe(200);
+      const [takenBack] = await queue();
+      expect((await answer(asks, cardId, { answer: "no" })).status).toBe(200);
+      const own = (await queue()).find((each) => each.id !== takenBack!.id);
+      if (first === "take back") {
+        await remove(takenBack!.id);
+        expect((await stack())[0]!.answers.map((each: { said: string }) => each.said)).toEqual([
+          `Ship it\n\n${theirWords}`,
+          "Hold it",
+        ]);
+      }
+      await remove(own!.id);
+      const [after] = await stack();
+      expect(after).toMatchObject(left);
+      expect(after!.answers[0].takenBackAt === null).toBe(first === "take back");
+      expect((await asks.tool({ action: "list" })).stack).toHaveLength(waits);
+      expect(await queue()).toHaveLength(waits);
+    },
+  );
+
+  test("the agent may post the card again without saying what changed since then", async () => {
+    const { asks, back, stack } = await answeredForAda();
+    const again = { action: "post", key: "r", card: card("Ship tonight?") };
+    await expect(asks.tool(again)).rejects.toThrow("Say in card.changed");
+    await back();
+    await asks.tool(again);
+    expect((await stack())[0]).toMatchObject({ title: "Ship tonight?", state: "waiting" });
+  });
+
+  test("only the person it was given for can take it back, and only one an agent gave", async () => {
+    const { agent, answer, asks, back, bea, http, ada, stack } = await answeredForAda();
+    expect((await back(bea)).status).toBe(404);
+    expect((await back(ada, crypto.randomUUID())).status).toBe(404);
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "own", card: card("Mine?") });
+    const answerId = crypto.randomUUID();
+    await answer(release, cardId, { answerId, answer: "yes" });
+    const own = await http(
+      ada,
+      "POST",
+      `/v1/workspaces/${release.workspaceId}/decision-cards/${cardId}/answers/${answerId}/take-back`,
+    );
+    expect(own.status).toBe(404);
+    // Both still count. No turn is followed for one that came through another chat.
+    expect((await stack()).map((each) => each.state)).toEqual(["with_agent", "done"]);
+    expect(await release.messages()).toHaveLength(1);
+    expect(await asks.messages()).toHaveLength(0);
+  });
+
+  test("a card its agent has changed since is shown as it is, and its chat hears nothing", async () => {
+    const { asks, back } = await answeredForAda();
+    const changed = card("Ship tonight?", { changed: "It has to be tonight" });
+    await asks.tool({ action: "post", key: "r", card: changed });
+    expect(await back()).toMatchObject({
+      status: 409,
+      json: { reason: "changed", card: { title: "Ship tonight?", state: "waiting" } },
+    });
+    expect(await asks.messages()).toHaveLength(0);
+  });
+});
+
 describe("what the tool returns and refuses", () => {
   test("list stays short however many cards and answers there are, and counts the rest", async () => {
     const { ada, agent, stack } = await team();
@@ -809,30 +1234,169 @@ describe("what the tool returns and refuses", () => {
     expect(await stack()).toHaveLength(300);
   });
 
+  /** Until this many of the test's connections wait for a lock. */
+  const untilWaiting = async (wanted: number): Promise<void> => {
+    for (let waiting = 0; waiting < wanted;) {
+      await Bun.sleep(50);
+      const [row] = await shared!.admin<{ waiting: number }[]>`
+        select count(*)::int as waiting from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`;
+      waiting = row!.waiting;
+    }
+  };
+
+  /** What a call returns, or fails with, when the card settles between its read and its write. */
+  const whileSettling = async (
+    cardId: string,
+    state: "answered" | "withdrawn",
+    call: () => Promise<unknown>,
+    options: { postedAgain?: boolean } = {},
+  ): Promise<unknown> => {
+    const settling = await shared!.admin.reserve();
+    const posting = await shared!.admin.reserve();
+    let result: Promise<unknown>;
+    try {
+      const answerId = state === "answered" ? crypto.randomUUID() : null;
+      await settling`begin`;
+      if (answerId)
+        await settling`insert into decision_card_answers (
+            id, account_id, workspace_id, session_id, card_id, card_revision, subject_id, answer, said)
+          select ${answerId}, card.account_id, card.workspace_id, card.session_id, card.id,
+            card.revision, place.subject_id, 'yes', 'Ship it'
+          from decision_cards card join decision_card_places place on place.card_id = card.id
+          where card.id = ${cardId}`;
+      await settling`update decision_cards
+        set state = ${state}, settled_at = now(), answer_id = ${answerId} where id = ${cardId}`;
+      result = call().catch((error) => String(error));
+      await untilWaiting(1);
+      if (options.postedAgain) {
+        // It gets the table when the call has seen the card settled, and before it looks again.
+        await posting`begin`;
+        const locked = posting`lock table decision_cards in access exclusive mode`.execute();
+        await untilWaiting(2);
+        await settling`commit`;
+        await locked;
+        await posting`update decision_cards set state = 'waiting', settled_at = null,
+          revision = revision + 1 where id = ${cardId}`;
+        await posting`commit`;
+      } else await settling`commit`;
+    } finally {
+      settling.release();
+      posting.release();
+    }
+    return await result;
+  };
+
   test("withdrawing a card that is being answered says so", async () => {
     const { agent } = await team();
     const release = await agent();
     const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
-    const answering = await shared!.admin.reserve();
-    let withdrawing: Promise<unknown>;
-    try {
-      await answering`begin`;
-      await answering`update decision_cards
-        set state = 'answered', answer_id = ${crypto.randomUUID()}, settled_at = now()
-        where id = ${cardId}`;
-      withdrawing = release.tool({ action: "withdraw", key: "r" }).catch((error) => error);
-      for (let waiting = 0; waiting === 0;) {
-        await Bun.sleep(50);
-        const [row] = await shared!.admin<{ waiting: number }[]>`
-          select count(*)::int as waiting from pg_stat_activity
-          where datname = current_database() and wait_event_type = 'Lock'`;
-        waiting = row!.waiting;
-      }
-      await answering`commit`;
-    } finally {
-      answering.release();
+    expect(
+      await whileSettling(cardId, "answered", () => release.tool({ action: "withdraw", key: "r" })),
+    ).toContain("already answered this card. Read the answer");
+  });
+
+  test("withdrawing what another call has just withdrawn is no failure", async () => {
+    const { agent } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    expect(
+      await whileSettling(cardId, "withdrawn", () =>
+        release.tool({ action: "withdraw", key: "r" }),
+      ),
+    ).toEqual({ ok: true, key: "r", state: "withdrawn", withdrawn: false });
+  });
+
+  test("withdrawing takes back what another call has just posted again", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    const withdraw = () => release.tool({ action: "withdraw", key: "r" });
+    expect(await whileSettling(cardId, "withdrawn", withdraw, { postedAgain: true })).toEqual({
+      ok: true,
+      key: "r",
+      withdrawn: true,
+    });
+    expect((await stack())[0]).toMatchObject({ state: "withdrawn", revision: 2 });
+  });
+
+  test("a post never covers an answer they gave at that very moment", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const post = (change: Record<string, unknown>) => () =>
+      release.tool({ action: "post", key: "r", card: card("Ship?", change) });
+    const { cardId } = await post({})();
+    // Not even with a change to tell of, which was written before the answer.
+    for (const change of [{ body: "Tested." }, { changed: "Tested." }]) {
+      expect(await whileSettling(cardId, "answered", post(change))).toContain(
+        "Someone already answered this card. Read the answer with action list.",
+      );
+      expect((await stack())[0]).toMatchObject({ body: "The build is green.", revision: 1 });
+      await shared!.admin`update decision_cards
+        set state = 'waiting', settled_at = null, answer_id = null where id = ${cardId}`;
     }
-    expect(String(await withdrawing)).toContain("already answered this card. Read the answer");
+    // One that a call took back at that moment is posted again.
+    await post({ changed: "Tested." })();
+    expect(
+      await whileSettling(cardId, "withdrawn", post({ changed: "Tested twice." })),
+    ).toMatchObject({ ok: true, updated: true });
+    expect((await stack())[0]).toMatchObject({ state: "waiting", revision: 3 });
+  });
+
+  test("in a shared chat, a card for one person never lands on another person's card", async () => {
+    const { ada, bea, agent, answer, stack, accountId, main } = await team();
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: ada,
+      allowed: true,
+    });
+    const report = await agent();
+    const post = (title: string, more: Record<string, unknown> = {}) =>
+      report.tool({ action: "post", key: "report", card: card(title), ...more });
+    const { cardId } = await post("Send Ada's report?");
+    await report.worksFor(bea);
+    await expect(post("Send Bea's report?")).rejects.toThrow(
+      /report is a card for someone else in this chat.*away from the people it asks now/,
+    );
+    expect(await stack()).toEqual([
+      expect.objectContaining({ title: "Send Ada's report?", state: "waiting", revision: 1 }),
+    ]);
+    expect(await stack(bea)).toEqual([]);
+    // Ada's settled card is no place for Bea's question either.
+    expect((await answer(report, cardId, { answer: "yes" })).status).toBe(200);
+    await expect(post("Send Bea's report?")).rejects.toThrow(/someone else in this chat/);
+    // Naming her moves the card to her, as the refusal says.
+    await post("Send Bea's report?", {
+      card: card("Send Bea's report?", { changed: "It is Bea's now" }),
+      deciders: [bea],
+    });
+    expect((await stack(bea)).map((each) => each.title)).toEqual(["Send Bea's report?"]);
+    expect(await stack()).toEqual([]);
+    // One that asks them both stays with both.
+    await report.tool({ action: "post", key: "both", card: card("Ship?"), deciders: [ada, bea] });
+    await report.tool({ action: "post", key: "both", card: card("Ship now?") });
+    for (const subjectId of [ada, bea])
+      expect((await stack(subjectId)).map((each) => each.title)).toContain("Ship now?");
+  });
+
+  test("posts at the same moment with one key all count, on one card", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    for (const round of [1, 2]) {
+      await Promise.all(
+        [1, 2, 3, 4, 5].map((n) =>
+          release.tool({
+            action: "post",
+            key: "q",
+            card: card("Ship?", { body: `${n} of round ${round}` }),
+          }),
+        ),
+      );
+      expect(await stack()).toEqual([
+        expect.objectContaining({ title: "Ship?", state: "waiting", revision: round * 5 }),
+      ]);
+    }
   });
 
   test("an attempt that lost its turn changes nothing", async () => {
@@ -840,11 +1404,13 @@ describe("what the tool returns and refuses", () => {
     const release = await agent();
     await release.tool({ action: "post", key: "a", card: card("A?") });
     await release.tool({ action: "post", key: "b", card: card("B?") });
+    const other = await (await agent()).tool({ action: "post", key: "c", card: card("C?") });
     release.replace();
     for (const call of [
       { action: "answer", key: "a", answer: { answer: "yes", theirWords: "Yes" } },
-      { action: "move", key: "b", place: "top" },
-      { action: "post", key: "b", card: card("B?"), place: "top" },
+      { action: "priority", key: "b", priority: 5 },
+      { action: "priority", cardId: other.cardId, priority: 5, because: "It can't wait" },
+      { action: "post", key: "b", card: card("B?"), priority: 5 },
       { action: "post", key: "b", card: card("B, reworded?") },
       { action: "withdraw", key: "a" },
     ]) {
@@ -853,6 +1419,7 @@ describe("what the tool returns and refuses", () => {
     expect((await stack()).map((each) => [each.title, each.state])).toEqual([
       ["A?", "waiting"],
       ["B?", "waiting"],
+      ["C?", "waiting"],
     ]);
   });
 
@@ -900,14 +1467,739 @@ describe("what the tool returns and refuses", () => {
     await admin.unsafe(`grant execute on function ${sync} to opengeni_app`);
     try {
       expect(
-        await release.tool({ action: "post", key: "b", card: card("B?"), place: "top" }),
+        await release.tool({ action: "post", key: "b", card: card("B?"), priority: 3 }),
+      ).toMatchObject({ position: 1, phoneAlerted: false });
+      expect(
+        await release.tool({ action: "post", key: "c", card: card("C?"), priority: 4 }),
       ).toMatchObject({ position: 1, phoneAlerted: true });
-      expect(await release.tool({ action: "post", key: "c", card: card("C?") })).toMatchObject({
-        phoneAlerted: false,
-      });
     } finally {
       await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
     }
+  });
+});
+
+describe("a card that says what its agent goes on with", () => {
+  const soon = () => new Date(Date.now() + 60 * 60_000).toISOString();
+  const boxes = (change: Record<string, unknown> = {}) =>
+    card("Which box?", {
+      ifYouWait: null,
+      yesLabel: undefined,
+      noLabel: undefined,
+      choices: [
+        { id: "s", label: "Small box" },
+        { id: "l", label: "Large box" },
+      ],
+      assume: { pick: "The small box", choiceId: "s", at: soon() },
+      ...change,
+    });
+  /** The card's time comes, and the job that closes it runs. */
+  const timePasses = async (of: { workspaceId: string; session: { id: string } }, id: string) => {
+    await shared!.admin`
+      update decision_cards set assume_at = now() - interval '1 second' where id = ${id}`;
+    const due = (await listDueDecisionCards(client.db, 100)).filter((each) => each.cardId === id);
+    for (const each of due) await settleDueDecisionCard(client.db, each);
+    expect(due.map((each) => each.sessionId)).toEqual([of.session.id]);
+  };
+
+  test("closes at its time with the app closed; a later answer corrects it in one message", async () => {
+    const { ada, agent, stack, answer } = await team();
+    const release = await agent();
+    const assume = { pick: "The small box", choiceId: "s", at: soon() };
+    const { cardId } = await release.tool({
+      action: "post",
+      key: "box",
+      card: boxes({ assume }),
+    });
+    expect((await stack())[0]).toMatchObject({
+      state: "waiting",
+      assume,
+      assumed: null,
+      ifYouWait: null,
+    });
+    await timePasses(release, cardId);
+    expect((await stack())[0]).toMatchObject({
+      state: "assumed",
+      assumed: { pick: "The small box", choiceId: "s", early: false },
+      answers: [],
+    });
+    // Its agent wakes with the authority of the turn that asked.
+    const [told] = await shared!.admin<{ lineage: Record<string, unknown>; summary: string }[]>`
+      select lineage, summary from session_system_updates
+      where session_id = ${release.session.id} and source_id = ${cardId}`;
+    expect(told!.lineage).toMatchObject({ causalTurnId: release.turnId });
+    expect(await release.messages()).toHaveLength(0);
+    const listed = await release.tool({ action: "list" });
+    expect(listed.stack).toEqual([]);
+    expect(listed.yourCards[0]).toMatchObject({ state: "assumed", wentWith: "The small box" });
+
+    const corrected = await answer(release, cardId, { answer: "choice", choiceId: "l" }, ada);
+    expect(corrected).toMatchObject({
+      status: 200,
+      json: { state: "with_agent", assumed: { pick: "The small box" } },
+    });
+    const messages = await release.messages();
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.payload).toMatchObject({
+      text: "Large box",
+      modelContext:
+        'This message answers your decision card "Which box?" (key "box"). They answered by picking the choice "l". You had already gone on with this, without an answer: "The small box". Their answer replaces it.',
+    });
+    // The first answer still wins over the next one.
+    expect((await answer(release, cardId, { answer: "choice", choiceId: "s" })).status).toBe(409);
+  });
+
+  test("a time is refused while nothing here can keep it", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const { admin } = shared!;
+    await admin.unsafe(`revoke execute on function ${LIST} from opengeni_app`);
+    try {
+      await expect(release.tool({ action: "post", key: "box", card: boxes() })).rejects.toThrow(
+        "Post it again with assume but without at",
+      );
+      expect(await stack()).toEqual([]);
+      const { cardId } = await release.tool({
+        action: "post",
+        key: "box",
+        card: boxes({ assume: { pick: "The small box" } }),
+      });
+      expect((await stack())[0]).toMatchObject({ id: cardId, state: "waiting" });
+    } finally {
+      await admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
+    }
+  });
+
+  test("the agent goes on early with something else, and the person can still answer", async () => {
+    const { agent, stack, answer } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "box", card: boxes() });
+    const chose = { pick: "The large box", choiceId: "l" };
+    expect(await release.tool({ action: "withdraw", key: "box", chose })).toEqual({
+      ok: true,
+      key: "box",
+      withdrawn: true,
+      wentWith: "The large box",
+    });
+    expect((await stack())[0]).toMatchObject({
+      state: "assumed",
+      assumed: { ...chose, early: true },
+    });
+    const closed = (
+      await listSessionEvents(client.db, release.workspaceId, release.session.id, 0, 500)
+    )
+      .filter((event) => event.type === "session.card.withdrawn")
+      .map((event) => event.payload);
+    expect(closed).toEqual([{ cardId, title: "Which box?", chose: "The large box" }]);
+    // A second call, and the time the card named, find it closed.
+    expect(await release.tool({ action: "withdraw", key: "box", because: "Not needed" })).toEqual({
+      ok: true,
+      key: "box",
+      state: "assumed",
+      wentWith: "The large box",
+      withdrawn: false,
+    });
+    expect((await answer(release, cardId, { answer: "choice", choiceId: "s" })).status).toBe(200);
+  });
+
+  test("what they say in the chat afterwards can be recorded on the card", async () => {
+    const { ada, bea, agent, stack } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "box", card: boxes() });
+    await release.tool({ action: "withdraw", key: "box", chose: { pick: "The small box" } });
+    const large = {
+      action: "answer",
+      key: "box",
+      answer: { answer: "choice", choiceId: "l", theirWords: "no, take the large one" },
+    };
+    // What a teammate says in a shared chat is not the answer of the person it asked.
+    await release.worksFor(bea);
+    await expect(release.tool(large)).rejects.toThrow("not waiting");
+    await release.worksFor(ada);
+    await release.tool(large);
+    expect((await stack())[0]).toMatchObject({
+      id: cardId,
+      state: "with_agent",
+      assumed: { pick: "The small box" },
+      answers: [{ answer: "choice", choiceId: "l", said: "Large box\n\nno, take the large one" }],
+    });
+    expect(await release.messages()).toHaveLength(0);
+  });
+
+  test("an agent's answer taken back leaves what it had gone on with, and no old time", async () => {
+    const { agent, http, stack } = await team();
+    const release = await agent();
+    const hears = await agent();
+    const back = (cardId: string, answerId: string) =>
+      http(
+        hears.session.createdBy!.subjectId!,
+        "POST",
+        `/v1/workspaces/${release.workspaceId}/decision-cards/${cardId}/answers/${answerId}/take-back`,
+      );
+    const wrong = { answer: "choice", choiceId: "l", theirWords: "large" };
+    const answered = async (key: string) => {
+      const posted = await release.tool({ action: "post", key, card: boxes() });
+      await hears.tool({ action: "answer", cardId: posted.cardId, answer: wrong });
+      const settled = (await stack()).find((each) => each.id === posted.cardId)!;
+      return { cardId: posted.cardId as string, answerId: settled.answers[0].id as string };
+    };
+    // Its time came while the wrong answer stood: it waits, without a time.
+    const late = await answered("late");
+    await shared!.admin`
+      update decision_cards set assume_at = now() - interval '1 second' where id = ${late.cardId}`;
+    expect(await back(late.cardId, late.answerId)).toMatchObject({
+      status: 200,
+      json: { state: "waiting", assume: { pick: "The small box", choiceId: "s" } },
+    });
+    const [waits] = await stack();
+    expect(waits!.assume.at).toBeUndefined();
+    expect((await listDueDecisionCards(client.db, 100)).map((each) => each.cardId)).not.toContain(
+      late.cardId,
+    );
+    // Its time hasn't come: it still stands.
+    const early = await answered("early");
+    const again = await back(early.cardId, early.answerId);
+    expect(Date.parse(again.json.assume.at)).toBeGreaterThan(Date.now());
+    // The agent had gone on already, so that is what holds again.
+    const { cardId } = await release.tool({ action: "post", key: "gone", card: boxes() });
+    await release.tool({ action: "withdraw", key: "gone", chose: { pick: "The small box" } });
+    await release.tool({ action: "answer", key: "gone", answer: wrong });
+    const { answers } = (await stack()).find((each) => each.id === cardId)!;
+    const before = (await release.messages()).length;
+    expect(await back(cardId, answers[0].id)).toMatchObject({
+      status: 200,
+      json: { state: "assumed", assumed: { pick: "The small box" } },
+    });
+    const told = (await release.messages()).slice(before);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.payload).toMatchObject({
+      modelContext: expect.stringMatching(
+        /The card is back at what you had gone on with, "The small box"\.$/,
+      ),
+    });
+  });
+
+  test("a reason for taking it back is the person's to read", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "box", card: boxes() });
+    await release.tool({ action: "withdraw", key: "box", because: "The shop closed" });
+    expect((await stack())[0]).toMatchObject({
+      id: cardId,
+      state: "withdrawn",
+      withdrawnBecause: "The shop closed",
+      assumed: null,
+    });
+  });
+
+  test("posting it again asks them again; the same card in another time zone changes nothing", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const at = soon();
+    const first = await release.tool({
+      action: "post",
+      key: "box",
+      card: boxes({ assume: { pick: "The small box", at } }),
+    });
+    const elsewhere = new Date(Date.parse(at) + 2 * 3_600_000).toISOString().replace("Z", "+02:00");
+    expect(
+      await release.tool({
+        action: "post",
+        key: "box",
+        card: boxes({ assume: { pick: "The small box", at: elsewhere } }),
+      }),
+    ).toMatchObject({ cardId: first.cardId, unchanged: true });
+    await timePasses(release, first.cardId);
+    expect(
+      await release.tool({
+        action: "post",
+        key: "box",
+        card: boxes({ assume: { pick: "The small box", at } }),
+      }),
+    ).toMatchObject({ cardId: first.cardId, updated: true, position: 1 });
+    expect((await stack())[0]).toMatchObject({ state: "waiting", assumed: null, revision: 2 });
+  });
+
+  test("nothing that needs their yes is ever assumed", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const post = (change: Record<string, unknown>) =>
+      release.tool({ action: "post", key: "box", card: boxes(change) });
+    const draft = { to: "bea@example.test", text: "Hello" };
+    await expect(post({ draft, choices: [] })).rejects.toThrow("never on an assumption");
+    await expect(post({ kind: "fyi", choices: [] })).rejects.toThrow("nothing to assume");
+    await expect(post({ assume: { pick: "XL", choiceId: "xl" } })).rejects.toThrow(
+      "not one of the choices",
+    );
+    await expect(post({ assume: null })).rejects.toThrow("or what you assume");
+    await expect(
+      post({ assume: { pick: "The small box", at: "2020-01-01T00:00:00Z" } }),
+    ).rejects.toThrow("has passed already");
+    expect(await stack()).toEqual([]);
+
+    await release.tool({ action: "post", key: "mail", card: card("Send it?", { draft }) });
+    await release.tool({
+      action: "post",
+      key: "news",
+      card: card("News", { kind: "fyi", yesLabel: undefined, noLabel: undefined }),
+    });
+    await release.tool({ action: "post", key: "box", card: boxes() });
+    const withdraw = (key: string, change: Record<string, unknown>) =>
+      release.tool({ action: "withdraw", key, ...change });
+    const chose = { pick: "Send it" };
+    await expect(withdraw("mail", { chose })).rejects.toThrow("only on their yes");
+    await expect(withdraw("news", { chose })).rejects.toThrow("asks nothing");
+    await expect(withdraw("box", { chose: { pick: "XL", choiceId: "xl" } })).rejects.toThrow(
+      "not one of the card's choices",
+    );
+    await expect(withdraw("box", { chose, because: "Why not" })).rejects.toThrow("not both");
+    expect((await stack()).map((each) => each.state)).toEqual(["waiting", "waiting", "waiting"]);
+  });
+});
+
+describe("questions and approvals in the stack", () => {
+  const titles = (cards: Record<string, any>[]) => cards.map((each) => each.title);
+  /** Another thing the person's inbox asks of them. */
+  const inboxItem = async (
+    of: { workspaceId: string; session: { id: string; accountId: string } },
+    subjectId: string,
+    item: { kind: string; sourceKey: string; title: string },
+  ) =>
+    await shared!.admin`select opengeni_private.open_inbox_item_v1(
+      ${of.session.accountId}::uuid, ${of.workspaceId}::uuid, ${of.session.id}::uuid, ${subjectId},
+      ${item.kind}, ${item.sourceKey}, ${item.title}, '', 'normal', '[]'::jsonb)`;
+
+  test("stand among the cards in one order, only for a client that asks for them", async () => {
+    const { ada, agent, stack, wholeStack } = await team();
+    const [release, asks, buys] = [await agent(), await agent(), await agent()];
+    await release.tool({ action: "post", key: "a", card: card("Today?"), priority: 4 });
+    await release.tool({ action: "post", key: "b", card: card("Some day?"), priority: 2 });
+    // Older than everything it stands level with, and in no hurry.
+    await release.tool({ action: "post", key: "d", card: card("Whenever?"), priority: 3 });
+    const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+    // Its agent goes on without them before its own deadline and the question's.
+    await release.tool({
+      action: "post",
+      key: "c",
+      card: card("Soon?", {
+        decideBy: inMinutes(90).toISOString(),
+        assume: { pick: "Wait", at: inMinutes(30).toISOString() },
+      }),
+      priority: 3,
+    });
+    const expiresAt = inMinutes(60);
+    const questionId = await asks.pause({ question: "Which box?", expiresAt });
+    await buys.pause({ approvals: ["call-mail"] });
+    // An account to connect asks; a plain notice doesn't.
+    const blocked = { workspaceId: buys.workspaceId, session: buys.session };
+    await inboxItem(blocked, ada, {
+      kind: "notification",
+      sourceKey: "connection-card:gmail",
+      title: "Connect Gmail",
+    });
+    await inboxItem(blocked, ada, { kind: "notification", sourceKey: "done", title: "Done" });
+
+    expect(titles(await stack())).toEqual(["Today?", "Soon?", "Whenever?", "Some day?"]);
+    const all = await wholeStack();
+    // The nearest deadline comes first among equals, then what has one.
+    expect(titles(all).slice(0, 4)).toEqual(["Today?", "Soon?", "Which box?", "Whenever?"]);
+    expect(all.map((each) => [each.priority, each.request?.kind ?? null])).toEqual([
+      [4, null],
+      [3, null],
+      [3, "question"],
+      [3, null],
+      [3, "approval"],
+      [3, "access"],
+      [2, null],
+    ]);
+    expect(all[2]).toMatchObject({
+      kind: "decision",
+      state: "waiting",
+      sessionId: asks.session.id,
+      decideBy: expiresAt.toISOString(),
+      request: { kind: "question", sourceKey: questionId, round: null },
+      answers: [],
+    });
+    expect(all[4]!.request.sourceKey).toBe("call-mail");
+  });
+
+  test("a paused goal is shown unless its chat already asks something", async () => {
+    const { ada, agent, wholeStack } = await team();
+    const [idle, asks, posts] = [await agent(), await agent(), await agent()];
+    for (const each of [idle, asks, posts]) {
+      await inboxItem(each, ada, { kind: "goal_paused", sourceKey: "goal", title: "Paused" });
+    }
+    await asks.pause({ question: "Which box?" });
+    await posts.tool({ action: "post", key: "a", card: card("Ship it?") });
+    expect((await wholeStack()).map((each) => [each.title, each.sessionId])).toEqual([
+      ["Paused", idle.session.id],
+      ["Which box?", asks.session.id],
+      ["Ship it?", posts.session.id],
+    ]);
+  });
+
+  test("an agent sees them, and may move one with a reason but never answer it", async () => {
+    const { ada, http, second, agent, wholeStack } = await team();
+    const elsewhere = await agent({ workspaceId: second });
+    await elsewhere.pause({ question: "Which boat?" });
+    const [reads, asks, buys, secret] = [
+      await agent(),
+      await agent(),
+      await agent(),
+      await agent({ visibility: "user_private" }),
+    ];
+    const because = "The van leaves at three";
+    const questionId = await asks.pause({
+      question: "Which box?",
+      expiresAt: new Date(Date.now() + 3_600_000),
+      priority: { level: 4, because },
+    });
+    await buys.pause({ approvals: ["call-mail"] });
+    await secret.pause({ question: "Which surgeon?" });
+    await inboxItem(reads, ada, { kind: "goal_paused", sourceKey: "goal", title: "Paused" });
+    await reads.tool({ action: "post", key: "a", card: card("Ship it?"), priority: 2 });
+    // The question's own agent chose its priority, and says why.
+    expect((await wholeStack())[0]).toMatchObject({
+      title: "Which box?",
+      priority: 4,
+      priorityReason: { agentSessionId: asks.session.id, because },
+      request: { sourceKey: questionId },
+    });
+    const listed = await reads.tool({ action: "list" });
+    const [question, approval, own] = listed.stack;
+    expect(listed.stack).toHaveLength(3);
+    expect(question).toMatchObject({
+      kind: "question",
+      title: "Which box?",
+      priority: 4,
+      priorityBecause: because,
+      decideBy: expect.any(String),
+      chat: expect.anything(),
+    });
+    expect(approval).toMatchObject({ kind: "approval", priority: 3 });
+    expect(own).toMatchObject({ key: "a", kind: "decision", priority: 2 });
+    // What waits in a chat others here can't open is only counted.
+    expect(JSON.stringify(listed)).not.toContain("surgeon");
+    expect(listed.notShownHere).toBe(1);
+    const all = await secret.tool({ action: "list" });
+    expect(all.stack).toHaveLength(4);
+    // The person's own stack has the other workspace; no agent here hears of it.
+    expect(JSON.stringify([listed, all])).not.toContain("boat");
+    expect((await wholeStack()).map((each) => each.title)).toContain("Which boat?");
+
+    const moved = { action: "priority", cardId: approval.cardId, priority: 5 };
+    await expect(reads.tool(moved)).rejects.toThrow("needs because");
+    expect(await reads.tool({ ...moved, because: "Said so" })).toMatchObject({
+      cardId: approval.cardId,
+      priority: 5,
+      position: 1,
+      waiting: 4,
+    });
+    expect((await wholeStack())[0]).toMatchObject({
+      id: approval.cardId,
+      priorityReason: { agentSessionId: reads.session.id, because: "Said so" },
+    });
+    const answered = { action: "answer", cardId: question.cardId };
+    await expect(
+      reads.tool({ ...answered, answer: { answer: "words", theirWords: "The small one" } }),
+    ).rejects.toThrow("Only the person can answer");
+    expect((await wholeStack()).map((each) => each.title)).toContain("Which box?");
+
+    // Theirs stays, whatever an agent says.
+    const path = `/v1/workspaces/${buys.workspaceId}/decision-cards/${approval.cardId}`;
+    expect((await http(ada, "PATCH", path, { priority: 1 })).status).toBe(200);
+    expect(await reads.tool({ ...moved, because: "Again" })).toMatchObject({
+      priority: 1,
+      theySetPriority: true,
+      position: 4,
+    });
+  });
+
+  test("answered twice at the same moment, one answer counts and nothing is left", async () => {
+    const { ada, http, agent, wholeStack } = await team();
+    for (let round = 0; round < 5; round += 1) {
+      const asks = await agent();
+      const requestId = await asks.pause({ question: "Which box?", approvals: ["call-mail"] });
+      expect((await wholeStack()).map((each) => each.request.kind).sort()).toEqual([
+        "approval",
+        "question",
+      ]);
+      const send = async (event: Record<string, unknown>) =>
+        await http(
+          ada,
+          "POST",
+          `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}/events`,
+          event,
+        );
+      const answers = await Promise.all(
+        ["s", "l"].map((id) =>
+          send({
+            type: "user.humanInputResponse",
+            payload: {
+              requestId,
+              response: { outcome: "answered", answers: [{ questionId: "box", values: [id] }] },
+            },
+          }),
+        ),
+      );
+      // The late one is told what was answered.
+      expect(answers.map((each) => each.status).sort()).toEqual([200, 202]);
+      expect(answers[0]!.json.payload.response).toEqual(answers[1]!.json.payload.response);
+      const decisions = await Promise.all(
+        ["approve", "reject"].map((decision) =>
+          send({ type: "user.approvalDecision", payload: { approvalId: "call-mail", decision } }),
+        ),
+      );
+      expect(decisions.filter((each) => each.status < 300)).toHaveLength(1);
+      const events = await listSessionEvents(client.db, asks.workspaceId, asks.session.id, 0, 500);
+      for (const type of ["user.humanInputResponse", "user.approvalDecision"]) {
+        expect(events.filter((each) => each.type === type)).toHaveLength(1);
+      }
+      expect(await wholeStack()).toEqual([]);
+    }
+  });
+
+  test("the person moves one and puts one away; an agent never undoes that", async () => {
+    const { ada, bea, http, agent, wholeStack } = await team();
+    const [first, second] = [await agent(), await agent()];
+    await first.pause({ question: "First?" });
+    const secondId = await second.pause({ question: "Second?" });
+    const [, under] = await wholeStack();
+    expect(under).toMatchObject({ title: "Second?", priorityReason: null });
+    const path = `/v1/workspaces/${second.workspaceId}/decision-cards/${under!.id}`;
+    const agentSets = async (priority: 1 | 5, subjectId: string | null = null) =>
+      await withWorkspaceSubjectRls(client.db, second.workspaceId, ada, (tx) =>
+        setStackRequestPriorityInTransaction(
+          tx,
+          {
+            accountId: second.session.accountId,
+            workspaceId: second.workspaceId,
+            sessionId: second.session.id,
+            kind: "question",
+            sourceKey: secondId,
+          },
+          {
+            subjectId,
+            priority,
+            byPerson: false,
+            reason: { agentSessionId: second.session.id, because: "The site is down" },
+          },
+        ),
+      );
+    await agentSets(5);
+    expect((await wholeStack())[0]).toMatchObject({
+      title: "Second?",
+      priority: 5,
+      priorityReason: { because: "The site is down", agentSessionId: second.session.id },
+    });
+    expect((await http(ada, "PATCH", path, { priority: 1 })).json).toMatchObject({
+      priority: 1,
+      priorityReason: null,
+      request: { sourceKey: secondId },
+    });
+    await agentSets(5);
+    await agentSets(5, ada);
+    expect(titles(await wholeStack())).toEqual(["First?", "Second?"]);
+
+    const awayUntil = new Date(Date.now() + 3_600_000).toISOString();
+    expect((await http(ada, "PATCH", path, { awayUntil })).json).toMatchObject({
+      state: "away",
+      awayUntil,
+    });
+    expect((await wholeStack())[1]).toMatchObject({ state: "away", awayUntil });
+    expect((await http(ada, "PATCH", path, { awayUntil: null })).json).toMatchObject({
+      state: "waiting",
+      awayUntil: null,
+    });
+    expect((await second.messages()).length).toBe(0);
+    expect((await http(bea, "PATCH", path, { priority: 5 })).status).toBe(404);
+    expect(await wholeStack(bea)).toEqual([]);
+  });
+
+  test("a chat its host closed or that is archived asks nothing, nor one with cards off", async () => {
+    const { ada, http, agent, wholeStack } = await team();
+    const asks = await agent();
+    await asks.pause({ question: "Which box?" });
+    const [asked] = await wholeStack();
+    const path = `/v1/workspaces/${asks.workspaceId}/decision-cards/${asked!.id}`;
+    await withHost(
+      (input) => input.target.sessionId !== asks.session.id,
+      async () => {
+        expect(await wholeStack()).toEqual([]);
+        expect((await http(ada, "PATCH", path, { priority: 5 })).status).toBe(404);
+      },
+    );
+    expect(await wholeStack()).toMatchObject([{ priority: 3 }]);
+    const archive = async (at: string | null) => {
+      await shared!.admin`update sessions set archived_at = ${at} where id = ${asks.session.id}`;
+    };
+    await archive(new Date().toISOString());
+    expect(await wholeStack()).toEqual([]);
+    await archive(null);
+    expect(await wholeStack()).toMatchObject([{ priority: 3 }]);
+    await shared!.admin`update workspaces set settings = '{"decisionCardsEnabled": false}'::jsonb
+      where id = ${asks.workspaceId}`;
+    expect(await wholeStack()).toEqual([]);
+  });
+
+  test("a phone alerts at 4 and 5, and at 3 while the person is in that chat", async () => {
+    const { ada, bea, http, agent } = await team();
+    const { admin } = shared!;
+    const [asks, buys] = [await agent(), await agent()];
+    const requestId = await asks.pause({ question: "Which box?" });
+    await buys.pause({ approvals: ["call-a", "call-b"] });
+    const alerts = async (of: typeof asks, type: string, subjectId = ada) => {
+      const events = await listSessionEvents(client.db, of.workspaceId, of.session.id, 0, 500);
+      return await requestAlertStands(client.db, {
+        workspaceId: of.workspaceId,
+        subjectId,
+        sessionId: of.session.id,
+        sequence: events.find((event) => event.type === type)!.sequence,
+      });
+    };
+    const question = async (subjectId = ada) =>
+      await alerts(asks, "session.humanInput.requested", subjectId);
+    const approval = async () => await alerts(buys, "session.requiresAction");
+    const rate = async (of: typeof asks, kind: string, sourceKey: string, priority: number) =>
+      await admin`insert into decision_request_priorities
+          (account_id, workspace_id, session_id, request_kind, source_key, subject_id, priority)
+        values (${of.session.accountId}, ${of.workspaceId}, ${of.session.id}, ${kind},
+          ${sourceKey}, '', ${priority})
+        on conflict (workspace_id, session_id, request_kind, source_key, subject_id)
+          do update set priority = excluded.priority`;
+    const wroteLast = async (of: typeof asks, minutesAgo: number) =>
+      await admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        await sql`update session_turns
+          set created_at = now() - make_interval(mins => ${minutesAgo}::integer)
+          where session_id = ${of.session.id}`;
+      });
+
+    // They wrote the message this turn answers just now.
+    expect([await question(), await question(bea), await approval()]).toEqual([true, false, true]);
+    await rate(asks, "question", requestId, 2);
+    expect(await question()).toBe(false);
+    await wroteLast(asks, 31);
+    await wroteLast(buys, 31);
+    for (const [priority, alerted] of [
+      [3, false],
+      [4, true],
+      [5, true],
+    ] as const) {
+      await rate(asks, "question", requestId, priority);
+      expect(await question()).toBe(alerted);
+    }
+    // The most pressing of what the event asks decides.
+    expect(await approval()).toBe(false);
+    await rate(buys, "approval", "call-b", 4);
+    expect(await approval()).toBe(true);
+    await rate(buys, "approval", "call-b", 1);
+
+    // A question in a chat that theirs started counts as theirs.
+    const main = await agent();
+    await admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set parent_session_id = ${main.session.id},
+        root_session_id = ${main.session.id} where id = ${buys.session.id}`;
+    });
+    expect(await approval()).toBe(true);
+    await wroteLast(main, 31);
+    expect(await approval()).toBe(false);
+
+    // Answering and approving count as writing there, in a turn from long ago too.
+    const says = async (of: typeof asks, event: Record<string, unknown>) =>
+      expect(
+        (
+          await http(
+            ada,
+            "POST",
+            `/v1/workspaces/${of.workspaceId}/sessions/${of.session.id}/events`,
+            event,
+          )
+        ).status,
+      ).toBe(202);
+    const longAgo = async (table: "answers" | "decisions") =>
+      await admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        await (table === "answers"
+          ? sql`update session_human_input_requests set responded_at = now() - interval '31 minutes'
+              where id = ${requestId}`
+          : sql`update session_events set occurred_at = now() - interval '31 minutes'
+              where session_id = ${buys.session.id} and type = 'user.approvalDecision'`);
+      });
+    const gmail = {
+      key: "connection-card:gmail",
+      title: "Connect Gmail",
+      body: "",
+      urgency: "normal",
+    };
+    await appendSessionEvents(client.db, asks.workspaceId, asks.session.id, [
+      { type: "session.notification.posted", payload: gmail },
+      { type: "session.notification.posted", payload: { ...gmail, key: "done", title: "Done" } },
+    ]);
+    const access = async (key: string) => {
+      const events = await listSessionEvents(client.db, asks.workspaceId, asks.session.id, 0, 500);
+      return await requestAlertStands(client.db, {
+        workspaceId: asks.workspaceId,
+        subjectId: ada,
+        sessionId: asks.session.id,
+        sequence: events.find((event) => (event.payload as { key?: string }).key === key)!.sequence,
+      });
+    };
+    // An account to connect follows the rule; a plain notification alerts as always.
+    expect([await access(gmail.key), await access("done")]).toEqual([false, true]);
+    await says(asks, {
+      type: "user.humanInputResponse",
+      payload: {
+        requestId,
+        response: { outcome: "answered", answers: [{ questionId: "box", values: ["s"] }] },
+      },
+    });
+    expect(await access(gmail.key)).toBe(true);
+    // Only their own answer says where they are.
+    const answeredBy = async (subjectId: string) =>
+      await admin`update session_human_input_requests set responded_by = ${subjectId}
+        where id = ${requestId}`;
+    await answeredBy(bea);
+    expect(await access(gmail.key)).toBe(false);
+    await answeredBy(ada);
+    expect(await access(gmail.key)).toBe(true);
+    await longAgo("answers");
+    expect(await access(gmail.key)).toBe(false);
+    await says(buys, {
+      type: "user.approvalDecision",
+      payload: { approvalId: "call-a", decision: "approve" },
+    });
+    expect(await approval()).toBe(true);
+    await longAgo("decisions");
+    expect(await approval()).toBe(false);
+    // A call Opengeni refused by itself is nobody's decision.
+    await appendSessionEvents(client.db, buys.workspaceId, buys.session.id, [
+      {
+        type: "user.approvalDecision",
+        payload: { approvalId: "call-c", decision: "reject", refusal: { code: "gone" } },
+      },
+    ]);
+    expect(await approval()).toBe(false);
+
+    // Without decision cards nothing changes: every one alerts.
+    await admin`update workspaces set settings = '{}'::jsonb where id = ${asks.workspaceId}`;
+    expect([await question(), await approval()]).toEqual([true, true]);
+  });
+
+  test("one in a chat the person can no longer see isn't listed", async () => {
+    const { ada, bea, agent, wholeStack } = await team();
+    const asks = await agent();
+    const sourceKey = crypto.randomUUID();
+    for (const subjectId of [ada, bea]) {
+      await inboxItem(asks, subjectId, { kind: "question", sourceKey, title: "Which box?" });
+    }
+    expect(titles(await wholeStack(bea))).toEqual(["Which box?"]);
+    await shared!.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set visibility = 'user_private' where id = ${asks.session.id}`;
+    });
+    expect(await wholeStack(bea)).toEqual([]);
+    expect(titles(await wholeStack(ada))).toEqual(["Which box?"]);
   });
 });
 

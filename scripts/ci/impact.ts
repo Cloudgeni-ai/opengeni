@@ -452,6 +452,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   "test/e2e/annotation-scroll.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/approval-press.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/text-surfaces.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
+  "test/e2e/meeting-sticky-bars.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/approval-room.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/user-message-disclosure.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/realtime-demo.browser.e2e.ts": [
@@ -570,6 +571,11 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   ],
   "test/e2e/signed-out-page.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/capability-catalog.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
+  "test/e2e/capabilities.browser.e2e.ts": [
+    "opengeni-web",
+    "@opengeni/browser-extension",
+    "@opengeni/testing",
+  ],
   "test/e2e/plugin-discovery.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/plugin-removal.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/capability-details.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],

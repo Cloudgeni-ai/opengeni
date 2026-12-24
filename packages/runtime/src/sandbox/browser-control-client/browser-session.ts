@@ -816,7 +816,8 @@ export class BrowserControlSessionClient {
     // The owner rides in the query: controllers that predate it parse the
     // body strictly and ignore unknown query parameters.
     const { owner, ...body } = parsed;
-    const query = owner ? `backupFlags=1&owner=${encodeURIComponent(owner)}` : "backupFlags=1";
+    const options = "backupFlags=1&credentialsTag=1";
+    const query = owner ? `${options}&owner=${encodeURIComponent(owner)}` : options;
     return BrowserPasskeySyncResponse.parse(
       await this.parent.requestForSession({
         method: "POST",

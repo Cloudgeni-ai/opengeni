@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/postgres-js";
-import type { SQL } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import {
   buildRlsScopeStatement,
   rlsScopeStatement,
@@ -53,8 +53,22 @@ function scope(rng: ReturnType<typeof random>): { input: RlsScopeInput; values: 
   const workspaceId = accountId === null || rng.next() < 0.7 ? rng.pick(STRINGS) : null;
   const actor = rng.next() < 0.5;
   const subjectId = rng.next() < 0.5 ? rng.pick(STRINGS) : undefined;
+  // A call's own text may differ within one shape, and so may what it binds.
+  const call = rng.pick([
+    undefined,
+    sql`now()`,
+    sql`one_command(${rng.pick(STRINGS)}::text)`,
+    sql`two_commands(${rng.pick(STRINGS)}::text, ${rng.int(9)})`,
+  ]);
   return {
-    input: { accountId, workspaceId, ...(subjectId ? { subjectId } : {}), locks, readParent: true },
+    input: {
+      accountId,
+      workspaceId,
+      ...(subjectId ? { subjectId } : {}),
+      locks,
+      readParent: true,
+      ...(call ? { call } : {}),
+    },
     values: {
       accountId,
       workspaceId,
@@ -68,6 +82,7 @@ function scope(rng: ReturnType<typeof random>): { input: RlsScopeInput; values: 
       lockKeys: locks.map((lock) =>
         typeof lock.key === "string" ? lock.key : lock.key.accountPrefix,
       ),
+      call,
     },
   };
 }

@@ -155,7 +155,7 @@ const routeLabelPatterns: Array<{
   },
   {
     pattern:
-      /^\/v1\/workspaces\/[^/]+\/tools\/(resolve|invoke|target-approvals|manifest|readiness|site-consent|site-allowances\/reset)$/,
+      /^\/v1\/workspaces\/[^/]+\/tools\/(resolve|invoke|approval-review|target-approvals|manifest|readiness|site-setup|site-consent|site-allowances\/reset)$/,
     label: (match) => `/v1/workspaces/:workspaceId/tools/${match[1]}`,
   },
   {
@@ -419,6 +419,10 @@ const routeLabelPatterns: Array<{
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/sessions\/[^/]+\/stream-capabilities$/,
     label: "/v1/workspaces/:workspaceId/sessions/:id/stream-capabilities",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/sessions\/[^/]+\/viewers\/[^/]+\/renew-streams$/,
+    label: "/v1/workspaces/:workspaceId/sessions/:id/viewers/:viewerId/renew-streams",
   },
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/sessions\/[^/]+\/viewers\/[^/]+\/heartbeat$/,

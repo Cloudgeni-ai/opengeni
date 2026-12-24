@@ -33,6 +33,7 @@ import { INTERACTIVE_ANSWER_FENCE, trailingOpenFence } from "../interactive-answ
 import { PreviewLoading } from "./preview-loading";
 import type { observeMarkdownTableLayout } from "./markdown-table-layout";
 import { remarkSoftLineBreaks } from "./remark-soft-line-breaks";
+import { remarkWrittenListNumbers } from "./remark-written-list-numbers";
 import { rehypeInlineFlow } from "./rehype-inline-flow";
 import { rehypeSecretRefs } from "./rehype-secret-refs";
 import { mayContainSecretReference, SecretRefChip } from "./secret-ref-chip";
@@ -846,10 +847,11 @@ function MarkdownTable({ children, className, ...props }: ComponentPropsWithoutR
 }
 
 type RemarkPlugins = NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
-const REMARK_PLUGINS: RemarkPlugins = [remarkGfm];
 // Structural plugin types (see remark-soft-line-breaks.ts) need one cast at the seam.
+const REMARK_PLUGINS = [remarkGfm, remarkWrittenListNumbers] as unknown as RemarkPlugins;
 const SOFT_LINE_BREAK_REMARK_PLUGINS = [
   remarkGfm,
+  remarkWrittenListNumbers,
   remarkSoftLineBreaks,
 ] as unknown as RemarkPlugins;
 

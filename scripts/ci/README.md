@@ -71,7 +71,9 @@ impacted unit test depending directly on a changed file that at most
 (`changedTestDependents`), minus the fast selection, least shared module
 first, within `PR_SHARED_SHARD_CAP` shards of `PR_SHARED_SHARD_SECONDS`;
 the rest are deferred to Batch, and authored files among them get a warning
-annotation. The plan records them as
+annotation. A PR that changes a file under `patches/` runs every unit test
+the fast checks do not, in `PR_PATCH_SHARDS` shards: patches reach tests
+through `node_modules`, which the graph does not follow. The plan records them as
 `prSharedUnitTests`, `prSharedMatrix` and `prSharedUnits`, and each shard runs
 its part through `run-unit-shard.ts`, as Batch's unit shards do.
 

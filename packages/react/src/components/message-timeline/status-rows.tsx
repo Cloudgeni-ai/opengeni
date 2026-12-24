@@ -8,6 +8,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CornerDownRightIcon,
+  InboxIcon,
   PauseCircleIcon,
   PauseIcon,
   PencilLineIcon,
@@ -46,6 +47,7 @@ import {
   workerCompletionPresentation,
   workerCompletionSections,
 } from "../../timeline/landmark-model";
+import { useOpenDecisionCard } from "../../timeline/decision-card-link";
 import { LearningRefusalRow } from "../../timeline/learning-refusal-row";
 import {
   noticeApprovalAnswered,
@@ -60,7 +62,6 @@ import { formatElapsed } from "../../timeline/turn-summary";
 import { durationBetween } from "../../timeline/work-presentation";
 import { ChildSessionLink } from "../child-session-link";
 import {
-  MACHINE_INPUT_META,
   agentMemberSessionId,
   agentMemberText,
   agentMemberTitle,
@@ -69,6 +70,7 @@ import {
   isAgentMember,
   isAutomationRunBatch,
   machineInputBatchLabel,
+  machineInputMemberLabel,
   machineInputSummaryIsUseful,
   readableMachineInputSource,
 } from "../machine-input-display";
@@ -547,7 +549,7 @@ function MachineInputRow({
       <span className="mt-2 size-1.5 shrink-0 rounded-full bg-og-fg-subtle" aria-hidden />
       <div className="min-w-0 flex-1">
         <span className="text-og-control font-medium text-og-fg-muted">
-          {automation ? automationRunLine(t, [member]) : MACHINE_INPUT_META(t)[member.kind]}
+          {automation ? automationRunLine(t, [member]) : machineInputMemberLabel(t, member)}
         </span>
         {source && !automation && (
           <span className="ml-1.5 text-og-control text-og-fg-subtle">
@@ -605,6 +607,44 @@ function RefusedUpdateRow({
   );
 }
 
+/** A decision card the agent put in someone's inbox or took back: one quiet
+ * line that leads to the card where the host has an inbox. */
+function DecisionCardRow({ item, cardId }: { item: NoticeItem; cardId: string }) {
+  const enter = useEntranceAnimation();
+  const open = useOpenDecisionCard(cardId);
+  const line = "inline-flex max-w-lg min-w-0 items-start gap-1.5 text-og-sm text-og-fg-muted";
+  const inside = (
+    <>
+      <InboxIcon aria-hidden className="mt-[0.2em] size-3.5 shrink-0 text-og-fg-subtle" />
+      <span className="line-clamp-2">{item.text}</span>
+      {open ? (
+        <ChevronRightIcon aria-hidden className="mt-[0.2em] size-3.5 shrink-0 text-og-fg-subtle" />
+      ) : null}
+    </>
+  );
+  return (
+    <div
+      className={cn(enter && "animate-og-enter", "flex justify-center px-3")}
+      data-og-decision-card={item.decisionCard?.state}
+    >
+      {open ? (
+        <button
+          type="button"
+          onClick={open}
+          className={cn(
+            line,
+            "cursor-pointer rounded-og-sm transition-colors hover:text-og-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent pointer-coarse:min-h-11 pointer-coarse:items-center",
+          )}
+        >
+          {inside}
+        </button>
+      ) : (
+        <p className={line}>{inside}</p>
+      )}
+    </div>
+  );
+}
+
 export function NoticeRow({
   item,
   onOpenSession,
@@ -618,6 +658,7 @@ export function NoticeRow({
   if (item.sessionUsageLimit) return <SessionUsageLimitRow stop={item.sessionUsageLimit} />;
   if (item.learningRefusal) return <LearningRefusalRow refusal={item.learningRefusal} />;
   if (item.cardRequired) return <CardRequiredRow item={item} />;
+  if (item.decisionCard) return <DecisionCardRow item={item} cardId={item.decisionCard.cardId} />;
   if (item.refusedUpdate)
     return <RefusedUpdateRow update={item.refusedUpdate} onOpenSession={onOpenSession} />;
   if (item.retriedAttempt) {

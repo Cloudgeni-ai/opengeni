@@ -7,6 +7,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
+import { OpenGeniApiError } from "@opengeni/sdk";
 import type {
   HumanInputQuestion,
   HumanInputSecretSpec,
@@ -189,14 +190,26 @@ function secretQuestion(secret: HumanInputSecretSpec, id = "pw"): HumanInputQues
 async function renderCard(
   questions: HumanInputQuestion[],
   secretSaveTargets?: SessionHumanInputRequest["secretSaveTargets"],
+  options: {
+    newSecretsVault?: SessionHumanInputRequest["newSecretsVault"];
+    refuse?: () => Error | null;
+  } = {},
 ) {
   inputs.clear();
   const submitted: SubmitHumanInputResponseRequest[] = [];
   const view = await renderComponent(
     <HumanInputCard
-      requests={[{ ...request(questions), ...(secretSaveTargets ? { secretSaveTargets } : {}) }]}
+      requests={[
+        {
+          ...request(questions),
+          ...(secretSaveTargets ? { secretSaveTargets } : {}),
+          ...(options.newSecretsVault ? { newSecretsVault: options.newSecretsVault } : {}),
+        },
+      ]}
       onSubmit={async (_id, response) => {
         submitted.push(structuredClone(response));
+        const refusal = options.refuse?.();
+        if (refusal) throw refusal;
       }}
     />,
   );
@@ -456,6 +469,56 @@ describe("native ask card: secret question", () => {
     expect(submitted[0]).toMatchObject({
       secretAnswers: [{ questionId: "pw", value: "k", saveTo: "workspace" }],
     });
+    await view.unmount();
+  });
+
+  test("Only me names the vault chosen for new secrets, and why it can't be used", async () => {
+    const vault = { name: "Bitwarden", questionIds: ["pw"], problem: null };
+    const usable = await renderCard([secretQuestion({ item: "Example" })], undefined, {
+      newSecretsVault: vault,
+    });
+    const problem = (container: HTMLElement) =>
+      container.querySelector('[data-testid="secret-new-vault-problem"]');
+    expect(usable.view.container.textContent).toContain(
+      "Your Bitwarden vault. Your agents can reuse it in other chats.",
+    );
+    expect(problem(usable.view.container)).toBeNull();
+    await usable.view.unmount();
+
+    const { view, press } = await renderCard([secretQuestion({ item: "Example" })], undefined, {
+      newSecretsVault: { ...vault, problem: "read_only" },
+    });
+    expect(problem(view.container)?.textContent).toBe(
+      "You save new secrets in Bitwarden, but it is read-only. Choose another place here.",
+    );
+    await press("This chat");
+    expect(problem(view.container)).toBeNull();
+    await view.unmount();
+  });
+
+  test("a refused answer says why and keeps the typed value for a retry", async () => {
+    const message = "Example was not saved. What you typed is still here.";
+    let refusal: Error | null = new OpenGeniApiError(
+      422,
+      JSON.stringify({
+        error: "secret_save_forbidden",
+        message,
+        details: { code: "secret_answer_not_saved" },
+      }),
+    );
+    const { view, submitted, type, press } = await renderCard(
+      [secretQuestion({ item: "Example" })],
+      undefined,
+      { refuse: () => refusal },
+    );
+    await type("secret-input-pw", "k");
+    await press("Send answer");
+    expect(view.container.textContent).toContain(message);
+    expect(inputs.get("secret-input-pw")!.clears).toBe(0);
+    refusal = null;
+    await press("Send answer");
+    expect(submitted[1]).toEqual(submitted[0]!);
+    expect(submitted[1]).toMatchObject({ secretAnswers: [{ questionId: "pw", value: "k" }] });
     await view.unmount();
   });
 

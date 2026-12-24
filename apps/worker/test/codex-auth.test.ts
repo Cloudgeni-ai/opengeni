@@ -33,33 +33,45 @@ type Counts = {
   record: number;
   status: number;
   recordArgs: Array<{ id: string; version: number }>;
-  statusArgs: Array<{ status: string; expected?: { id: string; version: number } }>;
+  plans: Array<string | null>;
 };
 
-function deps(overrides: Partial<CodexAuthDeps> = {}): { deps: CodexAuthDeps; counts: Counts } {
-  const counts: Counts = { refresh: 0, record: 0, status: 0, recordArgs: [], statusArgs: [] };
+/** `stored` answers whether the row still held the credential when it was written. */
+function deps(
+  overrides: Partial<CodexAuthDeps> = {},
+  stored = true,
+): { deps: CodexAuthDeps; counts: Counts } {
+  const counts: Counts = { refresh: 0, record: 0, status: 0, recordArgs: [], plans: [] };
   const base: CodexAuthDeps = {
     loadCredential: async () => makeCred(),
     refresh: async () => {
       counts.refresh += 1;
       return { accessToken: "AC2", refreshToken: "RF2", idToken: "ID2" };
     },
-    recordRefresh: async (_db, input) => {
-      counts.record += 1;
-      counts.recordArgs.push({ id: input.id, version: input.version });
-      return true;
-    },
-    setStatus: async (_db, _ws, status, _err, expected) => {
-      counts.status += 1;
-      counts.statusArgs.push({ status, expected });
-      return true;
-    },
     encrypt: () => "v1:enc",
     keyBytes: () => new Uint8Array(32),
-    // Unit seam: production supplies the Postgres advisory lock. These tests
-    // exercise resolver behavior without a database and run the callback
-    // directly; the dedicated DB concurrency suite proves cross-process locking.
-    withRefreshLock: async (lockedDb, _workspaceId, _credentialId, fn) => await fn(lockedDb),
+    // Unit seam: production supplies the connection's refresh lease in
+    // Postgres. These tests exercise resolver behavior without a database; the
+    // refresh lease suite proves the exclusion between processes.
+    withRefreshLease: async (_db, { id, version }, work) => {
+      const exchanged = await work.exchange(new AbortController().signal);
+      const recorded = await work.record(
+        {
+          persist: async ({ planType }) => {
+            counts.record += 1;
+            counts.recordArgs.push({ id, version });
+            counts.plans.push(planType);
+            return stored;
+          },
+          fail: async () => {
+            counts.status += 1;
+            return stored;
+          },
+        },
+        exchanged,
+      );
+      return { status: "completed", recorded, exchanged };
+    },
     ...overrides,
   };
   return { deps: base, counts };
@@ -160,54 +172,48 @@ describe("buildCodexTokenResolver", () => {
 
   test("P1-c: a CAS miss (row changed under us) falls back to the now-active credential, no relogin", async () => {
     let load = 0;
-    const { deps: d, counts } = deps({
-      // First load: the OLD credential (stale). After the failed CAS, a reload
-      // returns the freshly RECONNECTED credential (new id, active).
-      loadCredential: async () => {
-        load += 1;
-        return load === 1
-          ? makeCred({ id: "cred_old", version: 1, expiresAt: new Date(Date.now() - 1000) })
-          : makeCred({
-              id: "cred_new",
-              version: 1,
-              tokens: { accessToken: "NEW", refreshToken: "RFn", idToken: "IDn" },
-              status: "active",
-            });
+    const { deps: d, counts } = deps(
+      {
+        // First load: the OLD credential (stale). After the failed CAS, a reload
+        // returns the freshly RECONNECTED credential (new id, active).
+        loadCredential: async () => {
+          load += 1;
+          return load === 1
+            ? makeCred({ id: "cred_old", version: 1, expiresAt: new Date(Date.now() - 1000) })
+            : makeCred({
+                id: "cred_new",
+                version: 1,
+                tokens: { accessToken: "NEW", refreshToken: "RFn", idToken: "IDn" },
+                status: "active",
+              });
+        },
       },
-      recordRefresh: async () => {
-        counts.record += 1;
-        return false;
-      }, // CAS miss
-    });
+      false,
+    ); // CAS miss
     const resolver = buildCodexTokenResolver(db, settings, "ws_reconnect", "cred_1", d);
     const token = await resolver.getToken();
     expect(token.accessToken).toBe("NEW"); // used the reconnected credential, not the stale rotation
     expect(counts.status).toBe(0); // never stamped needs_relogin on the new row
   });
 
-  test("P1-c: a CAS miss with nothing active remaining surfaces relogin (CAS-guarded stamp)", async () => {
+  test("P1-c: a CAS miss with nothing active remaining surfaces relogin without marking the row", async () => {
     let load = 0;
-    const { deps: d, counts } = deps({
-      loadCredential: async () => {
-        load += 1;
-        // Resolve + post-lock re-read both observe the old row; the CAS miss
-        // then reloads and sees that disconnect removed it.
-        return load <= 2
-          ? makeCred({ id: "cred_old", version: 3, expiresAt: new Date(Date.now() - 1000) })
-          : null; // disconnected; nothing to fall back to
+    const { deps: d, counts } = deps(
+      {
+        loadCredential: async () => {
+          load += 1;
+          // The CAS miss reloads and sees that disconnect removed the row.
+          return load === 1
+            ? makeCred({ id: "cred_old", version: 3, expiresAt: new Date(Date.now() - 1000) })
+            : null; // disconnected; nothing to fall back to
+        },
       },
-      recordRefresh: async () => {
-        counts.record += 1;
-        return false;
-      }, // CAS miss
-    });
+      false,
+    ); // CAS miss
     const resolver = buildCodexTokenResolver(db, settings, "ws_reconnect_gone", "cred_1", d);
     await expect(resolver.getToken()).rejects.toBeInstanceOf(CodexReloginRequired);
-    // The needs_relogin stamp is compare-and-set on the OLD id+version, so it
-    // can never clobber a credential that replaced it.
-    expect(counts.statusArgs).toEqual([
-      { status: "needs_relogin", expected: { id: "cred_old", version: 3 } },
-    ]);
+    expect(counts.record).toBe(1);
+    expect(counts.status).toBe(0);
   });
 
   test("P1-b: a reconnect's new row does NOT coalesce onto the old in-flight refresh", async () => {
@@ -255,14 +261,9 @@ function idToken(planType: string | null): string {
 
 describe("Codex plan observation", () => {
   test("a token refresh persists the id_token's current plan with the rotated tokens", async () => {
-    const recorded: Array<string | null | undefined> = [];
-    const { deps: d } = deps({
+    const { deps: d, counts } = deps({
       loadCredential: async () => makeCred({ expiresAt: new Date(Date.now() - 1000) }),
       refresh: async () => ({ accessToken: "AC2", refreshToken: "RF2", idToken: idToken("free") }),
-      recordRefresh: async (_db, input) => {
-        recorded.push(input.planType);
-        return true;
-      },
     });
     const token = await buildCodexTokenResolver(
       db,
@@ -271,19 +272,14 @@ describe("Codex plan observation", () => {
       "cred_1",
       d,
     ).getToken();
-    expect(recorded).toEqual(["free"]);
+    expect(counts.plans).toEqual(["free"]);
     expect(token.planType).toBe("free");
   });
 
   test("a refresh without a rotated id_token leaves the recorded plan untouched", async () => {
-    const recorded: Array<string | null | undefined> = [];
-    const { deps: d } = deps({
+    const { deps: d, counts } = deps({
       loadCredential: async () => makeCred({ expiresAt: new Date(Date.now() - 1000) }),
       refresh: async () => ({ accessToken: "AC2" }),
-      recordRefresh: async (_db, input) => {
-        recorded.push(input.planType);
-        return true;
-      },
     });
     const token = await buildCodexTokenResolver(
       db,
@@ -292,7 +288,7 @@ describe("Codex plan observation", () => {
       "cred_1",
       d,
     ).getToken();
-    expect(recorded).toEqual([undefined]);
+    expect(counts.plans).toEqual([null]);
     expect(token.planType).toBe("pro");
   });
 });

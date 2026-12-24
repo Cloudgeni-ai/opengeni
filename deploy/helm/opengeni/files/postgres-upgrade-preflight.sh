@@ -66,8 +66,9 @@ as_postgres "$OLD_BIN/pg_ctl" -D "$old_data" -w -l "$WORK/old-server.log" \
 scratch() { PGHOST="$sockets" PGPASSWORD="" "$OLD_BIN/psql" -X -q "$@"; }
 
 # Roles first. The install user already exists in the scratch cluster, so its
-# CREATE ROLE is the one error a correct copy can raise.
-"$OLD_BIN/pg_dumpall" --globals-only --no-role-passwords >"$dumps/globals.sql"
+# CREATE ROLE is the one error a correct copy can raise. Tablespaces stay out of
+# the copy: their directories are mounted in the server's pod, not here.
+"$OLD_BIN/pg_dumpall" --roles-only --no-role-passwords >"$dumps/globals.sql"
 if ! scratch -d postgres -v ON_ERROR_STOP=0 -f "$dumps/globals.sql" 2>"$dumps/globals.err" >/dev/null; then
   fail "restoring roles into the scratch cluster failed: $(cat "$dumps/globals.err")"
 fi
@@ -79,10 +80,10 @@ while IFS= read -r database; do
   [ -n "$database" ] || continue
   log "copying the schema of database $database"
   if [ "$database" = postgres ]; then
-    "$OLD_BIN/pg_dump" --schema-only -d postgres >"$dumps/postgres.sql"
+    "$OLD_BIN/pg_dump" --schema-only --no-tablespaces -d postgres >"$dumps/postgres.sql"
     scratch -d postgres -v ON_ERROR_STOP=1 -f "$dumps/postgres.sql" >/dev/null
   else
-    "$OLD_BIN/pg_dump" --schema-only --create -d "$database" >"$dumps/database.sql"
+    "$OLD_BIN/pg_dump" --schema-only --no-tablespaces --create -d "$database" >"$dumps/database.sql"
     scratch -d postgres -v ON_ERROR_STOP=1 -f "$dumps/database.sql" >/dev/null
   fi
 done < <(live "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname")

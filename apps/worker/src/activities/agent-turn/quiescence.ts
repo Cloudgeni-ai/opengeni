@@ -229,6 +229,10 @@ export async function drainAttemptOwnedSandboxWriters(input: {
   codemodeTokenRenewal: Pick<CodemodeTokenRenewalController, "stop"> | null;
   runCredentialRenewal: Pick<RunCredentialRenewalController, "stop"> | null;
   onStage?: (stage: "tool_writers" | "credential_renewals") => void;
+  /** Runs once the attempt's own processes have ended, before the renewals
+   * stop: a renewal can hold its stop for as long as the sandbox does not
+   * answer. It must not write to the sandbox, and must not throw. */
+  onToolWritersSettled?: () => Promise<void>;
 }): Promise<void> {
   input.onStage?.("tool_writers");
   if (input.toolCancellationFence) {
@@ -238,6 +242,7 @@ export async function drainAttemptOwnedSandboxWriters(input: {
     );
     await input.toolCancellationFence.waitForQuiescence();
   }
+  await input.onToolWritersSettled?.();
   input.onStage?.("credential_renewals");
   await Promise.all(input.gitCredentialRenewals.map(async (renewal) => await renewal.stop()));
   await input.codemodeTokenRenewal?.stop();

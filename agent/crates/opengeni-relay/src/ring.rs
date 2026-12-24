@@ -79,6 +79,17 @@ impl ReplayRing {
             .collect()
     }
 
+    /// Give up the oldest frames until at most `max_bytes` of frame data are held, always
+    /// keeping the newest frame, and return the memory they took.
+    pub fn shrink_to_tail(&mut self, max_bytes: usize) {
+        while self.frames.len() > 1 && self.bytes > max_bytes {
+            if let Some(evicted) = self.frames.pop_front() {
+                self.bytes -= evicted.data.len();
+            }
+        }
+        self.frames.shrink_to_fit();
+    }
+
     /// The current number of buffered frames.
     #[must_use]
     pub fn len(&self) -> usize {

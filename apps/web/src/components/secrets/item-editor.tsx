@@ -241,6 +241,8 @@ export function ItemEditorPage({
     })),
   );
   const [expires, setExpires] = useState(toDateInput(item?.expiresAt ?? null));
+  // A password manager has no place for an expiry date.
+  const expiryAllowed = vault.source === "opengeni";
   // One-way: a use-only item stays use-only. Hosted vaults only, since a
   // password manager keeps its values readable there.
   const alreadyUseOnly = item?.useOnly === true;
@@ -295,8 +297,17 @@ export function ItemEditorPage({
   const generatingKey =
     type === "ssh_key" &&
     drafts.some((draft) => !draft.custom && draft.name === "private key" && draft.generateKey);
+  // 1Password and Proton Pass work it out themselves and refuse another value.
+  const homeDerivesPublicKey = vault.source === "onepassword" || vault.source === "protonpass";
   const visibleDrafts = drafts.filter(
-    (draft) => !draft.removed && !(generatingKey && !draft.custom && draft.name === "public key"),
+    (draft) =>
+      !draft.removed &&
+      !(
+        type === "ssh_key" &&
+        (generatingKey || (homeDerivesPublicKey && !draft.existing)) &&
+        !draft.custom &&
+        draft.name === "public key"
+      ),
   );
 
   function validate(): Errors {
@@ -312,6 +323,13 @@ export function ItemEditorPage({
         if (!fieldName) next.fields[draft.key] = "Name this field.";
         else if (!isValidSecretName(fieldName) || fieldName.toLowerCase() === "otp")
           next.fields[draft.key] = "Use another name. Field names can't contain /, {, }, # or \\.";
+        else if (
+          type === "ssh_key" &&
+          homeDerivesPublicKey &&
+          !draft.existing &&
+          ["public key", "fingerprint"].includes(fieldName.toLowerCase())
+        )
+          next.fields[draft.key] = `${home} fills this in from the private key.`;
         else if (names.has(fieldName.toLowerCase()))
           next.fields[draft.key] = "Another field already has this name.";
         names.add(fieldName.toLowerCase());
@@ -840,18 +858,20 @@ export function ItemEditorPage({
           <PlusIcon aria-hidden="true" />
           Add field
         </Button>
-        <Field
-          label="Expires"
-          optional
-          hint="Agents still get it after this date; it's marked Expired."
-        >
-          <TextInput
-            type="date"
-            value={expires}
-            onChange={(event) => setExpires(event.target.value)}
-            className="w-48"
-          />
-        </Field>
+        {expiryAllowed ? (
+          <Field
+            label="Expires"
+            optional
+            hint="Agents still get it after this date; it's marked Expired."
+          >
+            <TextInput
+              type="date"
+              value={expires}
+              onChange={(event) => setExpires(event.target.value)}
+              className="w-48"
+            />
+          </Field>
+        ) : null}
         {useOnlyAllowed ? (
           <div className="flex items-start justify-between gap-4">
             <label htmlFor={useOnlyId} className="flex min-w-0 flex-col gap-0.5">

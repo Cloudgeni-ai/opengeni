@@ -6,21 +6,15 @@ import {
 
 describe("turn attempt durable producer identity", () => {
   test("does not collide when Temporal reuses an activity id across workflow runs", () => {
-    const first = turnAttemptProducerId(
-      { workflowId: "session-1", attemptId: "attempt-before-pause" },
-      "turn-1",
-    );
-    const resumed = turnAttemptProducerId(
-      { workflowId: "session-1", attemptId: "attempt-after-resume" },
-      "turn-1",
-    );
+    const first = turnAttemptProducerId({ attemptId: "attempt-before-pause" });
+    const resumed = turnAttemptProducerId({ attemptId: "attempt-after-resume" });
 
     expect(first).not.toBe(resumed);
   });
 
-  test("is stable for a retry of the same scheduled attempt", () => {
-    const input = { workflowId: "session-1", attemptId: "attempt-1" };
-    expect(turnAttemptProducerId(input, "turn-1")).toBe(turnAttemptProducerId(input, "turn-1"));
+  test("is the attempt's ID alone, without the chat and turn the row already names", () => {
+    const attemptId = crypto.randomUUID();
+    expect(turnAttemptProducerId({ attemptId })).toBe(attemptId);
   });
 });
 

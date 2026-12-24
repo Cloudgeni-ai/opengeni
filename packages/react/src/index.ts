@@ -469,6 +469,13 @@ export type { PendingApproval } from "./approvals";
 export { ApprovalSurface, defaultApprovalSurfaceMessages } from "./components/approval-surface";
 export { ToolActionReviewCard, ToolActionReviewDetails } from "./components/tool-action-review";
 export type { ToolReviewDetailsLoader } from "./components/tool-action-review";
+export { useToolReviewParts } from "./components/tool-review-parts";
+export { UnsentToolReviewNotices } from "./components/tool-review-unsent";
+export type {
+  ToolReviewParts,
+  ToolReviewPartsAction,
+  ToolReviewPartsOptions,
+} from "./components/tool-review-parts";
 export type {
   ApprovalSurfaceMessages,
   ApprovalSurfaceProps,

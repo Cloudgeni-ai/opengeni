@@ -83,10 +83,28 @@ export function readXml(context: ImportContext, partName: string): PptxXmlElemen
   const cached = context.xmlCache.get(partName);
   if (cached) return cached;
   const bytes = readPartBytes(context, partName);
+  const nodesBefore = context.xmlBudget.totalNodes;
   const parsed = parsePptxXmlPart(bytes, partName, context.xmlBudget);
+  context.xmlNodeCounts.set(partName, context.xmlBudget.totalNodes - nodesBefore);
   context.xmlCache.set(partName, parsed);
   context.bytesCache.delete(partName);
   return parsed;
+}
+
+/**
+ * Reads a part that several others can show, such as a chart or a notes page. Its content is
+ * built again for each of them, so every use after the first counts toward the node limit.
+ */
+export function readSharedXml(context: ImportContext, partName: string): PptxXmlElement {
+  const root = readXml(context, partName);
+  if (context.projectedParts.has(partName)) {
+    context.xmlBudget.totalNodes += context.xmlNodeCounts.get(partName) ?? 0;
+    if (context.xmlBudget.totalNodes > context.limits.xmlNodes) {
+      throw pptxSecurity("PPTX exceeds its XML node limit", "limit-exceeded", partName);
+    }
+  }
+  context.projectedParts.add(partName);
+  return root;
 }
 
 export function readPartBytes(context: ImportContext, partName: string): Uint8Array {

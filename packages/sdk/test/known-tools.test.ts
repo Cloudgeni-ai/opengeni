@@ -181,6 +181,29 @@ describe("known tools SDK", () => {
     expect(f.requests.filter((request) => request.path === "invoke")).toHaveLength(1);
     expect(f.requests.some((request) => request.path === "catalog")).toBe(false);
   });
+  test("approving a tool whose account changed fails once; the next approval is for the new one", async () => {
+    let current = tool();
+    const f = fixture((path, body) => {
+      if (path === "resolve") return response(current);
+      return body.expectedDefinitionDigest === current.definitionDigest
+        ? response({
+            bindingVersion: 2,
+            operationId: body.operationId,
+            tool: current,
+            approvalToken: `ogta_${"a".repeat(43)}`,
+            expiresAt: "2027-01-01T00:00:00Z",
+          })
+        : stale();
+    });
+    await f.tools.$resolve({ identity });
+    current = tool("b".repeat(64));
+    await expect(f.tools.$approveTarget(identity)).rejects.toMatchObject({
+      details: { code: "tool_definition_stale" },
+    });
+    // Never approved by itself: one request, no silent retry.
+    expect(f.requests.map((request) => request.path)).toEqual(["resolve", "target-approvals"]);
+    expect((await f.tools.$approveTarget(identity)).tool.definitionDigest).toBe("b".repeat(64));
+  });
   test("network failure after invocation has no downgrade, discovery or replay", async () => {
     const f = fixture(() => {
       throw new TypeError("lost response");

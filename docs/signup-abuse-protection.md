@@ -695,6 +695,12 @@ asks for a card instead of leaving the person to wait for a review:
 - It doesn't clear while the person who verified the card, or an owner of the
   organization, owns or administers another one that is denied or that an
   operator holds.
+- A card that is recorded on a denied organization clears nothing, whoever adds
+  it (migration 2163).
+- Known limits: a past owner of a denied organization isn't recognized, because
+  only current memberships are compared, and neither is a card the denied
+  organization has since replaced. Each try still costs a card, since one card
+  clears one organization.
 - Farm signals are looked at right before clearing, not only every six hours.
 - After that only farm signals hold the organization again.
 
@@ -1049,6 +1055,73 @@ organization while enforcement is off. Only an operator denies: the automatic
 rules only hold, so a paid, Enterprise or embedded organization is affected only
 when an operator denies it explicitly. An unreadable decision admits (fail open).
 
+## Where the rules run
+
+Network velocity, denied network and email clusters run in the service:
+`packages/db/src/signup-rules.ts` holds the rules as pure functions,
+`signup-mail-domains.ts` the mail domain lists and `signup-decisions.ts` applies
+them (`2163_signup_rules_in_the_service.sql`). The database keeps the facts, the
+settings and the decisions. The shared-machine rule, additional-organization
+holds and farm signals stay in SQL.
+
+Before each model call and each Free issuance the service asks
+`signup_rule_facts_v1` whether there is something to decide. The answer is the
+facts, or nothing. It hands the matches to `record_signup_rule_matches_v1`, which
+stores the observations, places a hold unless another decision stands, and keeps
+the evaluation (`opengeni_private.signup_rule_evaluations`).
+
+A kept evaluation stands for at most 6 hours, and ends at once when something it
+depends on changes:
+
+- a signup, a newly recorded sign-in, a denial or a hold with the same network,
+  network prefix, mail domain or relay;
+- the first model call of an organization with the same mail domain;
+- the owner's own newer sign-in, or a changed setting.
+
+So a signup that pushes its network or domain over a limit stops the others at
+their next model call, as before. Changes are appended to
+`signup_rule_changes` with their transaction, and an evaluation remembers the
+snapshot it read: a change it could not have seen ends it, in whichever order the
+two commit. No organization's row is written on behalf of another, so signups
+and model calls never wait for each other here. Only the count of unrelated
+signups in the same seconds, which holds nobody, can be up to 6 hours old in
+evidence.
+
+`free_plan_credit_eligible` skips the SQL rules while an evaluation stands and
+runs them otherwise. They decide when the service couldn't store its result, for
+callers inside the database, for a previous release during a rolling update, and
+as long as the two routines are withheld from the runtime role, which they are
+until a later release grants them. `signup-rules-postgres.test.ts` runs both on
+the same signups and requires the same evidence and holds, so change a rule or a
+threshold in both places until the SQL rules are removed.
+
+To let the SQL rules decide again after the grant, revoke only the storing
+routine as the owner. Running processes follow at their next evaluation, without
+a restart; evaluations already kept stand until they end as above. Don't revoke
+`signup_rule_facts_v1`: processes that have used it would fail their model calls.
+
+```sql
+REVOKE EXECUTE ON FUNCTION
+  opengeni_private.record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)
+  FROM opengeni_app;
+```
+
+After a dump and restore, or a move to a new database cluster, empty the kept
+evaluations as the owner before the service starts. Transaction ids can start
+lower there, so a new change could look already seen for up to 6 hours.
+
+```sql
+DELETE FROM opengeni_private.signup_rule_evaluations;
+```
+
+Once granted, the two routines let the runtime role do two things beyond its own
+organization's rows. `signup_rule_facts_v1` returns, for the organizations it is
+compared with, their account ids, shortened hashes, times and decisions, never an
+address, an email or a name. `record_signup_rule_matches_v1` believes the matches
+it is given for the organization in scope, so a faulty service could hold that
+organization, mark it as evaluated or end its slow domain hold. It can't change
+any other hold, a denial or an operator's decision.
+
 ## Replaying the rules
 
 Before a rule or its settings change, replay the rules on the stored signups to
@@ -1063,9 +1136,8 @@ in one owner transaction that is rolled back, so nothing changes. It uses the
 settings in force now and covers what is still stored: signup networks for 90 days,
 mail domains for 45 days. The rules are `packages/db/src/signup-rules.ts` (network
 velocity, denied network and email clusters) with the mail domain lists in
-`signup-mail-domains.ts`. The database routines still decide for the service; a
-test requires both to give the same evidence and holds. Additional-organization
-holds, farm signals and the shared-machine rule are not replayed.
+`signup-mail-domains.ts`. Additional-organization holds, farm signals and the
+shared-machine rule are not replayed.
 
 - `held` and `heldByRule`: organizations an enforced rule holds. `realCustomers`
   among them pay, bought credit or were released by an operator, and are not
@@ -1075,8 +1147,10 @@ holds, farm signals and the shared-machine rule are not replayed.
 - `comparedWithStored`: the replay against the first hold these rules placed.
   Differences come from changed settings (`underOtherSettings`), records that
   expired since, and later sign-ins.
-- `withCardClearing`: how many of them stay held once automatic holds ask for a
-  card and an unanswered request no longer counts against others.
+- `withCardClearing`: how many of them stay held if a card had cleared every
+  automatic hold it can clear, so that those no longer count against others on
+  their network. An unanswered request still counts, so this is the most that
+  asking for a card frees this way.
 
 ## Free credit signup cutoff
 

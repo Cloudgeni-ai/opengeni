@@ -31,9 +31,34 @@ use super::native_host::{
     connect_native_host, extension_origin, hello_version_refusal, is_extension_origin,
     parse_extension_ids, relay_native_host, AgentUnavailableReason,
 };
-use super::server::serve_extension;
+use super::server::{accept_peer, serve_extension};
 use super::*;
 use crate::uploads::update_drain::UpdateDrain;
+
+/// Running out of file handles for a moment must not leave Chrome disconnected
+/// until the agent restarts.
+#[tokio::test(start_paused = true)]
+async fn a_failed_accept_does_not_end_the_bridge() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let client = std::net::TcpStream::connect(address).unwrap();
+    let mut failures = 3;
+    let (_socket, peer) = accept_peer(|| {
+        let fails = failures > 0;
+        failures -= i32::from(fails);
+        let listener = &listener;
+        async move {
+            if fails {
+                return Err(std::io::Error::other("Too many open files"));
+            }
+            listener.accept().await
+        }
+    })
+    .await;
+    assert_eq!(peer, client.local_addr().unwrap());
+}
 
 #[test]
 fn lost_controller_reply_keeps_physical_work_but_does_not_poison_updates() {

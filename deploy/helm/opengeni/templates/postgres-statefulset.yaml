@@ -92,6 +92,10 @@ spec:
               mountPath: /opengeni-postgres-old
               readOnly: true
             {{- end }}
+            {{- /* pg_upgrade must reach every tablespace the server uses. */}}
+            {{- with .Values.postgres.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       containers:
         - name: postgres
           image: {{ $image | quote }}
@@ -150,6 +154,9 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            {{- with .Values.postgres.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: postgres-upgrade-script
           configMap:
@@ -161,6 +168,9 @@ spec:
         {{- if not .Values.postgres.persistence.enabled }}
         - name: data
           emptyDir: {}
+        {{- end }}
+        {{- with .Values.postgres.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
   {{- if .Values.postgres.persistence.enabled }}
   volumeClaimTemplates:

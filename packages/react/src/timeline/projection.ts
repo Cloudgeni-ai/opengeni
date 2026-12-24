@@ -43,6 +43,7 @@ import {
   onUserMessage,
   stripOpaqueCitationTokens,
 } from "./projection/messages";
+import { onDecisionCard } from "./projection/decision-cards";
 import { withoutQuietReplies } from "./projection/quiet-runs";
 import {
   dropRepeatedAccessRequests,
@@ -336,6 +337,11 @@ export function buildTimeline(
       case "knowledge.source.prepared":
       case "knowledge.source.failed":
         onKnowledgeEvent(timeline, event, payload, turnId);
+        break;
+
+      case "session.card.posted":
+      case "session.card.withdrawn":
+        onDecisionCard(timeline, event, payload);
         break;
 
       case "memory.saved":

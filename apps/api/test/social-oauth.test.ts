@@ -215,12 +215,25 @@ describe("parseSocialCredentialBundle", () => {
 describe("SocialTokenRequestError", () => {
   test("400/401 and invalid_grant are definitive; 5xx and network-shaped are not", () => {
     expect(new SocialTokenRequestError("m", 400, null).definitive).toBe(true);
-    expect(new SocialTokenRequestError("m", 401, "invalid_client").definitive).toBe(true);
+    expect(new SocialTokenRequestError("m", 400, "invalid_request").definitive).toBe(true);
     // Reddit reports invalid_grant with HTTP 200.
     expect(new SocialTokenRequestError("m", null, "invalid_grant").definitive).toBe(true);
     expect(new SocialTokenRequestError("m", 503, null).definitive).toBe(false);
     expect(new SocialTokenRequestError("m", 429, null).definitive).toBe(false);
     expect(new SocialTokenRequestError("m", null, null).definitive).toBe(false);
+  });
+
+  test("a busy provider or the deployment's own wrong app secret does not refuse the grant", () => {
+    for (const code of [
+      "slow_down",
+      "temporarily_unavailable",
+      "server_error",
+      "invalid_client",
+      "unauthorized_client",
+    ]) {
+      expect(new SocialTokenRequestError("m", 400, code).definitive).toBe(false);
+      expect(new SocialTokenRequestError("m", 401, code).definitive).toBe(false);
+    }
   });
 });
 

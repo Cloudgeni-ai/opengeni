@@ -6,7 +6,7 @@ import type {
   SpreadsheetXlsxImportLimits,
 } from "../spreadsheet-xlsx-api";
 import { mediaTypeForExtension, resolveContentTypes } from "./content-types";
-import { MAX_DATA_VALIDATION_ADDRESSES, inspectXml } from "./inspect-xml";
+import { MAX_DATA_VALIDATION_ADDRESSES, MAX_WORKBOOK_COLUMNS, inspectXml } from "./inspect-xml";
 import {
   compareOpaqueContentTypes,
   compareOpaqueRelationships,
@@ -16,6 +16,7 @@ import {
 } from "./loss-preservation";
 import {
   decodeXml,
+  inertBinaryContentType,
   isInspectableXml,
   isMediaPart,
   rejectActiveEntry,
@@ -32,12 +33,21 @@ import type {
   WorkbookSheetBinding,
 } from "./xml-inspection";
 
+const DRAWING_PART = /^xl\/drawings\/[^/]+\.xml$/i;
+const DRAWN_SHAPE = /<(?:[\w.-]+:)?(?:sp|grpSp|cxnSp)[\s/>]/;
+
 export async function preflightXlsx(
   bytes: Uint8Array,
   limits: SpreadsheetXlsxImportLimits,
 ): Promise<{
   opaqueContent: SpreadsheetOpaqueContent;
   comments: readonly ImportedLegacyComment[];
+  relationships: readonly InspectedRelationship[];
+  /** Whether a sheet draws shapes, text boxes or connectors. */
+  shapes: boolean;
+  /** Whether the workbook names ranges, and whether it sets what to print. */
+  namedRanges: boolean;
+  printNames: boolean;
 }> {
   if (bytes.byteLength > limits.compressedBytes) {
     throw securityError(
@@ -65,6 +75,7 @@ export async function preflightXlsx(
   let worksheetCells = 0;
   let worksheetMergeCells = 0;
   let worksheetValidationAddresses = 0;
+  let worksheetColumns = 0;
   let formulas = 0;
   let formulaBytes = 0;
   let sharedStrings = 0;
@@ -85,6 +96,9 @@ export async function preflightXlsx(
   const opaqueParts = new Set<string>();
   const opaqueFeatures = new Set<string>();
   const mediaTypes = new Map<string, string>();
+  let shapes = false;
+  let namedRanges = false;
+  let printNames = false;
   for (const entry of entries) {
     if (entry.directory) {
       await verifyBoundedZipEntry(bytes, entry, 0, xlsxZipFailure);
@@ -172,6 +186,11 @@ export async function preflightXlsx(
     }
     if (!isInspectableXml(entry.name)) {
       await verifyBoundedZipEntry(bytes, entry, limits.entryBytes, xlsxZipFailure);
+      if (inertBinaryContentType(entry.name)) {
+        opaqueParts.add(entry.name);
+        opaqueFeatures.add(opaqueFeatureForPart(entry.name));
+        continue;
+      }
       throw securityError(
         "XLSX part is neither modeled nor in the bounded inert OOXML allowlist",
         "active-content",
@@ -189,13 +208,17 @@ export async function preflightXlsx(
     }
     const xmlBytes = await inflateBoundedZipEntry(bytes, entry, limits.entryBytes, xlsxZipFailure);
     const xml = decodeXml(xmlBytes, entry.name);
+    shapes ||= DRAWING_PART.test(entry.name) && DRAWN_SHAPE.test(xml);
     const counts = inspectXml(xml, entry.name, limits, entryNames);
+    namedRanges ||= counts.namedRanges;
+    printNames ||= counts.printNames;
     xmlAttributes += counts.attributes;
     xmlElements += counts.elements;
     xmlTextCharacters += counts.textCharacters;
     worksheetCells += counts.worksheetCells;
     worksheetMergeCells += counts.worksheetMergeCells;
     worksheetValidationAddresses += counts.worksheetValidationAddresses;
+    worksheetColumns += counts.worksheetColumns;
     formulas += counts.formulas;
     formulaBytes += counts.formulaBytes;
     sharedStrings += counts.sharedStrings;
@@ -272,6 +295,13 @@ export async function preflightXlsx(
         entry.name,
       );
     }
+    if (worksheetColumns > MAX_WORKBOOK_COLUMNS) {
+      throw securityError(
+        `OOXML package worksheets exceed the ${MAX_WORKBOOK_COLUMNS} total column limit`,
+        "limit-exceeded",
+        entry.name,
+      );
+    }
     if (cellStyles > limits.cellStyles) {
       throw securityError(
         `OOXML package exceeds the ${limits.cellStyles} cell-style limit`,
@@ -342,6 +372,10 @@ export async function preflightXlsx(
       features: [...opaqueFeatures].sort(compareStrings),
     },
     comments: importedComments,
+    relationships: allRelationships,
+    shapes,
+    namedRanges,
+    printNames,
   };
 }
 

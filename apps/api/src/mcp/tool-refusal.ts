@@ -1,9 +1,11 @@
 import {
+  type AccessGrant,
   FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY,
+  type Permission,
   VAULT_ERROR_HTTP_STATUS,
   type VaultErrorCode,
 } from "@opengeni/contracts";
-import { SessionAuthorizationDeniedError } from "@opengeni/core";
+import { SessionAuthorizationDeniedError, turnPersonRefusalFor } from "@opengeni/core";
 import {
   AgentCommandAuthorityError,
   SessionCommandIdempotencyError,
@@ -31,6 +33,17 @@ export class ToolRefusal extends Error {
  */
 export class ToolArgumentError extends ToolRefusal {
   override name = "ToolArgumentError";
+}
+
+/**
+ * The refusal of a call the agent's own credential allows but the person its
+ * turn works for may not make, or null when `permission` isn't withheld.
+ */
+export function turnPersonToolRefusal(
+  grant: AccessGrant,
+  permission: Permission | null,
+): ToolRefusal | null {
+  return permission && new ToolRefusal(turnPersonRefusalFor(grant, permission));
 }
 
 /**

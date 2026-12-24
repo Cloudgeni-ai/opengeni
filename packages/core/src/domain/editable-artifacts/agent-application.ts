@@ -99,6 +99,12 @@ export type EditableArtifactAgentMetadata = Readonly<{
   updatedAt: string;
 }>;
 
+export type EditableArtifactAgentImport = EditableArtifactAgentMetadata &
+  Readonly<{
+    /** Kinds of content the import left out; absent when none. */
+    importLeftOut?: readonly string[];
+  }>;
+
 export type EditableArtifactAgentMutationReceipt = Readonly<{
   artifact: EditableArtifactAgentMetadata;
   transaction: Readonly<{
@@ -147,8 +153,12 @@ export type EditableArtifactOfficeImportErrorCode =
   | "unsupported_content";
 
 export class EditableArtifactOfficeImportError extends Error {
-  constructor(readonly code: EditableArtifactOfficeImportErrorCode) {
-    super(code);
+  constructor(
+    readonly code: EditableArtifactOfficeImportErrorCode,
+    /** What in the file was refused, as one short line of plain text. It can quote the file. */
+    readonly reason?: string,
+  ) {
+    super(reason ? `${code}: ${reason}` : code);
     this.name = "EditableArtifactOfficeImportError";
   }
 }
@@ -310,7 +320,7 @@ export class EditableArtifactAgentApplication {
         resolveAudience?: EditableArtifactAudienceResolver;
         signal?: AbortSignal;
       }>,
-  ): Promise<EditableArtifactAgentMetadata> {
+  ): Promise<EditableArtifactAgentImport> {
     const context = agentContext(input);
     const prepared = await this.dependencies.officeImports.prepare({
       scope: context.scope,
@@ -337,7 +347,11 @@ export class EditableArtifactAgentApplication {
       ...(input.signal ? { signal: input.signal } : {}),
     });
     await this.touch(context, result.artifact.id);
-    return projectArtifact(result.artifact);
+    const { importLeftOut } = result.artifact;
+    return Object.freeze({
+      ...projectArtifact(result.artifact),
+      ...(importLeftOut ? { importLeftOut } : {}),
+    });
   }
 
   async get(

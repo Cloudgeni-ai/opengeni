@@ -197,7 +197,14 @@ describe("connection tickets", () => {
     expect(
       instantConnectTicketCodec(["secret-b", "secret-a"], binding).open(ticket),
     ).not.toBeNull();
-    expect(codec.open(`${ticket.slice(0, -2)}AA`)).toBeNull();
+    // One changed bit, wherever it is. (Writing fixed characters over the end
+    // now and then writes what was already there.)
+    const sealed = Buffer.from(ticket, "base64url");
+    for (const index of [0, sealed.length >> 1, sealed.length - 1]) {
+      const altered = Buffer.from(sealed);
+      altered[index]! ^= 1;
+      expect(codec.open(altered.toString("base64url"))).toBeNull();
+    }
     expect(codec.open("not a ticket!")).toBeNull();
   });
 

@@ -9,6 +9,7 @@ import { startAccountDeletionDispatch } from "./account-deletion";
 import { checkDefaultOrganizationAtStartup } from "./auth/default-organization";
 import {
   dbSearchPath,
+  assertConnectionSettings,
   getSettings,
   resolveFirstPartyDelegationVerificationSecrets,
   resolveNatsCalloutConfig,
@@ -29,6 +30,9 @@ import {
   isRetryableRuntimeDatabaseStartupError,
   computeSandboxOfEnrollment,
   createDb,
+  createReadinessPool,
+  dbSql,
+  type ReadinessPool,
   databasePasswordFileOptions,
   dedicatedDatabasePoolFor,
   observeDatabasePool,
@@ -40,6 +44,7 @@ import {
   runtimeDatabaseReadyCheck,
   type Database,
   type EventOccurrenceToStart,
+  settleSubscriptionRefreshes,
 } from "@opengeni/db";
 import {
   createControlRequestSigner,
@@ -53,6 +58,8 @@ import {
   installCpuSamplingSignal,
   installEventLoopBlockLog,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
+  type StartupDependencyWaitingEvent,
   traceClientCalls,
   traceFetch,
   type Observability,
@@ -102,7 +109,10 @@ import {
 import { startWorkspaceDeletionCleanupPump } from "./workspace-deletion-cleanup";
 import { closeNativeExternalVaultProviders } from "./integrations/external-vault-providers";
 import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
-import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
+import {
+  createTemporalScheduleSynchronizer,
+  temporalScheduleSpecFailure,
+} from "./temporal-schedule-sync";
 import { startNativePushDispatchPump } from "./native-push-dispatch";
 import { startWorkspaceWebhookDispatchPump } from "./workspace-webhook-dispatch";
 import { startAppSyncPump } from "./app-sync/run";
@@ -124,6 +134,7 @@ import type { ApiWebSocketConnection } from "./api-websocket";
 import { InteractionFrameProxyTransport } from "./interaction-frame-proxy";
 import { OfficeWorkbookWebSocketTransport } from "./office-workbooks";
 import { officeWorkbookRelayFor } from "./routes/office-workbooks";
+import { READINESS_PROBE_TIMEOUT_MS } from "./http/readiness";
 import { apiRequestBindingsForTransportPeer } from "./http/request-source";
 import {
   API_SERVER_IDLE_TIMEOUT_SECONDS,
@@ -213,8 +224,13 @@ export async function createTemporalWorkflowClient(
           .getHandle(task.temporalScheduleId)
           .update(() => temporalScheduleUpdateOptions(options));
       } catch (error) {
-        if (!shouldCreateScheduleAfterUpdateError(error)) throw error;
-        await temporal.schedule.create(options);
+        if (!shouldCreateScheduleAfterUpdateError(error))
+          throw temporalScheduleSpecFailure(error, task.schedule);
+        try {
+          await temporal.schedule.create(options);
+        } catch (createError) {
+          throw temporalScheduleSpecFailure(createError, task.schedule);
+        }
       }
     },
     remove: async (temporalScheduleId: string) => {
@@ -361,6 +377,7 @@ export async function startApi(options: StartApiOptions = {}) {
   const settings = options.settings ?? getSettings();
   const observability =
     options.observability ?? createObservability(settings, { component: "api" });
+  assertConnectionSettings(settings);
   // Amazon Bedrock: list the Claude models the account offers before serving.
   await startBedrockModelDiscovery(settings, {
     onError: (error) =>
@@ -372,6 +389,8 @@ export async function startApi(options: StartApiOptions = {}) {
   // handle (public). Embedded → scoped to the dedicated schema + the host's RLS
   // strategy.
   const searchPath = dbSearchPath(settings);
+  const observePool = observeDatabasePool(observability, "api");
+  let readinessPool: ReadinessPool | undefined;
   const dbClient = createDb(settings.databaseUrl, {
     serviceName: "api",
     max: settings.apiDatabasePoolMax,
@@ -388,11 +407,20 @@ export async function startApi(options: StartApiOptions = {}) {
     ...databasePasswordFileOptions(settings),
     onCredentialEvent: observeDatabaseCredentialEvents("api", observability),
     // Pool wait shows before requests time out (opengeni_database_pool_*{pool="api"}).
-    poolObserver: observeDatabasePool(observability, "api"),
+    poolObserver: (observation) => {
+      observePool(observation);
+      if (observation.kind === "transaction_admission" && observation.outcome === "completed") {
+        readinessPool?.sharedAnswered();
+      }
+    },
   });
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   let workflowClient: Awaited<ReturnType<typeof createTemporalWorkflowClient>> | undefined;
-  const retryOptions = startupRetryOptions(settings);
+  const retryOptions = {
+    ...startupRetryOptions(settings),
+    onWaiting: (event: StartupDependencyWaitingEvent) =>
+      logStartupDependencyWaiting(observability, event),
+  };
   const onRetry = (event: Parameters<typeof logStartupDependencyRetry>[1]) =>
     logStartupDependencyRetry(observability, event);
   const databasePosture = {
@@ -509,11 +537,18 @@ export async function startApi(options: StartApiOptions = {}) {
     settings.orchestrator === "postgres" ? "postgres_orchestrator" : "temporal";
   // Readiness probes get one connection of their own, so they answer whether
   // this replica can reach a usable database even while every shared
-  // connection is busy (AppDependencies.readinessDb). Opened on first probe.
-  const readinessDbClient = dedicatedDatabasePoolFor(dbClient.db, 1, {
-    onCredentialEvent: observeDatabaseCredentialEvents("api-readiness", observability),
-  });
-  const readinessDb = readinessDbClient?.db ?? dbClient.db;
+  // connection is busy, and it is replaced when it stops answering
+  // (AppDependencies.readinessPool). Opened on first probe.
+  readinessPool = createReadinessPool(
+    () =>
+      dedicatedDatabasePoolFor(dbClient.db, 1, {
+        onCredentialEvent: observeDatabaseCredentialEvents("api-readiness", observability),
+      })!,
+    {
+      probeTimeoutMs: READINESS_PROBE_TIMEOUT_MS,
+      askShared: () => dbClient.db.execute(dbSql`select 1`),
+    },
+  );
   // GitHub webhooks a replica can't record while GitHub waits are kept and
   // recorded in the background, on connections of their own: the processor's
   // plus one for keeping deliveries. Only where the GitHub App's webhooks
@@ -547,9 +582,11 @@ export async function startApi(options: StartApiOptions = {}) {
           }
         : {}),
       observability,
-      readinessDb,
+      readinessPool,
       readinessChecks: {
-        db: runtimeDatabaseReadyCheck(readinessDb, databasePosture, reportDegradedPosture),
+        db: readinessPool.check((readinessDb) =>
+          runtimeDatabaseReadyCheck(readinessDb, databasePosture, reportDegradedPosture),
+        ),
       },
       ...(githubWebhookIntake ? { githubWebhookIntake } : {}),
     },
@@ -893,6 +930,9 @@ export async function startApi(options: StartApiOptions = {}) {
         // get what is left of the drain budget, so the process still exits
         // within its shutdown grace.
         settleDeferredManagedAuthEmails(httpDrainDeadline - (Date.now() - httpDrainStartedAt)),
+        // A subscription token refresh outlives the request that started it,
+        // and only this process holds the new token until it is stored.
+        settleSubscriptionRefreshes(httpDrainDeadline - (Date.now() - httpDrainStartedAt)),
       ]);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);
@@ -908,7 +948,7 @@ export async function startApi(options: StartApiOptions = {}) {
         workflowClient.close(),
         githubWebhookQueue?.close(),
         dbClient.close(),
-        readinessDbClient?.close(),
+        readinessPool.close(),
       ]);
     },
   };

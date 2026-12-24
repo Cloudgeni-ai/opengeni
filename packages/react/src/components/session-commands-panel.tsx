@@ -5,6 +5,7 @@ import type { UseSessionBackgroundCommandsResult } from "../hooks/use-session-ba
 import { formatClockTime } from "../lib/clock-time";
 import { useErrorMessage } from "../lib/error-message";
 import { useOpenGeniText } from "../messages/runtime";
+import { RetryLink } from "../ui/retry-button";
 
 /** The current session's live commands. Settled commands belong to the timeline. */
 export function SessionCommandsPanel({
@@ -49,13 +50,7 @@ export function SessionCommandsPanel({
       {state.error ? (
         <div role="alert" className="flex items-center justify-between gap-2 text-og-danger">
           <span>{t("sessionCommandsPanel.commandsUnavailable")}</span>
-          <button
-            type="button"
-            className="underline outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
-            onClick={() => void state.refresh()}
-          >
-            {t("sessionCommandsPanel.retry")}
-          </button>
+          <RetryLink onRetry={() => state.refresh()}>{t("sessionCommandsPanel.retry")}</RetryLink>
         </div>
       ) : null}
       {!state.loading && !state.error && active.length === 0 ? (

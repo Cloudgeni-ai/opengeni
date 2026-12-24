@@ -6,6 +6,9 @@ export const RETAINED_ATTACHMENT_UNAVAILABLE_CODE = "retained_attachment_unavail
 /** A file the conversation already sent can never be read again as it was. */
 export const RETAINED_ATTACHMENT_UNREADABLE_CODE = "retained_attachment_unreadable";
 
+/** The chat may no longer read a file attached to this message; someone must share or replace it. */
+export const FILE_UNAVAILABLE_CODE = "file_unavailable";
+
 /** No sandbox host can take a new or woken sandbox right now. */
 export const SANDBOX_CAPACITY_UNAVAILABLE_CODE = "sandbox_capacity_unavailable";
 

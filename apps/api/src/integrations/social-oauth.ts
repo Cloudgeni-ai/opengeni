@@ -62,6 +62,19 @@ export const SOCIAL_TIMEOUT_MS = 10_000;
  */
 const SOCIAL_OWNER_SETTINGS = { personalOwnerSettings: true } as const;
 
+/**
+ * OAuth error codes that do not refuse the person's grant, whatever status
+ * carries them: the provider is busy, or the deployment's own app credentials
+ * are wrong, which signing in again cannot fix.
+ */
+const GRANT_UNAFFECTED_OAUTH_ERRORS = new Set([
+  "slow_down",
+  "temporarily_unavailable",
+  "server_error",
+  "invalid_client",
+  "unauthorized_client",
+]);
+
 /** Token-endpoint failure that carries enough to tell invalid_grant from a blip. */
 export class SocialTokenRequestError extends Error {
   constructor(
@@ -75,6 +88,9 @@ export class SocialTokenRequestError extends Error {
 
   /** True only for definitive authorization-server rejections of the grant. */
   get definitive(): boolean {
+    if (this.oauthError !== null && GRANT_UNAFFECTED_OAUTH_ERRORS.has(this.oauthError)) {
+      return false;
+    }
     // Reddit reports invalid_grant with HTTP 200; X uses 400/401.
     return this.status === 400 || this.status === 401 || this.oauthError === "invalid_grant";
   }
@@ -628,7 +644,9 @@ export async function freshSocialAccessToken(
     };
   }
   if (!bundle.refreshToken) {
-    await markNeedsReauth(deps, ref, loaded.credentialEncrypted);
+    if (!(await markNeedsReauth(deps, ref, loaded.credentialEncrypted))) {
+      throw new Error(socialConnectionChangedMessage(ref.connectionId));
+    }
     throw new Error(
       `Social connection ${ref.connectionId} token expired and no refresh token is stored; reconnect it`,
     );
@@ -644,10 +662,19 @@ export async function freshSocialAccessToken(
   } catch (error) {
     const definitive = error instanceof SocialTokenRequestError && error.definitive;
     if (!definitive) {
-      // Token-endpoint 5xx/429/timeout: the stored grant may be fine. Fail
-      // this call without poisoning durable status.
+      // The refresh starts a little early: until the token really expires, a
+      // provider that can't refresh it right now must not fail the call.
+      if (bundle.expiresAt && new Date(bundle.expiresAt).getTime() > Date.now()) {
+        return {
+          connection: loaded.connection,
+          bundle,
+          credentialEncrypted: loaded.credentialEncrypted,
+        };
+      }
+      // The stored grant may be fine. Fail this call without poisoning
+      // durable status.
       throw new Error(
-        `Social connection ${ref.connectionId} token refresh hit a transient provider error; retry later (${errorMessage(error)})`,
+        `Social connection ${ref.connectionId} token could not be refreshed right now; retry later (${errorMessage(error)})`,
         { cause: error },
       );
     }
@@ -677,7 +704,9 @@ export async function freshSocialAccessToken(
         };
       }
     }
-    await markNeedsReauth(deps, ref, loaded.credentialEncrypted);
+    if (!(await markNeedsReauth(deps, ref, loaded.credentialEncrypted))) {
+      throw new Error(socialConnectionChangedMessage(ref.connectionId), { cause: error });
+    }
     throw new Error(
       `Social connection ${ref.connectionId} token refresh was rejected; reconnect it (${errorMessage(error)})`,
       { cause: error },
@@ -713,18 +742,24 @@ function socialAccountKey(connection: SocialConnection): string {
   return `${connection.id}:${connection.externalAccountId ?? connection.accountHandle}`;
 }
 
+export function socialConnectionChangedMessage(connectionId: string): string {
+  return `Social connection ${connectionId} changed while this call was running; try again`;
+}
+
+/** Whether the row still held this credential, and so now asks for a sign-in. */
 export async function markNeedsReauth(
   deps: SocialOAuthDeps,
   ref: { workspaceId: string; connectionId: string; subjectId?: string | null },
   expectedCredentialEncrypted: string,
-): Promise<void> {
-  await updateSocialConnectionCredential(deps.db, {
+): Promise<boolean> {
+  const marked = await updateSocialConnectionCredential(deps.db, {
     workspaceId: ref.workspaceId,
     connectionId: ref.connectionId,
     ...(ref.subjectId !== undefined ? { subjectId: ref.subjectId } : {}),
     expectedCredentialEncrypted,
     status: "needs_reauth",
   });
+  return marked !== null;
 }
 
 export function parseSocialCredentialBundle(raw: string): SocialCredentialBundle {
@@ -830,8 +865,9 @@ async function socialTokenRequest(
       reason,
     );
   }
-  const expiresIn =
-    typeof payload.expires_in === "number" ? payload.expires_in : Number(payload.expires_in);
+  // Capped at 100 years: past what a date can hold this would throw after the
+  // provider had already replaced the refresh token.
+  const expiresIn = Math.min(Number(payload.expires_in), 100 * 365 * 24 * 60 * 60);
   return {
     accessToken,
     tokenType: typeof payload.token_type === "string" ? payload.token_type : "Bearer",

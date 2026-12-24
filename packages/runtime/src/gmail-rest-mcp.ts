@@ -24,6 +24,12 @@ import {
   requiredStringArray,
 } from "./gmail-rest-mcp/arguments";
 import {
+  type ApprovedEmail,
+  approvedEmailNote,
+  editedDraftMime,
+  takeApprovedEmail,
+} from "./gmail-rest-mcp/approved-email";
+import {
   GMAIL_BINARY_RESPONSE_MAX_BYTES,
   GMAIL_DOWNLOAD_MAX_BYTES,
   GMAIL_MORE_ACCESS_NEEDED,
@@ -42,6 +48,7 @@ import {
   GmailRestInputError,
   GmailRestOutcomeUnknownError,
   GmailRestProviderError,
+  gmailOutcomeUncertain,
   gmailProviderError,
   gmailProviderReason,
   gmailRetryAfter,
@@ -63,13 +70,14 @@ import {
   walkParts,
 } from "./gmail-rest-mcp/messages";
 import {
+  APPROVED_EMPTY_SUBJECT,
   assertContentHash,
   attachmentMetadata,
   buildDraftMime,
   safeFileName,
   sha256,
 } from "./gmail-rest-mcp/mime";
-import { addPagination, boundedMap, headersRecord } from "./gmail-rest-mcp/requests";
+import { addPagination, boundedMap, headersRecord, unlessDeleted } from "./gmail-rest-mcp/requests";
 import {
   GMAIL_COMPOSE_REVIEW_TOOLS,
   GMAIL_REST_MCP_BRIDGE_DESCRIPTOR,
@@ -118,6 +126,8 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
   readonly bridge: LocalMcpBridgeDescriptor = GMAIL_REST_MCP_BRIDGE_DESCRIPTOR;
   private readonly fetchImpl: FetchLike;
   private pinnedConnectionId?: string;
+  /** What the account was last read to allow, or undefined when it doesn't say. */
+  private lastGrant?: { scopes: readonly string[]; fixed: boolean } | undefined;
   private readonly requestContext = new AsyncLocalStorage<{
     signal: AbortSignal | undefined;
     mutationSubmitted: boolean;
@@ -143,6 +153,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       throw new GmailRestAuthError("Authentication required for Gmail");
     }
     this.options.onResolvedConnectionId?.(result.connectionId);
+    this.rememberGrant(result);
   }
   async close(): Promise<void> {}
   async invalidateToolsCache(): Promise<void> {}
@@ -153,6 +164,17 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         gmailToolAvailableOnDeployment(tool.name, this.options),
       ),
     );
+  }
+
+  private rememberGrant(result: Extract<ResolveCredentialResult, { status: "ok" }>): void {
+    this.lastGrant = result.grantedScopes
+      ? { scopes: result.grantedScopes, fixed: !!result.proxy }
+      : undefined;
+  }
+
+  missingToolAccess(toolName: string): "can_allow" | "fixed" | undefined {
+    if (!this.lastGrant || !gmailToolScopeNeed(toolName, this.lastGrant.scopes)) return undefined;
+    return this.lastGrant.fixed ? "fixed" : "can_allow";
   }
 
   /** update_draft rewrites the whole draft; its approval reads the draft first with get_draft. */
@@ -214,81 +236,175 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     if (GMAIL_COMPOSE_REVIEW_TOOLS.includes(toolName)) {
       // Reading for the preview uses read access when the tool's own is missing.
       const messageTool = readOnly ? "get_message" : toolName;
+      const reply = toolName === "send_draft" ? null : await this.readReply(args, messageTool);
       const raw =
         toolName === "send_draft"
           ? await this.readDraftRaw(
               requiredId(args.draftId, "draftId"),
               readOnly ? "get_draft" : toolName,
             )
-          : await this.composeMime(args, await this.readReply(args, messageTool), messageTool);
+          : await this.composeMime(args, reply, messageTool);
       if (toolName === "send_draft") assertContentHash(raw, args.expectedContentSha256);
-      const parsed = await PostalMime.parse(raw, {
-        maxHeadersSize: 128 * 1024,
-        maxNestingDepth: 128,
-      });
-      if (
-        (parsed.text?.length ?? 0) > MAX_BODY_CHARS ||
-        (parsed.html?.length ?? 0) > MAX_BODY_CHARS ||
-        parsed.attachments.length > 100
-      )
-        throw new GmailRestInputError("Email exceeds the review size limit");
-      const headers = headerMap(
-        parsed.headers.map((header) => ({ name: header.originalKey, value: header.value })),
-      );
-      const clean = (value: string) =>
-        value.replaceAll("\u0000", "").replace(/\p{Surrogate}/gu, "�");
-      return {
-        protectedFields: ["raw"],
-        email: {
-          from: clean(headers.from ?? ""),
-          to: clean(headers.to ?? ""),
-          cc: clean(headers.cc ?? ""),
-          bcc: clean(headers.bcc ?? ""),
-          subject: clean(parsed.subject ?? ""),
-          textBody: clean(parsed.text ?? ""),
-          htmlBody: clean(parsed.html ?? ""),
-          contentSha256: sha256(raw),
-          attachments: parsed.attachments.map((attachment) => ({
-            name: clean(attachment.filename ?? "(Unnamed attachment)"),
-            mediaType: attachment.mimeType,
-            bytes:
-              typeof attachment.content === "string"
-                ? Buffer.byteLength(attachment.content)
-                : attachment.content.byteLength,
-          })),
-        },
-      };
+      return await this.emailFacts(raw, reply);
     }
+    if (toolName === "delete_draft") {
+      // Which draft goes, as the email it is. A draft that can't be read
+      // never stops its deletion from being asked.
+      try {
+        const draft = requiredId(args.draftId, "draftId");
+        return await this.emailFacts(await this.readDraftRaw(draft, "get_draft"), null);
+      } catch (error) {
+        if (reviewReadRefused(error)) throw error;
+        return {};
+      }
+    }
+    const labels = await this.labelNames(toolName, args);
+    return { ...(await this.selectionFacts(toolName, args)), ...labels };
+  }
+
+  /** The mailbox's names for the label ids a call uses, best effort. */
+  private async labelNames(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<Pick<import("@opengeni/contracts").ToolReviewContext, "labelNames">> {
+    const ids = new Set(
+      [args.labelId, args.labelIds, args.addLabelIds, args.removeLabelIds]
+        .flat()
+        // Gmail's own labels are named by their ids ("INBOX").
+        .filter((id): id is string => typeof id === "string" && !/^[A-Z_]+$/u.test(id)),
+    );
+    if (toolName === "create_label" || ids.size === 0) return {};
+    try {
+      const { labels } = await this.request<{ labels?: GmailLabel[] }>(
+        "list_labels",
+        new URL(`${GMAIL_REST_API_BASE}/labels`),
+        {},
+        true,
+      );
+      const names = (labels ?? []).flatMap((label) =>
+        label.id && label.name && ids.has(label.id)
+          ? [[label.id, reviewText(label.name, 256)] as const]
+          : [],
+      );
+      return names.length > 0 ? { labelNames: Object.fromEntries(names) } : {};
+    } catch (error) {
+      if (reviewReadRefused(error)) throw error;
+      return {};
+    }
+  }
+
+  /** An email's own parts, as the person approving it reads them. */
+  private async emailFacts(
+    raw: Buffer,
+    reply: GmailMessage | null,
+  ): Promise<Partial<import("@opengeni/contracts").ToolReviewContext>> {
+    const parsed = await PostalMime.parse(raw, {
+      maxHeadersSize: 128 * 1024,
+      maxNestingDepth: 128,
+    });
     if (
-      !["batch_modify_messages", "modify_message", "trash_message", "restore_message"].includes(
-        toolName,
-      )
+      (parsed.text?.length ?? 0) > MAX_BODY_CHARS ||
+      (parsed.html?.length ?? 0) > MAX_BODY_CHARS ||
+      parsed.attachments.length > 100
+    )
+      throw new GmailRestInputError("Email exceeds the review size limit");
+    const clean = (value: string) => value.replaceAll("\u0000", "").replace(/\p{Surrogate}/gu, "�");
+    // Every line of a repeated header, so the card never leaves an address out.
+    const addresses = (name: string) =>
+      clean(
+        parsed.headers
+          .filter((header) => header.key === name && header.value.trim() !== "")
+          .map((header) => header.value)
+          .join(", "),
+      );
+    const replyTo = addresses("reply-to");
+    const answered = reply ? headerMap(reply.payload?.headers) : undefined;
+    return {
+      protectedFields: ["raw"],
+      email: {
+        from: addresses("from"),
+        to: addresses("to"),
+        cc: addresses("cc"),
+        bcc: addresses("bcc"),
+        ...(replyTo ? { replyTo } : {}),
+        subject: clean(parsed.subject ?? ""),
+        textBody: clean(parsed.text ?? ""),
+        htmlBody: clean(parsed.html ?? ""),
+        contentSha256: sha256(raw),
+        attachments: parsed.attachments.map((attachment) => ({
+          name: clean(attachment.filename ?? "(Unnamed attachment)"),
+          mediaType: attachment.mimeType,
+          bytes:
+            typeof attachment.content === "string"
+              ? Buffer.byteLength(attachment.content)
+              : attachment.content.byteLength,
+        })),
+        ...(answered
+          ? {
+              inReplyTo: {
+                from: clean(decodeWords(answered.from ?? "")).slice(0, 4096),
+                subject: clean(decodeWords(answered.subject ?? "")).slice(0, 32768),
+              },
+            }
+          : {}),
+      },
+    };
+  }
+
+  /** The messages or the conversation a call acts on, by subject and sender. */
+  private async selectionFacts(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<Partial<import("@opengeni/contracts").ToolReviewContext>> {
+    const thread = ["modify", "trash", "restore", "label", "unlabel"].some(
+      (action) => toolName === `${action}_thread`,
+    );
+    if (
+      !thread &&
+      ![
+        "batch_modify_messages",
+        "modify_message",
+        "trash_message",
+        "restore_message",
+        "label_message",
+        "unlabel_message",
+      ].includes(toolName)
     )
       return {};
-    const ids = Array.isArray(args.messageIds)
-      ? args.messageIds
-      : args.messageId
-        ? [args.messageId]
-        : [];
+    const ids = thread
+      ? [args.threadId]
+      : Array.isArray(args.messageIds)
+        ? args.messageIds
+        : args.messageId
+          ? [args.messageId]
+          : [];
     const selected = [...new Set(ids.filter((id): id is string => typeof id === "string"))].slice(
       0,
       TOOL_REVIEW_SELECTION_LABELS_MAX,
     );
-    const clean = (value: string) =>
-      value
-        .replaceAll("\u0000", "")
-        .replace(/\p{Surrogate}/gu, "�")
-        .slice(0, 256);
+    const clean = (value: string) => reviewText(value, 256);
     const describe = async (id: string, skippable: (error: unknown) => boolean) => {
       const url = new URL(
-        `${GMAIL_REST_API_BASE}/messages/${encodeURIComponent(requiredId(id, "messageId"))}`,
+        `${GMAIL_REST_API_BASE}/${thread ? "threads" : "messages"}/${encodeURIComponent(requiredId(id, thread ? "threadId" : "messageId"))}`,
       );
       url.searchParams.set("format", "metadata");
-      url.searchParams.set("fields", "id,payload(headers)");
+      url.searchParams.set(
+        "fields",
+        thread ? "id,messages(id,payload(headers))" : "id,payload(headers)",
+      );
       for (const name of ["Subject", "From"]) url.searchParams.append("metadataHeaders", name);
       let message: GmailMessage;
       try {
-        message = await this.request<GmailMessage>("get_message", url, {}, true);
+        if (thread) {
+          // A conversation is known by the message that started it.
+          const read = await this.request<{ id?: string; messages?: GmailMessage[] }>(
+            "get_thread",
+            url,
+            {},
+            true,
+          );
+          message = { ...read.messages?.[0], id: read.id ?? "" };
+        } else message = await this.request<GmailMessage>("get_message", url, {}, true);
       } catch (error) {
         if (skippable(error)) return null;
         throw error;
@@ -373,11 +489,21 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     options?: { signal?: AbortSignal },
   ): Promise<any> {
     const requestContext = { signal: options?.signal, mutationSubmitted: false };
+    // The agent reads what the person changed, also when sending it failed.
+    let personsVersion: Record<string, unknown> | undefined;
     try {
       const input = args ?? {};
       if (options?.signal?.aborted) throw new GmailRestInputError("Gmail operation cancelled");
-      const operation = async () => await this.execute(toolName, input, meta, options?.signal);
-      const output = await this.requestContext.run(requestContext, operation);
+      const approved = takeApprovedEmail(input);
+      if (approved) personsVersion = approvedEmailNote(approved.email);
+      const operation = async () =>
+        approved
+          ? await this.executeApprovedEmail(toolName, approved, meta, options?.signal)
+          : await this.execute(toolName, input, meta, options?.signal);
+      const executed = await this.requestContext.run(requestContext, operation);
+      const output = personsVersion
+        ? { ...(executed as Record<string, unknown>), ...personsVersion }
+        : executed;
       return {
         content: [{ type: "text", text: JSON.stringify(output) }],
         structuredContent: output,
@@ -389,15 +515,21 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       )
         throw error;
       const refused =
-        error instanceof GmailRestProviderError && error.status !== undefined && error.status < 500;
+        error instanceof GmailRestProviderError &&
+        error.status !== undefined &&
+        !gmailOutcomeUncertain(error.status);
       if (requestContext.mutationSubmitted && !refused)
         throw new GmailRestOutcomeUnknownError(
           "Gmail mutation was submitted but its result could not be delivered; outcome is uncertain",
         );
       return {
         isError: true,
-        content: [{ type: "text", text: safeErrorMessage(error) }],
+        content: [
+          { type: "text", text: safeErrorMessage(error) },
+          ...(personsVersion ? [{ type: "text", text: JSON.stringify(personsVersion) }] : []),
+        ],
         structuredContent: {
+          ...personsVersion,
           error: {
             connectorActionOutcome: "not_executed",
             outcomeUnknown: false,
@@ -457,6 +589,29 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       default:
         return await this.executeExtra(toolName, args, meta, signal);
     }
+  }
+
+  private async executeApprovedEmail(
+    toolName: string,
+    { args, email }: { args: Record<string, unknown>; email: ApprovedEmail },
+    meta?: Record<string, unknown> | null,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    // A draft is sent from its saved bytes, so those are changed instead.
+    if (toolName === "send_draft") return await this.sendDraft(args, email);
+    const { body, ...headers } = email.values;
+    return await this.execute(
+      toolName,
+      {
+        ...args,
+        ...headers,
+        ...(headers.subject === "" ? { subject: APPROVED_EMPTY_SUBJECT } : {}),
+        // Formatting written for the old words can't be kept with new ones.
+        ...(body === undefined ? {} : { body, htmlBody: undefined }),
+      },
+      meta,
+      signal,
+    );
   }
 
   private async listLabels(args: Record<string, unknown>): Promise<unknown> {
@@ -572,13 +727,16 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       detailUrl.searchParams.set("format", "metadata");
       for (const header of MESSAGE_HEADERS)
         detailUrl.searchParams.append("metadataHeaders", header);
-      const detail = await this.request<{ id?: string; messages?: GmailMessage[] }>(
-        "search_threads",
-        detailUrl,
-        {},
-        true,
-        GMAIL_BINARY_RESPONSE_MAX_BYTES,
+      const detail = await unlessDeleted(
+        this.request<{ id?: string; messages?: GmailMessage[] }>(
+          "search_threads",
+          detailUrl,
+          {},
+          true,
+          GMAIL_BINARY_RESPONSE_MAX_BYTES,
+        ),
       );
+      if (!detail) return null;
       return {
         id: detail.id ?? thread.id,
         messages: (detail.messages ?? []).map((message) =>
@@ -616,14 +774,19 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         for (const header of MESSAGE_HEADERS)
           detailUrl.searchParams.append("metadataHeaders", header);
       }
-      const detail = await this.request<{ id?: string; message?: GmailMessage }>(
-        "list_drafts",
-        detailUrl,
-        {},
-        true,
-        full ? GMAIL_BINARY_RESPONSE_MAX_BYTES : GOOGLE_RESPONSE_MAX_BYTES,
+      const detail = await unlessDeleted(
+        this.request<{ id?: string; message?: GmailMessage }>(
+          "list_drafts",
+          detailUrl,
+          {},
+          true,
+          full ? GMAIL_BINARY_RESPONSE_MAX_BYTES : GOOGLE_RESPONSE_MAX_BYTES,
+        ).then(async (found) => {
+          if (full && found.message) await this.hydrateBody(found.message, "list_drafts");
+          return found;
+        }),
       );
-      if (full && detail.message) await this.hydrateBody(detail.message, "list_drafts");
+      if (!detail) return null;
       return {
         ...(detail.message ? projectMessage(detail.message, full ? "full" : "metadata") : {}),
         id: detail.id ?? draft.id,
@@ -723,11 +886,19 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     return { id: sent.id ?? null, threadId: sent.threadId ?? null };
   }
 
-  /** Sends an existing draft exactly as stored; the draft's own content is the review surface. */
-  private async sendDraft(args: Record<string, unknown>): Promise<unknown> {
+  /**
+   * Sends an existing draft exactly as stored; the draft's own content is the
+   * review surface. With `approved`, sends that same draft with the parts the
+   * person changed.
+   */
+  private async sendDraft(
+    args: Record<string, unknown>,
+    approved?: ApprovedEmail,
+  ): Promise<unknown> {
     const draftId = requiredId(args.draftId, "draftId");
-    const raw = await this.readDraftRaw(draftId, "send_draft");
-    assertContentHash(raw, args.expectedContentSha256);
+    const stored = await this.readDraftRaw(draftId, "send_draft");
+    assertContentHash(stored, args.expectedContentSha256);
+    const raw = approved ? await editedDraftMime(stored, approved.values) : stored;
     await this.validateRawSender(raw, "send_draft");
     const sent = await this.request<{ id?: string; threadId?: string }>(
       "send_draft",
@@ -824,18 +995,23 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
             "id,threadId,labelIds,snippet,internalDate,sizeEstimate,historyId,payload(headers)",
           );
         }
-        const detail = await this.request<GmailMessage>(
-          tool,
-          detailUrl,
-          { signal: signal ?? null },
-          true,
-          GMAIL_BINARY_RESPONSE_MAX_BYTES,
+        const detail = await unlessDeleted(
+          this.request<GmailMessage>(
+            tool,
+            detailUrl,
+            { signal: signal ?? null },
+            true,
+            GMAIL_BINARY_RESPONSE_MAX_BYTES,
+          ).then(async (found) => {
+            if (view === "full") await this.hydrateBody(found, tool, signal);
+            return found;
+          }),
         );
-        if (view === "full") await this.hydrateBody(detail, tool, signal);
+        if (!detail) return null;
         return projectMessage(detail, view);
       });
       return {
-        messages,
+        messages: messages.filter((message) => message !== null),
         ...(listed.nextPageToken ? { nextPageToken: listed.nextPageToken } : {}),
         resultCountEstimate: listed.resultSizeEstimate ?? null,
       };
@@ -1467,6 +1643,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       throw new GmailRestAuthError("Gmail account changed during this tool session");
     }
     this.pinnedConnectionId = result.connectionId;
+    this.rememberGrant(result);
     return result;
   }
 
@@ -1586,7 +1763,9 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       maxBytes,
       "Gmail REST response",
     ).catch((error) => {
-      if (!replaySafe)
+      // A refusal stays one when its body is not JSON, as Google's front end
+      // answers in HTML: the change did not happen.
+      if (!replaySafe && (response.ok || gmailOutcomeUncertain(response.status)))
         throw new GmailRestOutcomeUnknownError(
           `Gmail mutation returned an unreadable response (${response.status}); outcome is uncertain`,
         );
@@ -1595,10 +1774,12 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         // Keep a refusal's status even when its body is not JSON, so 401/403
         // are still recognized as authentication and access refusals.
         response.ok ? undefined : response.status,
+        undefined,
+        gmailRetryAfter(response.headers.get("retry-after")),
       );
     });
     if (!response.ok) {
-      if (!replaySafe && response.status >= 500)
+      if (!replaySafe && gmailOutcomeUncertain(response.status))
         throw new GmailRestOutcomeUnknownError(
           `Gmail mutation returned ${response.status}; outcome is uncertain`,
         );
@@ -1631,3 +1812,19 @@ export const GMAIL_REST_MCP_BRIDGE_ADAPTER: LocalMcpBridgeAdapter<
   },
   toolScopeNeed: gmailToolScopeNeed,
 });
+
+/** Whether a read for a review failed because the account may not make it. */
+function reviewReadRefused(error: unknown): boolean {
+  return (
+    error instanceof GmailRestAuthError ||
+    (error instanceof GmailRestProviderError && (error.status === 401 || error.status === 403))
+  );
+}
+
+/** Mailbox text as a review can hold it. */
+function reviewText(value: string, max: number): string {
+  return value
+    .replaceAll("\u0000", "")
+    .replace(/\p{Surrogate}/gu, "\uFFFD")
+    .slice(0, max);
+}

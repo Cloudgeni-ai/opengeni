@@ -14,6 +14,7 @@ import {
 
 import type { AccessGrantAuthorization } from "../access";
 import { requireLimit, requireMonthlyAgentRunLimit } from "../billing/limits";
+import { assertReasoningEffortOffered, fitSavedReasoningEffort } from "../default-session-model";
 import type { ApiRouteDeps } from "../dependencies";
 import { withDeveloperSetupCredentialRestriction } from "../developer-setup-credential-ceiling";
 import { lockActiveCustomModelForAdmission, workspaceCustomModelReference } from "../model-catalog";
@@ -79,12 +80,14 @@ export async function admitPromptModel<
   }
   const model = canonicalConfiguredModel(settings, picked.model ?? session.model)!;
   await assertWorkspaceModelPolicyAllows(deps.db, settings, workspaceId, model);
+  assertReasoningEffortOffered(settings, model, picked.reasoningEffort);
   const turnExecutionPolicy = withDeveloperSetupCredentialRestriction(
     resolveTurnExecutionPolicyV1(settings, {
       modelId: model,
       requestedModelId: picked.model ?? null,
       modelSource: picked.model == null ? "session" : "explicit",
-      reasoningEffort: picked.reasoningEffort ?? session.reasoningEffort,
+      reasoningEffort:
+        picked.reasoningEffort ?? fitSavedReasoningEffort(settings, model, session.reasoningEffort),
       reasoningSource: picked.reasoningEffort == null ? "session" : "explicit",
       latencyMode: picked.latencyMode ?? session.latencyMode,
       latencyModeSource: picked.latencyMode == null ? "session" : "explicit",

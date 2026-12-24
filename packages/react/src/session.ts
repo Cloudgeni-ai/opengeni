@@ -153,6 +153,7 @@ export type { PendingApproval } from "./approvals";
 export { humanInputRequestFromEvent, projectPendingHumanInputRequests } from "./human-input";
 export type { PendingHumanInputRequest } from "./human-input";
 export { isHumanInputEvent, useHumanInputRequests } from "./hooks/use-human-input";
+export { ANSWER_NOT_USED_MESSAGE, AnswerNotUsedError } from "./answer-not-used";
 export type {
   UseHumanInputRequestsOptions,
   UseHumanInputRequestsResult,
@@ -233,3 +234,16 @@ export type {
   SessionAdmissionCopy,
   SessionAdmissionReason,
 } from "./session-admission-model";
+// A chat's subscription account (every provider), as the web header reads it.
+export { useCodexAccounts, isCodexAccountEvent } from "./hooks/use-codex-accounts";
+export type {
+  CodexAccountsClientLike,
+  UseCodexAccountsOptions,
+  UseCodexAccountsResult,
+} from "./hooks/use-codex-accounts";
+export { useSessionModelAccount, isModelAccountEvent } from "./hooks/use-session-model-account";
+export type {
+  ModelAccountClientLike,
+  UseSessionModelAccountOptions,
+  UseSessionModelAccountResult,
+} from "./hooks/use-session-model-account";

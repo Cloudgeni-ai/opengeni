@@ -120,7 +120,7 @@ async function freshWorkspace(): Promise<{ accountId: string; workspaceId: strin
 type ProviderCall = { url: string; method: string; body?: string };
 
 /** Minimal in-process X + Reddit that speaks the real wire shapes. */
-function fakeProvider(options: { xAccessTokenSeq?: string[] } = {}) {
+function fakeProvider(options: { xAccessTokenSeq?: string[]; xRefreshedExpiresIn?: number } = {}) {
   const calls: ProviderCall[] = [];
   const tokenSeq = [...(options.xAccessTokenSeq ?? ["x-access-1"])];
   const fetchImpl: SocialProviderFetch = async (url, init) => {
@@ -140,7 +140,8 @@ function fakeProvider(options: { xAccessTokenSeq?: string[] } = {}) {
         // X rotates the refresh token on every use.
         refresh_token: params.get("grant_type") === "refresh_token" ? "x-refresh-2" : "x-refresh-1",
         token_type: "bearer",
-        expires_in: params.get("grant_type") === "refresh_token" ? 7200 : 1,
+        expires_in:
+          params.get("grant_type") === "refresh_token" ? (options.xRefreshedExpiresIn ?? 7200) : 1,
         scope: "tweet.read tweet.write users.read offline.access",
       });
     }
@@ -393,35 +394,86 @@ describe("social connector end-to-end flow", () => {
     expect(bundle).toMatchObject({ provider: "x", accessToken: "x-access-1" });
   });
 
-  test("x: a near-expiry token refreshes and the rotated refresh token is persisted", async () => {
+  test.each([
+    ["7200 seconds", 7200],
+    ["a lifetime no date can hold", 1e15],
+  ])(
+    "x: a near-expiry token refreshes and the rotated refresh token is persisted: %s",
+    async (_label, xRefreshedExpiresIn) => {
+      if (!available) return;
+      const workspace = await freshWorkspace();
+      // expires_in=1 on the initial grant forces a refresh on first use.
+      const provider = fakeProvider({
+        xAccessTokenSeq: ["x-access-1", "x-access-2"],
+        xRefreshedExpiresIn,
+      });
+      await connect(workspace, "x", provider.fetchImpl);
+      const [connection] = await listSocialConnections(client.db, workspace.workspaceId);
+
+      const refreshed = await freshSocialAccessToken(
+        { db: client.db, settings, providerFetch: provider.fetchImpl },
+        { workspaceId: workspace.workspaceId, connectionId: connection!.id },
+      );
+      expect(refreshed.bundle.accessToken).toBe("x-access-2");
+      expect(refreshed.bundle.refreshToken).toBe("x-refresh-2");
+      expect(refreshed.connection.status).toBe("connected");
+
+      // The rotated bundle is durable, not just in-memory.
+      const reloaded = await loadSocialConnectionCredential(
+        client.db,
+        workspace.workspaceId,
+        connection!.id,
+      );
+      const stored = JSON.parse(
+        decryptEnvironmentValue(
+          environmentsEncryptionKeyBytes(settings)!,
+          reloaded!.credentialEncrypted!,
+        ),
+      );
+      expect(stored).toMatchObject({ accessToken: "x-access-2", refreshToken: "x-refresh-2" });
+    },
+  );
+
+  test("x: a wrong app secret keeps the account connected, and a token that still works is used", async () => {
     if (!available) return;
-    const workspace = await freshWorkspace();
-    // expires_in=1 on the initial grant forces a refresh on first use.
-    const provider = fakeProvider({ xAccessTokenSeq: ["x-access-1", "x-access-2"] });
-    await connect(workspace, "x", provider.fetchImpl);
-    const [connection] = await listSocialConnections(client.db, workspace.workspaceId);
-
-    const refreshed = await freshSocialAccessToken(
-      { db: client.db, settings, providerFetch: provider.fetchImpl },
-      { workspaceId: workspace.workspaceId, connectionId: connection!.id },
-    );
-    expect(refreshed.bundle.accessToken).toBe("x-access-2");
-    expect(refreshed.bundle.refreshToken).toBe("x-refresh-2");
-    expect(refreshed.connection.status).toBe("connected");
-
-    // The rotated bundle is durable, not just in-memory.
-    const reloaded = await loadSocialConnectionCredential(
-      client.db,
-      workspace.workspaceId,
-      connection!.id,
-    );
-    const stored = JSON.parse(
-      decryptEnvironmentValue(
-        environmentsEncryptionKeyBytes(settings)!,
-        reloaded!.credentialEncrypted!,
-      ),
-    );
-    expect(stored).toMatchObject({ accessToken: "x-access-2", refreshToken: "x-refresh-2" });
+    for (const secondsLeft of [60, 0]) {
+      const workspace = await freshWorkspace();
+      const provider = fakeProvider();
+      const failing: SocialProviderFetch = async (url, init) => {
+        if (url !== "https://api.x.com/2/oauth2/token") {
+          return await provider.fetchImpl(url, init, "test");
+        }
+        const refresh = String(init.body).includes("grant_type=refresh_token");
+        return refresh
+          ? Response.json({ error: "invalid_client" }, { status: 401 })
+          : Response.json({
+              access_token: "x-access-1",
+              refresh_token: "x-refresh-1",
+              expires_in: secondsLeft || 0.001,
+            });
+      };
+      await connect(workspace, "x", failing);
+      await Bun.sleep(5);
+      const [connection] = await listSocialConnections(client.db, workspace.workspaceId);
+      const refreshed = freshSocialAccessToken(
+        { db: client.db, settings, providerFetch: failing },
+        { workspaceId: workspace.workspaceId, connectionId: connection!.id },
+      );
+      if (secondsLeft) {
+        const access = await refreshed;
+        expect(access.bundle.accessToken).toBe("x-access-1");
+        const stored = await loadSocialConnectionCredential(
+          client.db,
+          workspace.workspaceId,
+          connection!.id,
+        );
+        expect(access.credentialEncrypted).toBe(stored!.credentialEncrypted!);
+      } else {
+        await expect(refreshed).rejects.toThrow("retry later");
+      }
+      const [after] = await listSocialConnections(client.db, workspace.workspaceId);
+      expect(after!.status).toBe("connected");
+    }
   });
 
   // A token refresh is a slow provider call. Whatever the person does to the
@@ -481,7 +533,7 @@ describe("social connector end-to-end flow", () => {
           const used = await refresh;
           expect(used.bundle.accessToken).toBe("first-access-2");
           expect(used.connection.accountHandle).toBe("first");
-        } else await expect(refresh).rejects.toThrow("token refresh was rejected");
+        } else await expect(refresh).rejects.toThrow("changed while this call was running");
 
         const after = await loadSocialConnectionCredential(
           client.db,
@@ -540,7 +592,7 @@ describe("social connector end-to-end flow", () => {
       };
       await expect(
         socialSearchLive({ db: client.db, settings, providerFetch }, ref, { query: "anything" }),
-      ).rejects.toThrow("reconnect the social connection");
+      ).rejects.toThrow("changed while this call was running; try again");
       const after = await loadSocialConnectionCredential(
         client.db,
         ref.workspaceId,

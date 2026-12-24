@@ -89,7 +89,7 @@ import { buildFilesMcpServer } from "../mcp/files";
 import { userContentResponseHeaders, userContentSignedGetUrlOptions } from "../http/user-content";
 import { mcpOAuthAuthenticateHeader, resolveMcpOAuthRouteAccess } from "../mcp-oauth";
 import { requireCallingWorkspaceContentExchange } from "../mcp/workspace-content-flow";
-import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
+import { withAccessGrantSessionRlsContext, withAgentToolSurfaceContext } from "../access-grant-rls";
 import { buildWorkspaceToolGatewayMcpServer } from "../workspace-tool-gateway/call";
 import { prepareMcpOAuthWorkspaceToolGateway } from "../workspace-tool-gateway/prepare";
 import { parseRequestJson, parseRequestQuery } from "../http/request-body";
@@ -188,11 +188,12 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
     await requireCallingWorkspaceContentExchange(deps.db, c.req.raw, {
       workspaceId: grant.workspaceId,
     });
-    return await withAccessGrantSessionRlsContext(deps, grant, async () => {
+    return await withAgentToolSurfaceContext(deps, grant, async (limitToTurnPerson) => {
       const transport = createApiMcpTransport({
         enableJsonResponse: true,
       });
       const server = buildFilesMcpServer(deps, access);
+      limitToTurnPerson();
       await server.connect(transport);
       return await transport.handleRequest(c.req.raw);
     });

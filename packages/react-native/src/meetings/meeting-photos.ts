@@ -14,6 +14,7 @@ import * as Crypto from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
 import { fetch as expoFetch } from "expo/fetch";
+import { writeFileNow } from "../write-file";
 import {
   createMeetingPhotoQueue,
   MeetingNotCreatedError,
@@ -65,7 +66,7 @@ function expoPhotoStorage(directory: Directory): MeetingPhotoStorage {
       const temporary = new File(directory, `${photo.imageId}.json.tmp`);
       if (temporary.exists) temporary.delete();
       temporary.create();
-      temporary.write(JSON.stringify(saved));
+      writeFileNow(temporary, JSON.stringify(saved));
       temporary.moveSync(details(photo.imageId), { overwrite: true });
       return saved;
     },
@@ -92,6 +93,18 @@ export function meetingPhotoQueue(scope?: string): MeetingPhotoQueue {
     queues.set(key, queue);
   }
   return queue;
+}
+
+/**
+ * How many photos an account still has only on this phone: waiting, refused by
+ * the server, or with details that can't be read now.
+ */
+export function unsentMeetingPhotos(scope?: string): number {
+  const directory = photosDirectory(scope);
+  if (!directory.exists) return 0;
+  return directory
+    .list()
+    .filter((entry) => entry instanceof File && /\.(?:jpg|png|webp)$/u.test(entry.name)).length;
 }
 
 /** Delete the photos an account that signed out still had waiting. */

@@ -346,7 +346,8 @@ Owners and admins manage issuers at
 issuer URL's keys before it is saved; `events` lists recent attempts with
 their refusal reason (`McpAutoConnectRefusalReason`, for example
 `no_matching_member` or `wrong_audience`) so an admin can fix a setup without
-logs. The web app shows them under Organization settings → Connected agents →
+logs. A personal key or connected agent limited to selected workspaces can read
+issuers but not change them. The web app shows them under Organization settings → Connected agents →
 Auto-connect. The routes answer `404` unless MCP OAuth and a public base URL
 are configured. Migrations `1263`, `1264` and `1265` are rolling.
 
@@ -547,9 +548,14 @@ authorized registry/account route before provider construction. Missing,
 unauthorized, or ambiguous targets return the same non-enumerating
 `tool_unavailable`; malformed contracts fail before preparation. There is no
 whole-catalog fallback. Cold calls use the current definition; optional
-`expectedDefinitionDigest` binds the complete public entry, account and workspace
-under a versioned hash domain. A mismatch returns `tool_definition_stale` before
-approval admission or execution. A selected MCP server may still need its own
+`expectedDefinitionDigest` binds the complete public entry and the workspace
+under a versioned hash domain. For a tool that runs on a connected account, the
+digest from `resolve`, `manifest` and `approval-review` also covers that account:
+it changes when a different account is connected, and stays the same when the
+sign-in is renewed. `invoke` also accepts the older digest of the definition
+alone, which does not pin the account; `target-approvals` does not. A mismatch
+returns `tool_definition_stale` before approval admission or execution. A selected
+MCP server may still need its own
 paginated `tools/list`; no provider revision atomicity is promised between that
 listing and its physical call.
 
@@ -557,7 +563,9 @@ Site calls that need approval are confirmed by the viewer in the Opengeni frame:
 `tools/invoke` answers 409 (`tool_gateway_approval_required`,
 `site_tool_account_required` or `site_tool_connection_required`), the host reads
 `POST tools/site-consent` for the viewer's own accounts and the provider's own
-review of the exact arguments (for Gmail, the message as it would be sent), then mints
+review of the exact arguments (for Gmail, the message as it would be sent, with its
+Reply-To address), asks again if the chosen account changed while the frame was
+open, then mints
 `tools/target-approvals` (optionally `rememberForSite`) and retries the same
 operation. A declared Site tool the viewer can neither use nor connect answers
 404 with `details.code` `site_tool_not_available_for_viewer`; publishing pairs
@@ -615,6 +623,11 @@ private authority are checked separately. The full public definition digest is
 only an optional invocation precondition, not approval provenance: changing
 Ask to Allow changes its public approval field without changing the approved
 effect. Missing executable effect digests fail closed.
+The approval page reads `POST tools/approval-review` (people only), which returns
+the resolved tool and the name of the account it would run on, and approves with
+that digest. If another account is connected in between, approving answers
+`tool_definition_stale`, nothing is approved, and the page shows the new account
+and asks again.
 For targeted raw/local providers without an adapter-owned private revision, the
 private binding uses the existing runtime executable-authority digest and exact
 selected server configuration, scoped to account, workspace and identity. It
@@ -693,8 +706,10 @@ genuine known preexecution stale signals authorize refresh.
 OAuth and explicit catalog/declarations discovery are unchanged.
 For a mixed-version fleet, apply rolling migration
 `0686_target_tool_approval_bindings.sql` first. Bring up a fully upgraded API pool
-and route all four new endpoints (`resolve`, `invoke`, `target-approvals`, and
+and route all four original endpoints (`resolve`, `invoke`, `target-approvals`, and
 `manifest`) exclusively to that pool before sending new-protocol traffic.
+`approval-review` came later: against an API without it, the approval page falls
+back to `resolve` and shows no account name.
 Existing v1 endpoints may still reach older replicas during the rollout. If
 endpoint-specific routing is unavailable, finish upgrading the entire API pool
 before releasing clients. Neither route relies on sticky sessions or a warm-up
@@ -737,7 +752,9 @@ sessions keep their own model; see [scheduled-task update semantics](scheduled-t
 For an **existing session**, use
 `session_set_model({ sessionId, model, reasoningEffort, idempotencyKey })`.
 Both model and reasoning are explicit; latency and all unrelated settings stay
-unchanged. The tool uses `sessions:control`, the caller's exact tool selection,
+unchanged. An effort the model does not offer is refused with the ones it does, as
+in every request that names one; an effort nobody chose for that model is
+brought down instead (`packages/core/src/default-session-model.ts`). The tool uses `sessions:control`, the caller's exact tool selection,
 live-attempt fencing, private-session ownership and the host's
 `session.model.write` decision. It adds no permission or approval layer.
 The response identifies the durable receipt and effective defaults; reuse the

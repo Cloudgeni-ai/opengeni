@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mutations as failoverMutations } from "../subscription-failover-mutations";
 import { servingPolicyMutations } from "../subscription-serving-policy-mutations";
 import {
@@ -11,6 +11,7 @@ import {
   PR_INVENTORY_TESTS,
   PR_SOURCE_TREE_TESTS,
   PR_LANE_DEFINITIONS,
+  PR_PATCH_SHARDS,
   PR_AUTHORED_UNIT_CAP,
   PR_AUTHORED_UNIT_SECONDS,
   PR_CLOSURE_SUITE_DISTANCE,
@@ -133,7 +134,7 @@ test("the PR's own tests run beyond the cap; the sample is capped and determinis
   // Past the count cap the rest run in the shared-module shards, not Batch.
   expect(renamed.prAdmissionUnits.authoredOverflow).toHaveLength(2);
   const overflowShared = selectPrSharedTests(
-    { mode: "full", unitTests: many },
+    { mode: "full", unitTests: many, changedFiles: [] },
     renamed.unitTests,
     undefined,
     undefined,
@@ -165,7 +166,7 @@ test("a few slow authored unit files overflow from the fast checks to the shared
   expect(selected.unitTests).toEqual([...quick, slow[0]!]);
   expect(selected.prAdmissionUnits.authoredOverflow).toEqual(slow.slice(1));
   const shared = selectPrSharedTests(
-    { mode: "focused", unitTests },
+    { mode: "focused", unitTests, changedFiles: [] },
     selected.unitTests,
     undefined,
     seconds,
@@ -200,7 +201,7 @@ test("authored unit files stay within the seconds budget; past the shards they a
   });
   for (const path of slow) expect(selected.unitTests).not.toContain(path);
   const shared = selectPrSharedTests(
-    { mode: "full", unitTests },
+    { mode: "full", unitTests, changedFiles: [] },
     selected.unitTests,
     { directTestDependents: new Map([["packages/a/src/x.ts", module]]) },
     seconds,
@@ -417,7 +418,7 @@ test("a changed module's own few tests run beyond the sample; a hub's stay with 
   // The hub's other direct tests run in the shared-module job (#8591); its
   // direct tests outside Batch's impacted set (mixed) do not.
   const shared = selectPrSharedTests(
-    { mode: "full", unitTests },
+    { mode: "full", unitTests, changedFiles: [] },
     selected.unitTests,
     { directTestDependents: dependents },
     () => 1,
@@ -427,8 +428,12 @@ test("a changed module's own few tests run beyond the sample; a hub's stay with 
   expect(shared.matrix).toEqual(shardMatrix(1));
   expect(shared.summary.deferred).toEqual([]);
   const signals = { directTestDependents: dependents };
-  expect(selectPrSharedTests({ mode: "docs", unitTests }, [], signals).unitTests).toEqual([]);
-  expect(selectPrSharedTests({ mode: "full", unitTests }, [], undefined)).toMatchObject({
+  expect(
+    selectPrSharedTests({ mode: "docs", unitTests, changedFiles: [] }, [], signals).unitTests,
+  ).toEqual([]);
+  expect(
+    selectPrSharedTests({ mode: "full", unitTests, changedFiles: [] }, [], undefined),
+  ).toMatchObject({
     unitTests: [],
     matrix: [],
   });
@@ -483,7 +488,12 @@ test("shared-module tests leave mega-hubs to Batch and defer past the shard cap,
     ]),
   };
   const unitTests = [...narrow, ...wide, ...mega];
-  const cheap = selectPrSharedTests({ mode: "full", unitTests }, [], signals, () => 1);
+  const cheap = selectPrSharedTests(
+    { mode: "full", unitTests, changedFiles: [] },
+    [],
+    signals,
+    () => 1,
+  );
   expect(cheap.unitTests).toEqual([...narrow, ...wide]);
   expect(cheap.summary.modules).toEqual([
     { path: "packages/x/src/narrow.ts", directTests: narrow.length },
@@ -494,7 +504,7 @@ test("shared-module tests leave mega-hubs to Batch and defer past the shard cap,
   );
   // Twenty slow files fill every shard: the narrow module's first.
   const slow = selectPrSharedTests(
-    { mode: "full", unitTests },
+    { mode: "full", unitTests, changedFiles: [] },
     [],
     signals,
     () => (PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS) / 20,
@@ -502,6 +512,33 @@ test("shared-module tests leave mega-hubs to Batch and defer past the shard cap,
   expect(slow.unitTests).toEqual([...narrow, ...wide.slice(0, 10)]);
   expect(slow.summary.deferred).toEqual(wide.slice(10));
   expect(slow.matrix).toEqual(shardMatrix(PR_SHARED_SHARD_CAP));
+});
+test("a dependency patch runs every unit test on the PR, in Batch's shards", () => {
+  // #9399: a patch to the database driver broke packages/db/test/
+  // session-human-input-secret.test.ts, which only the batch ran. No import
+  // leads from patches/ to a test.
+  const patch = "patches/drizzle-orm@0.45.2.patch";
+  const impact = createImpactPlan([patch]);
+  // Every unit test counts as impacted, so none is left out unseen.
+  expect(impact.mode).toBe("full");
+  expect(impact.unitTests).toContain("packages/db/test/session-human-input-secret.test.ts");
+  const fast = selectPlan(impact, []);
+  const patched = selectPrSharedTests(impact, fast.unitTests, undefined, () => 5);
+  expect([...fast.unitTests, ...patched.unitTests].sort()).toEqual([...impact.unitTests].sort());
+  expect(patched.matrix).toEqual(shardMatrix(PR_PATCH_SHARDS));
+  expect(patched.summary).toMatchObject({ dependencyPatch: true, deferred: [] });
+  // As many shards as Batch splits the same files into.
+  expect(readFileSync(".github/workflows/ci.yml", "utf8")).toContain(
+    `"$(jq '.unitTests | length' impact-plan.json)" ${PR_PATCH_SHARDS})"`,
+  );
+  // Any other full-impact change keeps the capped selection.
+  const other = selectPrSharedTests(
+    { ...impact, changedFiles: ["package.json", "docs/patches/note.md"] },
+    fast.unitTests,
+    undefined,
+    () => 5,
+  );
+  expect(other).toMatchObject({ unitTests: [], matrix: [], summary: { dependencyPatch: false } });
 });
 test("a unit file's cost follows how the shard runner runs it", () => {
   expect(estimatedUnitSeconds("packages/a/test/x.test.ts", "test('x', () => {});")).toBe(
@@ -778,6 +815,11 @@ test("tests that read the source tree run when a file they read changes", () => 
   expect(pinned("apps/web/src/a-new-file.tsx")).toContain(
     "apps/web/test/theme-class-guard.test.ts",
   );
+  expect(pinned("packages/react/demo/a-new-file.tsx")).toContain(
+    "test/realtime-public-ownership.test.ts",
+  );
+  for (const path of ["scripts/operator/a-new-file.ts", "packages/db/src/a-new-file.ts"])
+    expect(pinned(path)).toContain("packages/db/test/session-event-writer-audit.test.ts");
   for (const { file, testFile } of [...failoverMutations, ...servingPolicyMutations])
     for (const path of [file, testFile])
       expect(pinned(path)).toContain("test/subscription-mutations.test.ts");

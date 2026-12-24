@@ -297,7 +297,9 @@ export {
 } from "./history";
 export {
   HumanInputResponseValidationError,
+  endHumanInputAnswerSave,
   getSessionHumanInputRequest,
+  startHumanInputAnswerSave,
   listSessionHumanInputRequests,
   humanInputAgentMayDecide,
   validateHumanInputResponse,
@@ -412,6 +414,7 @@ export {
   turnHasPendingToolCalls,
   listRecordedInteractionToolCallIds,
   replacePendingToolCallMcpInputRequest,
+  startPausedToolCall,
   clearDurablePendingSessionToolCallsInTransaction,
   clearDurablePendingSessionToolCalls,
 } from "./pending-tool-calls";

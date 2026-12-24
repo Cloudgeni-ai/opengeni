@@ -23,6 +23,7 @@ import {
 import { EarlyRead } from "../early-reads";
 import { replayedToolOutputTruncationTokens } from "../prompt-epoch";
 import { safeErrorDiagnostic } from "../errors/diagnostics";
+import { readWaitingCards } from "../waiting-cards-line";
 import type { TurnStream } from "./turn-stream";
 
 export async function attachPendingUpdatesBeforePreparingModelInput(input: {
@@ -132,6 +133,7 @@ export async function prepareRunAttemptInput(run: TurnStream) {
     mcpAvailabilityNote,
     attendanceNote,
     offersAppActions,
+    postsDecisionCards,
     unattended,
     fileAuthoritySubjectId,
     activeSandboxBackend,
@@ -274,6 +276,24 @@ export async function prepareRunAttemptInput(run: TurnStream) {
                 return mode === "approvals" && unattended ? "nobody_confirms" : mode;
               },
             },
+            ...(postsDecisionCards
+              ? {
+                  // The line only informs the model, so a failed read says nothing.
+                  waitingCards: async (writtenAt: string) =>
+                    await readWaitingCards(db, {
+                      workspaceId: input.workspaceId,
+                      sessionId: input.sessionId,
+                      turnId: run.activeTurnId,
+                      writtenAt,
+                    }).catch((error: unknown) => {
+                      observability.warn("waiting decision cards could not be read", {
+                        ...safeErrorDiagnostic(error),
+                        origin: "worker",
+                      });
+                      return [];
+                    }),
+                }
+              : {}),
           }
         : {}),
       mountedFileResources: turn.resources.filter((resource) => resource.kind === "file"),

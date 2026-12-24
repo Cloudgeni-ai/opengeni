@@ -93,7 +93,7 @@ impl<S: Store> Service<S> {
                         // it (or it was deleted): read the request again,
                         // once.
                         Err(Failure::NotFound) if !woken => woken = true,
-                        Err(failure) => return Err(failure),
+                        Err(failure) => return Err(failure.of_a_made_sandbox()),
                     }
                 }
                 Some(_) => return Err(Failure::NotFound),

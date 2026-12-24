@@ -9,10 +9,13 @@ import {
   type SecretPrincipal,
 } from "@opengeni/contracts";
 import {
+  createConnection,
   createDb,
   createVault,
+  deleteWorkspaceIfQuiescent,
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
+  linkProviderVault,
   upsertVaultItem,
   type DbClient,
   type VaultDbContext,
@@ -265,6 +268,93 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(resolved).toContainEqual({ type: "text", value: "" });
       const bytes = resolved.find((material) => material.type === "bytes");
       expect(bytes?.type === "bytes" && bytes.value.byteLength).toBe(0);
+    });
+
+    test("a linked vault that went with its workspace is not found, by name or by id", async () => {
+      if (!client) return;
+      const w = await world();
+      const { accountId } = w.grant;
+      const { admin } = shared!;
+      const teamId = crypto.randomUUID();
+      await admin`insert into workspaces (id, account_id, name) values (${teamId}, ${accountId}, 'Leaving')`;
+      await admin`insert into workspace_inference_controls (workspace_id, account_id)
+        values (${teamId}, ${accountId})`;
+      await admin`insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+        values (${accountId}, ${teamId}, ${w.subjectId}, 'owner', '["workspace:admin"]'::jsonb)`;
+      const connection = await createConnection(w.db, {
+        accountId,
+        workspaceId: teamId,
+        subjectId: w.subjectId,
+        providerDomain: "1password.com",
+        kind: "api_key",
+        credentialEncrypted: "sealed",
+        grantedScopes: [],
+        expiresAt: null,
+        metadata: { credentialRole: "onepassword_service_account" },
+        createdBySubjectId: w.subjectId,
+      });
+      const mine = await linkProviderVault(
+        w.db,
+        { kind: "subject", accountId, workspaceId: teamId, subjectId: w.subjectId },
+        {
+          ownerKind: "user",
+          name: "Mine",
+          source: "onepassword",
+          providerConnectionId: connection.id,
+          providerVaultRef: "ref",
+          mode: "read_only",
+          availability: { allowedWorkspaceIds: null, allowPersonalWorkspaces: true },
+        },
+      );
+      await admin.begin(async (tx) => {
+        await tx`select set_config('opengeni.account_id', ${accountId}, true),
+          set_config('opengeni.workspace_id', ${teamId}, true),
+          set_config('opengeni.subject_id', ${w.subjectId}, true)`;
+        const items = [
+          {
+            providerItemRef: "door",
+            providerVersion: "1",
+            type: "api_key",
+            name: "Door",
+            fields: [{ providerFieldRef: "pin", name: "pin", kind: "concealed" }],
+          },
+        ];
+        await tx`select upsert_provider_vault_items(${mine.id}::uuid, '1', ${tx.json(items)}, null::jsonb)`;
+      });
+      const [item] = await admin`select id from vault_items where vault_id = ${mine.id}`;
+      const resolver = createSecretResolver({ db: w.db, encryptionKey: key }, w.principal, {
+        capabilityEnabled: true,
+      });
+      const resolve = async (body: string) => {
+        const reference = parseSecretReference(["{{secret", `${body}}}`].join(":"));
+        try {
+          const found = await resolver.resolve([reference], use);
+          return [...found.values()].map((entry) => entry.material);
+        } catch (error) {
+          if (!isSecretReferenceError(error)) throw error;
+          return error.failures.map((failure) => failure.code);
+        }
+      };
+      const [byName, byId] = ["Mine/Door/pin", `id:${item!.id}/pin`];
+      // Found, but this test has no password manager to read the value from.
+      expect(await resolve(byName)).not.toEqual(["not_found"]);
+      expect(await resolve(byId)).not.toEqual(["not_found"]);
+
+      expect(
+        await deleteWorkspaceIfQuiescent(w.db, {
+          accountId,
+          workspaceId: teamId,
+          organizationAdministratorSubjectId: w.subjectId,
+        }),
+      ).toMatchObject({ status: "deleted" });
+      expect(await resolve(byName)).toEqual(["not_found"]);
+      expect(await resolve(byId)).toEqual(["not_found"]);
+
+      // As after any deleted vault, a name means the vault that has it now. An id never moves.
+      const team = await createVault(w.db, w.context, { name: "Mine", ownerKind: "workspace" });
+      await w.write(team, "Door", [{ name: "pin", kind: "concealed", value: "shared" }]);
+      expect(await resolve(byName)).toEqual([{ type: "text", value: "shared" }]);
+      expect(await resolve(byId)).toEqual(["not_found"]);
     });
   },
 );

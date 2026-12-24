@@ -2,12 +2,14 @@ import type {
   GeneratePasswordSpec,
   HumanInputAnswer,
   HumanInputQuestion,
+  HumanInputNewSecretsVault,
   HumanInputSecretAnswer,
   HumanInputSecretAnswerResult,
   HumanInputSecretSaveTo,
   HumanInputSecretSpec,
   SessionHumanInputRequest,
 } from "@opengeni/sdk";
+import { OpenGeniApiError } from "@opengeni/sdk";
 import { secretUseApprovalIdFromQuestionId } from "@opengeni/sdk/secret-use-approval";
 import { type OpenGeniText } from "./messages/runtime";
 
@@ -103,6 +105,10 @@ export type HumanInputFormMessages = {
   secretForSite: (site: string, login: boolean) => string;
   /** One line under Save to: where the value goes. `vault` is the agent's named vault, if any. */
   secretVaultHint: (saveTo: HumanInputSecretSaveTo, vault: string | null) => string;
+  /** Only me, when the person chose a connected vault for new secrets. */
+  secretNewVaultDescription: (vault: string) => string;
+  /** Why that vault can't take the answer now, shown before anything is typed. */
+  secretNewVaultProblem: (vault: SecretNewVaultWithProblem) => string;
   /** The requested Save to is not allowed for this person. */
   secretSaveToDowngraded: (
     requested: HumanInputSecretSaveTo,
@@ -183,6 +189,8 @@ export const defaultHumanInputFormMessages = (t: OpenGeniText): HumanInputFormMe
         : saveTo === "task"
           ? t("humanInputModel.savesToThisTask")
           : t("humanInputModel.savesToTheWorkspaceVault"),
+  secretNewVaultDescription: (vault) => secretNewVaultDescriptionText(t, vault),
+  secretNewVaultProblem: (vault) => secretNewVaultProblemText(t, vault),
   secretSaveToDowngraded: (requested, actual) =>
     secretSaveToChangeText(t, { requested, actual, reason: "unavailable" }),
   secretSaveToChanged: (requested, actual) =>
@@ -556,6 +564,57 @@ export function resolveSecretSaveTo(
     return { requested, initial: requested, downgraded: false, options: [requested] };
   }
   return { requested, initial: options[0]!, downgraded: true, options };
+}
+
+/** The connected vault that takes one question's Only me answer. */
+export type SecretNewVault = Pick<HumanInputNewSecretsVault, "name" | "problem">;
+export type SecretNewVaultWithProblem = SecretNewVault & {
+  problem: NonNullable<SecretNewVault["problem"]>;
+};
+
+/** Where this question's answer goes when the person chose a connected vault for new secrets. */
+export function secretNewVaultFor(
+  vault: HumanInputNewSecretsVault | null | undefined,
+  questionId: string,
+  saveTo: HumanInputSecretSaveTo,
+): SecretNewVault | null {
+  return vault && saveTo === "user" && vault.questionIds.includes(questionId) ? vault : null;
+}
+
+export function secretNewVaultDescriptionText(t: OpenGeniText, vault: string): string {
+  return t("humanInputModel.onlyMeVaultDescription", { vault });
+}
+
+const NEW_VAULT_PROBLEM_KEYS = {
+  needs_sign_in: "humanInputModel.newSecretsVaultNeedsSignIn",
+  not_available_here: "humanInputModel.newSecretsVaultNotAvailableHere",
+  not_in_chat_list: "humanInputModel.newSecretsVaultNotInChatList",
+  read_only: "humanInputModel.newSecretsVaultReadOnly",
+} as const;
+
+/** The card's note when the chosen vault can't take the answer, shared by the web and native cards. */
+export function secretNewVaultProblemText(
+  t: OpenGeniText,
+  vault: SecretNewVaultWithProblem,
+): string {
+  return t(NEW_VAULT_PROBLEM_KEYS[vault.problem], { vault: vault.name });
+}
+
+/**
+ * The server's own sentence when the chosen vault refused an answer: what
+ * happened, and that the typed value is still in the card. Undefined for any
+ * other error.
+ */
+export function secretAnswerRefusalText(error: unknown): string | undefined {
+  // Read here, not with `serverRefusalText`: the session-only entry has no UI.
+  if (!(error instanceof OpenGeniApiError)) return undefined;
+  if (error.details?.code !== "secret_answer_not_saved") return undefined;
+  try {
+    const { message } = JSON.parse(error.body) as { message?: unknown };
+    return typeof message === "string" && message ? message : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The vault the agent named applies only to the scope it asked for. */

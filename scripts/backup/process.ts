@@ -7,6 +7,12 @@ export type Command = {
   args: string[];
   env?: NodeJS.ProcessEnv;
   /**
+   * Bytes written to the command's input, which is then closed (otherwise it
+   * is closed at once). Scripts go this way rather than through files, so
+   * what they hold never touches disk.
+   */
+  input?: Buffer;
+  /**
    * In a pipeline: the next command may stop reading once it has what it needs,
    * so this command ending on a closed output is not a failure. The next
    * command's own exit status still decides the result.
@@ -33,6 +39,11 @@ function start(command: Command): ChildProcess {
     stdio: ["pipe", "pipe", stderr()],
   });
 }
+/** Send a command its input and close it; a command that exits early fails on its status. */
+function send(child: ChildProcess, command: Command): void {
+  child.stdin!.on("error", () => undefined);
+  child.stdin!.end(command.input);
+}
 function exited(child: ChildProcess, command: Command): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     child.on("error", () => reject(Error(`Unable to start ${command.binary}`)));
@@ -41,22 +52,35 @@ function exited(child: ChildProcess, command: Command): Promise<void> {
     );
   });
 }
-function collector(limit = 8 * 1024 * 1024): { sink: Writable; text: () => string } {
-  let result = "";
+/** Output kept in memory by default; larger output fails the command group. */
+export const OUTPUT_LIMIT = 8 * 1024 * 1024;
+/**
+ * Collect output as bytes and decode it once at the end: a multi-byte
+ * character may be split across chunks.
+ */
+function collector(limit = OUTPUT_LIMIT): { sink: Writable; text: () => string } {
+  const chunks: Buffer[] = [];
+  let size = 0;
   return {
     sink: new Writable({
       write(chunk: Buffer, _encoding, callback) {
-        result += chunk.toString();
-        if (Buffer.byteLength(result) > limit) return callback(Error("Output exceeds 8 MiB"));
+        size += chunk.length;
+        if (size > limit) return callback(Error(`Output exceeds ${limit} bytes`));
+        chunks.push(chunk);
         callback();
       },
     }),
-    text: () => result,
+    text: () => Buffer.concat(chunks, size).toString("utf8"),
   };
 }
-async function settle(children: ChildProcess[], work: Promise<unknown>[]): Promise<void> {
+async function settle(
+  children: ChildProcess[],
+  work: Promise<unknown>[],
+  cleanup: () => void = () => undefined,
+): Promise<void> {
   const terminate = () => {
     for (const child of children) child.kill("SIGTERM");
+    cleanup();
   };
   process.once("SIGTERM", terminate);
   process.once("SIGINT", terminate);
@@ -111,19 +135,19 @@ async function distribute(from: Readable, to: Writable[], end = true): Promise<v
 /** Run a pipeline of commands; returns the last command's output when collecting. */
 export async function run(
   commands: Command[],
-  options: { output?: Writable; collect?: boolean } = {},
+  options: { output?: Writable; collect?: boolean; limit?: number } = {},
 ): Promise<string> {
   if (commands.length === 0) throw Error("Empty process pipeline");
   const children = commands.map(start);
   const exits = children.map((child, i) => exited(child, commands[i]!));
-  const collected = collector();
+  const collected = collector(options.limit);
   const sink =
     options.output ??
     (options.collect
       ? collected.sink
       : new Writable({ write: (_chunk, _encoding, callback) => callback() }));
   const pumps: Promise<void>[] = [];
-  children[0]!.stdin!.end();
+  send(children[0]!, commands[0]!);
   for (let i = 0; i < children.length - 1; i++)
     pumps.push(distribute(children[i]!.stdout!, [children[i + 1]!.stdin!]));
   pumps.push(pipeline(children.at(-1)!.stdout!, sink));
@@ -136,25 +160,143 @@ export async function run(
  * follows the slowest), and return each consumer's output. Any failed process
  * fails the whole group; a consumer that finishes early stops receiving data.
  * In-process `checks` read the same bytes and fail the group by erroring.
+ * The source may also be an in-process stream (see `ordered`), whose error
+ * fails the group the same way.
  */
 export async function fanout(
-  source: Command,
+  source: Command | Readable,
   consumers: Command[],
   checks: Writable[] = [],
 ): Promise<string[]> {
-  const producer = start(source);
-  producer.stdin!.end();
+  const producer = source instanceof Readable ? undefined : start(source);
+  if (producer) send(producer, source as Command);
+  const stream = producer ? producer.stdout! : (source as Readable);
   const children = consumers.map(start);
   const outputs = consumers.map(() => collector());
   const work: Promise<unknown>[] = [
-    exited(producer, source),
+    producer ? exited(producer, source as Command) : finished(stream),
     ...children.map((child, i) => exited(child, consumers[i]!)),
     ...children.map((child, i) => pipeline(child.stdout!, outputs[i]!.sink)),
     ...checks.map((check) => finished(check)),
-    distribute(producer.stdout!, [...children.map((child) => child.stdin!), ...checks]),
+    distribute(stream, [...children.map((child) => child.stdin!), ...checks]),
   ];
-  await settle([producer, ...children], work);
+  await settle(producer ? [producer, ...children] : children, work, () => {
+    if (!producer) stream.destroy();
+  });
   return outputs.map((output) => output.text());
+}
+
+/**
+ * The outputs of `parts`, in order, as one stream; a Buffer part is literal
+ * bytes. Up to `window` commands run at once: the first unfinished one streams
+ * through, and each later one's output waits in memory until `limit` bytes,
+ * when its output is paused (so memory stays near window × limit). The stream
+ * errors when any command fails. Destroying it (a failed consumer, a signal)
+ * terminates every running command at once, and the stream closes once they
+ * have exited.
+ */
+export function ordered(parts: (Command | Buffer)[], window: number, limit: number): Readable {
+  if (!Number.isSafeInteger(window) || window < 1) throw Error("Invalid window");
+  type Running = {
+    child: ChildProcess;
+    exit: Promise<void>;
+    chunks: Buffer[];
+    size: number;
+    ended: boolean;
+    exited: boolean;
+  };
+  const queue: (Running | Buffer)[] = [];
+  const running = new Set<Running>();
+  let next = 0;
+  let wanted = false;
+  const launch = () => {
+    while (
+      !stream.destroyed &&
+      next < parts.length &&
+      queue.filter((entry) => !Buffer.isBuffer(entry)).length < window
+    ) {
+      const part = parts[next++]!;
+      if (Buffer.isBuffer(part)) {
+        queue.push(part);
+        continue;
+      }
+      const child = start(part);
+      send(child, part);
+      const entry: Running = {
+        child,
+        exit: exited(child, part),
+        chunks: [],
+        size: 0,
+        ended: false,
+        exited: false,
+      };
+      running.add(entry);
+      entry.exit.then(
+        () => {
+          entry.exited = true;
+          running.delete(entry);
+          pump();
+        },
+        (error: unknown) => {
+          running.delete(entry);
+          stream.destroy(error instanceof Error ? error : Error(String(error)));
+        },
+      );
+      child.stdout!.on("data", (chunk: Buffer) => {
+        entry.chunks.push(chunk);
+        entry.size += chunk.length;
+        if (entry.size >= limit) child.stdout!.pause();
+        pump();
+      });
+      child.stdout!.on("end", () => {
+        entry.ended = true;
+        pump();
+      });
+      queue.push(entry);
+    }
+  };
+  // Moves bytes from the head of the queue while the reader wants more.
+  const pump = () => {
+    while (wanted && !stream.destroyed) {
+      const head = queue[0];
+      if (head === undefined) {
+        if (next >= parts.length) {
+          wanted = false;
+          stream.push(null);
+          return;
+        }
+        launch();
+        continue;
+      }
+      if (Buffer.isBuffer(head)) {
+        queue.shift();
+        wanted = stream.push(head);
+        continue;
+      }
+      const chunk = head.chunks.shift();
+      if (chunk) {
+        head.size -= chunk.length;
+        if (head.size < limit) head.child.stdout!.resume();
+        wanted = stream.push(chunk);
+        continue;
+      }
+      if (!head.ended || !head.exited) return;
+      queue.shift();
+      launch();
+    }
+  };
+  const stream: Readable = new Readable({
+    read() {
+      wanted = true;
+      pump();
+    },
+    destroy(error, callback) {
+      const exits = [...running].map((entry) => entry.exit.catch(() => undefined));
+      for (const entry of running) entry.child.kill("SIGTERM");
+      void Promise.all(exits).then(() => callback(error));
+    },
+  });
+  return stream;
 }
 
 /**
@@ -173,7 +315,7 @@ export async function concatenate(parts: Command[][], consumer: Command): Promis
       if (part.length === 0) throw Error("Empty process pipeline");
       const children = part.map(start);
       all.push(...children);
-      children[0]!.stdin!.end();
+      send(children[0]!, part[0]!);
       const steps: Promise<unknown>[] = children.map((child, i) =>
         exited(child, part[i]!).catch((error: unknown) => {
           if (

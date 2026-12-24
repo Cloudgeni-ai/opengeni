@@ -92,6 +92,77 @@ test("a missing or expired sign-in gets its own plain reason", async () => {
   }
 });
 
+// Gmail, Calendar, Drive, Slack and the like run in this process and ask for
+// their credential themselves, and an account runs under an opaque route id.
+test("a lapsed account of a built-in connector is named, with the cause", async () => {
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  const route = `account-${"a".repeat(64)}`;
+  try {
+    for (const [url, providerDomain, connector] of [
+      ["https://gmailmcp.googleapis.com/mcp/v1", "gmailmcp.googleapis.com", "Gmail"],
+      [
+        "https://calendarmcp.googleapis.com/mcp/v1",
+        "calendarmcp.googleapis.com",
+        "Google Calendar",
+      ],
+      ["https://mcp.slack.com/mcp", "slack.com", "Slack"],
+    ] as const) {
+      const prepared = await prepareAgentTools(
+        testSettings({
+          mcpServers: [
+            {
+              id: route,
+              name: connector,
+              url,
+              connectionRef: {
+                providerDomain,
+                kind: "oauth2",
+                subjectScope: "subject",
+                connectionId: "11111111-1111-4111-8111-111111111111",
+              },
+              cacheToolsList: false,
+            },
+          ],
+        }),
+        [{ kind: "mcp", id: route, optional: true }],
+        {
+          workspaceId,
+          credentialSubjectId: "subject-a",
+          mcpAccountLabels: new Map([
+            [
+              route,
+              {
+                model: "alice@example.test · Yours",
+                connector,
+                providerDomain,
+                account: "alice@example.test",
+              },
+            ],
+          ]),
+          resolveCredential: async () => ({
+            status: "auth_needed",
+            reason: "refresh_failed",
+            providerDomain,
+          }),
+          mcpFetchImpl: async () => {
+            throw new Error("a request without a credential must not reach the provider");
+          },
+        },
+      );
+      try {
+        expect(prepared.unavailableMcpServers.get(route)).toBe(
+          `${connector} · alice@example.test: could not connect: its sign-in expired or could not be renewed; the person can sign in to it again.`,
+        );
+      } finally {
+        await prepared.close();
+      }
+    }
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 test("connectors the caller already left out are reported beside runtime failures", async () => {
   const prepared = await prepareAgentTools(testSettings({ mcpServers: [] }), [], {
     workspaceId,

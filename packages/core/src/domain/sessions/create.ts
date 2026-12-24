@@ -82,6 +82,7 @@ import { resolveTurnBillingOrigin } from "../../billing-origin";
 import { requireLimit } from "../../billing/limits";
 import {
   admissibleWorkspaceModel,
+  assertReasoningEffortOffered,
   fitInheritedReasoningEffort,
   resolveCallerWorkspaceModelSelections,
   resolveDefaultSessionModel,
@@ -129,6 +130,7 @@ import {
 } from "../personal-workspace-connectors";
 import {
   normalizeResources,
+  personalGitHubRepositoryResources,
   validateFileResources,
   validateGitHubRepositorySelection,
   validateToolRefs,
@@ -1212,6 +1214,9 @@ async function createSessionForRequestInFileScope(
       }
     }
   });
+  // A keyed repair keeps what its shell already accepted.
+  if (retainedKeyedShellModel === null)
+    assertReasoningEffortOffered(settings, model, payload.reasoningEffort);
   // An inherited effort belongs to another model (the parent's) or to no model
   // (the deployment default), so fit it to the model this session runs.
   const inheritedReasoningEffort = fitInheritedReasoningEffort(
@@ -1341,6 +1346,15 @@ async function createSessionForRequestInFileScope(
       // An account picked from a list loaded earlier may have stopped
       // working since: start without it instead of refusing the message.
       unusableSelections: "omit",
+      // A child that only inherits its parent's repositories starts as the
+      // parent's own turn runs: without Git for those it can't use.
+      unusablePersonalRepositories:
+        parentSession &&
+        !hasOwnProperty(rawPayload, "resources") &&
+        personalGitHubRepositoryResources(resources).length ===
+          personalGitHubRepositoryResources(submittedResources).length
+          ? "omit"
+          : "reject",
     }),
   );
   const connectionAccountIntent = withLapsedConnectorPicks(
