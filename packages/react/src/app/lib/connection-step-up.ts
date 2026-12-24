@@ -6,11 +6,14 @@ import {
 } from "@opengeni/connect";
 
 import { connectProviderAcceptsRequestedScopes } from "@opengeni/contracts/connect";
-import {
-  nativeConnectApiInput,
-  type NativeConnectRequest,
-} from "../components/capabilities/native-connect-setup";
 import type { ConnectRecoveryTarget } from "./connect-recovery-account";
+import {
+  cancelLeftover,
+  emptyDetailsAdvance,
+  nativeConnectApiInput,
+  sameScopes,
+  type NativeConnectRequest,
+} from "./native-connect-request";
 
 /** What asking a connected account's provider for more access ended with. */
 export type ConnectionStepUpOutcome =
@@ -32,20 +35,29 @@ export class ConnectionStepUpNotFinishedError extends Error {
 
 const ENDED = new Set<ConnectAttempt["state"]>(["cancelled", "expired", "failed", "uncertain"]);
 
-/** An attempt nothing will finish any more, so it can't confuse a later setup. */
-function cancelLeftover(
-  transport: Pick<ConnectTransport, "cancel">,
+/**
+ * Earlier tries at the same access for the same account, which this one
+ * replaces: they would otherwise pile up until they expire.
+ */
+function cancelEarlierTries(
+  transport: Pick<ConnectTransport, "pending" | "cancel">,
   workspaceId: string,
   attempt: ConnectAttempt,
+  begin: Parameters<ConnectTransport["begin"]>[1],
 ) {
-  if (attempt.state === "complete" || ENDED.has(attempt.state)) return;
+  if (!begin.reconnectAccountId) return;
   void Promise.resolve()
-    .then(() =>
-      transport.cancel(workspaceId, attempt.id, {
-        expectedRevision: attempt.revision,
-        idempotencyKey: crypto.randomUUID(),
-      }),
-    )
+    .then(() => transport.pending(workspaceId))
+    .then((pending) => {
+      for (const earlier of pending)
+        if (
+          earlier.id !== attempt.id &&
+          earlier.providerId === begin.providerId &&
+          earlier.account?.id === begin.reconnectAccountId &&
+          sameScopes(earlier.requestedScopes, begin.requestedScopes)
+        )
+          cancelLeftover(transport, workspaceId, earlier);
+    })
     .catch(() => undefined);
 }
 
@@ -63,7 +75,7 @@ function cancelLeftover(
  * cancelled when it can be, so a later setup never finds it pending.
  */
 export async function runConnectionStepUp(input: {
-  transport: Pick<ConnectTransport, "begin" | "get" | "cancel">;
+  transport: Pick<ConnectTransport, "begin" | "advance" | "get" | "cancel" | "pending">;
   workspaceId: string;
   begin: Parameters<ConnectTransport["begin"]>[1];
   window: { navigation: ConnectNavigation; close(): void };
@@ -75,6 +87,16 @@ export async function runConnectionStepUp(input: {
     // Not aborted mid-request: the attempt would exist without its id here.
     attempt = await transport.begin(workspaceId, { ...input.begin, finishInPopup: true });
     signal?.throwIfAborted();
+    cancelEarlierTries(transport, workspaceId, attempt, input.begin);
+    const advance = emptyDetailsAdvance(attempt);
+    if (advance) {
+      attempt = await transport.advance(workspaceId, attempt.id, {
+        expectedRevision: attempt.revision,
+        idempotencyKey: crypto.randomUUID(),
+        action: advance,
+      });
+      signal?.throwIfAborted();
+    }
     let result = attempt;
     if (attempt.state !== "complete" && attempt.nextAction.type === "authorize") {
       const followed = await authorizeConnectAttempt(transport, attempt, input.window.navigation, {
@@ -88,7 +110,12 @@ export async function runConnectionStepUp(input: {
     return { status: "needs_setup", attempt: result };
   } catch (error) {
     // Best effort: a newer press starts its own attempt either way.
-    if (attempt && !(error instanceof ConnectionStepUpNotFinishedError)) {
+    if (
+      attempt &&
+      attempt.state !== "complete" &&
+      !ENDED.has(attempt.state) &&
+      !(error instanceof ConnectionStepUpNotFinishedError)
+    ) {
       cancelLeftover(transport, workspaceId, attempt);
     }
     throw error;

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import type { PromptCacheRequestFingerprint } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import {
   bootstrapWorkspace,
@@ -273,6 +274,14 @@ test("recording a call after a model switch does not read the earlier model's ca
   }
   await shared.admin`analyze model_call_facts`;
   let at = start + (earlier + 10) * 1000;
+  // Every call sends the same request, so nothing about it explains a miss.
+  const request: PromptCacheRequestFingerprint = {
+    v: 1,
+    tools: "a".repeat(16),
+    system: "b".repeat(16),
+    items: 1,
+    history: [[1, "c".repeat(16)]],
+  };
   const record = async (cachedTokens = 199_000) => {
     at += 1000;
     const fact = await recordModelCallFact(client.db, {
@@ -289,7 +298,7 @@ test("recording a call after a model switch does not read the earlier model's ca
       inputTokens: 200_000,
       cachedTokens,
       occurredAt: new Date(at),
-      promptCache: {},
+      promptCache: { request },
     });
     return fact.promptCacheDiagnostics?.warmMiss;
   };
@@ -309,9 +318,10 @@ test("recording a call after a model switch does not read the earlier model's ca
     expect(await record()).toBeUndefined();
   });
   expect(next.rows).toBeLessThan(50);
-  // An unexplained partial miss also compares with the model's first call.
+  // An unexplained partial miss also compares with the model's first call, and
+  // only that read can tell that the call got no more than the shared prefix.
   const miss = await costPerRun("model_call_facts", async () => {
-    expect(await record(100_000)).toBeDefined();
+    expect((await record(100_000))?.class).toBe("shared_prefix_only");
     expect(await record()).toBeUndefined();
   });
   expect(miss.rows).toBeLessThan(50);

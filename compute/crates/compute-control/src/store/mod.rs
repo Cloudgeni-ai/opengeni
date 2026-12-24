@@ -83,7 +83,8 @@ pub trait PlacementStore: Send + Sync {
     /// Keeps a place on `host` for `place.sandbox`, which needs `demand`,
     /// if the host is live and has room by its last report beside the
     /// places it keeps already, whichever replica they were kept by. The
-    /// host's row with the place, or `None` if it keeps none.
+    /// host's row with the place, or `None` if it keeps none. One kept
+    /// already is kept for longer, always past when it was to end.
     fn keep_place(
         &self,
         host: HostId,
@@ -91,9 +92,9 @@ pub trait PlacementStore: Send + Sync {
         place: Arriving,
         now_ms: u64,
     ) -> impl Future<Output = Result<Option<HostRow>>> + Send;
-    /// Gives up the places kept for `sandbox` that the wake `by` was the
-    /// last to ask for.
-    fn give_up_place(&self, sandbox: Id, by: u64) -> impl Future<Output = Result<()>> + Send;
+    /// Gives up the places kept for `sandbox` until `until_ms` at most, and
+    /// so not one prolonged past that.
+    fn give_up_place(&self, sandbox: Id, until_ms: u64) -> impl Future<Output = Result<()>> + Send;
     /// Keeps the places kept for `sandbox` until `until_ms` at most.
     fn end_place(&self, sandbox: Id, until_ms: u64) -> impl Future<Output = Result<()>> + Send;
 }

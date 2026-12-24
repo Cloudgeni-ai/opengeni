@@ -4230,6 +4230,8 @@ describe("Gmail event sources", () => {
     let history = 100;
     let expiredBefore = 0;
     let revoked = false;
+    /** History pages without records that follow the first page. */
+    let emptyPages = 0;
     /** The mailbox Gmail reports through the Nango proxy, when not the fixture's. */
     let nangoProfile: string | null = null;
     const messages: FakeMessage[] = [];
@@ -4283,8 +4285,10 @@ describe("Gmail event sources", () => {
         const added = messages.filter(
           (message) => message.historyId > start && (message.labels ?? ["INBOX"]).includes("INBOX"),
         );
+        const page = Number(url.searchParams.get("pageToken") ?? 0);
         return reply(200, {
-          history: added.map((message) => ({
+          ...(added.length > 0 && page < emptyPages ? { nextPageToken: String(page + 1) } : {}),
+          history: (page === 0 ? added : []).map((message) => ({
             id: String(message.historyId),
             messagesAdded: [
               {
@@ -4336,6 +4340,9 @@ describe("Gmail event sources", () => {
       },
       revoke(value: boolean) {
         revoked = value;
+      },
+      followWithEmptyPages(count: number) {
+        emptyPages = count;
       },
       nangoSignsInAs(mailbox: string | null) {
         nangoProfile = mailbox;
@@ -4723,6 +4730,40 @@ describe("Gmail event sources", () => {
     expect((await f.json(replay)).delivery.eventIds).toHaveLength(1);
   });
 
+  test("a person's mailbox is no longer read once they left the workspace, even with their automation on", async () => {
+    const f = await gmailFixture();
+    await f.connect(f.owner.subjectId);
+    const { source } = await f.json(await f.createSource());
+    const automation = await f.automation(source.id);
+    await f.pump();
+    f.gmail.receive("Ada <ada@customer.example>", "While they were here");
+    await f.pump();
+    expect(await f.events(source.id)).toHaveLength(1);
+
+    const removed = await f.app.request(
+      `/v1/workspaces/${f.workspace.id}/members/${encodeURIComponent(f.owner.subjectId)}`,
+      { method: "DELETE", headers: f.service },
+    );
+    expect(removed.status, await removed.clone().text()).toBeLessThan(300);
+    // Leaving paused it; an admin turns it on again.
+    await shared.admin`update workspace_memberships
+      set permissions = permissions || '["workspace:admin"]'::jsonb
+      where workspace_id = ${f.workspace.id} and subject_id = ${f.other.subjectId}`;
+    const resumed = await f.app.request(`${f.tasks}/${automation.id}/resume`, {
+      method: "POST",
+      headers: f.other.headers,
+    });
+    expect(resumed.status, await resumed.clone().text()).toBe(200);
+
+    f.gmail.receive("Ada <ada@customer.example>", "After they left");
+    const reads = f.gmail.requests.length;
+    await f.pump();
+    expect(f.gmail.requests.slice(reads)).toEqual([]);
+    const triggers = await shared.admin`
+      select status from event_triggers where task_id = ${automation.id}`;
+    expect([...triggers]).toEqual([{ status: "blocked" }]);
+  });
+
   test("a revoked sign-in blocks the triggers until it clears; pausing stops reading", async () => {
     const f = await gmailFixture();
     await f.connect(f.owner.subjectId);
@@ -4806,6 +4847,20 @@ describe("Gmail event sources", () => {
     const reads = f.gmail.requests.length;
     await f.pump();
     expect(f.gmail.requests.length).toBe(reads);
+  });
+
+  test("empty history pages after the last record don't hold a mailbox back", async () => {
+    const f = await gmailFixture();
+    await f.connect(f.owner.subjectId);
+    const { source } = await f.json(await f.createSource());
+    await f.automation(source.id);
+    await f.pump();
+
+    f.gmail.followWithEmptyPages(20);
+    const message = f.gmail.receive("Ada <ada@customer.example>", "Order 42 is late");
+    await f.pump();
+    expect(await f.feed()).toMatchObject({ cursor: String(message.historyId) });
+    expect(await f.events(source.id)).toHaveLength(1);
   });
 
   test("a Gmail account connected through Nango is a source like any other, read through the Nango proxy", async () => {

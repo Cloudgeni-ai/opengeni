@@ -19,7 +19,7 @@ import {
   toolReviewReadPlan,
 } from "@opengeni/contracts/tool-review-current-values";
 import { measureMcpPhase, recordToolCatalogLimit } from "@opengeni/observability";
-import { ToolGatewayToolNotFoundError } from "@opengeni/tool-gateway";
+import { ToolGatewayToolNotFoundError, sharedJson, sharedJsonFrom } from "@opengeni/tool-gateway";
 import { isHarnessControlMcpToolName } from "../codex-tool-search";
 import { executeCommandReadWithRefresh } from "../command-read-refresh";
 import {
@@ -865,7 +865,9 @@ export class PrefixedMcpServer implements MCPServer {
     try {
       // De-duplicate before any size check: a paginated listing that repeats
       // pages must not count its repeats against the limits.
-      const tools = (await this.rawTools()) as RuntimeMcpTool[];
+      // From here on every definition is the process's shared one, and so is
+      // what this server makes of it: turns with the same tools hold them once.
+      const tools = (await this.rawTools()).map(sharedJson) as RuntimeMcpTool[];
       // Account parameters apply once, around the physical server, and only
       // when the server lists the tool that looks the account's values up.
       const listedNames = new Set(tools.map((tool) => tool.name));
@@ -889,7 +891,11 @@ export class PrefixedMcpServer implements MCPServer {
           // Opengeni's own server validates every UUID itself; the model needs
           // only `format: "uuid"`, not the regular expression repeating it.
           if (this.firstPartyCatalog) {
-            tool = { ...tool, inputSchema: withoutRedundantUuidPatterns(tool.inputSchema) };
+            const listed = tool;
+            tool = sharedJsonFrom(listed, "uuid patterns", () => ({
+              ...listed,
+              inputSchema: withoutRedundantUuidPatterns(listed.inputSchema),
+            }));
           }
           // A recoverable operation is never filled, so it keeps its own schema.
           const defaults = configuredMcpOperationRecovery(this, tool.name)
@@ -897,7 +903,10 @@ export class PrefixedMcpServer implements MCPServer {
             : withAccountParameterDefaults(tool.inputSchema, accountParameters);
           if (defaults.filled.length > 0) {
             this.accountParameterTools.set(tool.name, defaults.filled);
-            tool = { ...tool, inputSchema: defaults.inputSchema as RuntimeMcpTool["inputSchema"] };
+            tool = sharedJson({
+              ...tool,
+              inputSchema: defaults.inputSchema as RuntimeMcpTool["inputSchema"],
+            });
           }
           const name = wireNames.get(tool.name) ?? prefixedMcpToolName(this.registryId, tool.name);
           const prior = this.originalToolNames.get(name);
@@ -931,22 +940,19 @@ export class PrefixedMcpServer implements MCPServer {
               : {}),
           };
           this.displayMetadata.set(name, display);
-          return {
+          // Every connected account's tools name the account, so the model
+          // knows whose account it reaches even when it is the connector's
+          // only one. The line follows from the accepted account alone, so
+          // it reads the same on every turn of that selection.
+          const account = this.accountLabel && {
+            ...this.accountLabel,
+            only: !this.accountLabel.account,
+          };
+          return sharedJsonFrom(tool, JSON.stringify(["exposed", name, account]), () => ({
             ...tool,
             name,
-            // Every connected account's tools name the account, so the model
-            // knows whose account it reaches even when it is the connector's
-            // only one. The line follows from the accepted account alone, so
-            // it reads the same on every turn of that selection.
-            ...(this.accountLabel
-              ? {
-                  description: withAccountLine(
-                    { ...this.accountLabel, only: !this.accountLabel.account },
-                    tool.description,
-                  ),
-                }
-              : {}),
-          };
+            ...(account ? { description: withAccountLine(account, tool.description) } : {}),
+          }));
         })
         .filter((tool): tool is NonNullable<typeof tool> => tool !== null);
       // Over-limit lists and model names another server already lists are

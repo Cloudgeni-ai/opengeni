@@ -97,9 +97,10 @@ export const CLI_WRAPPER_EXEC_REAL_TOOL_LINES: readonly string[] = [
 
 /**
  * `gh` as the person: when the session has a personal GitHub connection and
- * no attached App credential is selected (by OPENGENI_GIT_BINDING or the
- * repository's origin), run the real `gh` against a per-command local proxy
- * to the Opengeni gateway. Its Git operations use the gateway's Git routes.
+ * no attached App credential is selected (by OPENGENI_GIT_BINDING, the
+ * attached repository the command names, or the folder's origin), run the real
+ * `gh` against a per-command local proxy to the Opengeni gateway. Its Git
+ * operations use the gateway's Git routes.
  */
 const GH_GATEWAY_WRAPPER_LINES = [
   "real_tool_path() {",
@@ -174,7 +175,7 @@ const GH_GATEWAY_WRAPPER_LINES = [
   '  if [ -n "${OPENGENI_GIT_BINDING:-}" ]; then',
   '    [ "$(hash_binding_id "$OPENGENI_GIT_BINDING")" != "$gh_gateway_binding" ] || gh_gateway=1',
   "  else",
-  '    gw_origin="$(git config --get remote.origin.url 2>/dev/null || true)"',
+  '    gw_origin="${named_origin:-$(git config --get remote.origin.url 2>/dev/null || true)}"',
   '    if [ -z "$gw_origin" ] || origin_is_brokered "$gw_origin" || ! binding_hash_for_origin "$gw_origin" >/dev/null 2>&1; then',
   "      gh_gateway=1",
   "    fi",

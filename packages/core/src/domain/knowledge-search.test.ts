@@ -46,6 +46,7 @@ const unexpectedDbCall = (name: string) => () => {
 mock.module("@opengeni/db", () => ({
   // The query embedding's usage recorder loads the settlement module; the
   // fixture embedder reports no provider requests, so none of it runs.
+  CreditDebitAmountConflictError: class extends Error {},
   applyByokPlatformFeeDebit: unexpectedDbCall("applyByokPlatformFeeDebit"),
   creditDebitAttributionMetadata: unexpectedDbCall("creditDebitAttributionMetadata"),
   isStoredVerbatimAsLosslessJsonString: unexpectedDbCall("isStoredVerbatimAsLosslessJsonString"),

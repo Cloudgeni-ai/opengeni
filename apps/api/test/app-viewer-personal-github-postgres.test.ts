@@ -9,18 +9,26 @@ import type { AccessGrant, Permission } from "@opengeni/contracts";
 import {
   accessGrantAuthorizationFromContext,
   mcpAccountRouteId,
+  createGitHubPersonalEventSource,
+  resumeScheduledTaskAsAdmin,
+  runEventSourceFeedStep,
   type AccessGrantAuthorization,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
   createConnection,
   createDb,
+  createScheduledTask,
   createWorkspaceArtifact,
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
+  getConnectionMetadata,
   getPersonalGitHubRepositorySelectionState,
+  getScheduledTask,
   persistProviderOAuthConnection,
+  removeWorkspaceMember,
   replacePersonalGitHubRepositorySelections,
+  setScheduledTaskEvents,
   updateConnectorToolPermissionPolicies,
   type DbClient,
 } from "@opengeni/db";
@@ -31,9 +39,16 @@ import { readPersonalGitHubToolsAuthority } from "../src/personal-github-tools";
 import { appServerPrincipalGrant } from "../src/app-server/authority";
 import { routeAppServerTool } from "../src/app-server/tool-routes";
 import { callAppSyncToolThroughGateway } from "../src/app-sync/tool-routes";
+import { disconnectPersonalGitHub } from "../src/integrations/personal-github";
 import { markToolData, requireToolDataReader, siteToolDataTarget } from "../src/site-tool-data";
 import { readSiteToolAccountInventory } from "../src/site-tool-routing";
 import {
+  approveWorkspaceToolGatewayCall,
+  callWorkspaceToolGateway,
+} from "../src/workspace-tool-gateway/call";
+import { prepareWorkspaceToolGatewayForGrant } from "../src/workspace-tool-gateway/prepare";
+import {
+  approveWorkspaceToolTarget,
   describeWorkspaceSiteToolReadiness,
   describeWorkspaceSiteToolSetup,
   invokeWorkspaceToolTarget,
@@ -423,6 +438,91 @@ describe("Your GitHub tools in an app", () => {
     expect(f.github).toEqual([]);
   });
 
+  for (const route of ["complete", "targeted"] as const)
+    test(`an approval doesn't carry over to another GitHub account (${route} gateway)`, async () => {
+      if (!shared) return;
+      const f = await fixture();
+      const { grant, authorization } = f.owner;
+      const request = () => ({
+        identity: tool,
+        operationId: crypto.randomUUID(),
+        arguments: { repository: "Cloudgeni-ai/opengeni-ops", limit: 1 },
+      });
+      const ask = async (connectionId: string) =>
+        await updateConnectorToolPermissionPolicies(f.db, {
+          ...grant,
+          connectionId,
+          serverId: tool.serverId,
+          toolNames: [tool.toolName],
+          policy: "ask",
+        });
+      const withGateway = async <T>(
+        run: (
+          prepared: Awaited<ReturnType<typeof prepareWorkspaceToolGatewayForGrant>>,
+        ) => Promise<T>,
+      ) => {
+        const prepared = await prepareWorkspaceToolGatewayForGrant(f.deps, grant, [tool]);
+        try {
+          return await run(prepared);
+        } finally {
+          await prepared.close();
+        }
+      };
+      const approve = async (call: ReturnType<typeof request>) =>
+        route === "targeted"
+          ? await approveWorkspaceToolTarget(f.deps, authorization, call, human)
+          : await withGateway((prepared) =>
+              approveWorkspaceToolGatewayCall(prepared, grant, f.db, {
+                ...call,
+                catalogDigest: prepared.toolGatewayCatalog.digest,
+              }),
+            );
+      const run = async (call: ReturnType<typeof request>, approvalToken: string) =>
+        route === "targeted"
+          ? await invokeWorkspaceToolTarget(
+              f.deps,
+              authorization,
+              { ...call, target: { identity: tool }, approvalToken },
+              human,
+            )
+          : await withGateway((prepared) =>
+              callWorkspaceToolGateway(
+                prepared,
+                grant,
+                { ...call, catalogDigest: prepared.toolGatewayCatalog.digest, approvalToken },
+                f.db,
+              ),
+            );
+
+      const first = await f.connectYourGitHub(f.owner, "benyhh", "owner-token", "write");
+      await ask(first.connectionId);
+      const approved = request();
+      expect(
+        JSON.stringify(await run(approved, (await approve(approved)).approvalToken)),
+      ).toContain("deploy for Bearer owner-token");
+
+      const pending = request();
+      const { approvalToken } = await approve(pending);
+      const current = await getConnectionMetadata(
+        f.db,
+        f.workspaceId,
+        first.connectionId,
+        f.owner.subjectId,
+      );
+      await disconnectPersonalGitHub(f.deps, {
+        workspaceId: f.workspaceId,
+        subjectId: f.owner.subjectId,
+        connectionId: first.connectionId,
+        payload: { expectedVersion: current!.version, idempotencyKey: crypto.randomUUID() },
+      });
+      const second = await f.connectYourGitHub(f.owner, "other-gh", "carol-token", "write");
+      expect(second.connectionId).not.toBe(first.connectionId);
+      await ask(second.connectionId);
+      f.github.length = 0;
+      expect(await failure(run(pending, approvalToken))).toMatchObject({ status: 409 });
+      expect(f.github.filter((sent) => sent.path.endsWith("/actions/runs"))).toEqual([]);
+    });
+
   test("a connection GitHub stopped accepting is offered Reconnect, not Connect", async () => {
     if (!shared) return;
     const f = await fixture();
@@ -678,5 +778,94 @@ describe("app server code calls through the tool gateway as server:<appId>", () 
       sharedProvider.close();
       personalProvider.close();
     }
+  });
+});
+
+describe("a GitHub (your connection) event source", () => {
+  test("isn't read once its owner left the workspace, even with their automation on", async () => {
+    if (!client) return;
+    const f = await fixture();
+    const { accountId, workspaceId } = f;
+    const subjectId = f.colleague.subjectId;
+    await f.connectYourGitHub(f.colleague, "colleague", "owner-token", "read");
+    const source = await createGitHubPersonalEventSource({
+      db: f.db,
+      settings: f.settings,
+      accountId,
+      workspaceId,
+      createdBySubjectId: subjectId,
+      ownerSubjectId: subjectId,
+    });
+    const task = await createScheduledTask(f.db, {
+      accountId,
+      workspaceId,
+      name: "Announce releases",
+      status: "active",
+      schedule: { type: "manual" },
+      temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+      runMode: "new_session_per_run",
+      overlapPolicy: "allow_concurrent",
+      agentConfig: { prompt: "Announce it", resources: [], tools: [], metadata: {} },
+      createdBy: { kind: "subject", subjectId },
+      metadata: {},
+    });
+    await setScheduledTaskEvents(f.db, {
+      accountId,
+      workspaceId,
+      taskId: task.id,
+      triggers: [
+        {
+          sourceId: source.id,
+          eventTypes: ["release.published"],
+          conditions: [
+            {
+              field: "data.repository.full_name",
+              op: "equals",
+              value: "Cloudgeni-ai/opengeni-ops",
+            },
+          ],
+          includeOwnEvents: false,
+        },
+      ],
+    });
+    const read = async () => {
+      f.github.length = 0;
+      await shared!.admin`update event_source_feeds
+        set next_action_at = now() - interval '1 second', lease_until = null
+        where workspace_id = ${workspaceId}`;
+      await runEventSourceFeedStep(
+        { db: f.db, settings: f.settings, githubFetch: f.deps.githubPersonalFetch } as never,
+        workspaceId,
+        source.id,
+      );
+      return f.github.map(({ path }) => path);
+    };
+    // Positive control: while they are a member it asks GitHub as them.
+    expect(await read()).toContain("/repos/Cloudgeni-ai/opengeni-ops/releases");
+
+    expect(
+      await removeWorkspaceMember(f.db, {
+        accountId,
+        workspaceId,
+        actorSubjectId: f.owner.subjectId,
+        targetSubjectId: subjectId,
+        requireOrganizationSharedWorkspaceAdministration: true,
+      }),
+    ).toBe(true);
+    // Leaving paused the automation; an admin turns it on again.
+    const paused = await getScheduledTask(f.db, workspaceId, task.id);
+    expect(paused?.status).toBe("paused");
+    const resumed = await resumeScheduledTaskAsAdmin(
+      f.db,
+      { ...f.owner.grant, permissions: ["workspace:admin"] },
+      paused!,
+      f.settings,
+    );
+    expect(resumed.status).toBe("active");
+
+    expect(await read()).toEqual([]);
+    const triggers = await shared!.admin`
+      select status, status_reason_code from event_triggers where task_id = ${task.id}`;
+    expect([...triggers]).toEqual([{ status: "blocked", status_reason_code: "reconnect" }]);
   });
 });

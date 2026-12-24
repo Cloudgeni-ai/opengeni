@@ -219,8 +219,13 @@ export function SessionRoute({
     jumpToSequence,
   });
   const readingPlace = useMemo(
-    () => ({ reader, restore: readerPlace, restoring: history.restoring }),
-    [reader, readerPlace, history.restoring],
+    () => ({
+      reader,
+      restore: history.restore,
+      restoring: history.restoring,
+      givenUp: history.givenUp,
+    }),
+    [reader, history.restore, history.restoring, history.givenUp],
   );
   const attention = useRouteAttention({
     openSession,
@@ -239,6 +244,7 @@ export function SessionRoute({
     connectGitHubApp,
     onReconnect,
     allowAccessForApproval,
+    settleWaitingApproval,
   } = useRouteConnections({ attention, workspaceId, sessionId, context, page });
   const {
     logos,
@@ -446,10 +452,15 @@ export function SessionRoute({
         <LazyPart fallback={<LoadingPanel label="Opening connection setup" />}>
           <NativeConnectSetup
             transport={reconnectTransport}
-            workspaceId={workspaceId}
+            // The account's own workspace, which can be another than the chat's.
+            workspaceId={reconnectRequest.scope.workspaceId}
             request={reconnectRequest}
-            onClose={() => setReconnectRequest(null)}
+            onClose={() => {
+              setReconnectRequest(null);
+              settleWaitingApproval(reconnectRequest, false);
+            }}
             onComplete={() => {
+              settleWaitingApproval(reconnectRequest, true);
               // Setup can finish after its dialog closed: leave a newer one open.
               setReconnectRequest((current) => (current === reconnectRequest ? null : current));
               if (reconnectRequest.providerId === "github-app") {

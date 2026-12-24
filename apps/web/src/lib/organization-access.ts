@@ -106,7 +106,9 @@ export function choicePolicy(
 function samePermissions(left: readonly string[], right: readonly string[]): boolean {
   const wanted = new Set(left.map(normalizePermission));
   // Connecting accounts includes connecting one's own (saved before it was separate).
+  // So does changing secrets, with one's own logins.
   if (wanted.has("connections:write")) wanted.add("connections:personal");
+  if (wanted.has("secrets:write")) wanted.add("secrets:personal");
   return wanted.size === right.length && right.every((permission) => wanted.has(permission));
 }
 
@@ -283,6 +285,7 @@ export function apiKeyPolicySummary(policy: OrganizationAccessPolicy): string {
     const memberFull = serviceAccountFullAccessPermissions("member");
     const held = new Set<string>(policy.permissions.map(normalizePermission));
     if (held.has("connections:write")) held.add("connections:personal");
+    if (held.has("secrets:write")) held.add("secrets:personal");
     if (held.size === memberFull.length && memberFull.every((permission) => held.has(permission)))
       return "Full member access";
   }

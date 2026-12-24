@@ -42,6 +42,7 @@ export function listCompanyBrainContextReceipts(
   );
 }
 
+/** Always an empty list: Knowledge no longer has change proposals. */
 export function listCompanyBrainKnowledgeProposals(
   client: CompanyBrainInspectorTransport,
   workspaceId: string,

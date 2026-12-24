@@ -152,6 +152,7 @@ impl Command {
             Self::Release { .. }
             | Self::Status { .. }
             | Self::Keep { .. }
+            | Self::Stay { .. }
             | Self::Inventory { .. }
             | Self::Adopt { .. }
             | Self::HandOff { .. }
@@ -175,6 +176,7 @@ impl Command {
             | Self::Adopt { reply, .. }
             | Self::HandOff { reply, .. }
             | Self::Keep { reply, .. }
+            | Self::Stay { reply }
             | Self::Reconcile { reply, .. } => {
                 let _ = reply.send(Err(error));
             }

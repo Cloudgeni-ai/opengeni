@@ -347,7 +347,7 @@ export type SerializedHumanInputInterruption = {
 export type SerializedInteractionInterventionInterruption = {
   toolCallId: string;
   input: ReturnType<typeof RequestHumanInteractionToolInput.parse>;
-  /** Exact SDK approval object retained in the frozen RunState. */
+  /** The exact SDK approval object of the paused run. */
   approval: unknown;
 };
 

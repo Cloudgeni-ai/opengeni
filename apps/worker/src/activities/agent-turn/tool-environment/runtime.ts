@@ -1807,5 +1807,3 @@ export function realtimeDelegationCallClockMs(metadata: unknown): number | null 
   }
   return null;
 }
-
-export type PrepareTurnToolRuntimeOk = Awaited<ReturnType<typeof prepareTurnToolRuntime>>;

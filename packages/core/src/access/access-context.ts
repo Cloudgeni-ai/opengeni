@@ -18,6 +18,21 @@ export const bearerPrefix = "Bearer ";
 
 export const accessResolvedRequests = new WeakSet<Request>();
 
+/**
+ * The person an agent's turn works for, with what their membership of this
+ * workspace lets them do right now.
+ */
+export type TurnPerson = { subjectId: string; permissions: readonly Permission[] };
+
+/**
+ * Agent grants limited to what their turn's person may do
+ * (`limitGrantToTurnPerson`), with what the agent's own credential holds.
+ */
+export const turnPersonLimits = new WeakMap<
+  AccessGrant,
+  { own: Permission[]; person: TurnPerson }
+>();
+
 export const developerSetupApiKeyContexts = new WeakSet<AccessContext>();
 
 // Request-local permission semantics. The durable grant carries permissionMode;

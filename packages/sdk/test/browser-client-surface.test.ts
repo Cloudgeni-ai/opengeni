@@ -176,7 +176,8 @@ const integrationMethods = [
   "listOfficeWorkbooks",
 ];
 
-// The native app exchanges its sign-in code, signs out and manages push and
+// The native app exchanges its sign-in code, signs out, lists the newest chats
+// of its sidebar projects and manages push and
 // AI processing consent through the public client. The web app only starts the
 // authorization (and approves a relayed one); Excel creates and polls its relay.
 const nativeAppMethods = [
@@ -189,6 +190,7 @@ const nativeAppMethods = [
   "withdrawAiProcessingConsent",
   "getAgentCall",
   "getNativePushDevice",
+  "listProjectChats",
   "pollNativeAppRelay",
   "registerNativePushDevice",
   "signOutNativeApp",

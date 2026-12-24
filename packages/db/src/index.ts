@@ -331,7 +331,9 @@ export {
 // Account administration a request proved without an organization membership
 // (configured access key, account-scoped key, signed delegation).
 export {
+  resolveSubscriptionAdministration,
   withSubscriptionAccountAdministrators,
+  type SubscriptionAdministration,
   type SubscriptionAccountAdministratorResolver,
   type SubscriptionAccountAdministratorStamp,
 } from "./subscription-core/account-administrator";
@@ -631,6 +633,7 @@ export * from "./organization-membership-lifecycle";
 export {
   rlsSubjectIdOrEmpty,
   subjectHasLiveWorkspaceAuthorityInScope,
+  withLookupSettingsRestored,
 } from "./workspace-authority";
 export { PERSONAL_WORKSPACE_EXTERNAL_SOURCE } from "./personal-workspace-membership";
 export { memoryTextForStorage } from "./memory-domain";
@@ -885,6 +888,7 @@ export * from "./canonical-human-identities";
 export * from "./managed-auth-session-sets";
 export * from "./organization-recovery";
 export * from "./active-sandbox";
+export * from "./own-machine-chats";
 export * from "./personal-machine-access";
 export * from "./session-tenancy";
 export * from "./governed-learning-activation";

@@ -3,6 +3,8 @@ import type { Matrix } from "./contract";
 
 export function parseCsv(input: string, delimiter: string): Matrix<CellValue> {
   if (delimiter.length !== 1) throw new Error("CSV delimiter must be one character");
+  // Excel marks UTF-8 CSV files with a byte order mark; it is not part of the first cell.
+  if (input.startsWith("\ufeff")) input = input.slice(1);
   if (input.length === 0) return [];
   const rows: Matrix<CellValue> = [];
   let row: CellValue[] = [];
@@ -40,7 +42,16 @@ export function parseCsv(input: string, delimiter: string): Matrix<CellValue> {
 
 function coerceCsv(value: string): CellValue {
   if (value === "") return null;
-  if (/^-?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?$/.test(value)) return Number(value);
+  if (/^-?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?$/.test(value)) {
+    const number = Number(value);
+    return representable(value, number) ? number : value;
+  }
   if (/^(?:true|false)$/i.test(value)) return value.toLowerCase() === "true";
   return value;
+}
+
+/** Card, account and order numbers past 2^53 would come back as another number, so they stay text. */
+function representable(value: string, number: number): boolean {
+  if (!Number.isFinite(number)) return false;
+  return !/^-?\d+$/.test(value) || Number.isSafeInteger(number) || BigInt(value) === BigInt(number);
 }

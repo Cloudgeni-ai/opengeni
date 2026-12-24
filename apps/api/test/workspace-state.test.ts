@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  CompanyBrainKnowledgeProposalPage,
   signDelegatedAccessToken,
   WorkspaceStateExportResponse,
   WorkspaceStateResponse,
@@ -91,7 +92,8 @@ afterAll(async () => {
 async function request(
   permissions: Permission[],
   attemptId?: string,
-  mode: "state" | "export" | "company-brain-export" = "state",
+  mode: "state" | "export" | "company-brain-export" | "knowledge-proposals" = "state",
+  search = attemptId ? `?attemptId=${encodeURIComponent(attemptId)}` : "",
 ): Promise<Response> {
   const bearer = await signDelegatedAccessToken(DELEGATION_SIGNING_FIXTURE, {
     accountId: grant.accountId,
@@ -103,19 +105,36 @@ async function request(
   });
   const headers = new Headers();
   headers.set("authorization", ["Bearer", bearer].join(" "));
-  const query = attemptId ? `?attemptId=${encodeURIComponent(attemptId)}` : "";
-  const path =
-    mode === "company-brain-export"
-      ? "company-brain/export"
-      : mode === "export"
-        ? "workspace-state/export"
-        : "workspace-state";
-  return await app.request(`http://x/v1/workspaces/${grant.workspaceId}/${path}${query}`, {
+  const path = {
+    state: "workspace-state",
+    export: "workspace-state/export",
+    "company-brain-export": "company-brain/export",
+    "knowledge-proposals": "company-brain/knowledge-proposals",
+  }[mode];
+  return await app.request(`http://x/v1/workspaces/${grant.workspaceId}/${path}${search}`, {
     headers,
   });
 }
 
 describe("workspace state API authorization", () => {
+  test("the list of old Knowledge change proposals keeps its checks and is empty", async () => {
+    const list = (permissions: Permission[], search = "") =>
+      request(permissions, undefined, "knowledge-proposals", search);
+    expect((await list(["workspace:read"])).status).toBe(403);
+    expect((await list(["documents:search"], "?limit=0")).status).toBe(400);
+
+    const response = await list(["documents:search"], "?limit=13");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    const text = await response.text();
+    expect(CompanyBrainKnowledgeProposalPage.parse(JSON.parse(text))).toEqual({
+      proposals: [],
+      truncatedForCount: false,
+      truncatedForResponseBytes: false,
+      responseBytes: Buffer.byteLength(text, "utf8"),
+    });
+  });
+
   test("requires workspace read and withholds all knowledge facts without document search", async () => {
     const denied = await request(["documents:search"]);
     expect(denied.status).toBe(403);
