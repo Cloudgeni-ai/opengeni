@@ -29,12 +29,12 @@ const OWNED_BOX_SETUP_OPERATIONS = sql`('lazyOwnedSandboxSetup', 'eagerOwnedSand
  *   heartbeating at least that long before the closure.
  * - the attempt's activity returned without settling its turn: the same
  *   `lease_lost_recoverable`, or `failed` with `attempt_returned_exhausted`.
- *   Its code had ended before the workflow recorded the closure.
+ *   The activity waits for its writers, without a limit, before it returns,
+ *   so its code had ended before the workflow recorded the closure.
  *
  * The attempt must have closed at least the process-exit deadline ago, with no
- * Pause/Steer interruption row. A closed attempt admits nothing new, and every
- * request a worker sends to a provider ends with its own request timeout well
- * inside that window.
+ * Pause/Steer interruption row. A closed attempt admits nothing new, and the
+ * process or activity that sent its requests is gone by then.
  *
  * The request must be the attempt's own, unsettled, with no provider outcome,
  * without its holder and without a retained process (a retained command is

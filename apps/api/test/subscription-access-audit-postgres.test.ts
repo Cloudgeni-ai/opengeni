@@ -522,6 +522,35 @@ describe("changes to who may use a subscription account are audited", () => {
     expect(await save(personal, localPath, { ...narrower, version: 1 })).toMatchObject({
       status: 200,
     });
+
+    // Moving an account to the organization counts the workspace that has it now.
+    const move = { ...insideOnly, moveToOrganization: true };
+    const elsewhere = await connectCodex(person, {
+      accountId: person.organizationId,
+      workspaceId: outside,
+    });
+    const elsewherePath = accessPath(organization, elsewhere);
+    expect(await save(personal, elsewherePath, { ...move, version: 1 })).toEqual(refused);
+    expect(await auditRows(elsewhere)).toEqual([]);
+    expect(
+      await save(personal, accessPath(organization, local), { ...move, version: 2 }),
+    ).toMatchObject({ status: 200 });
+    // Sharing the person's own account reaches past the key too.
+    const [membership] = await shared.admin<{ personal_workspace_id: string }[]>`
+      select personal_workspace_id from organization_memberships
+      where account_id = ${person.organizationId} and subject_id = ${person.subjectId}`;
+    const own = await connectCodex(person, {
+      accountId: person.organizationId,
+      workspaceId: membership!.personal_workspace_id,
+    });
+    expect(
+      await save(personal, accessPath(organization, own), {
+        ...insideOnly,
+        sharePersonal: true,
+        version: 1,
+      }),
+    ).toEqual(refused);
+    expect(await auditRows(own)).toEqual([]);
   });
 
   test("a person sharing their own account, and the organization taking over a workspace's", async () => {

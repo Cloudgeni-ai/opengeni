@@ -3,10 +3,11 @@ import { useOpenGeniText } from "@opengeni/react/messages";
 import type { AgentMessageItem, HumanInputItem } from "@opengeni/react/session";
 import { agentWorkHumanInputSummary } from "@opengeni/react/timeline-model";
 import { useMemo, useState } from "react";
-import { Pressable, Text, type TextStyle, View } from "react-native";
+import { Text, type TextStyle, View } from "react-native";
 import { FadeIn } from "react-native-reanimated";
 import { AnnotationSourceView } from "../annotations";
 import { Icon } from "../icon";
+import { MessageBody } from "../message-body";
 import { MessageFooter } from "../message-footer";
 import { useNativeTimelineMessages } from "../messages";
 import { ActivityDisclosure, withAlpha } from "../primitives";
@@ -14,7 +15,6 @@ import { PROSE_LINE_BREAK } from "../prose-text";
 import { humanInputAnswerLines } from "../secret-field-model";
 import { fontStyle, useNativeTimelineTheme } from "../theme";
 import type { GroupContext } from "./groups";
-import { messageTapProps } from "./pressing";
 import type { NativeMarkdownRenderer } from "./types";
 
 export function AgentMessageRow({
@@ -30,10 +30,8 @@ export function AgentMessageRow({
   const shown = latest || revealed || context.screenReader === true;
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ minWidth: 0 }}>
-      <Pressable
-        {...messageTapProps(
-          latest || context.screenReader ? undefined : () => setRevealed((open) => !open),
-        )}
+      <MessageBody
+        onTap={latest || context.screenReader ? undefined : () => setRevealed((open) => !open)}
       >
         <AnnotationSourceView
           sourceKey={item.annotationSource?.eventId}
@@ -56,7 +54,7 @@ export function AgentMessageRow({
             </Text>
           )}
         </AnnotationSourceView>
-      </Pressable>
+      </MessageBody>
       {item.streaming || !shown ? null : (
         <MessageFooter
           text={item.text}

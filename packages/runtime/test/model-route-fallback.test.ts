@@ -27,7 +27,7 @@ import { requestPreparationModel } from "../src/model-route-fallback";
 import { MultiProviderModelProvider } from "../src/model-provider-routing";
 import { classifyProviderQuotaRefusal } from "../src/provider-quota";
 import { markProviderFailureBeforeOutput } from "../src/provider-quota";
-import { withModelCallLifecycle } from "../src/model-request-capture";
+import { withModelCallLifecycle } from "../src/model-call-lifecycle";
 import { ReplayableJsonOpenAI } from "../src/replayable-json-body";
 import {
   failedResponsesRefusal,

@@ -422,7 +422,8 @@ export async function createConnection(
  * account signing in again: the stored row already holds this account's key,
  * and the new grant keeps every scope the row had. Then it is a fresh token
  * for the same authority, and accepted turns keep working through the
- * reconnect. A different account, a narrower grant, an unverified account, a
+ * reconnect. "openid" is not access: a sign-in leaves it out of the grant, but
+ * a token refresh stores the provider's own list with it. A different account, a narrower grant, an unverified account, a
  * status change (the connections trigger advances it) or an owner change
  * (immutable) still advance it.
  */
@@ -441,7 +442,7 @@ function sameAccountReconnectGeneration(input: UpdateConnectionInput) {
   const keepsScopes =
     input.grantedScopes === undefined
       ? sql`true`
-      : sql`${JSON.stringify(input.grantedScopes)}::jsonb @> ${schema.connections.grantedScopes}`;
+      : sql`${JSON.stringify(input.grantedScopes)}::jsonb @> (${schema.connections.grantedScopes} - 'openid'::text)`;
   return sql`case
     when ${stored} = ${incoming} and ${keepsScopes}
       then ${schema.connections.authorityGeneration}

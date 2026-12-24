@@ -51,9 +51,6 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("your-github-latest");
   if (!acquired) throw new Error("Real PostgreSQL is required");
   shared = acquired;
-  // The harness installs pgcrypto in public. Accepting a person's connection
-  // resolves its digest in the product schema.
-  await shared.admin.unsafe(`alter extension pgcrypto set schema ${shared.schema}`);
   client = createDb(shared.appUrl, { searchPath: shared.schema });
 }, 600_000);
 afterAll(async () => {

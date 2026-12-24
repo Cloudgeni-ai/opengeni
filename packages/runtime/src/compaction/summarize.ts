@@ -21,7 +21,7 @@ import { compactionSummaryOutputTokens } from "./constants";
 import { renderCompactionPromptInputForChat } from "./prompt-input";
 import { truncateCompactionSummary } from "./summary";
 import { inferenceResidencyRequirement } from "../inference-residency";
-import { IncompleteChatCompletionError, buildOpenAIClientFromSettings } from "../model-provider";
+import { IncompleteModelResponseError, buildOpenAIClientFromSettings } from "../model-provider";
 import { anthropicMessagesFetch, instrumentedModelFetch } from "../model-provider-client";
 import { type ModelResponseUsage, modelResponseUsageFromResponse } from "../run-events";
 import {
@@ -335,7 +335,7 @@ async function summarizeOnPreparedChatPrefix(
           };
         }
       }
-      if (!done) throw new IncompleteChatCompletionError();
+      if (!done) throw new IncompleteModelResponseError();
       return done;
     });
     const usage = modelResponseUsageFromResponse(response);

@@ -1764,6 +1764,38 @@ describe("NatsControlRpc — offline-until-NATS (boot never requires a live NATS
       if (answers === "no responders") expect(asked.direct).toBeGreaterThan(0);
     }
   });
+
+  test("no answer about the machine's connection does not end the wait", async () => {
+    const { NatsControlRpc } = await import("../src/sandbox");
+    const mock = new MockAgentResponder({ files: { "/home/user/project/a.txt": "kept" } });
+    let asked = 0;
+    let sent = 0;
+    const rpc = new NatsControlRpc(async () => ({
+      supportsHeaders: false,
+      request: async (subject: string, payload: Uint8Array) => {
+        sent++;
+        await Bun.sleep(1_500);
+        const answer = await mock.request(subject, ControlRequest.decode(payload), {
+          timeoutMs: 1_000,
+        });
+        return { data: ControlResponse.encode(answer).finish() };
+      },
+    }));
+    // For example an agent whose claim ran out for a moment, or an enrollment
+    // this chat cannot see.
+    const unknown = async () => {
+      asked++;
+      return null;
+    };
+    const session = sessionWith(rpc, 0, undefined, {
+      liveConnectionInstance: unknown,
+      waitingConnectionInstance: unknown,
+    });
+    const bytes = await session.readFile({ path: "/home/user/project/a.txt" });
+    expect(new TextDecoder().decode(bytes)).toBe("kept");
+    expect(asked).toBeGreaterThan(0);
+    expect(sent).toBe(1);
+  });
 });
 
 describe("SelfhostedSession — secret references (W1, CM-1/CM-2)", () => {

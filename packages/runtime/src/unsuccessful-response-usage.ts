@@ -2,7 +2,7 @@ import { chatReasoning, primaryChatChoice } from "./chat-reasoning";
 import {
   unsuccessfulModelResponseReporter,
   type UnsuccessfulModelResponse,
-} from "./model-request-capture";
+} from "./model-call-lifecycle";
 
 type Reporter = (response: UnsuccessfulModelResponse) => Promise<void>;
 

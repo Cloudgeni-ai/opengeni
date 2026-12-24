@@ -14,7 +14,11 @@ tenancy fences, per-session locking, and atomic event semantics are unchanged.
 
 ## Readers
 
-Updated-order pagination uses `(activity_xid, updated_at, id)` descending.
+Updated-order pagination uses `(activity_xid, activity_at, session_id)` of
+`session_event_cursors`, descending. `sessions` keeps the stamp, which a
+trigger copies to the cursor, but since 2210 has no index on it: an index that
+contains a column every write changes makes PostgreSQL write to all indexes of
+the table each time (docs/deployment.md, "Session updates in place").
 The timestamp tie-break preserves historical ordering for the zero-xid bucket
 and multiple sessions written in one transaction. This is a live keyset, not a
 retained historical view: a changed row can move above the current cursor;
@@ -57,7 +61,7 @@ is preferred over stale results, and authorization is still checked per read.
 The expand migration adds an xid8 column with constant default zero (PostgreSQL's
 metadata-only existing-row default; no table backfill is required), installs the
 stamp trigger, and permits writers that do not open the legacy gate. The index
-is built concurrently in its own idempotent migration. Old gate callers still
+was built concurrently in its own idempotent migration; 2210 drops it. Old gate callers still
 mark/finalize their rows and pass the unchanged counter-table runtime posture.
 
 Accepted mixed-rollout tradeoff: old readers can temporarily miss activity from

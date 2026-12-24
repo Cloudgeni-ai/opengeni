@@ -160,6 +160,10 @@ function shallowCopy(source: Element, target: Document): Element {
   } else if (tag === "ol") {
     const start = source.getAttribute("start");
     if (start && /^-?\d+$/.test(start)) copy.setAttribute("start", start);
+  } else if (tag === "li") {
+    // The number shown on the item, when it isn't the previous one plus one.
+    const value = source.getAttribute("value");
+    if (value && /^-?\d+$/.test(value)) copy.setAttribute("value", value);
   } else if (tag === "td" || tag === "th") {
     for (const name of ["colspan", "rowspan"]) {
       const value = source.getAttribute(name);

@@ -356,7 +356,7 @@ async function endAttempt(ctx: Ctx, runId: string, status: "idle" | "waiting_cap
 async function promptsInHistory(sessionId: string) {
   const [row] = await shared.admin<Array<{ count: number }>>`
     select count(*)::int as count from session_history_items
-    where session_id = ${sessionId} and active and item::text like '%Check the queue%'`;
+    where session_id = ${sessionId} and active and item_ordered::text like '%Check the queue%'`;
   return row!.count;
 }
 
@@ -739,7 +739,7 @@ describe("a schedule that continues one chat", () => {
     await fire(ctx, task.id);
     expect(await outcomes(ctx, task.id)).toEqual([`skipped:${REPLACED}`, "dispatched"]);
     const kept = await shared.admin<Array<{ item: unknown }>>`
-      select item from session_history_items where turn_id = ${turnId} and active`;
+      select item_ordered::jsonb as item from session_history_items where turn_id = ${turnId} and active`;
     expect(JSON.stringify(kept)).toContain("Summary of the chat");
     expect(kept).toHaveLength(1);
     expect(await promptsInHistory(sessionId)).toBe(0);

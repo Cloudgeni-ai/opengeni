@@ -411,12 +411,37 @@ export class EditableArtifactMaterializer {
     if (parentSignal?.aborted) {
       return freezeSummary(summary);
     }
+    // A claimed job's lease is only renewed once its work starts, so claim no
+    // more than can start now: a job waiting behind a slow one would lose its
+    // lease and be exported twice.
+    const first = await this.#claimJobs(this.#options.concurrency, summary);
+    let unclaimed = this.#options.batchSize - first.length;
+    let queueEmpty = first.length < this.#options.concurrency;
+    const lane = async (firstJob: ClaimedEditableArtifactMaterialization): Promise<void> => {
+      let job: ClaimedEditableArtifactMaterialization | undefined = firstJob;
+      while (job) {
+        await this.#processJob(job, summary, parentSignal);
+        if (queueEmpty || unclaimed <= 0 || parentSignal?.aborted) return;
+        unclaimed -= 1;
+        [job] = await this.#claimJobs(1, summary);
+        if (!job) queueEmpty = true;
+      }
+    };
+    await Promise.all(first.map(lane));
+    return freezeSummary(summary);
+  }
+
+  /** Claims up to `limit` jobs; a failed claim is recorded and returns none. */
+  async #claimJobs(
+    limit: number,
+    summary: MutableSummary,
+  ): Promise<readonly ClaimedEditableArtifactMaterialization[]> {
     let jobs: readonly ClaimedEditableArtifactMaterialization[];
     try {
       jobs = await this.dependencies.store.claim({
         owner: this.#options.owner,
         leaseDurationMs: this.#options.leaseDurationMs,
-        limit: this.#options.batchSize,
+        limit,
         onUnreadableJob: (error) =>
           this.#warn(
             "Editable artifact materialization job is unreadable by this worker; left for another",
@@ -424,32 +449,18 @@ export class EditableArtifactMaterializer {
             error,
           ),
       });
-      if (!Array.isArray(jobs) || jobs.length > this.#options.batchSize) {
+      if (!Array.isArray(jobs) || jobs.length > limit) {
         throw new TypeError("Materialization store returned an invalid claim batch");
       }
     } catch (error) {
       summary.claimFailed = true;
       this.#metric("claim_failed");
       this.#warn("Editable artifact materialization claim failed", "claim_failed", error);
-      return freezeSummary(summary);
+      return [];
     }
-    summary.claimed = jobs.length;
+    summary.claimed += jobs.length;
     if (jobs.length > 0) this.#metric("claimed", jobs.length);
-
-    let cursor = 0;
-    const worker = async (): Promise<void> => {
-      for (;;) {
-        const index = cursor;
-        cursor += 1;
-        const job = jobs[index];
-        if (!job) return;
-        await this.#processJob(job, summary, parentSignal);
-      }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(jobs.length, this.#options.concurrency) }, worker),
-    );
-    return freezeSummary(summary);
+    return jobs;
   }
 
   async #processJob(
@@ -459,9 +470,27 @@ export class EditableArtifactMaterializer {
   ): Promise<void> {
     let lease: EditableArtifactMaterializationLease;
     try {
-      lease = validateClaimedJob(job, this.#options.owner, this.dependencies.kernel.identity);
+      lease = validateClaimedJob(job, this.#options.owner);
     } catch (error) {
       await this.#deadLetterBestEffort(job, "invalid_job_manifest", summary, error);
+      return;
+    }
+
+    if (!jobKernelCompatible(job, this.dependencies.kernel.identity)) {
+      const incompatible = new EditableArtifactMaterializerPermanentError("kernel_incompatible");
+      if (job.attemptCount >= this.#options.maxAttempts) {
+        await this.#settlePermanent(lease, "kernel_incompatible", summary, incompatible);
+        return;
+      }
+      // During a rollout another worker may have the engine this job was pinned
+      // to. The unrenewed lease spaces the attempts out until one claims it.
+      summary.retryDeferred += 1;
+      this.#metric("retry_deferred");
+      this.#warn(
+        "Editable artifact materialization needs another engine version; left for another worker",
+        "kernel_incompatible",
+        incompatible,
+      );
       return;
     }
 
@@ -481,7 +510,6 @@ export class EditableArtifactMaterializer {
     let source: BoundedObjectRead | null = null;
     try {
       throwIfAborted(combined.signal);
-      assertJobKernelCompatibility(job, this.dependencies.kernel.identity);
       const optionsBytes = canonicalOptionsBytes(job.normalizedOptions, job.optionsHash);
       if (job.sourceByteSize > this.#options.maxSourceBytes) {
         throw new EditableArtifactMaterializerPermanentError("source_size_limit");
@@ -830,7 +858,6 @@ function normalizeOptions(options: EditableArtifactMaterializerOptions): Normali
 function validateClaimedJob(
   job: ClaimedEditableArtifactMaterialization,
   owner: string,
-  kernel: NativeEditableArtifactMaterializerIdentity,
 ): EditableArtifactMaterializationLease {
   const lease = rawLease(job, owner);
   if (job.leaseOwner !== owner) throw new TypeError("claimed job belongs to another owner");
@@ -859,7 +886,6 @@ function validateClaimedJob(
   boundedText(job.codecVersion, "codec version", 128);
   boundedText(job.kernelVersion, "kernel version", EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES);
   validateFormatForModality(job.modality, job.format);
-  assertJobKernelCompatibility(job, kernel);
   return lease;
 }
 
@@ -958,8 +984,8 @@ function assertNativeKernelIdentity(
       throw new Error("Editable artifact kernel modality versions are invalid");
     }
     // Spreadsheets gate startup, as before. Another type the kernel reports
-    // with versions this worker doesn't know is not served (its jobs fail as
-    // kernel_incompatible), so it never stops spreadsheet exports.
+    // with versions this worker doesn't know is not served (its jobs are left
+    // for another worker), so it never stops spreadsheet exports.
     const spreadsheet = (identity.modalityVersions as Readonly<Record<string, unknown>>)
       .spreadsheet;
     if (
@@ -1013,12 +1039,12 @@ function kernelSourceVersions(
     : undefined;
 }
 
-function assertJobKernelCompatibility(
+function jobKernelCompatible(
   job: ClaimedEditableArtifactMaterialization,
   identity: NativeEditableArtifactMaterializerIdentity,
-): void {
+): boolean {
   const versions = kernelSourceVersions(identity, job.modality);
-  const compatible =
+  return (
     versions !== undefined &&
     identity.kernelVersion === job.kernelVersion &&
     identity.codecVersions[job.codecId] === job.codecVersion &&
@@ -1026,8 +1052,8 @@ function assertJobKernelCompatibility(
     identity.policyHash === job.policyHash &&
     job.modelSchemaVersion === versions.modelSchemaVersion &&
     job.operationProtocolVersion === versions.operationProtocolVersion &&
-    job.snapshotProtocolVersion === versions.snapshotProtocolVersion;
-  if (!compatible) throw new EditableArtifactMaterializerPermanentError("kernel_incompatible");
+    job.snapshotProtocolVersion === versions.snapshotProtocolVersion
+  );
 }
 
 function validateKernelResult(

@@ -364,8 +364,8 @@ export async function settlePendingApprovals(
     }
     // A Steer that was waiting for this turn's next model step would
     // otherwise wait behind the approval or question: it replaces the
-    // wait now, as it would if it had arrived after the wait began. Nothing
-    // repeats this once the attempt ends, so it comes before any other step.
+    // wait now, as it would if it had arrived after the wait began. If the
+    // attempt ends here, the workflow's recovery step repeats it.
     const steered = await handOverWaitToSteer(db, bus, {
       accountId: input.accountId,
       workspaceId: input.workspaceId,

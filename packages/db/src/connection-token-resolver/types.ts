@@ -330,5 +330,3 @@ export type ConnectionNeedsReauth = {
 };
 
 export const inflight = new Map<string, Promise<ConnectionCredentialForBroker>>();
-
-export const REFRESH_WINDOW_MS = 60_000;

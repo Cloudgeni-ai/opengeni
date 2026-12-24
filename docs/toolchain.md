@@ -34,10 +34,13 @@ until Bun can emit equivalent registry attestations.
 Typecheck uses exact-pinned **tsrs 0.18.0-ts7.1.0-dev.20260929**, a Rust port of the
 TypeScript 7.1 checker. `bun run typecheck` invokes `bun scripts/typecheck.ts`, which launches
 the package's supported Node launcher over every project's `tsconfig.json` with the existing
-bounded worker pool. Per-package `typecheck` scripts invoke the same compiler. Its native
-prebuilt targets are Linux x64/arm64 (glibc and musl) and macOS arm64; there is no native
-Windows or Intel macOS prebuilt in this release. Use Linux/WSL or an available supported host
-for repository checks on those systems, rather than silently falling back to a different checker.
+bounded worker pool. For a published package it also checks that the declarations of its `src`
+can be written (`--declaration`), so an exported type that can't be named outside the package
+fails here and not first in the package build. Per-package `typecheck` scripts invoke the same
+compiler without that check. Its native prebuilt targets are Linux x64/arm64 (glibc and musl)
+and macOS arm64; there is no native Windows or Intel macOS prebuilt in this release. Use
+Linux/WSL or an available supported host for repository checks on those systems, rather than
+silently falling back to a different checker.
 
 The repository does not execute the `tsc`, `tsgo` or `vue-tsc` compilers. Declarations,
 compiler fixtures and packed external-consumer checks also use tsrs. TypeScript packages may
