@@ -1114,7 +1114,7 @@ test("a long recipient list says exactly how many more there are and shows them 
     expect(factsOf(view.container)[0]).toBe(
       `To: ${everyone.slice(0, 3).join(", ")} and 9\u00a0more`,
     );
-    const more = actionButton("and 9 more")!;
+    const more = actionButton("and 9\u00a0more")!;
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await actRun(() => more.click());
     expect(factsOf(view.container)[0]).toBe(`To: ${everyone.join(", ")} Show less`);

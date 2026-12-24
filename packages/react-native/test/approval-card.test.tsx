@@ -4,6 +4,7 @@ import {
   createElement,
   useEffect,
   useImperativeHandle,
+  useRef,
   type ReactNode,
   type Ref,
 } from "react";
@@ -80,9 +81,11 @@ function HostView(props: HostProps & { ref?: Ref<unknown>; onLayout?: () => void
     measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) =>
       done(0, measuredTop, 390, 80),
   }));
+  const laidOut = useRef(false);
   useEffect(() => {
-    if (ref) onLayout?.();
-  }, []);
+    if (ref && !laidOut.current) onLayout?.();
+    laidOut.current = true;
+  });
   return createElement(
     "div",
     { "aria-label": props.accessibilityLabel, "data-role": props.accessibilityRole },
@@ -1109,7 +1112,7 @@ describe("approving from the phone's inbox", () => {
     expect(shown()).toContain(facts);
     expect(shown().indexOf(facts)).toBeLessThan(shown().indexOf("Approve"));
     // VoiceOver hears them with the row.
-    const spoken = buttons().map((entry) => entry.getAttribute("aria-label") ?? "");
+    const spoken = buttons().map((node) => node.getAttribute("aria-label") ?? "");
     expect(spoken.some((label) => label.includes("To: Kari <kari@example.com>, Cc:"))).toBe(true);
     expect(button("Open session")).toBeUndefined();
     await press("Approve");
@@ -1121,7 +1124,7 @@ describe("approving from the phone's inbox", () => {
     const { seen } = await inboxWith(() =>
       email([field("to", "To", everyone.join(", ")), toKari[1]]),
     );
-    const more = () => buttons().find((entry) => entry.getAttribute("aria-expanded") !== null)!;
+    const more = () => buttons().find((node) => node.getAttribute("aria-expanded") !== null)!;
     expect(shown()).toContain(`To${everyone.slice(0, 3).join(", ")}and 9 more`);
     expect(shown()).not.toContain(everyone[3]!);
     await act(async () => more().click());

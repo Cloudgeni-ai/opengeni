@@ -173,7 +173,7 @@ export function InboxApprovalFacts({ state }: { state: InboxApprovalState }) {
   return (
     <>
       {state.facts.length > 0 ? (
-        <View style={{ marginTop: 4, gap: 2 }}>
+        <View style={{ marginTop: 4, marginBottom: 2, gap: 2 }}>
           {state.facts.map((fact) => (
             <View key={fact.path} style={{ flexDirection: "row", gap: 16 }}>
               <Text style={{ ...text, width: labelWidth, maxWidth: "45%", color: c["fg-subtle"] }}>
