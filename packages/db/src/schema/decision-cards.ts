@@ -69,6 +69,9 @@ export const decisionCards = pgTable(
     assume: index("decision_cards_assume_idx")
       .on(table.assumeAt)
       .where(sql`${table.state} = 'waiting' and ${table.assumeAt} is not null`),
+    waiting: index("decision_cards_waiting_idx")
+      .on(table.workspaceId)
+      .where(sql`${table.state} = 'waiting' and ${table.kind} = 'decision'`),
     key: unique("decision_cards_key_unique").on(table.workspaceId, table.sessionId, table.cardKey),
     scope: unique("decision_cards_scope_unique").on(table.workspaceId, table.id),
     workspace: foreignKey({

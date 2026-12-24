@@ -432,9 +432,10 @@ accepted and ignored.
 Archive also refuses while a sub-chat is still in use, because archiving the
 root stops every sub-chat with it. A sub-chat is in use when it is running
 (an active turn, queued work or a running background command), waiting for
-input or a person's answer, working on an active goal, or was messaged
-directly by a person in the last 14 days (a prompt sent through the web app,
-Slack, the API and the like; an agent's message does not count). Then the
+input or a person's answer (to a question or a decision card), working on an
+active goal, or was messaged directly by a person in the last 14 days (a prompt
+sent through the web app, Slack, the API and the like; an agent's message does
+not count). Then the
 409 `session_archive_blocked` lists one blocker per such sub-chat,
 `{ "kind": "active_sub_chat", "sessionId", "title", "reason": "running" |
 "waiting" | "goal" | "messaged" }`, and the message names them with how many.
@@ -480,7 +481,9 @@ archived by a person qualifies when all of these hold for the idle period:
   sessions;
 - it is not marked keep-live, is not an imported archive, and has no session
   wait;
-- it has no pending human input request, active goal, pending machine input
+- it has no pending human input request, waiting decision on a
+  [card](decision-cards.md) (an FYI doesn't count, nor a card in a workspace
+  that turned cards off), active goal, pending machine input
   that can start a turn, inbound outbox delivery, running background command,
   scheduled task that reuses it, or site-authentication maintenance binding.
   A finished background command's pending result does not block: without a

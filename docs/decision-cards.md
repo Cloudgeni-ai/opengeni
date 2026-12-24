@@ -79,12 +79,18 @@ agent can't pass `chose` for one. An archived chat's cards wait until it is
 restored; a cancelled chat's close without waking anything. When the person has
 stopped the chat, the update waits and reaches the agent with its next turn.
 
+Where a workspace turns cards off, nobody can see, answer or withdraw one any
+more. Every decision that still waits there is then taken back at the worker's
+next look, with or without a time, and its agent is told once per chat that
+nothing was decided and to ask in the chat before it goes on. Turning cards on
+again before that leaves them waiting; afterwards they don't come back.
+
 The worker asks for the cards that are due every ten seconds
-(`decision-card-assumptions`). The routine that lists them is installed without
-permission to run it, because the release before it would not start next to one
-that can run. Until a later release grants it, `post` refuses a card with `at`,
-so none promises a time that nothing keeps. The agent then leaves `at` out and
-closes the card itself.
+(`decision-card-assumptions`). Migration 2233 installs the routine that lists
+them without permission to run it, because the release before it would not start
+next to one that can run, and 2239 grants it. While a database withholds it,
+`post` refuses a card with `at`, so none promises a time that nothing keeps. The
+agent then leaves `at` out and closes the card itself.
 
 ## The order
 
@@ -170,10 +176,18 @@ its person: a deleted chat, a workspace they left, or one that turned cards off
 sends nothing. An FYI never alerts. Something that can't wait for the person to
 look needs a call.
 
-The database routine that queues these alerts is installed without permission to
-run it, because the release before it would not start next to one that can run.
-Phones are alerted once a later release grants it; until then cards wait in the
-stack without a phone alert.
+Migration 2143 installs the database routine that queues these alerts without
+permission to run it, because the release before it would not start next to one
+that can run, and 2239 grants it. While a database withholds it, cards wait in
+the stack without a phone alert, and the agent is told so.
+
+## Archiving
+
+Archiving a chat takes its cards out of every stack, and restoring it brings the
+waiting ones back. A chat with a waiting decision is never archived for being
+idle: it stays until the card is answered or withdrawn, like a chat with a
+pending question. An FYI asks nothing and holds nothing back, and neither does a
+card where cards are turned off.
 
 ## On the person's screens
 

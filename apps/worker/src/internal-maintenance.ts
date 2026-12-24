@@ -291,6 +291,7 @@ export async function internalMaintenanceCadences(input: {
   if (jobs.has("decision-card-assumptions")) {
     // Until a release grants the list (DEFERRED_RUNTIME_PRIVATE_ROUTINES), a
     // card closes without an answer only when its agent says so.
+    // The list also has decisions that still wait where cards were turned off.
     let available = false;
     let due: DueDecisionCard[] = [];
     cadences.push({
@@ -315,7 +316,7 @@ export async function internalMaintenanceCadences(input: {
             }
           } catch (error) {
             // One chat's trouble must not hold back the others; the next tick tries again.
-            observability.warn("A decision card could not close at its time", {
+            observability.warn("A decision card could not be closed", {
               workspaceId: card.workspaceId,
               sessionId: card.sessionId,
               cardId: card.cardId,

@@ -534,6 +534,38 @@ export async function settleDecisionCardInTransaction(
 }
 
 /**
+ * Take several waiting cards back, each at the revision that was read. False,
+ * with nothing changed, when one of them moved on. All cards are locked before
+ * any stack, as everywhere else.
+ */
+export async function withdrawDecisionCardsInTransaction(
+  tx: Database,
+  scope: DecisionCardScope,
+  cards: readonly { id: string; revision: number }[],
+  because: string,
+): Promise<boolean> {
+  const ids = cards.map((card) => card.id);
+  const locked = await tx
+    .select({ id: decisionCards.id, revision: decisionCards.revision })
+    .from(decisionCards)
+    .where(
+      and(
+        eq(decisionCards.workspaceId, scope.workspaceId),
+        inArray(decisionCards.id, ids),
+        eq(decisionCards.state, "waiting"),
+      ),
+    )
+    .orderBy(decisionCards.id)
+    .for("update");
+  const revisions = new Map(locked.map((card) => [card.id, card.revision]));
+  if (!cards.every((card) => revisions.get(card.id) === card.revision)) return false;
+  await lockStacksOf(tx, scope, ids);
+  for (const cardId of ids)
+    await withdrawDecisionCardInTransaction(tx, { ...scope, cardId, because });
+  return true;
+}
+
+/**
  * The person took back a queued message before the agent read it. When it
  * carried an answer, its card waits for them again, where it stood, or is back
  * at what the agent had gone on with. A card the agent changed meanwhile waits

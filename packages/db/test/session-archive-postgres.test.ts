@@ -519,6 +519,27 @@ describe("idle-session archive lifecycle", () => {
       await sql`update sessions set visibility = 'user_private', owner_organization_membership_id = ${crypto.randomUUID()}, owner_subject_id = 'someone' where id = ${scope.sessionId}`;
     });
     expect(await count(7)).toEqual({ chats: 1, more: false });
+    const cardId = crypto.randomUUID();
+    await shared.admin`
+      insert into decision_cards (
+        id, account_id, workspace_id, session_id, card_key, kind, title, content
+      ) values (
+        ${cardId}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
+        'ship', 'decision', 'Ship it?', '{}'::jsonb
+      )`;
+    // Where cards are off nobody can answer one.
+    expect(await count(7)).toEqual({ chats: 1, more: false });
+    await shared.admin`
+      update workspaces set settings = settings || '{"decisionCardsEnabled": true}'::jsonb
+      where id = ${scope.workspaceId}`;
+    expect(await count(7)).toEqual({ chats: 0, more: false });
+    // An FYI asks nothing.
+    await shared.admin`update decision_cards set kind = 'fyi' where id = ${cardId}`;
+    expect(await count(7)).toEqual({ chats: 1, more: false });
+    await shared.admin`update decision_cards set kind = 'decision' where id = ${cardId}`;
+    await shared.admin`
+      update decision_cards set state = 'withdrawn', settled_at = now() where id = ${cardId}`;
+    expect(await count(7)).toEqual({ chats: 1, more: false });
     await setSessionKeepLive(client.db, { ...scope, keepLive: true });
     expect(await count(7)).toEqual({ chats: 0, more: false });
   });
