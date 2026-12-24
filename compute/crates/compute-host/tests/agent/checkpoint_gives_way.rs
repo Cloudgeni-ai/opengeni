@@ -91,6 +91,10 @@ async fn in_use(
     let ones = vec![1_u8; usize::try_from(DISK).unwrap()];
     std::os::unix::fs::FileExt::write_all_at(&file, &ones, 0).unwrap();
     file.sync_all().unwrap();
+    // A clone from before that shares hardly any blocks, so its end would
+    // free none of the room these tests count on.
+    let clone = lab.sandbox_dir(id(1)).join("checkpoint.disk");
+    assert!(!clone.exists(), "a checkpoint began before its disk was full");
     (lab, observer, told)
 }
 
@@ -272,7 +276,7 @@ async fn a_late_checkpoint_stands_and_the_wake_it_refuses_is_counted() {
         return;
     };
     let gauge = DiskGauge::default();
-    let (lab, observer, _told) = in_use(&dir, &gauge, 1_000, None).await;
+    let (lab, observer, _told) = in_use(&dir, &gauge, 4_000, None).await;
     lab.create(id(2), NEVER).await;
     // Its create booked its first wake, so it is the second that lacks room.
     lab.run(id(2), &["set kept"]).await;
@@ -284,7 +288,7 @@ async fn a_late_checkpoint_stands_and_the_wake_it_refuses_is_counted() {
     })
     .await;
     // Three intervals, its first copy still not there.
-    sleep(Duration::from_secs(4)).await;
+    sleep(Duration::from_secs(10)).await;
     let copying = read(&gauge, &lab, PLENTY).await;
     // Less than the wake books, and more once the checkpoint ended.
     read(&gauge, &lab, copying + DISK / 4).await;
