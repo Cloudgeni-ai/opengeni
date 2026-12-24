@@ -105,6 +105,36 @@ realTest("a refused role change does not print the role's password", async () =>
   }
 });
 
+realTest("a password containing $$ is set as written", async () => {
+  const provision = (suffix: string) =>
+    provisionRoles(fixture!.adminUrl, {
+      targetSchema: schema,
+      rlsStrategy: "force",
+      appRole,
+      appPassword: appPassword + suffix,
+      hostExportRole,
+      hostExportPassword: hostExportPassword + suffix,
+      temporalPassword: "",
+    });
+  try {
+    await provision("$$never print");
+    for (const [role, password] of [
+      [appRole, appPassword],
+      [hostExportRole, hostExportPassword],
+    ] as const) {
+      const connection = postgres(roleUrl(role, `${password}$$never print`), { max: 1 });
+      try {
+        const [row] = await connection<{ role: string }[]>`select current_user::text as role`;
+        expect(row!.role).toBe(role);
+      } finally {
+        await connection.end();
+      }
+    }
+  } finally {
+    await provision("");
+  }
+});
+
 realTest(
   "the runtime app role is granted exactly CONNECT and passes the posture gate",
   async () => {

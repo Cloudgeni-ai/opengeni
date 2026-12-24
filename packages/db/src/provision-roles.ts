@@ -321,18 +321,20 @@ END $$;
 `);
 }
 
+// The blocks below have a named tag because a password may contain `$$`, which
+// would end a plain one early and leave the rest in the syntax error.
 async function ensureLoginRole(sql: postgres.Sql, role: string, password: string): Promise<void> {
   await executeRoleConvergence(
     sql,
     `
-DO $$
+DO $opengeni_login_role$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${literal(role)}) THEN
     EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L', ${literal(role)}, ${literal(password)});
   ELSE
     EXECUTE format('ALTER ROLE %I LOGIN PASSWORD %L', ${literal(role)}, ${literal(password)});
   END IF;
-END $$;
+END $opengeni_login_role$;
 `,
   );
 }
@@ -345,7 +347,7 @@ async function ensureRestrictedAppLoginRole(
   await executeRoleConvergence(
     sql,
     `
-DO $$
+DO $opengeni_login_role$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${literal(role)}) THEN
     EXECUTE format(
@@ -371,7 +373,7 @@ BEGIN
       ${literal(password)}
     );
   END IF;
-END $$;
+END $opengeni_login_role$;
 `,
   );
 }
