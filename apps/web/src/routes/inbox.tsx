@@ -9,7 +9,13 @@ import {
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
-import { accessNeededWording, approvalAccessMissing } from "@opengeni/react/approval-review-model";
+import {
+  accessNeededWording,
+  approvalAccessMissing,
+  approvalSummary,
+  useListedApprovalReviews,
+  type ApprovalSummaryLine,
+} from "@opengeni/react/approval-review-model";
 import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui";
 import {
   notificationPlainText,
@@ -189,6 +195,20 @@ function NotificationContent({ item, cut = false }: { item: InboxEntry; cut?: bo
   );
 }
 
+/** What a waiting action would do, whole: every line its card in the chat shows. */
+function ApprovalContent({ lines }: { lines: ApprovalSummaryLine[] }) {
+  return (
+    <div className="grid min-w-0 gap-1 text-sm leading-5 text-fg-muted">
+      {lines.map((line) => (
+        <p key={`${line.label}:${line.value}`} className="min-w-0 whitespace-pre-wrap break-words">
+          {line.label ? <span className="text-fg-subtle">{line.label}: </span> : null}
+          {line.value}
+        </p>
+      ))}
+    </div>
+  );
+}
+
 function isSnoozed(item: InboxEntry, now: number): boolean {
   return item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now;
 }
@@ -239,6 +259,28 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const listed = inbox.data?.items;
   const items = useMemo(() => listed ?? [], [listed]);
   const { patchItems } = inbox;
+  // What each waiting action would do, so nobody approves it from its name alone.
+  const approvals = useMemo(
+    () =>
+      items
+        .filter((item) => item.kind === "approval" && !item.serverQuestion)
+        .flatMap((item) =>
+          item.sessionId === null
+            ? []
+            : {
+                id: item.id,
+                workspaceId: item.workspaceId,
+                sessionId: item.sessionId,
+                approvalId: item.sourceKey,
+              },
+        ),
+    [items],
+  );
+  const reviews = useListedApprovalReviews(context.client, approvals);
+  const summaryOf = (item: InboxEntry): ApprovalSummaryLine[] => {
+    const review = reviews[item.id];
+    return review ? approvalSummary(t, review) : [];
+  };
   const workspaceNames = useMemo(
     () => new Map(context.workspaces.map((workspace) => [workspace.id, workspace.name])),
     [context.workspaces],
@@ -514,8 +556,16 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       toast.success(`Answered: ${choice.label}`, { description: item.sessionTitle ?? undefined });
     });
 
-  // Under the title: the agent's note or the reply, two lines at most.
+  // Under the title: the agent's note, the reply or what a waiting action
+  // would do, two lines at most.
   const description = (item: InboxEntry): ReactNode => {
+    if (item.kind === "approval") {
+      return (
+        summaryOf(item)
+          .map((line) => (line.label ? `${line.label}: ${line.value}` : line.value))
+          .join(" · ") || undefined
+      );
+    }
     if (!item.body) return undefined;
     if (item.kind === "reply" || item.kind === "notification") {
       return notificationPlainText(item.body) || undefined;
@@ -667,7 +717,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
                 // A reply read in full here is read, as if opened.
                 onOpen: item.kind === "reply" ? () => markSeen(item) : undefined,
               }
-            : undefined
+            : summaryOf(item).length > 0
+              ? { content: <ApprovalContent lines={summaryOf(item)} />, addsMore: false }
+              : undefined
         }
         meta={rowMeta}
         when={item.updatedAt}

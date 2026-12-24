@@ -5,6 +5,7 @@
 import { toolReviewAction, toolReviewFields, type ToolActionReview } from "@opengeni/sdk";
 import { decodeReviewArguments } from "@opengeni/contracts/tool-review-presentation";
 import { dequal } from "dequal";
+import { useEffect, useRef, useState } from "react";
 import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolDisplayName } from "./timeline/tool-display-name";
@@ -115,6 +116,88 @@ export type ApprovalReviewOutcome =
   | { kind: "legacy" }
   | { kind: "denied" }
   | { kind: "failed" };
+
+/** One thing a waiting action does, as an inbox row names it ("To: kari@example.com"). */
+export type ApprovalSummaryLine = { label?: string | undefined; value: string };
+
+/**
+ * What a waiting action would do, for a surface that shows a row instead of a
+ * card: the records it acts on and the fields its card shows. Approving from a
+ * row then approves something the person has seen.
+ */
+export function approvalSummary(t: OpenGeniText, review: ToolActionReview): ApprovalSummaryLine[] {
+  const facts = reviewFacts(review);
+  return [
+    ...facts.samples.map((sample) => ({
+      value: [sample.title, sample.subtitle].filter(Boolean).join(" · "),
+    })),
+    ...(facts.moreSamples > 0
+      ? [
+          {
+            value: `${t("toolActionReview.and")} ${facts.moreSamples.toLocaleString(t.locale)} ${t("toolActionReview.more")}`,
+          },
+        ]
+      : []),
+    ...facts.effects.map((effect) => ({ value: effect })),
+    ...facts.shown.map((field) => ({
+      label: field.label,
+      value: field.protected ? t("toolActionReview.hidden") : field.preview.trim(),
+    })),
+  ].filter((line) => line.value !== "");
+}
+
+/** An approval listed outside its chat: the listed row's id and where its review is. */
+export type ListedApproval = {
+  id: string;
+  workspaceId: string;
+  sessionId: string;
+  approvalId: string;
+};
+
+/**
+ * The reviews of approvals listed outside their chats (the inbox), by row id,
+ * each read once. A row whose review can't be read, or has none, stays
+ * absent: it still names the action and opens its chat.
+ */
+export function useListedApprovalReviews(
+  client: {
+    getToolActionReview?:
+      | ((workspaceId: string, sessionId: string, approvalId: string) => Promise<ToolActionReview>)
+      | undefined;
+  },
+  approvals: readonly ListedApproval[],
+): Readonly<Record<string, ToolActionReview>> {
+  const [held, setHeld] = useState<{
+    client: unknown;
+    reviews: Readonly<Record<string, ToolActionReview>>;
+  }>({ client, reviews: {} });
+  const asked = useRef<{ client: unknown; ids: Set<string> }>({ client, ids: new Set() });
+  useEffect(() => {
+    if (asked.current.client !== client) asked.current = { client, ids: new Set() };
+    const { ids } = asked.current;
+    for (const approval of approvals) {
+      if (!client.getToolActionReview || ids.has(approval.id)) continue;
+      ids.add(approval.id);
+      client
+        .getToolActionReview(approval.workspaceId, approval.sessionId, approval.approvalId)
+        .then((review) => {
+          // A reused call id can return an earlier turn's review, which no longer waits.
+          if (asked.current.client !== client || review.status !== "pending") return;
+          setHeld((current) => ({
+            client,
+            reviews: {
+              ...(current.client === client ? current.reviews : {}),
+              [approval.id]: review,
+            },
+          }));
+        })
+        .catch(() => undefined);
+    }
+  }, [client, approvals]);
+  return held.client === client ? held.reviews : NO_REVIEWS;
+}
+
+const NO_REVIEWS: Readonly<Record<string, ToolActionReview>> = {};
 
 /** Access an action's account lacks, which approving asks its provider for first. */
 export type ApprovalAccessNeeded = NonNullable<ToolActionReview["accessNeeded"]>;

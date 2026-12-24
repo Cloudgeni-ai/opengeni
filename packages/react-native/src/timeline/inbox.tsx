@@ -7,7 +7,12 @@ import {
   parseNotificationText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
-import { accessNeededWording, approvalAccessMissing } from "@opengeni/react/approval-review-model";
+import {
+  accessNeededWording,
+  approvalAccessMissing,
+  approvalSummary,
+  useListedApprovalReviews,
+} from "@opengeni/react/approval-review-model";
 import type { InboxEntry } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -406,6 +411,24 @@ export function NativeInboxList({
   const [keyboardMenu, setKeyboardMenu] = useState<string | null>(null);
   const now = Date.now();
   const items = useMemo(() => inbox.data?.items ?? [], [inbox.data]);
+  // What each waiting action would do, so nobody approves it from its name alone.
+  const approvals = useMemo(
+    () =>
+      items
+        .filter((item) => item.kind === "approval" && !item.serverQuestion)
+        .flatMap((item) =>
+          item.sessionId === null
+            ? []
+            : {
+                id: item.id,
+                workspaceId: item.workspaceId,
+                sessionId: item.sessionId,
+                approvalId: item.sourceKey,
+              },
+        ),
+    [items],
+  );
+  const reviews = useListedApprovalReviews(client, approvals);
   const awake = items.filter((item) => !snoozedNow(item, now));
   // Most important first: what waits on the person, then agents' notes, then replies.
   // A connection card the agent waits on needs the person, as an approval does.
@@ -863,6 +886,30 @@ export function NativeInboxList({
                 >
                   {notificationPlainText(item.body)}
                 </Text>
+              ) : null}
+              {item.kind === "approval" && reviews[item.id] ? (
+                <View style={{ marginTop: 2, gap: 2 }}>
+                  {/* A long action is read whole in its chat, one tap away. */}
+                  {approvalSummary(t, reviews[item.id]!)
+                    .slice(0, 8)
+                    .map((line) => (
+                      <Text
+                        key={`${line.label}:${line.value}`}
+                        numberOfLines={6}
+                        style={{
+                          ...fontStyle(theme),
+                          fontSize: 14,
+                          lineHeight: 20,
+                          color: c["fg-muted"],
+                        }}
+                      >
+                        {line.label ? (
+                          <Text style={{ color: c["fg-subtle"] }}>{line.label}: </Text>
+                        ) : null}
+                        {line.value}
+                      </Text>
+                    ))}
+                </View>
               ) : null}
               {meta(item) ? (
                 <LabelText

@@ -612,6 +612,7 @@ const sendEmail = item(1, {
   sessionTitle: "Reply to Kari",
   body: "",
 });
+const nothingListed = { effects: [], fields: [], moreFields: 0, title: "Send email" };
 const approveButton = () =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(
     (each) => each.textContent?.trim() === "Approve",
@@ -620,6 +621,7 @@ const approveButton = () =>
 test("approving from the inbox never uses up an action whose account lacks the access", async () => {
   const { context, decisions } = fixture([sendEmail], {
     review: {
+      ...nothingListed,
       status: "pending",
       accessNeeded: {
         connectionId: "conn-1",
@@ -645,7 +647,7 @@ test("approving from the inbox never uses up an action whose account lacks the a
 });
 
 for (const [name, review] of [
-  ["has its access", { status: "pending" }],
+  ["has its access", { ...nothingListed, status: "pending" }],
   ["has no saved review", undefined],
 ] as const)
   test(`approving from the inbox goes through when the action ${name}`, async () => {
@@ -661,3 +663,34 @@ for (const [name, review] of [
       await view.unmount();
     }
   });
+
+test("a waiting email says who gets it and what it says before it can be approved", async () => {
+  const field = (path: string, label: string, preview: string) => ({
+    path,
+    label,
+    preview,
+    truncated: false,
+  });
+  const { context } = fixture([sendEmail], {
+    review: {
+      ...nothingListed,
+      status: "pending",
+      fields: [
+        field("/to", "To", "kari@example.com"),
+        field("/subject", "Subject", "Offer"),
+        field("/body", "Message", "Hi Kari,\n\nThe offer comes tomorrow."),
+      ],
+    },
+  });
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    await settle();
+    await settle();
+    const row = view.container.querySelector("[data-inbox-clamp]")!;
+    expect(row.textContent).toBe(
+      "To: kari@example.com · Subject: Offer · Message: Hi Kari,\n\nThe offer comes tomorrow.",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
