@@ -449,16 +449,23 @@ export function CapabilitiesView({
     [pageSlotTarget, openKey, goTo, sheetOpenerRef],
   );
 
-  // Back on the catalog: the same scroll position, focus on the row that opened the page.
+  // Back on the catalog: the same scroll position, focus on the row that opened the page,
+  // or on the catalog itself when that row is gone (connecting moves it to another list)
+  // and nothing else has focus, such as the sidebar link that closed the page.
   const wasPageOpen = useRef(pageOpen);
   useLayoutEffect(() => {
     if (wasPageOpen.current && !pageOpen) {
       const root = capabilityFocusFallbackRef.current;
       if (root) root.scrollTop = catalogScroll.current;
-      const opener = [sheetOpenerRef.current, integrationOpenerRef.current].find(
-        (element) => element?.isConnected,
+      const openers = [sheetOpenerRef.current, integrationOpenerRef.current].filter(
+        (element) => element !== null,
       );
-      opener?.focus({ preventScroll: true });
+      const active = document.activeElement;
+      const focusLost = active === null || active === document.body;
+      const target =
+        openers.find((element) => element.isConnected) ??
+        (openers.length && focusLost ? root : null);
+      target?.focus({ preventScroll: true });
       sheetOpenerRef.current = null;
       integrationOpenerRef.current = null;
     }
