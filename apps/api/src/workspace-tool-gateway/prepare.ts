@@ -908,15 +908,19 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
               }),
             };
           }
-          // An approval is for the account the person saw. A connection keeps
-          // its id when a different account is connected to it, so the approval
-          // also names the account's generation.
-          const generation =
-            definition.identity.serverId === PERSONAL_GITHUB_TOOLS_SERVER_ID
-              ? personalGitHub?.connectionAuthorityGeneration
-              : accountBindings.find((binding) => binding.serverId === definition.identity.serverId)
-                  ?.connectionAuthorityGeneration;
-          if (generation !== undefined)
+          // An approval is for the account connected when it was given. Some
+          // connections keep their id when a different account is connected to
+          // them, and some tools keep their server id when their connection is
+          // replaced, so the approval names both the connection and its
+          // generation.
+          const { serverId } = definition.identity;
+          const account =
+            serverId === PERSONAL_GITHUB_TOOLS_SERVER_ID
+              ? personalGitHub
+              : serverId === CODEX_APPS_MCP_SERVER_ID
+                ? codexAppsDesignation
+                : accountBindings.find((binding) => binding.serverId === serverId);
+          if (account)
             definition = {
               ...definition,
               approvalAuthorityDigest: digestCanonicalJson({
@@ -924,7 +928,11 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
                 version: 1,
                 authority:
                   definition.approvalAuthorityDigest ?? definition.effectAuthorityDigest ?? null,
-                connectionAuthorityGeneration: generation,
+                connectionId: account.connectionId,
+                connectionAuthorityGeneration:
+                  "connectionAuthorityGeneration" in account
+                    ? (account.connectionAuthorityGeneration ?? null)
+                    : null,
               }),
             };
           const recommendation = definition.approval === "human" ? "ask" : "allow";
