@@ -159,6 +159,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
   "check_usage_allowance_balances_v1(integer, integer)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
 ] as const;
 
 /**
@@ -238,6 +239,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * are not compared with the ledger and the worker exports none of its gauges.
  * 2174 withholds the list of agents' unused browsers; until it is granted, the
  * clean-up removes none, also where it is turned on.
+ * 2246 withholds the list of organizations automatic top-up has work for;
+ * until it is granted, every organization is checked in turn, as before.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -258,6 +261,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -268,6 +272,15 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
 export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   Record<(typeof RUNTIME_DEFINER_ROUTINES)[number], readonly string[]>
 > = {
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)": [
+    "billing_auto_top_up_settings",
+    "billing_auto_top_up_operations",
+    "billing_credit_notifications",
+    "plan_credit_periods",
+    "credit_debit_allocations",
+    "credit_ledger_entries",
+    "credit_ledger_account_totals",
+  ],
   "unused_agent_browsers_v1(bigint, integer, uuid)": [
     "browser_sessions",
     "browser_session_associations",
