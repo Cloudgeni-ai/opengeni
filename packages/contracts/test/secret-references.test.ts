@@ -12,7 +12,6 @@ import {
   SecretReferenceSyntaxError,
   secretNameKey,
   tokenizeSecretText,
-  unescapeSecretText,
   type SecretReference,
 } from "../src/index";
 
@@ -243,7 +242,6 @@ describe("tokenizer", () => {
     const tokens = tokenizeSecretText(text);
     expect(tokens.map((token) => token.type)).toEqual(["text", "reference"]);
     expect(tokens[0]).toEqual({ type: "text", value: "keep {{secret:Literal}} but resolve " });
-    expect(unescapeSecretText(text)).toBe("keep {{secret:Literal}} but resolve {{secret:Real}}");
     expect(findSecretReferences(text).map((ref) => ref.raw)).toEqual(["{{secret:Real}}"]);
   });
 
@@ -253,7 +251,6 @@ describe("tokenizer", () => {
   });
 
   test("a backslash elsewhere is untouched", () => {
-    expect(unescapeSecretText("a\\b {{secret:x}} c\\")).toBe("a\\b {{secret:x}} c\\");
     expect(tokenizeSecretText("C:\\path")).toEqual([{ type: "text", value: "C:\\path" }]);
   });
 

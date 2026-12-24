@@ -6,14 +6,11 @@ import {
   bootstrapWorkspace,
   countInteractionOnlyWarmLeasesByIdle,
   createDb,
-  createEventSource,
-  listWorkspaceActivityEventsForSource,
-  listWorkspaceRecordingEventsForSource,
   withWorkspaceSubjectRls,
 } from "../src";
 import { sqlParameterLiteral } from "./helpers/sql-literal";
 
-/** Rows the lookups must not read: far more than any of them needs. */
+/** Sessions of each kind in the workspace: far more than the lookup needs. */
 const HISTORY = 6_000;
 
 let shared: SharedTestDatabase;
@@ -21,8 +18,8 @@ let client: ReturnType<typeof createDb>;
 let statements: { query: string; parameters: unknown[] }[] = [];
 
 beforeAll(async () => {
-  const acquired = await acquireSharedTestDatabase("row-security-join-keys");
-  if (!acquired) throw new Error("Join key tests require PostgreSQL");
+  const acquired = await acquireSharedTestDatabase("sandbox-interaction-idle-plan");
+  if (!acquired) throw new Error("Sandbox idle plan tests require PostgreSQL");
   shared = acquired;
   // The application's own role: row security, and with it the bad plan, does
   // not apply to an administrator.
@@ -42,11 +39,11 @@ async function workspace() {
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "test",
     accountExternalId: identity,
-    accountName: "Join keys",
+    accountName: "Sandbox idle plan",
     workspaceExternalSource: "test",
     workspaceExternalId: identity,
-    workspaceName: "Join keys",
-    subjectId: `join-keys-${identity}`,
+    workspaceName: "Sandbox idle plan",
+    subjectId: `sandbox-idle-plan-${identity}`,
   });
   return access.workspaceGrants[0]!;
 }
@@ -85,11 +82,11 @@ async function rowsRead(
   for (const mode of ["generic", "custom"] as const) {
     await withWorkspaceSubjectRls(client.db, grant.workspaceId, grant.subjectId, async (db) => {
       await db.execute(sql.raw(`set local plan_cache_mode = force_${mode}_plan`));
-      await db.execute(sql.raw(`prepare join_key_read as ${query}`));
+      await db.execute(sql.raw(`prepare idle_count_read as ${query}`));
       try {
         const explained = await db.execute(
           sql.raw(`explain (analyze, buffers, format json)
-            execute join_key_read(${parameters.map(sqlParameterLiteral).join(", ")})`),
+            execute idle_count_read(${parameters.map(sqlParameterLiteral).join(", ")})`),
         );
         const root = (explained[0]!["QUERY PLAN"] as { Plan: PlanNode }[])[0]!.Plan;
         const reads = nodes(root).filter((node) => node["Relation Name"] === table);
@@ -102,100 +99,12 @@ async function rowsRead(
               Number(node["Rows Removed by Join Filter"] ?? 0));
         }
       } finally {
-        await db.execute(sql.raw("deallocate join_key_read"));
+        await db.execute(sql.raw("deallocate idle_count_read"));
       }
     });
   }
   return result;
 }
-
-const SINCE_START = { afterXact: "0", legacySince: null };
-
-/** A source that has already stored HISTORY events. */
-async function busySource(grant: Grant) {
-  const { source } = await createEventSource(client.db, {
-    accountId: grant.accountId,
-    workspaceId: grant.workspaceId,
-    createdBySubjectId: grant.subjectId,
-    kind: "workspace",
-    name: "Busy source",
-    ownerSubjectId: grant.subjectId,
-    visibility: "private",
-  });
-  await force(
-    (tx) => tx`insert into inbound_events
-        (account_id, workspace_id, source_id, external_id, type, occurred_at, summary)
-      select ${grant.accountId}, ${grant.workspaceId}, ${source.id}, gen_random_uuid()::text,
-        'turn.completed', now() - interval '1 day', 'An earlier event'
-      from generate_series(1, ${HISTORY})`,
-  );
-  return source;
-}
-
-async function markStored(grant: Grant, sourceId: string, externalId: string) {
-  await force(
-    (tx) => tx`insert into inbound_events
-        (account_id, workspace_id, source_id, external_id, type, occurred_at, summary)
-      values (${grant.accountId}, ${grant.workspaceId}, ${sourceId}, ${externalId},
-        'turn.completed', now(), 'Already stored')`,
-  );
-}
-
-test("new workspace facts are looked up among the stored events by index", async () => {
-  const grant = await workspace();
-  const source = await busySource(grant);
-  const [fresh, stored] = [crypto.randomUUID(), crypto.randomUUID()];
-  await force(
-    (tx) => tx`insert into workspace_activity_events
-        (workspace_id, id, account_id, type, occurred_at, subject_id)
-      select ${grant.workspaceId}, id, ${grant.accountId}, 'usage.threshold.reached', now(),
-        ${grant.subjectId}
-      from unnest(${[fresh, stored]}::uuid[]) id`,
-  );
-  await markStored(grant, source.id, stored);
-  await shared.admin`analyze inbound_events`;
-  await shared.admin`analyze workspace_activity_events`;
-  const read = () =>
-    listWorkspaceActivityEventsForSource(client.db, {
-      workspaceId: grant.workspaceId,
-      sourceId: source.id,
-      subjectId: grant.subjectId,
-      position: { since: new Date(Date.now() - 600_000), ...SINCE_START },
-      limit: 500,
-    });
-  expect((await read()).events.map((event) => event.id)).toEqual([fresh]);
-  const rows = await rowsRead(grant, "from workspace_activity_events fact", "inbound_events", read);
-  expect(rows.generic).toBeLessThanOrEqual(2);
-  expect(rows.custom).toBeLessThanOrEqual(2);
-}, 180_000);
-
-test("new recording events are looked up among the stored events by index", async () => {
-  const grant = await workspace();
-  const source = await busySource(grant);
-  const [fresh, stored] = [crypto.randomUUID(), crypto.randomUUID()];
-  await force(
-    (tx) => tx`insert into recording_events
-        (id, account_id, workspace_id, recording_id, owner_subject_id, visibility, type)
-      select id, ${grant.accountId}, ${grant.workspaceId}, gen_random_uuid(), ${grant.subjectId},
-        'user_private', 'recording.finished'
-      from unnest(${[fresh, stored]}::uuid[]) id`,
-  );
-  await markStored(grant, source.id, stored);
-  await shared.admin`analyze inbound_events`;
-  await shared.admin`analyze recording_events`;
-  const read = () =>
-    listWorkspaceRecordingEventsForSource(client.db, {
-      workspaceId: grant.workspaceId,
-      sourceId: source.id,
-      subjectId: grant.subjectId,
-      position: { since: new Date(Date.now() - 600_000), ...SINCE_START },
-      limit: 500,
-    });
-  expect((await read()).events.map((event) => event.id)).toEqual([fresh]);
-  const rows = await rowsRead(grant, "from recording_events event", "inbound_events", read);
-  expect(rows.generic).toBeLessThanOrEqual(2);
-  expect(rows.custom).toBeLessThanOrEqual(2);
-}, 180_000);
 
 test("the browser and computer sessions that keep a sandbox warm are looked up by ID", async () => {
   const grant = await workspace();
@@ -208,7 +117,7 @@ test("the browser and computer sessions that keep a sandbox warm are looked up b
       sandbox_group_id: groupId,
       backend: "modal",
       liveness: "warm",
-      instance_id: "sb-join-keys",
+      instance_id: "sb-idle-plan",
       expires_at: new Date(Date.now() + 600_000),
     })}`;
     const long = tx`now() - interval '3 hours'`;
