@@ -850,11 +850,19 @@ describe("Google Calendar REST bridge", () => {
 
     test("on someone else's calendar, that person is a guest too", async () => {
       // Google marks the calendar's owner as "self", not the account that asks.
-      const theirs = { calendarId: "colleague@example.com" };
-      expect((await review(meeting(), theirs)).guests).toContain("me@example.com");
-      const organizer = { email: "colleague@example.com", self: true };
+      const theirs = { calendarId: "me@example.com" };
+      const read = await review(meeting(), theirs);
+      expect(read.facts).toContainEqual({
+        label: "Also invited",
+        value: "me@example.com",
+        shared: "The calendar's owner",
+      });
+      // Everyone who can open the approval sees this list.
+      expect(read.guests).not.toContain("me@example.com");
+      // Named once when they organize it too.
+      const organizer = { email: "me@example.com", self: true };
       expect((await review(meeting({ organizer }), theirs)).facts).toEqual([
-        { label: "Organizer", value: "colleague@example.com" },
+        { label: "Organizer", value: "me@example.com" },
       ]);
     });
 

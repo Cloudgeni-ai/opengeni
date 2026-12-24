@@ -478,7 +478,9 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
     // A longer list is stated in `affected`, with how many it leaves out.
     const guests = guestsCut(event, others)
       ? []
-      : others.map((guest) => reviewAddress(guest.displayName, guest.email));
+      : others
+          .filter((guest) => guest.self !== true)
+          .map((guest) => reviewAddress(guest.displayName, guest.email));
     const invited = Array.isArray(args.addAttendees) && args.addAttendees.length > 0;
     return {
       event: {
@@ -1645,19 +1647,31 @@ function eventAffected(
   const time = (value: EventTime | undefined) =>
     value?.date ?? (value?.dateTime ? Date.parse(value.dateTime) : null);
   const cut = guestsCut(event, guests);
+  const listed = cut || (changes && guests.length > 0);
+  // Everyone sees the card's guest list, so the calendar's own person is named here instead.
+  const person = guests.find((guest) => guest.self === true);
   return {
     facts: [
       ...(organizer
         ? reviewOrganizerFact({ name: organizer.displayName, address: organizer.email })
         : []),
       // A deletion's card lists the guests itself, unless there are more than it holds.
-      ...(cut || (changes && guests.length > 0)
+      ...(listed
         ? [
             reviewGuestsFact(
               guests.map((guest) => ({ name: guest.displayName, address: guest.email })),
               event.attendeesOmitted === true,
               changes,
             ),
+          ]
+        : []),
+      ...(!listed && person && person.email !== organizer?.email
+        ? [
+            {
+              label: "Also invited",
+              value: reviewAddress(person.displayName, person.email),
+              shared: "The calendar's owner",
+            },
           ]
         : []),
     ],
