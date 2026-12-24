@@ -10,4 +10,4 @@ Agents can keep PDF, Word and other files in Knowledge again when the API has no
 
 For embedders: `SessionWorkflowClient` has an optional `startKnowledgeFileRead`, and `DocumentParser` an optional `readsHere`. A host whose parser reads files itself works as before.
 
-Several requests that keep the same file at the same moment now all get the saved entry. Before, one of them could be told it had no access.
+Several requests for the same file at the same moment share one saved entry; a request may be told to try again. Before, one of them could be told it had no access.
