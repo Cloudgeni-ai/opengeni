@@ -1093,8 +1093,8 @@ names its flow (`<flow>_oauth_reference`); MCP's is the `mcp_oauth_reference`
 older releases already read. Callbacks still accept a full signed state, so
 grants started before an upgrade finish normally.
 The former `OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED` switch is retired:
-the API ignores it with a one-time startup warning, so remove it from deployment
-configuration. An API older than migration 0507 cannot read a short reference;
+the API ignores it, so remove it from deployment configuration.
+An API older than migration 0507 cannot read a short reference;
 when upgrading straight from one, a connect started on a new replica whose
 callback lands on an old replica during the rollout fails and the user retries.
 Likewise, an API from before the other flows sent references cannot read
@@ -2950,8 +2950,8 @@ still turn them off. Activation receipts keep only their legacy-lane meaning
 History: the `db:activate-session-tenancy` command (single and
 `--all-organizations`), the 0586 fleet marker procedure, and
 `OPENGENI_ORGANIZATION_TENANCY_CANONICAL_ACTIVATION_ENABLED` with its startup
-interlock are retired; the variable is accepted and ignored with a warning, so
-remove it from Helm values and environments at your convenience.
+interlock are retired; the variable is ignored, so remove it from Helm values
+and environments at your convenience.
 
 Connection-backed MCP servers use ordinary native connections. Host-provenance
 connection refs and the former host credential callback are retired. Integrating

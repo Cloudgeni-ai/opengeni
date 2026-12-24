@@ -570,6 +570,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   ],
   "test/e2e/signed-out-page.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/capability-catalog.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
+  "test/e2e/capabilities.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/plugin-discovery.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/plugin-removal.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/capability-details.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
