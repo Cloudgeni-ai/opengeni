@@ -55,6 +55,7 @@ export async function resolveTurnAfterModelResponse(
   runner: Runner,
   state: RunState,
   signal: AbortSignal,
+  onResult: (item: RunItem) => void,
 ): Promise<SingleStepResult> {
   const agent = state._currentAgent;
   const newStepItems: RunItem[] = [...processedResponse.newItems];
@@ -64,6 +65,7 @@ export async function resolveTurnAfterModelResponse(
     runner,
     state,
     signal,
+    onResult,
   );
   const applyPatchResults = await executeApplyPatchCalls(
     processedResponse.applyPatchCalls,

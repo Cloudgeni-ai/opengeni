@@ -258,13 +258,21 @@ export class Runner extends EventEmitter<RunEvents> {
     streamRunItems(result, processed.newItems);
     await options.beforeToolExecution?.({ agent, items: processed.newItems });
 
+    const streamed = new Set(processed.newItems);
     const { newStepItems, nextStep } = await resolveTurnAfterModelResponse(
       processed,
       this,
       state,
       result.signal,
+      (item) => {
+        streamed.add(item);
+        streamRunItems(result, [item]);
+      },
     );
-    streamRunItems(result, newStepItems.slice(processed.newItems.length));
+    streamRunItems(
+      result,
+      newStepItems.filter((item) => !streamed.has(item)),
+    );
     state._generatedItems = [...state._generatedItems, ...newStepItems];
     state._currentStep = nextStep;
     return nextStep.type === "next_step_run_again";

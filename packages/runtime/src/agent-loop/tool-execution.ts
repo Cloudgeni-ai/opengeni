@@ -45,6 +45,7 @@ type CallBatch = {
   state: RunState;
   /** Results of the calls that ran to their end, for when another call fails. */
   finished: Map<FunctionCall, RunItem>;
+  onResult: (item: RunItem) => void;
   hasUnreadableInput: boolean;
 };
 
@@ -74,14 +75,29 @@ function getToolCallResultIdentity(toolCall: protocol.FunctionCallItem) {
   };
 }
 
-/** Runs the function calls of a model response and returns their results in the same order. */
+/**
+ * Runs the function calls of a model response and returns their results in the
+ * same order. `onResult` gets each result as soon as its call ends, so it is
+ * kept if the run stops while other calls still work. The last call's result
+ * only comes back with the others.
+ */
 export async function executeFunctionToolCalls(
   calls: FunctionCall[],
   runner: Runner,
   state: RunState,
   signal: AbortSignal,
+  onResult: (item: RunItem) => void,
 ): Promise<FunctionCallOutcome[]> {
-  const batch: CallBatch = { runner, state, finished: new Map(), hasUnreadableInput: false };
+  const finished: CallBatch["finished"] = new Map();
+  const batch: CallBatch = {
+    runner,
+    state,
+    finished,
+    onResult: (item) => {
+      if (finished.size < calls.length) onResult(item);
+    },
+    hasUnreadableInput: false,
+  };
   const execute = orderExclusiveCalls(calls, (call, callSignal) =>
     executeFunctionCall(batch, call, callSignal),
   );
@@ -211,6 +227,7 @@ async function executeFunctionCall(
     const { runItem } = outcome;
     if (runItem instanceof RunToolCallOutputItem && runItem.executionStatus === "executed") {
       batch.finished.set(call, runItem);
+      batch.onResult(runItem);
     }
     return outcome;
   } catch (error) {

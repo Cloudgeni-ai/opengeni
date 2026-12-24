@@ -134,6 +134,63 @@ describe("agent loop", () => {
     expect(JSON.stringify(model.requests[1]!.input)).toContain("not like this");
   });
 
+  test("streams each result when its call ends, and the last one with the finished step", async () => {
+    const quickRead = Promise.withResolvers<void>();
+    const { agent } = agentThatCalls(
+      [functionCall("slow", {}, "c1"), functionCall("quick", {}, "c2")],
+      [
+        testTool("slow", async () => {
+          await quickRead.promise;
+          return "slow result";
+        }),
+        testTool("quick", () => "quick result"),
+      ],
+    );
+
+    const result = await new Runner().run(agent, "go", { stream: true });
+    const outputs: { callId: string; inHistory: number }[] = [];
+    for await (const event of result) {
+      if (event.type !== "run_item_stream_event" || event.name !== "tool_output") continue;
+      const { rawItem } = event.item as { rawItem: { callId: string } };
+      outputs.push({
+        callId: rawItem.callId,
+        inHistory: result.history.filter((item) => item.type === "function_call_result").length,
+      });
+      if (rawItem.callId === "c2") quickRead.resolve();
+    }
+
+    // A host settles the response's calls when it reads the last result, so
+    // the history must have them all by then.
+    expect(outputs).toEqual([
+      { callId: "c2", inHistory: 0 },
+      { callId: "c1", inHistory: 2 },
+    ]);
+  });
+
+  test("a result that came before the run was stopped can still be read", async () => {
+    const stop = new AbortController();
+    const { agent } = agentThatCalls(
+      [functionCall("slow", {}, "c1"), functionCall("quick", {}, "c2")],
+      [
+        testTool("slow", () => new Promise(() => {})),
+        testTool("quick", () => {
+          setTimeout(() => stop.abort(new Error("stopped")), 20);
+          return "quick result";
+        }),
+      ],
+    );
+
+    const result = await new Runner().run(agent, "go", { stream: true, signal: stop.signal });
+    const outputs: string[] = [];
+    for await (const event of result) {
+      if (event.type === "run_item_stream_event" && event.name === "tool_output") {
+        outputs.push((event.item as { rawItem: { callId: string } }).rawItem.callId);
+      }
+    }
+
+    expect(outputs).toEqual(["c2"]);
+  });
+
   test("a failing call ends the run and hands over what its finished neighbours returned", async () => {
     const finished = Promise.withResolvers<void>();
     const { agent, model } = agentThatCalls(
