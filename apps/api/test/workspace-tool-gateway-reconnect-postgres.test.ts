@@ -8,16 +8,21 @@ import {
   mcpAccountRouteId,
   type ApiRouteDeps,
 } from "@opengeni/core";
+import { CODEX_APPS_MCP_SERVER_ID, CODEX_APPS_MCP_URL } from "@opengeni/codex";
 import {
+  clearSubscriptionCoreCodexApps,
+  connectSubscriptionCoreCodexConnection,
   createConnection,
   createDb,
   deleteWorkspace,
+  designateSubscriptionCoreCodexApps,
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
   updateConnection,
   updateConnectorToolPermissionPolicies,
   type DbClient,
 } from "@opengeni/db";
+import { sessionMcpApprovalConnectionId } from "@opengeni/runtime/workspace-tool-gateway";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -369,4 +374,152 @@ describe("a reconnect between an approval and its call", () => {
             await deleteWorkspace(db, grant.workspaceId);
           }
         }, 60_000);
+});
+
+// ChatGPT's connected apps keep one server id, whichever account the workspace
+// designated for them.
+describe("ChatGPT's connected apps change account between an approval and its call", () => {
+  for (const route of ["complete", "targeted"] as const)
+    for (const designated of ["another account", "the same account"] as const)
+      test(`${route} gateway, ${designated}`, async () => {
+        if (!client) return;
+        const db = client.db;
+        const sent: string[] = [];
+        const remote = startTestMcpServer({
+          validateAuthorization: (header) => {
+            if (remote.requests.at(-1)?.jsonRpcMethod === "tools/call") sent.push(header ?? "none");
+            return true;
+          },
+        });
+        const key = randomBytes(32);
+        const userId = `gateway-chatgpt-${crypto.randomUUID()}`;
+        const access = await ensureManagedAccessForUser(db, {
+          userId,
+          email: `${userId}@example.test`,
+          name: "Person",
+        });
+        const grant = access.workspaceGrants[0]!;
+        const authorization = accessGrantAuthorizationFromContext(access, grant);
+        authorization.canonicalManagedHumanSession = true;
+        const connect = async (name: string) => {
+          const connected = await connectSubscriptionCoreCodexConnection(db, {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId,
+            credentialEncrypted: encryptEnvironmentValue(
+              key,
+              JSON.stringify({ access_token: name, refresh_token: "refresh", id_token: "id" }),
+            ),
+            providerAccountId: `${name}-${crypto.randomUUID()}`,
+            providerSubjectId: `${name}-${crypto.randomUUID()}`,
+            accountEmail: null,
+            label: null,
+            planType: "pro",
+            isFedramp: false,
+            expiresAt: new Date(Date.now() + 3_600_000),
+            lastRefreshAt: new Date(),
+            subjectId: grant.subjectId,
+          });
+          if (connected.kind !== "connected") throw new Error(`refused: ${connected.reason}`);
+          return connected.id;
+        };
+        const designate = async (connectionId: string) => {
+          const designation = await designateSubscriptionCoreCodexApps(db, {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId,
+            subjectId: grant.subjectId,
+            connectionId,
+            expectedVersion: 0,
+          });
+          if (designation.kind !== "updated") throw new Error(`refused: ${designation.kind}`);
+          return designation.version;
+        };
+        const settings = testSettings({
+          codexConnectedAppsEnabled: true,
+          environmentsEncryptionKey: key.toString("base64"),
+          mcpServers: [],
+        }) as Settings;
+        const deps = { db, settings } as ApiRouteDeps;
+        const identity = { serverId: CODEX_APPS_MCP_SERVER_ID, toolName: "search_documents" };
+        const live = { reauthorize: async () => undefined };
+        const request = {
+          identity,
+          operationId: crypto.randomUUID(),
+          arguments: { query: "test" },
+        };
+        const withGateway = async <T>(
+          run: (
+            prepared: Awaited<ReturnType<typeof prepareWorkspaceToolGatewayForGrant>>,
+          ) => Promise<T>,
+        ) => {
+          const prepared = await prepareWorkspaceToolGatewayForGrant(deps, grant, [identity]);
+          try {
+            return await run(prepared);
+          } finally {
+            await prepared.close();
+          }
+        };
+        const approve = async () =>
+          route === "targeted"
+            ? await approveWorkspaceToolTarget(deps, authorization, request, live)
+            : await withGateway((prepared) =>
+                approveWorkspaceToolGatewayCall(prepared, grant, db, {
+                  ...request,
+                  catalogDigest: prepared.toolGatewayCatalog.digest,
+                }),
+              );
+        const call = async (approvalToken: string) =>
+          route === "targeted"
+            ? await invokeWorkspaceToolTarget(
+                deps,
+                authorization,
+                { ...request, target: { identity }, approvalToken },
+                live,
+              )
+            : await withGateway((prepared) =>
+                callWorkspaceToolGateway(
+                  prepared,
+                  grant,
+                  { ...request, catalogDigest: prepared.toolGatewayCatalog.digest, approvalToken },
+                  db,
+                ),
+              );
+        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url !== CODEX_APPS_MCP_URL) return await realFetch(input, init);
+          return await realFetch(
+            input instanceof Request ? new Request(remote.url, input) : remote.url,
+            init,
+          );
+        }) as typeof fetch;
+        try {
+          const first = await connect("first-token");
+          const second = await connect("second-token");
+          const version = await designate(first);
+          await updateConnectorToolPermissionPolicies(db, {
+            ...grant,
+            connectionId: sessionMcpApprovalConnectionId(identity.serverId, CODEX_APPS_MCP_URL),
+            serverId: identity.serverId,
+            toolNames: [identity.toolName],
+            policy: "ask",
+          });
+          const { approvalToken } = await approve();
+          await clearSubscriptionCoreCodexApps(db, {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId,
+            subjectId: grant.subjectId,
+            expectedVersion: version,
+          });
+          await designate(designated === "the same account" ? first : second);
+          if (designated === "the same account") {
+            expect((await call(approvalToken)).result.isError).not.toBe(true);
+            expect(sent).toEqual(["Bearer first-token"]);
+            return;
+          }
+          await expect(call(approvalToken)).rejects.toMatchObject({ status: 409 });
+          expect(sent).toEqual([]);
+        } finally {
+          globalThis.fetch = realFetch;
+          remote.close();
+        }
+      }, 60_000);
 });
