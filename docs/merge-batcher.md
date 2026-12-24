@@ -227,8 +227,9 @@ above).
 
 6. **A second batch built on the running one.** While a batch tests, the
    batcher builds the next batch on top of it instead of waiting for it to
-   land: it starts from the running batch's candidate (its last PR's commit),
-   merges the next PRs in line onto it and pushes that as its own
+   land: it starts from the running batch's candidate (its last PR's commit, or
+   the same tree in one commit on `main` when their histories would differ from
+   what lands), merges the next PRs in line onto it and pushes that as its own
    `batch/<id>`, so both test at once. At most two batches run
    (`MERGE_BATCHER_CONCURRENT_BATCHES`, `1` turns it off). The second batch's
    manifest lists the running batch's PRs first, then its own, with the same

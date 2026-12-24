@@ -1924,7 +1924,9 @@ class GitBackedGitHub extends FakeGitHub {
       ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent])],
       message,
     );
-    this.commits.set(sha, { sha, tree, message, date: NOW, applied: [], parents });
+    // Later commits are newer: the pass tells two stacked batches apart by date.
+    const date = NOW + this.commits.size;
+    this.commits.set(sha, { sha, tree, message, date, applied: [], parents });
     return sha;
   }
 
@@ -2016,7 +2018,7 @@ describe("a candidate has the history it lands with", () => {
     return gh.write([lower], upper, "upper");
   };
   const scratches = (gh: FakeGitHub) => gh.log.filter((l) => l.startsWith("create batch-build/"));
-  const deferred = "Deferring #2: once squashed, an earlier PR";
+  const deferred = "Deferring #2: it conflicts with an earlier PR";
 
   test("a stacked PR that conflicts once the lower one is squashed waits, and the rest land", async () => {
     const gh = repository();
@@ -2175,6 +2177,87 @@ describe("a candidate has the history it lands with", () => {
     await run(gh, options());
     expect(gh.pulls.get(2)!.merged).toBeDefined();
     expect((await gh.commit(await gh.mainSha())).tree).toBe(built.manifest.members[1]!.tree);
+  });
+
+  // #1 lands while the batch built on it, #3, still tests; then #2 merges the
+  // main that has #1's squash, so only main's real commits give its tree.
+  for (const stacked of [true, false])
+    for (const shared of ["one\n", "three\n"])
+      test(`a ${stacked ? "once stacked" : "separate"} PR that merged main after the lower batch landed and ${shared === "one\n" ? "undoes" : "changes"} its line lands as tested`, async () => {
+        const gh = repository();
+        const base = await gh.mainSha();
+        const upper = await stack(gh, { shared: "two\n", extra: "x\n" });
+        await run(gh, options());
+        const first = gh.batch();
+        gh.addPull(3, { head: gh.write([base], { shared: "one\n", other: "x\n" }, "other") });
+        await run(gh, options());
+        const second = batches(gh).find((b) => b.name !== first.name)!;
+        gh.finishCi(first.sha, "success");
+        await run(gh, options());
+        expect(gh.pulls.get(1)!.merged).toBeDefined();
+
+        const own = stacked ? upper : gh.write([base], { shared: "one\n", extra: "x\n" }, "own");
+        const files = { shared, extra: "x\n" };
+        gh.addPull(2, { head: gh.write([own, await gh.mainSha()], files, "merge main") });
+        await run(gh, options());
+        const third = batches(gh).find((b) => b.name !== second.name)!;
+        expect(numbers(third.manifest)).toEqual([3, 2]);
+        expect(third.manifest.stackedOn).toEqual({ id: second.manifest.id, count: 1 });
+
+        gh.finishCi(second.sha, "success");
+        gh.finishCi(third.sha, "success");
+        await run(gh, options());
+        const main = await gh.mainSha();
+        expect(gh.pulls.get(2)!.merged).toBeDefined();
+        expect((await gh.commit(main)).tree).toBe(third.manifest.members[1]!.tree);
+        expect(gh.text(main, "shared")).toBe(shared.trim());
+      });
+
+  test("a new head in a batch built on a squashed start is rechecked there", async () => {
+    const gh = repository();
+    const base = await gh.mainSha();
+    const upper = await stack(gh, { shared: "two\n", extra: "x\n" });
+    await run(gh, options());
+    const front = gh.batch();
+    gh.addPull(2, { head: upper });
+    await run(gh, options());
+    const above = batches(gh).find((b) => b.name !== front.name)!;
+    gh.pulls.get(2)!.head = gh.write([base], { shared: "one\n", extra: "x\n" }, "rebased");
+    expect(await logged(gh)).toContain("#2 has a new head with the tree");
+    expect(batches(gh).map((b) => b.sha)).toContain(above.sha);
+  });
+
+  test("a failed lookup of commits during a recheck rebuilds the batch, not fails the pass", async () => {
+    const gh = repository();
+    const base = await gh.mainSha();
+    gh.addPull(1, { head: gh.write([base], { shared: "two\n" }, "one") });
+    gh.addPull(2, { head: gh.write([base], { shared: "one\n", extra: "x\n" }, "two") });
+    await run(gh, options());
+    const built = gh.batch();
+    gh.pulls.get(2)!.head = gh.write([base], { shared: "one\n", extra: "x\n" }, "again");
+    const lookup = gh.pullCommits.bind(gh);
+    let failures = 0;
+    gh.pullCommits = async (list) => {
+      if (failures++ === 0) throw new Error("no answer");
+      return lookup(list);
+    };
+    expect(await logged(gh)).toContain("Could not recheck the new heads");
+    expect(batches(gh).some((b) => b.sha === built.sha)).toBe(false);
+  });
+
+  test("a replaced scratch branch that cannot be deleted does not stop the build", async () => {
+    const gh = repository();
+    gh.addPull(2, { head: await stack(gh, { shared: "two\n", extra: "x\n" }) });
+    const remove = gh.deleteBranch.bind(gh);
+    let failures = 0;
+    gh.deleteBranch = async (branch) => {
+      if (branch.startsWith("batch-build/") && failures++ === 0) throw new Error("no answer");
+      return remove(branch);
+    };
+    expect(await logged(gh)).toContain("Could not delete batch-build/");
+    expect(numbers(gh.batch().manifest)).toEqual([1, 2]);
+    await run(gh, options());
+    expect([...gh.refs.keys()].filter((name) => name.startsWith("batch-build/"))).toEqual([]);
   });
 
   test("a PR whose commits GitHub does not list in full counts as stacked", async () => {

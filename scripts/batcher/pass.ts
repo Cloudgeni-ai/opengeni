@@ -457,12 +457,14 @@ async function sharing(gh: GitHub, heads: { number: number; head: string }[]) {
   };
 }
 
-/** The members on `base` as they land, one squash commit each; returns the last. */
-async function squashed(gh: GitHub, id: string, base: string, members: Member[]) {
-  let head = base;
-  for (const { number, tree } of members)
-    head = await gh.createCommit(tree, [head], `Batch ${id}: squash #${number}`);
-  return head;
+/**
+ * The tested tree of these members straight on `base`, without their commits.
+ * A PR merges with it as it will with main once they landed: their squashes
+ * only add commits no PR has, so the merge base and both trees are the same.
+ */
+function squashed(gh: GitHub, id: string, base: string, members: Member[]) {
+  const { number, tree } = members.at(-1)!;
+  return gh.createCommit(tree, [base], `Batch ${id}: main as of #${number}`);
 }
 
 /**
@@ -502,21 +504,32 @@ async function sameTree(
   });
   if (!moved.length || ctx.dryRun) return same;
   // The candidate each member was merged into: walk the tip's first parents
-  // back through the members' commits to the base.
+  // back through its own members' commits to where they start, which is the
+  // base or the candidate of the batch it was built on.
+  const carried = manifest.stackedOn?.count ?? 0;
   const before: string[] = [];
   let sha = tip.parents[0];
-  for (let index = manifest.members.length - 1; index >= 0; index--) {
+  for (let index = manifest.members.length - 1; index >= carried; index--) {
     if (sha === undefined) return same;
     const commit = await gh.commit(sha);
     if (commit.tree !== manifest.members[index]!.tree) return same;
     sha = commit.parents[0];
     before[index] = sha!;
   }
-  if (sha !== manifest.base) return same;
-  const shares = await sharing(gh, [
-    ...manifest.members,
-    ...moved.map(({ member, head }) => ({ number: member.number, head })),
-  ]);
+  if (sha === undefined) return same;
+  if (carried) {
+    if ((await gh.commit(sha)).tree !== manifest.members[carried - 1]!.tree) return same;
+  } else if (sha !== manifest.base) return same;
+  let shares: Awaited<ReturnType<typeof sharing>>;
+  try {
+    shares = await sharing(gh, [
+      ...manifest.members,
+      ...moved.map(({ member, head }) => ({ number: member.number, head })),
+    ]);
+  } catch (error) {
+    ctx.log(`Could not recheck the new heads in batch ${manifest.id}: ${String(error)}`);
+    return same;
+  }
   for (const { member, index, head } of moved) {
     const scratch = `${BUILD_PREFIX}${manifest.id}-recheck-${member.number}`;
     try {
@@ -1084,13 +1097,16 @@ async function build(
       ctx.log(`Not building on batch ${parentManifest.id}: it is not the candidate it describes`);
       return;
     }
-    // That candidate squashed only the members its own later ones share commits
-    // with. When a new PR shares commits with any of them, start from all of
-    // them squashed instead; the tree is the same.
-    start = members.some((p) => parentManifest.members.some((m) => shares(m.head, p.headSha)))
-      ? await squashed(gh, id, parentManifest.base, parentManifest.members)
-      : last;
     carried.push(...ownMembers(parentManifest));
+    // That candidate holds its members' own commits, except where a later one
+    // shares them, so a new PR that shares any starts from the same tree on
+    // main without them. So does every PR when the batch was itself built on
+    // one that has landed: its candidate lacks the commits main has since.
+    start =
+      parentManifest.stackedOn ||
+      members.some((p) => carried.some((m) => shares(m.head, p.headSha)))
+        ? await squashed(gh, id, base, carried)
+        : last;
   }
   let head = start;
   // Where the scratch branch is; behind `head` once a squash replaced its last merge.
@@ -1116,7 +1132,12 @@ async function build(
         scratch = `${BUILD_PREFIX}${id}-${index}`;
         await gh.createBranch(scratch, head);
         at = head;
-        await gh.deleteBranch(old);
+        try {
+          await gh.deleteBranch(old);
+        } catch (error) {
+          // The next pass deletes it.
+          ctx.log(`Could not delete ${old}: ${String(error)}`);
+        }
       }
       const result = await gh.mergeInto(
         scratch,
@@ -1136,7 +1157,7 @@ async function build(
           else await park(ctx, pull.number, pull.headSha, CONFLICTING);
         } else
           ctx.log(
-            `Deferring #${pull.number}: once squashed, an earlier PR in this batch or the one it is built on conflicts with it. It keeps its label and place for a later batch`,
+            `Deferring #${pull.number}: it conflicts with an earlier PR in this batch or the one it is built on, as that PR will land. It keeps its label and place for a later batch`,
           );
         continue;
       }
