@@ -38,7 +38,10 @@ import { maybePersistWarmWorkspaceSnapshot } from "../../sandbox-resume/workspac
 import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
 import { recordCreditMicros } from "../../observability-metrics/model-usage";
 import { runtimeMetricsHooksForObservability } from "../../observability-metrics/runtime-hooks";
-import { ChannelAPartialMutationError } from "@opengeni/runtime/sandbox";
+import {
+  ChannelAPartialMutationError,
+  type RunCredentialCommandSession,
+} from "@opengeni/runtime/sandbox";
 
 import { safeErrorDiagnostic } from "./errors/diagnostics";
 import {
@@ -362,6 +365,12 @@ export function createSandboxTurnRuntime(deps: SandboxTurnRuntimeDeps) {
       rebound.established.backendId !== "selfhosted" &&
       rebound.established.instanceId !== current.established.instanceId
     ) {
+      // A replacement restored from a whole-machine snapshot can bring back
+      // files an earlier turn left; they go before anything runs there.
+      await sandboxState.withdrawEarlierRunCredentials?.(
+        rebound.established.session as RunCredentialCommandSession,
+        { ...current, established: rebound.established, leaseEpoch: rebound.leaseEpoch },
+      );
       // An older archive may lack this worker release's selected client. Only
       // prepare that client, never replay turn-start hooks/credentials/resources.
       // Fence the replacement itself, not the stale turn-start handle. Both

@@ -100,6 +100,42 @@ describe("workspace-less session deep-link resolver", () => {
     expect(calls).toEqual([`workspace-a/${SESSION_ID}`, `workspace-b/${SESSION_ID}`]);
   });
 
+  test("a missing session is confirmed in one round of reads, and grant order still decides", async () => {
+    const started: string[] = [];
+    const settle = new Map<string, (found: boolean, status?: number) => void>();
+    const client = {
+      getSession: (workspaceId: string) => {
+        started.push(workspaceId);
+        return new Promise<unknown>((resolve, reject) => {
+          settle.set(workspaceId, (found, status = 404) =>
+            found ? resolve({}) : reject({ status }),
+          );
+        });
+      },
+    };
+    const names = ["a", "b", "c"];
+    const grants = names.map((name) => grant(name, ["sessions:read"]));
+
+    const missing = resolveAuthorizedSessionWorkspace(client, grants, SESSION_ID);
+    // Every read is under way before the first one answers.
+    expect(started).toEqual(names);
+    for (const name of names) settle.get(name)!(false);
+    expect(await missing).toEqual({ status: "not-found" });
+
+    const found = resolveAuthorizedSessionWorkspace(client, grants, SESSION_ID);
+    settle.get("c")!(true);
+    settle.get("b")!(true);
+    settle.get("a")!(false, 500);
+    expect(await found).toEqual({ status: "resolved", workspaceId: "b" });
+
+    // A read that failed for another reason is never reported as "not found".
+    const unsure = resolveAuthorizedSessionWorkspace(client, grants, SESSION_ID);
+    settle.get("a")!(false);
+    settle.get("b")!(false, 503);
+    settle.get("c")!(false);
+    expect(await unsure).toEqual({ status: "error", error: { status: 503 } });
+  });
+
   test("signed-out return state remains the original deep link", () => {
     expect(
       sessionDeepLinkReturnPath({

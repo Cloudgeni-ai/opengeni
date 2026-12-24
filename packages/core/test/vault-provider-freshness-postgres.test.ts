@@ -911,6 +911,64 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(w.calls("writeItem")).toBe(1);
     });
 
+    test("every write that was or may have been applied advances the epoch other processes check", async () => {
+      if (!client) return;
+      const w = await world();
+      const save = (password: string) =>
+        w.service.saveForAgent(
+          w.principal,
+          SecretSaveInput.parse({
+            item: "Company card",
+            vault: "Company",
+            fields: [{ name: "value", value: password }],
+          }),
+        );
+      const state = async () => {
+        const vault = await w.reload(w.company);
+        return { epoch: BigInt(vault.providerCacheEpoch!), status: vault.syncStatus, vault };
+      };
+
+      let before = await state();
+      await save("confirmed");
+      expect((await state()).epoch).toBeGreaterThan(before.epoch);
+
+      // No answer: it may have been applied.
+      before = await state();
+      w.controls.writeThrows = new TypeError("socket closed after sending the request");
+      expect((await refusal(save("unanswered"))).code).toBe("provider_outcome_unknown");
+      expect((await state()).epoch).toBeGreaterThan(before.epoch);
+
+      // The provider's own refusal applied nothing.
+      before = await state();
+      w.controls.writeThrows = new VaultProviderError("provider_permission_denied", "no");
+      await refusal(save("refused"));
+      expect((await state()).epoch).toBe(before.epoch);
+      w.controls.writeThrows = null;
+
+      // The vault waits out a rate limit, so nothing refreshes it after the write.
+      const until = new Date(Date.now() + 60_000).toISOString();
+      await setVaultSyncStatus(w.db, w.context, {
+        vaultId: w.company.id,
+        status: "rate_limited",
+        errorCode: "provider_rate_limited",
+        errorMessage: "wait",
+        rateLimitedUntil: until,
+      });
+      before = await state();
+      const lists = w.calls("listVaults");
+      await save("while limited").catch(() => undefined);
+      const after = await state();
+      expect(w.calls("listVaults")).toBe(lists);
+      expect(after.epoch).toBeGreaterThan(before.epoch);
+      expect(after.vault).toMatchObject({
+        syncStatus: "rate_limited",
+        syncErrorCode: "provider_rate_limited",
+        syncErrorMessage: "wait",
+        lastSyncedAt: before.vault.lastSyncedAt,
+      });
+      expect(Date.parse(after.vault.rateLimitedUntil!)).toBe(Date.parse(until));
+    });
+
     test("an unconfirmed write is never retried, and a confirmed one not yet listed is reported as saved", async () => {
       if (!client) return;
       const w = await world();

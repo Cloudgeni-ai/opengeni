@@ -56,14 +56,18 @@ precisely what it is:
   as written and moves between providers without losing its type. In the
   provider's own app it shows as an ordinary custom field; deleting it there
   only makes the item read as the provider's own type.
-- **SSH keys.** Opengeni keeps an SSH key's public key and fingerprint in
-  step with its private key: they are worked out from the private key
-  whenever it is written, and a public key that belongs to another key is
-  refused. A passphrase-protected PEM key cannot be read without its
-  passphrase, so its public key must be given; the fingerprint is then
-  derived from it. `generateKey` (`{"algorithm": "ed25519"}` or `"rsa4096"`)
-  on the `private key` field makes a new key pair inside Opengeni; only the
-  public key and fingerprint ever reach the agent.
+- **SSH keys.** Opengeni keeps an SSH key's public key and fingerprint in step
+  with its private key: they are worked out from the private key whenever it
+  is written, and a public key that belongs to another key is refused. A
+  passphrase-protected PEM key cannot be read without its passphrase, so its
+  public key must be given; the fingerprint is then derived from it. A
+  fingerprint sent together with a private key is replaced by the key's real
+  one. 1Password and Proton Pass work both out themselves and have no place
+  for another value: one that does not belong to the saved private key is
+  refused before anything is saved. They therefore take a passphrase-protected
+  PEM key only without its public key. `generateKey` (`{"algorithm":
+  "ed25519"}` or `"rsa4096"`) on the `private key` field makes a new key pair
+  inside Opengeni; only the public key and fingerprint ever reach the agent.
 - **Passkeys** are fully usable in hosted vaults, where Opengeni holds the
   private key and signs for agents' browsers; a passkey an agent registers is
   always saved there. A passkey held in a connected password manager is
@@ -73,7 +77,10 @@ precisely what it is:
   passkey (credential id, site and account name), so those items show
   `hasPasskey` and match a `passkey` search; the private key is read live
   from the provider whenever a browser needs it and is never stored in
-  Opengeni. After a sign-in the signature counter is written back to
+  Opengeni. A browser keeps what it read for at most a minute of actions, so a
+  passkey changed in the password manager reaches the next action after that;
+  an item withdrawn, archived or put under approval here leaves the browser
+  before the next action. After a sign-in the signature counter is written back to
   Bitwarden and Keeper (not through a read-only link); the Proton Pass CLI
   cannot edit items, so Opengeni keeps the higher count itself. A collection
   that hides passwords from the account also withholds its passkeys, and an
@@ -107,7 +114,7 @@ precisely what it is:
 | Provider | Created as its own kind | Notes |
 |---|---|---|
 | Hosted | every type | Categories are stored with the item. |
-| 1Password | every type and category except passkeys | Each category is 1Password's own (an `identity` with category `person` is a Person, a `note` with `bank_account` a Bank Account); a category 1Password lacks is kept in `opengeni.type` on the plain form. An SSH key's public key and fingerprint are 1Password's own derived values. |
+| 1Password | every type and category except passkeys | Each category is 1Password's own (an `identity` with category `person` is a Person, a `note` with `bank_account` a Bank Account); a category 1Password lacks is kept in `opengeni.type` on the plain form. An SSH key's public key and fingerprint are 1Password's own derived values; another value is refused. |
 | Bitwarden | login, note, card, identity, SSH key | API keys and files are secure notes with `opengeni.type`; files are attachments. |
 | Keeper | login, note, card (`bankCard`), identity (`contact`, `address`), SSH key (`sshKeys`), API key categories `server` (`serverCredentials`) and `database` (`databaseCredentials`) | Other API keys are `encryptedNotes` records with `opengeni.type`. A record's type cannot change once created. |
 | Proton Pass | login, note, card, identity, SSH key, Wi-Fi | Other API keys and notes with a category are custom items with `opengeni.type`. Logins, cards, identities and SSH keys cannot carry a category in Proton, and the CLI cannot set a card's brand. |
@@ -190,8 +197,15 @@ the way the official apps do and decrypts items itself:
   in Opengeni (or signed in as the connected account), or remove it from the
   collections shared with that account. Opengeni cannot see, and does not
   guess, what other accounts archived.
-- **Changes made elsewhere.** Values are read live, so a changed password is
-  used on the next call. Names and fields follow the
+- **Changes made elsewhere.** A password changed, moved or withdrawn in
+  Bitwarden takes effect within 30 seconds: until then the item's encrypted
+  answer may be reused from memory, so a chat with thousands of commands asks
+  for it at most every 30 seconds. A change made through Opengeni takes effect
+  on the next call, and so does losing access to the vault or the connection
+  in Opengeni, which is checked on every use. Rotating the API key alone does
+  not end a sign-in the server has already granted (up to two hours on
+  Vaultwarden); disconnect the vault in Opengeni to stop it at once, or
+  also sign out all sessions in Bitwarden to stop it within 30 seconds. Names and fields follow the
   [freshness rules](#freshness-three-different-things): a cheap revision check
   refreshes them when browsing or searching after ten minutes, after two
   minutes when a reference finds nothing, and at once on Refresh.
@@ -232,8 +246,8 @@ Not supported yet, and why:
   collections covers unattended agents today.
 - **Push updates** from the server's notification hub would show changes made
   elsewhere within seconds instead of minutes. They need a long-lived socket
-  per connection; values are already read live, so only names and new items
-  wait for the next refresh.
+  per connection; values are at most 30 seconds old, so only names and new
+  items wait for the next refresh.
 - **Bitwarden cloud attachments** go to the blob storage address the server
   hands out, as the official clients do; self-hosted servers and Vaultwarden
   take the upload themselves.
@@ -352,6 +366,27 @@ does not tell them apart. Two things follow:
   then read this field, and its old name can go to another field, new or
   existing.
 
+When an item or field of a hosted vault is changed, a field id decides which
+field is meant, and the name is used only when no field has that id.
+
+When a save removes a field and adds one with its name, in any order, the added
+one is a new field. In a hosted vault the same holds for a field renamed by id;
+a connected vault refuses that, so save the rename first. Where a provider
+cannot do it in one save, or a field would be renamed to a name the save also
+adds, the save is refused and nothing changes. Bitwarden also refuses it when
+another listed custom field with the same label would take the old field's
+place.
+
+A built-in place keeps its own kind. Removing a username, or notes in
+Bitwarden, and adding the same name back as `concealed` or `totp` puts the
+value back there, where it is readable `text`. Give a secret a name of its own.
+
+PostgreSQL cannot store the NUL character or half of an emoji. Where a
+provider sends one, the mirrored name, website or passkey user name shows `�`
+instead, and names are never cut through an emoji. An item or field whose
+provider id contains one is listed, but reading it reports it as not found.
+The rest of the vault syncs as usual.
+
 Otherwise this is as good as the provider's field ids:
 
 - Keeper, Proton Pass and Bitwarden have no ids for custom fields. Their
@@ -456,6 +491,11 @@ controls. A reconnect refuses an unexpected upstream account change.
 
 Disconnecting removes local links and revokes stored access. It never deletes
 a password-manager vault, account or item.
+
+A connection belongs to the workspace it was added in. Deleting that workspace
+removes the connection, every vault linked through it, including Only-me vaults,
+and Opengeni's copy of their item lists. Nothing changes in the password
+manager. To use the vault again, connect it from another workspace.
 
 ## Freshness: three different things
 

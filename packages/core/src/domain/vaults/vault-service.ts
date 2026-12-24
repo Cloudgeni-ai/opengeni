@@ -43,6 +43,7 @@ import {
   type SessionSecretsView,
   type UpdateVaultItemRequest,
   type UpdateVaultRequest,
+  type VaultErrorCode,
   type VaultFieldInput,
   type VaultFieldKind,
   type VaultFieldVersionMeta,
@@ -83,10 +84,12 @@ import {
   updateVault,
   upsertVaultItem,
   VaultError,
+  type DefaultVaultRow,
   type SessionSecretsViewRow,
   type VaultDbContext,
   type VaultFieldCiphertext,
   type VaultFieldWrite,
+  type VaultFieldRow,
   type VaultItemRow,
   type VaultItemWrite,
   type VaultRow,
@@ -106,6 +109,7 @@ import {
   vaultWriteAuthority,
   type VaultCallerAuthority,
 } from "./mapping";
+import { matchFieldChanges } from "./field-changes";
 import { vaultErrorCodeForProvider } from "./provider-registry";
 import { noteSecretReferencesSavedSinceItemCreated } from "./saved-references";
 import {
@@ -261,6 +265,32 @@ export interface VaultService {
 /** What the calling agent may do now, limited to the person its turn works for. */
 export type AgentVaultGrant = Pick<AccessGrant, "permissions" | "permissionMode">;
 
+/**
+ * Failures raised only before anything was written: the chosen vault can't
+ * take this save. A save with an unknown outcome, or one not listed yet,
+ * keeps its own words.
+ */
+const CHOSEN_VAULT_UNUSABLE: ReadonlySet<VaultErrorCode> = new Set([
+  "vault_read_only",
+  "vault_permission_denied",
+  "vault_operation_unsupported",
+  "encryption_key_missing",
+  "provider_auth_invalid",
+  "provider_auth_expired",
+  "provider_rate_limited",
+  "provider_unavailable",
+  "provider_locked",
+]);
+
+/** The save is refused, never sent to another vault: the person chose where new secrets go. */
+function chosenVaultUnusable(name: string, reason: string, cause?: VaultError): VaultError {
+  return new VaultError(
+    cause?.code ?? "secret_save_forbidden",
+    `New secrets are saved in ${name}, which this person chose, and it can't be used now: ${reason.replace(/\.$/u, "")}. Nothing was saved. Try again later, or ask the person before saving somewhere else with \`vault\`.`,
+    cause?.details,
+  );
+}
+
 /** The refusal of an agent's change outside the person's own private logins. */
 function ownLoginsOnly(): VaultError {
   return new VaultError(
@@ -395,20 +425,14 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
   /** Encrypt one field input into the routine's write shape. */
   async function fieldWrite(
     input: FieldSource,
-    existing: VaultItemRow | null,
+    current: VaultFieldRow | undefined,
     type: VaultItemType,
     resolveReference: (raw: string) => Promise<string>,
     generated: string[],
   ): Promise<VaultFieldWrite> {
-    const current = existing?.fields.find(
-      (field) =>
-        (input.fieldId !== undefined && field.id === input.fieldId) ||
-        secretNameKey(field.name) === secretNameKey(input.name),
-    );
-    const name = current?.name ?? input.name;
-    const write: VaultFieldWrite = { name };
+    // With an id, the routine renames the field when the name differs.
+    const write: VaultFieldWrite = { name: input.name };
     if (current) write.fieldId = current.id;
-    if (current && current.name !== input.name) write.newName = input.name;
     if (input.remove) return { ...write, remove: true };
     if (input.restoreVersion !== undefined)
       return { ...write, restoreVersion: input.restoreVersion };
@@ -546,8 +570,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       const type = req.type ?? existing?.type ?? "login";
       const fields = await prepareTypedFields(type, req.fields, resolveReference, generated);
       write.fields = [];
-      for (const field of fields) {
-        write.fields.push(await fieldWrite(field, existing, type, resolveReference, generated));
+      for (const { input, current } of matchFieldChanges(fields, existing?.fields ?? [])) {
+        write.fields.push(await fieldWrite(input, current, type, resolveReference, generated));
       }
     }
     return write;
@@ -1139,7 +1163,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     principal: SecretPrincipal,
     input: SecretSaveInput,
     canChangeShared: boolean,
-  ): Promise<VaultRow> {
+  ): Promise<DefaultVaultRow> {
     const context = principalContext(principal);
     if (input.vault !== undefined) return await agentVault(principal, input.vault);
     const saveTo = input.saveTo ?? "user";
@@ -1167,6 +1191,49 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Where a save without a named vault goes: the connected vault the person
+   * chose for new secrets, else the default vault. An item the default vault
+   * already has stays there, so one name never means two items. Passkeys stay
+   * in Opengeni, which no connected vault takes yet.
+   */
+  async function saveTarget(
+    context: VaultDbContext,
+    fallback: DefaultVaultRow,
+    input: SecretSaveInput,
+  ): Promise<{ vault: VaultRow; existing: VaultItemRow | null; chosen: boolean }> {
+    const choice = input.type === "passkey" ? null : fallback.newSecretsVault;
+    const existing = await itemNamed(context, fallback.id, input.item).catch((error: unknown) => {
+      // This chat's own list may leave the default vault out; the choice still counts.
+      if (choice && isVaultError(error) && error.code === "vault_not_found") return null;
+      throw error;
+    });
+    if (existing || !choice) return { vault: fallback, existing, chosen: false };
+    if (!choice.reachable)
+      throw chosenVaultUnusable(
+        choice.name,
+        choice.availableHere
+          ? "this chat's own list of vaults leaves it out. The person can add it there, or choose another vault for new secrets"
+          : "it isn't available in this workspace. The person can add this workspace under Available in… on the vault's page, from a workspace that has it, or choose another vault for new secrets",
+      );
+    const vault = await getVault(deps.db, context, { vaultId: choice.id });
+    if (vault.mode !== "read_write") throw chosenVaultUnusable(vault.name, "it is read-only");
+    return { vault, existing: await itemNamed(context, vault.id, input.item), chosen: true };
+  }
+
+  async function itemNamed(
+    context: VaultDbContext,
+    vaultId: string,
+    name: string,
+  ): Promise<VaultItemRow | null> {
+    const page = await listVaultItems(deps.db, context, {
+      vaultId,
+      q: name,
+      limit: VAULT_LIMITS.searchResultsMax,
+    });
+    return page.items.find((item) => secretNameKey(item.name) === secretNameKey(name)) ?? null;
   }
 
   return {
@@ -1218,6 +1285,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         ...(req.name !== undefined ? { name: req.name } : {}),
         ...(req.description !== undefined ? { description: req.description } : {}),
         ...(req.availability !== undefined ? { availability: req.availability } : {}),
+        ...(req.takesNewSecrets !== undefined ? { takesNewSecrets: req.takesNewSecrets } : {}),
         allowOrganization: actor.accountAdmin,
       });
       return toVaultSummary(row, authorityOf(actor));
@@ -1659,17 +1727,13 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       const canChangeShared = mayChangeEveryReachableVault(grant);
       if (!canChangeShared && input.vault === undefined && input.saveTo === "workspace")
         throw ownLoginsOnly();
-      const vault = await agentSaveVault(principal, input, canChangeShared);
+      const { vault, existing, chosen } = await saveTarget(
+        context,
+        await agentSaveVault(principal, input, canChangeShared),
+        input,
+      );
       if (!canChangeShared && vault.ownerKind !== "task" && !isOwnVault(vault))
         throw ownLoginsOnly();
-      const existingPage = await listVaultItems(deps.db, context, {
-        vaultId: vault.id,
-        q: input.item,
-        limit: VAULT_LIMITS.searchResultsMax,
-      });
-      const existing =
-        existingPage.items.find((item) => secretNameKey(item.name) === secretNameKey(input.item)) ??
-        null;
       if (input.mode === "create" && existing) {
         throw new VaultError(
           "vault_item_name_conflict",
@@ -1721,7 +1785,11 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
             },
             generated,
           },
-        );
+        ).catch((error: unknown) => {
+          if (!chosen || !isVaultError(error) || !CHOSEN_VAULT_UNUSABLE.has(error.code))
+            throw error;
+          throw chosenVaultUnusable(vault.name, error.message, error);
+        });
         const saved = await getVaultItem(deps.db, context, { itemId });
         return {
           item: toVaultItemSummary(saved, key()),

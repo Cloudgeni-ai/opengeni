@@ -16,8 +16,13 @@
 //! Of the callers waking one sandbox nobody owns, one at a time on each
 //! replica places it ([`Service::turn`]); the rest wait their turn, and
 //! then find it placed.
+//!
+//! A wake that ends at its deadline still waiting for room answers
+//! [`Failure::NoCapacity`]; one that waited on anything else last answers
+//! [`Failure::Unavailable`] and says on what ([`WaitedOn`]).
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -88,9 +93,14 @@ struct Passed {
     /// The draining host that handed it off for this wake, and when it was
     /// asked to: the sandbox has not run since.
     moved_off: Option<(HostId, Instant)>,
+    /// The full owner that did not hand it off when asked, the epoch it
+    /// owned it by, and why.
+    not_let_go: Option<(HostId, OwnerEpoch, String)>,
     /// Whether it had the place kept for the sandbox, if any, kept for as
     /// long as this wake may need it.
     kept: bool,
+    /// The turn of another caller it waited behind, if any.
+    behind: Option<Arc<Turn>>,
 }
 
 /// What became of asking a draining owner to let its sandbox go.
@@ -122,6 +132,103 @@ impl Passed {
     }
 }
 
+/// What a wake last waited on, which decides what it answers at its
+/// deadline: a caller told there is no room waits for some, one told the
+/// sandbox is unavailable asks again at once. Empty while it knows of
+/// nothing but another caller's turn, which [`WaitedOn::anothers_turn`]
+/// then explains.
+#[derive(Debug, Default)]
+struct WaitedOn {
+    why: String,
+    room: bool,
+}
+
+impl WaitedOn {
+    /// Only room was missing.
+    fn room(&mut self, why: impl Into<String>) {
+        *self = Self {
+            why: why.into(),
+            room: true,
+        };
+    }
+
+    /// Says more about the room it waits for; nothing if it last waited
+    /// on something else, which this must not hide.
+    fn room_detail(&mut self, why: impl Into<String>) {
+        if self.room {
+            self.why = why.into();
+        }
+    }
+
+    /// Something other than room.
+    fn other(&mut self, why: impl Into<String>) {
+        *self = Self {
+            why: why.into(),
+            room: false,
+        };
+    }
+
+    /// What a wake that at its deadline had only waited for its turn, or
+    /// just got it, waited on: whatever the caller with the turn does.
+    fn anothers_turn(&mut self, behind: Option<&Turn>) {
+        if behind.is_some_and(Turn::waits_for_room) {
+            self.room("no host has room for it, as another caller waits for");
+        } else {
+            self.other("another caller is placing it");
+        }
+    }
+
+    /// What a wake of `sandbox` that ends without reaching it answers.
+    fn failure(mut self, sandbox: Id, within: Duration, behind: Option<&Turn>) -> Failure {
+        if self.why.is_empty() {
+            self.anothers_turn(behind);
+        }
+        let Self { why, room } = self;
+        if room {
+            tracing::info!(%sandbox, ?within, why, "a wake found no room");
+            return Failure::NoCapacity;
+        }
+        Failure::Unavailable(format!("not reached within {within:?}: {why}"))
+    }
+}
+
+/// One sandbox's turn to be placed on this replica.
+#[derive(Debug, Default)]
+pub(super) struct Turn {
+    lock: Arc<tokio::sync::Mutex<()>>,
+    /// Whether the caller that last had it found only room missing.
+    for_room: AtomicBool,
+    /// Since when it has been asking for a host, while it does.
+    asking: std::sync::Mutex<Option<Instant>>,
+}
+
+impl Turn {
+    /// Notes that its caller asks for a host now.
+    fn asks(&self) {
+        *self.asking.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
+    /// Notes what came of that: whether only room was missing.
+    fn asked(&self, for_room: bool) {
+        self.for_room.store(for_room, Ordering::SeqCst);
+        *self.asking.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Whether its caller waits for room. A full host refuses at once: one
+    /// asked for longer than that is taking it.
+    fn waits_for_room(&self) -> bool {
+        let asking = *self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        self.for_room.load(Ordering::SeqCst)
+            && asking.is_none_or(|since| since.elapsed() < AGAIN_AFTER)
+    }
+}
+
+/// A caller's hold of a [`Turn`].
+struct Held {
+    _guard: OwnedMutexGuard<()>,
+    turn: Arc<Turn>,
+}
+
 enum WakeSignal {
     Ineligible,
     Wait,
@@ -142,6 +249,11 @@ pub(super) struct Adopted {
 pub struct Reached {
     pub row: SandboxRow,
     pub answered: Answered,
+}
+
+/// Why a host refused what it was asked, unless for want of room.
+fn not_for_room(answered: &Answered) -> Option<String> {
+    (answered.code() != Some(ErrorCode::HostFull)).then(|| host_failure(answered).to_string())
 }
 
 impl<S: Store> Service<S> {
@@ -168,9 +280,9 @@ impl<S: Store> Service<S> {
 
     async fn reach(&self, team: &str, id: Id, want: Want) -> Result<Reached, Failure> {
         let deadline = Instant::now() + self.settings.wake_within;
-        let mut waited_on = String::new();
+        let mut waited_on = WaitedOn::default();
         // This caller's turn to place it while nobody owns it.
-        let mut turn: Option<OwnedMutexGuard<()>> = None;
+        let mut turn: Option<Held> = None;
         let mut passed = Passed::default();
         while Instant::now() < deadline {
             let row = self.get(team, id).await?;
@@ -181,19 +293,23 @@ impl<S: Store> Service<S> {
             let owner = (row.ownership.owner).filter(|host| !self.held_nothing(id, *host, epoch));
             let Some(host) = owner else {
                 self.prolong_place(&row, &mut passed.kept).await;
-                self.place_unowned(row, &mut turn, &passed.avoid, deadline, &mut waited_on)
+                self.place_unowned(row, &mut turn, &mut passed, deadline, &mut waited_on)
                     .await?;
                 continue;
             };
             let Some(target) = self.view.target(host) else {
-                waited_on = self.unreachable(host);
+                waited_on.other(self.unreachable(host));
                 tokio::time::sleep(AGAIN_AFTER).await;
                 continue;
             };
             // Another caller here is giving it to `host` now, which may not
             // hold it yet: asked once that settles, not meanwhile.
             if turn.is_none() && self.placing_now(id) {
-                turn = self.turn(id, deadline).await.map(|(held, _)| held);
+                turn = self
+                    .turn(id, deadline, &mut passed.behind)
+                    .await
+                    .map(|(held, _)| held);
+                waited_on = WaitedOn::default();
                 continue;
             }
             turn = None;
@@ -204,9 +320,7 @@ impl<S: Store> Service<S> {
             }
             let full = Refused::Wake(id);
             if self.view.refuses(host, &full) {
-                if waited_on.is_empty() {
-                    waited_on = Failure::NoCapacity.to_string();
-                }
+                self.owner_is_full(&row, host, &passed, &mut waited_on);
                 self.full_owner(&row, host, &mut passed, &mut waited_on, deadline)
                     .await;
                 continue;
@@ -218,7 +332,7 @@ impl<S: Store> Service<S> {
             {
                 Ok(answered) => answered,
                 Err(error) => {
-                    waited_on = error.to_string();
+                    waited_on.other(error.to_string());
                     tokio::time::sleep(AGAIN_AFTER).await;
                     continue;
                 }
@@ -247,11 +361,11 @@ impl<S: Store> Service<S> {
             }
             match answered.code() {
                 // The row moved on: read it again.
-                Some(ErrorCode::Stale) => {}
+                Some(ErrorCode::Stale) => waited_on.other("its owner changed"),
                 // Asked again once what it reports could have changed.
                 Some(ErrorCode::HostFull) => {
                     self.view.refused(host, full);
-                    waited_on = host_failure(&answered).to_string();
+                    self.owner_is_full(&row, host, &passed, &mut waited_on);
                     self.full_owner(&row, host, &mut passed, &mut waited_on, deadline)
                         .await;
                 }
@@ -266,17 +380,15 @@ impl<S: Store> Service<S> {
                     | ErrorCode::Unavailable
                     | ErrorCode::Expired,
                 ) => {
-                    waited_on = host_failure(&answered).to_string();
+                    waited_on.other(host_failure(&answered).to_string());
                     tokio::time::sleep(AGAIN_AFTER).await;
                 }
                 _ => return Err(host_failure(&answered)),
             }
         }
         passed.log_pause(id, false);
-        Err(Failure::Unavailable(format!(
-            "not reached within {:?}: {waited_on}",
-            self.settings.wake_within
-        )))
+        let behind = passed.behind.as_deref();
+        Err(waited_on.failure(id, self.settings.wake_within, behind))
     }
 
     /// Has `target`, just given `row`'s sandbox back under a new epoch,
@@ -285,21 +397,62 @@ impl<S: Store> Service<S> {
         &self,
         row: SandboxRow,
         target: &Target,
-        waited_on: &mut String,
+        waited_on: &mut WaitedOn,
         deadline: Instant,
     ) -> Result<(), Failure> {
         let (demand, reach) = (self.placing(&row), row.spec.config.reach.clone());
         let exclude = HashSet::from([target.host]);
+        waited_on.other("its owner is adopting it again");
         if let Some(adopted) = self.send_adopt(&row, target).await?
             && let (Next::PlaceElsewhere, Some(now)) = (adopted.next, adopted.row)
-            && !self
-                .adopt_or_wait(now, exclude.clone(), waited_on, deadline)
-                .await?
         {
-            self.wait_for_room(&demand, &reach, &exclude, deadline)
-                .await;
+            let refusal = not_for_room(&adopted.answered);
+            if !self
+                .adopt_or_wait(now, exclude.clone(), refusal, None, waited_on, deadline)
+                .await?
+            {
+                self.wait_for_room(&demand, &reach, &exclude, deadline)
+                    .await;
+            }
         }
         Ok(())
+    }
+
+    /// Notes why a wake waits on `host`, the full owner of `row`'s sandbox:
+    /// for room, unless another host has some. Then what keeps it waiting
+    /// is that `host` did not hand it off.
+    fn owner_is_full(
+        &self,
+        row: &SandboxRow,
+        host: HostId,
+        passed: &Passed,
+        waited_on: &mut WaitedOn,
+    ) {
+        let mut elsewhere = passed.avoid.clone();
+        elsewhere.insert(host);
+        if !self.has_room_for(row, &elsewhere) {
+            waited_on.room("its owner has no room for it");
+            return;
+        }
+        match &passed.not_let_go {
+            Some((by, epoch, why)) if (*by, *epoch) == (host, row.ownership.epoch) => {
+                waited_on.other(format!("its full owner did not hand it off: {why}"));
+            }
+            _ => waited_on.other("another host has room for it, but its full owner has it"),
+        }
+    }
+
+    /// Whether a host outside `exclude` has room for `row`'s sandbox now,
+    /// or keeps a place for it, which the view counts as taken. A silent
+    /// host's place is no room, as none of its other room is.
+    fn has_room_for(&self, row: &SandboxRow, exclude: &HashSet<HostId>) -> bool {
+        let demand = self.placing(row);
+        let kept = self.view.kept(row.id).is_some_and(|host| {
+            !exclude.contains(&host)
+                && self.view.heard(host)
+                && !self.view.refuses(host, &Refused::Place(demand))
+        });
+        kept || (self.view).has_room_now(&demand, &row.spec.config.reach, exclude)
     }
 
     /// Growth is optional for a wake: an existing owner or destination can
@@ -310,7 +463,7 @@ impl<S: Store> Service<S> {
         (id, epoch): (Id, OwnerEpoch),
         demand: &Demand,
         reach: &[String],
-        waited_on: &mut String,
+        waited_on: &mut WaitedOn,
         deadline: Instant,
         can_retry: impl Fn() -> bool,
     ) -> WakeSignal {
@@ -336,15 +489,29 @@ impl<S: Store> Service<S> {
             }
         };
         let signal = tokio::select! {
-            () = recovered => return WakeSignal::Reread,
-            () = changed => return WakeSignal::Reread,
+            () = recovered => {
+                if waited_on.room {
+                    waited_on.other("room for it came back only now");
+                }
+                return WakeSignal::Reread;
+            }
+            () = changed => {
+                waited_on.other("its row changed");
+                return WakeSignal::Reread;
+            }
             result = tokio::time::timeout_at(deadline.into(), self.signal_capacity(id, demand, reach)) => result,
         };
         match signal {
             Ok(Ok(false)) => return WakeSignal::Ineligible,
             Ok(Ok(true)) => return WakeSignal::Wait,
-            Ok(Err(error)) => *waited_on = format!("elastic capacity unavailable: {error}"),
-            Err(_) => *waited_on = "elastic capacity signal timed out".into(),
+            Ok(Err(error)) => {
+                waited_on.room_detail(format!(
+                    "no room, and elastic capacity unavailable: {error}"
+                ));
+            }
+            Err(_) => {
+                waited_on.room_detail("no room, and the elastic capacity signal timed out");
+            }
         }
         WakeSignal::Wait
     }
@@ -359,7 +526,7 @@ impl<S: Store> Service<S> {
         row: &SandboxRow,
         host: HostId,
         passed: &mut Passed,
-        waited_on: &mut String,
+        waited_on: &mut WaitedOn,
         deadline: Instant,
     ) {
         // Do not spend the one handoff attempt before a new member arrives.
@@ -369,10 +536,7 @@ impl<S: Store> Service<S> {
             let mut elsewhere = passed.avoid.clone();
             elsewhere.insert(host);
             let demand = self.placing(row);
-            let room = || {
-                self.view
-                    .has_room_now(&demand, &row.spec.config.reach, &elsewhere)
-            };
+            let room = || self.has_room_for(row, &elsewhere);
             if !room() {
                 match self
                     .wake_capacity(
@@ -398,7 +562,7 @@ impl<S: Store> Service<S> {
             }
         }
         if passed.asked.insert((host, row.ownership.epoch))
-            && self.hand_on(row, host, &mut passed.avoid, waited_on).await
+            && self.hand_on(row, host, passed, waited_on).await
         {
             return;
         }
@@ -418,7 +582,7 @@ impl<S: Store> Service<S> {
         row: &SandboxRow,
         host: HostId,
         passed: &mut Passed,
-        waited_on: &mut String,
+        waited_on: &mut WaitedOn,
         deadline: Instant,
     ) -> bool {
         let Some(until_ms) = self.keep_place(row, host).await else {
@@ -438,7 +602,7 @@ impl<S: Store> Service<S> {
         row: &SandboxRow,
         host: HostId,
         passed: &mut Passed,
-        waited_on: &mut String,
+        waited_on: &mut WaitedOn,
         deadline: Instant,
     ) -> bool {
         (self.depart(row, host, passed, waited_on, deadline)).await == Departure::Left
@@ -463,7 +627,7 @@ impl<S: Store> Service<S> {
         row: &SandboxRow,
         host: HostId,
         passed: &mut Passed,
-        waited_on: &mut String,
+        waited_on: &mut WaitedOn,
         deadline: Instant,
     ) -> Departure {
         if !self.view.draining(host) {
@@ -483,7 +647,7 @@ impl<S: Store> Service<S> {
                 Departure::Left
             }
             Ok(Err(error)) => {
-                *waited_on = error.to_string();
+                waited_on.other(error.to_string());
                 if matches!(error, Failure::Busy(_)) {
                     Departure::Stays
                 } else {
@@ -492,7 +656,7 @@ impl<S: Store> Service<S> {
             }
             Err(_) => {
                 passed.moved_off.get_or_insert((host, asked));
-                *waited_on = "it is being moved off a draining host".into();
+                waited_on.other("it is being moved off a draining host");
                 Departure::Left
             }
         }
@@ -503,7 +667,7 @@ impl<S: Store> Service<S> {
     /// then places it like a sandbox nobody owns, rather than waiting for
     /// room on the host that last ran it (ADR 38). Its files go with it;
     /// the owner stores what it has not stored yet before it lets go. True
-    /// once it was handed off, after adding `host` to `avoid`. False when
+    /// once it was handed off, after adding `host` to those to avoid. False when
     /// no other host has room, so moving it would not wake it sooner, or
     /// when the owner did not hand it off, after noting why in
     /// `waited_on`: the wake waits for room where it is, as before.
@@ -511,15 +675,12 @@ impl<S: Store> Service<S> {
         &self,
         row: &SandboxRow,
         host: HostId,
-        avoid: &mut HashSet<HostId>,
-        waited_on: &mut String,
+        passed: &mut Passed,
+        waited_on: &mut WaitedOn,
     ) -> bool {
-        let mut elsewhere = avoid.clone();
+        let mut elsewhere = passed.avoid.clone();
         elsewhere.insert(host);
-        if !self
-            .view
-            .has_room_now(&self.placing(row), &row.spec.config.reach, &elsewhere)
-        {
+        if !self.has_room_for(row, &elsewhere) {
             return false;
         }
         match self.hand_off(row, host, false).await {
@@ -529,11 +690,22 @@ impl<S: Store> Service<S> {
                     host = host.0,
                     "a full owner handed a sandbox off, to wake it where there is room"
                 );
-                avoid.insert(host);
+                passed.avoid.insert(host);
+                // Not for room any more, also if this took the wake past
+                // its deadline.
+                waited_on.other("its full owner just handed it off");
                 true
             }
             Err(error) => {
-                *waited_on = error.to_string();
+                tracing::warn!(
+                    %error,
+                    sandbox = %row.id,
+                    host = host.0,
+                    "a full owner did not hand a sandbox off"
+                );
+                let why = error.to_string();
+                waited_on.other(why.clone());
+                passed.not_let_go = Some((host, row.ownership.epoch, why));
                 false
             }
         }
@@ -546,32 +718,35 @@ impl<S: Store> Service<S> {
     async fn place_unowned(
         &self,
         row: SandboxRow,
-        turn: &mut Option<OwnedMutexGuard<()>>,
-        avoid: &HashSet<HostId>,
+        turn: &mut Option<Held>,
+        passed: &mut Passed,
         deadline: Instant,
-        waited_on: &mut String,
+        waited_on: &mut WaitedOn,
     ) -> Result<(), Failure> {
         if turn.is_none() {
-            let Some((held, waited)) = self.turn(row.id, deadline).await else {
+            let Some((held, waited)) = self.turn(row.id, deadline, &mut passed.behind).await else {
+                *waited_on = WaitedOn::default();
                 return Ok(());
             };
             *turn = Some(held);
             // Another caller had the turn: it may have placed it.
             if waited {
+                *waited_on = WaitedOn::default();
                 return Ok(());
             }
         }
         let (demand, reach) = (self.placing(&row), row.spec.config.reach.clone());
         // A host it was handed off from for want of room is a last resort.
-        let exclude = if self.view.has_room_now(&demand, &reach, avoid) {
-            avoid.clone()
+        let exclude = if self.view.has_room_now(&demand, &reach, &passed.avoid) {
+            passed.avoid.clone()
         } else {
             HashSet::new()
         };
-        if !self
-            .adopt_or_wait(row, exclude, waited_on, deadline)
-            .await?
-        {
+        let holds = turn.as_ref().map(|held| Arc::clone(&held.turn));
+        let placed = self
+            .adopt_or_wait(row, exclude, None, holds.as_deref(), waited_on, deadline)
+            .await?;
+        if !placed {
             self.wait_for_room(&demand, &reach, &HashSet::new(), deadline)
                 .await;
         }
@@ -583,7 +758,12 @@ impl<S: Store> Service<S> {
     /// caller at a time on this replica places a sandbox nobody owns, so
     /// callers waking it together ask no more of the store or the hosts
     /// than one does.
-    async fn turn(&self, id: Id, deadline: Instant) -> Option<(OwnedMutexGuard<()>, bool)> {
+    async fn turn(
+        &self,
+        id: Id,
+        deadline: Instant,
+        behind: &mut Option<Arc<Turn>>,
+    ) -> Option<(Held, bool)> {
         let lock = {
             let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
             if turns.len() >= TURNS_KEPT {
@@ -592,18 +772,33 @@ impl<S: Store> Service<S> {
             if let Some(lock) = turns.get(&id).and_then(std::sync::Weak::upgrade) {
                 lock
             } else {
-                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                let lock = Arc::new(Turn::default());
                 turns.insert(id, Arc::downgrade(&lock));
                 lock
             }
         };
-        if let Ok(held) = Arc::clone(&lock).try_lock_owned() {
-            return Some((held, false));
+        if let Ok(held) = Arc::clone(&lock.lock).try_lock_owned() {
+            return Some((
+                Held {
+                    _guard: held,
+                    turn: lock,
+                },
+                false,
+            ));
         }
-        tokio::time::timeout_at(deadline.into(), lock.lock_owned())
+        *behind = Some(Arc::clone(&lock));
+        tokio::time::timeout_at(deadline.into(), Arc::clone(&lock.lock).lock_owned())
             .await
             .ok()
-            .map(|held| (held, true))
+            .map(|held| {
+                (
+                    Held {
+                        _guard: held,
+                        turn: lock,
+                    },
+                    true,
+                )
+            })
     }
 
     /// Whether another caller on this replica has the turn to place sandbox
@@ -614,7 +809,7 @@ impl<S: Store> Service<S> {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&id)
             .and_then(std::sync::Weak::upgrade)
-            .is_some_and(|lock| lock.try_lock().is_err())
+            .is_some_and(|lock| lock.lock.try_lock().is_err())
     }
 
     /// Whether `host` refused to adopt sandbox `id` as full under owner
@@ -672,25 +867,42 @@ impl<S: Store> Service<S> {
     /// A fleet with no room for it now is waited on like a host that is
     /// full: room comes back as other sandboxes sleep or end, so the wake
     /// keeps trying until its deadline. Returns false when there was no
-    /// room, after noting it in `waited_on`.
+    /// room, after noting it in `waited_on`; or, if a host refused it for
+    /// anything but room, now or (`refusal`) just before, noting that: a
+    /// broken host is no full fleet.
     async fn adopt_or_wait(
         &self,
         row: SandboxRow,
         exclude: HashSet<HostId>,
-        waited_on: &mut String,
+        mut refusal: Option<String>,
+        turn: Option<&Turn>,
+        waited_on: &mut WaitedOn,
         deadline: Instant,
     ) -> Result<bool, Failure> {
         let id = row.id;
         let epoch = row.ownership.epoch;
         let demand = self.placing(&row);
         let reach = row.spec.config.reach.clone();
-        match self.adopt(row, None, exclude).await {
+        if let Some(turn) = turn {
+            turn.asks();
+        }
+        let adopted = self.adopt(row, None, exclude, &mut refusal).await;
+        if let Some(turn) = turn {
+            turn.asked(refusal.is_none() && matches!(adopted, Err(Failure::NoCapacity)));
+        }
+        match adopted {
             Ok(()) => {
+                // Placed, or its row changed: not for room any more, also
+                // if this took the wake past its deadline.
+                waited_on.other("it was just given to a host");
                 self.clear_capacity(id, deadline.into()).await;
                 Ok(true)
             }
             Err(Failure::NoCapacity) => {
-                *waited_on = Failure::NoCapacity.to_string();
+                match refusal {
+                    Some(why) => waited_on.other(format!("a host did not take it: {why}")),
+                    None => waited_on.room("no host has room for it"),
+                }
                 let signal = self
                     .wake_capacity((id, epoch), &demand, &reach, waited_on, deadline, || {
                         self.view.has_room_now(&demand, &reach, &HashSet::new())
@@ -710,12 +922,14 @@ impl<S: Store> Service<S> {
     /// by `on` that refuses a request as too old or under another
     /// registration is asked again, up to [`ASKS_OF_A_NAMED_HOST`] times in
     /// all. Returns once one adopted it, or once the row changed under it,
-    /// for the caller to read again.
+    /// for the caller to read again. What last kept a host from taking it,
+    /// other than room, is left in `refusal`.
     pub(super) async fn adopt(
         &self,
         mut row: SandboxRow,
         on: Option<HostId>,
         mut exclude: HashSet<HostId>,
+        refusal: &mut Option<String>,
     ) -> Result<(), Failure> {
         let demand = self.placing(&row);
         // Where a place is kept for it, unless that host just refused it.
@@ -759,6 +973,7 @@ impl<S: Store> Service<S> {
                 // was asked for there.
                 Write::OwnerLost if on.is_none() => {
                     exclude.insert(target.host);
+                    *refusal = Some("the host picked for it was given up on".into());
                     match self.store.sandbox(row.id).await? {
                         Some(now) => row = now,
                         None => return Ok(()),
@@ -776,6 +991,9 @@ impl<S: Store> Service<S> {
             };
             if adopted.answered.outcome() == Outcome::Done {
                 return Ok(());
+            }
+            if let Some(why) = not_for_room(&adopted.answered) {
+                *refusal = Some(why);
             }
             match (adopted.next, adopted.row) {
                 // The host holds nothing of it: give it on from the row as

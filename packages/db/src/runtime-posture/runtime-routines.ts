@@ -158,11 +158,12 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "prune_sandbox_archive_retirements_v1(bigint, integer)",
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
   "signup_rule_facts_v1(uuid, boolean)",
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
   "list_verifying_rig_changes_v1(uuid, integer)",
-  "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
+  "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
 ] as const;
 
 /**
@@ -240,6 +241,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted, a card alerts no phone.
  * 2148 withholds the allowance balance check; until it is granted, balances
  * are not compared with the ledger and the worker exports none of its gauges.
+ * 2246 withholds the list of organizations automatic top-up has work for;
+ * until it is granted, every organization is checked in turn, as before.
  * 2163 withholds the facts the signup rules read and the record of what they
  * found; until both are granted, the SQL rules decide as before.
  * 2174 withholds the list of agents' unused browsers; until it is granted, the
@@ -247,8 +250,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 2188 withholds the listing of sandbox environment changes being verified;
  * until it is granted, a change whose verification run was lost stays
  * verifying until someone verifies it again (as before).
- * 2246 withholds the list of organizations automatic top-up has work for;
- * until it is granted, every organization is checked in turn, as before.
+ * 2217 withholds the passkey load that returns nothing when nothing changed;
+ * until it is granted, every browser action loads the person's passkeys.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -268,11 +271,12 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_due_event_trigger_tasks_v2(integer)",
   "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
   "signup_rule_facts_v1(uuid, boolean)",
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
   "list_verifying_rig_changes_v1(uuid, integer)",
-  "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
+  "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -497,6 +501,16 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)": [
     "opengeni_private.signup_rule_evaluations",
     "opengeni_private.signup_rule_changes",
+  ],
+  "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)": [
+    "vaults",
+    "vault_items",
+    "vault_item_fields",
+    "vault_field_versions",
+    "vault_passkey_leases",
+    "secret_approval_rules",
+    "connections",
+    "sessions",
   ],
   "maintain_activity_hours_v1()": [
     "opengeni_private.activity_seed",
