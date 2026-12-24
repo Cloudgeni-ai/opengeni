@@ -1,5 +1,5 @@
 import { ApprovalSurface, type PendingApproval } from "@opengeni/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { SecretsUiProvider } from "@opengeni/react/session-ui";
 import {
   OpenGeniApiError,
@@ -198,6 +198,12 @@ const EDIT_REFERENCE_EMAIL = editableEmail("edit-reference", {
 
 // The agent replaced its email while the person was changing the first one.
 const EDIT_FIRST_VERSION = editableEmail("edit-version-1", {
+  to: ["robin@example.net"],
+  subject: "Friday's delivery",
+  body: [{ text: "Hi Robin,\n\nCan you take the delivery at 10 on Friday?\n\nAlex" }],
+});
+/** The first version once more, in the example where another one is approved first. */
+const EDIT_EMAIL_ELSEWHERE = editableEmail("edit-mine", {
   to: ["robin@example.net"],
   subject: "Friday's delivery",
   body: [{ text: "Hi Robin,\n\nCan you take the delivery at 10 on Friday?\n\nAlex" }],
@@ -576,6 +582,41 @@ function ReplacedEmail() {
   );
 }
 
+/** Another version is approved while this one is being changed; sending this one says so. */
+const EDIT_DECIDED_ELSEWHERE = editableEmail("edit-elsewhere", {
+  to: ["robin@example.net"],
+  subject: "Friday's delivery",
+  body: [{ text: "Hi Robin,\n\nCan you take the delivery at 9:30 on Friday?\n\nAlex" }],
+});
+function DecidedElsewhere() {
+  const [waiting, setWaiting] = useState(true);
+  const refused = useRef(false);
+  return (
+    <ApprovalSurface
+      approvals={waiting ? [EDIT_EMAIL_ELSEWHERE.approval] : []}
+      loadReview={async () => {
+        const { editable: _, ...decided } = EDIT_DECIDED_ELSEWHERE.review!;
+        return refused.current
+          ? {
+              ...decided,
+              id: EDIT_EMAIL_ELSEWHERE.approval.id,
+              status: "completed",
+              availableActions: [],
+              edited: true,
+            }
+          : EDIT_EMAIL_ELSEWHERE.review;
+      }}
+      onApprove={async () => setWaiting(false)}
+      onApproveEdited={async () => {
+        refused.current = true;
+        setTimeout(() => setWaiting(false), 300);
+        throw new OpenGeniApiError(409, "This action was already decided");
+      }}
+      onReject={async () => setWaiting(false)}
+    />
+  );
+}
+
 /**
  * A sub-session resuming from the first of its parallel approvals, decided on
  * its card in the parent chat: the card keeps the rest decidable meanwhile.
@@ -824,6 +865,9 @@ export default function ChatApprovalsSection() {
           <StatesGrid title="Change an email before it goes out" columns={2}>
             <StateCell label="Press Edit; exactly your version is sent" align="stretch">
               <DecidingSurface scenes={[EDIT_EMAIL]} />
+            </StateCell>
+            <StateCell label="Changed here, but another version was approved first" align="stretch">
+              <DecidedElsewhere />
             </StateCell>
             <StateCell label="Long, with formatting that a change removes" align="stretch">
               <DecidingSurface scenes={[EDIT_LONG_EMAIL]} />

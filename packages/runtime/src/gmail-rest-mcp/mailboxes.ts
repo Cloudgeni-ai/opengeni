@@ -22,7 +22,9 @@ export function readableMailboxes(line: string): string {
     /"?([^",;:<>]*=\?[^",;<>]*\?=[^",;:<>]*)"?\s*(?=<)/gu,
     (written: string, encoded: string) => {
       // eslint-disable-next-line no-control-regex
-      const name = decodeWords(encoded.trim()).replace(/[\u0000-\u001f\u007f]+/gu, " ").trim();
+      const name = decodeWords(encoded.trim())
+        .replace(/[\u0000-\u001f\u007f]+/gu, " ")
+        .trim();
       if (!name || /[<>]/u.test(name)) return written;
       const before = /^"?\s*/u.exec(written)![0].replace('"', "");
       return `${before}${/[",;:()@[\]\\.]/u.test(name) ? `"${escapeQuoted(name)}"` : name} `;

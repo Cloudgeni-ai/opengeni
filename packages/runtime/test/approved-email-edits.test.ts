@@ -364,7 +364,9 @@ describe("a saved draft the person edited before it is sent", () => {
     expect(sent.to?.[1]?.name).toBe("Åse Berg");
     // Valid UTF-8, with the same header lines as before.
     const head = (bytes: Buffer) =>
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytes.indexOf("\r\n\r\n")));
+      new TextDecoder("utf-8", { fatal: true }).decode(
+        bytes.subarray(0, bytes.indexOf("\r\n\r\n")),
+      );
     const names = (bytes: Buffer) =>
       head(bytes)
         .split(/\r\n(?![ \t])/u)
@@ -376,7 +378,10 @@ describe("a saved draft the person edited before it is sent", () => {
   test("shows names as they read, and keeps an attachment's own type", async () => {
     const encode = (name: string) => `=?UTF-8?B?${Buffer.from(name).toString("base64")}?=`;
     const csv = Buffer.from("navn;by\nÅse;Bodø\n", "latin1");
-    const invitation = Buffer.from("BEGIN:VCALENDAR\r\nSUMMARY:Møte\r\nEND:VCALENDAR\r\n", "latin1");
+    const invitation = Buffer.from(
+      "BEGIN:VCALENDAR\r\nSUMMARY:Møte\r\nEND:VCALENDAR\r\n",
+      "latin1",
+    );
     const part = (type: string, content: Buffer, name: string) => [
       "--b",
       `Content-Type: ${type}`,

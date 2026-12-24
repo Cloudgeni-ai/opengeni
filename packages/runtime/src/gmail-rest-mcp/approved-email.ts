@@ -217,7 +217,8 @@ function attachmentTypeParameters(parser: PostalMime): (attachment: Attachment) 
     const params: Record<string, string> =
       byContent.get(attachment.content) ??
       // An invitation is the one attachment the parser turns into UTF-8.
-      (attachment.method !== undefined || /^(?:text\/calendar|application\/ics)$/iu.test(attachment.mimeType)
+      (attachment.method !== undefined ||
+      /^(?:text\/calendar|application\/ics)$/iu.test(attachment.mimeType)
         ? { charset: "UTF-8", ...(attachment.method ? { method: attachment.method } : {}) }
         : {});
     return Object.entries(params)

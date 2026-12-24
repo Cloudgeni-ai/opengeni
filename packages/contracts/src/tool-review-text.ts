@@ -163,7 +163,8 @@ export function checkToolReviewEdits(
     const recipients: string[] = [];
     for (const value of next) {
       const recipient = emailRecipient(wellFormed(value));
-      if (!recipient || recipient.slice(recipient.lastIndexOf("<") + 1).includes("\ufffd")) return { ok: false, problem: { code: "recipient_invalid", field, value } };
+      if (!recipient || recipient.slice(recipient.lastIndexOf("<") + 1).includes("\ufffd"))
+        return { ok: false, problem: { code: "recipient_invalid", field, value } };
       recipients.push(recipient);
     }
     if (JSON.stringify(recipients) !== JSON.stringify(editable[field])) changed[field] = recipients;
