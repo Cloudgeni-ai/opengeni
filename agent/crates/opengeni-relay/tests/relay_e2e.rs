@@ -1027,7 +1027,7 @@ async fn the_relay_closes_the_socket_of_a_viewer_that_stopped_reading() {
     let closed = async {
         while viewer
             .socket
-            .send(WsMessage::Ping(Vec::new().into()))
+            .send(WsMessage::Ping(Vec::new()))
             .await
             .is_ok()
         {
