@@ -37,13 +37,7 @@ import {
   rotationFromXfrm,
 } from "./geometry";
 import { parseNotes } from "./notes";
-import {
-  isRasterMediaPart,
-  readPartBytes,
-  readSharedXml,
-  readXml,
-  relationshipsFor,
-} from "./package";
+import { isRasterMediaPart, readPartBytes, readXml, relationshipsFor } from "./package";
 import { parseTable } from "./table";
 import { parseTextBody } from "./text";
 import { parseBackground, parseFill, parseLine } from "./theme";
@@ -81,7 +75,8 @@ export function importMastersAndLayouts(
         "ppt/presentation.xml",
       );
     }
-    const masterRoot = readSharedXml(context, relationship.partName);
+    if (masterByPart.has(relationship.partName)) continue;
+    const masterRoot = readXml(context, relationship.partName);
     requireRoot(masterRoot, "sldMaster", PRESENTATION_NAMESPACE, relationship.partName);
     const common = requiredChild(masterRoot, "cSld", relationship.partName);
     const masterRelationships = byRelationshipId(relationshipsFor(context, relationship.partName));

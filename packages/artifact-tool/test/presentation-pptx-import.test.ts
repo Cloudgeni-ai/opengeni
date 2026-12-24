@@ -666,6 +666,20 @@ describe("bounded PPTX import and regeneration", () => {
     expect(unlimited.slides.items[19]!.notes.toString()).toBe("Note 1");
   });
 
+  test("imports a slide master once when the presentation lists it twice", async () => {
+    const deck = Presentation.create();
+    deck.slides.add();
+    const source = await bytesOf(deck);
+    const masters = (await PresentationFile.importPptx(source)).masters.items.length;
+    const repeated = await rewriteZipText(source, "ppt/presentation.xml", (xml) => {
+      const master = /<p:sldMasterId [^>]*>/.exec(xml)![0];
+      return xml.replace(master, master + master);
+    });
+    const imported = await PresentationFile.importPptx(repeated);
+    expect(imported.masters.items).toHaveLength(masters);
+    expect(imported.slides.items).toHaveLength(1);
+  });
+
   test("limits the number of chart series", async () => {
     const deck = Presentation.create();
     deck.slides.add().charts.add("bar", {
