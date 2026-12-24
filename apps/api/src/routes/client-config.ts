@@ -167,43 +167,92 @@ export function registerClientConfigRoute(
         const grant = await requireAccessGrant(c, routeDeps, workspaceId);
         orgAgentsEnabled = orgAgentsEnabledForAccount(deps.settings, grant.accountId);
         await withAccessGrantSessionRlsContext(routeDeps, grant, async () => {
-          // Catalog overlay and picker project the same live metadata, not two
-          // separately loaded copies. Subscription/provider liveness stays fresh.
-          const catalogInputs = await loadWorkspaceModelCatalogInputs(deps.db, {
-            accountId: grant.accountId,
-            workspaceId,
-            providerKinds: [
-              "vercel_gateway",
-              "openrouter",
-              "opper",
-              ...CLAUDE_CONNECTION_KINDS.filter(
-                (kind) => kind !== "claude_subscription" || deps.settings.claudeSubscriptionEnabled,
-              ),
-            ],
-            organizationProviderKinds: [
-              "vercel_gateway",
-              "openrouter",
-              "opper",
-              "openai",
-              "azure_openai",
-              ...CLAUDE_CONNECTION_KINDS,
-            ],
-          });
-          catalogSettings = (
-            await resolveWorkspaceCatalogSettings(deps.db, deps.settings, {
+          const readModels = async () => {
+            // Catalog overlay and picker project the same live metadata, not two
+            // separately loaded copies. Subscription/provider liveness stays fresh.
+            const catalogInputs = await loadWorkspaceModelCatalogInputs(deps.db, {
+              accountId: grant.accountId,
+              workspaceId,
+              providerKinds: [
+                "vercel_gateway",
+                "openrouter",
+                "opper",
+                ...CLAUDE_CONNECTION_KINDS.filter(
+                  (kind) =>
+                    kind !== "claude_subscription" || deps.settings.claudeSubscriptionEnabled,
+                ),
+              ],
+              organizationProviderKinds: [
+                "vercel_gateway",
+                "openrouter",
+                "opper",
+                "openai",
+                "azure_openai",
+                ...CLAUDE_CONNECTION_KINDS,
+              ],
+            });
+            const { settings } = await resolveWorkspaceCatalogSettings(deps.db, deps.settings, {
               accountId: grant.accountId,
               workspaceId,
               catalogInputs,
               deploymentCatalog: resolvedCatalog,
-            })
-          ).settings;
-          selections = await resolveCallerWorkspaceModelSelections(
-            deps.db,
-            catalogSettings,
-            { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
-            { observeAvailability: true, catalogInputs },
-          );
-          const billingOrigin = await billingOriginForAccessGrant(routeDeps, grant);
+            });
+            const [callerSelections, residency] = await Promise.all([
+              resolveCallerWorkspaceModelSelections(
+                deps.db,
+                settings,
+                { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
+                { observeAvailability: true, catalogInputs },
+              ),
+              settingsWithInferenceResidency(deps.db, {
+                accountId: grant.accountId,
+                workspaceId,
+                settings,
+              }),
+            ]);
+            return { settings, callerSelections, residency };
+          };
+          const readWorkspaceSettings = async () => {
+            const workspaceSettings = await getWorkspaceSettings(deps.db, workspaceId);
+            const voicePreferences = WorkspaceVoiceInputSettings.safeParse(
+              workspaceSettings?.voiceInput,
+            ).data;
+            const voiceContext = {
+              accountId: grant.accountId,
+              workspaceId,
+              subjectId: grant.subjectId,
+              preferredProvider: voicePreferences?.preferredProvider,
+              fallbackEnabled: voicePreferences?.fallbackEnabled,
+            };
+            if (hasPermission(grant.permissions, "sessions:create") && transcription) {
+              // `providers` lists every ready provider (the workspace picker);
+              // `available` honours the workspace preference and fallback, so
+              // the composer never offers a mic every request would refuse.
+              if (transcription.availability) {
+                const voice = await transcription.availability(voiceContext);
+                voiceInputProviders = voice.providers;
+                voiceInputModels = voice.models;
+                voiceInputAvailable = voice.providers.length > 0 && voice.available;
+              } else {
+                voiceInputProviders =
+                  (await transcription.availableProviderIds?.(voiceContext)) ?? [];
+                voiceInputModels = (await transcription.availableModels?.(voiceContext)) ?? [];
+                voiceInputAvailable =
+                  voiceInputProviders.length > 0 &&
+                  (await Promise.resolve(transcription.available(voiceContext)).catch(() => false));
+              }
+            }
+            return workspaceSettings;
+          };
+          // The grant is settled above, and none of these reads needs another's result.
+          const [modelReads, billingOrigin, workspaceSettings] = await Promise.all([
+            readModels(),
+            billingOriginForAccessGrant(routeDeps, grant),
+            readWorkspaceSettings(),
+          ]);
+          catalogSettings = modelReads.settings;
+          selections = modelReads.callerSelections;
+          requiredModelGeography = modelReads.residency.requiredModelGeography;
           if (connectedSubscriptionsRefusedForOrigin(deps.settings, billingOrigin)) {
             selections = selections.filter(
               ({ model }) => ownModelFunding(model) !== "subscription",
@@ -212,42 +261,6 @@ export function registerClientConfigRoute(
           if (!hasPermission(grant.permissions, "sessions:create")) {
             modelSelectionForbidden = true;
             selections = [];
-          }
-          requiredModelGeography = (
-            await settingsWithInferenceResidency(deps.db, {
-              accountId: grant.accountId,
-              workspaceId,
-              settings: catalogSettings,
-            })
-          ).requiredModelGeography;
-          const workspaceSettings = await getWorkspaceSettings(deps.db, workspaceId);
-          const voicePreferences = WorkspaceVoiceInputSettings.safeParse(
-            workspaceSettings?.voiceInput,
-          ).data;
-          const voiceContext = {
-            accountId: grant.accountId,
-            workspaceId,
-            subjectId: grant.subjectId,
-            preferredProvider: voicePreferences?.preferredProvider,
-            fallbackEnabled: voicePreferences?.fallbackEnabled,
-          };
-          if (hasPermission(grant.permissions, "sessions:create") && transcription) {
-            // `providers` lists every ready provider (the workspace picker);
-            // `available` honours the workspace preference and fallback, so
-            // the composer never offers a mic every request would refuse.
-            if (transcription.availability) {
-              const voice = await transcription.availability(voiceContext);
-              voiceInputProviders = voice.providers;
-              voiceInputModels = voice.models;
-              voiceInputAvailable = voice.providers.length > 0 && voice.available;
-            } else {
-              voiceInputProviders =
-                (await transcription.availableProviderIds?.(voiceContext)) ?? [];
-              voiceInputModels = (await transcription.availableModels?.(voiceContext)) ?? [];
-              voiceInputAvailable =
-                voiceInputProviders.length > 0 &&
-                (await Promise.resolve(transcription.available(voiceContext)).catch(() => false));
-            }
           }
 
           defaultSelection = await resolveDefaultSessionModelForSelections(deps.db, {
