@@ -8696,19 +8696,13 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(await deliveryState(value.owner.workspaceId, route.id)).toBe("cancelled");
   }, 60_000);
 
-  test("a newer scheduled run replacing a waiting one posts no stop notice and still answers the thread", async () => {
-    if (!available) return;
-    const value = await fixture();
-    const { route, sessionId } = await startStopNoticeTask(
-      value,
-      "D_STOP_NOTICE_REPLACED_RUN",
-      "1760450000.000001",
-    );
+  /** Marks the chat's turn as a scheduled run already settled by a newer occurrence. */
+  const replaceScheduledTurn = async (value: SlackFixture, sessionId: string): Promise<string> => {
     const { accountId, workspaceId } = value.owner;
     const taskId = crypto.randomUUID();
     const runId = crypto.randomUUID();
     // A run already settled by a newer occurrence, written without the admission triggers.
-    const turnId = await shared!.admin.begin(async (tx) => {
+    return await shared!.admin.begin(async (tx) => {
       await tx`set local session_replication_role = replica`;
       await tx`
         insert into scheduled_tasks (id, account_id, workspace_id, name, schedule,
@@ -8725,6 +8719,18 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
         where workspace_id = ${workspaceId} and session_id = ${sessionId} returning id`;
       return turn!.id;
     });
+  };
+
+  test("a newer scheduled run replacing a waiting one posts no stop notice and still answers the thread", async () => {
+    if (!available) return;
+    const value = await fixture();
+    const { route, sessionId } = await startStopNoticeTask(
+      value,
+      "D_STOP_NOTICE_REPLACED_RUN",
+      "1760450000.000001",
+    );
+    const { workspaceId } = value.owner;
+    const turnId = await replaceScheduledTurn(value, sessionId);
     const postsBefore = value.slack.posts.length;
     await appendSessionEvents(client.db, workspaceId, sessionId, [
       {
@@ -8743,6 +8749,74 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     await drainAll(value.deps);
     expect(value.slack.posts.at(-1)!.text).toContain("The queue is empty.");
     expect(await deliveryState(workspaceId, route.id)).toBe("completed");
+  }, 60_000);
+
+  test("an earlier API's close leaves the thread open for a replaced run's newer answer", async () => {
+    if (!available) return;
+    const value = await fixture();
+    const { route, sessionId } = await startStopNoticeTask(
+      value,
+      "D_EARLIER_API_REPLACED_RUN",
+      "1760450000.000002",
+    );
+    const { workspaceId } = value.owner;
+    // How every API from before the replacement existed settles a thread.
+    const close = async (errorCode: string | null = null, state = "cancelled") => {
+      const before = await deliveredSequence(workspaceId, route.id);
+      await shared!.admin`
+        update slack_interactions
+        set terminal_delivery_state = ${state}, delivery_last_error_code = ${errorCode},
+          last_delivered_session_event_sequence = (
+            select max(sequence) from session_events
+            where workspace_id = ${workspaceId} and session_id = ${sessionId})
+        where workspace_id = ${workspaceId} and id = ${route.id}`;
+      const closed = await deliveryState(workspaceId, route.id);
+      const after = await deliveredSequence(workspaceId, route.id);
+      // Back to before the close, for the next case.
+      await shared!.admin`
+        update slack_interactions
+        set terminal_delivery_state = 'open', delivery_last_error_code = null,
+          last_delivered_session_event_sequence = ${before}
+        where workspace_id = ${workspaceId} and id = ${route.id}`;
+      return { closed, advanced: after > before };
+    };
+    const end = async (
+      type: "turn.cancelled" | "turn.failed" | "turn.completed",
+      payload: Record<string, unknown>,
+      turnId?: string,
+    ) => {
+      await appendSessionEvents(client.db, workspaceId, sessionId, [
+        { type, payload, ...(turnId ? { turnId } : {}) },
+      ]);
+    };
+    const settled = async () => {
+      await shared!.admin`
+        update slack_interactions
+        set last_delivered_session_event_sequence = (
+          select max(sequence) from session_events
+          where workspace_id = ${workspaceId} and session_id = ${sessionId})
+        where workspace_id = ${workspaceId} and id = ${route.id}`;
+    };
+    const [turn] = await shared!.admin<{ id: string }[]>`
+      select id from session_turns
+      where workspace_id = ${workspaceId} and session_id = ${sessionId}`;
+    // An ordinary stop closes the thread.
+    await end("turn.cancelled", { reason: "stopped" }, turn!.id);
+    expect(await close()).toEqual({ closed: "cancelled", advanced: true });
+    await settled();
+
+    const turnId = await replaceScheduledTurn(value, sessionId);
+    await end("turn.cancelled", { reason: "stopped" }, turnId);
+    // The cursor still moves on; only a failed delivery closes.
+    expect(await close()).toEqual({ closed: "open", advanced: true });
+    expect((await close("slack_unavailable")).closed).toBe("cancelled");
+    expect((await close(null, "failed")).closed).toBe("failed");
+    // A turn that ended without an answer doesn't settle the task either.
+    await end("turn.completed", { output: " " });
+    expect((await close()).closed).toBe("open");
+    // Any other end in the same pass does.
+    await end("turn.completed", { output: "Done." });
+    expect((await close()).closed).toBe("cancelled");
   }, 60_000);
 
   test("a session link from another deployment is named as such instead of looked up here", async () => {
