@@ -1,6 +1,7 @@
 import {
   type McpConnectionAccountBinding,
   ToolReviewContext,
+  type ToolReviewEditedFields,
   type TurnInitiator,
 } from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
@@ -87,6 +88,8 @@ export type BeginConnectorActionExecutionResult =
       managed: true;
       requestId: string;
       actionFingerprint: string;
+      /** What the person changed before approving: this version runs. */
+      approvedEdits?: ToolReviewEditedFields;
     }
   | {
       allowed: false;
@@ -385,6 +388,10 @@ function connectorActionRequestMatches(
   );
 }
 
+/** The fingerprint of the call the agent wrote, also when a person's version of it was approved. */
+const agentCallFingerprint = (row: typeof schema.connectorActionRequests.$inferSelect) =>
+  row.callFingerprint ?? row.actionFingerprint;
+
 function connectorActionRequestMatchesLogicalCall(
   row: typeof schema.connectorActionRequests.$inferSelect,
   identity: ConnectorActionAttemptIdentity,
@@ -402,7 +409,7 @@ function connectorActionRequestMatchesLogicalCall(
     row.connectionId === invocation.connectionId &&
     row.serverId === invocation.serverId &&
     row.toolName === invocation.toolName &&
-    row.actionFingerprint ===
+    agentCallFingerprint(row) ===
       connectorActionFingerprint({
         workspaceId: identity.workspaceId,
         connectionId: invocation.connectionId,
@@ -1277,6 +1284,7 @@ export async function beginConnectorActionExecution(
           managed: true,
           requestId: row.id,
           actionFingerprint: row.actionFingerprint,
+          ...(row.approvedEdits ? { approvedEdits: row.approvedEdits } : {}),
         } as const;
       }
       if (row.status === "rejected" && row.inputRound > 0 && invocation.deliversDecline) {

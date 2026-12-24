@@ -26,6 +26,7 @@ import {
   workflowIdForSession,
 } from "@opengeni/core";
 import {
+  ApprovalEditsRefusedError,
   HumanInputResponseValidationError,
   SessionApprovalAnswerError,
   SessionRetryConflictError,
@@ -328,7 +329,7 @@ export function registerSessionCommandRoutes(
     }
 
     if (event.type === "user.approvalDecision") {
-      const { mcpCredentialUpdates: _writeOnlyCredentials, ...payload } = event.payload;
+      const { mcpCredentialUpdates: _writeOnlyCredentials, edits, ...payload } = event.payload;
       let accepted;
       try {
         accepted = await acceptSessionApprovalDecision(db, {
@@ -350,6 +351,7 @@ export function registerSessionCommandRoutes(
               workspaceSettings: false,
             })?.changes === "confirm",
           payload,
+          ...(edits ? { edits } : {}),
           mcpCredentialUpdates,
           clientEventId: event.clientEventId ?? null,
         });
@@ -359,6 +361,12 @@ export function registerSessionCommandRoutes(
         }
         if (error instanceof SessionApprovalAnswerError) {
           throw new HTTPException(422, { message: error.message });
+        }
+        if (error instanceof ApprovalEditsRefusedError) {
+          throw new HTTPException(
+            error.code === "not_a_person" ? 403 : error.code === "stale" ? 409 : 422,
+            { message: error.message },
+          );
         }
         const forbidden = approvalForbiddenHttpError(error);
         if (forbidden) throw forbidden;

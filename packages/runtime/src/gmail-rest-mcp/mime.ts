@@ -38,8 +38,21 @@ export function buildDraftMime(args: Record<string, unknown>, reply: GmailMessag
   }
   const bodyEntity = mimeBody(body, htmlBody);
   if (attachments.length === 0) return `${headers.join("\r\n")}\r\n${bodyEntity}`;
+  const mixed = mixedEntity(bodyEntity, attachments);
+  return `${headers.join("\r\n")}\r\n${mixed}`;
+}
+
+export type MimeAttachment = {
+  content: Buffer;
+  filename: string;
+  mimeType: string;
+  inline: boolean;
+  contentId: string | undefined;
+};
+
+/** A message body with its attachments, from its own Content-Type header on. */
+export function mixedEntity(bodyEntity: string, attachments: readonly MimeAttachment[]): string {
   const boundary = `opengeni-mixed-${crypto.randomUUID()}`;
-  headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
   const parts = [`--${boundary}\r\n${bodyEntity}`];
   for (const attachment of attachments) {
     const disposition = attachment.inline ? "inline" : "attachment";
@@ -51,7 +64,7 @@ export function buildDraftMime(args: Record<string, unknown>, reply: GmailMessag
     );
   }
   parts.push(`--${boundary}--`);
-  return `${headers.join("\r\n")}\r\n\r\n${parts.join("\r\n")}`;
+  return `Content-Type: multipart/mixed; boundary="${boundary}"\r\n\r\n${parts.join("\r\n")}`;
 }
 
 const MAX_REPLY_REFERENCES = 100;
@@ -70,7 +83,7 @@ function replyReferences(references: string | undefined, messageId: string): str
   return kept.join("\r\n ");
 }
 
-function mimeBody(plain: string, html: string | undefined): string {
+export function mimeBody(plain: string, html: string | undefined): string {
   if (!html) {
     return `Content-Type: text/plain; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(Buffer.from(plain).toString("base64"))}`;
   }
@@ -92,13 +105,7 @@ function mimeBody(plain: string, html: string | undefined): string {
   ].join("\r\n");
 }
 
-function parseAttachments(value: unknown): Array<{
-  content: Buffer;
-  filename: string;
-  mimeType: string;
-  inline: boolean;
-  contentId: string | undefined;
-}> {
+function parseAttachments(value: unknown): MimeAttachment[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > 100) {
     throw new GmailRestInputError("attachments must be an array with at most 100 items");

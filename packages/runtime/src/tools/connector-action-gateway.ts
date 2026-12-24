@@ -7,6 +7,7 @@ import {
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
 import type { ToolGatewayCallLifecycle } from "@opengeni/tool-gateway";
+import { approvedEmailArguments } from "../gmail-rest-mcp/approved-email";
 import { gmailRestResultOutcome } from "../gmail-rest-mcp/errors";
 import { isOfficialGmailMcpConfig } from "../gmail-rest-mcp/tools";
 import {
@@ -292,6 +293,15 @@ function connectorActionGatewayLifecycle(input: {
             );
           }
           requestId = admission.managed ? admission.requestId : null;
+          if (admission.managed && admission.approvedEdits) {
+            return {
+              approvedArguments: approvedEmailArguments(
+                connectorCall.toolName,
+                call.arguments,
+                admission.approvedEdits,
+              ),
+            };
+          }
         },
         complete: async (settlement) => {
           if (!requestId) return;

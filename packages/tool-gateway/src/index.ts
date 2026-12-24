@@ -135,11 +135,29 @@ export type ToolGatewayCallSettlement =
   | { outcome: "completed"; result: ToolGatewayResultValue }
   | { outcome: "failed"; error: unknown };
 
+/**
+ * A person's own version of an approved call, read from the durable approval
+ * at the side-effect boundary. The call, its digests and its journal keep the
+ * arguments the agent wrote; only the executor receives this version.
+ */
+export type ToolGatewayApprovedArguments = {
+  /** The strings whose references may be looked up, resolved like a call's own arguments. */
+  resolve: Record<string, unknown>;
+  /** The arguments that run. What the person typed is added here, so it is never looked up. */
+  assemble: (resolved: Record<string, unknown>) => Record<string, unknown>;
+};
+
 export type PreparedToolGatewayCallLifecycle = {
   /** Exact durable review created by a trusted policy adapter. */
   waitingForApproval?: { requestId: string; actionFingerprint: string };
-  /** Cross the side-effect boundary immediately before the executor closure. */
-  begin?: () => Promise<void> | void;
+  /**
+   * Cross the side-effect boundary immediately before the executor closure.
+   * Returns the version to run when the person changed the call they approved.
+   */
+  begin?: () =>
+    | Promise<{ approvedArguments: ToolGatewayApprovedArguments } | void>
+    | { approvedArguments: ToolGatewayApprovedArguments }
+    | void;
   /** Settle the side-effect lifecycle after a returned result or thrown failure. */
   complete?: (settlement: ToolGatewayCallSettlement) => Promise<void> | void;
 };
@@ -388,17 +406,25 @@ export class ToolGateway {
             if (lifecycle?.waitingForApproval) throw new ToolGatewayApprovalRequiredError();
             // Resolution failures behave like a refused begin: nothing crossed
             // the side-effect boundary, so no lifecycle settlement is recorded.
-            const executeArguments = this.resolveArguments
-              ? await this.resolveArguments({
-                  call,
-                  entry: definition.entry,
-                  arguments: structuredClone(callArguments),
-                  context,
-                })
-              : callArguments;
-            await measureMcpPhase("lifecycle_begin", () => lifecycle?.begin?.());
+            const resolve = async (args: Record<string, unknown>) =>
+              this.resolveArguments
+                ? await this.resolveArguments({
+                    call,
+                    entry: definition.entry,
+                    arguments: structuredClone(args),
+                    context,
+                  })
+                : args;
+            let executeArguments = await resolve(callArguments);
+            const begun = await measureMcpPhase("lifecycle_begin", () => lifecycle?.begin?.());
             let result: ToolGatewayResultValue;
             try {
+              if (begun) {
+                const { approvedArguments } = begun;
+                executeArguments = approvedArguments.assemble(
+                  await resolve(approvedArguments.resolve),
+                );
+              }
               result = ToolGatewayResult.parse(
                 await definition.execute(executeArguments, {
                   operationId,

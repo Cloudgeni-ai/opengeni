@@ -24,6 +24,12 @@ import {
   requiredStringArray,
 } from "./gmail-rest-mcp/arguments";
 import {
+  type ApprovedEmail,
+  approvedEmailNote,
+  editedDraftMime,
+  takeApprovedEmail,
+} from "./gmail-rest-mcp/approved-email";
+import {
   GMAIL_BINARY_RESPONSE_MAX_BYTES,
   GMAIL_DOWNLOAD_MAX_BYTES,
   GMAIL_MORE_ACCESS_NEEDED,
@@ -384,11 +390,17 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     options?: { signal?: AbortSignal },
   ): Promise<any> {
     const requestContext = { signal: options?.signal, mutationSubmitted: false };
+    // The agent reads what the person changed, also when sending it failed.
+    const personsVersion = () => {
+      const approved = args ? takeApprovedEmail(args) : undefined;
+      return approved ? approvedEmailNote(approved.email) : {};
+    };
     try {
       const input = args ?? {};
       if (options?.signal?.aborted) throw new GmailRestInputError("Gmail operation cancelled");
       const operation = async () => await this.execute(toolName, input, meta, options?.signal);
-      const output = await this.requestContext.run(requestContext, operation);
+      const executed = await this.requestContext.run(requestContext, operation);
+      const output = { ...(executed as Record<string, unknown>), ...personsVersion() };
       return {
         content: [{ type: "text", text: JSON.stringify(output) }],
         structuredContent: output,
@@ -442,6 +454,15 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     meta?: Record<string, unknown> | null,
     signal?: AbortSignal,
   ): Promise<unknown> {
+    const approved = takeApprovedEmail(args);
+    if (approved)
+      return await this.executeWithApprovedEmail(
+        toolName,
+        approved.args,
+        approved.email,
+        meta,
+        signal,
+      );
     switch (toolName) {
       case "list_labels":
         return await this.listLabels(args);
@@ -470,6 +491,29 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       default:
         return await this.executeExtra(toolName, args, meta, signal);
     }
+  }
+
+  private async executeWithApprovedEmail(
+    toolName: string,
+    args: Record<string, unknown>,
+    email: ApprovedEmail,
+    meta?: Record<string, unknown> | null,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    // A draft is sent from its saved bytes, so those are changed instead.
+    if (toolName === "send_draft") return await this.sendDraft(args, email);
+    const { body, ...headers } = email.values;
+    return await this.execute(
+      toolName,
+      {
+        ...args,
+        ...headers,
+        // Formatting written for the old words can't be kept with new ones.
+        ...(body === undefined ? {} : { body, htmlBody: undefined }),
+      },
+      meta,
+      signal,
+    );
   }
 
   private async listLabels(args: Record<string, unknown>): Promise<unknown> {
@@ -744,11 +788,19 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     return { id: sent.id ?? null, threadId: sent.threadId ?? null };
   }
 
-  /** Sends an existing draft exactly as stored; the draft's own content is the review surface. */
-  private async sendDraft(args: Record<string, unknown>): Promise<unknown> {
+  /**
+   * Sends an existing draft exactly as stored; the draft's own content is the
+   * review surface. With `approved`, sends that same draft with the parts the
+   * person changed.
+   */
+  private async sendDraft(
+    args: Record<string, unknown>,
+    approved?: ApprovedEmail,
+  ): Promise<unknown> {
     const draftId = requiredId(args.draftId, "draftId");
-    const raw = await this.readDraftRaw(draftId, "send_draft");
-    assertContentHash(raw, args.expectedContentSha256);
+    const stored = await this.readDraftRaw(draftId, "send_draft");
+    assertContentHash(stored, args.expectedContentSha256);
+    const raw = approved ? await editedDraftMime(stored, approved.values) : stored;
     await this.validateRawSender(raw, "send_draft");
     const sent = await this.request<{ id?: string; threadId?: string }>(
       "send_draft",

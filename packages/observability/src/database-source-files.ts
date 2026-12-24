@@ -55,6 +55,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/connection-token-resolver/resolver.ts",
   "packages/db/src/connection-token-resolver/types.ts",
   "packages/db/src/connections/connections.ts",
+  "packages/db/src/connections/connector-action-edits.ts",
   "packages/db/src/connections/connector-actions.ts",
   "packages/db/src/connections/credentials.ts",
   "packages/db/src/connections/github-repository-selections.ts",

@@ -2,8 +2,11 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { parseVerifiedAttemptToolCatalog } from "@opengeni/codemode";
 import {
   approvalIdentifier,
+  editableReviewEmail,
+  editedReviewEmail,
   McpConnectionAccountBindings,
   ToolActionReview,
+  resolveWorkspaceDecisionCardsEnabled,
   toolReviewContextFromSchema,
   type ToolReviewContext,
   type ToolReviewReasonCode,
@@ -342,6 +345,27 @@ export async function getToolActionAccountOwner(
   return owner ? { subjectId: owner, label: accountOwnerLabelForTurn(owner, record.turn) } : null;
 }
 
+/** What the card describes: the email as the person changed it, once they approved that. */
+function shownReviewContext(
+  request: typeof schema.connectorActionRequests.$inferSelect,
+): ToolReviewContext | undefined {
+  const context = request.reviewContext ?? undefined;
+  return context?.email && request.approvedEdits
+    ? { ...context, email: editedReviewEmail(context.email, request.approvedEdits) }
+    : context;
+}
+
+async function decisionCardsOn(db: Database, scope: ReviewScope): Promise<boolean> {
+  return await withRlsContext(db, scope, async (scoped) => {
+    const [workspace] = await scoped
+      .select({ settings: schema.workspaces.settings })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, scope.workspaceId))
+      .limit(1);
+    return resolveWorkspaceDecisionCardsEnabled(workspace?.settings);
+  });
+}
+
 /** The HTTP/core caller must independently authorize this session. RLS remains active here. */
 export async function getToolActionReview(
   db: Database,
@@ -394,7 +418,7 @@ export async function getToolActionReview(
       (RESUMING_TURN_STATUSES.has(turn.status) &&
         (await decidableWhileResuming(db, scope, turn.id))));
   const args = request.reviewArguments;
-  const context = request.reviewContext ?? undefined;
+  const context = shownReviewContext(request);
   const parsed = decodeReviewArguments(args);
   const accountOwner = personalConnectionOwnerForTurn({
     connectionId: request.connectionId,
@@ -462,6 +486,13 @@ export async function getToolActionReview(
     changes.length > 0 &&
     toolReviewChangedSinceRequested(body, before, waiting ? live?.revision : undefined);
   const reviewFields = toolReviewFields(args, context, request.toolName);
+  // Only a person who may approve it, and only where the workspace has
+  // decision cards; the setting is read only for an email that could be edited.
+  const editableEmail =
+    waiting && !ownerOnly && viewerSubjectId !== undefined && request.inputRound === 0
+      ? editableReviewEmail(request.toolName, args, context)
+      : undefined;
+  const editable = editableEmail && (await decisionCardsOn(db, scope)) ? editableEmail : undefined;
   return ToolActionReview.parse({
     version: 1,
     id: request.approvalId,
@@ -510,6 +541,8 @@ export async function getToolActionReview(
     ...(changedSinceRequested ? { changedSinceRequested: true } : {}),
     ...(changeKind ? { changeKind } : {}),
     detailsAvailable: args !== null,
+    ...(editable ? { editable } : {}),
+    ...(request.approvedEdits ? { edited: true } : {}),
   });
 }
 
@@ -647,7 +680,7 @@ export async function getToolReviewDetailsPage(
   try {
     details = toolReviewDetails(
       record.request.reviewArguments,
-      record.request.reviewContext ?? undefined,
+      shownReviewContext(record.request),
       input.path,
       input.offset,
       25,

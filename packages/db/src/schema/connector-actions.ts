@@ -178,6 +178,13 @@ export const connectorActionRequests = pgTable(
      */
     agentRule: jsonb("agent_rule").$type<import("@opengeni/contracts").ToolReviewAgentRule>(),
     actionFingerprint: text("action_fingerprint").notNull(),
+    // 2263: what a person changed before approving, and the fingerprint of the
+    // agent's own call. Set together; `actionFingerprint` is then the approved
+    // version's, so a release that can't run the edits refuses the action.
+    approvedEdits: jsonb("approved_edits").$type<
+      import("@opengeni/contracts").ToolReviewEditedFields
+    >(),
+    callFingerprint: text("call_fingerprint"),
     reviewArguments: text("review_arguments"),
     reviewContext: jsonb("review_context").$type<import("@opengeni/contracts").ToolReviewContext>(),
     status: text("status")
