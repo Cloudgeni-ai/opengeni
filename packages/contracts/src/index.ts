@@ -384,6 +384,7 @@ export {
   BrowserDownloadSaveRequest,
   BrowserDownloadSaveResponse,
   BrowserDownloadSaveProgress,
+  browserDownloadNotSaveable,
   browserDownloadSaveProgressMessage,
   BrowserDownloadSaveToolProgress,
   BrowserDownloadSaveToolResult,
