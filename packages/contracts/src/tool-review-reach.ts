@@ -7,6 +7,11 @@ import type { ToolActionReview } from "./tool-action-review";
 /** The tool a settings-through-chat action calls; its card asks a plain question. */
 export const APP_ACTION_TOOL_NAME = "admin_action_call";
 
+type ReviewField = ToolActionReview["fields"][number];
+const plain = (part: string) => part.toLowerCase().replace(/[^a-z]/g, "");
+/** "to_recipients" and "toRecipients" are both "torecipients". */
+const fieldName = (field: ReviewField) => plain(field.key ?? field.path.split("/").pop() ?? "");
+
 const PERSON_SUFFIX = "(e?mails?|address(es)?|e?mailaddress(es)?|recipients?|list|ids?|userids?)?";
 /** A field naming who gets the action, whatever a tool calls it: "to", "toRecipients", "attendees". */
 const MAIN_PEOPLE_FIELD = new RegExp(
@@ -77,19 +82,35 @@ const POSTS_TO_CHAT = /(^| )(chats|channels)( .*)? create(messages|replies)$/;
 /** Somebody a tool's name can say it writes to or calls. */
 const SOMEBODY =
   "(all|attendee|candidate|channel|client|colleague|contact|customer|employee|everybody|everyone|group|guest|lead|manager|me|member|number|owner|participant|patient|people|person|recipient|staff|subscriber|supplier|team|teammate|tenant|them|user|vendor)s?";
-/** "notify user", "schedule message", "make call to customer", "email invoice": reaches someone without the word "send". */
+const NAMING = "(a|an|the|all|new|my|our|your|team|project|sales|phone)";
+/** "notify user", "schedule message", "make call to customer", "remind user": reaches someone without the word "send". */
 const REACHES_OUT = new RegExp(
   [
     "notify",
     "schedule( .*)? (e?mail|message|text|sms|dm|whatsapp|notification|reminder|call)s?",
     "(make|place|start|create|initiate)( (a|an|new|phone|voice|video|audio|outbound|outgoing))* calls?(?= (to|with) |$)",
-    // "buy phone number": a number is only somebody once it is called or texted.
-    `(e?mail|text|message|sms|dm|whatsapp|call|phone(?! numbers?( |$))|dial|remind|ping|alert)( (a|an|the|all|new|my|our|your|team|project|sales|phone))* ${SOMEBODY}`,
+    `(dial|remind|ping)( ${NAMING})* ${SOMEBODY}`,
+  ]
+    .map((part) => `(^| )${part}(?= |$)`)
+    .join("|"),
+);
+/**
+ * "text customer", "email invoice": the same, by a word that is a thing as
+ * often as a verb. First in the name it is the verb. After a word that may be
+ * a service or a verb ("twilio text customer", "pause text channel"), the
+ * call's fields tell. A "phone number" is only somebody once it is called.
+ */
+const MAY_REACH_OUT = new RegExp(
+  [
+    `(e?mail|text|message|sms|dm|whatsapp|call|alert|phone(?! numbers?( |$)))( ${NAMING})* ${SOMEBODY}`,
     "e?mail( (a|an|the|my|our))* (contract|document|estimate|invoice|offer|quote|receipt|statement)s?",
   ]
     .map((part) => `(^| )${part}(?= |$)`)
     .join("|"),
 );
+/** A recipient, a number to call or a message's text: the call reaches someone. */
+const REACHING_FIELD =
+  /^((to)?phone(number)?s?|tonumbers?|(e?mail|message|text|sms)?(message|text|body|content|html|markdown))$/;
 /** Before it, another verb: "cancel schedule message", "get call participants", "rename text channel". */
 const OTHER_VERB =
   /(^| )(un)?(add|archive|assign|block|buy|cancel|check|close|configure|copy|count|create|deactivate|delete|describe|disable|download|edit|enable|export|fetch|find|generate|get|hide|import|join|label|leave|link|list|lock|log|lookup|mark|merge|modify|move|mute|open|order|parse|patch|pin|port|provision|purchase|read|register|release|remove|rename|restore|save|search|select|set|sort|star|stop|store|subscribe|sync|tag|track|undo|update|upload|upsert|validate|verify|view)( |$)/;
@@ -98,14 +119,19 @@ const ABOUT_RECORDS =
   /(^| )(cleanup|config(uration)?|count|create|delete|export|fields?|get|history|ids?|import|list|logs?|polic(y|ies)|preferences?|read|rules?|search|settings?|sync|templates?|update)$/;
 
 /** Each part of "find and email customer" is read on its own. */
-function reachesOut(phrase: string): boolean {
-  return phrase.split(/ (?:and|or|then) /).some((part) => {
-    const found = REACHES_OUT.exec(part);
-    return (
-      found !== null &&
+function reachesOut(phrase: string, namesSomeone: boolean): boolean {
+  const verbIn = (part: string, pattern: RegExp) => {
+    const found = pattern.exec(part);
+    return found !== null &&
       !OTHER_VERB.test(part.slice(0, found.index)) &&
       !ABOUT_RECORDS.test(part.slice(found.index + found[0].length))
-    );
+      ? found
+      : null;
+  };
+  return phrase.split(/ (?:and|or|then) /).some((part) => {
+    if (verbIn(part, REACHES_OUT)) return true;
+    const found = verbIn(part, MAY_REACH_OUT);
+    return found !== null && (found.index === 0 || namesSomeone);
   });
 }
 
@@ -176,7 +202,17 @@ const BODY_NAMES_PEOPLE =
  */
 function actionReach(review: ToolActionReview): ToolReach | null {
   const name = review.toolName ?? "";
-  if (!GENERIC_CHANGE.test(name)) return toolReach(name);
+  if (!GENERIC_CHANGE.test(name)) {
+    // A field the review leaves out may be the one that says it.
+    const namesSomeone =
+      review.moreFields > 0 ||
+      review.fields.some((entry) =>
+        [MAIN_PEOPLE_FIELD, EMAIL_FIELD, REACHING_FIELD].some((field) =>
+          field.test(fieldName(entry)),
+        ),
+      );
+    return toolReach(name, { namesSomeone });
+  }
   const field = (path: string) => review.fields.find((entry) => entry.path === path);
   const path = field("/path");
   const method = field("/method")?.preview.trim().toLowerCase();
@@ -195,7 +231,7 @@ function actionReach(review: ToolActionReview): ToolReach | null {
   const verb = method === "post" ? "create" : method === "delete" ? "delete" : "update";
   // DELETE /me/events/1 ends in an ID; its collection comes before it.
   const last = segments.at(method === "post" ? -1 : -2) ?? "";
-  return toolReach([...segments, `${verb}${last}`].join("_"), true);
+  return toolReach([...segments, `${verb}${last}`].join("_"), { generic: true });
 }
 
 type ToolReach = {
@@ -214,8 +250,11 @@ type ToolReach = {
   repliesToAll: boolean;
 };
 
-/** Whether a tool sends something to someone or invites them, read from its own name. */
-function toolReach(toolName: string, generic = false): ToolReach {
+/** Whether a tool sends something to someone or invites them, read from its own name; its fields settle a name that reads both ways. */
+function toolReach(
+  toolName: string,
+  { namesSomeone = false, generic = false }: { namesSomeone?: boolean; generic?: boolean } = {},
+): ToolReach {
   const words = toolName
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
@@ -238,7 +277,7 @@ function toolReach(toolName: string, generic = false): ToolReach {
       has(/^send(mail|activitynotification)$/) ||
       POSTS_TO_CHAT.test(phrase) ||
       // A generic path has IDs in it; its operation's own verb is read above.
-      (!generic && reachesOut(phrase)) ||
+      (!generic && reachesOut(phrase, namesSomeone)) ||
       (answers && message && has(/^forward$/)) ||
       (has(/^(message|sms|dm|notification)s?$/) &&
         has(MESSAGE_VERB) &&
@@ -269,7 +308,6 @@ export type ToolReviewReachFact = {
   people: boolean;
 };
 
-type ReviewField = ToolActionReview["fields"][number];
 const ADDRESS = /^([^@]*<[^\s@<>]+@[^\s@<>]+>|[^\s@]+@[^\s@]+\.[^\s@]+)$/;
 /** Exactly one person: a name with a comma in it is quoted. */
 const ONE_ADDRESS =
@@ -311,9 +349,7 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
   const isUnread = (field: ReviewField) => field.path.startsWith("/$unread/");
   const unread = review.fields.filter(isUnread).map((field) => field.label);
   const fields = review.fields.filter((field) => !isUnread(field));
-  const plain = (part: string) => part.toLowerCase().replace(/[^a-z]/g, "");
-  const name = (field: { path: string; key?: string | undefined }) =>
-    plain(field.key ?? field.path.split("/").pop() ?? "");
+  const name = fieldName;
   const within = (field: ReviewField, pattern: RegExp) =>
     field.path
       .split("/")

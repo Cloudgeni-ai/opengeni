@@ -339,7 +339,6 @@ test("a tool that writes to or calls someone without saying send is held back; l
     "make_phone_call",
     "call_customer",
     "text_customer",
-    "twilio_text_customer",
     "email_customer",
     "email_all_users",
     "message_user",
@@ -390,6 +389,26 @@ test("a tool that writes to or calls someone without saying send is held back; l
   const unseen = (toolName: string) => approvableUnseen(saved(toolName, { ref: "1" }));
   expect(held.filter(unseen)).toEqual([]);
   expect(free.filter((toolName) => !unseen(toolName))).toEqual([]);
+});
+
+test("the fields decide when a name can be read both ways", () => {
+  // "text" may be the verb or the kind of channel, and "twilio" a service or "pause" a verb.
+  for (const toolName of ["twilio_text_customer", "pause_text_channel", "acme_email_contact"]) {
+    const unseen = (args: object) => approvableUnseen(saved(toolName, args));
+    expect([toolName, unseen({ ref: "1" })]).toEqual([toolName, true]);
+    for (const args of [
+      { ref: "1", recipient_id: "u1" },
+      { ref: "1", phone_number: "+4712345678" },
+      { ref: "1", message: "On our way" },
+    ])
+      expect([toolName, args, unseen(args)]).toEqual([toolName, args, false]);
+    // A field the review leaves out may be the one that says it.
+    const cut = { ...saved(toolName, { ref: "1" }), moreFields: 1 };
+    expect([toolName, approvableUnseen(cut)]).toEqual([toolName, false]);
+  }
+  // Another verb settles it, whatever the fields are.
+  for (const toolName of ["buy_phone_number", "rename_text_channel"])
+    expect(toolReviewReach(saved(toolName, { phone_number: "+4712345678" })).complete).toBe(true);
 });
 
 test("a row says who such a tool reaches, and doesn't offer Approve when it can't", () => {
