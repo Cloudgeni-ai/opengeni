@@ -694,6 +694,10 @@ export const retainedScreenshotArtifacts = pgTable(
       table.createdAt,
       table.artifactId,
     ),
+    // Followed when a chat is deleted (2191-2201).
+    attemptLink: index("retained_screenshot_artifacts_attempt_fk_idx")
+      .on(table.attemptId)
+      .where(sql`${table.attemptId} is not null`),
     readyExpiry: index("retained_screenshot_artifacts_ready_expiry_idx")
       .on(table.retentionExpiresAt, table.artifactId)
       .where(sql`${table.status} = 'ready'`),

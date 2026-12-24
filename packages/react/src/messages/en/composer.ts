@@ -51,6 +51,7 @@ export const composerMessages = {
   "composerMessages.confirmStop": "Confirm stop",
   "composerMessages.downloadName": "Download {name}",
   "composerMessages.dropFilesToAttach": "Drop files to attach",
+  "composerMessages.emptyFile": "File is empty",
   "composerMessages.fileSlice": "File {slice}",
   "composerMessages.hidePauseDetails": "Hide pause details",
   "composerMessages.keepMine": "Keep mine",

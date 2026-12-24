@@ -556,6 +556,7 @@ export const nativeMessages = {
   "native.timeline.sessionActions.renameChat": "Rename chat",
   "native.timeline.sessionList.archived": "Archived",
   "native.timeline.sessionList.cancel": "Cancel",
+  "native.timeline.sessionList.createdBy": "Created by {name}",
   "native.timeline.sessionList.inParent": "in {parent}",
   "native.timeline.sessionList.runs_one": "{count} run",
   "native.timeline.sessionList.runs_other": "{count} runs",

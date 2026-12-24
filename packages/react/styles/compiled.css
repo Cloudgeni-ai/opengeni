@@ -5796,12 +5796,12 @@
     }
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
-:where(.og-root).shadow-\[inset_0_0_0_1px_var\(--og-color-fg\)\],:where(.og-root) .shadow-\[inset_0_0_0_1px_var\(--og-color-fg\)\] {
-    --tw-shadow: inset 0 0 0 1px var(--tw-shadow-color, var(--og-color-fg));
-    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
-  }
 :where(.og-root).shadow-\[inset_0_0_0_1px_var\(--og-color-accent\)\],:where(.og-root) .shadow-\[inset_0_0_0_1px_var\(--og-color-accent\)\] {
     --tw-shadow: inset 0 0 0 1px var(--tw-shadow-color, var(--og-color-accent));
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+:where(.og-root).shadow-\[inset_0_0_0_1px_var\(--og-color-fg\)\],:where(.og-root) .shadow-\[inset_0_0_0_1px_var\(--og-color-fg\)\] {
+    --tw-shadow: inset 0 0 0 1px var(--tw-shadow-color, var(--og-color-fg));
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
 :where(.og-root).shadow-\[inset_0_1px_0_color-mix\(in_oklch\,var\(--og-color-fg\)_7\%\,transparent\)\,0_0_0_1px_color-mix\(in_oklch\,var\(--og-color-fg\)_5\%\,transparent\)\],:where(.og-root) .shadow-\[inset_0_1px_0_color-mix\(in_oklch\,var\(--og-color-fg\)_7\%\,transparent\)\,0_0_0_1px_color-mix\(in_oklch\,var\(--og-color-fg\)_5\%\,transparent\)\] {

@@ -373,6 +373,11 @@ export async function invokeGraphqlOperation(
   const payload = await readIntegrationResponse(
     response,
     options.maxResponseBytes ?? DEFAULT_INTEGRATION_RESPONSE_BYTES,
+    {
+      mutates: binding.kind === "mutation",
+      ...(options.timeoutMs !== undefined ? { idleTimeoutMs: options.timeoutMs } : {}),
+      signal,
+    },
   );
   if (response.status === 401 || response.status === 403) {
     throw new IntegrationInvocationError(

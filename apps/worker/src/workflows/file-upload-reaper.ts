@@ -16,6 +16,7 @@ const reaperActivity = proxyActivities<
     | "reconcileRecentModelCallFacts"
     | "recordRecentTurnTimingProfiles"
     | "sweepUnusedNangoConnections"
+    | "settleEndedRigVerifications"
   >
 >(WORKFLOW_ACTIVITY_OPTIONS.fileUploadSweep);
 
@@ -45,6 +46,10 @@ export async function fileUploadReaperWorkflow(): Promise<void> {
   // Nothing stays billed in Nango that no Opengeni connection stands for.
   if (patched("nango-connection-sweep-v1")) {
     await sweeps.run(() => reaperActivity.sweepUnusedNangoConnections());
+  }
+  // A verification whose run was lost becomes `failed`, so it can run again.
+  if (patched("rig-verification-settle-v1")) {
+    await sweeps.run(() => reaperActivity.settleEndedRigVerifications());
   }
   sweeps.finish();
 }
