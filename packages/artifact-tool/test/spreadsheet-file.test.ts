@@ -143,6 +143,12 @@ describe("XLSX codec", () => {
         ]);
         expect(sheet.tables.items.map((table) => table.name)).toEqual(["T1"]);
         expect(sheet.images.items).toHaveLength(1);
+
+        const again = await SpreadsheetFile.importXlsx(await SpreadsheetFile.exportXlsx(imported));
+        const sheetAgain = again.worksheets.getItem("S");
+        expect(sheetAgain.getRange("A1:B2").values).toEqual(sheet.getRange("A1:B2").values);
+        expect(sheetAgain.tables.items.map((table) => table.name)).toEqual(["T1"]);
+        expect(sheetAgain.images.items).toHaveLength(1);
       }
       for (const hostile of [
         `/../xl/${path}`,
