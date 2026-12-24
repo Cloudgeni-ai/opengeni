@@ -194,6 +194,8 @@ export type VaultRow = {
   providerCacheEpoch?: string;
   availability: { allowedWorkspaceIds: string[] | null; allowPersonalWorkspaces: boolean } | null;
   isDefault: boolean;
+  /** The connected vault its owner chose for the secrets their agents save. */
+  takesNewSecrets: boolean;
   itemCount: number;
   /** A user vault owned by the caller's membership. */
   ownedByCaller: boolean;
@@ -473,6 +475,7 @@ export async function updateVault(
     name?: string;
     description?: string | null;
     availability?: { allowedWorkspaceIds: string[] | null; allowPersonalWorkspaces: boolean };
+    takesNewSecrets?: boolean;
     allowOrganization?: boolean;
   },
 ): Promise<VaultRow> {
@@ -499,13 +502,24 @@ export async function deleteVault(
   });
 }
 
+export type DefaultVaultRow = VaultRow & {
+  /** "user" only: the connected vault the person chose for new secrets, if any. */
+  newSecretsVault?: {
+    id: string;
+    name: string;
+    /** Whether its owner made it available in this workspace. */
+    availableHere: boolean;
+    reachable: boolean;
+  } | null;
+};
+
 export async function ensureDefaultVault(
   db: Database,
   context: VaultDbContext,
   input: { workspaceId: string; ownerKind: "user" | "workspace" },
-): Promise<VaultRow> {
+): Promise<DefaultVaultRow> {
   return await inVaultContext(db, context, (scoped, principal) =>
-    one<VaultRow>(
+    one<DefaultVaultRow>(
       scoped,
       sql`select ensure_default_vault(${input.workspaceId}::uuid, ${input.ownerKind},
         ${principal}::jsonb) as value`,
