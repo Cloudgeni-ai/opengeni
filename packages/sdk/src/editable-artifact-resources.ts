@@ -25,7 +25,8 @@ export type EditableArtifactResource = Readonly<{
   exportFormats?: EditableArtifactMaterializationFormat[];
   /**
    * Kinds of content the Office file held that this copy does not, such as
-   * `charts` or `comments`. The list covers known kinds and may be incomplete,
+   * `charts` or `comments`. `hidden_state` means that hidden rows, columns or
+   * sheets are now visible. The list covers known kinds and may be incomplete,
    * so its absence does not mean that nothing was left out. Newer servers can
    * name kinds this version does not know.
    */

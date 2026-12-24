@@ -56,6 +56,13 @@ describe("editable artifact MCP surface", () => {
         text: "Left out on import: frozen panes, charts. The source file still has them.",
       },
     ]);
+    const told = async (...kinds: string[]) =>
+      ((await importWith(kinds)).content as { text: string }[])[1]!.text;
+    // Hidden content is imported, so it must not be reported as left out.
+    expect(await told("hidden_state")).toBe("Hidden rows, columns and sheets are now visible.");
+    expect(await told("charts", "hidden_state")).toBe(
+      "Left out on import: charts. The source file still has them. Hidden rows, columns and sheets are now visible.",
+    );
   });
 
   test("tells the agent what in an Office file was refused", async () => {

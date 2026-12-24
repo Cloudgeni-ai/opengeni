@@ -242,9 +242,15 @@ for (const [artifactExport, downloads] of [
 for (const [codes, line] of [
   [
     ["comments", "charts", "merged_cells"],
-    "Left out on import: comments, charts, and merged cells",
+    "Left out on import: comments, charts, and merged cells.",
   ],
-  [["charts", "from_a_newer_server"], "Left out on import: charts"],
+  [["charts", "from_a_newer_server"], "Left out on import: charts."],
+  // Hidden content is imported, so it must not be reported as left out.
+  [["hidden_state"], "Hidden rows, columns and sheets are now visible."],
+  [
+    ["charts", "hidden_state"],
+    "Left out on import: charts. Hidden rows, columns and sheets are now visible.",
+  ],
   [["from_a_newer_server"], null],
   [undefined, null],
 ] as const) {

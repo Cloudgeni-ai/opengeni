@@ -1,7 +1,8 @@
 /** Files, documents, diffs, apps and the panels that show them. */
 export const artifactsMessages = {
-  "artifacts.importLeftOut.line": "Left out on import: {kinds}",
-  "artifacts.importLeftOut.tables": "tables",
+  "artifacts.importLeftOut.line": "Left out on import: {kinds}.",
+  "artifacts.importLeftOut.nowVisible": "Hidden rows, columns and sheets are now visible.",
+  "artifacts.importLeftOut.tableFeatures": "table features",
   "artifacts.importLeftOut.comments": "comments",
   "artifacts.importLeftOut.charts": "charts",
   "artifacts.importLeftOut.pictures": "pictures",
@@ -15,8 +16,7 @@ export const artifactsMessages = {
   "artifacts.importLeftOut.pageSetup": "page setup",
   "artifacts.importLeftOut.namedRanges": "named ranges",
   "artifacts.importLeftOut.groups": "row and column groups",
-  "artifacts.importLeftOut.links": "links",
-  "artifacts.importLeftOut.hiddenItems": "hidden rows, columns and sheets",
+  "artifacts.importLeftOut.clickableLinks": "clickable links",
   "artifacts.importLeftOut.formulas": "filled-down formulas",
   "artifacts.importLeftOut.typography": "kerning and ligatures",
   "artifacts.importLeftOut.language": "proofing language",

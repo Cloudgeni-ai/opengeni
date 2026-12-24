@@ -1,6 +1,9 @@
-/** Known kinds of content an Office file can hold that its editable copy does not. */
+/**
+ * Known kinds of content an Office file can hold that its editable copy does not.
+ * `hidden_state` means that hidden rows, columns or sheets were kept but are now visible.
+ */
 export const OFFICE_LEFT_OUT_CONTENT = [
-  "tables",
+  "table_features",
   "comments",
   "charts",
   "pictures",
@@ -14,8 +17,8 @@ export const OFFICE_LEFT_OUT_CONTENT = [
   "page_setup",
   "named_ranges",
   "groups",
-  "links",
-  "hidden_items",
+  "clickable_links",
+  "hidden_state",
   "formulas",
   "typography",
   "language",

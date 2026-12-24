@@ -437,7 +437,7 @@ describe("XLSX codec", () => {
     const cases: ReadonlyArray<readonly [string, (sheet: Sheet, book: ExcelJS.Workbook) => void]> =
       [
         [
-          "tables",
+          "table_features",
           (sheet) =>
             sheet.addTable({ name: "T", ref: "E1", columns: [{ name: "Head" }], rows: [[1]] }),
         ],
@@ -473,10 +473,10 @@ describe("XLSX codec", () => {
               formulae: ['"Yes,No"'],
             }),
         ],
-        ["hidden_items", (sheet) => (sheet.getRow(1).hidden = true)],
-        ["hidden_items", (sheet) => (sheet.getColumn(2).hidden = true)],
+        ["hidden_state", (sheet) => (sheet.getRow(1).hidden = true)],
+        ["hidden_state", (sheet) => (sheet.getColumn(2).hidden = true)],
         [
-          "hidden_items",
+          "hidden_state",
           (_sheet, workbook) => workbook.addWorksheet("Hidden", { state: "hidden" }).id,
         ],
         ["formulas", (sheet) => sheet.fillFormula("D1:D3", "B1*2", [4, 0, 0])],

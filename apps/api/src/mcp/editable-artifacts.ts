@@ -250,14 +250,24 @@ export function registerEditableArtifactAgentTools(
       });
       const result = jsonResult(artifact);
       if (!importLeftOut) return result;
-      const kinds = importLeftOut.map((kind) => kind.replaceAll("_", " ")).join(", ");
+      const lost = importLeftOut.filter((kind) => kind !== "hidden_state");
+      const kinds = lost.map((kind) => kind.replaceAll("_", " ")).join(", ");
+      const sentences = [
+        ...(lost.length > 0
+          ? [`Left out on import: ${kinds}. The source file still has them.`]
+          : []),
+        // Not lost but uncovered: the hidden content itself was imported.
+        ...(lost.length < importLeftOut.length
+          ? ["Hidden rows, columns and sheets are now visible."]
+          : []),
+      ];
       return {
         ...result,
         content: [
           ...result.content,
           {
             type: "text" as const,
-            text: `Left out on import: ${kinds}. The source file still has them.`,
+            text: sentences.join(" "),
           },
         ],
       };

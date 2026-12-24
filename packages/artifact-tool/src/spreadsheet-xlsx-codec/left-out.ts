@@ -22,7 +22,7 @@ const LEFT_OUT_FEATURES: Readonly<Record<string, OfficeLeftOutContent>> = {
   "worksheet-colBreaks": "page_setup",
   "worksheet-pageSetup": "page_setup",
   "worksheet-printOptions": "page_setup",
-  "worksheet-hyperlink": "links",
+  "worksheet-hyperlink": "clickable_links",
 };
 
 /** The known kinds of content of a workbook that its stored editable copy does not hold. */
@@ -65,21 +65,21 @@ export function leftOutOfWorkbook(
     };
     const sparse = sheet as unknown as SparseExcelSheet;
     const view = (sheet.views as ExcelJS.Worksheet["views"] | null)?.[0];
-    note("tables", sheet.getTables().length > 0);
+    note("table_features", sheet.getTables().length > 0);
     note("pictures", sheet.getImages().length > 0);
     note("merged_cells", Object.keys(sparse._merges).length > 0);
     note("frozen_panes", view?.state === "frozen" || view?.state === "split");
     note("input_rules", Object.keys(dataValidations?.model ?? {}).length > 0);
     note("formatting", (conditionalFormattings ?? []).length > 0);
     note("formatting", view?.showGridLines === false || Boolean(sheet.properties?.tabColor));
-    note("hidden_items", sheet.state !== "visible");
+    note("hidden_state", sheet.state !== "visible");
     for (const column of sheet.columns ?? []) {
-      note("hidden_items", Boolean(column.hidden));
+      note("hidden_state", Boolean(column.hidden));
       note("groups", Boolean(column.outlineLevel));
       noteStyle(column.style);
     }
     for (const row of presentEntries(sparse._rows)) {
-      note("hidden_items", row.hidden);
+      note("hidden_state", row.hidden);
       note("groups", Boolean(row.outlineLevel));
       noteStyle(row.style);
       for (const cell of presentEntries(row._cells)) {
