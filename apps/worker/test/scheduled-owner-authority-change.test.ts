@@ -12,6 +12,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
+import { resumeScheduledTaskAsAdmin } from "@opengeni/core";
 import { reviewScheduledTaskBlockerInventory } from "../../api/src/scheduled-task-blockers";
 import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
@@ -182,4 +183,48 @@ describe("an automation whose owner's membership is edited after it was saved", 
     });
     expect(blocker?.message).toContain("The access it was saved with has changed");
   }, 180_000);
+
+  test.each(["offboarded", "suspended"] as const)(
+    "never runs for an owner who was %s, even after an admin turns it on again",
+    async (left) => {
+      if (!available) return;
+      const automation = await ownedAutomation();
+      expect((await fire(automation)).action).toBe("start");
+      await updateOrganizationMember(client.db, {
+        organizationId: automation.accountId,
+        actorSubjectId: automation.administratorSubjectId,
+        operationId: crypto.randomUUID(),
+        membershipId: automation.membershipId,
+        transition: {
+          kind: left === "offboarded" ? "offboard" : "suspend",
+          expectedAuthorizationRevision: await membershipRevision(automation),
+          operationId: crypto.randomUUID(),
+        } as never,
+      });
+      const saved = await getScheduledTask(client.db, automation.workspaceId, automation.taskId);
+      expect(saved?.status).toBe("paused");
+      const resumed = await resumeScheduledTaskAsAdmin(
+        client.db,
+        {
+          accountId: automation.accountId,
+          workspaceId: automation.workspaceId,
+          subjectId: automation.administratorSubjectId,
+          permissions: ["workspace:admin"],
+          principalKind: "human_session",
+        },
+        saved!,
+        testSettings({ databaseUrl: shared!.appUrl, sandboxBackend: "none" }),
+      );
+      expect(resumed.status).toBe("active");
+      expect((await fire(automation)).action).toBe("blocked");
+      // Only the run from before they left has a chat.
+      const runs = await listScheduledTaskRuns(
+        client.db,
+        automation.workspaceId,
+        automation.taskId,
+      );
+      expect(runs.filter((run) => run.sessionId !== null)).toHaveLength(1);
+    },
+    180_000,
+  );
 });

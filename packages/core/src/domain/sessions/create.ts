@@ -129,6 +129,7 @@ import {
 } from "../personal-workspace-connectors";
 import {
   normalizeResources,
+  personalGitHubRepositoryResources,
   validateFileResources,
   validateGitHubRepositorySelection,
   validateToolRefs,
@@ -1341,6 +1342,15 @@ async function createSessionForRequestInFileScope(
       // An account picked from a list loaded earlier may have stopped
       // working since: start without it instead of refusing the message.
       unusableSelections: "omit",
+      // A child that only inherits its parent's repositories starts as the
+      // parent's own turn runs: without Git for those it can't use.
+      unusablePersonalRepositories:
+        parentSession &&
+        !hasOwnProperty(rawPayload, "resources") &&
+        personalGitHubRepositoryResources(resources).length ===
+          personalGitHubRepositoryResources(submittedResources).length
+          ? "omit"
+          : "reject",
     }),
   );
   const connectionAccountIntent = withLapsedConnectorPicks(

@@ -421,6 +421,10 @@ const routeLabelPatterns: Array<{
     label: "/v1/workspaces/:workspaceId/sessions/:id/stream-capabilities",
   },
   {
+    pattern: /^\/v1\/workspaces\/[^/]+\/sessions\/[^/]+\/viewers\/[^/]+\/renew-streams$/,
+    label: "/v1/workspaces/:workspaceId/sessions/:id/viewers/:viewerId/renew-streams",
+  },
+  {
     pattern: /^\/v1\/workspaces\/[^/]+\/sessions\/[^/]+\/viewers\/[^/]+\/heartbeat$/,
     label: "/v1/workspaces/:workspaceId/sessions/:id/viewers/:viewerId/heartbeat",
   },

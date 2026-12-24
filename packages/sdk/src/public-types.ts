@@ -806,6 +806,8 @@ export type {
   StreamRevokedPayload,
   AttachViewerRequest,
   AttachViewerResponse,
+  RenewViewerStreamsRequest,
+  RenewViewerStreamsResponse,
   ViewerHolder,
   AcknowledgeStreamRequest,
   AcknowledgeStreamResponse,

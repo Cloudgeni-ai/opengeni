@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { inspect } from "node:util";
 import postgres from "postgres";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -78,6 +79,94 @@ realTest("the database no longer grants CONNECT to PUBLIC", async () => {
     ) as public_connect
   `;
   expect(row!.public_connect).toBe(false);
+});
+
+realTest("a refused role change does not print the role's password", async () => {
+  const limitedAdmin = "provision_limited_admin";
+  // A database without Opengeni, so the role change is the first thing refused.
+  const target = new URL(roleUrl(limitedAdmin, "limited"));
+  target.pathname = "/postgres";
+  await fixture!.admin.unsafe(`CREATE ROLE ${limitedAdmin} LOGIN CREATEROLE PASSWORD 'limited'`);
+  try {
+    const error = await provisionRoles(target.toString(), {
+      targetSchema: schema,
+      rlsStrategy: "force",
+      appRole,
+      appPassword: "never-print-this-password",
+      temporalPassword: "",
+    }).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    expect(error).toMatchObject({ message: "permission denied to alter role", code: "42501" });
+    expect(inspect(error, { depth: 9, showHidden: true })).not.toContain("never-print-this");
+  } finally {
+    await fixture!.admin.unsafe(`DROP ROLE ${limitedAdmin}`);
+  }
+});
+
+realTest("a connection lost during a role change does not keep the password", async () => {
+  const connection = await fixture!.admin.reserve();
+  let failure: Promise<unknown>;
+  try {
+    // Holding the role's row keeps the role change running until it is ended.
+    await connection`begin`;
+    await connection`select 1 from pg_authid where rolname = ${appRole} for update`;
+    failure = provisionRoles(fixture!.adminUrl, {
+      targetSchema: schema,
+      rlsStrategy: "force",
+      appRole,
+      appPassword: "never-print-this-password",
+      temporalPassword: "",
+    }).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    for (let ended = false; !ended; await Bun.sleep(20)) {
+      const rows = await fixture!.admin`
+        select pg_terminate_backend(pid) from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'
+          and query like '%ALTER ROLE%' and pid <> pg_backend_pid()
+      `;
+      ended = rows.length > 0;
+    }
+  } finally {
+    await connection`rollback`;
+    connection.release();
+  }
+  const error = await failure;
+  expect(error).toBeInstanceOf(Error);
+  expect(inspect(error, { depth: 9, showHidden: true })).not.toContain("never-print-this");
+});
+
+realTest("a password containing $$ is set as written", async () => {
+  const provision = (suffix: string) =>
+    provisionRoles(fixture!.adminUrl, {
+      targetSchema: schema,
+      rlsStrategy: "force",
+      appRole,
+      appPassword: appPassword + suffix,
+      hostExportRole,
+      hostExportPassword: hostExportPassword + suffix,
+      temporalPassword: "",
+    });
+  try {
+    await provision("$$never print");
+    for (const [role, password] of [
+      [appRole, appPassword],
+      [hostExportRole, hostExportPassword],
+    ] as const) {
+      const connection = postgres(roleUrl(role, `${password}$$never print`), { max: 1 });
+      try {
+        const [row] = await connection<{ role: string }[]>`select current_user::text as role`;
+        expect(row!.role).toBe(role);
+      } finally {
+        await connection.end();
+      }
+    }
+  } finally {
+    await provision("");
+  }
 });
 
 realTest(

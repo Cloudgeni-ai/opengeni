@@ -683,3 +683,98 @@ test("a state-only answer is retried at once, and the question after it pauses",
   expect((await runTurn(ctx, scripted, decision.id)).status).toBe("idle");
   expect(await expectPairedHistory(ctx)).toContain("Warmed up.");
 });
+
+/**
+ * Makes saving how this call ended fail, `times` times: by losing the
+ * connection inside the transaction, or by an error a repeat cannot help.
+ */
+async function failSavingOutcome(callId: string, kind: "connection lost" | "refused", times = 1) {
+  const name = `outcome_not_saved_${crypto.randomUUID().replaceAll("-", "")}`;
+  await shared.admin.unsafe(`
+    create sequence ${name} owned by none;
+    grant usage on sequence ${name} to public;
+    create function ${name}() returns trigger language plpgsql as $$
+    begin
+      -- A sequence keeps counting when the transaction is lost.
+      if nextval(tg_argv[0]::regclass) <= ${times} then
+        ${
+          kind === "connection lost"
+            ? "perform pg_terminate_backend(pg_backend_pid()); perform pg_sleep(1);"
+            : "raise exception 'the ledger refused this at db.internal';"
+        }
+      end if;
+      return new;
+    end $$;
+    grant execute on function ${name}() to public;
+    create trigger ${name} before update on connector_action_requests for each row
+      when (old.approval_id = '${callId}' and old.status = 'executing')
+      execute function ${name}('${name}');`);
+  return {
+    failures: async () => {
+      const [row] = await shared.admin.unsafe(
+        `select case when is_called then last_value else 0 end::int as attempts from ${name}`,
+      );
+      return row?.attempts as number;
+    },
+    remove: () =>
+      shared.admin.unsafe(`
+        drop trigger ${name} on connector_action_requests;
+        drop function ${name}();
+        drop sequence ${name};`),
+  };
+}
+
+async function sendOnce(chat: "family" | "team", failing: Parameters<typeof failSavingOutcome>[1]) {
+  const ctx = await startSession(`Tell the ${chat} hi`);
+  await setPolicy(ctx, "send_message", "allow");
+  const callId = `call-${ctx.sessionId}`;
+  const text = `unsaved ${ctx.sessionId}`;
+  const scripted = new ScriptedModel([
+    { output: [functionCall(SEND, { chat, text }, callId)] },
+    { output: [assistantMessage("Done.")] },
+  ]);
+  const saving = await failSavingOutcome(callId, failing);
+  try {
+    expect((await runTurn(ctx, scripted)).status).toBe("idle");
+    return {
+      ctx,
+      callId,
+      attempts: await saving.failures(),
+      sent: fake.sent.filter((message) => message.text === text),
+      read: JSON.stringify(scripted.requests[1]?.input),
+      row: (await ledger(ctx, callId)).row,
+    };
+  } finally {
+    await saving.remove();
+  }
+}
+
+test("an outcome whose connection was lost while it was saved is saved again", async () => {
+  const { attempts, sent, read, row } = await sendOnce("family", "connection lost");
+  expect(attempts).toBe(2);
+  expect(sent).toHaveLength(1);
+  expect(read).toContain("Sent to family.");
+  expect(row).toEqual({ status: "completed", decision: null, inputRound: 0 });
+});
+
+test("the agent reads what the server answered when the outcome cannot be saved", async () => {
+  const { attempts, sent, read, row } = await sendOnce("family", "refused");
+  expect(attempts).toBe(1);
+  expect(sent).toHaveLength(1);
+  expect(read).toContain("Sent to family.");
+  expect(read).not.toContain("try again");
+  expect(read).not.toContain("db.internal");
+  expect(row?.status).toBe("executing");
+});
+
+test("a question that cannot be saved is not asked, and the agent reads that the outcome is uncertain", async () => {
+  const { ctx, callId, sent, read, row } = await sendOnce("team", "refused");
+  expect(sent).toEqual([]);
+  expect(await latestApprovals(ctx)).toEqual([]);
+  expect(await toolOutputs(ctx, callId)).toHaveLength(1);
+  expect(read).toContain("The tool outcome is uncertain. Do not retry automatically");
+  expect(read).toContain("so they were not asked");
+  expect(read).not.toContain("try again");
+  expect(read).not.toContain("db.internal");
+  expect(row?.status).toBe("executing");
+});

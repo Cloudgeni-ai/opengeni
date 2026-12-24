@@ -84,6 +84,7 @@ export function mapScheduledTaskRun(
     scheduledAt: row.scheduledAt ? row.scheduledAt.toISOString() : null,
     firedAt: row.firedAt.toISOString(),
     sessionId: row.sessionId,
+    ...(row.deletedSessionId !== null ? { sessionDeleted: true as const } : {}),
     triggerEventId: row.triggerEventId,
     actionKind: row.actionKind as ScheduledTaskActionKind,
     knowledgeSyncRunId: row.knowledgeSyncRunId,

@@ -1,4 +1,6 @@
 import { CancelledFailure } from "@temporalio/activity";
+import { isDatabaseConnectionLoss, nestedPostgresSqlState } from "@opengeni/db";
+import { errorClassName } from "../../../error-class-name";
 import {
   MandatoryHistoryPersistenceError,
   type MandatoryHistoryPersistenceStage,
@@ -55,6 +57,32 @@ export function safeErrorDiagnostic(error: unknown): SafeErrorDiagnostic {
     // internal worker failure.
   }
   return diagnostic;
+}
+
+/**
+ * What stopped a history write, for the worker log: the class of the error,
+ * the database's error code and whether the database connection was lost. A
+ * refusal of an outdated attempt, a timeout and a lost connection need
+ * different follow-up, and `safeErrorDiagnostic` reports them alike.
+ */
+export function historyFailureCause(error: unknown): {
+  causeClass?: string;
+  causeSqlState?: string;
+  databaseConnectionLost?: true;
+} {
+  try {
+    const cause = error instanceof MandatoryHistoryPersistenceError ? error.cause : error;
+    const causeClass = errorClassName(cause);
+    const causeSqlState = nestedPostgresSqlState(cause);
+    return {
+      ...(causeClass ? { causeClass } : {}),
+      ...(causeSqlState ? { causeSqlState } : {}),
+      ...(isDatabaseConnectionLoss(cause) ? { databaseConnectionLost: true } : {}),
+    };
+  } catch {
+    // Diagnostics never replace the original failure.
+    return {};
+  }
 }
 
 export function safeErrorForTelemetry(error: unknown): Error {

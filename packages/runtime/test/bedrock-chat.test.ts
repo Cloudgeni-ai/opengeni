@@ -73,6 +73,27 @@ function recorder(...responses: (() => Response)[]) {
 }
 
 /** The shared Chat Completions adapter on the Bedrock route, with a recording network. */
+/** An error body far past the read limit, counting what was read of it. */
+function largeErrorBody(head: string, status: number) {
+  const seen = { bytes: 0, cancelled: false };
+  const filler = new TextEncoder().encode("x".repeat(16 * 1024));
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start: (controller) => controller.enqueue(new TextEncoder().encode(head)),
+      pull(controller) {
+        if (seen.bytes >= 4 * 1024 * 1024) return controller.close();
+        seen.bytes += filler.byteLength;
+        controller.enqueue(filler);
+      },
+      cancel: () => {
+        seen.cancelled = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return { seen, response: () => new Response(body, { status }) };
+}
+
 function ergoModel(provider: ResolvedModelProvider, network: typeof globalThis.fetch) {
   const client = new ReplayableJsonOpenAI(
     {
@@ -335,6 +356,23 @@ describe("Amazon Bedrock Chat Completions route", () => {
       next.getResponse(request({ input: "Again", tools: [strictTool("a", 9)] as any })),
     );
     expect(again.calls.map(strictFlags)).toEqual([[false]]);
+  });
+
+  test("an oversized refusal is still recognized, and one that stands is cut and redacted", async () => {
+    const refusal = largeErrorBody('{"error":{"message":"Too many strict tools ', 400);
+    const final = largeErrorBody("Refused for 123456789012 ", 400);
+    const { calls, fetch } = recorder(refusal.response, final.response);
+    const model = ergoModel(chatProvider(), fetch);
+    const error: any = await getOrCreateTrace(() =>
+      model.getResponse(request({ tools: [strictTool("a", 9)] as any })),
+    ).catch((caught) => caught);
+    expect(calls.map(strictFlags)).toEqual([[true], [false]]);
+    expect(error.status).toBe(400);
+    expect(String(error.message)).not.toContain("123456789012");
+    for (const { seen } of [refusal, final]) {
+      expect(seen.cancelled).toBe(true);
+      expect(seen.bytes).toBeLessThan(128 * 1024);
+    }
   });
 
   test("unions under a property named like a keyword still count", async () => {

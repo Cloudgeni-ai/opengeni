@@ -16,6 +16,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { ScriptedModel, functionCall, assistantMessage } from "@opengeni/testing/scripted-model";
 import {
+  acceptSessionApprovalDecision,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
@@ -363,22 +364,29 @@ test("a Steer withdrawn before the handover commits leaves the turn working", as
   expect(historyShape(history)).toEqual(["user:task", "call:local_fixture", "result", "assistant"]);
 });
 
-test("a Steer waiting when a step asks for approval still takes over after the database connection drops", async () => {
-  const ctx = await fixture();
-  const session = await startSession(ctx);
+/** One step that runs a tool, during which the person steers, and asks for an approval. */
+function approvalStepRuntime(
+  ctx: Ctx,
+  sessionId: string,
+  onApproved: () => void | Promise<void> = () => {},
+  options: { approvals?: 1 | 2; steerDuringStep?: boolean } = {},
+): OpenGeniRuntime {
   const scripted = new ScriptedModel([
     {
-      id: `step-1-${session.id}`,
+      id: `step-1-${sessionId}`,
       output: [
         functionCall("local_fixture", {}, "call-1"),
         functionCall("needs_approval", {}, "call-2"),
+        ...(options.approvals === 2 ? [functionCall("needs_approval", {}, "call-3")] : []),
       ],
     },
+    { id: `answer-${sessionId}`, output: [assistantMessage("Status: started.")] },
   ]);
   const base = scriptedRuntime(scripted, async () => {
-    await send(ctx, session.id, "What is the status?", "steer");
+    if (options.steerDuringStep !== false)
+      await send(ctx, sessionId, "What is the status?", "steer");
   });
-  const runtime: OpenGeniRuntime = {
+  return {
     ...base,
     buildAgent: (...args) => {
       const agent = base.buildAgent(...args);
@@ -389,12 +397,21 @@ test("a Steer waiting when a step asks for approval still takes over after the d
           parameters: { type: "object", properties: {}, additionalProperties: false },
           strict: false,
           needsApproval: true,
-          execute: async () => "approved step done",
+          execute: async () => {
+            await onApproved();
+            return "approved step done";
+          },
         }),
       );
       return agent;
     },
   };
+}
+
+test("a Steer waiting when a step asks for approval still takes over after the database connection drops", async () => {
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  const runtime = approvalStepRuntime(ctx, session.id);
   const resolve = opengeniDb.resolveWaitingSteer;
   let attempts = 0;
   const dropped = spyOn(opengeniDb, "resolveWaitingSteer").mockImplementation(
@@ -418,6 +435,218 @@ test("a Steer waiting when a step asks for approval still takes over after the d
   expect(taskTurn).toMatchObject({ status: "superseded" });
   expect(steerTurn).toMatchObject({ status: "queued", source: "user" });
 });
+
+test.each(["the worker dies", "the activity fails"] as const)(
+  "a Steer waiting when a step asks for approval still takes over when %s before the handover",
+  async (ending) => {
+    const ctx = await fixture();
+    const session = await startSession(ctx);
+    const runtime = approvalStepRuntime(ctx, session.id);
+    // The approval is committed and the attempt ends right after it.
+    const ended = spyOn(opengeniDb, "resolveWaitingSteer").mockImplementation(async () => {
+      throw new Error("attempt ended");
+    });
+    try {
+      // The workflow answers this with the same recovery step as a dead worker.
+      expect((await runTurn(ctx, session.id, runtime)).status).toBe("cancelled");
+    } finally {
+      ended.mockRestore();
+    }
+    const [waitingTurn] = await turns(session.id);
+    expect(waitingTurn).toMatchObject({ status: "requires_action" });
+    const [attempt] = await shared.admin<Array<{ id: string }>>`
+      select id from session_turn_attempts where session_id = ${session.id}`;
+    const activities = createActivityTestHarness({
+      settings: testSettings({ databaseUrl: shared.appUrl, sandboxBackend: "none" }),
+      db: app.db,
+      bus: new MemoryEventBus(),
+      runtime,
+    });
+    const target = {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      attemptId: attempt!.id,
+    };
+    // Both answer "stale", as before, and running one again changes nothing.
+    for (let run = 0; run < 2; run += 1) {
+      const recovered =
+        ending === "the worker dies"
+          ? await activities.recoverDispatch({ ...target, timeoutType: "HEARTBEAT" })
+          : await activities.failSessionAttempt({
+              ...target,
+              workflowId: `session-${session.id}`,
+              trigger: { kind: "next" },
+              error: "attempt ended",
+            });
+      expect(recovered.action).toBe("stale");
+    }
+    const [taskTurn, steerTurn] = await turns(session.id);
+    expect(taskTurn).toMatchObject({ status: "superseded" });
+    expect(steerTurn).toMatchObject({ status: "queued", source: "user" });
+    const superseded = (await events(ctx, session.id)).filter(
+      (event) => event.type === "turn.superseded",
+    );
+    expect(superseded).toHaveLength(1);
+  },
+);
+
+test.each(["the worker dies", "the activity fails"] as const)(
+  "an approval given before recovery still runs its tool when %s before the handover, then the Steer takes over",
+  async (ending) => {
+    const ctx = await fixture();
+    const session = await startSession(ctx);
+    let approvedRuns = 0;
+    const runtime = approvalStepRuntime(ctx, session.id, () => {
+      approvedRuns += 1;
+    });
+    const ended = spyOn(opengeniDb, "resolveWaitingSteer").mockImplementation(async () => {
+      throw new Error("attempt ended");
+    });
+    try {
+      expect((await runTurn(ctx, session.id, runtime)).status).toBe("cancelled");
+    } finally {
+      ended.mockRestore();
+    }
+    // The person approves while nobody has noticed yet that the worker is gone.
+    const requested = (await events(ctx, session.id)).find(
+      (event) => event.type === "session.requiresAction",
+    );
+    const approvalId = (requested!.payload as { approvals: Array<{ id: string }> }).approvals[0]!
+      .id;
+    const decision = await acceptSessionApprovalDecision(app.db, {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      subjectId: ctx.subjectId,
+      payload: { approvalId, decision: "approve" },
+      clientEventId: crypto.randomUUID(),
+    });
+    if (decision.action !== "accepted") throw new Error(`decision ${decision.action}`);
+    const [attempt] = await shared.admin<Array<{ id: string }>>`
+      select id from session_turn_attempts where session_id = ${session.id}`;
+    const activities = createActivityTestHarness({
+      settings: testSettings({ databaseUrl: shared.appUrl, sandboxBackend: "none" }),
+      db: app.db,
+      bus: new MemoryEventBus(),
+      runtime,
+    });
+    const target = {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      attemptId: attempt!.id,
+    };
+    const recovered =
+      ending === "the worker dies"
+        ? await activities.recoverDispatch({ ...target, timeoutType: "HEARTBEAT" })
+        : await activities.failSessionAttempt({
+            ...target,
+            workflowId: `session-${session.id}`,
+            trigger: { kind: "next" },
+            error: "attempt ended",
+          });
+    expect(recovered.action).toBe("stale");
+    expect((await turns(session.id)).map((turn) => turn.status)).toEqual([
+      "requires_action",
+      "queued",
+    ]);
+
+    await activities.runAgentTurn({
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      trigger: { kind: "approval", triggerEventId: decision.event.id },
+    });
+    expect(approvedRuns).toBe(1);
+    expect((await runTurn(ctx, session.id, runtime)).status).toBe("idle");
+    expect(approvedRuns).toBe(1);
+    expect((await turns(session.id)).map((turn) => turn.status)).toEqual([
+      "superseded",
+      "completed",
+    ]);
+    const history = await getActiveSessionHistoryItemsPaged(app.db, ctx.workspaceId, session.id);
+    expect(historyShape(history)).toEqual([
+      "user:task",
+      "call:local_fixture",
+      "result",
+      "call:needs_approval",
+      "result",
+      "user:status",
+      "assistant",
+    ]);
+  },
+);
+
+test.each(["before the worker is lost", "while the approved tool runs"] as const)(
+  "a Steer sent %s takes over when only one of two approvals is answered",
+  async (sent) => {
+    const ctx = await fixture();
+    const session = await startSession(ctx);
+    const steerDuringStep = sent === "before the worker is lost";
+    let approvedRuns = 0;
+    const runtime = approvalStepRuntime(
+      ctx,
+      session.id,
+      async () => {
+        approvedRuns += 1;
+        if (!steerDuringStep) await send(ctx, session.id, "What is the status?", "steer");
+      },
+      { approvals: 2, steerDuringStep },
+    );
+    const ended = steerDuringStep
+      ? spyOn(opengeniDb, "resolveWaitingSteer").mockImplementation(async () => {
+          throw new Error("attempt ended");
+        })
+      : null;
+    try {
+      await runTurn(ctx, session.id, runtime);
+    } finally {
+      ended?.mockRestore();
+    }
+    const requested = (await events(ctx, session.id)).find(
+      (event) => event.type === "session.requiresAction",
+    );
+    const { approvals } = requested!.payload as { approvals: Array<{ id: string }> };
+    expect(approvals).toHaveLength(2);
+    const decision = await acceptSessionApprovalDecision(app.db, {
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      subjectId: ctx.subjectId,
+      payload: { approvalId: approvals[0]!.id, decision: "approve" },
+      clientEventId: crypto.randomUUID(),
+    });
+    if (decision.action !== "accepted") throw new Error(`decision ${decision.action}`);
+    const activities = createActivityTestHarness({
+      settings: testSettings({ databaseUrl: shared.appUrl, sandboxBackend: "none" }),
+      db: app.db,
+      bus: new MemoryEventBus(),
+      runtime,
+    });
+    const resumed = await activities.runAgentTurn({
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      trigger: { kind: "approval", triggerEventId: decision.event.id },
+    });
+    expect(resumed.status).toBe("idle");
+    expect((await turns(session.id)).map((turn) => turn.status)).toEqual(["superseded", "queued"]);
+    expect((await runTurn(ctx, session.id, runtime)).status).toBe("idle");
+    // The answered call ran once and the unanswered one never did.
+    expect(approvedRuns).toBe(1);
+    expect((await turns(session.id)).map((turn) => turn.status)).toEqual([
+      "superseded",
+      "completed",
+    ]);
+  },
+);
 
 test("a handover after parallel tool calls keeps every call and result, even with slow persistence", async () => {
   const ctx = await fixture();

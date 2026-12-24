@@ -59,6 +59,7 @@ import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   validProviderOverloadRecoveryDelay,
 } from "./agent-turn/provider-recovery-policy";
+import { handOverWaitToSteer } from "./agent-turn/waiting-steer";
 import { writeSessionUsageReceipts } from "./agent-turn/session-usage-custody";
 import { resolveWorkerShutdownTiming } from "../worker-shutdown";
 import type {
@@ -225,6 +226,28 @@ export function createSessionStateActivities(
     }
   }
 
+  /**
+   * The ended attempt had already settled its turn. When that turn waits for a
+   * person or for capacity, the attempt may have ended before it handed the
+   * wait over to a Steer, so repeat that step here. It does nothing when the
+   * handover already happened or no Steer waits.
+   */
+  async function handOverSettledWait(
+    db: ControlActivityServices["db"],
+    bus: ControlActivityServices["bus"],
+    input: { accountId: string; workspaceId: string; sessionId: string },
+    turnId: string | null | undefined,
+    status: string | null,
+  ): Promise<void> {
+    if (!turnId || (status !== "requires_action" && status !== "waiting_capacity")) return;
+    await handOverWaitToSteer(db, bus, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId,
+    });
+  }
+
   async function failSessionAttempt(
     input: FailSessionAttemptInput,
   ): Promise<FailSessionAttemptResult> {
@@ -280,7 +303,10 @@ export function createSessionStateActivities(
         attemptId: input.attemptId,
         temporalWorkflowId: workflowId,
       });
-      if (attempt) return { action: "stale" };
+      if (attempt) {
+        await handOverSettledWait(db, bus, input, session.activeTurnId, session.status);
+        return { action: "stale" };
+      }
 
       const preClaimFailureDisposition =
         input.preClaimFailure?.disposition ?? input.preClaimFailureDisposition;
@@ -781,9 +807,11 @@ export function createSessionStateActivities(
       maxRedispatches: WORKER_DEATH_MAX_REDISPATCHES,
       ...(input.returned ? { returned: input.returned } : {}),
     });
-    if (result.action === "stale" || result.action === "unclaimed") {
+    if (result.action === "stale") {
+      await handOverSettledWait(db, bus, input, result.activeTurnId, result.turnStatus);
       return { action: result.action };
     }
+    if (result.action === "unclaimed") return { action: result.action };
     const outcome = result.action === "exceeded" ? "exhausted" : "recovering";
     if (input.returned) recordReturnedAttemptMetrics(observability, outcome);
     else

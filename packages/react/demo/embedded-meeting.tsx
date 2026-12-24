@@ -7,7 +7,8 @@
    with the page's own background, with nothing scrolling past beyond them.
    `?theme=dark` puts the host in dark mode (`class="dark"` on <html> and a
    dark page). `?meeting=imported` opens a meeting imported as text, which
-   has no audio. */
+   has no audio. `?scroller=flush` scrolls the frame without padding, and
+   `?scroller=page` lets the page itself scroll. Phones drop the host's rail. */
 import { createRoot } from "react-dom/client";
 import { MeetingDetailPage } from "@opengeni/react/meetings";
 import { createMeetingsFixture } from "@opengeni/react/testing/meetings";
@@ -15,6 +16,7 @@ import "@opengeni/react/compiled.css";
 
 const params = new URLSearchParams(window.location.search);
 const theme = params.get("theme") === "dark" ? "dark" : "light";
+const scroller = params.get("scroller") ?? "padded";
 const palette =
   theme === "light"
     ? { page: "#ffffff", rail: "#f7f7f5", ink: "#1d1d1b", line: "#e7e7e4", pill: "#ffffff" }
@@ -27,8 +29,16 @@ const fixture = createMeetingsFixture({ imported: params.get("meeting") === "imp
 
 function Host() {
   return (
-    <div style={{ display: "flex", height: "100vh", fontFamily: "system-ui, sans-serif" }}>
+    <div
+      style={{
+        display: "flex",
+        ...(scroller === "page" ? { minHeight: "100vh" } : { height: "100vh" }),
+        fontFamily: "system-ui, sans-serif",
+      }}
+    >
+      <style>{"@media (max-width: 639px) { [data-host-rail] { display: none } }"}</style>
       <nav
+        data-host-rail=""
         style={{
           width: 220,
           flex: "none",
@@ -43,7 +53,13 @@ function Host() {
       {/* The host's scroll frame: top padding, and bottom room for its floating button. */}
       <main
         data-host-scroll-frame=""
-        style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "12px 32px 88px" }}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          ...(scroller === "page" ? {} : { overflow: "auto" }),
+          ...(scroller === "padded" ? { padding: "12px 32px 88px" } : {}),
+        }}
       >
         <div style={{ maxWidth: 840, margin: "0 auto", padding: "24px 0" }}>
           <MeetingDetailPage
@@ -58,6 +74,7 @@ function Host() {
       </main>
       <button
         type="button"
+        data-host-floating=""
         style={{
           position: "fixed",
           left: "calc(50% + 110px)",
