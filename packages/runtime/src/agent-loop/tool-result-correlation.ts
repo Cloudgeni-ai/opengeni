@@ -1,9 +1,4 @@
 import { type AgentInputItem } from "@openai/agents-core";
-import {
-  getToolSearchExecution,
-  getToolSearchMatchKey,
-  getToolSearchProviderCallId,
-} from "@openai/agents-core/utils";
 
 const SIMPLE_TOOL_RESULT_TYPE_BY_CALL_TYPE = {
   program: "program_output",
@@ -20,14 +15,10 @@ const SIMPLE_TOOL_RESULT_TYPES: ReadonlySet<string> = new Set(
   Object.values(SIMPLE_TOOL_RESULT_TYPE_BY_CALL_TYPE),
 );
 
-const TOOL_SEARCH_OUTPUT = "tool_search_output";
 const HOSTED_MCP_APPROVAL_REQUEST = "mcp_approval_request";
 const HOSTED_MCP_APPROVAL_RESPONSE = "mcp_approval_response";
 
-type ToolResultType =
-  | SimpleToolResultType
-  | typeof TOOL_SEARCH_OUTPUT
-  | typeof HOSTED_MCP_APPROVAL_RESPONSE;
+type ToolResultType = SimpleToolResultType | typeof HOSTED_MCP_APPROVAL_RESPONSE;
 
 export type ToolResultCorrelation = Readonly<{
   resultType: ToolResultType;
@@ -61,13 +52,6 @@ export function getToolResultCorrelationForCall(
   }
 
   const type = (item as { type?: unknown }).type;
-  if (type === "tool_search_call") {
-    if (getToolSearchExecution(item) === "server") {
-      return undefined;
-    }
-    return createCorrelation(TOOL_SEARCH_OUTPUT, getToolSearchMatchKey(item));
-  }
-
   const callId = (item as { callId?: unknown }).callId;
   const resultType = getSimpleToolResultTypeForCall(type);
   if (resultType) {
@@ -106,13 +90,6 @@ export function getToolResultCorrelationForResult(
   }
 
   const type = (item as { type?: unknown }).type;
-  if (type === TOOL_SEARCH_OUTPUT) {
-    if (getToolSearchExecution(item) === "server") {
-      return undefined;
-    }
-    return createCorrelation(TOOL_SEARCH_OUTPUT, getToolSearchProviderCallId(item));
-  }
-
   const callId = (item as { callId?: unknown }).callId;
   if (isSimpleToolResultType(type)) {
     return createCorrelation(type, callId);

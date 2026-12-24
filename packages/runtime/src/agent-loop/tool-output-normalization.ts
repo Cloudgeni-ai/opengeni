@@ -8,7 +8,18 @@ import {
 import { encodeUint8ArrayToBase64 } from "@openai/agents-core/utils";
 import { formatInlineData, getInlineMediaType } from "@openai/agents-core/utils/internal";
 
-type StructuredToolOutput = ToolOutputText | ToolOutputImage | ToolOutputFileContent;
+type NormalizedImage = Omit<ToolOutputImage, "image"> & { image: string | { fileId: string } };
+
+type NormalizedFile =
+  | string
+  | { data: string | Uint8Array; mediaType: string; filename: string }
+  | { url: string; filename?: string }
+  | { id: string; filename?: string };
+
+type StructuredToolOutput =
+  | ToolOutputText
+  | NormalizedImage
+  | (Omit<ToolOutputFileContent, "file"> & { file: NormalizedFile });
 
 /**
  * Accepts whatever the tool returned and attempts to coerce it into the structured protocol
@@ -54,8 +65,6 @@ function normalizeStructuredToolOutput(value: unknown): StructuredToolOutput | n
   }
 
   if (type === "image") {
-    const output: ToolOutputImage = { type: "image" };
-
     let imageString: string | undefined;
     let imageFileId: string | undefined;
     const fallbackImageMediaType = getInlineMediaType(value);
@@ -99,18 +108,15 @@ function normalizeStructuredToolOutput(value: unknown): StructuredToolOutput | n
     } else if (!imageString && value.data instanceof Uint8Array && value.data.length > 0) {
       imageString = formatInlineData(value.data, fallbackImageMediaType);
     }
+
+    const image = imageString || (imageFileId ? { fileId: imageFileId } : undefined);
+    if (!image) {
+      return null;
+    }
+    const output: NormalizedImage = { type: "image", image };
     if (typeof value.detail === "string" && value.detail.length > 0) {
       output.detail = value.detail;
     }
-
-    if (imageString) {
-      output.image = imageString;
-    } else if (imageFileId) {
-      output.image = { fileId: imageFileId };
-    } else {
-      return null;
-    }
-
     if (isRecord(value.providerData)) {
       output.providerData = value.providerData;
     }
@@ -123,8 +129,7 @@ function normalizeStructuredToolOutput(value: unknown): StructuredToolOutput | n
       return null;
     }
 
-    const output: ToolOutputFileContent = { type: "file", file: fileValue };
-
+    const output: StructuredToolOutput = { type: "file", file: fileValue };
     if (isRecord(value.providerData)) {
       output.providerData = value.providerData;
     }
@@ -153,85 +158,41 @@ export function convertStructuredToolOutputToInputItem(
     return result;
   }
   if (output.type === "image") {
+    const { image } = output;
     const result: protocol.InputImage = { type: "input_image" };
-    if (typeof output.detail === "string" && output.detail.length > 0) {
+    if (output.detail) {
       result.detail = output.detail;
     }
-    if (typeof output.image === "string" && output.image.length > 0) {
-      result.image = output.image;
-    } else if (isRecord(output.image)) {
-      const imageObj = output.image as Record<string, any>;
-      const inlineMediaType = getInlineMediaType(imageObj);
-      if (isNonEmptyString(imageObj.url)) {
-        result.image = imageObj.url;
-      } else if (isNonEmptyString(imageObj.data)) {
-        result.image =
-          inlineMediaType && !imageObj.data.startsWith("data:")
-            ? asDataUrl(imageObj.data, inlineMediaType)
-            : imageObj.data;
-      } else if (imageObj.data instanceof Uint8Array && imageObj.data.length > 0) {
-        const base64 = encodeUint8ArrayToBase64(imageObj.data);
-        result.image = asDataUrl(base64, inlineMediaType);
-      } else {
-        const referencedId =
-          (isNonEmptyString(imageObj.fileId) && imageObj.fileId) ||
-          (isNonEmptyString(imageObj.id) && imageObj.id) ||
-          undefined;
-        if (referencedId) {
-          result.image = { id: referencedId };
-        }
-      }
-    }
+    result.image = typeof image === "string" ? image : { id: image.fileId };
     if (output.providerData) {
       result.providerData = output.providerData;
     }
     return result;
   }
 
-  if (output.type === "file") {
-    const result: protocol.InputFile = { type: "input_file" };
-    const fileValue = output.file;
-    if (typeof fileValue === "string") {
-      result.file = fileValue;
-    } else if (fileValue && typeof fileValue === "object") {
-      const record = fileValue as Record<string, any>;
-      if ("data" in record && record.data) {
-        const mediaType = record.mediaType ?? "text/plain";
-        if (typeof record.data === "string") {
-          result.file = asDataUrl(record.data, mediaType);
-        } else {
-          const base64 = encodeUint8ArrayToBase64(record.data);
-          result.file = asDataUrl(base64, mediaType);
-        }
-      } else if (typeof record.url === "string" && record.url.length > 0) {
-        result.file = { url: record.url };
-      } else {
-        const referencedId =
-          (typeof record.id === "string" && record.id.length > 0 && record.id) ||
-          (typeof record.fileId === "string" && record.fileId.length > 0
-            ? record.fileId
-            : undefined);
-        if (referencedId) {
-          result.file = { id: referencedId };
-        }
-      }
-
-      if (typeof record.filename === "string" && record.filename.length > 0) {
-        result.filename = record.filename;
-      }
+  const { file } = output;
+  const result: protocol.InputFile = { type: "input_file" };
+  if (typeof file === "string") {
+    result.file = file;
+  } else {
+    if ("data" in file) {
+      const base64 =
+        typeof file.data === "string" ? file.data : encodeUint8ArrayToBase64(file.data);
+      result.file = `data:${file.mediaType};base64,${base64}`;
+    } else {
+      result.file = "url" in file ? { url: file.url } : { id: file.id };
     }
-    if (output.providerData) {
-      result.providerData = output.providerData;
+    if (file.filename) {
+      result.filename = file.filename;
     }
-    return result;
   }
-  const exhaustiveCheck: never = output;
-  return exhaustiveCheck;
+  if (output.providerData) {
+    result.providerData = output.providerData;
+  }
+  return result;
 }
 
-type FileReferenceValue = ToolOutputFileContent["file"];
-
-function normalizeFileValue(value: Record<string, any>): FileReferenceValue | null {
+function normalizeFileValue(value: Record<string, any>): NormalizedFile | null {
   const directFile = value.file;
   if (typeof directFile === "string" && directFile.length > 0) {
     return directFile;
@@ -250,7 +211,7 @@ function normalizeFileValue(value: Record<string, any>): FileReferenceValue | nu
   return null;
 }
 
-function normalizeFileObjectCandidate(value: unknown): FileReferenceValue | null {
+function normalizeFileObjectCandidate(value: unknown): NormalizedFile | null {
   if (!isRecord(value)) {
     return null;
   }
@@ -296,7 +257,7 @@ function normalizeFileObjectCandidate(value: unknown): FileReferenceValue | null
   return null;
 }
 
-function normalizeLegacyFileValue(value: Record<string, any>): FileReferenceValue | null {
+function normalizeLegacyFileValue(value: Record<string, any>): NormalizedFile | null {
   const filename =
     typeof value.filename === "string" && value.filename.length > 0 ? value.filename : undefined;
   const mediaType =
@@ -341,8 +302,4 @@ function isRecord(value: unknown): value is Record<string, any> {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
-}
-
-function asDataUrl(base64: string, mediaType?: string): string {
-  return mediaType ? `data:${mediaType};base64,${base64}` : base64;
 }

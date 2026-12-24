@@ -493,6 +493,7 @@ export {
 export { BROWSER_OPEN_RESULT_GUIDANCE } from "./interaction-tools/schemas/browser-pages";
 export type { InteractionInterventionResume } from "./interaction-tools/schemas/browser-sessions";
 export { nativeCuaSchema } from "./interaction-tools/tools/native-computer";
+export * from "./agent-loop/tool-call-marks";
 export * from "./mcp-input-requests";
 export {
   boundModelToolOutputsFilterForSettings,

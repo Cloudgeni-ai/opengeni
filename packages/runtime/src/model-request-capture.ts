@@ -376,10 +376,6 @@ export class ModelRequestCaptureModel implements Model {
       void settleCapture();
     }
   }
-
-  getRetryAdvice(args: Parameters<NonNullable<Model["getRetryAdvice"]>>[0]) {
-    return this.inner.getRetryAdvice?.(args);
-  }
 }
 
 /**

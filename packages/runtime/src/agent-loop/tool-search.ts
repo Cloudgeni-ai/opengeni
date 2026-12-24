@@ -15,7 +15,7 @@ import {
 } from "@openai/agents-core/utils";
 import { enabledTools } from "./model-preparation";
 import type { RunState } from "./run-state";
-import { functionToolKey, serializeTool, toolKey } from "./tool-identity";
+import { serializeTool } from "./tool-identity";
 
 export type ToolSearchResult = {
   output: protocol.ToolSearchOutputItem;
@@ -153,8 +153,9 @@ function createToolSearchOutput(
 
 function addOrReplaceTools(availableTools: Tool<any>[], foundTools: Tool<any>[]): void {
   for (const tool of foundTools) {
-    const key = toolKey(tool);
-    const index = availableTools.findIndex((available) => toolKey(available) === key);
+    const index = availableTools.findIndex(
+      (available) => available.type === "function" && available.name === tool.name,
+    );
     if (index === -1) {
       availableTools.push(tool);
     } else {
@@ -171,14 +172,13 @@ export function registerSearchedTools(args: {
   state: RunState;
   result: ToolSearchResult;
   functionTools: Map<string, FunctionTool<any>>;
-  replaceableKeys: Set<string | undefined>;
+  replaceableNames: Set<string>;
 }): void {
-  const { state, result, functionTools, replaceableKeys } = args;
+  const { state, result, functionTools, replaceableNames } = args;
   const agent = state._currentAgent;
-  const byKey = result.tools.map((tool) => [functionToolKey(tool), tool] as const);
-  for (const [key, tool] of byKey) {
-    const existing = functionTools.get(key);
-    if (existing && existing !== tool && !replaceableKeys.has(key)) {
+  for (const tool of result.tools) {
+    const existing = functionTools.get(tool.name);
+    if (existing && existing !== tool && !replaceableNames.has(tool.name)) {
       throw new ModelBehaviorError(
         "Client tool_search execute() returned a tool that conflicts with an existing available tool.",
       );
@@ -188,17 +188,18 @@ export function registerSearchedTools(args: {
   const replaced = new Set<Tool<any>>(
     state.getToolSearchRuntimeToolsForOutput(agent, result.output),
   );
-  for (const [key, tool] of functionTools) {
+  for (const [name, tool] of functionTools) {
     if (replaced.has(tool)) {
-      functionTools.delete(key);
+      functionTools.delete(name);
     }
   }
   const registered: FunctionTool<any>[] = [];
-  for (const [key, tool] of byKey) {
-    const isAgentsOwn = functionTools.get(key) === tool && !replaceableKeys.has(key);
+  for (const tool of result.tools) {
+    const { name } = tool;
+    const isAgentsOwn = functionTools.get(name) === tool && !replaceableNames.has(name);
     if (!isAgentsOwn) {
-      functionTools.set(key, tool);
-      replaceableKeys.add(key);
+      functionTools.set(name, tool);
+      replaceableNames.add(name);
       registered.push(tool);
     }
   }

@@ -159,13 +159,6 @@ export class LazyToolModel implements Model {
     }
   }
 
-  getRetryAdvice(args: Parameters<NonNullable<Model["getRetryAdvice"]>>[0]) {
-    return this.inner.getRetryAdvice?.({
-      ...args,
-      request: prepareLazyToolRequest(args.request, this.runtime),
-    });
-  }
-
   /** The local opening tool load, already through the ordinary search transform. */
   private async openingToolLoad(request: ModelRequest): Promise<ModelResponse | null> {
     if (!this.runtime.hasOpeningToolLoad()) return null;

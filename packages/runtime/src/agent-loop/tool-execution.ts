@@ -26,7 +26,7 @@ import { logger } from "./logger";
 import type { Runner } from "./run";
 import { asSdkRunState, type RunState } from "./run-state";
 import type { NextStep } from "./steps";
-import { functionToolKey } from "./tool-identity";
+import { TOOL_CALL_AWAITS_APPROVAL, TOOL_CALL_COMPLETED_PEERS } from "./tool-call-marks";
 import {
   convertStructuredToolOutputToInputItem,
   normalizeStructuredToolOutputs,
@@ -36,18 +36,6 @@ import type { ApplyPatchCall, FunctionCall } from "./types";
 const ABORTED = "aborted";
 const UNREADABLE_ARGUMENTS_MESSAGE =
   "An error occurred while parsing tool arguments. Please try again with valid JSON.";
-
-/** On a `ToolCallError`: the results of the calls that had finished beside the failed one. */
-const COMPLETED_PEERS = Symbol.for("opengeni.toolCall.completedPeers");
-
-/**
- * A tool invocation can return `{ [TOOL_CALL_AWAITS_APPROVAL]: request }` when
- * it stopped before finishing and needs a person to approve the same call (for
- * example an MCP server asking a question mid-call). The call then pauses like
- * an approval requested before execution, and the request is kept on the
- * approval item under the same symbol for the host that resumes it.
- */
-const TOOL_CALL_AWAITS_APPROVAL = Symbol.for("opengeni.toolCall.awaitsApproval");
 
 type FunctionCallOutcome = FunctionToolResult<any>;
 
@@ -115,7 +103,7 @@ export async function executeFunctionToolCalls(
       holdsInvalidInput ? undefined : asSdkRunState(state),
     );
     if (batch.finished.size > 0 && !holdsInvalidInput && !signal.aborted) {
-      Object.defineProperty(failure, COMPLETED_PEERS, {
+      Object.defineProperty(failure, TOOL_CALL_COMPLETED_PEERS, {
         value: calls.flatMap((call) => batch.finished.get(call) ?? []),
       });
     }
@@ -567,12 +555,7 @@ function approvalOutcome({ tool, toolCall }: FunctionCall, state: RunState): Fun
   return {
     type: "function_approval",
     tool,
-    runItem: new RunToolApprovalItem(
-      toolCall,
-      state._currentAgent,
-      tool.name,
-      functionToolKey(tool),
-    ),
+    runItem: new RunToolApprovalItem(toolCall, state._currentAgent, tool.name),
   };
 }
 

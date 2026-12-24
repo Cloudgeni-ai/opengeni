@@ -341,6 +341,10 @@ function assertSupportedAgent(agent: Agent<any, any>): void {
     typeof agent.toolUseBehavior !== "function" &&
       agent.toolUseBehavior !== "run_llm_again" &&
       "stopping at a tool by name",
+    agent.modelSettings.retry !== undefined && "retries of a model call",
+    agent.resetToolChoice &&
+      (agent.modelSettings.toolChoice ?? "none") !== "none" &&
+      "a tool choice that ends after the first tool",
   ].filter((feature) => feature !== false);
   if (unsupported.length > 0) {
     throw new UserError(

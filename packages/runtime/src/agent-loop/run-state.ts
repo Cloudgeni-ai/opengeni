@@ -2,13 +2,13 @@ import type {
   Agent,
   AgentInputItem,
   AgentSpanData,
+  FunctionTool,
   ModelResponse,
   RunContext,
   RunItem,
   RunState as SdkRunState,
   RunToolApprovalItem,
   Span,
-  Tool,
   TurnSpanData,
   Usage,
   protocol,
@@ -16,16 +16,15 @@ import type {
 import { getToolSearchOutputReplacementKey } from "@openai/agents-core/utils";
 import { getTurnInput } from "./items";
 import type { NextStep } from "./steps";
-import { toolKey } from "./tool-identity";
 
-type LoadedTools = { order: number; tools: Tool<any>[] };
+type LoadedTools = { order: number; tools: FunctionTool<any>[] };
 
 /** The tools that client tool searches loaded for one agent. */
 type LoadedToolRegistry = {
   /** One entry per search call, so a repeated call replaces what it loaded before. */
   keyedEntries: Map<string, LoadedTools>;
   /** The latest load wins a tool name. */
-  routedOwners: Map<string, { entry: LoadedTools; tool: Tool<any>; toolIndex: number }>;
+  routedOwners: Map<string, { entry: LoadedTools; tool: FunctionTool<any>; toolIndex: number }>;
   nextOrder: number;
 };
 
@@ -70,7 +69,7 @@ export class RunState {
   recordToolSearchRuntimeTools(
     agent: Agent<any, any>,
     toolSearchOutput: protocol.ToolSearchOutputItem,
-    tools: Tool<any>[],
+    tools: FunctionTool<any>[],
   ): void {
     let registry = this.loadedTools.get(agent);
     if (!registry) {
@@ -81,38 +80,32 @@ export class RunState {
     const replacementKey = getToolSearchOutputReplacementKey(toolSearchOutput);
     if (replacementKey) {
       const previousEntry = registry.keyedEntries.get(replacementKey);
-      for (const [routingKey, owner] of registry.routedOwners) {
+      for (const [name, owner] of registry.routedOwners) {
         if (owner.entry === previousEntry) {
-          registry.routedOwners.delete(routingKey);
+          registry.routedOwners.delete(name);
         }
       }
       registry.keyedEntries.set(replacementKey, entry);
     }
     for (const [toolIndex, tool] of tools.entries()) {
-      const routingKey = toolKey(tool);
-      if (routingKey) {
-        registry.routedOwners.set(routingKey, { entry, tool, toolIndex });
-      }
+      registry.routedOwners.set(tool.name, { entry, tool, toolIndex });
     }
   }
 
   getToolSearchRuntimeToolsForOutput(
     agent: Agent<any, any>,
     toolSearchOutput: protocol.ToolSearchOutputItem,
-  ): Tool<any>[] {
+  ): FunctionTool<any>[] {
     const registry = this.loadedTools.get(agent);
     const replacementKey = getToolSearchOutputReplacementKey(toolSearchOutput);
     const entry = replacementKey ? registry?.keyedEntries.get(replacementKey) : undefined;
     if (!registry || !entry) {
       return [];
     }
-    return entry.tools.filter((tool) => {
-      const routingKey = toolKey(tool);
-      return routingKey !== undefined && registry.routedOwners.get(routingKey)?.entry === entry;
-    });
+    return entry.tools.filter((tool) => registry.routedOwners.get(tool.name)?.entry === entry);
   }
 
-  getToolSearchRuntimeTools(agent: Agent<any, any>): Tool<any>[] {
+  getToolSearchRuntimeTools(agent: Agent<any, any>): FunctionTool<any>[] {
     return [...(this.loadedTools.get(agent)?.routedOwners.values() ?? [])]
       .sort(
         (left, right) => left.entry.order - right.entry.order || left.toolIndex - right.toolIndex,

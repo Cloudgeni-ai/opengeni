@@ -390,10 +390,6 @@ export class RouteFallbackModel implements Model {
     }, onRoute);
   }
 
-  getRetryAdvice(args: Parameters<NonNullable<Model["getRetryAdvice"]>>[0]) {
-    return this.primaryModel.getRetryAdvice?.(args);
-  }
-
   private async routeModel(route: ModelRoute): Promise<Model> {
     return route === this.fallback.primary ? this.primaryModel : await this.modelFor(route);
   }

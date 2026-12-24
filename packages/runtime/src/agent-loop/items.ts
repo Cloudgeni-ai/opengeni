@@ -8,12 +8,10 @@ import {
   isSimpleToolResultType,
 } from "./tool-result-correlation";
 
-export class CompactionItemValidationError extends UserError {}
-
 export function assertValidCompactionItems(items: readonly AgentInputItem[]): void {
   for (const item of items) {
     if (item.type === "compaction" && !protocol.CompactionItem.safeParse(item).success) {
-      throw new CompactionItemValidationError("Compaction item missing encrypted_content");
+      throw new UserError("Compaction item missing encrypted_content");
     }
   }
 }
@@ -113,15 +111,7 @@ export function deduplicateAgentInputItemsPreferringLatest(
 function extractOutputItemsFromRunItems(items: RunItem[]): AgentInputItem[] {
   return items
     .filter((item) => item.type !== "tool_approval_item")
-    .map((item) => withoutNullStatus(item.rawItem as AgentInputItem));
-}
-
-function withoutNullStatus(item: AgentInputItem): AgentInputItem {
-  if (!("status" in item) || (item as { status?: unknown }).status !== null) {
-    return item;
-  }
-  const { status: _status, ...withoutStatus } = item as Record<string, unknown>;
-  return withoutStatus as AgentInputItem;
+    .map((item) => item.rawItem as AgentInputItem);
 }
 
 function collectCompletedCallIdsByResultType(items: AgentInputItem[]): Map<string, Set<string>> {

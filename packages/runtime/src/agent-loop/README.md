@@ -36,18 +36,17 @@ upgraded.
 Left out on purpose, because no turn uses it:
 
 - **Refused before the first model call:** handoffs, agent-level input and output
-  guardrails, an output type, a stored prompt, and stopping at a tool by name.
-  Input guardrails on a single tool do run.
+  guardrails, an output type, a stored prompt, stopping at a tool by name, retries
+  of a model call (`modelSettings.retry`; the model clients and the worker decide
+  what is sent again), a `toolChoice` that ends after the first tool
+  (`resetToolChoice`), and tools with an `outputSchema` or `allowedCallers`. Input
+  guardrails on a single tool do run.
 - **The run fails if the model asks for it:** computer, shell and program calls.
 - **History elsewhere:** sessions, and conversations the provider keeps
   (`conversationId`, `previousResponseId`). The caller owns the history and sends
   all of it.
 - **Saved runs:** a run can't be serialized and resumed. A paused turn starts a
   new run from the stored history.
-- **Retrying a model call** (`modelSettings.retry`). The model clients and the
-  worker decide what is sent again.
-- **Clearing `toolChoice` after a tool ran** (`resetToolChoice`). No turn forces a
-  tool.
 - **Telling the provider about calls that were open when a run was stopped.** Only
   a history kept by the provider needs it; the worker closes open calls in ours.
 - **Runs that don't stream**, and the SDK's `agent_start` and agent-level events.

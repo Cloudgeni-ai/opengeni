@@ -16,9 +16,8 @@ import {
   type Tool,
   type protocol,
 } from "@openai/agents-core";
-import { assertValidCompactionItems } from "./items";
 import type { RunState } from "./run-state";
-import { findCalledTool, functionToolKey, functionToolsByKey, toolKey } from "./tool-identity";
+import { findCalledTool } from "./tool-identity";
 import { executeClientToolSearches, registerSearchedTools } from "./tool-search";
 import type { ApplyPatchCall, FunctionCall, ProcessedResponse, UnknownFunctionCall } from "./types";
 
@@ -50,14 +49,15 @@ export async function processModelResponse(args: {
 }): Promise<ProcessedResponse> {
   const { response, tools, state } = args;
   const agent = state._currentAgent;
-  assertValidCompactionItems(response.output);
 
   const items: RunItem[] = [];
   const functionCalls: FunctionCall[] = [];
   const unknownFunctionCalls: UnknownFunctionCall[] = [];
   const applyPatchCalls: ApplyPatchCall[] = [];
-  const functionTools = functionToolsByKey(tools);
-  const replaceableKeys = new Set(state.getToolSearchRuntimeTools(agent).map(toolKey));
+  const functionTools = new Map(
+    tools.flatMap((tool) => (tool.type === "function" ? [[tool.name, tool] as const] : [])),
+  );
+  const replaceableNames = new Set(state.getToolSearchRuntimeTools(agent).map((tool) => tool.name));
   const searchResults = await executeClientToolSearches(response, tools, state);
 
   for (const output of response.output) {
@@ -78,7 +78,7 @@ export async function processModelResponse(args: {
         const result = searchResults.get(output);
         if (result) {
           items.push(new RunToolSearchOutputItem(result.output, agent));
-          registerSearchedTools({ state, result, functionTools, replaceableKeys });
+          registerSearchedTools({ state, result, functionTools, replaceableNames });
         }
         break;
       }
@@ -161,7 +161,7 @@ async function resolveFunctionCall(
     namespace && namespace !== toolCall.name ? `${namespace}.${toolCall.name}` : toolCall.name;
   const missing = await options.resolveMissingFunctionTool?.({ name, agent, toolCall });
   if (missing?.type === "function") {
-    functionTools.set(functionToolKey(missing), missing);
+    functionTools.set(missing.name, missing);
     const resolved = findCalledTool(toolCall, functionTools);
     if (resolved) {
       return resolved;

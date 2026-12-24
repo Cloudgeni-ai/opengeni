@@ -611,7 +611,6 @@ function fakeModel(
         response: { id: name },
       } as unknown as ResponseStreamEvent;
     },
-    getRetryAdvice: () => ({ suggested: false, reason: name }) as never,
   };
 }
 
@@ -651,12 +650,8 @@ describe("RouteFallbackModel", () => {
 
     const events = await collect(model.getStreamedResponse(request));
     expect((events[0] as { response: { id: string } }).response.id).toBe("azure");
-    // The chosen route's model keeps preparing requests and advising retries.
+    // The chosen route's model keeps preparing requests.
     expect(requestPreparationModel(model)).toBe(primary);
-    expect(model.getRetryAdvice({} as never)).toEqual({
-      suggested: false,
-      reason: "openai",
-    } as never);
   });
 });
 
