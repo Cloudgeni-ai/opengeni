@@ -109,7 +109,11 @@ export function startGitCredentialRenewalLoop(
       throw new GitCredentialRenewalError("credential provider returned no token bundle");
     }
     for (const provider of providers) {
-      if (!minted.gitTokens[provider]) {
+      if (minted.gitTokens[provider]) continue;
+      // An unavailable binding has no token by design; `write` records why.
+      if (
+        !minted.bindings?.some((binding) => binding.provider === provider && binding.unavailable)
+      ) {
         throw new GitCredentialRenewalError(`credential provider omitted ${provider}`);
       }
     }

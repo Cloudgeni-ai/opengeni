@@ -338,12 +338,13 @@ describe("secret ask-card answers", () => {
         secretAnswers: [prepared(`rollback-${crypto.randomUUID()}`)],
       }).then(
         () => null,
-        (error: unknown) => error as Error & { cause?: Error },
+        (error: unknown) => error as Error & { cause?: Error; params?: unknown[] },
       );
       // The vault write ran (the reference is in the event payload) and the
-      // injected failure fired afterwards.
+      // injected failure fired afterwards. The message leaves query values out.
       expect(failure?.cause?.message).toContain("injected failure after the vault write");
-      expect(failure?.message).toContain("{{secret:Private/GitHub/password}}");
+      expect(String(failure?.params)).toContain("{{secret:Private/GitHub/password}}");
+      expect(failure?.message).not.toContain("Private/GitHub/password");
     } finally {
       await shared.admin.unsafe(`
         drop trigger if exists ${trigger} on session_events;

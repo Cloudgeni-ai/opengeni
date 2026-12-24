@@ -24,7 +24,12 @@ import {
   sql,
 } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withWorkspaceRls, withWorkspaceSubjectRls } from "../database";
+import {
+  type Database,
+  withSessionReadRls,
+  withWorkspaceRls,
+  withWorkspaceSubjectRls,
+} from "../database";
 import { fromPostgresLosslessText, toPostgresLosslessText } from "../lossless-json";
 import { membershipOutsidePersonalWorkspace } from "../personal-workspace-membership";
 import { encodeActivityXid, isActivityXidToken } from "../session-activity-xid";
@@ -1219,7 +1224,7 @@ export async function getSessionForSubject(
   relatedSessionAccess: "target" | "root" = "root",
   skills: SessionSkillsRead = "read",
 ): Promise<Session | SessionWithoutSkills | null> {
-  return await withWorkspaceSubjectRls(db, workspaceId, subjectId, async (scopedDb) => {
+  return await withSessionReadRls(db, { workspaceId, subjectId }, async (scopedDb) => {
     const [row] = await scopedDb
       .select({
         session: sessionReadColumns(skills),

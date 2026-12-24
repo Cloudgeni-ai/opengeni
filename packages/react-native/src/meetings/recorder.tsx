@@ -279,7 +279,7 @@ function RecorderHost({
   });
   // A host for another account may already have published its own recorder.
   useEffect(() => () => store.release(published.current), [store]);
-  useMeetingPhotos({ store, scope: ownerId, client, workspaceId, recorder });
+  useMeetingPhotos({ store, scope: ownerId, client, workspaceId, recorder, platform });
   return null;
 }
 
@@ -297,19 +297,24 @@ function useMeetingPhotos({
   client,
   workspaceId,
   recorder,
+  platform,
 }: {
   store: RecorderStore;
   scope: string | undefined;
   client: object | undefined;
   workspaceId: string | undefined;
   recorder: UseRecorderResult;
+  platform: ReturnType<typeof useNativeRecorderPlatform>;
 }): void {
   const recordings = useRecordingsClient({
     ...(client ? { client } : {}),
     ...(workspaceId ? { workspaceId } : {}),
   });
   const queue = useMemo(() => meetingPhotoQueue(scope), [scope]);
-  const send = useMemo(() => meetingPhotoSender(recordings.client), [recordings.client]);
+  const send = useMemo(
+    () => meetingPhotoSender(recordings.client, () => platform.createStore()),
+    [recordings.client, platform],
+  );
   const foreground = useAppInForeground();
   const [attempt, setAttempt] = useState(0);
 

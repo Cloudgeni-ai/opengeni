@@ -248,15 +248,40 @@ export class MainWindow {
     const url = new URL(path, entry.baseUrl).toString();
     const contents = entry.view.webContents;
     // The web app routes client-side: ask it first, load as a fallback.
-    void contents
+    void this.callPage(contents, "__opengeniDesktopNavigate", path).then((handled) => {
+      if (!handled) this.load(contents, url);
+    });
+  }
+
+  /**
+   * The Settings shortcut and menu item, for the account on screen. The page
+   * opens Settings at `path`, or, when the person is looking at Settings,
+   * leaves it. With the window hidden, minimized or behind another one it only
+   * shows Settings, so nothing closes unseen. A page from an older server
+   * doesn't know this and opens Settings.
+   */
+  showOrLeaveSettings(accountId: string, path: string): void {
+    const entry = this.views.get(accountId);
+    if (!entry) return;
+    const toggle = this.window.isVisible() && !this.window.isMinimized() && this.window.isFocused();
+    void this.callPage(entry.view.webContents, "__opengeniDesktopSettings", path, toggle).then(
+      (handled) => {
+        if (!handled) this.navigate(accountId, path);
+      },
+    );
+  }
+
+  /** Call one of the page's own functions; false when the page doesn't have it. */
+  private callPage(contents: WebContents, name: string, ...args: unknown[]): Promise<boolean> {
+    return contents
       .executeJavaScript(
-        `(() => { const f = window.__opengeniDesktopNavigate; if (typeof f !== "function") return false; f(${JSON.stringify(path)}); return true; })()`,
+        `(() => { const f = window.${name}; if (typeof f !== "function") return false; f(...${JSON.stringify(args)}); return true; })()`,
         true,
       )
-      .then((handled: unknown) => {
-        if (handled !== true) this.load(contents, url);
-      })
-      .catch(() => this.load(contents, url));
+      .then(
+        (handled: unknown) => handled === true,
+        () => false,
+      );
   }
 
   reload(accountId: string, path?: string): void {
