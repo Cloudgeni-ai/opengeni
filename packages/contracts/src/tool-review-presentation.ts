@@ -305,13 +305,13 @@ export function toolReviewFields(
     };
   }
   // The label a call changes or deletes, by its name instead of its id.
-  const named = typeof args.labelId === "string" ? labelName(context, args.labelId) : undefined;
-  if (named !== undefined) {
+  const labelled = typeof args.labelId === "string" ? labelName(context, args.labelId) : undefined;
+  if (labelled !== undefined) {
     const original = toolReviewFields(args, { ...context!, labelNames: undefined }, toolName);
     return {
       ...original,
       fields: original.fields.map((field) =>
-        field.path === "/labelId" ? { ...field, label: "Label", preview: named } : field,
+        field.path === "/labelId" ? { ...field, label: "Label", preview: labelled } : field,
       ),
     };
   }
