@@ -575,6 +575,16 @@ describe("a fork is the same agent as its source", () => {
     // The fork sends the same images, and the same notes, as its source.
     expect(await imageNotes(sourceId)).toEqual(["too_large", null]);
     expect(await imageNotes(fork.sessionId)).toEqual(["too_large", null]);
+    const again = await forkSessionContent(client.db, {
+      sourceWorkspaceId: org.workspaceId,
+      sourceSessionId: fork.sessionId,
+      actorSubjectId: org.owner,
+      destinationWorkspaceId: org.workspaceId,
+      destinationVisibility: "user_private",
+      workspaceSharedAcknowledged: false,
+      operationKey: `fork-${crypto.randomUUID()}`,
+    });
+    expect(await imageNotes(again.sessionId)).toEqual(["too_large", null]);
     const { fork: row } = await expectSameAgent(org, sourceId, fork.sessionId, org.owner);
     expect(row.created_by_context).not.toHaveProperty("sourceEventId");
     expect(await mcpServers(fork.sessionId)).toEqual(await mcpServers(sourceId));
