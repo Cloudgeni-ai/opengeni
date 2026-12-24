@@ -196,3 +196,15 @@ describe("conservative historical consumption evidence", () => {
     }
   });
 });
+
+test("a line that names ignored arguments does not hide a read's answer", () => {
+  const args = { sessionId, view: "results" };
+  const page = { view: "results", sourceExact: true, events: [{ sequence: 1 }] };
+  const [answer] = mcp(page).content;
+  const ignored = { type: "text", text: "Ignored, not arguments of this tool: limt." };
+  const read = (content: unknown) =>
+    historicalChildReadItems("opengeni__session_events", args, content);
+  expect(read([answer])).toHaveLength(1);
+  expect(read([answer, ignored])).toEqual(read([answer]));
+  expect(read([answer, answer])).toEqual([]);
+});

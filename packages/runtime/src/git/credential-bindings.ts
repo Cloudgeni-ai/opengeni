@@ -183,6 +183,30 @@ export function brokeredGitCredentialBindingKeys(
   );
 }
 
+/** The repositories whose binding has no credential in this turn, with the reason. */
+export function unavailableRepositories(
+  resources: Extract<ResourceRef, { kind: "repository" }>[],
+  bindings: GitCredentialBindingSeed[],
+): Map<Extract<ResourceRef, { kind: "repository" }>, string> {
+  const reasons = new Map<string, string>();
+  for (const binding of bindings) {
+    if (!binding.unavailable) continue;
+    reasons.set(
+      gitCredentialBindingKey(binding.provider, binding.credentialBindingId),
+      binding.unavailable,
+    );
+  }
+  const unavailable = new Map<Extract<ResourceRef, { kind: "repository" }>, string>();
+  if (reasons.size === 0) return unavailable;
+  runtimeGitBindingDescriptors(resources).forEach((descriptor, index) => {
+    const reason = reasons.get(
+      gitCredentialBindingKey(descriptor.provider, descriptor.credentialBindingId),
+    );
+    if (reason) unavailable.set(resources[index]!, reason);
+  });
+  return unavailable;
+}
+
 export function runtimeGitHttpBrokerRouteDescriptors(
   resources: Extract<ResourceRef, { kind: "repository" }>[],
   bindings: GitCredentialBindingSeed[],
@@ -215,7 +239,9 @@ export function runtimeGitHttpBrokerRouteDescriptors(
       (descriptor) =>
         gitCredentialBindingKey(descriptor.provider, descriptor.credentialBindingId) === bindingKey,
     );
-    if (expected.length === 0 || binding.transport.repositories.length !== expected.length) {
+    // The same repository may be attached twice (another ref or folder).
+    const expectedUris = new Set(expected.map((descriptor) => descriptor.uri));
+    if (expected.length === 0 || binding.transport.repositories.length !== expectedUris.size) {
       throw new Error(
         `Git HTTP broker binding ${binding.credentialBindingId} does not cover its exact repository set`,
       );

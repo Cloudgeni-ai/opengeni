@@ -16,6 +16,7 @@ const TOOL_STEP_ICONS: Readonly<Record<ToolStepId, ToolIconKind>> = {
   notify: "bell",
   callYou: "phone",
   withdrawNotification: "bell",
+  updateCards: "inbox",
   tidyInbox: "inbox",
   setGoal: "target",
   noteProgress: "target",

@@ -61,6 +61,7 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "notification_withdraw",
   "inbox_tidy",
   "call_user",
+  "decision_card",
   "goal_set",
   "goal_update",
   "goal_progress",

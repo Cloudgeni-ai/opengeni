@@ -756,6 +756,8 @@ describe("first-party MCP tool visibility policy", () => {
       grant([...Permission.options], [...DEFAULT_FIRST_PARTY_MCP_TOOLS]),
       {
         workspaceMemoryEnabled: true,
+        // The workspace turned decision cards on.
+        decisionCards: true,
         // A session a person started: the app-action tools join the catalog.
         appActions: {
           access: {
@@ -1403,10 +1405,12 @@ describe("first-party MCP tool visibility policy", () => {
     const broad = registeredToolNames(server);
     expect(broad).toEqual(
       FIRST_PARTY_REMOTE_MCP_TOOL_NAMES.filter(
-        // App-action tools need a session a person started, and the setup
-        // plan tool a setup chat; this grant has neither.
+        // App-action tools need a session a person started, the setup plan
+        // tool a setup chat, and decision cards a workspace that turned them
+        // on; this grant has none of them.
         (name) =>
           name !== "slack_bot_search" &&
+          name !== "decision_card" &&
           name !== "agent_setup_plan_save" &&
           !SESSION_APP_ACTION_TOOL_NAME_SET.has(name),
       ).sort(),

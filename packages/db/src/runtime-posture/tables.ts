@@ -122,6 +122,11 @@ export const FORCE_RLS_TABLES = [
   "credit_ledger_account_totals",
   "credit_ledger_entries",
   "custom_api_oauth_apps",
+  "decision_card_alerts",
+  "decision_card_answers",
+  "decision_card_places",
+  "decision_card_settings",
+  "decision_cards",
   // 1871_deleted_session_usage_identity: turns of deleted sessions.
   "deleted_session_turns",
   // 1871_deleted_session_usage_identity: sessions a workspace deleted.
@@ -606,6 +611,7 @@ export const FORCE_RLS_TABLES = [
   "turn_timing_profiles",
   "usage_events",
   "user_appearance_preferences",
+  "user_keyboard_shortcuts",
   "user_model_picker_preferences",
   "vault_field_versions",
   // 2060_vault_item_chat_origins: reached only through the vault routines.
@@ -772,6 +778,11 @@ export const RUNTIME_FULL_DML_TABLES = [
   "credit_ledger_entries",
   // 2076: custom API OAuth sign-in apps per workspace and provider domain.
   "custom_api_oauth_apps",
+  "decision_card_alerts",
+  "decision_card_answers",
+  "decision_card_places",
+  "decision_card_settings",
+  "decision_cards",
   "device_enrollment_requests",
   "document_bases",
   "document_chunks",
@@ -1337,6 +1348,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "slack_user_link_access_requests",
   // 1722: a person's own appearance settings, upserted, never deleted by the runtime.
   "user_appearance_preferences",
+  // 2155: a person's own keyboard shortcuts, upserted, never deleted by the runtime.
+  "user_keyboard_shortcuts",
   // 1998: a person's own model picker choice, upserted, never deleted by the runtime.
   "user_model_picker_preferences",
   "workspace_interaction_revisions",

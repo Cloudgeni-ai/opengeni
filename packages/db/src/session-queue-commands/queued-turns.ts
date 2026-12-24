@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import * as schema from "../schema";
 import type { Database, SessionActivityDatabase } from "../database";
+import { reopenDecisionCardForRemovedTurn } from "../decision-cards/write";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { type SessionCommandActor } from "../session-control/types";
 import {
@@ -259,6 +260,12 @@ export async function deleteSessionQueueItemInTransaction(
       updatedAt: now,
     })
     .where(eq(schema.sessionTurns.id, turn.id));
+  await reopenDecisionCardForRemovedTurn(db as unknown as Database, {
+    workspaceId: input.workspaceId,
+    accountId: input.accountId,
+    turnId: turn.id,
+    now,
+  });
   const remaining = await loadQueuedTurns(db, input.workspaceId, input.sessionId, true);
   await normalizeQueuePositions(
     db,
@@ -465,6 +472,12 @@ export async function editQueuedTurnInTransaction(
       updatedAt: now,
     })
     .where(eq(schema.sessionTurns.id, turn.id));
+  await reopenDecisionCardForRemovedTurn(db as unknown as Database, {
+    workspaceId: input.workspaceId,
+    accountId: input.accountId,
+    turnId: turn.id,
+    now,
+  });
   const remaining = await loadQueuedTurns(db, input.workspaceId, input.sessionId, true);
   await normalizeQueuePositions(
     db,

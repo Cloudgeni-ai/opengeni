@@ -13,6 +13,7 @@ import {
   requirePermission,
   requireSessionAuthorization,
   resolveWorkspaceCatalogSettings,
+  sessionListsDecisionCards,
   stampRequestBillingOrigin,
   withSessionAuthorizationReadReuse,
 } from "@opengeni/core";
@@ -305,6 +306,7 @@ export function registerWorkspaceMcpRoute(
           drain: serverDrainSignal(c),
           slackBotAvailable,
           setupChat,
+          decisionCards: sessionFacts !== null && sessionListsDecisionCards(sessionFacts),
           organizationAuthority: authorization,
           nangoReplacedSocialProviders: nangoReplacedSocialProviders(
             await nangoBackendsFor(routeDeps.db, routeDeps.settings),

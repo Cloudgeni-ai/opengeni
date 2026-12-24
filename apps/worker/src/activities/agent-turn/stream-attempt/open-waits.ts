@@ -286,7 +286,7 @@ export async function settlePendingApprovals(
             }),
           });
     if (!attached.accepted) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "open_calls_attach_refused" });
     }
     // History plus the exact approval suffix now own the complete response.
     await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
@@ -357,7 +357,10 @@ export async function settlePendingApprovals(
         },
       }))
     ) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({
+        status: "cancelled",
+        exitReason: "requires_action_settlement_refused",
+      });
     }
     // A Steer that was waiting for this turn's next model step would
     // otherwise wait behind the approval or question: it replaces the
