@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import type { MCPServerStreamableHttp } from "@openai/agents";
+import { MCPServerStreamableHttp } from "@openai/agents";
+import { sharedJson } from "@opengeni/tool-gateway";
 import { McpToolListRepair } from "./mcp-list-repair";
 
 type MCPServerStreamableHttpOptions = ConstructorParameters<typeof MCPServerStreamableHttp>[0];
@@ -17,6 +18,19 @@ export class McpToolCallObservation {
 
   close(): void {
     for (const cleanup of this.cleanups.splice(0)) cleanup();
+  }
+}
+
+/**
+ * A remote server whose tools are the process's shared ones (`sharedJson`).
+ * The SDK keeps the list it returned for as long as the turn runs, to check
+ * later calls against it, so the entries of that very list are replaced.
+ */
+export class SharedToolsMcpServer extends MCPServerStreamableHttp {
+  override async listTools(): ReturnType<MCPServerStreamableHttp["listTools"]> {
+    const tools = await super.listTools();
+    for (const [index, tool] of tools.entries()) tools[index] = sharedJson(tool);
+    return tools;
   }
 }
 
