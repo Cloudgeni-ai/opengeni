@@ -1304,7 +1304,7 @@ describe("the owner's own machine runs their turns wherever they have it on", ()
             id: "environment",
             kind: "text" as const,
             prompt: "Which environment?",
-            allowOther: true,
+            allowOther: false,
             label: null,
             helpText: null,
             skillReview: null,
