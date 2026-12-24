@@ -506,6 +506,7 @@ try {
     "github-repository",
     "github-repository-contracts",
     "connection-account-label",
+    "external-member-defaults",
     "personal-integration-setup",
   ] as const) {
     const entry = contracts.manifest.exports?.[`./${subpath}`];

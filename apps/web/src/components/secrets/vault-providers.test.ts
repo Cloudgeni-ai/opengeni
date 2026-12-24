@@ -9,7 +9,6 @@ import {
   everListed,
   healthLabel,
   HOSTED_OPERATIONS,
-  isPending,
   LEGACY_PROVIDER_OPERATIONS,
   lockedText,
   needsAttention,
@@ -251,8 +250,6 @@ describe("a linked vault's health", () => {
       "unavailable_here",
     );
     expect(connectionAttention([ok], { available: true, verificationStatus: "ready" })).toBeNull();
-    expect(isPending({ verificationStatus: "pending" })).toBe(true);
-    expect(isPending({})).toBe(false);
   });
 
   test("a verify that is still pending fails with the provider's reason", () => {

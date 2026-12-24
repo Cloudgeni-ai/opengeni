@@ -204,6 +204,7 @@ export type DeleteSessionTreeIfQuiescentResult =
         | "not_found"
         | "not_root"
         | "active_sessions"
+        | "unfinished_automation_run"
         | "active_video_generations"
         | "active_background_commands"
         | "live_sandboxes"
@@ -390,8 +391,9 @@ export async function deleteSessionTreeIfQuiescent(
                   ),
                 )
                 .limit(1),
-              // Deleting a chat detaches its finished automation runs (1994). A
-              // run still queued or dispatched is about to work in it.
+              // Deleting a chat detaches its finished automation runs (1994)
+              // and takes the updates and turns that name them (2173). A run
+              // still queued or dispatched is about to work in it.
               tx
                 .select({ id: schema.scheduledTaskRuns.id })
                 .from(schema.scheduledTaskRuns)
@@ -404,8 +406,11 @@ export async function deleteSessionTreeIfQuiescent(
                 )
                 .limit(1),
             ]);
-          if (liveAttempts.length > 0 || unfinishedRuns.length > 0) {
+          if (liveAttempts.length > 0) {
             return { status: "active_sessions" as const };
+          }
+          if (unfinishedRuns.length > 0) {
+            return { status: "unfinished_automation_run" as const };
           }
           if (activeVideoGenerations.length > 0) {
             return { status: "active_video_generations" as const };

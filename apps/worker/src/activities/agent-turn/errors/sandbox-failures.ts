@@ -251,12 +251,6 @@ export function sandboxRouteTransitionCode(
   return null;
 }
 
-/** Backward-compatible name for callers/tests that only exercised the original
- * machine-to-home transition. */
-export function isHomeSandboxTurnTransitionError(error: unknown): boolean {
-  return sandboxRouteTransitionCode(error) === "home_unavailable_this_turn";
-}
-
 /**
  * The Agents SDK refused to start a run on the live provided session because
  * the agent's manifest conflicts with that session's. Recognized by the code
@@ -365,15 +359,6 @@ export function findSandboxServiceFailure(error: unknown): SandboxServiceFailure
   }
   const code = capacity ? SANDBOX_CAPACITY_UNAVAILABLE_CODE : SANDBOX_SERVICE_UNAVAILABLE_CODE;
   return { code, retryable, message, ...uncertainMutationOutcome(graph, nodes) };
-}
-
-/**
- * The sandbox backend whose fleet had no room for this failure's sandbox, as
- * the capacity line names it, or null when the failure is not a capacity
- * refusal (a typed one, as findSandboxServiceFailure finds it).
- */
-export function sandboxCapacityBackend(error: unknown): "compute" | "e2b" | null {
-  return sandboxCapacityRefusal(error)?.backend ?? null;
 }
 
 /**

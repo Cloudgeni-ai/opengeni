@@ -6473,6 +6473,36 @@ export function describeSubscriptionCoreConformance<Credential>(
         expect(await count()).toBe(1);
       });
 
+      test("capacity that comes back while the turn's own attempt is still stopping resumes it only afterwards", async () => {
+        const org = await organization();
+        await sharedConnection(org, `own-stopping-${crypto.randomUUID()}`);
+        const turn = await runningTurn(org);
+        // Its interruption is settled, but the attempt has not stopped yet.
+        await control(org, turn, "pause");
+        await control(org, turn, "resume");
+        await admin()`update session_attempt_interruptions
+          set state = 'settled', delivered_at = now(), acknowledged_at = now(), settled_at = now()
+          where session_id = ${turn.identity.sessionId}::uuid`;
+        const armed = await arm(turn);
+        if (armed.action !== "waiting") throw new Error("not waiting");
+        const reconcile = async () =>
+          await reconcileSubscriptionCoreCapacityWait(db(), {
+            accountId: org.accountId,
+            workspaceId: turn.identity.workspaceId,
+            sessionId: turn.identity.sessionId,
+            waiterId: armed.waiter.waiterId,
+            generation: armed.waiter.generation,
+            evaluatedWakeRevision: armed.waiter.wakeRevision,
+            provider: sessionWaits!.provider,
+            evaluation: { kind: "run" },
+          });
+        expect((await reconcile()).action).toBe("paused");
+        await admin()`update session_attempt_interruptions
+          set attempt_quiesced = true
+          where session_id = ${turn.identity.sessionId}::uuid`;
+        expect((await reconcile()).action).toBe("resumed");
+      });
+
       test("a turn's own Pause keeps it from arming, and says so", async () => {
         const org = await organization();
         await sharedConnection(org, `own-pause-${crypto.randomUUID()}`);

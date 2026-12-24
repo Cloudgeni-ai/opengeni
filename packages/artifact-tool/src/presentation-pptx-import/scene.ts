@@ -49,7 +49,7 @@ import {
   byRelationshipId,
   emuNumber,
   optionalInteger,
-  positiveEmu,
+  extentEmu,
   requireRoot,
   requiredAttribute,
   requiredChild,
@@ -346,8 +346,8 @@ function parseGroup(
     top: emuNumber(requiredAttribute(childOffsetElement, "y", partName), partName),
   };
   const childExtent = {
-    width: positiveEmu(requiredAttribute(childExtentElement, "cx", partName), partName),
-    height: positiveEmu(requiredAttribute(childExtentElement, "cy", partName), partName),
+    width: extentEmu(requiredAttribute(childExtentElement, "cx", partName), partName),
+    height: extentEmu(requiredAttribute(childExtentElement, "cy", partName), partName),
   };
   const position = applyTransform(rawPosition, parentTransform);
   const name = nonVisualName(group) ?? `Group ${context.elements}`;
