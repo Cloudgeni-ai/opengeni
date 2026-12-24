@@ -11,8 +11,14 @@ import {
   pptxXmlDescendants,
   pptxXmlText,
 } from "../presentation-pptx-xml";
-import { type ImportContext, addUnsupported, pptxSecurity } from "./context";
-import { readXml } from "./package";
+import {
+  type ImportContext,
+  MAX_CHART_SERIES,
+  addUnsupported,
+  consumeText,
+  pptxSecurity,
+} from "./context";
+import { readSharedXml } from "./package";
 import { parseFill } from "./theme";
 import {
   CHART_NAMESPACE,
@@ -27,7 +33,7 @@ export function parseChart(
   context: ImportContext,
   partName: string,
 ): { type: PresentationChartType; config: PresentationChartConfig } | undefined {
-  const root = readXml(context, partName);
+  const root = readSharedXml(context, partName);
   requireRoot(root, "chartSpace", CHART_NAMESPACE, partName);
   const chart = requiredChild(root, "chart", partName);
   const plot = requiredChild(chart, "plotArea", partName);
@@ -43,12 +49,18 @@ export function parseChart(
     addUnsupported(context, "unsupported-chart", partName, "style-approximated");
   }
   const series: PresentationChartSeriesConfig[] = [];
-  for (const seriesElement of pptxXmlChildren(chartElement).filter(
+  const seriesElements = pptxXmlChildren(chartElement).filter(
     (candidate) => candidate.localName === "ser",
-  )) {
+  );
+  context.chartSeries += seriesElements.length;
+  if (context.chartSeries > MAX_CHART_SERIES) {
+    throw pptxSecurity("PPTX exceeds its chart series limit", "limit-exceeded", partName);
+  }
+  for (const seriesElement of seriesElements) {
     const name =
-      parseChartString(pptxXmlChild(seriesElement, "tx")) || `Series ${series.length + 1}`;
-    const categories = parseChartCategories(pptxXmlChild(seriesElement, "cat"));
+      parseChartString(pptxXmlChild(seriesElement, "tx"), context, partName) ||
+      `Series ${series.length + 1}`;
+    const categories = parseChartCategories(pptxXmlChild(seriesElement, "cat"), context, partName);
     const values = parseChartNumbers(
       pptxXmlChild(seriesElement, type === "scatter" || type === "bubble" ? "yVal" : "val"),
       context,
@@ -79,11 +91,13 @@ export function parseChart(
     (axis) => axis.localName === "catAx" || axis.localName === "dateAx",
   );
   const valueAxis = axes.find((axis) => axis.localName === "valAx");
+  const xAxis = parseChartAxis(categoryAxis, context, partName);
+  const yAxis = parseChartAxis(valueAxis, context, partName);
   return {
     type,
     config: {
       name: `Chart ${context.elements}`,
-      title: parseChartString(pptxXmlChild(chart, "title")),
+      title: parseChartString(pptxXmlChild(chart, "title"), context, partName),
       categories,
       series,
       hasLegend: Boolean(legend) && !booleanAttribute(pptxXmlChild(legend, "delete"), "val"),
@@ -96,8 +110,8 @@ export function parseChart(
             },
           }
         : {}),
-      ...(parseChartAxis(categoryAxis) ? { xAxis: parseChartAxis(categoryAxis)! } : {}),
-      ...(parseChartAxis(valueAxis) ? { yAxis: parseChartAxis(valueAxis)! } : {}),
+      ...(xAxis ? { xAxis } : {}),
+      ...(yAxis ? { yAxis } : {}),
       dataLabels: {
         showValue: booleanAttribute(pptxXmlChild(labels, "showVal"), "val"),
         showSeriesName: booleanAttribute(pptxXmlChild(labels, "showSerName"), "val"),
@@ -108,27 +122,43 @@ export function parseChart(
   };
 }
 
-function parseChartString(element: PptxXmlElement | undefined): string {
+function parseChartString(
+  element: PptxXmlElement | undefined,
+  context: ImportContext,
+  partName: string,
+): string {
   if (!element) return "";
-  const points = pptxXmlDescendants(element, "pt")
-    .map((point) => ({
-      index: optionalInteger(pptxXmlAttribute(point, "idx"), "chart") ?? 0,
-      value: pptxXmlText(pptxXmlChild(point, "v")),
-    }))
-    .sort((left, right) => left.index - right.index);
-  if (points.length > 0) return points.map((point) => point.value).join("");
-  return pptxXmlDescendants(element, "t").map(pptxXmlText).join("");
+  const points = parseChartCategories(element, context, partName);
+  if (points.length > 0) return points.join("");
+  return pptxXmlDescendants(element, "t")
+    .map((text) => chargedText(text, context, partName))
+    .join("");
 }
 
-function parseChartCategories(element: PptxXmlElement | undefined): string[] {
+function parseChartCategories(
+  element: PptxXmlElement | undefined,
+  context: ImportContext,
+  partName: string,
+): string[] {
   if (!element) return [];
   return pptxXmlDescendants(element, "pt")
     .map((point) => ({
       index: optionalInteger(pptxXmlAttribute(point, "idx"), "chart") ?? 0,
-      value: pptxXmlText(pptxXmlChild(point, "v")),
+      value: chargedText(pptxXmlChild(point, "v"), context, partName),
     }))
     .sort((left, right) => left.index - right.index)
     .map((point) => point.value);
+}
+
+/** Counts the entry itself too: many frames can show one chart, and an entry can be empty. */
+function chargedText(
+  element: PptxXmlElement | undefined,
+  context: ImportContext,
+  partName: string,
+): string {
+  const text = pptxXmlText(element);
+  consumeText(context, text.length + 1, partName);
+  return text;
 }
 
 function parseChartNumbers(
@@ -155,14 +185,18 @@ function parseChartNumbers(
   return points.map((point) => point.value);
 }
 
-function parseChartAxis(axis: PptxXmlElement | undefined): PresentationChartConfig["xAxis"] {
+function parseChartAxis(
+  axis: PptxXmlElement | undefined,
+  context: ImportContext,
+  partName: string,
+): PresentationChartConfig["xAxis"] {
   if (!axis) return undefined;
   const scaling = pptxXmlChild(axis, "scaling");
   const minimum = optionalNumber(pptxXmlAttribute(pptxXmlChild(scaling, "min"), "val"));
   const maximum = optionalNumber(pptxXmlAttribute(pptxXmlChild(scaling, "max"), "val"));
   return {
     visible: !booleanAttribute(pptxXmlChild(axis, "delete"), "val"),
-    title: parseChartString(pptxXmlChild(axis, "title")),
+    title: parseChartString(pptxXmlChild(axis, "title"), context, partName),
     ...(minimum === undefined ? {} : { min: minimum }),
     ...(maximum === undefined ? {} : { max: maximum }),
   };

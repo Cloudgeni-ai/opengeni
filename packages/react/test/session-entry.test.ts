@@ -284,11 +284,13 @@ describe("session-only entry", () => {
     );
     // Clock times in notices and failure texts (a formatter, a type-only import).
     expect(reactSources.some((id) => id.endsWith("/src/lib/clock-time.ts"))).toBe(true);
+    // The message catalog's texts for decision cards (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/messages/en/decision-cards.ts"))).toBe(true);
     // The rule and words for an answer that came too late.
     expect(reactSources.some((id) => id.endsWith("/src/answer-not-used.ts"))).toBe(true);
     // Saving a draft edit as the page goes away (an event listener, no imports).
     expect(reactSources.some((id) => id.endsWith("/src/lib/page-leave.ts"))).toBe(true);
-    expect(reactSources.length).toBe(150);
+    expect(reactSources.length).toBe(151);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

@@ -19,6 +19,7 @@ import {
   sessionMcpApprovalConnectionId,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
+import { createObservability } from "@opengeni/observability";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import {
   startFakeMcpElicitationServer,
@@ -123,8 +124,14 @@ function scriptedRuntime(scripted: ScriptedModel): OpenGeniRuntime {
   };
 }
 
+/** What the workers of this file logged as a warning. */
+const warnings: Array<{ message: string; fields: unknown }> = [];
+
 function turnActivities(scripted: ScriptedModel) {
+  const observability = createObservability(testSettings(), { component: "worker-turn" });
+  observability.warn = (message, fields) => void warnings.push({ message, fields });
   return createActivityTestHarness({
+    observability,
     settings: testSettings({
       databaseUrl: shared.appUrl,
       openaiModel: "scripted-model",
@@ -852,6 +859,7 @@ async function sendOnce(chat: "family" | "team", failing: Parameters<typeof fail
     { output: [assistantMessage("Done.")] },
   ]);
   const saving = await failSavingOutcome(callId, failing);
+  warnings.length = 0;
   try {
     expect((await runTurn(ctx, scripted)).status).toBe("idle");
     return {
@@ -883,6 +891,22 @@ test("the agent reads what the server answered when the outcome cannot be saved"
   expect(read).not.toContain("try again");
   expect(read).not.toContain("db.internal");
   expect(row?.status).toBe("executing");
+  // The operator learns of it, without the error's own text.
+  const unsaved = warnings.filter(
+    ({ message }) => message === "Connector action outcome was not saved",
+  );
+  expect(unsaved).toEqual([
+    {
+      message: "Connector action outcome was not saved",
+      fields: {
+        requestId: expect.any(String),
+        outcome: "completed",
+        errorClass: "WorkerOperationError",
+        errorCode: "worker_operation_failed",
+        origin: "worker",
+      },
+    },
+  ]);
 });
 
 test("a question that cannot be saved is not asked, and the agent reads that the outcome is uncertain", async () => {

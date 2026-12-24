@@ -24,6 +24,7 @@ import type { WorkbookChange } from "./contract";
 import { parseCsv } from "./csv";
 import { ImageCollection, ShapeCollection } from "./drawings";
 import {
+  ADD_IMPORTED_MERGES,
   DEFAULT_CELL,
   DEFAULT_COLUMN_WIDTH,
   DEFAULT_ROW_HEIGHT,
@@ -247,6 +248,18 @@ export class Worksheet {
     }
     this.workbook[RESERVE_WORKBOOK_RESOURCE]("merges");
     this.merges.push({ ...address });
+    this.workbook.markChanged(this.id, "structure");
+  }
+
+  /** Adds the merges of a new worksheet at once. The caller has checked that none overlap. */
+  [ADD_IMPORTED_MERGES](addresses: readonly RangeAddress[]): void {
+    snapshotLimit(
+      "worksheet merge count",
+      this.merges.length + addresses.length,
+      SPREADSHEET_SNAPSHOT_LIMITS.mergesPerSheet,
+    );
+    this.workbook[RESERVE_WORKBOOK_RESOURCE]("merges", addresses.length);
+    for (const address of addresses) this.merges.push({ ...address });
     this.workbook.markChanged(this.id, "structure");
   }
 

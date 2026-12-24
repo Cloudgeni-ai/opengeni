@@ -6,6 +6,8 @@ const scenarios = [
   "admission-failure",
   "preparation-failure",
   "settlement-failure",
+  "withdrawal",
+  "withdrawal-failure",
   "unchanged",
   "native",
   "routing-await",
