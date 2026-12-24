@@ -579,6 +579,23 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     };
     await dismiss();
 
+    // The later one also told Refilled, which has capacity again. A shortage that isn't
+    // part of this one told Four.
+    const refilled = await workspace(org, "Refilled", org.owner);
+    const four = await workspace(org, "Four", org.owner);
+    await shared.admin`
+      update opengeni_private.subscription_pool_notices set emptied = emptied || ${refilled}::uuid
+      where account_id = ${org.accountId}::uuid and period_started_at = (
+        select max(period_started_at) from opengeni_private.subscription_pool_notices
+        where account_id = ${org.accountId}::uuid)`;
+    await shared.admin`
+      insert into opengeni_private.subscription_pool_notices (account_id, provider, pool_key,
+        workspace_id, state, runs_out_at, period_started_at, period_ends_at, emptied)
+      select account_id, provider, 'another', workspace_id, 'clear', runs_out_at, period_started_at,
+        period_ends_at, array[${four}::uuid]
+      from opengeni_private.subscription_pool_notices
+      where account_id = ${org.accountId}::uuid limit 1`;
+
     // A workspace the reader isn't in has both accounts: one shortage now, and no news.
     await assign(org, accounts[0]!, [one, three]);
     await assign(org, accounts[1]!, [two, three]);
@@ -590,7 +607,7 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
       return rows.map(({ emptied }) => emptied.sort());
     };
     await sweep();
-    expect(await open()).toEqual([[one, two, three].sort()]);
+    expect(await open()).toEqual([[one, two, three, refilled].sort()]);
     await sweep();
     expect((await items(org)).map((row) => [row.status, row.content_version])).toEqual([
       ["dismissed", 1],
@@ -599,7 +616,6 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     expect(await notices(org, org.owner.subjectId)).toEqual([]);
 
     // One the reader is in is news, still without a push.
-    const four = await workspace(org, "Four", org.owner);
     await assign(org, accounts[0]!, [one, three, four]);
     await markUsed(org, four);
     await sweep();
