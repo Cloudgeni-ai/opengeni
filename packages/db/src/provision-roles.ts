@@ -9,6 +9,7 @@ import {
   type RoleRelationshipCatalogRow,
 } from "./role-relationships";
 import { grantAppRoleIfSchemaExists } from "./provision-roles/app-role";
+import { retrySharedCatalogConflicts } from "./provision-roles/shared-catalog-conflicts";
 import { identifier, literal } from "./provision-roles/sql-text";
 
 export type ProvisionResult = {
@@ -210,7 +211,7 @@ export async function provisionRoles(
     if (temporalPassword) {
       await ensureLoginRole(sql, temporalRole, temporalPassword);
       for (const database of temporalDatabases) {
-        await ensureDatabase(sql, database, temporalRole);
+        await retrySharedCatalogConflicts(() => ensureDatabase(sql, database, temporalRole));
         await grantTemporalRoleInDatabase(adminConnection, database, temporalRole);
       }
     }
@@ -378,24 +379,6 @@ END $opengeni_login_role$;
   );
 }
 
-const ROLE_CONVERGENCE_MAX_ATTEMPTS = 20;
-
-function isRetryableConcurrentRoleMutation(error: unknown): boolean {
-  const details = error as {
-    code?: unknown;
-    message?: unknown;
-    routine?: unknown;
-  };
-  return (
-    (details.code === "XX000" &&
-      details.message === "tuple concurrently updated" &&
-      details.routine === "simple_heap_update") ||
-    (details.code === "42710" &&
-      typeof details.message === "string" &&
-      /^role ".+" already exists$/u.test(details.message))
-  );
-}
-
 /**
  * PostgreSQL reports the statement it was running, and the driver attaches it
  * to every failed query, a lost connection included. These statements hold the
@@ -412,21 +395,10 @@ function withoutStatement(error: unknown): unknown {
 }
 
 async function executeRoleConvergence(sql: postgres.Sql, statement: string): Promise<void> {
-  // Roles live in a cluster-global catalog. Two otherwise independent
-  // databases can therefore race an identical CREATE/ALTER during parallel
-  // deployment or test setup. PostgreSQL exposes no cross-database advisory
-  // lock, so retry only its exact concurrent-catalog outcomes and keep every
-  // other provisioning failure immediate.
-  for (let attempt = 1; attempt <= ROLE_CONVERGENCE_MAX_ATTEMPTS; attempt += 1) {
-    try {
-      await sql.unsafe(statement);
-      return;
-    } catch (error) {
-      if (!isRetryableConcurrentRoleMutation(error) || attempt === ROLE_CONVERGENCE_MAX_ATTEMPTS) {
-        throw withoutStatement(error);
-      }
-      await new Promise((resolve) => setTimeout(resolve, Math.min(25 * attempt, 250)));
-    }
+  try {
+    await retrySharedCatalogConflicts(() => sql.unsafe(statement));
+  } catch (error) {
+    throw withoutStatement(error);
   }
 }
 
@@ -549,7 +521,9 @@ async function grantTemporalRoleInDatabase(
   const databaseUrl = databaseUrlFor(adminConnection, database);
   const databaseSql = postgres(databaseUrl, { max: 1, ...databaseBootConnectOptions(databaseUrl) });
   try {
-    await databaseSql.unsafe(`GRANT USAGE, CREATE ON SCHEMA public TO ${identifier(role)}`);
+    await retrySharedCatalogConflicts(() =>
+      databaseSql.unsafe(`GRANT USAGE, CREATE ON SCHEMA public TO ${identifier(role)}`),
+    );
   } finally {
     await databaseSql.end();
   }

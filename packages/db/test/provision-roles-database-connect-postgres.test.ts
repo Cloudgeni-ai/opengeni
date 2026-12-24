@@ -7,6 +7,7 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { createDb } from "../src/database";
 import { provisionRoles } from "../src/provision-roles";
+import { retrySharedCatalogConflicts } from "../src/provision-roles/shared-catalog-conflicts";
 import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 
 // A hardened managed PostgreSQL may revoke the default PUBLIC CONNECT on the
@@ -204,4 +205,158 @@ realTest(
       }
     }
   },
+);
+
+// Roles and databases belong to the whole server, so setups of different
+// databases meet there even though each holds its own database's lock.
+const sharedRole = "provision_shared_temporal";
+const sharedDatabase = "provision_shared_temporal_db";
+
+/** Set up the shared Temporal role and database from one Opengeni database. */
+function provisionShared(from?: string): Promise<unknown> {
+  const url = new URL(fixture!.adminUrl);
+  if (from) url.pathname = `/${from}`;
+  return provisionRoles(url.toString(), {
+    targetSchema: schema,
+    rlsStrategy: "scoped",
+    hostExportPassword: "",
+    artifactOutboxDispatcherPassword: "",
+    artifactMaterializerPassword: "",
+    temporalRole: sharedRole,
+    temporalPassword: "shared-temporal-test-password",
+    temporalDatabases: [sharedDatabase],
+  }).then(
+    () => "done",
+    (reason: unknown) => reason,
+  );
+}
+
+/** Hold `change` uncommitted until every provisioning run waits for it, then commit. */
+async function whileHeld(
+  connect: postgres.Sql,
+  change: string,
+  blockedOn: string,
+  runs: () => Promise<unknown>[],
+): Promise<unknown[]> {
+  const connection = await connect.reserve();
+  try {
+    await connection`begin`;
+    await connection.unsafe(change);
+    const pending = runs();
+    // A run that ends early shows up in the results instead of hanging here.
+    const ended = Promise.race(pending).then(() => true);
+    for (let waiting = true; waiting;) {
+      const blocked = await fixture!.admin`
+        select 1 from pg_stat_activity
+        where wait_event_type = 'Lock' and pid <> pg_backend_pid()
+          and query like ${`%${blockedOn}%`} and query like ${`%${sharedRole}%`}
+      `;
+      waiting =
+        blocked.length < pending.length &&
+        !(await Promise.race([ended, Bun.sleep(20).then(() => false)]));
+    }
+    await connection`commit`;
+    return await Promise.all(pending);
+  } finally {
+    connection.release();
+  }
+}
+
+async function dropShared(): Promise<void> {
+  await fixture!.admin.unsafe(`DROP DATABASE IF EXISTS ${sharedDatabase} WITH (FORCE)`);
+  await fixture!.admin.unsafe(`DROP ROLE IF EXISTS ${sharedRole}`);
+}
+
+realTest(
+  "a role another database's setup creates at the same moment is reused",
+  async () => {
+    try {
+      const results = await whileHeld(
+        fixture!.admin,
+        `CREATE ROLE ${sharedRole}`,
+        "CREATE ROLE",
+        () => [provisionShared()],
+      );
+      expect(results).toEqual(["done"]);
+      const [role] = await fixture!.admin`
+        select rolcanlogin as login from pg_roles where rolname = ${sharedRole}
+      `;
+      expect(role!.login).toBe(true);
+    } finally {
+      await dropShared();
+    }
+  },
+  180_000,
+);
+
+realTest(
+  "two first setups can create the same database at the same moment",
+  async () => {
+    try {
+      await fixture!.admin.unsafe(`CREATE ROLE ${sharedRole}`);
+      // Both have checked that the database is missing once they wait here.
+      const results = await whileHeld(
+        fixture!.admin,
+        "LOCK TABLE pg_database IN SHARE MODE",
+        "CREATE DATABASE",
+        () => [provisionShared(), provisionShared("postgres")],
+      );
+      expect(results).toEqual(["done", "done"]);
+    } finally {
+      await dropShared();
+    }
+  },
+  180_000,
+);
+
+realTest(
+  "overlapping grants on a shared database are repeated",
+  async () => {
+    const url = new URL(fixture!.adminUrl);
+    url.pathname = `/${sharedDatabase}`;
+    let shared: postgres.Sql | undefined;
+    try {
+      expect(await provisionShared()).toBe("done");
+      shared = postgres(url.toString(), { max: 1 });
+      for (const [change, blockedOn] of [
+        [`GRANT CONNECT ON DATABASE ${sharedDatabase} TO ${sharedRole}`, "ON DATABASE"],
+        [`GRANT USAGE ON SCHEMA public TO ${sharedRole}`, "ON SCHEMA public"],
+      ] as const) {
+        expect(await whileHeld(shared, change, blockedOn, () => [provisionShared()])).toEqual([
+          "done",
+        ]);
+      }
+    } finally {
+      await shared?.end();
+      await dropShared();
+    }
+  },
+  180_000,
+);
+
+realTest(
+  "any other duplicate fails at once",
+  async () => {
+    const connection = await fixture!.admin.reserve();
+    try {
+      // The same index name outside the system catalog is not the conflict.
+      await connection`create temp table duplicate_probe (name text)`;
+      await connection`create unique index pg_authid_rolname_index on duplicate_probe (name)`;
+      await connection`insert into duplicate_probe values ('taken')`;
+      let attempts = 0;
+      const error = await retrySharedCatalogConflicts(async () => {
+        attempts += 1;
+        await connection`insert into duplicate_probe values ('taken')`;
+      }).then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      expect(error).toMatchObject({ code: "23505", constraint_name: "pg_authid_rolname_index" });
+      expect(attempts).toBe(1);
+    } finally {
+      await connection`drop table if exists duplicate_probe`;
+      connection.release();
+    }
+  },
+  180_000,
 );
