@@ -53,7 +53,10 @@ each hosted field keeps encrypted **versions**.
   exception is an agent asking to erase an item its own chat created; see
   [Deleting items](#deleting-items).
 - An Only-me vault lives in its owner's personal workspace when they have one,
-  so deleting another workspace does not delete it.
+  so deleting another workspace does not delete it. The exception is an Only-me
+  vault linked from a password manager: it goes with the workspace its
+  connection was added in. See
+  [External vaults](external-vaults.md#connection-lifecycle).
 - Items have a **primary field**, used when a reference names no field:
   `password` for logins, `value` for API keys, `note` for notes, `file` for
   files. Passkeys have none.
