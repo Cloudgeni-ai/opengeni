@@ -1,4 +1,5 @@
 import { type SQL, eq, sql } from "drizzle-orm";
+import { PostgresJsSession, PostgresJsTransaction } from "drizzle-orm/postgres-js";
 import type postgres from "postgres";
 import * as schema from "../schema";
 import { startDatabaseTiming } from "../database-timing";
@@ -582,7 +583,12 @@ async function poolAdmissionBackoff(attempt: number): Promise<void> {
 async function withDatabaseTransactionProvenance<T>(
   db: Database,
   fn: (db: Database) => Promise<T>,
-  { planFamily, sharedRead: _shared, ...transactionConfig }: RlsTransactionConfig = {},
+  {
+    planFamily,
+    sharedRead: _shared,
+    sendFirst: _first,
+    ...transactionConfig
+  }: RlsTransactionConfig = {},
   first?: TransactionOpening["first"],
 ): Promise<T> {
   // An empty configuration would still cost a SET TRANSACTION round trip.
@@ -669,6 +675,27 @@ function takesTransactionOpening(db: Database): boolean {
   return !isTransactionHandle(db) && dbBindingFor(db)?.transactionOpenings === true;
 }
 
+/**
+ * The transaction's own handle, as Drizzle builds it, for statements that leave
+ * together with BEGIN. It is good for sending only until the callback that got
+ * it returns; what follows uses the handle of the transaction.
+ */
+function openingTransactionHandle(db: Database, driver: postgres.Sql): Database {
+  const { dialect, session } = db as unknown as {
+    dialect: ConstructorParameters<typeof PostgresJsTransaction>[0];
+    session: {
+      schema: ConstructorParameters<typeof PostgresJsTransaction>[2];
+      options: ConstructorParameters<typeof PostgresJsSession>[3];
+    };
+  };
+  const opening = new PostgresJsSession(driver, dialect, session.schema, session.options);
+  return new PostgresJsTransaction(
+    dialect,
+    opening as unknown as ConstructorParameters<typeof PostgresJsTransaction>[1],
+    session.schema,
+  ) as unknown as Database;
+}
+
 /** Runs a statement with the driver's `sql`, before Drizzle's transaction exists. */
 function openingExecutor(db: Database, driver: postgres.Sql): Database {
   const { dialect } = db as unknown as {
@@ -699,7 +726,8 @@ export async function withRlsScope<T>(
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
   transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
-  const mayShare = transactionConfig?.sharedRead && !proveTenantAtEnd;
+  const mayShare =
+    transactionConfig?.sharedRead && !transactionConfig.sendFirst && !proveTenantAtEnd;
   if (!mayShare || !readsAreShared() || isTransactionHandle(db)) {
     return await withOwnRlsScope(db, { ...scope, proveTenantAtEnd }, fn, transactionConfig);
   }
@@ -720,14 +748,11 @@ export async function withRlsScope<T>(
   });
 }
 
-/** `sendFirst` sends its statements right behind the scope, together with BEGIN;
- * a transaction that cannot do that never calls it. */
 export async function withOwnRlsScope<T>(
   db: Database,
   { proveTenantAtEnd, ...scope }: ProvenRlsScopeInput,
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
   transactionConfig?: RlsTransactionConfig,
-  sendFirst?: (opening: Database) => void,
 ): Promise<T> {
   const restoreParentScope = isTransactionHandle(db);
   const input: RlsScopeInput = {
@@ -745,7 +770,7 @@ export async function withOwnRlsScope<T>(
     applying = applyRlsScope(opening, input);
     // Reported below, or not at all when BEGIN itself failed.
     applying.catch(() => undefined);
-    sendFirst?.(opening);
+    transactionConfig?.sendFirst?.(openingTransactionHandle(db, driver));
   };
   // Callback entry includes connection admission AND BEGIN/SAVEPOINT round-trip.
   // This is deliberately not advertised as pure pool wait.

@@ -256,8 +256,7 @@ export async function lockSessionEventWriteRows(
   db: Database,
   input: SessionEventWriteProjectionInput,
 ): Promise<SessionEventWriteFenceLocks | SessionEventWriteAdmissionLocks> {
-  const controlLock = input.controlLock;
-  const locksControl = controlLock === "share" || controlLock === "update";
+  const locksControl = input.controlLock === "share" || input.controlLock === "update";
   // A writer that takes the workspace control lock takes the Site
   // conversation's before it, whichever sessions it names.
   await lockSiteRuntimeAdmission(
@@ -265,7 +264,25 @@ export async function lockSessionEventWriteRows(
     input.workspaceId,
     locksControl ? undefined : (input.sessionIds ?? []),
   );
+  return await sendSessionEventWriteLocks(db, input);
+}
 
+/**
+ * The statements of `lockSessionEventWriteRows`, all sent before it first
+ * yields, so they can leave together with their transaction's BEGIN. It does
+ * not take the lock of a Site conversation, which comes first: a caller inside
+ * `withSiteRuntimeAdmission` uses `lockSessionEventWriteRows`.
+ */
+export function sendSessionEventWriteLocks(
+  db: Database,
+  input: SessionEventWriteProjectionInput,
+): Promise<SessionEventWriteFenceLocks>;
+export async function sendSessionEventWriteLocks(
+  db: Database,
+  input: SessionEventWriteProjectionInput,
+): Promise<SessionEventWriteFenceLocks | SessionEventWriteAdmissionLocks> {
+  const controlLock = input.controlLock;
+  const locksControl = controlLock === "share" || controlLock === "update";
   const eventOnly = input.rowProjection === "event";
   const sessionColumns = eventOnly ? eventSessionColumns : getTableColumns(schema.sessions);
   const sessionIds = [...new Set(input.sessionIds ?? [])].sort();
