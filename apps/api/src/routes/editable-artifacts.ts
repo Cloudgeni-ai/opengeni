@@ -574,6 +574,7 @@ export function registerEditableArtifactRoutes(
             code: "upstream_unavailable",
             message: error.reason ?? "The file could not be imported right now. Try again.",
             retryable: true,
+            outcomeUnknown: false,
             details: { retryAfterSeconds: 5 },
           });
         }

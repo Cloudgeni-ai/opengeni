@@ -405,7 +405,10 @@ queues parsing to the existing control worker through Temporal. Only the worker
 image includes LiteParse's native parser, headless LibreOffice for Office
 conversion and local English OCR data. The API keeps FFmpeg for voice transcription
 and fonts for native artifact rendering; artifact import/export does not use
-LibreOffice. Desktop recording runs FFmpeg inside the desktop sandbox, while
+LibreOffice. The API imports a Word, Excel or PowerPoint file as an artifact in a
+separate process with the same kind of limits, one at a time, in turn with the
+files it reads itself. An import that waits longer than 45 seconds is asked to try
+again. Desktop recording runs FFmpeg inside the desktop sandbox, while
 worker-side video validation uses
 FFprobe from the worker's FFmpeg package.
 

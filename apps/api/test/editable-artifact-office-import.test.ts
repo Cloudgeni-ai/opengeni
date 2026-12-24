@@ -5,8 +5,14 @@ import {
   type PreparedArtifactOfficeImport,
 } from "@opengeni/artifact-tool/office-import";
 import { EditableArtifactOfficeImportError } from "@opengeni/core/editable-artifacts";
+import {
+  FairTurns,
+  IsolatedProcessLimitError,
+  IsolatedProcessStoppedError,
+} from "@opengeni/documents";
 import type { BoundedImmutableObjectWritePort, ObjectStorage } from "@opengeni/storage";
 
+import { apiDocumentParserOptions } from "../src/document-reading";
 import { EditableArtifactOfficeImportAdapter } from "../src/editable-artifact-office-import";
 
 const FILE_ID = "60000000-0000-4000-8000-000000000006";
@@ -209,6 +215,95 @@ describe("editable artifact Office import adapter", () => {
     const internal = await refusal("TypeError", "undefined is not an object");
     expect(internal.message).toBe("unsupported_content");
     expect(internal.reason).toBeUndefined();
+  });
+
+  test("says when an import went over a limit or stopped", async () => {
+    const importWith = (error: Error) =>
+      new EditableArtifactOfficeImportAdapter({
+        db: {} as never,
+        objectStorage: storage(),
+        runtime: runtime(),
+        sourceObjects: writer("unused", []),
+        snapshotObjects: writer("unused", []),
+        readFiles: async () => [file()],
+        prepareOffice: async () => {
+          throw error;
+        },
+      }).prepare(request());
+    await expect(importWith(new IsolatedProcessLimitError("memory"))).rejects.toMatchObject({
+      code: "unsupported_content",
+      reason: "The file is too large or complex. Split it into smaller files.",
+    });
+    await expect(importWith(new IsolatedProcessStoppedError())).rejects.toMatchObject({
+      code: "interrupted",
+      reason: "The import stopped unexpectedly. Try again.",
+    });
+  });
+
+  test("a file that finds no free turn is refused before it is read", async () => {
+    let reads = 0;
+    const objectStorage = storage();
+    const read = objectStorage.getFileRange;
+    objectStorage.getFileRange = async (...args) => {
+      reads += 1;
+      return await read(...args);
+    };
+    const turns = new FairTurns(1);
+    const adapter = new EditableArtifactOfficeImportAdapter({
+      db: {} as never,
+      objectStorage,
+      runtime: runtime(),
+      sourceObjects: writer("source-ref", []),
+      snapshotObjects: writer("snapshot-ref", []),
+      readFiles: async () => [file()],
+      prepareOffice: async () => prepared(),
+      turns,
+      wait: { milliseconds: 20, inLine: 5, inLinePerKey: 5 },
+    });
+    const gate = Promise.withResolvers<void>();
+    const other = turns.run("other", {}, () => gate.promise);
+    await expect(adapter.prepare(request())).rejects.toMatchObject({
+      code: "busy",
+      reason: "Other files are being imported right now. Try again in a moment.",
+    });
+    expect(reads).toBe(0);
+    gate.resolve();
+    await other;
+    await adapter.prepare(request());
+    expect(reads).toBe(1);
+  });
+
+  test("takes turns with the documents this API reads", async () => {
+    const importing = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const adapter = new EditableArtifactOfficeImportAdapter({
+      db: {} as never,
+      objectStorage: storage(),
+      runtime: runtime(),
+      sourceObjects: writer("source-ref", []),
+      snapshotObjects: writer("snapshot-ref", []),
+      readFiles: async () => [file()],
+      prepareOffice: async () => {
+        started.resolve();
+        await importing.promise;
+        return prepared();
+      },
+    });
+    const imported = adapter.prepare(request());
+    await started.promise;
+    let reading = false;
+    const { signal } = new AbortController();
+    const turn = Promise.resolve(apiDocumentParserOptions().memory!.take(1, signal)).then(
+      (done) => {
+        reading = true;
+        return done;
+      },
+    );
+    await Bun.sleep(20);
+    expect(reading).toBe(false);
+    importing.resolve();
+    await imported;
+    (await turn)();
   });
 
   for (const condition of [

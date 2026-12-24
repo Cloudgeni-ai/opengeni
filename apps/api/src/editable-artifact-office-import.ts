@@ -101,21 +101,21 @@ export class EditableArtifactOfficeImportAdapter implements EditableArtifactOffi
     }
     // The file is read after its turn comes up, so a waiting import holds no bytes.
     const { sourceBytes, prepared } = await this.inTurn(input, async () => {
-      const sourceBytes = await readVerifiedWorkspaceFile(
+      const bytes = await readVerifiedWorkspaceFile(
         this.dependencies.objectStorage,
         file,
         input.signal,
       );
-      const prepared = await prepareOfficeImport({
+      const result = await prepareOfficeImport({
         runtime: this.dependencies.runtime,
         modality: input.modality,
         filename: file.filename,
         mimeType: expectedMimeType,
-        bytes: sourceBytes,
+        bytes,
         signal: input.signal,
         prepare: this.prepareOffice,
       });
-      return { sourceBytes, prepared };
+      return { sourceBytes: bytes, prepared: result };
     });
     const retainedSource = await this.dependencies.sourceObjects.write({
       chunks: byteChunks(sourceBytes),
