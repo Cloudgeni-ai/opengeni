@@ -228,6 +228,18 @@ describe("prepareRecordingsForSignOut", () => {
         true,
       );
     });
+
+    test("a store that stops answering after the question doesn't hold up signing out", async () => {
+      const { asked } = answer("discard");
+      const never = () => new Promise<never>(() => {});
+      const inner = await storeWith(recording("mine", "a@example.com"));
+      const store: RecordingChunkStore = { ...inner, deleteRecording: never };
+      const options = { store, readMilliseconds: 10 };
+      expect(await prepareRecordingsForSignOut("a@example.com", options)).toBe(true);
+      cleanups.push(registerLiveRecordingCapture({ ownerId: "a@example.com", discard: never }));
+      expect(await prepareRecordingsForSignOut("a@example.com", options)).toBe(true);
+      expect(asked).toEqual([1, 1]);
+    });
   });
 });
 

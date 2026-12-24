@@ -348,8 +348,8 @@ function FailedPhotos({ recorder }: { recorder: MeetingRecorder }) {
               label={msg("native.meetings.photos.photoFrom", { date })}
               heading={date}
               onOpen={null}
-              onRetry={recorder.retryPhoto}
-              onRemove={recorder.removePhoto}
+              onRetry={recorder.retryPhoto?.bind(recorder)}
+              onRemove={recorder.removePhoto?.bind(recorder)}
             />
           );
         })}

@@ -131,6 +131,22 @@ test("recordings that can't be read are asked about before they are deleted", as
   expect(alerts).toHaveLength(5);
 });
 
+test("storage that never answers is asked about, and doesn't hold up signing out", async () => {
+  const never = () => new Promise<never>(() => {});
+  store = { ...store, listRecordings: never, unreadableRecordings: never };
+  expect(await prepareAccountRecordingsForSignOut("work", true, 10)).toBe(false);
+  answer = "discard";
+  expect(await prepareAccountRecordingsForSignOut("work", true, 10)).toBe(true);
+  // Only the check for damaged details hangs.
+  store = { ...createMemoryRecordingChunkStore(), unreadableRecordings: never };
+  expect(await prepareAccountRecordingsForSignOut("work", true, 10)).toBe(true);
+  expect(alerts.map((alert) => alert.title)).toEqual([
+    "Recordings may not have been uploaded",
+    "Recordings may not have been uploaded",
+    "Recordings may not have been uploaded",
+  ]);
+});
+
 test("nothing is asked when the account itself is deleted", async () => {
   photos = 1;
   expect(await prepareAccountRecordingsForSignOut("work", false)).toBe(true);

@@ -734,24 +734,36 @@ describe("dictation", () => {
       await wait(10);
       expect(h.board.text).toBe("Hei");
       expect(h.paste.pasted).toBe(output === "paste" ? 1 : 0);
-      expect(h.last()).toMatchObject({ kind: "notice", tone: "info", message: notice });
+      const message = output === "copy" ? `Copied. ${notice}` : notice;
+      expect(h.last()).toMatchObject({ kind: "notice", tone: "info", message });
       h.dictation.stop();
     }
   });
 
   test("a recording that stopped early doesn't cover the next dictation, or why typing failed", async () => {
     const notice = "Recording stopped early.";
-    const newer = harness();
-    newer.dictation.start();
-    await tick();
-    newer.dictation.listen(newer.target, true);
-    tap(newer.keys);
-    newer.dictation.report(newer.target, { dictationId: "d1", phase: "transcribing" });
-    newer.dictation.report(newer.target, { dictationId: "d1", phase: "done", text: "Hei", notice });
-    tap(newer.keys);
-    await wait(10);
-    expect(newer.shown.filter((state) => state.kind === "notice")).toEqual([]);
-    newer.dictation.stop();
+    for (const [output, said] of [
+      ["paste", notice],
+      ["copy", notice],
+      ["copy", undefined],
+    ] as const) {
+      const newer = harness({ settings: { output } });
+      newer.dictation.start();
+      await tick();
+      newer.dictation.listen(newer.target, true);
+      tap(newer.keys);
+      newer.dictation.report(newer.target, { dictationId: "d1", phase: "transcribing" });
+      newer.dictation.report(newer.target, {
+        dictationId: "d1",
+        phase: "done",
+        text: "Hei",
+        ...(said ? { notice: said } : {}),
+      });
+      tap(newer.keys);
+      await wait(10);
+      expect(newer.shown.filter((state) => state.kind === "notice")).toEqual([]);
+      newer.dictation.stop();
+    }
 
     const refused = harness();
     refused.paste.fail = new Error("no");

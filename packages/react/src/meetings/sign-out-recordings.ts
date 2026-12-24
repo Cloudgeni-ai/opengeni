@@ -127,16 +127,14 @@ export async function prepareRecordingsForSignOut(
     // A capture still going would keep writing audio after its record is gone.
     for (const capture of [...captures]) {
       if (ownerId !== null && capture.ownerId !== null && capture.ownerId !== ownerId) continue;
-      const discard = () => capture.discard().catch(() => undefined);
-      // Discarding uses the same store, so one that doesn't answer can't hold it up.
-      await (held ? discard() : within(limit, discard));
+      // The store may stop answering at any point; that can't hold up signing out.
+      await within(limit, () => capture.discard());
     }
     // Listed again: the store may answer now, or hold what a capture just wrote.
     const left = (await within(limit, read)) ?? [];
-    const remove = async () => {
+    await within(limit, async () => {
       for (const { recordingId } of left) await store?.deleteRecording(recordingId);
-    };
-    await (held ? remove() : within(limit, remove));
+    });
     return true;
   } catch {
     return true;

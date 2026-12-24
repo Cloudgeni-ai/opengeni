@@ -244,8 +244,8 @@ export function useMeetingView({
       entry={entry}
       label={imageLabel(entry)}
       onOpen={openImage(entry)}
-      onRetry={recorder?.retryPhoto}
-      onRemove={recorder?.removePhoto}
+      onRetry={recorder?.retryPhoto?.bind(recorder)}
+      onRemove={recorder?.removePhoto?.bind(recorder)}
     />
   );
   // No turn runs across a stretch without audio or a picture's moment, so its
@@ -470,7 +470,7 @@ export function useMeetingView({
     }
     if (id === "delete") {
       // Only the photos the question told about are removed with the meeting.
-      const removePhoto = recorder?.removePhoto;
+      const removePhoto = recorder?.removePhoto?.bind(recorder);
       const unsentPhotos = removePhoto
         ? (phonePhotos ?? []).filter((photo) => photo.recordingId === recordingId)
         : [];

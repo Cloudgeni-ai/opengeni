@@ -289,4 +289,34 @@ describe("meeting photo queue", () => {
     expect(await first).toBe(true);
     expect(sent).toEqual(["a", "b"]);
   });
+
+  test("photos whose details can be read again are sent in one pass, one at a time", async () => {
+    const saved = ["a", "b"].map((id) => ({
+      ...photo(id, "2026-12-08T09:01:00Z"),
+      uri: `kept/${id}`,
+    }));
+    const { storage } = memoryStorage(saved);
+    let damaged = true;
+    const list = storage.list;
+    storage.list = () =>
+      list().map((item) => (damaged ? { ...item, failed: true, unreadable: true } : item));
+    const queue = createMeetingPhotoQueue(storage);
+    let sending = 0;
+    let most = 0;
+    const sent: string[] = [];
+    const send = async (item: PendingMeetingPhoto) => {
+      most = Math.max(most, (sending += 1));
+      await Bun.sleep(5);
+      sending -= 1;
+      sent.push(item.imageId);
+    };
+    const stop = keepSendingMeetingPhotos(queue, send);
+    await queue.send(send);
+    damaged = false;
+    await queue.send(send);
+    await Bun.sleep(30);
+    stop();
+    expect(sent).toEqual(["a", "b"]);
+    expect(most).toBe(1);
+  });
 });

@@ -181,9 +181,12 @@ export function createMeetingPhotoQueue(storage: MeetingPhotoStorage): MeetingPh
       return saved;
     },
     send: (send) => {
-      running ??= drain(send).finally(() => {
-        running = null;
-      });
+      // Starts a moment later, so a listener the pass notifies finds it running.
+      running ??= Promise.resolve()
+        .then(() => drain(send))
+        .finally(() => {
+          running = null;
+        });
       return running;
     },
     retry: (imageId) => {

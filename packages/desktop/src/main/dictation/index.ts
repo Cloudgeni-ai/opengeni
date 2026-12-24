@@ -794,8 +794,12 @@ export class Dictation {
         .writeText(text)
         .catch((caught: unknown) => this.deps.log?.("dictation copy failed", caught));
       if (output === "copy") {
-        if (notice) this.notice("info", notice);
-        else this.notice("success", this.words().copiedOnly);
+        // Never over a newer dictation.
+        if (!this.active) {
+          const copied = this.words().copiedOnly;
+          if (notice) this.notice("info", `${copied} ${notice}`);
+          else this.notice("success", copied);
+        }
         this.tellActivity({ phase: "done" });
         return;
       }

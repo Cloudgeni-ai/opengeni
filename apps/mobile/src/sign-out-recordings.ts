@@ -97,12 +97,24 @@ function photosOf(accountId: string): number | null {
   }
 }
 
+/** Storage that doesn't answer for this long counts as storage that can't be read. */
+const READ_MILLISECONDS = 10_000;
+
 /** Whether some recordings can't be read, so signing out would delete audio nobody was asked about. */
-async function hasUnreadableRecordings(store: FileRecordingChunkStore): Promise<boolean> {
+async function hasUnreadableRecordings(
+  store: FileRecordingChunkStore,
+  milliseconds: number,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<number>((resolve) => {
+    timer = setTimeout(() => resolve(1), milliseconds);
+  });
   try {
-    return ((await store.unreadableRecordings?.()) ?? 0) > 0;
+    return ((await Promise.race([store.unreadableRecordings?.(), late])) ?? 0) > 0;
   } catch {
     return true;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -115,20 +127,30 @@ async function hasUnreadableRecordings(store: FileRecordingChunkStore): Promise<
 export async function prepareAccountRecordingsForSignOut(
   accountId: string,
   ask: boolean,
+  readMilliseconds = READ_MILLISECONDS,
 ): Promise<boolean> {
   const store = expoRecordingChunkStore(accountId);
-  if (!ask) return await prepareRecordingsForSignOut(accountId, { store, ask: false });
+  if (!ask) {
+    return await prepareRecordingsForSignOut(accountId, { store, ask: false, readMilliseconds });
+  }
   const photos = photosOf(accountId);
-  const damaged = await hasUnreadableRecordings(store);
+  const checking = hasUnreadableRecordings(store, readMilliseconds);
   let asked = false;
   const goAhead = await prepareRecordingsForSignOut(accountId, {
     store,
-    prompt: ({ recordings, unreadable }) => {
+    readMilliseconds,
+    prompt: async ({ recordings, unreadable }) => {
       asked = true;
-      return askAboutUnsent({ recordings: unreadable || damaged ? null : recordings, photos });
+      const damaged = await checking;
+      return await askAboutUnsent({
+        recordings: unreadable || damaged ? null : recordings,
+        photos,
+      });
     },
   });
-  if (!goAhead || asked || (photos === 0 && !damaged)) return goAhead;
+  if (!goAhead || asked) return goAhead;
+  const damaged = await checking;
+  if (photos === 0 && !damaged) return true;
   return (await askAboutUnsent({ recordings: damaged ? null : 0, photos })) === "discard";
 }
 
