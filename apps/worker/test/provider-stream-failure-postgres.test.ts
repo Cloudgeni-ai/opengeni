@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ModelRequest, StreamEvent } from "@openai/agents";
-import { asyncLocalStorage, CancelledFailure, Context } from "@temporalio/activity";
+import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import { APIError } from "openai";
 import {
   bootstrapWorkspace,
@@ -21,6 +21,7 @@ import {
   recordModelTransportStarted,
 } from "../../../packages/runtime/src/model-preparation-diagnostics";
 import { createActivityTestHarness } from "../src/activities";
+import { activityContext } from "./fixtures/activity-context";
 
 // End to end through the production worker and real PostgreSQL: a provider
 // that answers HTTP 200 and then ends its stream with an error chunk (what
@@ -70,33 +71,6 @@ class FailingStreamModel extends ScriptedModel {
       new Headers(),
     );
   }
-}
-
-/** The Temporal activity context a turn worker gives runAgentTurn. */
-function activityContext(signal: AbortSignal): Context {
-  const cancelled = new Promise<never>((_resolve, reject) => {
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-  });
-  cancelled.catch(() => undefined);
-  const info = {
-    activityId: "1",
-    activityType: "runAgentTurn",
-    attempt: 1,
-    heartbeatTimeoutMs: 120_000,
-    isLocal: false,
-    taskQueue: "turns",
-  } as unknown as Context["info"];
-  const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, log() {} };
-  return new Context(
-    info,
-    cancelled,
-    signal,
-    () => undefined,
-    undefined,
-    log as unknown as Context["log"],
-    undefined as unknown as Context["metricMeter"],
-    {} as never,
-  );
 }
 
 describe("provider stream failures (production worker, PostgreSQL)", () => {

@@ -6,6 +6,7 @@ import {
   type McpElicitationContent,
 } from "@opengeni/contracts";
 import { z } from "zod";
+import { TOOL_CALL_AWAITS_APPROVAL } from "./agent-loop/tool-call-marks";
 
 /**
  * MCP elicitation as a durable approval (protocol revision 2026-07-28, multi
@@ -26,12 +27,6 @@ const MCP_INPUT_STATE_RETRY_LIMIT = 10;
 export const MCP_INPUT_CLIENT_CAPABILITIES = {
   elicitation: { form: {} },
 } as const;
-
-/**
- * The agents SDK pauses a call whose invocation returns an object carrying
- * this symbol, and keeps the value on the approval item under the same symbol.
- */
-export const TOOL_CALL_AWAITS_APPROVAL = Symbol.for("opengeni.toolCall.awaitsApproval");
 
 /** Private state of a paused call: stored with the call, never in events. */
 export const McpInputRequest = z.object({

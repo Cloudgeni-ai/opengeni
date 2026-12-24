@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   Agent,
-  Runner,
   tool,
   type Model,
   type ModelProvider,
@@ -10,6 +9,7 @@ import {
   type StreamEvent,
   type Tool,
 } from "@openai/agents";
+import { Runner } from "./support/agent-loop";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import { z } from "zod";
@@ -128,7 +128,7 @@ async function runBrowserTask(
   });
   const result = await runner.run(agent, "Open the page and click submit", {
     stream: true,
-    historyOwnership: "external",
+
     maxTurns: 6,
     toolNotFoundBehavior: "return_error_to_model",
     resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
@@ -303,7 +303,7 @@ describe("interaction family disclosure", () => {
       });
       const result = await runner.run(agent, "Swap the record", {
         stream: true,
-        historyOwnership: "external",
+
         maxTurns: 6,
         toolNotFoundBehavior: "return_error_to_model",
         resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
@@ -537,7 +537,6 @@ describe("a generic declaration after a switch to native search", () => {
     });
     const runtime = installLazyToolRuntime(agent, "openai_native", new Set());
     const runner = new Runner({
-      tracingDisabled: true,
       modelProvider: new LazyToolModelProvider(
         { getModel: () => responses } satisfies ModelProvider,
         runtime,
@@ -545,7 +544,7 @@ describe("a generic declaration after a switch to native search", () => {
     });
     const result = await runner.run(agent, history as never, {
       stream: true,
-      historyOwnership: "external",
+
       maxTurns: 2,
       toolNotFoundBehavior: "return_error_to_model",
       resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
@@ -631,12 +630,11 @@ describe("a generic declaration after a switch to native search", () => {
       tools: declared.map((name) => interactionTool(name, [])),
     });
     const runner = new Runner({
-      tracingDisabled: true,
       modelProvider: { getModel: () => chat } satisfies ModelProvider,
     });
     const result = await runner.run(agent, history as never, {
       stream: true,
-      historyOwnership: "external",
+
       maxTurns: 2,
       callModelInputFilter: baseModelInputFilterForSettings(
         testSettings({ sandboxBackend: "none" }),

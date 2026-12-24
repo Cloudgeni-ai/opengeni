@@ -1,18 +1,22 @@
 import { createHash } from "node:crypto";
 import {
   Agent,
-  Runner,
+  Runner as SdkRunner,
+  setTracingDisabled,
   type AgentInputItem,
+  type CallModelInputFilter,
   type Model,
   type ModelRequest,
   type ModelResponse,
   type StreamEvent,
 } from "@openai/agents";
+import { Runner } from "../packages/runtime/src/agent-loop/run";
 
-type OwnershipMode = "sdk" | "external";
+/** The SDK's own agent loop, or the one our turns use. */
+type AgentLoop = "sdk" | "own";
 
 type ChildResult = {
-  mode: OwnershipMode;
+  loop: AgentLoop;
   historyItems: number;
   historyTextBytes: number;
   baselineRssBytes: number;
@@ -105,7 +109,7 @@ class MeasuringModel implements Model {
   }
 }
 
-async function runChild(mode: OwnershipMode): Promise<void> {
+async function runChild(loop: AgentLoop): Promise<void> {
   const history = buildHistory();
   for (const item of history) {
     if (item && typeof item === "object") {
@@ -122,10 +126,8 @@ async function runChild(mode: OwnershipMode): Promise<void> {
   Object.freeze(history);
   const durableFingerprintBefore = fingerprint(history);
   const model = new MeasuringModel(history[0]);
-  const runner = new Runner({
-    modelProvider: { getModel: () => model },
-    tracingDisabled: true,
-  });
+  const modelProvider = { getModel: () => model };
+  setTracingDisabled(true);
   const agent = new Agent({
     name: "model-input-memory-benchmark",
     instructions: "Return done.",
@@ -134,20 +136,22 @@ async function runChild(mode: OwnershipMode): Promise<void> {
   await Bun.sleep(20);
   const baselineRssBytes = process.memoryUsage().rss;
   const startedAt = performance.now();
-  const result = await runner.run(agent, history, {
-    stream: true,
+  const options = {
     maxTurns: 2,
-    callModelInputFilter: ({ modelData }) => modelData,
-    ...(mode === "external" ? { historyOwnership: "external" as const } : {}),
-  });
-  for await (const _event of result.toStream()) void _event;
+    callModelInputFilter: (({ modelData }) => modelData) satisfies CallModelInputFilter,
+  };
+  const result =
+    loop === "own"
+      ? await new Runner({ modelProvider }).run(agent, history, options)
+      : await new SdkRunner({ modelProvider }).run(agent, history, { ...options, stream: true });
+  for await (const _event of result) void _event;
   await result.completed;
   const elapsedMs = performance.now() - startedAt;
   const peakRssBytes = Math.max(model.peakRssBytes, process.memoryUsage().rss);
   const portableSessionSnapshotItems =
     (result.state as any)._currentTurnSessionHistoryTransactionInputItems?.length ?? 0;
   const childResult: ChildResult = {
-    mode,
+    loop,
     historyItems: history.length,
     historyTextBytes: history.length * TEXT_BYTES,
     baselineRssBytes,
@@ -166,8 +170,8 @@ async function runChild(mode: OwnershipMode): Promise<void> {
   console.log(JSON.stringify(childResult));
 }
 
-async function collectChild(mode: OwnershipMode): Promise<ChildResult> {
-  const child = Bun.spawn([process.execPath, import.meta.path, "--child", mode], {
+async function collectChild(loop: AgentLoop): Promise<ChildResult> {
+  const child = Bun.spawn([process.execPath, import.meta.path, "--child", loop], {
     cwd: process.cwd(),
     env: process.env,
     stdout: "pipe",
@@ -179,13 +183,13 @@ async function collectChild(mode: OwnershipMode): Promise<ChildResult> {
     new Response(child.stderr).text(),
   ]);
   if (exitCode !== 0) {
-    throw new Error(`benchmark child ${mode} failed (${exitCode}): ${stderr.trim()}`);
+    throw new Error(`benchmark child ${loop} failed (${exitCode}): ${stderr.trim()}`);
   }
   const line = stdout
     .trim()
     .split("\n")
     .findLast((candidate) => candidate.startsWith("{"));
-  if (!line) throw new Error(`benchmark child ${mode} returned no result`);
+  if (!line) throw new Error(`benchmark child ${loop} returned no result`);
   return JSON.parse(line) as ChildResult;
 }
 
@@ -194,43 +198,43 @@ function ratio(numerator: number, denominator: number): number | null {
 }
 
 if (Bun.argv[2] === "--child") {
-  const mode = Bun.argv[3];
-  if (mode !== "sdk" && mode !== "external") throw new Error("invalid child mode");
-  await runChild(mode);
+  const loop = Bun.argv[3];
+  if (loop !== "sdk" && loop !== "own") throw new Error("invalid child loop");
+  await runChild(loop);
 } else {
   const sdk = await collectChild("sdk");
-  const external = await collectChild("external");
-  for (const result of [sdk, external]) {
+  const own = await collectChild("own");
+  for (const result of [sdk, own]) {
     if (result.durableFingerprintBefore !== result.durableFingerprintAfter) {
-      throw new Error(`${result.mode} mutated application-owned durable input`);
+      throw new Error(`the ${result.loop} loop changed the history it was given`);
     }
   }
-  if (sdk.wireFingerprint !== external.wireFingerprint || sdk.wireItems !== external.wireItems) {
-    throw new Error("ownership modes produced different model input");
+  if (sdk.wireFingerprint !== own.wireFingerprint || sdk.wireItems !== own.wireItems) {
+    throw new Error("the two loops sent different model input");
   }
-  if (external.portableSessionSnapshotItems !== 0) {
-    throw new Error("external history ownership retained an SDK session snapshot");
+  if (own.portableSessionSnapshotItems !== 0) {
+    throw new Error("our loop kept a session snapshot");
   }
-  if (!external.stateOriginalItemBorrowed || !external.modelInputItemBorrowed) {
-    throw new Error("external history ownership deep-cloned borrowed input");
+  if (!own.stateOriginalItemBorrowed || !own.modelInputItemBorrowed) {
+    throw new Error("our loop copied the history it was given");
   }
   if (sdk.stateOriginalItemBorrowed || sdk.modelInputItemBorrowed) {
-    throw new Error("SDK history ownership stopped isolating caller input");
+    throw new Error("the SDK's loop no longer copies the history it is given");
   }
   if (sdk.portableSessionSnapshotItems < sdk.historyItems) {
-    throw new Error("SDK baseline did not capture the expected portable session snapshot");
+    throw new Error("the SDK's loop did not keep the expected session snapshot");
   }
-  const peakDeltaRatio = ratio(sdk.peakDeltaBytes, external.peakDeltaBytes);
+  const peakDeltaRatio = ratio(sdk.peakDeltaBytes, own.peakDeltaBytes);
   console.log(
     JSON.stringify(
       {
         sdk,
-        external,
+        own,
         improvement: {
           peakDeltaRatio,
-          elapsedRatio: ratio(sdk.elapsedMs, external.elapsedMs),
+          elapsedRatio: ratio(sdk.elapsedMs, own.elapsedMs),
           removedPortableSnapshotItems:
-            sdk.portableSessionSnapshotItems - external.portableSessionSnapshotItems,
+            sdk.portableSessionSnapshotItems - own.portableSessionSnapshotItems,
         },
       },
       null,
@@ -238,6 +242,6 @@ if (Bun.argv[2] === "--child") {
     ),
   );
   if (process.argv.includes("--check") && (peakDeltaRatio === null || peakDeltaRatio < 2.5)) {
-    throw new Error(`external history ownership missed the 2.5x peak RSS reduction floor`);
+    throw new Error("our loop missed the 2.5x peak RSS reduction floor");
   }
 }

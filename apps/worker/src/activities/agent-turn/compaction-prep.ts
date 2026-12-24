@@ -1072,8 +1072,8 @@ export async function runPostAgentCompaction(
   // history as [user messages..., summary] BEFORE the model input is read.
   // Summarizer context overflows drop one oldest summarizer-input item and
   // retry, exactly like Codex. Other failures end this turn honestly.
-  // Run before every fresh inference. Approval resumes replay their frozen
-  // RunState verbatim and recovering attempts already compacted, if needed,
+  // Run before every fresh inference. Approval resumes continue the
+  // turn they paused and recovering attempts already compacted, if needed,
   // before the first attempt's model boundary. A chat moving off Codex remote
   // compaction rebuilds Codex's checkpoint here whatever triggered the turn,
   // since no other model can read it.

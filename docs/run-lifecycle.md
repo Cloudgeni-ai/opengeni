@@ -83,9 +83,10 @@ initiator remains the scheduler service and its frozen causal-human,
 personal-connection, provider-account, audit, and settlement facts remain
 unchanged. Codex capacity recovery preserves the current logical turn directly
 and is neither a queue row nor an internal update. One execution attempt runs as
-one non-retryable Temporal `runAgentTurn` activity. Inside the activity the
-OpenAI Agents SDK loop makes as many model calls and tool calls as the work
-needs.
+one non-retryable Temporal `runAgentTurn` activity. Inside the activity our agent
+loop (`packages/runtime/src/agent-loop`) makes as many model calls and tool calls
+as the work needs. It began as a copy of the OpenAI Agents SDK's loop; agents,
+tools, model clients and sandboxes still come from the SDK.
 
 An empty or whitespace-only final after tool execution or a completed goal,
 with no input/approval wait, receives one durable developer-message handoff in
@@ -6291,7 +6292,7 @@ recovery replays the stored bytes. The instructions never contain a clock.
    past it is withheld with a note naming its type and size.
    The one seam is the per-caller projection for attempt tools (MCP gateway
    and connector tools, in-process definitions) and a wrapper on every
-   function tool the Agents SDK invokes (shell, web fetch and the rest), so
+   function tool the agent loop invokes (shell, web fetch and the rest), so
    no tool implements paging itself. `tool_result_read` reads any stored
    result of the workspace by `resultId`, byte `offset` and optional
    `maxBytes` (at most the inline size, less 1 KiB) from durable storage, so it
@@ -6388,7 +6389,7 @@ recovery replays the stored bytes. The instructions never contain a clock.
    Historical sandbox envelopes receive one exact-path compatibility repair before
    SDK validation: invalid non-record `exposedPorts` values are removed only from
    the root and `sessionsByAgent[*]` session envelopes, while provider state and
-   every unrelated RunState field remain intact. Provider predeclared-port arrays
+   every unrelated envelope field remain intact. Provider predeclared-port arrays
    stay in provider state and are never emitted as SDK endpoint records.
    Do not use it as conversation memory.
 3. **`session_events` — the exact human/audit timeline for accepted payloads.**
@@ -6685,9 +6686,8 @@ historical fact instead. Missing historical evidence is not invented or
 backfilled by normalization.
 If Codex nevertheless rejects that exact opaque artifact with its recognized
 HTTP-400 encrypted-content family, the current attempt atomically marks only
-the exact active reasoning/compaction row IDs and the current turn's latest
-RunState receipt containing opaque artifacts that participated in the rejected
-request as provider-invalid.
+the exact active reasoning/compaction row IDs whose opaque artifacts
+participated in the rejected request as provider-invalid.
 Their durable rows, readable content, provenance, and timeline truth remain
 intact. Recovery then reclaims the same logical turn with a new attempt and
 builds one temporary input view that omits or neutralizes only that rejected
@@ -6717,7 +6717,7 @@ the same identifiers instead of the generic "request it again to retry" copy,
 which only applies to a transient failure.
 
 Subscription, model, and provider-route changes never alter canonical history
-or a saved approval RunState. Responses consumes canonical protocol history with
+or a call waiting for approval. Responses consumes canonical protocol history with
 narrow request-local compatibility projections. Included hosted-search evidence
 is projected into bounded untrusted historical facts on every API; Chat Completions
 also receives a request-local transcript view for item types its wire protocol
@@ -7045,7 +7045,7 @@ transport failure, timeout, or caller abort remains failed/timed out. SuperGrok
 persists only `started`, `headers`, `first_event`, and terminal checkpoints—not
 every streamed event—and the terminal checkpoint carries bounded event-count,
 last-event-type, last-progress-duration, and silence facts. An HTTP 200 SSE
-error/failed/incomplete terminal is not forwarded into the Agents SDK; the
+error/failed/incomplete terminal is not forwarded into the agent loop; the
 transport throws the bounded exact provider message. Rate-limit/capacity
 refusals are marked 429 and enter the durable same-turn waiter; other
 terminals persist that diagnostic on `turn.failed`. Lifecycle audit stays

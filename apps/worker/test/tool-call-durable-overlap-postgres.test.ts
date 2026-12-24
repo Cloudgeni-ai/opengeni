@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tool, type ModelRequest, type StreamEvent } from "@openai/agents";
+import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import { ToolCallCommandNotStartedError } from "@opengeni/runtime";
 import { ModalCommandStartPreDispatchUnavailableError } from "../../../packages/runtime/src/sandbox/providers/modal-command-router-wire";
 import type postgres from "postgres";
@@ -38,6 +39,7 @@ import {
   readCrashLog,
   scriptedRuntime,
 } from "./fixtures/tool-call-crash-support";
+import { activityContext } from "./fixtures/activity-context";
 
 // Every model-emitted tool call is durable (pending-call receipt and created
 // event) before its tool runs, and the response's usage settles alongside.
@@ -982,4 +984,94 @@ test("a response's own history checkpoint failing after the model-call slot is r
       "function_call_result",
     ]);
   }
+});
+
+/** Runs turns of a chat whose one response asks for three parallel calls. */
+async function parallelCalls(execute: (callId: string, signal: AbortSignal) => Promise<string>) {
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  const model = new WireScriptedModel([
+    { output: ["c1", "c2", "c3"].map((callId) => functionCall("local_fixture", {}, callId)) },
+    { output: [assistantMessage("Done.")] },
+  ]);
+  const settings = testSettings({
+    databaseUrl: shared.appUrl,
+    openaiModel: "scripted-model",
+    sandboxBackend: "none",
+  });
+  const activities = createActivityTestHarness({
+    settings,
+    db: app.db,
+    bus: new MemoryEventBus(),
+    runtime: scriptedRuntime(model, execute),
+    observability: createObservability(settings, { component: "worker" }),
+  });
+  const runTurn = (signal: AbortSignal) =>
+    asyncLocalStorage.run(activityContext(signal), () =>
+      activities.runAgentTurn({
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        sessionId: session.id,
+        workflowId: `session-${session.id}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId: crypto.randomUUID(),
+        trigger: { kind: "next" },
+      }),
+    );
+  return { model, runTurn, sessionId: session.id };
+}
+
+// While the worker saves the finished call's result, the shutdown reaches the other calls.
+// They may have taken effect, so the model must not read that they were stopped.
+test.each([10, 40])(
+  "a worker that shuts down %p ms after a parallel call ended reports the others as unknown",
+  async (delayMs) => {
+    const shutdown = new AbortController();
+    const chat = await parallelCalls(async (callId, signal) => {
+      if (callId === "c1") {
+        setTimeout(() => shutdown.abort(new CancelledFailure("WORKER_SHUTDOWN")), delayMs);
+        return "c1 done";
+      }
+      await new Promise((resolve) => signal.addEventListener("abort", resolve));
+      throw signal.reason;
+    });
+
+    expect((await chat.runTurn(shutdown.signal)).status).toBe("recovering");
+    expect((await chat.runTurn(new AbortController().signal)).status).toBe("idle");
+
+    const unknown = expect.stringContaining("The side-effect outcome is unknown");
+    const results = (chat.model.requests[1]!.input as { type: string }[]).filter(
+      (item) => item.type === "function_call_result",
+    );
+    expect(results).toMatchObject([
+      { callId: "c1", output: { text: "c1 done" } },
+      { callId: "c2", output: { text: unknown } },
+      { callId: "c3", output: { text: unknown } },
+    ]);
+  },
+);
+
+test("the calls of one response are settled together, after the last of them", async () => {
+  const original = historySinkModule.createTurnHistorySink;
+  const settled: string[][] = [];
+  const create = spyOn(historySinkModule, "createTurnHistorySink").mockImplementation((deps) => {
+    const sink = original(deps);
+    const reconcile = sink.reconcileConversationTruth;
+    sink.reconcileConversationTruth = (options) => {
+      if (options?.completedToolCallIds) settled.push([...options.completedToolCallIds]);
+      return reconcile(options);
+    };
+    return sink;
+  });
+  try {
+    const delays: Record<string, number> = { c1: 200, c2: 0, c3: 100 };
+    const chat = await parallelCalls(async (callId) => {
+      await Bun.sleep(delays[callId]!);
+      return `${callId} done`;
+    });
+    expect((await chat.runTurn(new AbortController().signal)).status).toBe("idle");
+  } finally {
+    create.mockRestore();
+  }
+  expect(settled).toEqual([["c1", "c2", "c3"]]);
 });

@@ -2,15 +2,14 @@ import { agentToolViewResolver } from "../src/agent-tool-view";
 import { describe, expect, test } from "bun:test";
 import {
   Agent,
-  Runner,
   tool,
-  Usage,
   type Model,
   type ModelRequest,
   type ModelResponse,
   type StreamEvent,
   type Tool,
 } from "@openai/agents";
+import { Runner, streamed } from "./support/agent-loop";
 import {
   appendToPlainTextToolOutput,
   commandCompletionRoomBytes,
@@ -353,17 +352,13 @@ class ScriptedModel implements Model {
     private outputs: ModelResponse["output"][],
     private beforeResponse: (index: number) => void = () => {},
   ) {}
-  async getResponse(request: ModelRequest): Promise<ModelResponse> {
+  async getResponse(): Promise<ModelResponse> {
+    throw new Error("a turn streams its model calls");
+  }
+  getStreamedResponse({ signal: _signal, ...request }: ModelRequest): AsyncIterable<StreamEvent> {
     this.requests.push(structuredClone(request));
     this.beforeResponse(this.requests.length - 1);
-    return {
-      usage: new Usage({ inputTokens: 1, outputTokens: 1, totalTokens: 2 }),
-      output: this.outputs[this.requests.length - 1]!,
-    };
-  }
-  // eslint-disable-next-line require-yield
-  async *getStreamedResponse(): AsyncIterable<StreamEvent> {
-    throw new Error("not streamed");
+    return streamed(this.outputs[this.requests.length - 1]!);
   }
 }
 

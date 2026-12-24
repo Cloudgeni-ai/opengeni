@@ -100,7 +100,6 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { boundModelToolOutputItem, canonicalizePersistedHistoryItem } from "@opengeni/codex";
 import postgres from "postgres";
 import { getSessionRecording, insertRecording } from "./helpers/media-rows";
-import { getLatestRunState } from "./helpers/session-rows";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -896,70 +895,6 @@ describe("clean session control plane", () => {
       providerArtifactsInvalidated: 0,
     });
     expect((await getSessionTurn(client.db, grant.workspaceId!, turn!.id))?.status).toBe("running");
-  });
-
-  test("provider-artifact recovery invalidates the frozen approval state for the same turn", async () => {
-    const { grant, session } = await fixture();
-    await send(
-      {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        subjectId: grant.subjectId,
-      },
-      session.id,
-      "provider artifact frozen state fixture",
-    );
-    const attemptId = crypto.randomUUID();
-    const turn = await claimTestSessionWork(
-      client.db,
-      grant.workspaceId!,
-      session.id,
-      session.temporalWorkflowId ?? `session-${session.id}`,
-      { attemptId },
-    );
-    expect(turn).not.toBeNull();
-    expect(
-      await saveRunState(client.db, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn!.id,
-        expectedExecutionGeneration: turn!.executionGeneration,
-        expectedAttemptId: attemptId,
-        serializedRunState: JSON.stringify({
-          originalInput: [
-            {
-              type: "reasoning",
-              providerData: { encrypted_content: "opaque-run-state" },
-            },
-          ],
-        }),
-        pendingApprovals: [],
-      }),
-    ).toBe(true);
-    const frozen = await getLatestRunState(client.db, grant.workspaceId!, session.id);
-    expect(frozen).not.toBeNull();
-
-    const recovery = await requestSessionTurnRecovery(client.db, grant.workspaceId!, {
-      sessionId: session.id,
-      turnId: turn!.id,
-      triggerEventId: turn!.triggerEventId,
-      attemptId,
-      reason: "encrypted_content_rejected",
-      providerArtifactInvalidation: {
-        historyItemIds: [],
-        runStateId: frozen!.id,
-        reason: "encrypted_content_rejected",
-      },
-    });
-    expect(recovery).toMatchObject({
-      action: "recovering",
-      providerArtifactsInvalidated: 1,
-    });
-    expect(
-      (await getLatestRunState(client.db, grant.workspaceId!, session.id))
-        ?.providerArtifactInvalidatedAt,
-    ).toBeInstanceOf(Date);
   });
 
   test("incomplete SDK setup parks the exact turn without a lease deadline or redispatch", async () => {
@@ -4072,7 +4007,7 @@ describe("clean session control plane", () => {
     ).not.toHaveProperty("providerRecoveryCount");
   });
 
-  test("recovery preserves reverse-completed parallel results and interrupts only their unresolved sibling", async () => {
+  test("recovery stores parallel results in the order of their calls and interrupts only the unfinished one", async () => {
     const { grant, session } = await fixture();
     await send(grant, session.id, "run A and B in parallel");
     const attemptId = crypto.randomUUID();
@@ -4167,11 +4102,11 @@ describe("clean session control plane", () => {
     expect(recovery.action).toBe("recovering");
     expect(recovery.events.slice(0, 3).map((event) => event.payload)).toMatchObject([
       {
-        id: "call-b",
+        id: "call-a",
         recovery: { interrupted: false, outcome: "durable_result_found" },
       },
       {
-        id: "call-a",
+        id: "call-b",
         recovery: { interrupted: false, outcome: "durable_result_found" },
       },
       { id: "call-c", recovery: { interrupted: true, outcome: "unknown" } },
@@ -4181,21 +4116,21 @@ describe("clean session control plane", () => {
       ["function_call", "call-a"],
       ["function_call", "call-b"],
       ["function_call", "call-c"],
-      ["function_call_result", "call-b"],
       ["function_call_result", "call-a"],
+      ["function_call_result", "call-b"],
       ["function_call_result", "call-c"],
     ]);
-    expect(history[4]?.item).toEqual(
-      canonicalizePersistedHistoryItem(completedParallelResult, 100),
-    );
-    expect(JSON.stringify(boundModelToolOutputItem(history[4]!.item, 100))).toBe(
-      JSON.stringify(history[4]!.item),
-    );
     expect(history[5]?.item).toEqual(
-      canonicalizePersistedHistoryItem(laterCompletedParallelResult, 100),
+      canonicalizePersistedHistoryItem(completedParallelResult, 100),
     );
     expect(JSON.stringify(boundModelToolOutputItem(history[5]!.item, 100))).toBe(
       JSON.stringify(history[5]!.item),
+    );
+    expect(history[4]?.item).toEqual(
+      canonicalizePersistedHistoryItem(laterCompletedParallelResult, 100),
+    );
+    expect(JSON.stringify(boundModelToolOutputItem(history[4]!.item, 100))).toBe(
+      JSON.stringify(history[4]!.item),
     );
     expect(history[6]?.item).toMatchObject({
       type: "function_call_result",

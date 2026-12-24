@@ -4,7 +4,8 @@
 // the wrapper scoped the call under.
 
 import { expect, test } from "bun:test";
-import { Agent, Runner, applyPatchTool, tool, type Tool } from "@openai/agents";
+import { Agent, applyPatchTool, tool, type Tool } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
 import {
   RoutingSandboxSession,
@@ -89,7 +90,7 @@ async function runOnce(operations: number) {
     tools: tools as Tool<unknown>[],
   });
   const events: AgentToolCallTimingEvent[] = [];
-  const runner = new Runner({ tracingDisabled: true });
+  const runner = new Runner();
   observeAgentToolCallTiming(runner, (event) => {
     events.push(event);
     // A failing observer never reaches the run.

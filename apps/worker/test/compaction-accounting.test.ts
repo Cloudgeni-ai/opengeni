@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { Agent, Runner, RunRawModelStreamEvent, tool } from "@openai/agents";
+import { Agent, RunRawModelStreamEvent, tool } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import * as db from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
 import { CompactionNeededError, contextRobustnessFilterForSettings } from "@opengeni/runtime";
@@ -118,10 +119,10 @@ test.each(["delayed", "fresh-large"] as const)(
           }),
         ],
       });
-      const runner = new Runner({ tracingDisabled: true });
+      const runner = new Runner();
       const stream = await runner.run(agent, `small replacement checkpoint${filler}`, {
         stream: true,
-        historyOwnership: "external",
+
         callModelInputFilter: guard,
         maxTurns: 3,
       });

@@ -5,6 +5,7 @@ import {
   ToolCallError,
 } from "@openai/agents-core";
 import { type SessionEventMutation } from "@opengeni/db";
+import { TOOL_CALL_COMPLETED_PEERS } from "@opengeni/runtime";
 import { recordBatchFlush } from "../../observability-metrics/streaming";
 import { createRuntimeBatcher, nextStreamEvent } from "../streaming";
 import type { RunAgentTurnResult } from "../types";
@@ -48,7 +49,7 @@ async function* completedPeersBeforeFailure(
   pending: ReadonlySet<string>,
   completed: ReadonlySet<string>,
 ): AsyncGenerator<RunStreamEvent> {
-  const items: unknown = Reflect.get(error, Symbol.for("opengeni.toolCall.completedPeers"));
+  const items: unknown = Reflect.get(error, TOOL_CALL_COMPLETED_PEERS);
   if (Array.isArray(items)) {
     for (const item of items) {
       if (!(item instanceof RunToolCallOutputItem) || item.rawItem.type !== "function_call_result")
@@ -153,7 +154,7 @@ async function runStreamAttempt(
         if (
           iterator !== sdkIterator ||
           !(error instanceof ToolCallError) ||
-          error.state !== eventing.stream.state ||
+          (error.state as unknown) !== eventing.stream.state ||
           error !== eventing.stream.error
         ) {
           throw error;

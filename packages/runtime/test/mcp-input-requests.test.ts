@@ -2,14 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   Agent,
   MCPServerStreamableHttp,
-  Runner,
   tool,
-  Usage,
   type Model,
   type ModelRequest,
   type ModelResponse,
   type StreamEvent,
 } from "@openai/agents";
+import { Runner, streamed } from "./support/agent-loop";
 import {
   startFakeMcpElicitationServer,
   type FakeMcpElicitationServer,
@@ -438,16 +437,12 @@ describe("a tool call's exchange with its server", () => {
 class ScriptedModel implements Model {
   calls = 0;
   constructor(private outputs: ModelResponse["output"][]) {}
-  async getResponse(_request: ModelRequest): Promise<ModelResponse> {
-    this.calls += 1;
-    return {
-      usage: new Usage({ inputTokens: 1, outputTokens: 1, totalTokens: 2 }),
-      output: this.outputs[this.calls - 1]!,
-    };
+  async getResponse(): Promise<ModelResponse> {
+    throw new Error("a turn streams its model calls");
   }
-  // eslint-disable-next-line require-yield
-  async *getStreamedResponse(_request: ModelRequest): AsyncIterable<StreamEvent> {
-    throw new Error("not streamed");
+  getStreamedResponse(_request: ModelRequest): AsyncIterable<StreamEvent> {
+    this.calls += 1;
+    return streamed(this.outputs[this.calls - 1]!);
   }
 }
 

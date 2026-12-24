@@ -1,0 +1,616 @@
+import {
+  ModelBehaviorError,
+  RunToolApprovalItem,
+  RunToolCallOutputItem,
+  ToolCallError,
+  ToolTimeoutError,
+  invokeFunctionTool,
+  runToolInputGuardrails,
+  withFunctionSpan,
+  type ApplyPatchResult,
+  type FunctionSpanData,
+  type FunctionTool,
+  type FunctionToolResult,
+  type RunItem,
+  type Span,
+  type protocol,
+} from "@openai/agents-core";
+import { toSmartString } from "@openai/agents-core/utils";
+import {
+  hasDynamicFunctionToolApprovalPolicy,
+  hasInspectableFunctionToolArguments,
+  logToolActionError,
+} from "@openai/agents-core/utils/internal";
+import { isAbortError, isStoppedBySibling, runWithSiblingCancellation } from "./cancellation";
+import { logger } from "./logger";
+import type { Runner } from "./run";
+import { asSdkRunState, type RunState } from "./run-state";
+import type { NextStep } from "./steps";
+import { TOOL_CALL_AWAITS_APPROVAL, TOOL_CALL_COMPLETED_PEERS } from "./tool-call-marks";
+import {
+  convertStructuredToolOutputToInputItem,
+  normalizeStructuredToolOutputs,
+} from "./tool-output-normalization";
+import type { ApplyPatchCall, FunctionCall } from "./types";
+
+const ABORTED = "aborted";
+const UNREADABLE_ARGUMENTS_MESSAGE =
+  "An error occurred while parsing tool arguments. Please try again with valid JSON.";
+
+type FunctionCallOutcome = FunctionToolResult<any>;
+
+/** The calls of one model response while they run. */
+type CallBatch = {
+  runner: Runner;
+  state: RunState;
+  /** Results of the calls that ran to their end, for when another call fails. */
+  finished: Map<FunctionCall, RunItem>;
+  onResult: (item: RunItem) => void;
+  hasUnreadableInput: boolean;
+};
+
+/** A call's arguments, or that they can't be read. The tool checks them against its schema itself. */
+type CallInput = { readable: true; args: unknown } | { readable: false };
+
+export function getToolCallOutputItem(
+  toolCall: protocol.FunctionCallItem,
+  output: unknown,
+): protocol.FunctionCallResultItem {
+  const structured = normalizeStructuredToolOutputs(output);
+  return {
+    ...getToolCallResultIdentity(toolCall),
+    status: "completed",
+    output: structured
+      ? structured.map(convertStructuredToolOutputToInputItem)
+      : { type: "text", text: toSmartString(output) },
+  };
+}
+
+function getToolCallResultIdentity(toolCall: protocol.FunctionCallItem) {
+  return {
+    type: "function_call_result" as const,
+    name: toolCall.name,
+    ...(typeof toolCall.namespace === "string" ? { namespace: toolCall.namespace } : {}),
+    callId: toolCall.callId,
+  };
+}
+
+/**
+ * Runs the function calls of a model response and returns their results in the
+ * same order. `onResult` gets each result as soon as its call ends, so it is
+ * kept if the run stops while other calls still work. The last call's result
+ * only comes back with the others.
+ */
+export async function executeFunctionToolCalls(
+  calls: FunctionCall[],
+  runner: Runner,
+  state: RunState,
+  signal: AbortSignal,
+  onResult: (item: RunItem) => void,
+): Promise<FunctionCallOutcome[]> {
+  const finished: CallBatch["finished"] = new Map();
+  const batch: CallBatch = {
+    runner,
+    state,
+    finished,
+    onResult: (item) => {
+      if (finished.size < calls.length) onResult(item);
+    },
+    hasUnreadableInput: false,
+  };
+  const execute = orderExclusiveCalls(calls, (call, callSignal) =>
+    executeFunctionCall(batch, call, callSignal),
+  );
+  try {
+    return await runWithSiblingCancellation(
+      calls.map((call) => (callSignal: AbortSignal) => execute(call, callSignal)),
+      signal,
+    );
+  } catch (error) {
+    if (error instanceof ToolTimeoutError) {
+      throw error;
+    }
+    // The state tells the host that this failure belongs to its own run. It
+    // stays off when a call's arguments were invalid, since it holds them.
+    const holdsInvalidInput = batch.hasUnreadableInput || isInvalidInputError(error);
+    const failure = new ToolCallError(
+      `Failed to run function tools: ${error}`,
+      error as Error,
+      holdsInvalidInput ? undefined : asSdkRunState(state),
+    );
+    if (batch.finished.size > 0 && !holdsInvalidInput && !signal.aborted) {
+      Object.defineProperty(failure, TOOL_CALL_COMPLETED_PEERS, {
+        value: calls.flatMap((call) => batch.finished.get(call) ?? []),
+      });
+    }
+    throw failure;
+  }
+}
+
+/**
+ * A function tool marked `exclusiveExecution` (for example a file edit) runs in
+ * model order: it starts only after every earlier call from the same response
+ * has settled, and every later call starts only after it has settled. A tool's
+ * `executionOrderKeys` orders only the calls that share a resource: a call
+ * starts after the earlier calls of the response whose keys conflict with its
+ * own, that is the same key or one key extending the other after a `:` (so
+ * `computer` is ordered with `computer:a`, while `computer:a` and `computer:b`
+ * stay concurrent). Other calls still run concurrently with each other.
+ */
+function orderExclusiveCalls(
+  calls: FunctionCall[],
+  execute: (call: FunctionCall, signal: AbortSignal) => Promise<FunctionCallOutcome>,
+): typeof execute {
+  const runs = calls.map((call) => ({
+    call,
+    exclusive: isExclusive(call),
+    keys: getOrderKeys(call),
+  }));
+  if (!runs.some((run) => run.exclusive || run.keys)) {
+    return execute;
+  }
+
+  const gates = new Map<FunctionCall, Promise<unknown>>();
+  const settle = new Map<FunctionCall, () => void>();
+  let barrier: Promise<unknown> = Promise.resolve();
+  let sinceBarrier: { settled: Promise<void>; keys: readonly string[] | null }[] = [];
+  for (const { call, exclusive, keys } of runs) {
+    const { promise: settled, resolve } = Promise.withResolvers<void>();
+    settle.set(call, resolve);
+    if (exclusive) {
+      gates.set(call, Promise.all([barrier, ...sinceBarrier.map((earlier) => earlier.settled)]));
+      barrier = settled;
+      sinceBarrier = [];
+      continue;
+    }
+    const conflicting = sinceBarrier.filter(
+      (earlier) => keys && earlier.keys && keysConflict(keys, earlier.keys),
+    );
+    gates.set(call, Promise.all([barrier, ...conflicting.map((earlier) => earlier.settled)]));
+    sinceBarrier.push({ settled, keys });
+  }
+  return async (call, signal) => {
+    try {
+      await gates.get(call);
+      return await execute(call, signal);
+    } finally {
+      settle.get(call)?.();
+    }
+  };
+}
+
+function isExclusive({ tool, toolCall }: FunctionCall): boolean {
+  return typeof tool.exclusiveExecution === "function"
+    ? tool.exclusiveExecution(toolCall) === true
+    : tool.exclusiveExecution === true;
+}
+
+function getOrderKeys({ tool, toolCall }: FunctionCall): readonly string[] | null {
+  const keys = tool.executionOrderKeys?.(toolCall);
+  return keys && keys.length > 0 ? keys : null;
+}
+
+function keysConflict(left: readonly string[], right: readonly string[]): boolean {
+  return left.some((a) =>
+    right.some((b) => a === b || a.startsWith(`${b}:`) || b.startsWith(`${a}:`)),
+  );
+}
+
+async function executeFunctionCall(
+  batch: CallBatch,
+  call: FunctionCall,
+  signal: AbortSignal,
+): Promise<FunctionCallOutcome> {
+  const { state } = batch;
+  if (signal.aborted) {
+    return abortedOutcome(call, state);
+  }
+  const input = readCallInput(call);
+  if (!input.readable) {
+    batch.hasUnreadableInput = true;
+  }
+  if (input.readable || hasDynamicFunctionToolApprovalPolicy(call.tool)) {
+    const paused = await pauseForApproval(call, input, state, signal);
+    if (paused) {
+      return paused;
+    }
+    if (signal.aborted) {
+      return abortedOutcome(call, state);
+    }
+  }
+  if (!input.readable) {
+    return reportUnreadableArguments(call, state);
+  }
+
+  try {
+    const outcome = await invokeFunctionCall(batch, call, input.args, signal);
+    const { runItem } = outcome;
+    if (runItem instanceof RunToolCallOutputItem && runItem.executionStatus === "executed") {
+      batch.finished.set(call, runItem);
+      batch.onResult(runItem);
+    }
+    return outcome;
+  } catch (error) {
+    if (signal.aborted && (error === signal.reason || isAbortError(error))) {
+      return abortedOutcome(call, state);
+    }
+    throw error;
+  }
+}
+
+function readCallInput({ tool, toolCall }: FunctionCall): CallInput {
+  const { parameters } = tool;
+  try {
+    return {
+      readable: true,
+      args: parameters ? JSON.parse(toolCall.arguments) : toolCall.arguments,
+    };
+  } catch {
+    return { readable: false };
+  }
+}
+
+/** The error of a tool whose arguments don't match its schema. The SDK doesn't export its class. */
+function isInvalidInputError(error: unknown): boolean {
+  return error instanceof ModelBehaviorError && error.name === "InvalidToolInputError";
+}
+
+/** @returns what the call ends with for now, or undefined when it may run */
+async function pauseForApproval(
+  call: FunctionCall,
+  input: CallInput,
+  state: RunState,
+  signal: AbortSignal,
+): Promise<FunctionCallOutcome | undefined> {
+  const { tool, toolCall } = call;
+  // A policy that looks at the arguments can't judge what it can't read: a person decides then.
+  const judgeable =
+    input.readable &&
+    (!hasDynamicFunctionToolApprovalPolicy(tool) ||
+      hasInspectableFunctionToolArguments(input.args));
+  const needsApproval =
+    !judgeable || (await tool.needsApproval(state._context, input.args as any, toolCall.callId));
+  if (signal.aborted) {
+    return abortedOutcome(call, state);
+  }
+  if (!needsApproval) {
+    return undefined;
+  }
+  // Nobody is asked about a call that the tool's own checks refuse.
+  const { providerData: _providerData, ...bareCall } = toolCall;
+  const check = await checkInput(
+    tool,
+    input.readable ? toolCall : { ...bareCall, arguments: "" },
+    state,
+  );
+  if (isStoppedBySibling(signal)) {
+    return abortedOutcome(call, state);
+  }
+  return check.type === "reject"
+    ? messageOutcome(call, check.message, state)
+    : approvalOutcome(call, state);
+}
+
+function checkInput(tool: FunctionTool<any>, toolCall: protocol.FunctionCallItem, state: RunState) {
+  return runToolInputGuardrails({
+    guardrails: tool.inputGuardrails ?? [],
+    context: state._context,
+    agent: state._currentAgent,
+    toolCall,
+  });
+}
+
+function reportUnreadableArguments(
+  call: FunctionCall,
+  state: RunState,
+): Promise<FunctionCallOutcome> {
+  const { name } = call.tool;
+  return withToolSpan(name, state, async (span) => {
+    span.setError({
+      message: "Error running tool (non-fatal)",
+      data: { tool_name: name, error: "The arguments are not valid JSON." },
+    });
+    span.spanData.output = UNREADABLE_ARGUMENTS_MESSAGE;
+    return messageOutcome(call, UNREADABLE_ARGUMENTS_MESSAGE, state);
+  });
+}
+
+function invokeFunctionCall(
+  { runner, state }: CallBatch,
+  call: FunctionCall,
+  args: unknown,
+  signal: AbortSignal,
+): Promise<FunctionCallOutcome> {
+  const { tool, toolCall } = call;
+  const { name } = tool;
+  const agent = state._currentAgent;
+  const emitEnd = (output: string) =>
+    runner.emit("agent_tool_end", state._context, agent, tool, output, { toolCall });
+
+  return withToolSpan(name, state, async (span) => {
+    span.spanData.input = toolCall.arguments;
+    let started = false;
+    /** The tool may be at work, so another call's failure decides how this one ends. */
+    let invoked = false;
+    let abortReported = false;
+    const abort = () => {
+      if (started) {
+        abortReported = true;
+        span.spanData.output = ABORTED;
+        emitEnd(ABORTED);
+      }
+      return abortedOutcome(call, state);
+    };
+
+    try {
+      const check = await checkInput(tool, toolCall, state);
+      if (signal.aborted) {
+        return abort();
+      }
+      runner.emit("agent_tool_start", state._context, agent, tool, { toolCall });
+      started = true;
+
+      let output: unknown;
+      if (check.type === "reject") {
+        output = check.message;
+      } else {
+        invoked = true;
+        signal.throwIfAborted();
+        output = await invokeFunctionTool({
+          tool,
+          runContext: state._context,
+          input: toolCall.arguments,
+          details: { toolCall, signal },
+        });
+        if (isStoppedBySibling(signal)) {
+          return abort();
+        }
+        const awaitedApproval = getAwaitedApproval(output);
+        if (awaitedApproval !== undefined) {
+          emitEnd("");
+          const approval = approvalOutcome(call, state);
+          Object.defineProperty(approval.runItem, TOOL_CALL_AWAITS_APPROVAL, {
+            value: awaitedApproval,
+          });
+          return approval;
+        }
+      }
+
+      const rawItem = getToolCallOutputItem(toolCall, output);
+      const customData = await tool.customDataExtractor?.({
+        runContext: state._context,
+        tool,
+        toolCall: cloneIfPossible(toolCall),
+        input: args,
+        output: cloneIfPossible(output),
+        rawItem: cloneIfPossible(rawItem),
+      });
+      if (isStoppedBySibling(signal)) {
+        return abort();
+      }
+      const text = toSmartString(output);
+      const executionStatus = invoked ? "executed" : undefined;
+      invoked = false;
+      emitEnd(text);
+      span.spanData.output = text;
+      return {
+        type: "function_output",
+        tool,
+        output,
+        runItem: new RunToolCallOutputItem(
+          rawItem,
+          agent,
+          output,
+          customData && Object.keys(customData).length > 0
+            ? JSON.parse(JSON.stringify(customData))
+            : undefined,
+          executionStatus,
+        ),
+      };
+    } catch (error) {
+      if (abortReported) {
+        throw error;
+      }
+      if (invoked && isStoppedBySibling(signal)) {
+        return abort();
+      }
+      const text = String(error);
+      span.setError({ message: "Error running tool", data: { tool_name: name, error: text } });
+      emitEnd(text);
+      throw error;
+    }
+  });
+}
+
+/** Runs the patch calls of a model response one after another: they change the same files. */
+export async function executeApplyPatchCalls(
+  calls: ApplyPatchCall[],
+  runner: Runner,
+  state: RunState,
+  signal: AbortSignal,
+): Promise<RunItem[]> {
+  const items: RunItem[] = [];
+  for (const call of calls) {
+    items.push(
+      signal.aborted
+        ? new RunToolCallOutputItem(
+            {
+              type: "apply_patch_call_output",
+              callId: call.toolCall.callId,
+              status: "failed",
+              output: ABORTED,
+            },
+            state._currentAgent,
+            ABORTED,
+          )
+        : await executeApplyPatchCall(call, runner, state),
+    );
+  }
+  return items;
+}
+
+async function executeApplyPatchCall(
+  { tool, toolCall }: ApplyPatchCall,
+  runner: Runner,
+  state: RunState,
+): Promise<RunItem> {
+  const runContext = state._context;
+  const agent = state._currentAgent;
+  if (await tool.needsApproval(runContext, toolCall.operation, toolCall.callId)) {
+    return new RunToolApprovalItem(toolCall, agent, tool.name);
+  }
+
+  return withToolSpan(tool.name, state, async (span) => {
+    span.spanData.input = JSON.stringify(toolCall.operation);
+    runner.emit("agent_tool_start", runContext, agent, tool, { toolCall });
+    let status: "completed" | "failed" = "completed";
+    let output = "";
+    try {
+      const result = await applyPatchOperation(tool, toolCall.operation, runContext);
+      status = result?.status ?? status;
+      output = result?.output ?? output;
+    } catch (error) {
+      status = "failed";
+      output = getErrorMessage(error);
+      span.setError({
+        message: "Error running tool",
+        data: { tool_name: tool.name, error: output },
+      });
+      logToolActionError(logger, "Failed to execute apply_patch operation:", error);
+    }
+    runner.emit("agent_tool_end", runContext, agent, tool, output, { toolCall });
+    span.spanData.output = output;
+    return new RunToolCallOutputItem(
+      {
+        type: "apply_patch_call_output",
+        callId: toolCall.callId,
+        status,
+        ...(output ? { output } : {}),
+      },
+      agent,
+      output,
+      undefined,
+      "executed",
+    );
+  });
+}
+
+async function applyPatchOperation(
+  { editor }: ApplyPatchCall["tool"],
+  operation: protocol.ApplyPatchCallItem["operation"],
+  runContext: RunState["_context"],
+): Promise<ApplyPatchResult | void> {
+  switch (operation.type) {
+    case "create_file":
+      return editor.createFile(operation, { runContext });
+    case "update_file":
+      return editor.updateFile(operation, { runContext });
+    case "delete_file":
+      return editor.deleteFile(operation, { runContext });
+    default:
+      throw new Error("Unsupported apply_patch operation");
+  }
+}
+
+/** @returns the next step the results call for, or undefined when the model's message decides */
+export async function checkForFinalOutputFromTools(
+  functionResults: FunctionCallOutcome[],
+  applyPatchApprovals: RunToolApprovalItem[],
+  state: RunState,
+): Promise<NextStep | undefined> {
+  const interruptions = [
+    ...applyPatchApprovals,
+    ...functionResults.flatMap(({ runItem }) =>
+      runItem instanceof RunToolApprovalItem ? [runItem] : [],
+    ),
+  ];
+  if (interruptions.length > 0) {
+    return { type: "next_step_interruption", data: { interruptions } };
+  }
+  const { toolUseBehavior } = state._currentAgent;
+  const cutOff = functionResults.some(({ runItem }) => wasCutOff(runItem));
+  if (functionResults.length === 0 || cutOff || typeof toolUseBehavior !== "function") {
+    return undefined;
+  }
+  const outcome = await toolUseBehavior(state._context, functionResults);
+  return outcome.isFinalOutput
+    ? { type: "next_step_final_output", output: outcome.finalOutput }
+    : undefined;
+}
+
+function messageOutcome(call: FunctionCall, output: string, state: RunState): FunctionCallOutcome {
+  return {
+    type: "function_output",
+    tool: call.tool,
+    output,
+    runItem: new RunToolCallOutputItem(
+      getToolCallOutputItem(call.toolCall, output),
+      state._currentAgent,
+      output,
+    ),
+  };
+}
+
+/** Whether an item is the result of a function call that a stop cut off, or kept from starting. */
+export function wasCutOff({ rawItem }: RunItem): boolean {
+  return rawItem?.type === "function_call_result" && rawItem.status === "incomplete";
+}
+
+function abortedOutcome({ tool, toolCall }: FunctionCall, state: RunState): FunctionCallOutcome {
+  const rawItem: protocol.FunctionCallResultItem = {
+    ...getToolCallResultIdentity(toolCall),
+    status: "incomplete",
+    output: { type: "text", text: ABORTED },
+  };
+  return {
+    type: "function_output",
+    tool,
+    output: ABORTED,
+    runItem: new RunToolCallOutputItem(rawItem, state._currentAgent, ABORTED),
+  };
+}
+
+function approvalOutcome({ tool, toolCall }: FunctionCall, state: RunState): FunctionCallOutcome {
+  return {
+    type: "function_approval",
+    tool,
+    runItem: new RunToolApprovalItem(toolCall, state._currentAgent, tool.name),
+  };
+}
+
+function getAwaitedApproval(output: unknown): unknown {
+  return output !== null && typeof output === "object"
+    ? (output as Record<symbol, unknown>)[TOOL_CALL_AWAITS_APPROVAL]
+    : undefined;
+}
+
+function withToolSpan<T>(
+  name: string,
+  state: RunState,
+  run: (span: Span<FunctionSpanData>) => Promise<T>,
+): Promise<T> {
+  return withFunctionSpan(
+    run,
+    { data: { name } },
+    state._currentTurnSpan ?? state._currentAgentSpan,
+  );
+}
+
+function cloneIfPossible<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return value;
+  }
+}
+
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message || error.toString();
+  }
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error);
+  }
+}

@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { Agent, RunContext, RunState } from "@openai/agents";
+import { Agent, RunContext } from "@openai/agents";
+import { RunState } from "../src/agent-loop/run-state";
 import {
   OpenSuffixUnresumableError,
   assertOpenSuffixResumable,
@@ -68,24 +69,8 @@ describe("open suffix", () => {
     },
   );
 
-  test.each([{ history: [] }, { history: [call, result] }])(
-    "an available history array needs no snapshot fallback: %j",
-    ({ history }) => {
-      expect(
-        extractOpenSuffixFromRunState({
-          history,
-          toString() {
-            throw new Error("Full history must not be serialized");
-          },
-        }),
-      ).toEqual([]);
-    },
-  );
-
-  test("legacy states without item arrays retain serialized suffix recovery", () => {
-    const suffix = extractOpenSuffixFromRunState({
-      toString: () => JSON.stringify({ generatedItems: [{ rawItem: call }] }),
-    });
+  test("an open call can resume only when the pause asked about it", () => {
+    const suffix = extractOpenSuffixFromRunState({ _generatedItems: [{ rawItem: call }] });
     expect(suffix.map((member) => member.callId)).toEqual([call.callId]);
     expect(() => assertOpenSuffixResumable(suffix, [call.callId])).not.toThrow();
     expect(() => assertOpenSuffixResumable(suffix, [])).toThrow(OpenSuffixUnresumableError);

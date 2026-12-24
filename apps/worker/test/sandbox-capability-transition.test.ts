@@ -6,7 +6,8 @@ import {
   resolveSandboxRoute,
   resolveMachineEnrollmentForTurn,
 } from "../src/activities/agent-turn/sandbox-establish";
-import { Agent, Runner, tool, type ModelRequest, type StreamEvent } from "@openai/agents";
+import { Agent, tool, type ModelRequest, type StreamEvent } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
 import { checkpointHistoryBeforeProviderDispatch } from "../src/activities/agent-turn/provider-dispatch-barrier";
 import { sandboxRouteTransitionCode } from "../src/activities/agent-turn/errors/sandbox-failures";
@@ -180,7 +181,6 @@ describe("sandboxless attempt attachment boundary", () => {
     });
     const result = await new Runner().run(agent, "attach then work", {
       stream: true,
-      historyOwnership: "external",
     });
     stream = result as unknown as typeof stream;
     const completion = result.completed.catch((error: unknown) => error);

@@ -1,4 +1,5 @@
-import type { CallModelInputFilter, RunItem, run } from "@openai/agents";
+import type { CallModelInputFilter, RunItem } from "@openai/agents";
+import type { RunOptions } from "../agent-loop/run";
 import type { SandboxSessionLike } from "@openai/agents/sandbox";
 import type { ProviderContextTokenSignal } from "../compaction/token-estimates";
 import type {
@@ -21,7 +22,7 @@ import type { AgentToolCallTimingEvent } from "./tool-call-timing";
 
 export function beforeToolExecutionRunOption(
   overrides: RunAgentStreamOptions,
-): Pick<NonNullable<Parameters<typeof run>[2]>, "beforeToolExecution"> {
+): Pick<RunOptions, "beforeToolExecution"> {
   const gate = overrides.beforeToolExecution;
   return gate ? { beforeToolExecution: ({ items }) => gate(items) } : {};
 }

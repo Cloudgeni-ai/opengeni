@@ -2,12 +2,12 @@ import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   Agent,
-  Runner,
   tool,
   type AgentInputItem,
   type ModelRequest,
   type StreamEvent,
 } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
@@ -26,7 +26,6 @@ import {
   type TurnHistorySinkDeps,
 } from "../src/activities/agent-turn/history-sink";
 import { checkpointHistoryBeforeProviderDispatch } from "../src/activities/agent-turn/provider-dispatch-barrier";
-import { prepareRunInput } from "@opengeni/runtime";
 
 const checkpoint = { type: "compaction", encrypted_content: "offline-checkpoint" };
 const message = (content: string) => ({ type: "message", role: "user", content });
@@ -35,49 +34,6 @@ const seed = [
   checkpoint,
   message("Investigate"),
 ];
-
-test("legacy approval resume establishes ownership before measuring the saved prefix", async () => {
-  let executions = 0;
-  const gated = tool({
-    name: "gated",
-    description: "Approval fixture",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
-    strict: false,
-    needsApproval: true,
-    execute: async () => {
-      executions++;
-      return "approved result";
-    },
-  });
-  const model = new ScriptedModel([
-    { output: [functionCall("gated", {}, "approval-call")] },
-    { output: [assistantMessage("approved answer")] },
-  ]);
-  const agent = new Agent({ name: "approval-resume", model, tools: [gated] });
-  const runner = new Runner({ tracingDisabled: true });
-  const first = await runner.run(agent, seed as AgentInputItem[], { historyOwnership: "external" });
-  expect(executions).toBe(0);
-  const legacy = JSON.parse(first.state.toString());
-  delete legacy.historyOwnership;
-  const prepared = await prepareRunInput(agent, {
-    kind: "approval",
-    serializedRunState: JSON.stringify(legacy),
-    approvalId: "approval-call",
-    decision: "approve",
-  });
-  expect(prepared.persistedHistoryCount).toBe(seed.length);
-  const guard = new HistoryPrefixGuard();
-  guard.seed(seed, seed.length);
-  const result = await runner.run(agent, prepared.input, { historyOwnership: "external" });
-  expect(executions).toBe(1);
-  expect(() =>
-    guard.verify(
-      result.history as Array<Record<string, unknown>>,
-      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
-    ),
-  ).not.toThrow();
-  expect(result.history.slice(0, seed.length)).toEqual(seed);
-});
 
 test("a first message may seed an empty durable prefix", () => {
   const sink = createTurnHistorySink({
@@ -108,19 +64,15 @@ test("rejects history shrinkage and same-length replacement, including a long tu
   expect(guard.verify(next, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(keys);
 });
 
-for (const ownership of ["external", "sdk"] as const) {
-  test(`${ownership} ownership preserves its compaction contract in input and history`, async () => {
-    const model = new ScriptedModel("answer");
-    const result = await new Runner({ tracingDisabled: true }).run(
-      new Agent({ name: "contract", model }),
-      seed as AgentInputItem[],
-      { historyOwnership: ownership },
-    );
-    const expected = ownership === "external" ? seed : seed.slice(125);
-    expect(model.requests[0]!.input).toEqual(expected);
-    expect(result.history.slice(0, expected.length)).toEqual(expected);
-  });
-}
+test("a run sends and keeps the whole input, also across a compaction item", async () => {
+  const model = new ScriptedModel("answer");
+  const result = await new Runner().run(
+    new Agent({ name: "contract", model }),
+    seed as AgentInputItem[],
+  );
+  expect(model.requests[0]!.input).toEqual(seed as AgentInputItem[]);
+  expect(result.history.slice(0, seed.length)).toEqual(seed as AgentInputItem[]);
+});
 
 let shared: SharedTestDatabase | null = null;
 let app: ReturnType<typeof createDb> | null = null;
@@ -243,10 +195,10 @@ for (const callCount of [1, 45]) {
       })),
       { output: [assistantMessage("Verified answer", "answer-id")] },
     ]);
-    const result = await new Runner({ tracingDisabled: true }).run(
+    const result = await new Runner().run(
       new Agent({ name: "durability", model, tools: [echo] }),
       initial as AgentInputItem[],
-      { stream: true, historyOwnership: "external", maxTurns: 100 },
+      { stream: true, maxTurns: 100 },
     );
     stream = result;
     for await (const _ of result.toStream()) {
@@ -268,10 +220,10 @@ for (const callCount of [1, 45]) {
     });
     for (let continuation = 0; continuation < 3; continuation++) {
       const followup = new ScriptedModel("Already investigated");
-      await new Runner({ tracingDisabled: true }).run(
+      await new Runner().run(
         new Agent({ name: "reload", model: followup }),
         reloaded as AgentInputItem[],
-        { historyOwnership: "external" },
+        {},
       );
       expect(followup.requests[0]!.input).toEqual(reloaded);
     }

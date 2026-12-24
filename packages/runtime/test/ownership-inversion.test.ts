@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { collectSandboxEnvironment, type Settings, admitSandboxCreate } from "@opengeni/config";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
-import { run } from "@openai/agents";
+import { Runner } from "./support/agent-loop";
 import { SandboxAgent } from "@openai/agents/sandbox";
 import { ScriptedModel, functionCall, assistantMessage } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
@@ -361,7 +361,7 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
     // The reap distinction at the SDK level: a session resumed from sessionState
     // (priority-3) is marked OWNED and torn down on a normal finish — unlike the
     // non-owned injected session above. We use a minimal SandboxAgent with NO
-    // runAs (so the unix_local manifest carries no users) + a raw SDK run(),
+    // runAs (so the unix_local manifest carries no users) + the bare agent loop,
     // mirroring spikes/sdk-keystone but inside the runtime package.
     const settings = localSettings();
     const client = createSandboxClientForBackend("local", settings) as unknown as {
@@ -387,7 +387,7 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
     // sandbox: { client, sessionState } -> the SDK resumes a NEW session from the
     // state (reusing the SAME workspace root) and marks it OWNED, so a normal
     // finish reaps it (close() -> rm -rf the workspace root).
-    await run(agent, "owned turn", {
+    await new Runner().run(agent, "owned turn", {
       sandbox: { client: client as never, sessionState: ownedState as never },
     });
 

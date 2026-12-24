@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Agent, Runner, tool } from "@openai/agents";
+import { Agent, tool } from "@openai/agents";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
 import {
   ModelRequestCaptureModel,
@@ -51,7 +52,7 @@ async function fixture(admit: () => Promise<void>, lazy: LazyToolTransport | nul
     installLazyToolRuntime(agent, lazy, new Set());
   }
   const stream = await withModelCallLifecycle(barrier, () =>
-    new Runner({ tracingDisabled: true }).run(agent, "test", { stream: true }),
+    new Runner().run(agent, "test", { stream: true }),
   );
   void stream.completed.catch(() => undefined);
   const iterator = stream.toStream()[Symbol.asyncIterator]();
@@ -96,7 +97,7 @@ test.each([null, "openai_native", "codex_native", "generic_dispatch"] as const)(
   async (lazy) => {
     const admissionStarted = deferred();
     const releaseAdmission = deferred();
-    const exhausted = new BudgetExhaustedError("member allowance exhausted", null, {
+    const exhausted = new BudgetExhaustedError("member allowance exhausted", {
       code: "allowance_exhausted",
       scope: "member",
       subjectId: "user:frozen",
@@ -193,7 +194,7 @@ test("disconnect after a tool response drains custody and resumes durable histor
         }),
       ],
     });
-    const result = await new Runner({ tracingDisabled: true }).run(nextAgent, durableHistory);
+    const result = await new Runner().run(nextAgent, durableHistory);
     expect(result.finalOutput).toBe("continued");
     expect(duplicateEffects).toBe(0);
     expect(ctx.tools()).toBe(1);
@@ -230,7 +231,7 @@ test("literal provider fetch revalidates admission after settled response and re
   const started = deferred();
   const released = deferred();
   const controller = new AbortController();
-  const exhausted = new BudgetExhaustedError("workspace allowance exhausted", null);
+  const exhausted = new BudgetExhaustedError("workspace allowance exhausted");
   const barrier = createModelCallAdmission({
     signal: controller.signal,
     admit: async () => {
@@ -331,7 +332,7 @@ test("transport checks of one model call join its entry admission", async () => 
 });
 
 test("a refused admission is never joined by a later transport check", async () => {
-  const refused = new BudgetExhaustedError("workspace allowance exhausted", null);
+  const refused = new BudgetExhaustedError("workspace allowance exhausted");
   let admissions = 0;
   const barrier = createModelCallAdmission({
     signal: new AbortController().signal,

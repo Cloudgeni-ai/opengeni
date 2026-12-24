@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   Agent,
-  MemorySession,
-  RunState,
-  Runner,
+  Runner as SdkRunner,
   Usage,
   tool,
   toolSearchTool,
+  type AgentInputItem,
   type Model,
   type ModelProvider,
   type ModelRequest,
@@ -14,6 +13,7 @@ import {
   type StreamEvent,
   type Tool,
 } from "@openai/agents";
+import { Runner } from "./support/agent-loop";
 import { SandboxAgent } from "@openai/agents/sandbox";
 import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
 import {
@@ -29,7 +29,7 @@ import { storedOutputItem } from "./response-output";
 import { boundModelToolOutputItem } from "@opengeni/codex";
 import { MCP_MAX_TOOL_SEARCH_DISCLOSURE_BYTES } from "../src/mcp-network";
 import { modelTerminalResponseFromSdkEvent, normalizeSdkEvent } from "../src/run-events";
-import { mcpUnavailableReason, restoreInterruptedRunState } from "../src/index";
+import { mcpUnavailableReason } from "../src/index";
 import { formatSkillCatalog } from "../src/skill-catalog";
 import { loadSkillManagementSkill, readSkillFiles } from "../src/skill-library";
 
@@ -81,8 +81,9 @@ class CapturingModel implements Model {
     return { usage: new Usage(), output: [finalMessage("ok")] };
   }
 
-  getStreamedResponse(): AsyncIterable<StreamEvent> {
-    throw new Error("not used");
+  async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
+    this.requests.push(snapshotRequest(request));
+    yield responseDone("captured", [finalMessage("ok")]);
   }
 }
 
@@ -146,21 +147,6 @@ function agentWith(toolValue: Tool): Agent<any, any> {
   });
 }
 
-/** MCP-shaped: catalog tool lives on getAllTools, not agent.tools. */
-function sandboxAgentWithCatalogTool(toolValue: Tool): Agent<any, any> {
-  const agent = new SandboxAgent({
-    name: "lazy-test",
-    model: "gpt-5.6-sol",
-    tools: [],
-  } as never) as unknown as Agent<any, any>;
-  const original = agent.getAllTools.bind(agent);
-  agent.getAllTools = (async (runContext: unknown) => [
-    ...(await original(runContext)),
-    toolValue,
-  ]) as typeof agent.getAllTools;
-  return agent;
-}
-
 async function runStreamed(
   agent: Agent<any, any>,
   model: ScriptedStreamingModel,
@@ -171,7 +157,6 @@ async function runStreamed(
   });
   const result = await runner.run(agent, "What is the weather?", {
     stream: true,
-    historyOwnership: "external",
     maxTurns: 8,
     toolNotFoundBehavior: "return_error_to_model",
     resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
@@ -908,7 +893,6 @@ describe("application-owned Agents SDK history", () => {
     ] as any;
 
     const result = await runner.run(agent, input, {
-      historyOwnership: "external",
       callModelInputFilter: ({ modelData }) => ({
         ...modelData,
         input: modelData.input.map((item, index) =>
@@ -927,50 +911,9 @@ describe("application-owned Agents SDK history", () => {
     expect(((result.state as any)._originalInput[0] as any).content[0].text).toBe(
       "durable-original",
     );
-    expect((result.state as any)._currentTurnSessionHistoryTransactionInputItems).toBeUndefined();
   });
 
-  test("fails closed when mixed with SDK or server-owned conversation state", async () => {
-    const model = new CapturingModel();
-    const agent = new Agent({
-      name: "external-history-conflict-test",
-      instructions: "Answer briefly.",
-      model: "scripted",
-    });
-    const runner = new Runner({ modelProvider: providerFor(model) });
-
-    await expect(
-      runner.run(agent, "hello", {
-        historyOwnership: "external",
-        session: new MemorySession(),
-      }),
-    ).rejects.toThrow("External history ownership cannot be combined");
-    await expect(
-      runner.run(agent, "hello", {
-        historyOwnership: "external",
-        previousResponseId: "response-1",
-      }),
-    ).rejects.toThrow("External history ownership cannot be combined");
-    expect(model.requests).toHaveLength(0);
-  });
-
-  test("leaves default SDK Session behavior intact", async () => {
-    const model = new CapturingModel();
-    const agent = new Agent({
-      name: "sdk-history-default-test",
-      instructions: "Answer briefly.",
-      model: "scripted",
-    });
-    const runner = new Runner({ modelProvider: providerFor(model) });
-    const session = new MemorySession();
-
-    await runner.run(agent, "session-owned", { session });
-
-    expect(JSON.stringify(await session.getItems())).toContain("session-owned");
-    expect(model.requests).toHaveLength(1);
-  });
-
-  test("can retain only the latest raw response without losing history or usage", async () => {
+  test("keeps only the latest raw response, and the whole history and usage", async () => {
     let executions = 0;
     const agent = agentWith(
       weatherTool({
@@ -996,8 +939,6 @@ describe("application-owned Agents SDK history", () => {
       "Check Oslo",
       {
         stream: true,
-        historyOwnership: "external",
-        modelResponseRetention: "last",
         maxTurns: 4,
       },
     );
@@ -1005,22 +946,10 @@ describe("application-owned Agents SDK history", () => {
     await result.completed;
 
     expect(executions).toBe(1);
-    expect(result.rawResponses).toHaveLength(1);
-    expect(result.rawResponses[0]!.output).toEqual([finalMessage("complete")]);
-    expect((result.state as any)._modelResponseCount).toBe(2);
+    expect(result.state._lastTurnResponse?.output).toEqual([finalMessage("complete")]);
     expect(result.state.usage.requests).toBe(2);
     expect(result.history.some((item) => item.type === "function_call")).toBe(true);
     expect(result.history.some((item) => item.type === "function_call_result")).toBe(true);
-    expect(JSON.parse(result.state.toString()).modelResponses).toHaveLength(1);
-  });
-
-  test("rejects an unknown raw-response retention policy", async () => {
-    const runner = new Runner({ modelProvider: providerFor(new CapturingModel()) });
-    await expect(
-      runner.run(new Agent({ name: "invalid-retention", instructions: "Answer." }), "hello", {
-        modelResponseRetention: "invalid" as never,
-      }),
-    ).rejects.toThrow("modelResponseRetention must be either 'all' or 'last'");
   });
 });
 
@@ -1406,7 +1335,6 @@ describe("generic lazy tool dispatch", () => {
     });
     const replay = await runner.run(agent, [...(model.requests[1]!.input as never[])], {
       stream: true,
-      historyOwnership: "external",
       maxTurns: 2,
     });
     for await (const _event of replay.toStream()) void _event;
@@ -2123,7 +2051,7 @@ describe("generic lazy tool dispatch", () => {
       arguments: { city: "Oslo" },
     });
 
-    const internalCall = result.rawResponses[1]!.output.find(
+    const internalCall = result.history.find(
       (item) => item.type === "function_call" && item.name === WEATHER_TOOL,
     ) as Record<string, unknown>;
     expect(internalCall.name).toBe(WEATHER_TOOL);
@@ -2188,8 +2116,6 @@ describe("generic lazy tool dispatch", () => {
     const firstRunner = new Runner({ modelProvider });
     const first = await firstRunner.run(agent, "Check Berlin", {
       stream: true,
-      historyOwnership: "external",
-      modelResponseRetention: "last",
       maxTurns: 8,
       toolNotFoundBehavior: "return_error_to_model",
       resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
@@ -2204,134 +2130,34 @@ describe("generic lazy tool dispatch", () => {
       name: WEATHER_TOOL,
     });
 
-    const resumedState = await RunState.fromString(agent, first.state.toString());
-    const [approval] = resumedState.getInterruptions();
-    expect(approval).toBeDefined();
-    resumedState.approve(approval!);
-    const resumedRunner = new Runner({ modelProvider });
-    const resumed = await resumedRunner.run(agent, resumedState, {
-      stream: true,
-      historyOwnership: "external",
-      modelResponseRetention: "last",
-      maxTurns: 8,
-      toolNotFoundBehavior: "return_error_to_model",
-      resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
-    });
-    for await (const _event of resumed.toStream()) void _event;
-    await resumed.completed;
+    // Once approved, the turn runs the call itself and goes on from the stored history.
+    const resumed = await new Runner({ modelProvider }).run(
+      agent,
+      [
+        ...first.history,
+        // History leaves a call without a result out; the turn stored it with the question.
+        first.interruptions[0]!.rawItem as AgentInputItem,
+        {
+          type: "function_call_result",
+          callId: "approval-call",
+          name: WEATHER_TOOL,
+          status: "completed",
+          output: { type: "text", text: "approved:Berlin" },
+        },
+      ],
+      {
+        toolNotFoundBehavior: "return_error_to_model",
+        resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
+      },
+    );
 
     expect(resumed.finalOutput).toBe("approved-done");
-    expect(executions).toBe(1);
     const providerInput = model.requests[1]!.input as Array<Record<string, unknown>>;
     expect(
       providerInput.find(
         (item) => item.type === "function_call" && item.callId === "approval-call",
       ),
     ).toMatchObject({ name: "tool_invoke" });
-  });
-
-  test("resumes an approved deferred dispatcher call with a fresh agent runtime", async () => {
-    let firstPreparationSettled = false;
-    let releaseFirstPreparation!: () => void;
-    const firstPreparation = new Promise<void>((resolve) => {
-      releaseFirstPreparation = () => {
-        firstPreparationSettled = true;
-        resolve();
-      };
-    });
-    let executions = 0;
-    const firstAgent = agentWith(
-      weatherTool({
-        needsApproval: () => true,
-        execute: () => {
-          executions += 1;
-          return "first-runtime-must-not-execute";
-        },
-      }),
-    );
-    const firstLoader = firstAgent.getAllTools.bind(firstAgent);
-    firstAgent.getAllTools = async (runContext) =>
-      firstPreparationSettled ? await firstLoader(runContext) : [];
-    const firstRuntime = installLazyToolRuntime(
-      firstAgent,
-      "generic_dispatch",
-      new Set([SERVER_ID]),
-      firstPreparation,
-      new Set([SERVER_ID]),
-    );
-    const firstModel = new ScriptedStreamingModel([
-      [
-        {
-          type: "function_call",
-          callId: "fresh-runtime-approval",
-          name: "tool_invoke",
-          arguments: JSON.stringify({ name: WEATHER_TOOL, arguments: { city: "Tromso" } }),
-        },
-      ],
-    ]);
-    const firstRunPromise = runStreamed(firstAgent, firstModel, firstRuntime);
-    await Bun.sleep(0);
-    releaseFirstPreparation();
-    const interrupted = await firstRunPromise;
-    expect(interrupted.interruptions).toHaveLength(1);
-    expect(executions).toBe(0);
-
-    const resumedAgent = agentWith(
-      weatherTool({
-        needsApproval: () => true,
-        execute: ({ city }) => {
-          executions += 1;
-          return `fresh-runtime:${city}`;
-        },
-      }),
-    );
-    let resumedPreparationSettled = false;
-    let releaseResumedPreparation!: () => void;
-    const resumedPreparation = new Promise<void>((resolve) => {
-      releaseResumedPreparation = () => {
-        resumedPreparationSettled = true;
-        resolve();
-      };
-    });
-    const resumedLoader = resumedAgent.getAllTools.bind(resumedAgent);
-    resumedAgent.getAllTools = async (runContext) =>
-      resumedPreparationSettled ? await resumedLoader(runContext) : [];
-    const resumedRuntime = installLazyToolRuntime(
-      resumedAgent,
-      "generic_dispatch",
-      new Set([SERVER_ID]),
-      resumedPreparation,
-      new Set([SERVER_ID]),
-    );
-    const resumedStatePromise = restoreInterruptedRunState(
-      resumedAgent,
-      interrupted.state.toString(),
-    );
-    await Bun.sleep(0);
-    releaseResumedPreparation();
-    const resumedState = await resumedStatePromise;
-    const [approval] = resumedState.getInterruptions();
-    expect(approval).toBeDefined();
-    resumedState.approve(approval!);
-    const resumedModel = new ScriptedStreamingModel([[finalMessage("fresh-runtime-done")]]);
-    const resumedPromise = new Runner({
-      modelProvider: new LazyToolModelProvider(providerFor(resumedModel), resumedRuntime),
-    }).run(resumedAgent, resumedState, {
-      stream: true,
-      historyOwnership: "external",
-      maxTurns: 8,
-      toolNotFoundBehavior: "return_error_to_model",
-      resolveMissingFunctionTool: createResolveMissingFunctionTool(resumedRuntime),
-    });
-    const resumed = await resumedPromise;
-    for await (const _event of resumed.toStream()) void _event;
-    await resumed.completed;
-
-    expect(resumed.finalOutput).toBe("fresh-runtime-done");
-    expect(executions).toBe(1);
-    expect(JSON.stringify(resumedModel.requests[0]!.input)).not.toContain(
-      "opengeni:lazy-dispatch:register:",
-    );
   });
 
   test("returns a typed model-visible error for a stale or revoked tool", async () => {
@@ -3052,7 +2878,6 @@ describe("OpenAI/Azure native client tool search", () => {
       modelProvider: new LazyToolModelProvider(providerFor(model), runtime),
     }).run(agent, "Ask the human", {
       stream: true,
-      historyOwnership: "external",
       maxTurns: 8,
       toolNotFoundBehavior: "return_error_to_model",
       resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
@@ -3203,7 +3028,6 @@ describe("OpenAI/Azure native client tool search", () => {
       "Find weather tools twice.",
       {
         stream: true,
-        historyOwnership: "external",
         maxTurns: 4,
       },
     );
@@ -3303,7 +3127,6 @@ describe("OpenAI/Azure native client tool search", () => {
       "Refresh the dynamic tool.",
       {
         stream: true,
-        historyOwnership: "external",
         maxTurns: 4,
       },
     );
@@ -3399,7 +3222,6 @@ describe("OpenAI/Azure native client tool search", () => {
       historicalInput as never,
       {
         stream: true,
-        historyOwnership: "external",
         maxTurns: 4,
       },
     );
@@ -3529,7 +3351,7 @@ describe("OpenAI/Azure native client tool search", () => {
     expect(first.map((candidate) => candidate.name)).toEqual(["tool_search", "tool_list"]);
   });
 
-  test("clears the SDK deferred gate; planted raw negative proves why", async () => {
+  test("runs a deferred tool the model calls without searching for it first", async () => {
     let executions = 0;
     const realTool = weatherTool({
       execute: () => {
@@ -3556,31 +3378,6 @@ describe("OpenAI/Azure native client tool search", () => {
     expect(result.finalOutput).toBe("done");
     expect(executions).toBe(1);
     expect((realTool as { deferLoading?: boolean }).deferLoading).toBe(false);
-
-    const rawTool = weatherTool();
-    (rawTool as { deferLoading?: boolean }).deferLoading = true;
-    const rawAgent = agentWith(rawTool);
-    const rawModel = new ScriptedStreamingModel([
-      [
-        {
-          type: "function_call",
-          callId: "raw-deferred-call",
-          name: WEATHER_TOOL,
-          arguments: JSON.stringify({ city: "Oslo" }),
-        },
-      ],
-    ]);
-    const rawRunner = new Runner({ modelProvider: providerFor(rawModel) });
-    const rawResult = await rawRunner.run(rawAgent, "weather", {
-      stream: true,
-      maxTurns: 2,
-    });
-    await expect(
-      (async () => {
-        for await (const _event of rawResult.toStream()) void _event;
-        await rawResult.completed;
-      })(),
-    ).rejects.toThrow(/tool_search|not loaded/i);
   });
 
   test("binds a remembered native name after the preparation fence settles", async () => {
@@ -3678,202 +3475,6 @@ describe("OpenAI/Azure native client tool search", () => {
     const followUp = JSON.stringify(model.requests[1]!.input);
     expect(followUp).toContain(`${SERVER_ID}__removed`);
     expect(followUp.toLowerCase()).toContain("not found");
-  });
-
-  test("resumes a native pending-approval call after the catalog is ready", async () => {
-    let firstPreparationSettled = false;
-    let releaseFirstPreparation!: () => void;
-    const firstPreparation = new Promise<void>((resolve) => {
-      releaseFirstPreparation = () => {
-        firstPreparationSettled = true;
-        resolve();
-      };
-    });
-    let executions = 0;
-    const firstAgent = agentWith(
-      weatherTool({
-        needsApproval: () => true,
-        execute: () => {
-          executions += 1;
-          return "first-runtime-must-not-execute";
-        },
-      }),
-    );
-    const firstLoader = firstAgent.getAllTools.bind(firstAgent);
-    firstAgent.getAllTools = async (runContext) =>
-      firstPreparationSettled ? await firstLoader(runContext) : [];
-    const firstRuntime = installLazyToolRuntime(
-      firstAgent,
-      "openai_native",
-      new Set([SERVER_ID]),
-      firstPreparation,
-      new Set([SERVER_ID]),
-    );
-    const firstModel = new ScriptedStreamingModel([
-      [
-        {
-          type: "function_call",
-          callId: "native-approval",
-          name: WEATHER_TOOL,
-          arguments: JSON.stringify({ city: "Tromso" }),
-        },
-      ],
-    ]);
-    const firstRunPromise = runStreamed(firstAgent, firstModel, firstRuntime);
-    await Bun.sleep(0);
-    releaseFirstPreparation();
-    const interrupted = await firstRunPromise;
-    expect(interrupted.interruptions).toHaveLength(1);
-    expect(executions).toBe(0);
-
-    const resumedAgent = agentWith(
-      weatherTool({
-        needsApproval: () => true,
-        execute: ({ city }) => {
-          executions += 1;
-          return `native-fresh:${city}`;
-        },
-      }),
-    );
-    let resumedPreparationSettled = false;
-    let releaseResumedPreparation!: () => void;
-    const resumedPreparation = new Promise<void>((resolve) => {
-      releaseResumedPreparation = () => {
-        resumedPreparationSettled = true;
-        resolve();
-      };
-    });
-    const resumedLoader = resumedAgent.getAllTools.bind(resumedAgent);
-    resumedAgent.getAllTools = async (runContext) =>
-      resumedPreparationSettled ? await resumedLoader(runContext) : [];
-    const resumedRuntime = installLazyToolRuntime(
-      resumedAgent,
-      "openai_native",
-      new Set([SERVER_ID]),
-      resumedPreparation,
-      new Set([SERVER_ID]),
-    );
-    const resumedStatePromise = restoreInterruptedRunState(
-      resumedAgent,
-      interrupted.state.toString(),
-    );
-    await Bun.sleep(0);
-    releaseResumedPreparation();
-    const resumedState = await resumedStatePromise;
-    const [approval] = resumedState.getInterruptions();
-    expect(approval).toBeDefined();
-    resumedState.approve(approval!);
-    const resumedModel = new ScriptedStreamingModel([[finalMessage("native-fresh-done")]]);
-    const resumed = await new Runner({
-      modelProvider: new LazyToolModelProvider(providerFor(resumedModel), resumedRuntime),
-    }).run(resumedAgent, resumedState, {
-      stream: true,
-      historyOwnership: "external",
-      maxTurns: 8,
-      toolNotFoundBehavior: "return_error_to_model",
-      resolveMissingFunctionTool: createResolveMissingFunctionTool(resumedRuntime),
-    });
-    for await (const _event of resumed.toStream()) void _event;
-    await resumed.completed;
-
-    expect(resumed.finalOutput).toBe("native-fresh-done");
-    expect(executions).toBe(1);
-  });
-
-  test("resumes a SandboxAgent pending-approval call whose tool is off agent.tools", async () => {
-    let firstPreparationSettled = false;
-    let releaseFirstPreparation!: () => void;
-    const firstPreparation = new Promise<void>((resolve) => {
-      releaseFirstPreparation = () => {
-        firstPreparationSettled = true;
-        resolve();
-      };
-    });
-    let executions = 0;
-    const firstAgent = agentWith(
-      weatherTool({
-        needsApproval: () => true,
-        execute: () => {
-          executions += 1;
-          return "first-runtime-must-not-execute";
-        },
-      }),
-    );
-    const firstLoader = firstAgent.getAllTools.bind(firstAgent);
-    firstAgent.getAllTools = async (runContext) =>
-      firstPreparationSettled ? await firstLoader(runContext) : [];
-    const firstRuntime = installLazyToolRuntime(
-      firstAgent,
-      "openai_native",
-      new Set([SERVER_ID]),
-      firstPreparation,
-      new Set([SERVER_ID]),
-    );
-    const firstModel = new ScriptedStreamingModel([
-      [
-        {
-          type: "function_call",
-          callId: "sandbox-native-approval",
-          name: WEATHER_TOOL,
-          arguments: JSON.stringify({ city: "Tromso" }),
-        },
-      ],
-    ]);
-    const firstRunPromise = runStreamed(firstAgent, firstModel, firstRuntime);
-    await Bun.sleep(0);
-    releaseFirstPreparation();
-    const interrupted = await firstRunPromise;
-    expect(interrupted.interruptions).toHaveLength(1);
-    expect(executions).toBe(0);
-
-    const resumedAgent = sandboxAgentWithCatalogTool(
-      weatherTool({
-        needsApproval: () => true,
-        execute: ({ city }) => {
-          executions += 1;
-          return `sandbox-fresh:${city}`;
-        },
-      }),
-    );
-    let resumedPreparationSettled = false;
-    let releaseResumedPreparation!: () => void;
-    const resumedPreparation = new Promise<void>((resolve) => {
-      releaseResumedPreparation = () => {
-        resumedPreparationSettled = true;
-        resolve();
-      };
-    });
-    const resumedLoader = resumedAgent.getAllTools.bind(resumedAgent);
-    resumedAgent.getAllTools = async (runContext) =>
-      resumedPreparationSettled ? await resumedLoader(runContext) : [];
-    installLazyToolRuntime(
-      resumedAgent,
-      "openai_native",
-      new Set([SERVER_ID]),
-      resumedPreparation,
-      new Set([SERVER_ID]),
-    );
-    const resumedStatePromise = restoreInterruptedRunState(
-      resumedAgent,
-      interrupted.state.toString(),
-    );
-    await Bun.sleep(0);
-    releaseResumedPreparation();
-    const resumedState = await resumedStatePromise;
-    const resumedInternals = resumedState as unknown as {
-      _context: unknown;
-      _lastProcessedResponse: {
-        functions: Array<{
-          tool: { invoke: (runContext: unknown, input: string) => Promise<unknown> };
-        }>;
-      };
-    };
-    const bound = resumedInternals._lastProcessedResponse.functions[0]?.tool;
-    expect(bound).toBeDefined();
-    await expect(
-      bound!.invoke(resumedInternals._context, JSON.stringify({ city: "Tromso" })),
-    ).resolves.toBe("sandbox-fresh:Tromso");
-    expect(executions).toBe(1);
   });
 });
 
@@ -3983,12 +3584,10 @@ describe("opening tool load", () => {
     const runtime = installLazyToolRuntime(agent, "openai_native", new Set([SERVER_ID]));
     runtime.loadAtOpening([WEATHER_TOOL]);
     const model = new CapturingModel();
-    const result = await new Runner({
+    const result = await new SdkRunner({
       modelProvider: new LazyToolModelProvider(providerFor(model), runtime),
     }).run(agent, "What is the weather?", {
-      historyOwnership: "external",
       maxTurns: 4,
-      resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
     });
     expect(result.finalOutput).toBe("ok");
     expect(model.requests).toHaveLength(1);
@@ -4009,7 +3608,6 @@ describe("opening tool load", () => {
       modelProvider: new LazyToolModelProvider(providerFor(model), runtime),
     }).run(agent, "What is the weather?", {
       stream: true,
-      historyOwnership: "external",
       maxTurns: 4,
     });
     const terminals: Array<ReturnType<typeof modelTerminalResponseFromSdkEvent>> = [];
@@ -4023,7 +3621,6 @@ describe("opening tool load", () => {
     expect(openings).toBe(1);
     // Usage, billing and timing see only the one provider response.
     expect(terminals.map((terminal) => terminal?.responseId ?? null)).toEqual([null, "response-1"]);
-    expect(result.rawResponses).toHaveLength(2);
     expect(result.state.usage.requests).toBe(1);
   });
 
@@ -4095,7 +3692,6 @@ describe("opening tool load", () => {
         modelProvider: new LazyToolModelProvider(providerFor(model), runtime),
       }).run(agent, structuredClone(history) as never, {
         stream: true,
-        historyOwnership: "external",
         maxTurns: 4,
       });
       for await (const _event of result.toStream()) void _event;
@@ -4135,7 +3731,6 @@ describe("opening tool load", () => {
         : "What is the weather?";
       const result = await runner.run(agent, input as never, {
         stream: true,
-        historyOwnership: "external",
         maxTurns: 4,
       });
       for await (const _event of result.toStream()) void _event;

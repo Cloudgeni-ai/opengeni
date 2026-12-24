@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Agent, Runner, tool as functionTool, type AgentOutputItem } from "@openai/agents";
+import { Agent, tool as functionTool, type AgentOutputItem } from "@openai/agents";
+import { Runner } from "./support/agent-loop";
 import type { Tool } from "@openai/agents";
 import { assistantMessage, ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
@@ -373,7 +374,7 @@ describe("apply_patch `then` execution", () => {
     ] as AgentOutputItem[];
     const model = new ScriptedModel([{ output: calls }, { output: [assistantMessage("done")] }]);
     const agent = new Agent({ name: "patcher", model, tools: [...tools, probe] });
-    const result = await new Runner({ tracingDisabled: true }).run(agent, "edit then check");
+    const result = await new Runner().run(agent, "edit then check");
     expect(result.interruptions).toHaveLength(0);
     expect(fake.events).toEqual([
       "patch:start",
@@ -383,7 +384,9 @@ describe("apply_patch `then` execution", () => {
       "probe:start",
       "probe:end",
     ]);
-    const output = result.newItems.find((item) => item.type === "tool_call_output_item");
+    const output = result.state._generatedItems.find(
+      (item) => item.type === "tool_call_output_item",
+    );
     expect(JSON.stringify(output!.rawItem)).toContain("1 passed");
   });
 });

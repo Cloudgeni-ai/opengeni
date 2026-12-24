@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { run, type Model } from "@openai/agents-core";
+import type { Model } from "@openai/agents-core";
+import { Runner } from "../../../packages/runtime/test/support/agent-loop";
 import {
   withWorkspaceGatewayCredential,
   workspaceCreditSwitchAllows,
@@ -251,7 +252,7 @@ describe("credit-funded image generation tool selection", () => {
     ]);
     const { agent, remembered } = await creditTurnImageGeneration({ settings: billed, model });
 
-    const result = await run(agent, "Make a picture of a cat with a birthday cake");
+    const result = await new Runner().run(agent, "Make a picture of a cat with a birthday cake");
 
     expect(result.finalOutput).toBe("I can't make pictures right now.");
     expect(model.calls).toBe(2);

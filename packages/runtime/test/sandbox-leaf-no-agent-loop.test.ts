@@ -35,7 +35,7 @@ const AGENT_LOOP_MODULES = {
 // The runtime folders behind the package's entry point. Only the sandbox leaf
 // and the single-purpose modules beside it may be loaded without the agent loop.
 const AGENT_LOOP_FOLDERS =
-  /\/packages\/runtime\/src\/(?:agent|compaction|git|mcp|repositories|runs|sandbox-setup|tools)\//;
+  /\/packages\/runtime\/src\/(?:agent|agent-loop|compaction|git|mcp|repositories|runs|sandbox-setup|tools)\//;
 
 function importSpecifiersOf(source: string): string[] {
   const specifiers: string[] = [];

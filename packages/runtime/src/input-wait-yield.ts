@@ -1,9 +1,6 @@
-import {
-  MaxTurnsExceededError,
-  type Agent,
-  type CallModelInputFilter,
-  type RunErrorHandlers,
-} from "@openai/agents";
+import { MaxTurnsExceededError, type Agent, type CallModelInputFilter } from "@openai/agents";
+import type { RunErrorHandlers } from "./agent-loop/error-handlers";
+import { asSdkRunState } from "./agent-loop/run-state";
 import type { ToolFailureStop } from "./tool-failure-loop-guard";
 
 type StreamScope = {
@@ -392,14 +389,13 @@ export class InputWaitYield {
     };
   }
 
-  private errorHandlers(scope: StreamScope): RunErrorHandlers<any, any> {
+  private errorHandlers(scope: StreamScope): RunErrorHandlers {
     return {
       maxTurns: async ({ error, runData }) => {
         if (scope.signal?.aborted || scope !== this.scope || scope.ended || this.terminal) return;
         if (
           error !== this.boundaryExit &&
-          (!runData.state ||
-            error.state !== runData.state ||
+          (error.state !== asSdkRunState(runData.state) ||
             runData.state._maxTurns === null ||
             runData.state._currentTurn <= runData.state._maxTurns)
         )
@@ -422,7 +418,7 @@ export class InputWaitYield {
         )
           return;
         this.didYield = true;
-        return { finalOutput: this.finalOutput(), includeInHistory: false };
+        return { finalOutput: this.finalOutput() };
       },
     };
   }
@@ -445,7 +441,7 @@ export class InputWaitYield {
     const scope = this.scope;
     return () => this.finishTools(scope);
   }
-  runErrorHandlers(signal?: AbortSignal): RunErrorHandlers<any, any> {
+  runErrorHandlers(signal?: AbortSignal): RunErrorHandlers {
     this.scope.signal = signal;
     return this.errorHandlers(this.scope);
   }

@@ -1,11 +1,4 @@
-import {
-  type Agent,
-  type CallModelInputFilter,
-  type ResolveMissingFunctionTool,
-  RunState,
-  Runner,
-  type run,
-} from "@openai/agents";
+import type { Agent, CallModelInputFilter } from "@openai/agents";
 import type {
   Manifest,
   SandboxClient,
@@ -25,6 +18,8 @@ import {
   agentInstructionInspection,
   sandboxFileDownloadsForAgent,
 } from "../agent/agent-state";
+import type { ResolveMissingFunctionTool } from "../agent-loop/model-outputs";
+import { Runner, type RunOptions } from "../agent-loop/run";
 import { commandCompletionModelCallFilter } from "../command-completion-delivery";
 import { contentlessModelResponseGuard } from "../contentless-model-response";
 import type { InputWaitYieldStream } from "../input-wait-yield";
@@ -124,7 +119,7 @@ import { deliverHeldSandboxSetupNotices, sandboxSetupNoticeSink } from "./turn-n
 
 export async function runAgentStream(
   agent: Agent<any, any>,
-  input: PreparedAgentInput | string | RunState<any, any>,
+  input: PreparedAgentInput | string,
   settings: Settings,
   overrides: RunAgentStreamOptions = {},
 ) {
@@ -189,17 +184,13 @@ export async function runAgentStream(
 
 async function runAgentStreamInternal(
   agent: Agent<any, any>,
-  input: PreparedAgentInput | string | RunState<any, any>,
+  input: PreparedAgentInput | string,
   settings: Settings,
   overrides: RunAgentStreamOptions = {},
   inputWaitYield?: InputWaitYieldStream,
 ) {
   const prepared: PreparedAgentInput =
-    typeof input === "string"
-      ? { input, persistedHistoryCount: 0 }
-      : input instanceof RunState
-        ? { input, persistedHistoryCount: input.history.length }
-        : input;
+    typeof input === "string" ? { input, persistedHistoryCount: 0 } : input;
   const environment = overrides.sandboxEnvironment ?? collectSandboxEnvironment(settings);
   const codemodeTokenFile = codemodeTokenFileForAgent(
     agent,
@@ -446,12 +437,8 @@ async function runAgentStreamInternal(
         inputWaitYield?.modelDispatchFilter,
       ].filter((f): f is CallModelInputFilter => Boolean(f)),
     );
-    const ownedRunOptions: Parameters<typeof run>[2] = {
-      stream: true,
+    const ownedRunOptions: RunOptions = {
       maxTurns: settings.agentMaxModelCallsPerTurn,
-      historyOwnership: "external",
-      modelResponseRetention: "last",
-      toolExecution: { preApprovalInputGuardrails: true },
       ...toolRunBindings(agent, overrides.onToolCallTiming),
       callModelInputFilter: ownedFilter,
       errorHandlers: withModelStepHandover(inputWaitYield?.errorHandlers),
@@ -643,12 +630,8 @@ async function runAgentStreamInternal(
       inputWaitYield?.modelDispatchFilter,
     ].filter((f): f is CallModelInputFilter => Boolean(f)),
   );
-  const runOptions: Parameters<typeof run>[2] = {
-    stream: true,
+  const runOptions: RunOptions = {
     maxTurns: settings.agentMaxModelCallsPerTurn,
-    historyOwnership: "external",
-    modelResponseRetention: "last",
-    toolExecution: { preApprovalInputGuardrails: true },
     ...toolRunBindings(agent, overrides.onToolCallTiming),
     // Built-in per-call guard chain: normalize computer calls, optionally strip
     // provider ids, trim to the input budget on the client-compaction path, and

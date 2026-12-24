@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Agent, Runner, tool as functionTool, type AgentOutputItem } from "@openai/agents";
+import { Agent, tool as functionTool, type AgentOutputItem } from "@openai/agents";
+import { Runner } from "./support/agent-loop";
 import { assistantMessage, ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { status } from "@grpc/grpc-js";
@@ -198,7 +199,7 @@ describe("apply_patch ordering within one model response", () => {
     );
     const model = new ScriptedModel([{ output: calls }, { output: [assistantMessage("done")] }]);
     const agent = new Agent({ name: "patcher", model, tools: [patchTool, probe] });
-    await new Runner({ tracingDisabled: true }).run(agent, "edit then check");
+    await new Runner().run(agent, "edit then check");
     return events;
   }
 
@@ -271,12 +272,14 @@ describe("malformed apply_patch arguments", () => {
         { output: [assistantMessage("retrying")] },
       ]);
       const agent = new Agent({ name: "patcher", model, tools });
-      const result = await new Runner({ tracingDisabled: true }).run(agent, "create the file");
+      const result = await new Runner().run(agent, "create the file");
 
       expect(result.interruptions).toHaveLength(0);
       expect(operations).toEqual([]);
       expect(model.calls).toBe(2);
-      const toolOutput = result.newItems.find((item) => item.type === "tool_call_output_item");
+      const toolOutput = result.state._generatedItems.find(
+        (item) => item.type === "tool_call_output_item",
+      );
       expect(toolOutput).toBeDefined();
       const text = JSON.stringify(toolOutput!.rawItem);
       expect(text).toMatch(
@@ -322,7 +325,7 @@ describe("malformed apply_patch arguments", () => {
       { output: [assistantMessage("done")] },
     ]);
     const agent = new Agent({ name: "patcher", model, tools });
-    const result = await new Runner({ tracingDisabled: true }).run(agent, "create the file");
+    const result = await new Runner().run(agent, "create the file");
     expect(result.interruptions).toHaveLength(0);
     expect(operations).toEqual([
       { type: "create_file", path: "notes/soak.txt", diff: "+alpha\n+\n" },
