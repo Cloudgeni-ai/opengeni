@@ -816,11 +816,11 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     );
     const at = new Date(Date.now() + 5 * HOUR);
     const app = shared.admin;
-    const sync = async (person: Person, connectionId: string, facts: unknown) => {
+    const sync = async (reader: Person, connectionId: string, facts: unknown) => {
       const [row] = await app<{ opened: number }[]>`
         select opengeni_private.sync_subscription_pool_notice_v1(
           ${org.accountId}::uuid, 'claude', ${crypto.randomUUID()},
-          ${await personalWorkspace(org, person.subjectId)}::uuid, array[${connectionId}]::uuid[],
+          ${await personalWorkspace(org, reader.subjectId)}::uuid, array[${connectionId}]::uuid[],
           'running_out', ${at}, ${at}, 'Title', 'Subtitle', 'Body',
           ${JSON.stringify(facts)}::text::jsonb) as opened`;
       return row!.opened;
