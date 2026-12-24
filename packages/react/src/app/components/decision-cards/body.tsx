@@ -141,6 +141,15 @@ function Draft({ draft }: { draft: NonNullable<DecisionCard["draft"]> }) {
 
 /** Until the picture says how tall it is. */
 const PICTURE_ASPECT = 4 / 3;
+/**
+ * How tall a choice's picture may be in the card's visible part (`cqh`), so
+ * the names under the pictures show without scrolling: what is left when the
+ * title, the text and the names have theirs. The large view shows the rest.
+ */
+const CHOICE_PICTURE_MAX = {
+  wide: "clamp(150px, 100cqh - 240px, 420px)",
+  narrow: "clamp(150px, 100cqh - 296px, 420px)",
+};
 
 /** One picture, whole and never cropped, at its own shape. Pressing it shows it large. */
 function Picture(props: {
@@ -149,6 +158,7 @@ function Picture(props: {
   /** Only the card on screen offers its pictures to the large view. */
   live: boolean;
   selected?: boolean | undefined;
+  maxHeight?: string | undefined;
 }) {
   const { card, picture } = props;
   const t = useOpenGeniText();
@@ -182,7 +192,7 @@ function Picture(props: {
       onClick={() => {
         if (url) lightbox.open(url, picture.shows, button.current, picture.shows);
       }}
-      style={{ aspectRatio: aspect ?? PICTURE_ASPECT }}
+      style={{ aspectRatio: aspect ?? PICTURE_ASPECT, maxHeight: props.maxHeight }}
       className={cn(
         "relative grid max-h-[420px] w-full place-items-center overflow-hidden rounded-[12px] border border-og-border-strong bg-og-surface-2",
         "transition-[border-color,box-shadow] duration-[120ms] enabled:cursor-zoom-in",
@@ -363,6 +373,7 @@ export function DecisionCardBody(props: {
                       card={card}
                       picture={each.picture}
                       live={live}
+                      maxHeight={wide ? CHOICE_PICTURE_MAX.wide : CHOICE_PICTURE_MAX.narrow}
                       selected={each.id === choiceId}
                     />
                   ) : null}

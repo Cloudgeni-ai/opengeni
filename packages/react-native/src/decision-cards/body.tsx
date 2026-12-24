@@ -270,6 +270,12 @@ function Draft({ draft }: { draft: NonNullable<DecisionCard["draft"]> }) {
 
 /** Tall phone screenshots stay readable without taking the whole card. */
 const PICTURE_MAX_HEIGHT = 420;
+/**
+ * What the title, the text and the choices' names take of the card's visible
+ * part. A choice's picture gets the rest, so the names show without scrolling.
+ */
+const AROUND_CHOICE_PICTURES = 296;
+const CHOICE_PICTURE_MIN_HEIGHT = 150;
 /** Until the picture says how tall it is. */
 const PICTURE_ASPECT = 4 / 3;
 
@@ -283,6 +289,7 @@ function Picture(props: {
   card: DecisionCard;
   picture: DecisionCardPicture;
   selected?: boolean;
+  maxHeight?: number;
   onPress: OpenDecisionCardPicture;
   onUrl: (fileId: string, url: string) => void;
 }) {
@@ -320,7 +327,7 @@ function Picture(props: {
       <View
         style={{
           width: "100%",
-          maxHeight: PICTURE_MAX_HEIGHT,
+          maxHeight: props.maxHeight ?? PICTURE_MAX_HEIGHT,
           aspectRatio: aspect ?? PICTURE_ASPECT,
           borderRadius: 12,
           borderWidth: 1,
@@ -458,6 +465,8 @@ export function DecisionCardBody(props: {
   card: DecisionCard;
   /** The agent's line, which the deck fades while the card is dragged. */
   who: ReactNode;
+  /** How much of the card shows without scrolling; 0 until it is laid out. */
+  viewHeight: number;
   choiceId: string | null;
   onPick: (choiceId: string) => void;
   onOpenPicture: OpenDecisionCardPicture;
@@ -471,6 +480,12 @@ export function DecisionCardBody(props: {
   const openLink = useOpenNativeLink();
   const { markdownFor } = useDecisionCardHost();
   const pictured = card.choices.some((choice) => choice.picture);
+  const choicePictureHeight = props.viewHeight
+    ? Math.min(
+        PICTURE_MAX_HEIGHT,
+        Math.max(CHOICE_PICTURE_MIN_HEIGHT, props.viewHeight - AROUND_CHOICE_PICTURES),
+      )
+    : PICTURE_MAX_HEIGHT;
   const muted: TextStyle = {
     ...fontStyle(theme),
     fontSize: 13,
@@ -533,6 +548,7 @@ export function DecisionCardBody(props: {
                     <Picture
                       card={card}
                       picture={choice.picture}
+                      maxHeight={choicePictureHeight}
                       selected={choice.id === choiceId}
                       onPress={props.onOpenPicture}
                       onUrl={props.onPictureUrl}

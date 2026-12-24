@@ -326,6 +326,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
 
   // More text below the fold draws a line above the buttons.
   const [more, setMore] = useState(false);
+  const [viewHeight, setViewHeight] = useState(0);
   const scroll = useRef({ offset: 0, view: 0, content: 0 });
   const measure = (change: Partial<{ offset: number; view: number; content: number }>) => {
     const now = Object.assign(scroll.current, change);
@@ -379,7 +380,11 @@ export function DecisionCardView(props: DecisionCardViewProps) {
               directionalLockEnabled
               alwaysBounceVertical={false}
               scrollEventThrottle={32}
-              onLayout={(event) => measure({ view: event.nativeEvent.layout.height })}
+              onLayout={({ nativeEvent: { layout } }) => {
+                // The tallest it has been: the keyboard shouldn't make pictures jump.
+                setViewHeight((before) => Math.max(before, layout.height));
+                measure({ view: layout.height });
+              }}
               onContentSizeChange={(_width, content) => measure({ content })}
               onScroll={(event) => measure({ offset: event.nativeEvent.contentOffset.y })}
             >
@@ -390,6 +395,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                     <DecisionCardWho card={card} />
                   </Animated.View>
                 }
+                viewHeight={viewHeight}
                 choiceId={props.choiceId}
                 onPick={props.onPick}
                 onOpenPicture={props.onOpenPicture}

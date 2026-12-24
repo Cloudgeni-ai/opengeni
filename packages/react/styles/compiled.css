@@ -862,6 +862,9 @@
 :where(.og-root).\@container,:where(.og-root) .\@container {
     container-type: inline-size;
   }
+:where(.og-root).\[container-type\:size\],:where(.og-root) .\[container-type\:size\] {
+    container-type: size;
+  }
 :where(.og-root).pointer-events-auto,:where(.og-root) .pointer-events-auto {
     pointer-events: auto;
   }
