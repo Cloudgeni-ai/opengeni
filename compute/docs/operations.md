@@ -865,9 +865,17 @@ stored image names that build.
   goes with its files alone and boots there, unless it keeps its memory
   (ADR 36). The answer counts
   those `moved` and those `left` (held awake, or the host did not answer):
-  drain again until none are left. Some never let go: a desktop someone
-  keeps open, a program that never stops working. Once the sandboxes
-  that go to sleep have gone, drain with `{"awake": true}` as the body:
+  drain again until none are left, or let their wakes move them. Once a
+  drain or a wake found one in use, the host stores it as soon as it
+  sleeps, and the next wake after that moves it to another host with room;
+  until then it wakes where it is, as it does while no other host has
+  room. One woken too often to be stored is moved at a wake after half an
+  hour, which waits up to two minutes for its upload (ADR 51). `a wake
+  moved a sandbox off a draining host` in the service's log says how long
+  each was paused. A second drain of the host is refused as busy while one
+  runs. Some never let go: a desktop someone keeps open, a program that
+  never stops working. Once the sandboxes that go to sleep have gone,
+  drain with `{"awake": true}` as the body:
   each sandbox still awake then has its holds and any wake asked of it
   ended and is paused, saved and archived where it stands, memory and
   all, and carries on where its next wake places it after a pause of

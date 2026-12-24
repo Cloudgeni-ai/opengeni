@@ -41,6 +41,7 @@ mod going_down;
 mod grow_disk;
 mod images;
 mod kernel;
+mod leaving;
 mod link;
 mod memory;
 mod observe;
@@ -1405,6 +1406,8 @@ impl Lab {
             disk_reading: None,
             stream_idle: HostConfig::STREAM_IDLE,
             hand_off_unwakeable: HostConfig::HAND_OFF_UNWAKEABLE,
+            leaving_unwakeable: HostConfig::LEAVING_UNWAKEABLE,
+            leaves_within: HostConfig::LEAVES_WITHIN,
             guest_ports: Vec::new(),
             restore_notice_port: None,
             guest_checks: compute_host::GuestChecks::DEFAULT,

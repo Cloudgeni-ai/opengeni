@@ -893,7 +893,6 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
     args.read_host_env()?;
     let serving = Serving::new(socket, &args);
     let mut policy = host_policy(&args, memory_profile, sample_every)?;
-    let share = processor_share(&args, &policy);
     let engine = Firecracker::new(FirecrackerConfig {
         firecracker: args.firecracker.clone(),
         retained: args.retained_firecracker.clone(),
@@ -904,7 +903,7 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
     .with_memory_profile(memory_profile)
     .with_context(|| format!("memory profile {memory_profile}"))?;
     let engine = limit_vm_memory(engine, memory_profile, &policy, &args)?;
-    let processor_share = guarantee_vm_processors(share, &mut policy)?;
+    let processor_share = guarantee_vm_processors(processor_share(&args, &policy), &mut policy)?;
     readying::ready(memory_profile, memory_profile.compress && !args.no_compress)?;
     let about = describe(memory_profile, &args.base_image);
     let prepare =
@@ -947,6 +946,8 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
         disk_reading: None,
         stream_idle: Duration::from_secs(args.stream_idle_secs),
         hand_off_unwakeable: HostConfig::HAND_OFF_UNWAKEABLE,
+        leaving_unwakeable: HostConfig::LEAVING_UNWAKEABLE,
+        leaves_within: HostConfig::LEAVES_WITHIN,
         guest_ports: args.guest_ports,
         restore_notice_port: args.restore_notice_port,
         guest_checks: GuestChecks::DEFAULT,
@@ -1043,7 +1044,7 @@ async fn run_with_store(
             fleet.is_none(),
             "a host in a fleet needs a store in object storage"
         );
-        return run_agent(config, engine, NoStore, serving, canary, None).await;
+        return Box::pin(run_agent(config, engine, NoStore, serving, canary, None)).await;
     };
     if let Some(chunked) = Chunked::from_url(&store)? {
         let chunked = chunked
@@ -1082,7 +1083,8 @@ async fn run_with_store(
     // Fine for tests and a single machine, but an archive there does not
     // survive losing this host.
     tracing::warn!(%store, "archives go to a directory on this host, not off it");
-    run_agent(config, engine, Directory::new(store), serving, canary, None).await
+    let store = Directory::new(store);
+    Box::pin(run_agent(config, engine, store, serving, canary, None)).await
 }
 
 /// Where the agent serves its tools, and what it does as it stops.

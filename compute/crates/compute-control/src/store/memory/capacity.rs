@@ -1,4 +1,7 @@
-use crate::store::{CapacityNeed, SandboxRow, Write, combined_floor};
+use compute_fleet::{Demand, HostId};
+use compute_protocol::host::Id;
+
+use crate::store::{Arriving, CapacityNeed, HostRow, SandboxRow, Write, combined_floor};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -54,5 +57,47 @@ impl crate::store::PlacementStore for super::MemoryStore {
             return std::future::ready(Ok(None));
         }
         std::future::ready(Ok(Some(inner.insert(row))))
+    }
+    fn keep_place(
+        &self,
+        host: HostId,
+        demand: &Demand,
+        place: Arriving,
+        now_ms: u64,
+    ) -> impl Future<Output = super::Result<Option<HostRow>>> {
+        let mut inner = self.lock();
+        let changed = inner.changes + 1;
+        let kept = inner.hosts.get_mut(&host).and_then(|host| {
+            host.row.keep(demand, place, now_ms).then(|| {
+                host.row.changed = changed;
+                host.row.clone()
+            })
+        });
+        if kept.is_some() {
+            inner.changes = changed;
+        }
+        std::future::ready(Ok(kept))
+    }
+    fn give_up_place(&self, sandbox: Id, by: u64) -> impl Future<Output = super::Result<()>> {
+        self.change_places(|row| row.give_up_place(sandbox, by));
+        std::future::ready(Ok(()))
+    }
+    fn end_place(&self, sandbox: Id, until_ms: u64) -> impl Future<Output = super::Result<()>> {
+        self.change_places(|row| row.end_place(sandbox, until_ms));
+        std::future::ready(Ok(()))
+    }
+}
+
+impl super::MemoryStore {
+    /// Changes, as `change` does, each host it says it changed.
+    fn change_places(&self, change: impl Fn(&mut HostRow) -> bool) {
+        let mut inner = self.lock();
+        let inner = &mut *inner;
+        for host in inner.hosts.values_mut() {
+            if change(&mut host.row) {
+                inner.changes += 1;
+                host.row.changed = inner.changes;
+            }
+        }
     }
 }

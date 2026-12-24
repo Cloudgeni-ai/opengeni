@@ -43,8 +43,8 @@ mod threads;
 mod working_set;
 
 pub use agent::{
-    BusyRule, CommandAsks, DiskGauge, GoingDownSaves, GuestChecks, Handle, HostAgent, HostConfig,
-    HostError, Lease, PagerConfig,
+    BusyRule, CommandAsks, DiskGauge, Going, GoingDownSaves, GuestChecks, Handle, HostAgent,
+    HostConfig, HostError, Lease, PagerConfig,
 };
 pub use capture::CaptureProgress;
 pub use chunked::{CHUNK_BYTES, Chunked};

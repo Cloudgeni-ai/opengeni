@@ -27,7 +27,9 @@ function turn(
   };
   const recovery = {
     restartsThisTurn: async () => ({
-      started: events.filter((event) => event.type === "sandbox.operation.started").length,
+      started:
+        events.filter((event) => event.type === "sandbox.operation.started").length -
+        events.filter((event) => "refused" in event.payload && event.payload.refused).length,
       completed: events.filter((event) => event.type === "sandbox.operation.completed").length,
     }),
     publish: async (published: Published[]) => {
@@ -177,6 +179,26 @@ describe("a compute box whose agent stopped answering a command", () => {
     expect(await recoverUnresponsiveComputeAgent(other.machine, other.recovery)).toBe(
       "restart_failed",
     );
+  });
+
+  test("a restart refused as busy is reported as a move, and leaves the turn its restart", async () => {
+    const refused = new ComputeControlError({
+      kind: "busy",
+      status: 409,
+      message: "busy: this sandbox is being handed off to another host; try again soon",
+    });
+    const { machine, recovery, events, restarts } = turn({ restartFails: refused });
+    expect(await recoverUnresponsiveComputeAgent(machine, recovery)).toBe("host_busy");
+    expect(events.at(-1)).toEqual({
+      type: "sandbox.operation.failed",
+      payload: {
+        name: "sandbox.process_start_restart",
+        error: refused.message,
+        refused: true,
+      },
+    });
+    expect(await recoverUnresponsiveComputeAgent(machine, recovery)).toBe("host_busy");
+    expect(restarts()).toBe(2);
   });
 
   test("a restart that cannot be recorded is not made, and says so", async () => {
