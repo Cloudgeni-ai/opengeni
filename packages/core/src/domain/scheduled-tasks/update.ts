@@ -103,6 +103,10 @@ import {
   triggerBringsRepository,
 } from "./repository-sources";
 import {
+  requireScheduledTaskMaySteerAnyTurn,
+  scheduledTaskCanSteerAnyTurn,
+} from "./steers-any-turn";
+import {
   requireScheduledTaskRig,
   scheduledTargetIsOnlyMe,
   validateScheduledTaskMachineTarget,
@@ -421,6 +425,56 @@ function withScheduledTaskAccountChoiceAudit(
       });
     },
   };
+}
+
+/**
+ * The `steersAnyTurn` to store, or undefined to leave it. It ends by itself
+ * when the automation no longer steers a chat, and is checked again when it is
+ * turned on or the automation moves to another chat.
+ */
+async function nextSteersAnyTurn(input: {
+  db: Database;
+  grant: AccessGrant;
+  existing: ScheduledTask;
+  payload: UpdateScheduledTaskPayload;
+  sessionAuthorization?: SessionAuthorizationPort | null | undefined;
+  authorizationSurface?: SessionAuthorizationSurface | undefined;
+  runMode: ScheduledTask["runMode"];
+  sessionId: string | null;
+  targetChanged: boolean;
+}): Promise<boolean | undefined> {
+  const current = input.existing.steersAnyTurn === true;
+  const requested = input.payload.steersAnyTurn;
+  const overlapPolicy = input.payload.overlapPolicy ?? input.existing.overlapPolicy;
+  const possible = scheduledTaskCanSteerAnyTurn({ overlapPolicy, runMode: input.runMode });
+  const next = requested ?? (current && possible);
+  // It changes whom the runs interrupt, so it takes the same owner as any
+  // other change of what they do.
+  if (next !== current)
+    await assertScheduledTaskMutationOwner(input.db, input.grant, input.existing.id);
+  if (next && (!current || input.targetChanged || !possible))
+    await requireScheduledTaskMaySteerAnyTurn({
+      db: input.db,
+      sessionAuthorization: input.sessionAuthorization,
+      authorizationSurface: input.authorizationSurface,
+      grant: input.grant,
+      overlapPolicy,
+      runMode: input.runMode,
+      sessionId: input.sessionId,
+      identity: {
+        ownerSubjectId: input.existing.ownerSubjectId,
+        createdBySubjectId: input.existing.createdBy.subjectId,
+        creatorPermissions:
+          (
+            await getScheduledTaskCreatorPolicy(
+              input.db,
+              input.existing.workspaceId,
+              input.existing.id,
+            )
+          )?.firstPartyMcpPermissions ?? null,
+      },
+    });
+  return next === current ? undefined : next;
 }
 
 async function validatedScheduledTaskUpdateWithoutAudience(input: {
@@ -815,6 +869,18 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     nextRunMode !== input.existing.runMode ||
     nextTargetSessionId !== input.existing.targetSessionId ||
     (input.payload.rigId !== undefined && input.payload.rigId !== input.existing.rigId);
+  const steersAnyTurn = await nextSteersAnyTurn({
+    ...input,
+    runMode: nextRunMode,
+    sessionId:
+      nextRunMode === "existing_session"
+        ? nextTargetSessionId
+        : materializedReusable
+          ? input.existing.reusableSessionId
+          : null,
+    targetChanged: authorityTargetChanged,
+  });
+  if (steersAnyTurn !== undefined) update.steersAnyTurn = steersAnyTurn;
   const materialExecutionChange =
     authorityTargetChanged ||
     pinsProvided ||

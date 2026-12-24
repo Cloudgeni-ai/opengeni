@@ -20499,6 +20499,7 @@
         "$|1.runMode": "enum?=[\"\\\"existing_session\\\"\",\"\\\"new_session_per_run\\\"\",\"\\\"reusable_session\\\"\"]",
         "$|1.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$|1.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
+        "$|1.steersAnyTurn": "boolean?",
         "$|1.targetSessionId": "string? null",
         "$|1.vaultPolicy": "ref(VaultPolicy)?",
         "$|1.visibility": "ref(SessionVisibility)?",
@@ -20746,6 +20747,7 @@
         "$.runMode": "const?=[\"\\\"existing_session\\\"\"]",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
+        "$.steersAnyTurn": "boolean?",
         "$.targetSessionId": "string!",
         "$.visibility": "ref(SessionVisibility)?"
       }
@@ -32619,6 +32621,7 @@
         "$.runSummary": "ref(ScheduledTaskRunSummary)? null",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$.status": "ref(ScheduledTaskStatus)!",
+        "$.steersAnyTurn": "const?=[\"true\"]",
         "$.targetSessionId": "string! null",
         "$.temporalScheduleId": "string!",
         "$.updatedAt": "string!",
@@ -32964,6 +32967,7 @@
         "$.sessionDeleted": "const?=[\"true\"]",
         "$.sessionId": "string! null",
         "$.status": "ref(ScheduledTaskRunStatus)!",
+        "$.steerOutcome": "ref(ScheduledTaskRunSteerOutcome)?",
         "$.syncSummary": "ref(AppSyncRunSummary)? null",
         "$.taskAuthorityRevision": "integer! null",
         "$.taskExecutionDigest": "string! null",
@@ -33034,6 +33038,14 @@
       ],
       "shape": {
         "$": "enum=[\"\\\"dispatched\\\"\",\"\\\"failed\\\"\",\"\\\"queued\\\"\",\"\\\"skipped\\\"\",\"\\\"succeeded\\\"\"]"
+      }
+    },
+    "ScheduledTaskRunSteerOutcome": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"interrupts\\\"\",\"\\\"waits_no_access\\\"\",\"\\\"waits_own_event\\\"\",\"\\\"waits_personal_machine\\\"\"]"
       }
     },
     "ScheduledTaskRunSummary": {
@@ -38981,6 +38993,7 @@
         "$.runMode": "ref(ScheduledTaskRunMode)?",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)?",
         "$.status": "ref(ScheduledTaskStatus)?",
+        "$.steersAnyTurn": "boolean?",
         "$.targetSessionId": "string? null",
         "$.vaultPolicy": "ref(VaultPolicy)?",
         "$.visibility": "ref(SessionVisibility)?"
@@ -43807,6 +43820,7 @@
       "ScheduledTaskRunEventOccurrence": "type",
       "ScheduledTaskRunMode": "type",
       "ScheduledTaskRunStatus": "type",
+      "ScheduledTaskRunSteerOutcome": "type",
       "ScheduledTaskRunSummary": "type",
       "ScheduledTaskRunSummaryRun": "type",
       "ScheduledTaskScheduleSpec": "type",

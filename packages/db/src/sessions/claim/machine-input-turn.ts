@@ -898,11 +898,13 @@ function deliveredHistoryItem({
   routingGoalUpdate,
   internalTurn,
   frozenGoalSnapshot,
+  interruptsChat,
 }: {
   delivered: DeliveredInput;
   routingGoalUpdate: DeliveredUpdate | undefined;
   internalTurn: typeof schema.sessionTurns.$inferSelect;
   frozenGoalSnapshot: SessionGoalSnapshot;
+  interruptsChat: boolean;
 }) {
   let goalContinuationHistoryItem: Record<string, unknown> | undefined;
   if (routingGoalUpdate) {
@@ -934,7 +936,11 @@ function deliveredHistoryItem({
       ? sessionSystemUpdateBatchHistoryItem(
           delivered.updates.map((update) => mapSessionSystemUpdate(update)),
           frozenGoalSnapshot,
-          { promoteScheduledOccurrenceToUser: true, deliveredAt: delivered.deliveredAt },
+          {
+            promoteScheduledOccurrenceToUser: true,
+            deliveredAt: delivered.deliveredAt,
+            interruptsChat,
+          },
         )
       : undefined;
   return { goalContinuationHistoryItem, scheduledOccurrenceHistoryItem };
@@ -1003,6 +1009,7 @@ export async function claimMachineInputTurn(
   claimed: {
     earlierMessages: QueuedSessionClaim["before"];
     withdrawnMessages: QueuedSessionClaim["withdrawn"];
+    interruptingRunUpdateId: QueuedSessionClaim["interruptingRunUpdateId"];
   },
 ): Promise<ClaimSessionWorkForAttemptResult> {
   const { tx, workspaceId, input, session, effectiveControl } = scope;
@@ -1065,7 +1072,10 @@ export async function claimMachineInputTurn(
     session.lastSequence + 1,
     now,
     triggerEventId,
-    { commandOnlyMayRun: commandWait.disposition === "held" },
+    {
+      commandOnlyMayRun: commandWait.disposition === "held",
+      firstUpdateId: claimed.interruptingRunUpdateId,
+    },
   );
   if (delivered.count === 0) {
     if (delivered.events.length > 0) {
@@ -1336,6 +1346,9 @@ export async function claimMachineInputTurn(
     routingGoalUpdate,
     internalTurn,
     frozenGoalSnapshot,
+    interruptsChat:
+      claimed.interruptingRunUpdateId !== null &&
+      delivered.updates.some((update) => update.id === claimed.interruptingRunUpdateId),
   });
   // Refused Steers given before this Agent Steer are read before it.
   await insertPromptHistory(tx, session, await earlierPromptHistory(tx, earlierMessages));
