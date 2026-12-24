@@ -5,11 +5,12 @@
 //! therefore pings the relay and reports a lost connection once the relay has
 //! stopped answering; the pump then reconnects and resumes.
 
+use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{ready, Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -45,6 +46,10 @@ const SILENT_STEPS: u32 = 12;
 /// the relay's answer queued behind it.
 const DRAINING_BYTES: u64 = 64 * 1024;
 
+/// How much a blocked send reads ahead for [`WssTransport::recv`] before it
+/// leaves the rest to the relay's flow control.
+const READ_AHEAD_BYTES: usize = 1 << 20;
+
 /// A relay transport over a TLS WebSocket. Each [`RelayMessage`] is one binary
 /// WebSocket frame.
 pub struct WssTransport {
@@ -57,6 +62,8 @@ pub struct WssTransport {
     silent: u32,
     /// A ping is queued but not fully written.
     flush_due: bool,
+    /// Messages that arrived while a send was blocked.
+    read_ahead: VecDeque<Vec<u8>>,
     /// The relay has answered a ping, so its silence means something. A proxy
     /// that drops pings must not cost a working connection.
     answers_pings: bool,
@@ -89,6 +96,7 @@ impl WssTransport {
             steps: 0,
             silent: 0,
             flush_due: false,
+            read_ahead: VecDeque::new(),
             answers_pings: false,
             lost: false,
         })
@@ -134,53 +142,86 @@ impl WssTransport {
         StreamError::Transport(why.to_string())
     }
 
-    /// Drives a write, which fails only when the socket does or when it accepts
-    /// nothing for [`SILENT_STEPS`]. A slow connection may take as long as it needs.
-    async fn write(&mut self, message: Option<WsMessage>) -> StreamResult<()> {
+    /// Drives a write, which fails only when the socket does or when nothing
+    /// moves in either direction for [`SILENT_STEPS`]. A slow connection may take
+    /// as long as it needs.
+    ///
+    /// The relay holds an agent back while its viewer is slow, and then takes
+    /// nothing for minutes. Only its pings show that it is there, so a blocked
+    /// write reads too.
+    async fn write(&mut self, message: WsMessage) -> StreamResult<()> {
         if self.lost {
             return Err(StreamError::Transport("wss connection lost".to_string()));
         }
+        let mut message = Some(message);
         let mut stalled = 0;
-        let mut sent = self.traffic.totals().1;
+        let mut seen = self.traffic.totals();
         let mut ticks = ticks(self.ticks.period());
-        let outcome = {
-            let socket = &mut self.socket;
-            let mut writing = std::pin::pin!(async move {
-                match message {
-                    Some(message) => socket.send(message).await,
-                    None => socket.close(None).await,
-                }
-            });
-            loop {
-                tokio::select! {
-                    biased;
-                    result = &mut writing => break Some(result),
-                    _ = ticks.tick() => {}
-                }
-                let now = self.traffic.totals().1;
-                stalled = if now == sent { stalled + 1 } else { 0 };
-                sent = now;
+        poll_fn(|cx| {
+            if let Poll::Ready(result) = self.poll_write(cx, &mut message) {
+                return Poll::Ready(
+                    result.map_err(|e| StreamError::Transport(format!("wss send: {e}"))),
+                );
+            }
+            if let Err(e) = self.read_ahead(cx) {
+                return Poll::Ready(Err(e));
+            }
+            while ticks.poll_tick(cx).is_ready() {
+                let now = self.traffic.totals();
+                stalled = if now == seen { stalled + 1 } else { 0 };
+                seen = now;
                 if stalled >= SILENT_STEPS {
-                    break None;
+                    return Poll::Ready(Err(self.give_up("the relay stopped accepting data")));
                 }
             }
-        };
-        match outcome {
-            Some(result) => result.map_err(|e| StreamError::Transport(format!("wss send: {e}"))),
-            None => Err(self.give_up("the relay stopped accepting data")),
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// Queues `message` once there is room, then flushes it.
+    fn poll_write(
+        &mut self,
+        cx: &mut Context<'_>,
+        message: &mut Option<WsMessage>,
+    ) -> Poll<Result<(), WsError>> {
+        if message.is_some() {
+            ready!(self.socket.poll_ready_unpin(cx))?;
+            if let Some(message) = message.take() {
+                self.socket.start_send_unpin(message)?;
+            }
         }
+        self.socket.poll_flush_unpin(cx)
+    }
+
+    /// Keeps what has arrived for the next `recv`. The end of the stream is left
+    /// for `recv` to report.
+    fn read_ahead(&mut self, cx: &mut Context<'_>) -> StreamResult<()> {
+        while self.read_ahead.iter().map(Vec::len).sum::<usize>() < READ_AHEAD_BYTES {
+            match self.socket.poll_next_unpin(cx) {
+                Poll::Ready(Some(Ok(WsMessage::Binary(bytes)))) => self.read_ahead.push_back(bytes),
+                Poll::Ready(Some(Ok(WsMessage::Pong(_)))) => self.answers_pings = true,
+                Poll::Ready(Some(Ok(WsMessage::Close(_))) | None) | Poll::Pending => break,
+                Poll::Ready(Some(Ok(_))) => {}
+                Poll::Ready(Some(Err(e))) => return Err(self.give_up(&format!("wss recv: {e}"))),
+            }
+        }
+        Ok(())
     }
 }
 
 #[async_trait]
 impl RelayTransport for WssTransport {
     async fn send(&mut self, msg: &RelayMessage) -> StreamResult<()> {
-        self.write(Some(WsMessage::Binary(msg.encode()))).await
+        self.write(WsMessage::Binary(msg.encode())).await
     }
 
     // Cancel-safe: every state change happens in the same poll as the event that
     // caused it.
     async fn recv(&mut self) -> StreamResult<Option<RelayMessage>> {
+        if let Some(bytes) = self.read_ahead.pop_front() {
+            return RelayMessage::decode(&bytes).map(Some);
+        }
         if self.lost {
             return Err(StreamError::Transport("wss connection lost".to_string()));
         }
@@ -221,7 +262,7 @@ impl RelayTransport for WssTransport {
     }
 
     async fn close(&mut self) {
-        let _ = self.write(None).await;
+        let _ = self.write(WsMessage::Close(None)).await;
     }
 }
 
@@ -452,5 +493,46 @@ mod tests {
             started.elapsed() > FAST * SILENT_STEPS,
             "the send outlasted the silence limit"
         );
+    }
+
+    /// A relay whose viewer is slow takes nothing for minutes, but still pings.
+    #[tokio::test]
+    async fn a_blocked_send_hears_the_relay_and_keeps_what_it_said() {
+        use tokio::io::AsyncReadExt as _;
+        let (mut transport, mut relay) = pair().await;
+        let large = frame(64 << 20);
+        let mut sending = transport.send(&large);
+        let held_back = async {
+            for _ in 0..2 {
+                let typed = WsMessage::Binary(frame(1).encode());
+                relay.send(typed).await.unwrap();
+            }
+            let started = std::time::Instant::now();
+            while started.elapsed() < LONG {
+                relay.send(WsMessage::Ping(Vec::new())).await.unwrap();
+                tokio::time::sleep(FAST).await;
+            }
+        };
+        tokio::select! {
+            sent = &mut sending => panic!("the relay takes nothing: {sent:?}"),
+            () = held_back => {}
+        }
+
+        let drain = async {
+            let mut buf = vec![0; 1 << 20];
+            loop {
+                if relay.get_mut().read(&mut buf).await.unwrap() == 0 {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            sent = sending => sent.unwrap(),
+            () = drain => unreachable!("the socket stays open"),
+        }
+        for _ in 0..2 {
+            let kept = tokio::time::timeout(LONG, transport.recv()).await.unwrap();
+            assert!(matches!(kept, Ok(Some(RelayMessage::Frame(_)))));
+        }
     }
 }
