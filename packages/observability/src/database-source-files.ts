@@ -409,6 +409,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sessions/retry-failed.ts",
   "packages/db/src/sessions/row-types.ts",
   "packages/db/src/sessions/run-state.ts",
+  "packages/db/src/sessions/running-turn-signals.ts",
   "packages/db/src/sessions/sandbox-process-restarts.ts",
   "packages/db/src/sessions/scheduled-human-wait.ts",
   "packages/db/src/sessions/search.ts",
