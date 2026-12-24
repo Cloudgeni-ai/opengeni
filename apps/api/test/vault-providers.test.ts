@@ -1263,6 +1263,55 @@ describe("1Password connection management", () => {
       select status from connections where id = ${connectionId}`;
     expect(row!.status).toBe("revoked");
   });
+
+  test("removing the connection in Connections unlinks its vaults too", async () => {
+    if (!available) return;
+    await resetOnePasswordFakeProvidersForTests();
+    const workspace = await freshWorkspace();
+    const linkedConnection = async (ownership: "workspace" | "user") => {
+      const installed = await install(workspace, { token: FAKE_HEALTHY, ownership });
+      const linked = await callAs(
+        workspace,
+        "subject-a",
+        "POST",
+        "/vaults/link",
+        [...MANAGE, "secrets:list"],
+        {
+          provider: "onepassword",
+          connectionId: installed.body.connectionId,
+          externalVaultId: installed.body.vaults[0].externalVaultId,
+          ownerKind: ownership,
+          mode: "read_only",
+        },
+      );
+      expect(linked.status, linked.text).toBe(201);
+      return { id: installed.body.connectionId as string, vaultId: linked.body.id as string };
+    };
+    const vaultsLeft = async (vaultId: string) =>
+      (await shared!.admin`select id from vaults where id = ${vaultId}`).length;
+    const remove = (id: string, permissions: Permission[], query = "") =>
+      callAs(workspace, "subject-a", "DELETE", `/connections/${id}${query}`, permissions);
+
+    for (const ownership of ["workspace", "user"] as const) {
+      const connection = await linkedConnection(ownership);
+      // A stale version changes neither the connection nor its vaults.
+      const stale = await remove(connection.id, MANAGE, "?expectedVersion=99");
+      expect(stale.status).toBe(409);
+      expect(await vaultsLeft(connection.vaultId)).toBe(1);
+      const removed = await remove(connection.id, MANAGE);
+      expect(removed.status, removed.text).toBe(200);
+      expect(removed.body.connection).toMatchObject({ id: connection.id, status: "revoked" });
+      expect(await vaultsLeft(connection.vaultId)).toBe(0);
+      expect((await remove(connection.id, MANAGE)).body.connection.status).toBe("revoked");
+    }
+
+    // Someone who may remove connections but not change vaults still can.
+    const connection = await linkedConnection("workspace");
+    const removed = await remove(connection.id, ["connections:read", "connections:write"]);
+    expect(removed.status, removed.text).toBe(200);
+    expect(removed.body.connection.status).toBe("revoked");
+    expect(await vaultsLeft(connection.vaultId)).toBe(1);
+  });
 });
 
 describe("connected vaults reached from another workspace", () => {

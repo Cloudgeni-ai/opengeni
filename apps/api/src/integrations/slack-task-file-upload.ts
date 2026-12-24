@@ -241,6 +241,7 @@ export async function uploadSlackTaskFile(
         state: claim.operation,
         provider: client,
         checkpoint: (update) => checkpointSlackFileUpload(deps.db, { ...claimScope, ...update }),
+        authorizeCompletion: authorizeProviderRequest,
         channelId: target.interaction.slackChannelId,
         threadTimestamp: target.interaction.slackThreadTs!,
         ...(target.interaction.visibility === "private"

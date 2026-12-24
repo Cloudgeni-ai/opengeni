@@ -136,6 +136,31 @@ describe("durable Slack file delivery flow", () => {
     expect(f.events).toEqual(["checkpoint:completing"]);
   });
 
+  test("a send refused at the last step stays retryable under the same operation", async () => {
+    const f = fixture();
+    let allowed = false;
+    const input = {
+      ...f.input,
+      authorizeCompletion: async () => {
+        f.events.push("authorize");
+        if (!allowed) throw new Error("This chat is Only me, so its files stay in Opengeni");
+      },
+    };
+    await expect(runSlackFileUpload(input)).rejects.toThrow("Only me");
+    expect(f.state).toEqual({ phase: "uploaded", slackFileId: "FNEW" });
+    expect(f.events.some((event) => event.startsWith("complete:"))).toBe(false);
+
+    allowed = true;
+    f.events.length = 0;
+    expect(await runSlackFileUpload(input)).toEqual({ slackFileId: "FNEW", replayed: false });
+    expect(f.events).toEqual([
+      "authorize",
+      "checkpoint:completing",
+      "complete:FNEW",
+      "checkpoint:completed",
+    ]);
+  });
+
   test("an incomplete transfer may replace only the unshared allocated file", async () => {
     const f = fixture("uploading", "FOLDUNSHARED");
     expect(await runSlackFileUpload(f.input)).toEqual({ slackFileId: "FNEW", replayed: false });

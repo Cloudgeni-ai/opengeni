@@ -65,6 +65,8 @@ export async function runSlackFileUpload(input: {
     phase: SlackFileUploadPhase;
     slackFileId?: string;
   }) => Promise<boolean>;
+  /** Refuses a send that is no longer allowed while it can still be retried. */
+  authorizeCompletion?: () => Promise<void>;
   channelId: string;
   privateRecipientSlackUserId?: string;
   threadTimestamp: string;
@@ -132,6 +134,9 @@ export async function runSlackFileUpload(input: {
   }
 
   const id = requireFileId();
+  // Past the checkpoint a refusal can't be told from a send Slack may have
+  // accepted, so an upload refused there could only be reconciled, never sent.
+  await input.authorizeCompletion?.();
   await checkpoint("completing");
   await input.provider.completeFileUpload({
     channelId: input.channelId,

@@ -130,7 +130,10 @@ import {
 } from "./connections/rules";
 import { registerSlackInstallRoutes } from "./connections/slack-install";
 import { listPriceSettings } from "./organization-model-providers";
-import { requireOnePasswordDisconnectAuthority } from "./vault-providers";
+import {
+  disconnectOnePasswordVaults,
+  requireOnePasswordDisconnectAuthority,
+} from "./vault-providers";
 
 function registerConnectionListRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;
@@ -912,6 +915,16 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     if (existing.status === "revoked" && !isPersonalGitHub && !workspaceProviderKind) {
       return c.json(ConnectionResponse.parse({ connection: existing }));
+    }
+    if (isOnePasswordConnection(existing)) {
+      const disconnected = await disconnectOnePasswordVaults(
+        c,
+        deps,
+        await requireAccessGrantAuthorization(c, deps, workspaceId),
+        workspaceId,
+        existing,
+      );
+      if (disconnected) return disconnected;
     }
     // Each writer records the disconnect in its own transaction.
     const audit = disconnectAuditActor(c, { subjectId: grant.subjectId, grant });

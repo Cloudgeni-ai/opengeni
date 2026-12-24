@@ -9,18 +9,25 @@ import type { AccessGrant, Permission } from "@opengeni/contracts";
 import {
   accessGrantAuthorizationFromContext,
   mcpAccountRouteId,
+  createGitHubPersonalEventSource,
+  resumeScheduledTaskAsAdmin,
+  runEventSourceFeedStep,
   type AccessGrantAuthorization,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
   createConnection,
   createDb,
+  createScheduledTask,
   createWorkspaceArtifact,
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
   getPersonalGitHubRepositorySelectionState,
+  getScheduledTask,
   persistProviderOAuthConnection,
+  removeWorkspaceMember,
   replacePersonalGitHubRepositorySelections,
+  setScheduledTaskEvents,
   updateConnectorToolPermissionPolicies,
   type DbClient,
 } from "@opengeni/db";
@@ -678,5 +685,94 @@ describe("app server code calls through the tool gateway as server:<appId>", () 
       sharedProvider.close();
       personalProvider.close();
     }
+  });
+});
+
+describe("a GitHub (your connection) event source", () => {
+  test("isn't read once its owner left the workspace, even with their automation on", async () => {
+    if (!client) return;
+    const f = await fixture();
+    const { accountId, workspaceId } = f;
+    const subjectId = f.colleague.subjectId;
+    await f.connectYourGitHub(f.colleague, "colleague", "owner-token", "read");
+    const source = await createGitHubPersonalEventSource({
+      db: f.db,
+      settings: f.settings,
+      accountId,
+      workspaceId,
+      createdBySubjectId: subjectId,
+      ownerSubjectId: subjectId,
+    });
+    const task = await createScheduledTask(f.db, {
+      accountId,
+      workspaceId,
+      name: "Announce releases",
+      status: "active",
+      schedule: { type: "manual" },
+      temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+      runMode: "new_session_per_run",
+      overlapPolicy: "allow_concurrent",
+      agentConfig: { prompt: "Announce it", resources: [], tools: [], metadata: {} },
+      createdBy: { kind: "subject", subjectId },
+      metadata: {},
+    });
+    await setScheduledTaskEvents(f.db, {
+      accountId,
+      workspaceId,
+      taskId: task.id,
+      triggers: [
+        {
+          sourceId: source.id,
+          eventTypes: ["release.published"],
+          conditions: [
+            {
+              field: "data.repository.full_name",
+              op: "equals",
+              value: "Cloudgeni-ai/opengeni-ops",
+            },
+          ],
+          includeOwnEvents: false,
+        },
+      ],
+    });
+    const read = async () => {
+      f.github.length = 0;
+      await shared!.admin`update event_source_feeds
+        set next_action_at = now() - interval '1 second', lease_until = null
+        where workspace_id = ${workspaceId}`;
+      await runEventSourceFeedStep(
+        { db: f.db, settings: f.settings, githubFetch: f.deps.githubPersonalFetch } as never,
+        workspaceId,
+        source.id,
+      );
+      return f.github.map(({ path }) => path);
+    };
+    // Positive control: while they are a member it asks GitHub as them.
+    expect(await read()).toContain("/repos/Cloudgeni-ai/opengeni-ops/releases");
+
+    expect(
+      await removeWorkspaceMember(f.db, {
+        accountId,
+        workspaceId,
+        actorSubjectId: f.owner.subjectId,
+        targetSubjectId: subjectId,
+        requireOrganizationSharedWorkspaceAdministration: true,
+      }),
+    ).toBe(true);
+    // Leaving paused the automation; an admin turns it on again.
+    const paused = await getScheduledTask(f.db, workspaceId, task.id);
+    expect(paused?.status).toBe("paused");
+    const resumed = await resumeScheduledTaskAsAdmin(
+      f.db,
+      { ...f.owner.grant, permissions: ["workspace:admin"] },
+      paused!,
+      f.settings,
+    );
+    expect(resumed.status).toBe("active");
+
+    expect(await read()).toEqual([]);
+    const triggers = await shared!.admin`
+      select status, status_reason_code from event_triggers where task_id = ${task.id}`;
+    expect([...triggers]).toEqual([{ status: "blocked", status_reason_code: "reconnect" }]);
   });
 });
