@@ -5,8 +5,8 @@ import {
   billingOriginForGrant,
   fundedBillingOrigin,
   requestAuthenticatedAsAgentAttempt,
+  limitGrantToTurnPerson,
   requireLiveAgentAttempt,
-  requireLiveAgentAttemptAuthorization,
   SessionAuthorizationDeniedError,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -320,9 +320,26 @@ export async function withAccessGrantSessionRlsContext<T>(
   grant: AccessGrant,
   fn: () => Promise<T>,
 ): Promise<T> {
+  return await withAgentToolSurfaceContext(deps, grant, async (limitToTurnPerson) => {
+    limitToTurnPerson();
+    return await fn();
+  });
+}
+
+/**
+ * {@link withAccessGrantSessionRlsContext} for an endpoint that builds a list
+ * of tools for an agent. The list must stay what the model was first shown, so
+ * `fn` builds it from the agent's own permissions and then calls
+ * `limitToTurnPerson` before any tool can run.
+ */
+export async function withAgentToolSurfaceContext<T>(
+  deps: Pick<ApiRouteDeps, "db">,
+  grant: AccessGrant,
+  fn: (limitToTurnPerson: () => void) => Promise<T>,
+): Promise<T> {
   if (grant.principalKind !== "agent_attempt") {
     return await withCreditDebitAttribution(creditDebitAttributionForGrant(grant), () =>
-      withSessionRlsActorContext({ subjectId: grant.subjectId }, fn),
+      withSessionRlsActorContext({ subjectId: grant.subjectId }, () => fn(() => undefined)),
     );
   }
   const callerSessionId = grant.metadata?.sessionId;
@@ -357,7 +374,7 @@ export async function withAccessGrantSessionRlsContext<T>(
       requireLiveAgentAttempt(deps.db, grant, callerSessionId),
       async () => remembered ?? (claimed ? await freezeLearning(claimed) : null),
     );
-    const { actor } = attempt;
+    const { actor, person } = attempt;
     const verified: AgentLearningActor = {
       kind: "agent",
       sessionId: actor.callerSessionId,
@@ -396,7 +413,7 @@ export async function withAccessGrantSessionRlsContext<T>(
             agentRootSessionId: actor.callerRootSessionId,
             ...files,
           },
-          fn,
+          () => fn(() => limitGrantToTurnPerson(grant, person)),
         ),
     );
   } catch (error) {
@@ -423,7 +440,7 @@ export async function requireLiveAgentAttemptGrant(
     throw agentAttemptAuthorityError("malformed");
   }
   try {
-    await requireLiveAgentAttemptAuthorization(deps.db, grant, callerSessionId);
+    await requireLiveAgentAttempt(deps.db, grant, callerSessionId);
   } catch (error) {
     if (error instanceof SessionAuthorizationDeniedError) {
       throw agentAttemptAuthorityError(error.reason, error);
