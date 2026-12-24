@@ -39,6 +39,9 @@ export const DEFAULT_PPTX_IMPORT_LIMITS: PresentationPptxImportLimits = Object.f
   retainedBytes: 256 * 1024 * 1024,
 });
 
+/** The same total that spreadsheets allow. */
+export const MAX_CHART_SERIES = 100_000;
+
 export type Relationship = {
   id: string;
   type: string;
@@ -53,6 +56,9 @@ export type ImportContext = {
   entries: ReadonlyMap<string, BoundedZipEntry>;
   xmlBudget: PptxXmlBudget;
   xmlCache: Map<string, PptxXmlElement>;
+  xmlNodeCounts: Map<string, number>;
+  /** Parts already turned into content once; see `readSharedXml`. */
+  projectedParts: Set<string>;
   bytesCache: Map<string, Uint8Array>;
   relationshipsCache: Map<string, readonly Relationship[]>;
   issues: PresentationFidelityIssue[];
@@ -61,6 +67,7 @@ export type ImportContext = {
   textCharacters: number;
   imageBytes: number;
   chartPoints: number;
+  chartSeries: number;
   relationships: number;
   nestedExpandedBytes: number;
   nestedEntries: number;

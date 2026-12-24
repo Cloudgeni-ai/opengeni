@@ -11,8 +11,14 @@ import {
   pptxXmlDescendants,
   pptxXmlText,
 } from "../presentation-pptx-xml";
-import { type ImportContext, addUnsupported, consumeText, pptxSecurity } from "./context";
-import { readXml } from "./package";
+import {
+  type ImportContext,
+  MAX_CHART_SERIES,
+  addUnsupported,
+  consumeText,
+  pptxSecurity,
+} from "./context";
+import { readSharedXml } from "./package";
 import { parseFill } from "./theme";
 import {
   CHART_NAMESPACE,
@@ -27,7 +33,7 @@ export function parseChart(
   context: ImportContext,
   partName: string,
 ): { type: PresentationChartType; config: PresentationChartConfig } | undefined {
-  const root = readXml(context, partName);
+  const root = readSharedXml(context, partName);
   requireRoot(root, "chartSpace", CHART_NAMESPACE, partName);
   const chart = requiredChild(root, "chart", partName);
   const plot = requiredChild(chart, "plotArea", partName);
@@ -43,9 +49,14 @@ export function parseChart(
     addUnsupported(context, "unsupported-chart", partName, "style-approximated");
   }
   const series: PresentationChartSeriesConfig[] = [];
-  for (const seriesElement of pptxXmlChildren(chartElement).filter(
+  const seriesElements = pptxXmlChildren(chartElement).filter(
     (candidate) => candidate.localName === "ser",
-  )) {
+  );
+  context.chartSeries += seriesElements.length;
+  if (context.chartSeries > MAX_CHART_SERIES) {
+    throw pptxSecurity("PPTX exceeds its chart series limit", "limit-exceeded", partName);
+  }
+  for (const seriesElement of seriesElements) {
     const name =
       parseChartString(pptxXmlChild(seriesElement, "tx"), context, partName) ||
       `Series ${series.length + 1}`;
