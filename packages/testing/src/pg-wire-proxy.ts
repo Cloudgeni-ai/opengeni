@@ -38,6 +38,11 @@ export type PgWireProxy = {
   /** Statement texts since the last `reset`, in order (only while tracing). */
   statements(): string[];
   reset(): void;
+  /**
+   * The server refuses the statement at `position` from now (0 is the next one),
+   * once, with the error it gives a prepared statement whose result type changed.
+   */
+  refuseStatement(position: number): void;
   setDelayMs(delayMs: number): void;
   setTrace(trace: boolean): void;
   close(): Promise<void>;
@@ -45,6 +50,17 @@ export type PgWireProxy = {
 
 const SSL_REQUEST_CODE = 80877103;
 const GSSENC_REQUEST_CODE = 80877104;
+
+const REFUSED_STATEMENT = Buffer.from(
+  "do $$begin raise exception using errcode = '0A000', message = 'cached plan must not change result type'; end$$\0",
+);
+
+function simpleQuery(text: Buffer): Buffer {
+  const header = Buffer.alloc(5);
+  header.write("Q", 0);
+  header.writeInt32BE(text.length + 4, 1);
+  return Buffer.concat([header, text]);
+}
 
 export async function startPgWireProxy(
   databaseUrl: string,
@@ -61,6 +77,38 @@ export async function startPgWireProxy(
   let answeredDepth = 0;
   let depth = 0;
   let epoch = 0;
+  let refuseAfter: number | undefined;
+  /** `chunk` with the statement to refuse, if it is in there, replaced. */
+  const refusing = (chunk: Buffer): Buffer => {
+    const messages: Buffer[] = [];
+    let dropSync = false;
+    for (let at = 0; at < chunk.length;) {
+      const end = at + 5 > chunk.length ? Infinity : at + 1 + chunk.readInt32BE(at + 1);
+      if (end > chunk.length) throw new Error("a client message was split over two writes");
+      const message = chunk.subarray(at, end);
+      at = end;
+      const type = String.fromCharCode(message[0]!);
+      if (dropSync && type === "S") {
+        dropSync = false;
+        continue;
+      }
+      if (refuseAfter !== undefined && (type === "E" || type === "Q")) {
+        if (refuseAfter === 0) {
+          refuseAfter = undefined;
+          // A simple query answers like Bind, Execute and Sync together.
+          if (type === "E") {
+            messages.pop();
+            dropSync = true;
+          }
+          messages.push(simpleQuery(REFUSED_STATEMENT));
+          continue;
+        }
+        refuseAfter -= 1;
+      }
+      messages.push(message);
+    }
+    return Buffer.concat(messages);
+  };
   const sockets = new Set<Socket>();
 
   const server: Server = createServer((client) => {
@@ -126,13 +174,14 @@ export async function startPgWireProxy(
       unanswered.push({ depth: answeredDepth + 1, epoch });
       depth = Math.max(depth, answeredDepth + 1);
       observe(chunk);
+      const forward = refuseAfter === undefined ? chunk : refusing(chunk);
       // Latency, not bandwidth: writes sent together also arrive together.
       const due = performance.now() + delayMs;
       sendChain = sendChain.then(async () => {
         const wait = due - performance.now();
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
         forwarded += 1;
-        if (!upstream.destroyed) upstream.write(chunk);
+        if (!upstream.destroyed) upstream.write(forward);
       });
     });
     upstream.on("data", (chunk: Buffer) => {
@@ -169,6 +218,9 @@ export async function startPgWireProxy(
       answeredDepth = 0;
       depth = 0;
       epoch += 1;
+    },
+    refuseStatement: (position) => {
+      refuseAfter = position;
     },
     setDelayMs: (value) => {
       delayMs = value;

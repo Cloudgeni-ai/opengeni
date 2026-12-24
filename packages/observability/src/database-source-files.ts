@@ -60,6 +60,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/connections/oauth-connections.ts",
   "packages/db/src/connections/workspace-model-keys.ts",
   "packages/db/src/database/actor-context.ts",
+  "packages/db/src/database/ask-then-write.ts",
   "packages/db/src/database/client.ts",
   "packages/db/src/database/prepared-statements.ts",
   "packages/db/src/database/provider-read-lock.ts",

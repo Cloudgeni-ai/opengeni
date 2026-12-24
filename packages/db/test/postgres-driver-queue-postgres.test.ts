@@ -180,13 +180,31 @@ describe.each(variants)("%s driver over %s", (_build, transport, postgres) => {
         ]),
       ).toEqual([{ value: 1 }, failed, { value: 2 }, failed, { value: 3 }]);
 
+      // It fails its transaction, as a statement the server refuses does.
       const transaction = sql.begin(async (tx) => {
         expect(
           await Promise.all([settled(tx`select ${4}::int`), encode(tx), settled(tx`select 5`)]),
-        ).toEqual([{ value: 4 }, failed, { value: 5 }]);
+        ).toEqual([{ value: 4 }, failed, { code: "25P02" }]);
       });
       await expect(transaction).rejects.toMatchObject(failed);
       expect(await settled(sql`select ${6}::int`)).toEqual({ value: 6 });
+    });
+  }, 10_000);
+
+  test("a transaction whose last statement failed unseen does not report success", async () => {
+    await withDriver(1, async (sql) => {
+      await sql`create temp table saved_together (id int primary key)`;
+      const add = (tx: esm.TransactionSql, id: number) =>
+        tx`insert into saved_together values (${id})`.execute();
+      await sql.begin((tx) => add(tx, 1));
+      // Sent together with COMMIT: nobody waits for the answers of the inserts.
+      const work = sql.begin(async (tx) => {
+        void add(tx, 2);
+        void add(tx, 1);
+        void add(tx, 3);
+      });
+      await expect(work).rejects.toMatchObject({ code: "23505" });
+      expect(await settled(sql`select count(*)::int from saved_together`)).toEqual({ value: 1 });
     });
   }, 10_000);
 

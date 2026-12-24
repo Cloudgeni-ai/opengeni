@@ -969,6 +969,59 @@ describe("durable programmatic review", () => {
       await getToolActionReview(client.db, { ...input, expectedTurnId: crypto.randomUUID() }),
     ).toBeNull();
   });
+  test("a tool catalog the database cannot read keeps recovered arguments hidden and the review readable", async () => {
+    if (!available) throw new Error("Real database is required");
+    const scope = await fixture();
+    const turn = (await getSessionTurn(client.db, scope.workspaceId, scope.turnId))!;
+    const approvalId = crypto.randomUUID();
+    const args = { note: "synthetic-canary" };
+    const prepared = await prepareConnectorActionApproval(
+      client.db,
+      { ...scope, initiator: turn.initiator },
+      {
+        approvalId,
+        connectionId: "session-mcp:docs:synthetic",
+        serverId: "docs",
+        toolName: "search",
+        arguments: args,
+        approvalMode: "session_mcp",
+      },
+    );
+    if (!prepared.managed) throw new Error("Expected review");
+    await persistAttemptToolCatalog(client.db, catalog(scope));
+    await saveRunState(client.db, {
+      ...scope,
+      expectedExecutionGeneration: scope.executionGeneration,
+      expectedAttemptId: scope.attemptId,
+      serializedRunState: "{}",
+      pendingApprovals: [{ id: approvalId, arguments: args }],
+    });
+    // As a release before saved arguments left it.
+    await shared!.admin`update connector_action_requests
+      set review_arguments = null, review_context = null where approval_id = ${approvalId}`;
+    const input = { ...scope, approvalId };
+    const details = () =>
+      getToolReviewDetailsPage(client.db, {
+        ...input,
+        actionDigest: prepared.actionFingerprint,
+        path: "/note",
+        offset: 0,
+      });
+    expect((await details())!.items[0]!.value).toBe("synthetic-canary");
+
+    await shared!
+      .admin`alter table session_attempt_tool_catalogs rename column catalog to unreadable`;
+    try {
+      const review = await getToolActionReview(client.db, input);
+      expect(review).toMatchObject({ actionDigest: prepared.actionFingerprint });
+      expect(JSON.stringify(review)).not.toContain("synthetic-canary");
+      expect(await details()).toBeNull();
+    } finally {
+      await shared!
+        .admin`alter table session_attempt_tool_catalogs rename column unreadable to catalog`;
+    }
+    expect((await details())!.items[0]!.value).toBe("synthetic-canary");
+  });
   for (const crash of [
     // Lost before its worker claimed or prepared it: no effect digest is bound yet.
     "before_claim",
