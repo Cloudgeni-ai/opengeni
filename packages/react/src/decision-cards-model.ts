@@ -1300,10 +1300,11 @@ export class DecisionStackStore {
   ): DecisionCardInstead {
     const last = conflict?.reason === "answered" ? card?.answers.at(-1) : undefined;
     if (last) {
-      const agent = last.agentSessionId !== null;
+      const own = last.by.subjectId === this.options.subjectId;
+      const agent = own && last.agentSessionId !== null;
       return {
         kind: "answered",
-        mine: !agent && last.by.subjectId === this.options.subjectId,
+        mine: own && !agent,
         agent,
         by: last.by.label,
         given: { answer: last.answer, said: last.said },
