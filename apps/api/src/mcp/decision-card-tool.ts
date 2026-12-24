@@ -292,7 +292,7 @@ export function registerDecisionCardTool(input: {
           case "post":
             return json(await asItIsNow(() => post(owner.subjectId, args)));
           case "withdraw":
-            return json(await withdraw(args.key));
+            return json(await asItIsNow(() => withdraw(args.key)));
           case "list":
             return json(await list(owner.subjectId));
           case "move":
@@ -406,7 +406,7 @@ export function registerDecisionCardTool(input: {
     const previous = await ownCard(key);
     if (previous && !args.deciders && !previous.deciders.includes(subjectId)) {
       throw new ToolArgumentError(
-        `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key, or name who it is for in deciders.`,
+        `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key. Naming someone in deciders would move that card to them and take it from the people it asks now.`,
       );
     }
     const deciders = args.deciders
@@ -494,6 +494,7 @@ export function registerDecisionCardTool(input: {
           deciders,
           placement: args.place ? { subjectId, place: args.place } : undefined,
           replaces: previous?.revision ?? null,
+          replacesState: previous?.state,
           hidden,
           eventSequence,
         });
@@ -528,10 +529,12 @@ export function registerDecisionCardTool(input: {
       (tx) => withdrawDecisionCardInTransaction(tx, { accountId, workspaceId, cardId: card.id }),
     );
     if (withdrawn) return { ok: true, key, withdrawn };
-    // An answer came first, unless another call at the same moment took it back.
+    // Something came first: another call that took it back, or an answer.
     const now = await ownCard(key);
-    if (now?.state !== "withdrawn") throw new DecisionCardConflictError("answered", card.id);
-    return { ok: true, key, state: now.state, withdrawn };
+    if (now?.state === "withdrawn") return { ok: true, key, state: now.state, withdrawn };
+    const answered = now?.state === "with_agent" || now?.state === "done";
+    // Otherwise it was posted again since, and that one is still to withdraw.
+    throw new DecisionCardConflictError(answered ? "answered" : "changed", card.id);
   };
 
   const list = async (subjectId: string) => {
@@ -687,8 +690,8 @@ export function registerDecisionCardTool(input: {
       };
       return explained(() => asItIsNow(once));
     },
-    withdraw: (key, subjectId) =>
-      explained(async () => {
+    withdraw: (key, subjectId) => {
+      const once = async () => {
         const card = await ownCard(key);
         if (card?.kind !== "fyi" || card.state !== "waiting") return;
         if (subjectId !== undefined && !onlyFor(card, subjectId)) return;
@@ -696,9 +699,12 @@ export function registerDecisionCardTool(input: {
           await withdraw(key);
         } catch (error) {
           // They read it at this very moment: it no longer waits, which is all this asks for.
-          if (!(error instanceof DecisionCardConflictError)) throw error;
+          if (!(error instanceof DecisionCardConflictError && error.reason === "answered"))
+            throw error;
         }
-      }),
+      };
+      return explained(() => asItIsNow(once));
+    },
   };
 }
 

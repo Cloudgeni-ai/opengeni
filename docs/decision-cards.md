@@ -89,6 +89,12 @@ Only the people a card asks (its deciders) can answer it. Each must be able to
 open the chat, and anyone other than the person the agent works for must have
 allowed other members' agents to reach them.
 
+A card has one key in its chat, whoever it asks. In a shared chat, a turn for one
+person can't post on a card that asks only someone else, unless `deciders` names
+who it is for; that moves the card to them. Calls at the same moment with one key
+are applied one after the other, each on the card as the last one left it. A post
+never covers an answer the agent hadn't seen when it posted.
+
 An agent in a shared chat is told only of cards from its workspace's shared
 chats, because others can read what it is told. It learns how many more there
 are, not what they say. Behind such a host it is told of no other workspace's
@@ -140,10 +146,8 @@ tool search does list them, with a description that points to `decision_card`.
   updates the card; if they have read it, only changed content brings it back. A
   key that belongs to a waiting decision is refused, so news never replaces a
   question.
-- A card has one key in its chat, whoever it asks. In a shared chat, a
-  notification for one person never touches a card that asks someone else under
-  that key: that person gets a notification instead. `decision_card` refuses to
-  post there, a question as well as news, unless `deciders` names who it is for.
+- In a shared chat, a notification for one person never touches a card that asks
+  someone else under that key: that person gets a notification instead.
 - With urgency `time_sensitive`, with another member as recipient, or while an
   older notification is still open under the key, it sends a notification as
   before. An FYI card never alerts a phone.
