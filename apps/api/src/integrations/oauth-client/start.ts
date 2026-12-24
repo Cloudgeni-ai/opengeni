@@ -58,6 +58,7 @@ import { canonicalMcpResource } from "./endpoints";
 import {
   assertDuplicatedBuiltInIntegrationAllowed,
   mcpOAuthReconnectConnection,
+  ownLoginMovedTo,
   ownershipForConnection,
 } from "./reconnect";
 import { chooseProfileAuthorizeScopes, stepUpScopesFor } from "./scopes";
@@ -181,7 +182,21 @@ async function startMcpOAuthWithinDeadline(
     requestedOwnership: context.payload.ownership,
     profileProviderDomain: urlProfile?.canonicalProviderDomain,
   });
-  if (context.payload.connectionId && !existing) {
+  // An admin may have moved the connector since this person signed in: their
+  // login for it is renewed at the new address instead of starting over.
+  const movedLogin =
+    existing || (context.payload.ownership ?? "personal") !== "personal" || urlProfile
+      ? null
+      : await deadline.run("connection_lookup", async () =>
+          ownLoginMovedTo(db, {
+            accountId: context.accountId,
+            workspaceId: context.workspaceId,
+            subjectId: context.subjectId,
+            mcpUrl,
+            connectionId: reconnecting ? context.payload.connectionId : undefined,
+          }),
+        );
+  if (context.payload.connectionId && !existing && !(reconnecting && movedLogin)) {
     throw new HTTPException(404, { message: "connection not found" });
   }
   // A per-customer endpoint profile names each environment by its own host.
@@ -207,7 +222,8 @@ async function startMcpOAuthWithinDeadline(
   assertOAuthStartProfile(settings, context.payload, mcpUrl, profile);
   // Catalog defaults are setup preferences; an explicit ownership always wins.
   const requestedOwnership: ConnectionOwnership =
-    context.payload.ownership ?? defaultOwnershipFor(profile);
+    context.payload.ownership ??
+    (reconnecting && movedLogin ? "personal" : defaultOwnershipFor(profile));
   assertProfileOwnership(profile, requestedOwnership);
   const returnPath = safeReturnPath(
     context.payload.returnPath ?? workspaceIntegrationsPath(context.workspaceId),
@@ -358,7 +374,15 @@ async function startMcpOAuthWithinDeadline(
     !context.connectAttemptId
       ? { capabilityId: context.payload.capabilityId }
       : {}),
-    ...(existing ? { connectionId: existing.id, connectionVersion: existing.version } : {}),
+    ...(existing
+      ? { connectionId: existing.id, connectionVersion: existing.version }
+      : movedLogin && ownership === "personal"
+        ? {
+            connectionId: movedLogin.id,
+            connectionVersion: movedLogin.version,
+            connectorMoved: true,
+          }
+        : {}),
   });
   const expiresAt = new Date(Date.now() + oauthStateTtlMs);
   // Only a short signed reference leaves; the full state waits encrypted at rest.

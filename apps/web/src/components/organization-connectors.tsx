@@ -2,6 +2,7 @@ import type {
   ApiIntegrationAuthPreview,
   ApiIntegrationPreview,
   AutoConnectSupport,
+  ChangeConnectorAddressRequest,
   CheckOrganizationConnectorAutoConnectRequest,
   TestOrganizationConnectorAutoConnectResponse,
   CreateOrganizationConnectorRequest,
@@ -29,6 +30,8 @@ import {
   customApiAuthenticationMayBeRequired,
   normalizeCustomApiUrl,
 } from "@/components/capabilities/custom-api-flow";
+import { ChangeConnectorAddressDialog } from "@/components/connector-address-dialog";
+import { HeaderFields, headerIssue, type Header } from "@/components/connector-header-fields";
 import { useOrganizationWorkspaces } from "@/components/models/connect-audience";
 import type { ConnectorLocation } from "@/lib/organization-route";
 import {
@@ -362,6 +365,14 @@ export function OrganizationConnectors({
         onNavigate({ kind: "connector", connectorId: connector.id, view: "replace-key" })
       }
       onSetStatus={(status) => update({ status })}
+      onChangeAddress={async (request) => {
+        const moved = await client.changeOrganizationConnectorAddress(
+          organizationId,
+          connector.id,
+          request,
+        );
+        state.accept(moved.connector);
+      }}
       onChangeAutoConnectClientId={(autoConnectClientId) => update({ autoConnectClientId })}
       onTestAutoConnect={async () => {
         const result = await client.testOrganizationConnectorAutoConnect(
@@ -568,50 +579,6 @@ export function addableCatalogItems(
         ),
     )
     .sort((a, b) => a.name.localeCompare(b.name));
-}
-
-type Header = { name: string; value: string };
-
-function headerIssue(header: Header): string | undefined {
-  if (!header.name.trim()) return "Give the header a name, such as Authorization.";
-  if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u.test(header.name.trim()))
-    return "A header name has only letters, digits and dashes.";
-  if (!header.value.trim()) return "Paste the key.";
-  return undefined;
-}
-
-function HeaderFields({
-  header,
-  onChange,
-  error,
-}: {
-  header: Header;
-  onChange: (next: Header) => void;
-  error?: string | undefined;
-}) {
-  return (
-    <>
-      <Field label="Header" hint="Sent to the server with every request.">
-        <TextInput
-          value={header.name}
-          onChange={(event) => onChange({ ...header, name: event.target.value })}
-          placeholder="Authorization"
-          mono
-          suppressAutofill
-        />
-      </Field>
-      <Field label="Value" error={error} hint="Stored encrypted. Nobody can read it back.">
-        <TextInput
-          type="password"
-          value={header.value}
-          onChange={(event) => onChange({ ...header, value: event.target.value })}
-          placeholder="Bearer …"
-          autoComplete="off"
-          suppressAutofill
-        />
-      </Field>
-    </>
-  );
 }
 
 type Workspaces = ReturnType<typeof useOrganizationWorkspaces>;
@@ -1234,6 +1201,7 @@ function ConnectorPage({
   onEditAvailability,
   onReplaceKey,
   onSetStatus,
+  onChangeAddress,
   onTestAutoConnect,
   onChangeAutoConnectClientId,
   onRemove,
@@ -1245,12 +1213,14 @@ function ConnectorPage({
   onEditAvailability: () => void;
   onReplaceKey: () => void;
   onSetStatus: (status: OrganizationConnector["status"]) => Promise<void>;
+  onChangeAddress: (request: ChangeConnectorAddressRequest) => Promise<void>;
   onTestAutoConnect: () => Promise<TestOrganizationConnectorAutoConnectResponse>;
   /** A client ID the app gave Opengeni, or null for Opengeni's own document. */
   onChangeAutoConnectClientId: (clientId: string | null) => Promise<void>;
   onRemove: () => Promise<void>;
 }) {
   const [removing, setRemoving] = useState(false);
+  const [changingAddress, setChangingAddress] = useState(false);
   const [statusPending, setStatusPending] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const on = connector.status === "active";
@@ -1338,6 +1308,13 @@ function ConnectorPage({
                 {statusError}
               </ErrorMessage>
             ) : null}
+            {connector.source === "custom" && !api && connector.endpointUrl ? (
+              <SettingRow
+                label="Server address"
+                description={<span className="break-all">{connector.endpointUrl}</span>}
+                control={<RowButton onClick={() => setChangingAddress(true)}>Change</RowButton>}
+              />
+            ) : null}
             <SettingRow
               label="Available in"
               description={connectorReachSummary(connector.availability)}
@@ -1374,6 +1351,23 @@ function ConnectorPage({
           </p>
         </DetailSection>
       </DetailPageBody>
+      {connector.endpointUrl ? (
+        <ChangeConnectorAddressDialog
+          open={changingAddress}
+          onOpenChange={setChangingAddress}
+          name={connector.name}
+          endpointUrl={connector.endpointUrl}
+          signIn={
+            connector.login === "organization_key"
+              ? "key"
+              : connector.login === "none"
+                ? "none"
+                : "personal"
+          }
+          headerName={connector.headerNames[0]}
+          onSave={onChangeAddress}
+        />
+      ) : null}
       <DestructiveConfirm
         open={removing}
         onOpenChange={setRemoving}

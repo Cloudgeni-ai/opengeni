@@ -113,6 +113,8 @@ export type OAuthStatePayload = {
   returnPath: string;
   connectionId?: string;
   connectionVersion?: number;
+  /** The connector moved since `connectionId` signed in; this renews it at the new address. */
+  connectorMoved?: boolean;
   nonce: string;
   iat: number;
 };

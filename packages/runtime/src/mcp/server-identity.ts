@@ -18,12 +18,21 @@ export function mcpServerRegistryId(server: MCPServer): string {
 /**
  * Stable, secret-free execution identity for an MCP server without a connection row.
  * Tool permission rules are keyed by this value, so it depends on the exact URL string:
- * changing a server's URL orphans the rules saved for the old one. Every caller that reads
- * or writes those rules must derive the identity through this function.
+ * changing a server's URL orphans the rules saved for the old one. A workspace connector whose
+ * address an admin changed keeps its first one: use `mcpServerApprovalConnectionId` wherever the
+ * configured server is at hand. Every caller that reads or writes those rules must derive the
+ * identity through one of these two functions.
  */
 export function sessionMcpApprovalConnectionId(serverId: string, url: string): string {
   const targetHash = createHash("sha256").update(url, "utf8").digest("hex");
   return `session-mcp:${serverId}:${targetHash}`;
+}
+
+/** {@link sessionMcpApprovalConnectionId} of a configured server, stable across an address change. */
+export function mcpServerApprovalConnectionId(
+  server: Pick<Settings["mcpServers"][number], "id" | "url" | "approvalIdentityUrl">,
+): string {
+  return sessionMcpApprovalConnectionId(server.id, server.approvalIdentityUrl ?? server.url);
 }
 
 export function resolvedMcpConnectionId(

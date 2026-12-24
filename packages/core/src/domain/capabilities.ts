@@ -20,6 +20,7 @@ export {
   oauthClientRequirementsByHost,
   applyOperatorOAuthClientRequirement,
 } from "./capabilities/catalog";
+export * from "./capabilities/change-address";
 export * from "./capabilities/codex-apps";
 export * from "./capabilities/custom-items";
 export * from "./capabilities/enable";

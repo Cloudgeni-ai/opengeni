@@ -12,6 +12,7 @@ import {
   connectionRefConfig,
   encryptedHeadersConfig,
   mcpConnectivityOk,
+  PREVIOUS_ENDPOINT_URLS_KEY,
   shortHash,
 } from "./mcp-config";
 
@@ -319,6 +320,25 @@ export async function markStaleRegistryCatalogItems(
   return updated.length;
 }
 
+/** An edited catalog item's metadata: the caller's, with the stored record of previous addresses. */
+function metadataKeepingPreviousEndpointUrls(values: {
+  endpointUrl: string | null;
+  metadata: Record<string, unknown>;
+}) {
+  const key = sql`${PREVIOUS_ENDPOINT_URLS_KEY}::text`;
+  const stored = schema.capabilityCatalogItems.metadata;
+  const leaving = schema.capabilityCatalogItems.endpointUrl;
+  return sql<Record<string, unknown>>`(${JSON.stringify(values.metadata)}::jsonb - ${key})
+    || case
+      when ${leaving} <> ${values.endpointUrl}::text
+        and not coalesce(${stored} -> ${key}, '[]'::jsonb) @> to_jsonb(${leaving})
+        then jsonb_build_object(${key},
+          coalesce(${stored} -> ${key}, '[]'::jsonb) || to_jsonb(${leaving}))
+      when jsonb_exists(${stored}, ${key})
+        then jsonb_build_object(${key}, ${stored} -> ${key})
+      else '{}'::jsonb end`;
+}
+
 export async function upsertCapabilityCatalogItem(
   db: Database,
   input: CreateCapabilityCatalogItemInput,
@@ -381,7 +401,9 @@ export async function upsertCapabilityCatalogItem(
         importBatchId: values.importBatchId,
         stale: values.stale,
         staleAt: values.staleAt,
-        metadata: values.metadata,
+        // Where the connector was before is the server's own record: an edit
+        // keeps it, and records the address it leaves.
+        metadata: metadataKeepingPreviousEndpointUrls(values),
         updatedAt: values.updatedAt,
       };
       const insert = scopedDb.insert(schema.capabilityCatalogItems).values(values);

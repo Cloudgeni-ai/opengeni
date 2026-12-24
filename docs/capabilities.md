@@ -192,6 +192,37 @@ workspace.
 
 MCP event sources are not carried yet.
 
+## Changing a custom server's address
+
+An integration admin moves a custom MCP server added in the workspace with
+`POST …/capabilities/:id/address`, from the server's page or as an app action.
+It stays the same connector: its id, tool names, tool choices, installer,
+on/off state and connection ids are kept, and chats use the new address from
+their next turn. (Creating it again instead gives new tool names and drops
+every tool choice.) The request names the address the caller saw
+(`currentEndpointUrl`); if the server has moved since, it gets a 409. The new
+address is checked before anything is saved, and everything is saved in one
+transaction (`moveWorkspaceMcpAddress`).
+
+A saved credential reaches a new host only when the admin chooses it:
+
+- A key follows a new path on the same scheme, host and port. For anything
+  else the request sends `keepSavedSignIn: true` or a new key in `headers`,
+  and is refused (422) without either.
+- A shared OAuth sign-in is kept only with `keepSavedSignIn: true`. Otherwise
+  the same connection needs signing in again, and its stored credential stays
+  bound to the old address, so it can't be sent to the new one.
+- An admin never moves people's own sign-ins. Each person signs in once at the
+  new address, and that renews their existing connection when they sign in
+  from the workspace it was added in, with the same account or at a server
+  that can't tell accounts apart. Another account becomes a new connection.
+
+The earlier addresses are recorded by the server in the catalog item's
+metadata (`previousEndpointUrls`, which a client can't set). The first one
+stays the key of tool choices for a server that has no connection. Services
+with their own connector or sign-in, servers from a plugin, and a shared
+connection that two connectors use are refused.
+
 ### Organization connectors
 
 An organization owner or admin can add an MCP connector once for the whole
@@ -234,6 +265,10 @@ keeps its catalog approval floor; a custom one has none, as for a workspace's
 own custom server. When a person shares their own login made through it, that
 login carries into their Personal workspace like any other
 ([Personal workspace extension](#personal-workspace-extension)).
+
+An owner or admin moves a custom server to another address in place with
+`POST /v1/organizations/:organizationId/connectors/:connectorId/address`
+(see [Changing a custom server's address](#changing-a-custom-servers-address)).
 
 The workspace's own installation of the same capability, on or off, always
 wins:

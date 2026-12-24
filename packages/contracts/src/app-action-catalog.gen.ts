@@ -668,6 +668,21 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "changeConnectorAddress",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/capabilities/:capabilityId/address",
+    "request": [
+      "ChangeConnectorAddressRequest"
+    ],
+    "response": [
+      "ChangeConnectorAddressResponse"
+    ],
+    "permission": "capabilities:manage",
+    "secretFields": [
+      "request.headers"
+    ]
+  },
+  {
     "id": "changeMachineAudience",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/machines/:enrollmentId/audience",
@@ -676,6 +691,20 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "ChangeMachineAudienceResponse"
+    ]
+  },
+  {
+    "id": "changeOrganizationConnectorAddress",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/connectors/:connectorId/address",
+    "request": [
+      "ChangeConnectorAddressRequest"
+    ],
+    "response": [
+      "ChangeOrganizationConnectorAddressResponse"
+    ],
+    "secretFields": [
+      "request.headers"
     ]
   },
   {

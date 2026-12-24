@@ -1,5 +1,6 @@
 import type {
   ApiIntegrationPreview,
+  ChangeConnectorAddressRequest,
   CreateOrganizationConnectorRequest,
   OrganizationConnector,
 } from "@opengeni/contracts";
@@ -284,6 +285,21 @@ function fakeClient(initial: OrganizationConnector[]): ChatClient<OpenGeniBrowse
       };
       rows = rows.map((row) => (row.id === id ? updated : row));
       return updated;
+    },
+    changeOrganizationConnectorAddress: async (
+      _organizationId: string,
+      id: string,
+      request: ChangeConnectorAddressRequest,
+    ) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const current = rows.find((row) => row.id === id)!;
+      const moved = {
+        ...current,
+        endpointUrl: request.endpointUrl,
+        generation: current.generation + 1,
+      };
+      rows = rows.map((row) => (row.id === id ? moved : row));
+      return { connector: moved, signIn: request.headers ? "replaced" : "kept" };
     },
     deleteOrganizationConnector: async (_organizationId: string, id: string) => {
       rows = rows.filter((row) => row.id !== id);

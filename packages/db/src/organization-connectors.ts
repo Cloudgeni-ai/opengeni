@@ -299,6 +299,8 @@ export type OrganizationConnectorChange = {
   /** The complete new config, built from the row read at `expectedGeneration`. */
   config?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  /** A custom MCP server's definition at its new address (same connector, same tools). */
+  customDefinition?: schema.OrganizationMcpServerDefinition;
 };
 
 /** Null when the connector is gone or changed since `expectedGeneration`. */
@@ -342,6 +344,7 @@ export async function updateOrganizationConnector(
         status = ${change.status === undefined ? sql`status` : sql`${change.status}`},
         config = ${change.config === undefined ? sql`config` : sql`${JSON.stringify(change.config)}::jsonb`},
         metadata = ${change.metadata === undefined ? sql`metadata` : sql`${JSON.stringify(change.metadata)}::jsonb`},
+        custom_definition = ${change.customDefinition === undefined ? sql`custom_definition` : sql`${JSON.stringify(change.customDefinition)}::jsonb`},
         generation = generation + 1,
         updated_by_subject_id = ${subjectId},
         updated_at = now()

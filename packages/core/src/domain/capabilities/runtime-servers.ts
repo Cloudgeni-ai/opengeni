@@ -316,6 +316,9 @@ export function settingsWithMcpCapabilityServers(
           id: server.id,
           name: server.name,
           url: server.url,
+          ...(server.approvalIdentityUrl
+            ? { approvalIdentityUrl: server.approvalIdentityUrl }
+            : {}),
           ...(server.allowedTools ? { allowedTools: server.allowedTools } : {}),
           ...(server.timeoutMs ? { timeoutMs: server.timeoutMs } : {}),
           cacheToolsList: server.cacheToolsList ?? false,

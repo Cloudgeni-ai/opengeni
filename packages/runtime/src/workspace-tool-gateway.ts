@@ -18,6 +18,7 @@ export {
   type ResolveConnectionCredentialResult,
   // Secret-free identity that keys session MCP tool permission rules; the
   // gateway must derive it exactly as model execution does.
+  mcpServerApprovalConnectionId,
   sessionMcpApprovalConnectionId,
 } from "./index";
 // A call that needs one of the account's values chosen; nothing was sent.

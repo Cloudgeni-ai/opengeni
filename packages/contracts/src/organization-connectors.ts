@@ -8,6 +8,7 @@ import {
   IntegrationSourceInput,
 } from "./integration-sources";
 import { OrganizationConnectorAutoConnect } from "./mcp-auto-connect";
+import { ConnectorAddressSignIn } from "./capabilities/catalog";
 
 /**
  * Organization connectors (docs/design/ownership-and-reach.md, OR-11): an
@@ -325,3 +326,11 @@ export const UpdateOrganizationConnectorRequest = /* @__PURE__ */ defineSchema((
     .strict(),
 );
 export type UpdateOrganizationConnectorRequest = z.infer<typeof UpdateOrganizationConnectorRequest>;
+
+/** The connector at its new address (`POST …/connectors/:connectorId/address`). */
+export const ChangeOrganizationConnectorAddressResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ connector: OrganizationConnector, signIn: ConnectorAddressSignIn }),
+);
+export type ChangeOrganizationConnectorAddressResponse = z.infer<
+  typeof ChangeOrganizationConnectorAddressResponse
+>;

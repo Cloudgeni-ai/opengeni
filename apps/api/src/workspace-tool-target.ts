@@ -64,7 +64,7 @@ import {
   isMcpRequestNotSentError,
   isMcpServerUnreachableError,
   mcpToolScopeNeed,
-  sessionMcpApprovalConnectionId,
+  mcpServerApprovalConnectionId,
 } from "@opengeni/runtime/workspace-tool-gateway";
 import { HTTPException } from "hono/http-exception";
 import { ApiHttpError } from "./http/api-error";
@@ -1524,7 +1524,13 @@ async function siteToolReadiness(
     const connectionId =
       account?.connectionId ??
       server?.connectionId ??
-      (server?.url ? sessionMcpApprovalConnectionId(routing.identity.serverId, server.url) : null);
+      (server?.url
+        ? mcpServerApprovalConnectionId({
+            id: routing.identity.serverId,
+            url: server.url,
+            approvalIdentityUrl: server.approvalIdentityUrl,
+          })
+        : null);
     const settingsServer = inventory.servers?.get(policyServerId) ?? server;
     const recommendsApproval =
       settingsServer?.requireApproval === true ||

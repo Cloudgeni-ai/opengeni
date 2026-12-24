@@ -1,5 +1,7 @@
 import type {
   AutoConnectSupport,
+  ChangeConnectorAddressRequest,
+  ChangeOrganizationConnectorAddressResponse,
   CheckMcpTrustedIssuerRequest,
   CheckMcpTrustedIssuerResponse,
   CheckOrganizationConnectorAutoConnectRequest,
@@ -74,6 +76,23 @@ export class OrganizationConnectorsApi extends NativeAppsApi {
     return await this.requestJson<OrganizationConnector>(
       "PATCH",
       `/v1/organizations/${organizationId}/connectors/${connectorId}`,
+      request,
+    );
+  }
+
+  /**
+   * Move a custom MCP server to another address in place: the same connector
+   * and tool names in every workspace it reaches. The organization key goes to
+   * a new host only with `keepSavedSignIn`; each person signs in once more.
+   */
+  async changeOrganizationConnectorAddress(
+    organizationId: string,
+    connectorId: string,
+    request: ChangeConnectorAddressRequest,
+  ): Promise<ChangeOrganizationConnectorAddressResponse> {
+    return await this.requestJson<ChangeOrganizationConnectorAddressResponse>(
+      "POST",
+      `/v1/organizations/${organizationId}/connectors/${connectorId}/address`,
       request,
     );
   }

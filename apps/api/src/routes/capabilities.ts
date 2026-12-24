@@ -1,6 +1,8 @@
 import { ApiHttpError } from "../http/api-error";
 import {
   CapabilityCatalogResponse,
+  ChangeConnectorAddressRequest,
+  ChangeConnectorAddressResponse,
   CreateCapabilityCatalogItemRequest,
   DiscoverMcpCapabilitiesResponse,
   EnableCapabilityRequest,
@@ -31,6 +33,7 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
   buildCapabilityCatalog,
+  changeWorkspaceConnectorAddress,
   createCatalogItem,
   customMcpServerRemovability,
   deleteCustomMcpServer,
@@ -328,6 +331,28 @@ export function registerCapabilityRoutes(app: Hono, deps: ApiRouteDeps): void {
         throw new MissingPermissionRefusal("capabilities:manage", { message: error.message });
       throw error;
     }
+  });
+
+  // Move a custom MCP server added in this workspace to another address in
+  // place: the same connector, tools and tool choices. Integration admins only.
+  app.post("/v1/workspaces/:workspaceId/capabilities/:capabilityId/address", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "capabilities:manage");
+    const payload = await parseRequestJson(c, ChangeConnectorAddressRequest);
+    return c.json(
+      ChangeConnectorAddressResponse.parse(
+        await changeWorkspaceConnectorAddress({
+          db,
+          accountId: grant.accountId,
+          workspaceId,
+          settings,
+          capabilityId: decodeURIComponent(c.req.param("capabilityId")),
+          subjectId: grant.subjectId,
+          payload,
+          inspectSignIn: inspectMcpAuthentication,
+        }),
+      ),
+    );
   });
 
   // Delete a custom MCP server added in this workspace: its entry and its

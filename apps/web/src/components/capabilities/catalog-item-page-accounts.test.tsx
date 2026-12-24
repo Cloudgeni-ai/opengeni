@@ -446,6 +446,48 @@ describe("connector page account management", () => {
     await view.unmount();
   });
 
+  test("only an admin of a server added in this workspace is offered its address", async () => {
+    const custom = item({
+      id: "mcp:team-tools",
+      source: "manual",
+      name: "Team tools",
+      workspaceId: "ws",
+      enabled: true,
+      actions: ["connect", "disconnect"],
+      metadata: {},
+      canRemove: true,
+    } as Partial<CapabilityCatalogItem>);
+    for (const [server, canTurnOnOrOff, offered] of [
+      [custom, true, true],
+      [custom, false, false],
+      [{ ...custom, workspaceId: null }, true, false],
+      [{ ...custom, metadata: { organizationConnector: { id: "1" } } }, true, false],
+      [{ ...custom, metadata: { pluginInstallationId: "1" } }, true, false],
+    ] as const) {
+      const view = await render(
+        <CatalogItemPage
+          {...common}
+          canTurnOnOrOff={canTurnOnOrOff}
+          item={server as never}
+          health={{ state: "connected", connection: null } as never}
+          onAction={mock(() => {})}
+          onChangeAddress={async () => {}}
+        />,
+      );
+      const trigger = view.container.querySelector('button[aria-label^="More actions"]')!;
+      await act(async () => {
+        trigger.dispatchEvent(
+          new PointerEvent("pointerdown", { button: 0, ctrlKey: false, bubbles: true }),
+        );
+      });
+      const menu = [...document.querySelectorAll('[role="menuitem"]')].map((node) =>
+        node.textContent?.trim(),
+      );
+      expect(menu.includes("Change server address")).toBe(offered);
+      await view.unmount();
+    }
+  });
+
   test("an organization connector turned off here turns back on with the organization's setup", async () => {
     const off = item({
       id: "registry:linear",

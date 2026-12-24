@@ -28,7 +28,22 @@ export {
   listCapabilityInstallations,
   getCapabilityInstallation,
 } from "./installations";
-export { resolveMcpApprovalRecommendation, requireApprovalWithFloor } from "./mcp-config";
+export {
+  listMcpAddressesMovedTo,
+  type McpAddressConnection,
+  type WorkspaceMcpAddressState,
+  ConnectorAddressConflictError,
+  moveWorkspaceMcpAddress,
+  readWorkspaceMcpAddress,
+} from "./mcp-address";
+export { canonicalHttpUrl } from "../connection-token-resolver/destinations";
+export {
+  previousEndpointUrls,
+  endpointUrlsAfterLeaving,
+  requireApprovalWithFloor,
+  resolveMcpApprovalRecommendation,
+  withoutPreviousEndpointUrls,
+} from "./mcp-config";
 export {
   type EnabledMcpCapabilityServer,
   listEnabledMcpCapabilityServers,

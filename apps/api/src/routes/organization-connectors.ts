@@ -4,6 +4,8 @@ import {
 } from "@opengeni/capabilities";
 import {
   ApiIntegrationPreview,
+  ChangeConnectorAddressRequest,
+  ChangeOrganizationConnectorAddressResponse,
   CreateOrganizationConnectorRequest,
   ListOrganizationConnectorsResponse,
   OrganizationConnector,
@@ -13,6 +15,7 @@ import {
 } from "@opengeni/contracts";
 import {
   accountScopedApiKeyWorkspaceAuthority,
+  changeOrganizationConnectorAddress,
   createOrganizationConnector,
   credentialWorkspaceLimit,
   listOrganizationConnectorsForAdministration,
@@ -34,6 +37,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
 import { resolveApiIntegrationPreview } from "../integrations/api-integrations";
+import { inspectMcpAuthentication } from "../integrations/oauth-client/discovery";
 import { authorizeOrganizationIntegrationAdministration } from "./organization-integration-policy";
 
 /**
@@ -236,6 +240,28 @@ export function registerOrganizationConnectorRoutes(app: Hono, deps: ApiRouteDep
       return await updateOrganizationConnectorSettings({ ...input, connectorId: id, payload });
     });
     return context.json(OrganizationConnector.parse(connector));
+  });
+
+  // Move a custom MCP server to another address; it stays the same connector.
+  app.post(`${path}/:connectorId/address`, async (context) => {
+    context.header("cache-control", "private, no-store");
+    const input = await administration(context, true);
+    const id = connectorId(context);
+    const payload = parseRequestBody(
+      ChangeConnectorAddressRequest,
+      await context.req.json().catch(() => null),
+      { status: 422, message: "Invalid connector address change" },
+    );
+    const changed = await connectorResponse(async () => {
+      await requireConnectorWithinLimit(context, input, id);
+      return await changeOrganizationConnectorAddress({
+        ...input,
+        connectorId: id,
+        payload,
+        inspectSignIn: inspectMcpAuthentication,
+      });
+    });
+    return context.json(ChangeOrganizationConnectorAddressResponse.parse(changed));
   });
 
   app.delete(`${path}/:connectorId`, async (context) => {

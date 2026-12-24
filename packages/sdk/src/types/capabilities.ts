@@ -140,6 +140,34 @@ export type CapabilityInstallation = {
   updatedAt: string;
 };
 
+/** Moves a custom MCP server to another address in place. */
+export type ChangeConnectorAddressRequest = {
+  /** Where it is now, as the caller saw it; a different one is refused (409). */
+  currentEndpointUrl: string;
+  endpointUrl: string;
+  /**
+   * Send the saved sign-in to the new address. An OAuth sign-in is kept only
+   * when this is true; a key also when only the path changed. A new host never
+   * gets a saved key or sign-in without it.
+   */
+  keepSavedSignIn?: boolean | undefined;
+  /** A new key for the new address, replacing the saved one. Never returned. */
+  headers?: Record<string, string> | undefined;
+};
+
+/**
+ * What happened to a moved connector's sign-in: it has none, the saved one
+ * works at the new address, the new key replaced it, or the shared account
+ * (or each person) signs in once more.
+ */
+export type ConnectorAddressSignIn = "none" | "kept" | "replaced" | "sign_in_again";
+
+export type ChangeConnectorAddressResponse = {
+  capabilityId: string;
+  endpointUrl: string;
+  signIn: ConnectorAddressSignIn;
+};
+
 export type RemoveCapabilityInstallationResponse = {
   /** The installation that was removed. */
   removed: CapabilityInstallation;

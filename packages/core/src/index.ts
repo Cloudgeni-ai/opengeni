@@ -145,6 +145,7 @@ export * from "./model-call";
 // scheduled-task/workspace-member logic, …).
 export * from "./domain/capabilities";
 export * from "./domain/mcp-credential-content-flow";
+export * from "./domain/organization-connector-address";
 export * from "./domain/organization-connectors";
 export * from "./domain/mcp-auto-connect";
 export * from "./domain/cloud-identities";

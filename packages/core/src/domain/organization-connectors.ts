@@ -80,7 +80,7 @@ import { integrationSourceForOrganizationPolicy } from "./organization-integrati
  * A connector's sign-in mode is fixed when it is added; to change it, remove
  * it and add it again.
  */
-type Administration = {
+export type OrganizationConnectorAdministration = {
   db: Database;
   settings: Settings;
   accountId: string;
@@ -112,7 +112,7 @@ export type ResolveOrganizationApiIntegration = (input: {
 }) => Promise<ResolvedOrganizationApiIntegration>;
 
 export async function listOrganizationConnectorsForAdministration(
-  input: Administration,
+  input: OrganizationConnectorAdministration,
 ): Promise<OrganizationConnector[]> {
   const rows = await listOrganizationConnectors(
     input.db,
@@ -130,7 +130,9 @@ export async function listOrganizationConnectorsForAdministration(
  * read.
  */
 export async function previewOrganizationApiIntegration(
-  input: Administration & { payload: PreviewOrganizationApiIntegrationRequest },
+  input: OrganizationConnectorAdministration & {
+    payload: PreviewOrganizationApiIntegrationRequest;
+  },
 ): Promise<ApiIntegrationPreview> {
   const payload = PreviewOrganizationApiIntegrationRequest.parse(input.payload);
   await assertOrganizationConnectorAdministrator(
@@ -142,7 +144,7 @@ export async function previewOrganizationApiIntegration(
 }
 
 export async function createOrganizationConnector(
-  input: Administration & { payload: CreateOrganizationConnectorRequest },
+  input: OrganizationConnectorAdministration & { payload: CreateOrganizationConnectorRequest },
 ): Promise<OrganizationConnector> {
   const payload = CreateOrganizationConnectorRequest.parse(input.payload);
   await assertOrganizationConnectorAdministrator(
@@ -158,7 +160,9 @@ export async function createOrganizationConnector(
         endpointUrl: payload.custom.endpointUrl,
       }
     : null;
-  const capabilityId = custom ? organizationCustomCapabilityId(custom) : payload.capabilityId!;
+  const capabilityId = custom
+    ? await newOrganizationServerCapabilityId(input, custom)
+    : payload.capabilityId!;
   const now = new Date();
   const item = custom
     ? organizationConnectorCatalogItem(
@@ -176,7 +180,7 @@ export async function createOrganizationConnector(
         null,
       )
     : await requireCatalogConnector(input, capabilityId);
-  const access = await prepareAccess(
+  const access = await prepareOrganizationConnectorAccess(
     input,
     item,
     payload.login,
@@ -199,14 +203,38 @@ export async function createOrganizationConnector(
   return organizationConnectorView(row, new Map(custom ? [] : [[item.id, item]]), input.settings);
 }
 
+/**
+ * A custom server's id. One that moved away from this address keeps the id the
+ * address gave it, so a new server here gets its own; the same server at the
+ * same address keeps its id, and adding it twice is refused.
+ */
+async function newOrganizationServerCapabilityId(
+  input: OrganizationConnectorAdministration,
+  custom: { name: string; endpointUrl: string },
+): Promise<string> {
+  const rows = await listOrganizationConnectors(
+    input.db,
+    { accountId: input.accountId },
+    input.authorize,
+  );
+  for (let salt = 0; ; salt += 1) {
+    const id = organizationCustomCapabilityId(custom, salt);
+    const taken = rows.find((row) => row.capabilityId === id)?.customDefinition;
+    if (!taken || "kind" in taken || taken.endpointUrl === custom.endpointUrl) return id;
+  }
+}
+
 export async function updateOrganizationConnectorSettings(
-  input: Administration & { connectorId: string; payload: UpdateOrganizationConnectorRequest },
+  input: OrganizationConnectorAdministration & {
+    connectorId: string;
+    payload: UpdateOrganizationConnectorRequest;
+  },
 ): Promise<OrganizationConnector> {
   const payload = UpdateOrganizationConnectorRequest.parse(input.payload);
   const scope = { accountId: input.accountId, connectorId: input.connectorId };
   const current = await getOrganizationConnector(input.db, scope, input.authorize);
   if (!current) throw new HTTPException(404, { message: "Organization connector not found" });
-  if (current.generation !== payload.expectedGeneration) throw changedConflict();
+  if (current.generation !== payload.expectedGeneration) throw organizationConnectorChanged();
   const catalog = await catalogItemsFor(input, [current]);
   let config = current.config;
   let metadata: Record<string, unknown> | undefined;
@@ -240,7 +268,12 @@ export async function updateOrganizationConnectorSettings(
       throw new HTTPException(409, {
         message: "This connector is no longer in the catalog; remove it instead",
       });
-    const access = await prepareAccess(input, item, "organization_key", payload.headers);
+    const access = await prepareOrganizationConnectorAccess(
+      input,
+      item,
+      "organization_key",
+      payload.headers,
+    );
     config = { ...config, headersEncrypted: access.config.headersEncrypted };
     metadata = { ...current.metadata, ...access.metadata };
   }
@@ -277,12 +310,12 @@ export async function updateOrganizationConnectorSettings(
     },
     input.authorize,
   );
-  if (!updated) throw changedConflict();
+  if (!updated) throw organizationConnectorChanged();
   return organizationConnectorView(updated, catalog, input.settings);
 }
 
 export async function removeOrganizationConnector(
-  input: Administration & { connectorId: string },
+  input: OrganizationConnectorAdministration & { connectorId: string },
 ): Promise<void> {
   const removed = await deleteOrganizationConnector(
     input.db,
@@ -298,7 +331,7 @@ export async function removeOrganizationConnector(
  * revision, so every workspace it reaches runs exactly what was reviewed.
  */
 async function createOrganizationApiIntegration(
-  input: Administration,
+  input: OrganizationConnectorAdministration,
   payload: CreateOrganizationConnectorRequest,
 ): Promise<OrganizationConnector> {
   const source = payload.apiIntegration!;
@@ -361,7 +394,7 @@ async function createOrganizationApiIntegration(
  * its server's authorization server must accept ID-JAGs.
  */
 export async function checkOrganizationConnectorAutoConnect(
-  input: Administration & { capabilityId?: string; endpointUrl?: string },
+  input: OrganizationConnectorAdministration & { capabilityId?: string; endpointUrl?: string },
 ) {
   await assertOrganizationConnectorAdministrator(
     input.db,
@@ -392,7 +425,7 @@ export async function checkOrganizationConnectorAutoConnect(
  * redeems it at the app, saving nothing but the outcome on the connector.
  */
 export async function testOrganizationConnectorAutoConnect(
-  input: Administration & { connectorId: string; subjectId: string },
+  input: OrganizationConnectorAdministration & { connectorId: string; subjectId: string },
 ) {
   const scope = { accountId: input.accountId, connectorId: input.connectorId };
   const current = await getOrganizationConnector(input.db, scope, input.authorize);
@@ -437,7 +470,7 @@ export async function testOrganizationConnectorAutoConnect(
  * whole organization.
  */
 async function resolveForOrganization(
-  input: Administration,
+  input: OrganizationConnectorAdministration,
   requested: IntegrationSourceInput,
   apiKey: readonly OrganizationApiKeyPlacement[] | null,
 ): Promise<ResolvedOrganizationApiIntegration> {
@@ -536,7 +569,7 @@ function encryptedKeyPlacements(
 
 /** The same EU-only check an organization MCP connector's stored headers get. */
 async function assertKeyContentFlowAllowed(
-  input: Administration,
+  input: OrganizationConnectorAdministration,
   definition: Pick<OrganizationApiIntegrationDefinition, "baseUrl">,
   apiKey: readonly OrganizationApiKeyPlacement[],
 ): Promise<void> {
@@ -590,14 +623,14 @@ export async function setOrganizationApiIntegrationHere(input: {
   return { capabilityId: input.capabilityId, enabledHere: input.enabledHere };
 }
 
-function changedConflict(): HTTPException {
+export function organizationConnectorChanged(): HTTPException {
   return new HTTPException(409, {
     message: "This connector changed since it was loaded; reload before saving",
   });
 }
 
 async function requireCatalogConnector(
-  input: Administration,
+  input: OrganizationConnectorAdministration,
   capabilityId: string,
 ): Promise<CapabilityCatalogItem> {
   const [item] = await listTrustedGlobalMcpCatalogItems(input.db, input.accountId, [capabilityId]);
@@ -615,8 +648,8 @@ async function requireCatalogConnector(
  * person connects); an organization key is required headers, probed with
  * them, then encrypted; a credential-free server is probed as it is.
  */
-async function prepareAccess(
-  input: Administration,
+export async function prepareOrganizationConnectorAccess(
+  input: OrganizationConnectorAdministration,
   item: CapabilityCatalogItem,
   login: OrganizationConnectorLogin,
   rawHeaders: Record<string, string>,
@@ -681,7 +714,7 @@ async function prepareAccess(
  * ID-JAGs. Creates the organization's signing key the first time.
  */
 async function prepareAutoConnect(
-  input: Administration,
+  input: OrganizationConnectorAdministration,
   item: CapabilityCatalogItem,
   clientId: string | null,
 ): Promise<StoredAutoConnect> {
@@ -728,7 +761,7 @@ function withAllowedTools(
 }
 
 async function catalogItemsFor(
-  input: Pick<Administration, "db" | "accountId">,
+  input: Pick<OrganizationConnectorAdministration, "db" | "accountId">,
   rows: readonly OrganizationConnectorRow[],
 ): Promise<Map<string, CapabilityCatalogItem>> {
   const ids = rows
@@ -748,7 +781,7 @@ function connectorCatalogItem(
     : (catalog.get(row.capabilityId) ?? null);
 }
 
-function organizationConnectorView(
+export function organizationConnectorView(
   row: OrganizationConnectorRow,
   catalog: ReadonlyMap<string, CapabilityCatalogItem>,
   settings: Settings,

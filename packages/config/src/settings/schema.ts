@@ -53,6 +53,12 @@ export const SettingsSchema = z.object({
         id: z.string().min(1).regex(registryId),
         name: z.string().min(1).optional(),
         url: z.string().url(),
+        /**
+         * The address a workspace connector was added with, once an admin has
+         * changed it. Tool choices of a server without a connection stay keyed
+         * by it; nothing is ever sent there.
+         */
+        approvalIdentityUrl: z.string().url().optional(),
         allowedTools: z.array(z.string().min(1)).optional(),
         timeoutMs: z.number().int().positive().optional(),
         /**

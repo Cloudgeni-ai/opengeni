@@ -79,7 +79,7 @@ import {
 } from "./callback-deadline";
 import { clientForState, isConfidentialOAuthClient } from "./client-registration";
 import { assertGoogleMcpSetupEnabled } from "./discovery";
-import { assertDuplicatedBuiltInIntegrationAllowed } from "./reconnect";
+import { assertDuplicatedBuiltInIntegrationAllowed, loginAtNewAddress } from "./reconnect";
 import { grantedScopes, missingRequiredScopes } from "./scopes";
 import {
   INTEGRATIONS_FALLBACK_PATH,
@@ -556,18 +556,39 @@ async function completeMcpOAuthCallbackWithinDeadline(
         verification.identityMethod === "oidc",
       );
       const subjectKey = stableAccountSubjectKeyFor(state.mcpUrl);
-      const decision = decideOAuthAccountConnection({
-        accounts: [...accounts.values()],
-        ownerSubjectId,
-        requesterSubjectId: state.subjectId,
-        providerDomain: state.providerDomain,
-        mcpUrl: state.mcpUrl,
-        metadata,
-        grantedScopes: scopes,
-        identityKeys,
-        subjectKey,
-        requestedConnectionId: state.connectionId,
-      });
+      const moved =
+        state.connectorMoved && state.connectionId ? accounts.get(state.connectionId) : undefined;
+      if (moved)
+        accounts.set(
+          moved.id,
+          loginAtNewAddress(moved, {
+            providerDomain: state.providerDomain,
+            mcpUrl: state.mcpUrl,
+            issuer: state.issuer,
+          }),
+        );
+      const decide = (requestedConnectionId: string | undefined) =>
+        decideOAuthAccountConnection({
+          accounts: [...accounts.values()],
+          ownerSubjectId,
+          requesterSubjectId: state.subjectId,
+          providerDomain: state.providerDomain,
+          mcpUrl: state.mcpUrl,
+          metadata,
+          grantedScopes: scopes,
+          identityKeys,
+          subjectKey,
+          requestedConnectionId,
+        });
+      let connectionId = state.connectionId;
+      let decision = decide(connectionId);
+      // Signed in at the moved connector with another account, or one that
+      // can't be compared: it is a new login, and the old one stays as it was.
+      if (moved && decision.kind === "reject") {
+        accounts.delete(moved.id);
+        connectionId = undefined;
+        decision = decide(undefined);
+      }
       if (decision.kind === "reject") {
         throw new OAuthCallbackStageError(
           "persist",
@@ -589,7 +610,7 @@ async function completeMcpOAuthCallbackWithinDeadline(
       });
       // The key of the reconnected row's own verified account, for a row
       // saved before keys existed (same account: accepted work keeps it).
-      const reconnected = state.connectionId ? accounts.get(state.connectionId) : undefined;
+      const reconnected = connectionId ? accounts.get(connectionId) : undefined;
       const previousAccountIdentityKey = reconnected
         ? oauthAccountIdentityKey({
             providerDomain: reconnected.providerDomain,
@@ -599,10 +620,10 @@ async function completeMcpOAuthCallbackWithinDeadline(
             subjectKey,
           })
         : null;
-      const write = state!.connectionId
+      const write = connectionId
         ? updateConnection(scopedDb, {
             workspaceId: state.workspaceId,
-            connectionId: state.connectionId,
+            connectionId,
             visibleToSubjectId: state.subjectId,
             expectedVersion: state.connectionVersion,
             subjectId: ownerSubjectId,

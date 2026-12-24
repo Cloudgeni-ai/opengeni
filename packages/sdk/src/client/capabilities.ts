@@ -2,6 +2,8 @@ import type {
   CapabilityCatalogItem,
   CapabilityCatalogResponse,
   CapabilityInstallation,
+  ChangeConnectorAddressRequest,
+  ChangeConnectorAddressResponse,
   ConnectorToolPermissionsResponse,
   CreateCapabilityCatalogItemRequest,
   DiscoverMcpCapabilitiesResponse,
@@ -176,6 +178,26 @@ export class CapabilitiesApi extends BrowsersApi {
     await this.requestVoid(
       "DELETE",
       `/v1/workspaces/${workspaceId}/capabilities/${encodeURIComponent(capabilityId)}`,
+    );
+  }
+
+  /**
+   * Move a custom MCP server added in this workspace to another address in
+   * place. It stays the same connector: its tool names, tool choices and chats
+   * are kept, and the new address is checked before anything is saved. A saved
+   * key goes to a new host, and a shared OAuth sign-in to any new address, only
+   * with `keepSavedSignIn`; `headers` sends a new key instead. Integration
+   * admins only (otherwise 403 `capabilities:manage`).
+   */
+  async changeConnectorAddress(
+    workspaceId: string,
+    capabilityId: string,
+    request: ChangeConnectorAddressRequest,
+  ): Promise<ChangeConnectorAddressResponse> {
+    return await this.requestJson<ChangeConnectorAddressResponse>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/capabilities/${encodeURIComponent(capabilityId)}/address`,
+      request,
     );
   }
 
