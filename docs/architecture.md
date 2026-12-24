@@ -1441,7 +1441,11 @@ their command paths and reviewed data in the API image. Temporal's prebuilt
 workflow path does not eagerly load its source compiler; explicit compilation
 keeps the existing compiler behavior. Documents upload parsing already runs on
 the control worker via Temporal: only the worker image carries LiteParse's native
-closure, LibreOffice and English OCR data. API-local voice normalization/segmentation
+closure, LibreOffice and English OCR data. The worker starts one short-lived process
+per file, which takes its memory from the budget shared with the speaker models and
+PDF export, so parallel files wait instead of exceeding the container's limit.
+A file that waits too long goes back in line and holds no worker meanwhile.
+API-local voice normalization/segmentation
 retains FFmpeg,
 with no additional hop or cold start; native artifact rendering retains fonts.
 Worker-side video validation needs FFprobe from the FFmpeg package. Desktop

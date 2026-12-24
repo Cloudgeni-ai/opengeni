@@ -70,6 +70,7 @@ import type {
   StartSandboxReaperWorkflow,
   StartVideoGenerationWorkflow,
   StartRecordingWorkflow,
+  StartDocumentIndexRound,
   StartRigProviderImageRefresh,
   StartSessionTitleWorkflow,
   StartBackgroundCommandCredentialRenewal,
@@ -571,6 +572,7 @@ export async function createWorkerWorkflowSignaler(
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  startDocumentIndexRound: StartDocumentIndexRound;
   /** The client's `workflow`, for starts routed by workspace (orchestrator/jobs/worker-jobs.ts). */
   temporalWorkflow?: WorkflowClient;
   startBackgroundCommandCredentialRenewal?: StartBackgroundCommandCredentialRenewal;
@@ -1066,6 +1068,12 @@ export async function createOpenGeniWorkerService(
       jobStarts?.startRigProviderImageRefresh ??
       workspaceStarts?.startRigProviderImageRefresh ??
       null;
+    // Optional: without it, documents wait for their turn in the worker.
+    const startDocumentIndexRound =
+      options.activityDependencies.startDocumentIndexRound ??
+      jobStarts?.startDocumentIndexRound ??
+      workspaceStarts?.startDocumentIndexRound ??
+      null;
     // Optional: a host that cannot ask every engine leaves lost verifications
     // as they are.
     const inspectRigVerificationRun =
@@ -1104,6 +1112,7 @@ export async function createOpenGeniWorkerService(
       startSessionTitleWorkflow,
       startRecordingWorkflow,
       startRigProviderImageRefresh,
+      startDocumentIndexRound,
       inspectRigVerificationRun,
       startBackgroundCommandCredentialRenewal,
       requestWorkerDrain: () => {

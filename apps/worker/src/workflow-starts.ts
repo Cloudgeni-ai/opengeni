@@ -8,6 +8,7 @@ import { rigProviderImageRefreshWorkflowId } from "./activities/rig-provider-ima
 import type {
   StartBackgroundCommandCredentialRenewal,
   StartRecordingWorkflow,
+  StartDocumentIndexRound,
   StartRigProviderImageRefresh,
   StartSandboxReaperWorkflow,
   StartSessionTitleWorkflow,
@@ -42,6 +43,7 @@ export const WORKSPACE_SCOPED_WORKER_STARTS = [
   "startSessionTitleWorkflow",
   "startRecordingWorkflow",
   "startRigProviderImageRefresh",
+  "startDocumentIndexRound",
   "startBackgroundCommandCredentialRenewal",
 ] as const satisfies ReadonlyArray<keyof WorkerWorkflowStarts>;
 
@@ -120,6 +122,7 @@ export function createWorkerWorkflowStarts(
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  startDocumentIndexRound: StartDocumentIndexRound;
   startBackgroundCommandCredentialRenewal: StartBackgroundCommandCredentialRenewal;
 } {
   // A start that finds the workflow id running reports "already_running".
@@ -233,6 +236,17 @@ export function createWorkerWorkflowStarts(
           // an explicit verify tries again.
           workflowIdReusePolicy: "REJECT_DUPLICATE",
           args: [{ workspaceId, versionId }],
+        }),
+      );
+    },
+    startDocumentIndexRound: async ({ workflowId, delayMs, input }) => {
+      return await startOnce(
+        workflow.start("documentIndexWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId,
+          workflowIdReusePolicy: "REJECT_DUPLICATE",
+          startDelay: delayMs,
+          args: [input],
         }),
       );
     },

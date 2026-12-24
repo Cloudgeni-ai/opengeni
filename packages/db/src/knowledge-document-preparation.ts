@@ -49,6 +49,18 @@ export function isKnowledgeDocumentPreparationSuperseded(error: unknown): boolea
   );
 }
 
+/** What to tell a person when the database refused or lost a preparation; null for other errors. */
+export function knowledgeDocumentPreparationFailure(error: unknown): string | null {
+  const reason = nestedPostgresMessage(error);
+  if (reason === "Document preparation lease expired")
+    return "Reading this file took too long. Try again.";
+  if (reason) return reason;
+  // The query itself says nothing to a person.
+  return error instanceof Error && error.message.startsWith("Failed query:")
+    ? "The file's text could not be saved. Try again."
+    : null;
+}
+
 /** Internal adapter for an existing, authorized Document indexing obligation.
  * No public tool receives the lease or can construct this processing actor. */
 export async function claimKnowledgeDocumentPreparation(
