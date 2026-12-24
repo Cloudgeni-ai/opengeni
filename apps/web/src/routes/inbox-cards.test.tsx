@@ -613,6 +613,12 @@ test("words that were begun are still there after Later, a button and Undo", asy
     await leavePage();
     await pass(100);
     expect(view.answers).toEqual([]);
+    // Left on the card, they go with the button.
+    await key("ArrowRight");
+    expect(document.body.textContent).toContain("You: Merge. Not before Mon");
+    await leavePage();
+    await until(() => view.answers.length === 1);
+    expect(view.answers[0]).toMatchObject({ answer: "yes", text: "Not before Mon" });
   } finally {
     await view.unmount();
   }

@@ -220,10 +220,16 @@ test("spoken words left on a card keep their recording through Later and Undo", 
     await press("Undo");
     await openWords();
     expect(input().value).toBe("hello voice");
-    await key("Enter", input());
+    // They go with a button too, as the words that were spoken.
+    await key("Escape", input());
+    await key("ArrowRight");
     await leavePage();
     await until(() => view.answers.length === 1);
-    expect(view.answers[0]).toMatchObject({ text: "hello voice", dictationRecordingIds: takes });
+    expect(view.answers[0]).toMatchObject({
+      answer: "yes",
+      text: "hello voice",
+      dictationRecordingIds: takes,
+    });
   } finally {
     await view.unmount();
   }

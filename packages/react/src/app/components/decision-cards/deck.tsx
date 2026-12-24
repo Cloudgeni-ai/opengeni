@@ -166,15 +166,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
   act.current = (card, move) => {
     const recordings = recordingsOf(card.id);
     const sent: DecisionCardMove =
-      move.kind === "answer" && move.answer === "words" && recordings.length > 0
+      move.kind === "answer" && recordings.length > 0
         ? { ...move, dictationRecordingIds: recordings }
         : move;
     if (!store.move(card, sent)) {
       setWritten(null);
       return false;
     }
-    // Words that weren't sent stay on the card, with the recording behind them.
-    if (move.kind === "answer" && move.text) dropRecordings(card.id);
+    // Put away, the card keeps its words and the recording behind them.
+    if (move.kind === "answer") dropRecordings(card.id);
     keepFocus();
     setEntering(null);
     setOpened(null);

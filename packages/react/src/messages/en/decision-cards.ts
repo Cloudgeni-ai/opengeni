@@ -11,6 +11,7 @@ export const decisionCardsMessages = {
   "decisionCards.backWhen": "Back {when}",
   "decisionCards.bringItBack": "Bring it back",
   "decisionCards.bringItBackWhen": "Bring it back {when}",
+  "decisionCards.buttonAndWords": "{button}. {words}",
   "decisionCards.cancel": "Cancel",
   "decisionCards.close": "Close",
   "decisionCards.comingBack": "Coming back",

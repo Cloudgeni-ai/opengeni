@@ -188,7 +188,10 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     );
     onFeedback?.("answered");
     AccessibilityInfo.announceForAccessibility(
-      t("decisionCards.youWhat", { what: decisionCardMoveWords(card, move, t) }),
+      t("decisionCards.youWhat", {
+        // As it goes out: with what was written on the card.
+        what: decisionCardMoveWords(card, store.getSnapshot().undoable?.move ?? move, t),
+      }),
     );
     return true;
   };

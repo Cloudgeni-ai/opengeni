@@ -6,6 +6,7 @@ import {
   OpenGeniApiError,
   type AnswerDecisionCardRequest,
   type DecisionCard,
+  type DecisionCardAnswer,
   type DecisionCardConflict,
   type DecisionCardPicture,
   type OpenGeniClient,
@@ -72,6 +73,7 @@ export type DecisionCardNotice = { key: number; card: DecisionCard } & (
       /** Someone else, or the person on another device, answered first. */
       kind: "answered";
       by: string;
+      answer: DecisionCardAnswer["answer"];
       said: string;
     }
   /** The agent changed the card before the answer arrived; it waits again. */
@@ -553,8 +555,14 @@ export class DecisionStackStore {
    * `card` is the version the person had in front of them. When the agent has
    * changed it since, nothing is sent: what they wrote stays on the card, they
    * are told, and this returns false.
+   *
+   * What they had written on the card goes along with a button, so nobody says
+   * yes to something with a condition that the agent never gets.
    */
-  move = (card: DecisionCard, move: DecisionCardMove): boolean => {
+  move = (card: DecisionCard, given: DecisionCardMove): boolean => {
+    const written = this.draft(card.id).trim();
+    const move =
+      given.kind === "answer" && !given.text && written ? { ...given, text: written } : given;
     const known = this.loaded?.cards.find((each) => each.id === card.id);
     if (known && known.revision !== card.revision) {
       if (move.kind === "answer" && move.text) this.setDraft(card.id, move.text);
@@ -575,8 +583,7 @@ export class DecisionStackStore {
     };
     this.keep((moves) => [...moves.filter((each) => each.cardId !== card.id), unsent]);
     this.latestId = unsent.id;
-    // Words that aren't in it stay on the card, also when it is put away or a
-    // button answered it.
+    // Put away, the card keeps them.
     if (move.kind === "answer" && move.text) this.setDraft(card.id, "");
     if (this.currentId === card.id) this.currentId = next?.id ?? null;
     this.notice = null;
@@ -781,7 +788,13 @@ export class DecisionStackStore {
       this.notice = { ...base, kind: "changed" };
     } else if (!now || now.state === "withdrawn") this.notice = { ...base, kind: "withdrawn" };
     else if (now.state !== "away" && last && last.by.subjectId !== this.options.subjectId) {
-      this.notice = { ...base, kind: "answered", by: last.by.label, said: last.said };
+      this.notice = {
+        ...base,
+        kind: "answered",
+        by: last.by.label,
+        answer: last.answer,
+        said: last.said,
+      };
     } else return;
     this.noticeKey += 1;
   }
@@ -795,7 +808,13 @@ export class DecisionStackStore {
     const base = { key: ++this.noticeKey, card };
     const last = card.answers.at(-1);
     if (conflict?.reason === "answered" && last) {
-      this.notice = { ...base, kind: "answered", by: last.by.label, said: last.said };
+      this.notice = {
+        ...base,
+        kind: "answered",
+        by: last.by.label,
+        answer: last.answer,
+        said: last.said,
+      };
     } else if (conflict?.reason === "changed") this.notice = { ...base, kind: "changed" };
     // Gone, or its chat is: nothing waits for an answer any more.
     else if (conflict?.reason === "withdrawn" || error.status === 404) {
@@ -884,9 +903,26 @@ export function decisionCardMoveWords(
   if (move.kind === "away") {
     return t("decisionCards.bringItBackWhen", { when: decisionCardWhen(new Date(move.until), t) });
   }
-  if (move.text) return move.text;
-  if (move.answer === "no") return card.noLabel ?? t("decisionCards.no");
-  return decisionCardYes(card, move.choiceId ?? null, t).label;
+  if (move.answer === "words") return move.text ?? "";
+  const button =
+    move.answer === "no"
+      ? (card.noLabel ?? t("decisionCards.no"))
+      : decisionCardYes(card, move.choiceId ?? null, t).label;
+  return buttonAndWords(button, move.text ?? "", t);
+}
+
+/** "Merge. Only after the backup is done": the button, then what they added. */
+function buttonAndWords(button: string, words: string, t: OpenGeniText): string {
+  if (!words) return button;
+  if (/[.!?…]$/.test(button)) return `${button} ${words}`;
+  return t("decisionCards.buttonAndWords", { button, words });
+}
+
+/** An answer the server has, as one sentence. It keeps the words a paragraph below the button. */
+function saidWords(given: Pick<DecisionCardAnswer, "answer" | "said">, t: OpenGeniText): string {
+  const end = given.said.indexOf("\n\n");
+  if (end < 0 || given.answer === "words" || given.answer === "seen") return given.said;
+  return buttonAndWords(given.said.slice(0, end), given.said.slice(end + 2), t);
 }
 
 /** Which way a card leaves: yes right, no left, words up, and put away down. */
@@ -976,7 +1012,7 @@ export function decisionCardEarlierWords(
 ): string | null {
   const earlier = decisionCardEarlierAnswer(card);
   if (!earlier) return null;
-  const { said } = earlier;
+  const said = saidWords(earlier, t);
   if (earlier.agentSessionId) return t("decisionCards.answeredForYou", { said });
   return earlier.by.subjectId === subjectId
     ? t("decisionCards.youSaid", { said })
@@ -995,10 +1031,11 @@ export function decisionCardLastWords(
   if (move) return t("decisionCards.youWhat", { what: decisionCardMoveWords(card, move, t) });
   const last = card.answers.at(-1);
   if (!last) return "";
-  if (last.agentSessionId) return t("decisionCards.answeredForYou", { said: last.said });
+  const said = saidWords(last, t);
+  if (last.agentSessionId) return t("decisionCards.answeredForYou", { said });
   return last.by.subjectId === subjectId
-    ? t("decisionCards.youWhat", { what: last.said })
-    : t("decisionCards.personWhat", { name: last.by.label, what: last.said });
+    ? t("decisionCards.youWhat", { what: said })
+    : t("decisionCards.personWhat", { name: last.by.label, what: said });
 }
 
 /** What still has to go out once there is a connection; null when all of it did. */
@@ -1014,7 +1051,10 @@ export function decisionCardsUnsentWords(
 export function decisionCardNoticeWords(notice: DecisionCardNotice, t: OpenGeniText): string {
   switch (notice.kind) {
     case "answered":
-      return t("decisionCards.noticeAnswered", { name: notice.by, said: notice.said });
+      return t("decisionCards.noticeAnswered", {
+        name: notice.by,
+        said: saidWords(notice, t),
+      });
     case "changed":
       return t("decisionCards.noticeChanged");
     case "withdrawn":

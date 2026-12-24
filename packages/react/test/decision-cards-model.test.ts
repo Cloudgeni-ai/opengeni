@@ -3,6 +3,7 @@ import {
   OpenGeniApiError,
   type AnswerDecisionCardRequest,
   type DecisionCard,
+  type DecisionCardAnswer,
   type UpdateDecisionCardRequest,
 } from "@opengeni/sdk";
 import {
@@ -535,23 +536,51 @@ describe("words that haven't been sent", () => {
     await store.bringBack(store.getSnapshot().away[0]!);
     expect(store.getSnapshot().current?.id).toBe("a");
     expect(store.draft("a")).toBe(words);
-    // Answered with a button, which sends no words, and undone.
-    for (const answer of ["yes", "no"] as const) {
-      store.move(store.getSnapshot().current!, { kind: "answer", answer });
+    // An app that opens now has them.
+    store.stop();
+    const next = await open(api, storage);
+    expect(next.draft("a")).toBe(words);
+    next.setDraft("a", "");
+    expect(draftsIn(storage)).toEqual({});
+  });
+
+  test("a button takes them along, says so, and Undo puts them back", async () => {
+    const storage = memory();
+    const api = server([card("a"), card("b")]);
+    const store = await open(api, storage);
+    const words = "Only after the backup";
+    store.setDraft("a", ` ${words}\n`);
+    for (const [answer, says] of [
+      ["yes", `Yes. ${words}`],
+      ["no", `No. ${words}`],
+    ] as const) {
+      const asked = store.getSnapshot().current!;
+      store.move(asked, { kind: "answer", answer });
+      const { undoable } = store.getSnapshot();
+      expect(decisionCardMoveWords(asked, undoable!.move, t)).toBe(says);
+      expect(store.draft("a")).toBe("");
       expect(store.undo()?.id).toBe("a");
       expect(store.draft("a")).toBe(words);
     }
     store.move(store.getSnapshot().current!, yes);
+    // Words on another card are that card's.
+    store.setDraft("b", "Ask Kari");
     await pass(5_000);
     expect(api.answers).toHaveLength(1);
-    expect(api.answers[0]).not.toHaveProperty("text");
-    // The agent comes back with the card, and an app that opens now has them.
-    api.set("a", { state: "waiting", revision: 2 });
-    store.stop();
-    const next = await open(api, storage);
-    expect(next.draft("a")).toBe(words);
-    next.move(next.getSnapshot().current!, { kind: "answer", answer: "words", text: words });
-    expect(draftsIn(storage)).toEqual({});
+    expect(api.answers[0]).toMatchObject({ answer: "yes", text: words });
+    expect(draftsIn(storage)).toEqual({ b: "Ask Kari" });
+  });
+
+  test("a button on a card the agent changed sends nothing and leaves them there", async () => {
+    const api = server([card("a")]);
+    const store = await open(api, memory());
+    const asked = store.getSnapshot().current!;
+    store.setDraft("a", "Only after the backup");
+    api.set("a", { revision: 2 });
+    await store.refresh();
+    expect(store.move(asked, yes)).toBe(false);
+    expect(store.draft("a")).toBe("Only after the backup");
+    expect(api.answers).toEqual([]);
   });
 
   test("they stay on a card somebody else answered while the agent has it", async () => {
@@ -574,10 +603,11 @@ describe("words that haven't been sent", () => {
   test("signing out counts a card once that has an unsent answer and words", async () => {
     const api = server([card("a"), card("b")]);
     const store = await open(api, memory());
-    store.setDraft("a", "And tell Kari");
     api.failures.push(new Error("offline"));
     store.move(store.getSnapshot().current!, yes);
     await pass(5_000);
+    // What they said was still being written down when they pressed the button.
+    store.setDraft("a", "And tell Kari");
     expect(store.getSnapshot().unsent.get("a")?.delayed).toBe(true);
     expect(store.draft("a")).toBe("And tell Kari");
     expect(store.unsentCount()).toBe(1);
@@ -920,6 +950,15 @@ describe("what a card says about itself", () => {
     const done = card("a", { state: "done", answers: [answer()] });
     expect(decisionCardLastWords(done, stack, "user:me", t)).toBe("You: Not yet");
     expect(decisionCardLastWords(done, stack, "user:kai", t)).toBe("Ada: Not yet");
+    // A button and what they wrote are one sentence, and their own paragraphs stay as they are.
+    const says = (given: Partial<DecisionCardAnswer>) => {
+      const answers = [{ ...done.answers[0]!, ...given }];
+      return decisionCardLastWords({ ...done, answers }, stack, "user:me", t);
+    };
+    const said = "Merge\n\nOnly after the backup";
+    expect(says({ answer: "yes", said })).toBe("You: Merge. Only after the backup");
+    expect(says({ answer: "yes", said: "Ship it!\n\nToday" })).toBe("You: Ship it! Today");
+    expect(says({ answer: "words", said })).toBe(`You: ${said}`);
     expect(decisionCardLastWords({ ...done, state: "withdrawn" }, stack, "user:me", t)).toBe(
       "Taken away by the agent",
     );

@@ -761,6 +761,9 @@ describe("the stack of decision cards on a phone", () => {
     };
     await begin();
     await tap("Merge");
+    expect(text()).toContain("You: Merge. Not before Mon");
+    // VoiceOver says what goes out, too.
+    expect(announced).toEqual(["You: Merge. Not before Mon"]);
     await tap("Undo");
     expect(topCard().textContent).toContain(MERGE);
     // The card shows them before it is opened, so nobody writes them again.
@@ -784,6 +787,11 @@ describe("the stack of decision cards on a phone", () => {
     expect(field()).toBe("Not before Mon");
     await flush(6_000);
     expect(fixture.answers).toEqual([]);
+    // Left on the card, they go with the button.
+    await tap("Close");
+    await tap("Merge");
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes", text: "Not before Mon" }]);
   });
 
   test("an answer given without a connection is kept and sent once it is back", async () => {

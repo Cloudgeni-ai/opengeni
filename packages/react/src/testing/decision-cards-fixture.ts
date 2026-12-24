@@ -390,10 +390,11 @@ export function createDecisionCardsFixture(options: {
       }
       answers.push(request);
       const choice = card.choices.find((each) => each.id === request.choiceId);
-      const said =
-        request.text ??
-        choice?.label ??
-        (request.answer === "no" ? (card.noLabel ?? "No") : card.yesLabel);
+      const button =
+        choice?.label ?? (request.answer === "no" ? (card.noLabel ?? "No") : card.yesLabel);
+      const alone = request.answer === "words" || request.answer === "seen";
+      // As the server writes it: the button, then what they added.
+      const said = [alone ? null : button, request.text].filter(Boolean).join("\n\n");
       const settled = set(card.id, {
         state: "with_agent",
         answers: [
