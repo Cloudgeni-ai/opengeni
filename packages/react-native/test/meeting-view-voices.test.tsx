@@ -25,15 +25,20 @@ class AnimatedValue {
   }
 }
 
-// Photos from the camera are not what these tests are about.
+// The camera and the upload are not what these tests are about: this stands in
+// for the photos the phone still holds.
+let phonePhotos: { imageId: string; recordingId: string }[] = [];
+const removedPhotos: string[] = [];
 mock.module(new URL("../src/meetings/meeting-photos.ts", import.meta.url).pathname, () => ({
   meetingPhotoQueue: () => ({
-    photos: () => [],
+    photos: () => phonePhotos,
     subscribe: () => () => undefined,
     add: async () => {
       throw new Error("no camera in tests");
     },
     send: async () => true,
+    retry: () => undefined,
+    remove: (imageId: string) => void removedPhotos.push(imageId),
   }),
   meetingPhotoSender: () => null,
   forgetMeetingPhotos: () => undefined,
@@ -122,8 +127,13 @@ mock.module(new URL("../src/timeline/image-viewer.tsx", import.meta.url).pathnam
   NativeImageViewer: () => null,
 }));
 // Recording on the phone is not what these tests are about.
+const recorderPlatform = {
+  supported: false,
+  systemAudioSupported: false,
+  createStore: () => ({ listRecordings: async () => [] }),
+};
 mock.module(new URL("../src/recordings/index.ts", import.meta.url).pathname, () => ({
-  useNativeRecorderPlatform: () => ({}),
+  useNativeRecorderPlatform: () => recorderPlatform,
 }));
 // The screen needs a few timeline pieces, not the whole session timeline.
 const timeline = {
@@ -138,6 +148,8 @@ mock.module(new URL("../src/timeline/index.ts", import.meta.url).pathname, () =>
 registerDom();
 
 const { useMeetingView } = await import("../src/meetings/meeting-view");
+const { MeetingRecorderProvider } = await import("../src/meetings/recorder");
+const { MeetingImageRow } = await import("../src/meetings/meeting-view-images");
 const { createMeetingsFixture, FAILED_RECORDING_ID } =
   await import("../../react/src/testing/meetings-fixture");
 
@@ -367,6 +379,85 @@ describe("meeting screen with no speech", () => {
   });
 });
 
+/** The meeting's Delete, as the host's own menu runs it. */
+function DeleteFromMenu(props: {
+  fixture: ReturnType<typeof createMeetingsFixture>;
+  recordings: object;
+}) {
+  const view = useMeetingView({
+    recordings: props.recordings,
+    workspaceId: props.fixture.workspaceId,
+    recordingId: props.fixture.readyId,
+    viewer: { subjectId: props.fixture.viewerSubjectId, name: "Ingrid Solberg" },
+  });
+  return view.recording ? (
+    <button type="button" onClick={() => view.runAction("delete")}>
+      Delete
+    </button>
+  ) : null;
+}
+
+describe("deleting a meeting", () => {
+  async function deleteMeeting(photos: (readyId: string) => typeof phonePhotos) {
+    alerts.length = 0;
+    removedPhotos.length = 0;
+    const fixture = createMeetingsFixture();
+    phonePhotos = photos(fixture.readyId);
+    const deleted: string[] = [];
+    const recordings = {
+      ...fixture.client,
+      deleteRecording: async (_workspaceId: string, id: string) => void deleted.push(id),
+    };
+    const view = await renderComponent(
+      // The recorder only holds the photos here, so its own client stays unused.
+      <MeetingRecorderProvider
+        client={{ requestJson: () => new Promise(() => {}) }}
+        workspaceId={fixture.workspaceId}
+      >
+        <DeleteFromMenu fixture={fixture} recordings={recordings} />
+      </MeetingRecorderProvider>,
+    );
+    const button = () => view.container.querySelector("button");
+    try {
+      await waitFor(() => button() !== null);
+      await act(async () => button()!.click());
+      const question = alerts.at(-1)!;
+      // Nothing is deleted before the person confirms.
+      expect(deleted).toEqual([]);
+      expect(removedPhotos).toEqual([]);
+      await act(async () => question.buttons!.at(-1)!.onPress!());
+      await waitFor(() => deleted.length > 0);
+      await settle(20);
+      expect(deleted).toEqual([fixture.readyId]);
+      return question.message;
+    } finally {
+      phonePhotos = [];
+      await view.unmount();
+    }
+  }
+
+  test("says so when photos this phone still holds go with it", async () => {
+    const message = await deleteMeeting((readyId) => [
+      { imageId: "photo-1", recordingId: readyId },
+      { imageId: "photo-2", recordingId: "another-meeting" },
+    ]);
+    expect(message).toBe(
+      "The audio, transcript, speaker names and photos that haven't been uploaded are deleted. This can't be undone.",
+    );
+    expect(removedPhotos).toEqual(["photo-1"]);
+  });
+
+  test("doesn't mention photos when the phone holds none of its photos", async () => {
+    const message = await deleteMeeting(() => [
+      { imageId: "photo-2", recordingId: "another-meeting" },
+    ]);
+    expect(message).toBe(
+      "The audio, transcript and speaker names are deleted. This can't be undone.",
+    );
+    expect(removedPhotos).toEqual([]);
+  });
+});
+
 /** The meeting's menu actions, by title. */
 function Actions(props: {
   fixture: ReturnType<typeof createMeetingsFixture>;
@@ -433,5 +524,79 @@ describe("meeting screen actions", () => {
     const actions = await actionsOf(FAILED_RECORDING_ID, recordings);
     expect(actions).toContain("Delete meeting");
     expect(actions.some((title) => title?.startsWith("Transcribe"))).toBe(false);
+  });
+});
+
+describe("a photo taken on this phone", () => {
+  async function renderPhoto(failed: boolean) {
+    alerts.length = 0;
+    const asked: string[] = [];
+    const view = await renderComponent(
+      <MeetingImageRow
+        entry={{
+          kind: "photo",
+          positionMilliseconds: 60_000,
+          photo: {
+            imageId: "photo-1",
+            workspaceId: "ws",
+            recordingId: "rec",
+            positionMilliseconds: 60_000,
+            capturedAt: "2026-12-08T09:01:00Z",
+            mimeType: "image/jpeg",
+            width: 4032,
+            height: 3024,
+            uri: "file:///photo-1.jpg",
+            failed,
+          },
+        }}
+        label="Photo at 1:00"
+        onOpen={null}
+        onRetry={(imageId) => void asked.push(`retry ${imageId}`)}
+        onRemove={(imageId) => void asked.push(`remove ${imageId}`)}
+      />,
+    );
+    const tap = async (name: string) =>
+      await act(async () =>
+        [...view.container.querySelectorAll("button")]
+          .find((element) => element.textContent === name)!
+          .click(),
+      );
+    return { view, asked, tap, text: () => view.container.textContent ?? "" };
+  }
+
+  test("on its way it says so and offers nothing to do", async () => {
+    const { view, text } = await renderPhoto(false);
+    expect(text()).toContain("Uploading…");
+    expect(text()).not.toContain("Retry");
+    expect(text()).not.toContain("Remove");
+    await view.unmount();
+  });
+
+  test("a screen reader hears that it failed, and which photo each button is for", async () => {
+    const { view } = await renderPhoto(true);
+    const labels = [...view.container.querySelectorAll("[aria-label]")].map((element) =>
+      element.getAttribute("aria-label"),
+    );
+    expect(labels).toContain("Photo at 1:00. Upload failed");
+    expect(labels).toContain("Retry: Photo at 1:00");
+    expect(labels).toContain("Remove: Photo at 1:00");
+    await view.unmount();
+  });
+
+  test("a failed one can be sent again, or removed after asking", async () => {
+    const { view, asked, tap, text } = await renderPhoto(true);
+    expect(text()).toContain("Upload failed");
+    expect(text()).not.toContain("Uploading");
+    await tap("Retry");
+    expect(asked).toEqual(["retry photo-1"]);
+    await tap("Remove");
+    // Nothing is deleted before the person confirms.
+    expect(asked).toHaveLength(1);
+    const question = alerts.at(-1)!;
+    expect(question.title).toBe("Remove this photo?");
+    expect(question.buttons!.map((button) => button.style)).toEqual(["cancel", "destructive"]);
+    question.buttons![1]!.onPress!();
+    expect(asked).toEqual(["retry photo-1", "remove photo-1"]);
+    await view.unmount();
   });
 });

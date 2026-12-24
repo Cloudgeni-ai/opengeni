@@ -3,6 +3,10 @@ import * as primitives from "../primitives";
 import { defineSchema } from "../define-schema";
 import { defineSkillContractSchema } from "../installed-skills/session-skills";
 import type { McpElicitationApprovalRequest } from "../mcp-elicitation";
+import {
+  DECISION_CARD_BECAUSE_MAX_CHARS,
+  DecisionCardPriority,
+} from "../notifications/decision-cards";
 import { GeneratePasswordSpec } from "../secret-generator";
 import { SkillReviewReference, skillReviewHumanInput } from "../skills";
 import { SECRET_SAVE_TO, VaultFieldName, VaultName } from "../vaults";
@@ -110,6 +114,8 @@ export type HumanInputQuestionFeatures = {
   secrets: boolean;
   /** The `skillReview` reference (Skill management reviews). */
   skillReview: boolean;
+  /** The request's `priority`, where the chat's agent posts decision cards. */
+  decisionCards?: boolean;
 };
 
 function refineHumanInputQuestion(
@@ -300,6 +306,17 @@ export const RequestHumanInputToolInput = /* @__PURE__ */ defineSkillContractSch
       .max(30 * 24 * 60 * 60)
       .nullable()
       .optional(),
+    /** Where it stands in the person's stack of decision cards, when that is on. */
+    priority: z
+      .object({
+        level: DecisionCardPriority,
+        because: z.string().trim().min(1).max(DECISION_CARD_BECAUSE_MAX_CHARS),
+      })
+      .nullable()
+      .optional()
+      .describe(
+        "Omit for 3, work stands still. 5: something is being lost or is broken right now. 4: after today it costs money, a deadline or a promise. 1 or 2: it can wait. because is for them to read.",
+      ),
   }),
 );
 

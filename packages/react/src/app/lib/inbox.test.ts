@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { ListInboxResponse } from "@opengeni/sdk";
+import type { DecisionStackSnapshot } from "../../decision-cards-model";
 
+import type { DecisionCardsGate } from "./decision-cards-gate";
 import {
   hasInbox,
+  inboxBesideCards,
   inboxRailBadge,
   inboxItemSessionId,
   inboxLinkAppPath,
@@ -113,6 +116,47 @@ describe("InboxStore", () => {
     expect(inboxRailBadge(response)).toEqual({ count: 2, updates: 2 });
     // A blocking billing notice the person can act on joins the number.
     expect(inboxRailBadge(response, () => true)).toEqual({ count: 3, updates: 1 });
+  });
+
+  test("a question that is a card in the stack counts once", () => {
+    const response = {
+      items: [
+        { id: "ask", kind: "question", sourceKey: "q", unread: true, snoozedUntil: null },
+        { id: "paused", kind: "goal_paused", sourceKey: "g", unread: true, snoozedUntil: null },
+      ],
+      needsYouCount: 2,
+      unreadCount: 2,
+    } as unknown as ListInboxResponse;
+    const stack = {
+      enabled: true,
+      needsYou: 1,
+      requestIds: new Set(["ask"]),
+    } as unknown as DecisionStackSnapshot;
+    expect(inboxRailBadge(response, undefined, stack).count).toBe(2);
+    expect(inboxBesideCards(response, stack).items.map((item) => item.id)).toEqual(["paused"]);
+    // With cards off, the list is as it always was.
+    expect(inboxBesideCards(response, { ...stack, enabled: false })).toBe(response);
+  });
+
+  test("a new question shows as a card first: the inbox waits for the stack read with it", async () => {
+    let release!: () => void;
+    let reads = 0;
+    const cards = {
+      enabled: true,
+      read: () =>
+        reads++ ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve(),
+    } as unknown as DecisionCardsGate;
+    const response = { items: [], needsYouCount: 0, unreadCount: 0 } as ListInboxResponse;
+    const store = new InboxStore({ listInbox: async () => ({ ...response }) }, cards);
+    await store.refresh();
+    const before = store.snapshot.data;
+    expect(before).not.toBeNull();
+    store.invalidate();
+    await Bun.sleep(25);
+    expect(store.snapshot.data).toBe(before);
+    release();
+    await Bun.sleep(25);
+    expect(store.snapshot.data).not.toBe(before);
   });
 
   test("an item marked read here stays read when a read lands before the server has it", async () => {

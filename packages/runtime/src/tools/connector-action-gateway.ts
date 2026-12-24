@@ -1,12 +1,15 @@
 import { AttemptToolApprovalRequiredError, type AttemptToolDefinition } from "@opengeni/codemode";
 import type { Settings } from "@opengeni/config";
 import {
+  EDITABLE_EMAIL_TOOLS,
   type McpAccountRouteLabel,
   mcpAccountRouteReviewLabel,
+  type ToolReviewEditedFields,
   toolPolicyActionName,
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
 import type { ToolGatewayCallLifecycle } from "@opengeni/tool-gateway";
+import { approvedEmailArguments } from "../gmail-rest-mcp/approved-email";
 import { gmailRestResultOutcome } from "../gmail-rest-mcp/errors";
 import { isOfficialGmailMcpConfig } from "../gmail-rest-mcp/tools";
 import {
@@ -285,7 +288,20 @@ function connectorActionGatewayLifecycle(input: {
         throw new AttemptToolApprovalRequiredError();
       }
       let requestId: string | null = null;
+      const approvedVersion = (edits: ToolReviewEditedFields) =>
+        approvedEmailArguments(connectorCall.toolName, call.arguments, edits);
+      const readApprovedEdits = Object.hasOwn(EDITABLE_EMAIL_TOOLS, connectorCall.toolName)
+        ? input.connectorActionPolicy.approvedEdits
+        : undefined;
       return {
+        ...(readApprovedEdits
+          ? {
+              approvedArguments: async () => {
+                const edits = await readApprovedEdits(connectorCall);
+                return edits ? approvedVersion(edits) : undefined;
+              },
+            }
+          : {}),
         begin: async () => {
           const admission = await input.connectorActionPolicy!.begin(connectorCall);
           if (!admission.allowed) {
@@ -297,9 +313,12 @@ function connectorActionGatewayLifecycle(input: {
             );
           }
           requestId = admission.managed ? admission.requestId : null;
+          if (admission.managed && admission.approvedEdits) {
+            return { approvedArguments: approvedVersion(admission.approvedEdits) };
+          }
         },
         complete: async (settlement) => {
-          if (settlement.outcome === "failed") {
+          if (settlement.outcome === "failed" && !settlement.notStarted) {
             const { error } = settlement;
             const outcome = connectorActionOutcome(error);
             if (outcome === "uncertain" && !input.saysOnlyReads && mcpCallMayHaveRun(error)) {
@@ -335,7 +354,10 @@ function connectorActionGatewayLifecycle(input: {
             }
           };
           if (settlement.outcome === "failed") {
-            await save(connectorActionOutcome(settlement.error));
+            const outcome = settlement.notStarted
+              ? "not_executed"
+              : connectorActionOutcome(settlement.error);
+            await save(outcome);
             return;
           }
           // A provider-declared error is not evidence that no side effect occurred.

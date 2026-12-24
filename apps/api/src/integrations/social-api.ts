@@ -6,6 +6,7 @@ import { OAUTH_MAX_RESPONSE_BYTES, pinnedFetch, readResponseJsonBounded } from "
 import {
   freshSocialAccessToken,
   markNeedsReauth,
+  socialConnectionChangedMessage,
   SOCIAL_TIMEOUT_MS,
   SOCIAL_USER_AGENT,
   type SocialAccess,
@@ -335,8 +336,10 @@ async function socialApiRequest(
     await response.body?.cancel().catch(() => undefined);
     // A 401 after freshSocialAccessToken means the access token the provider
     // just vouched for is no longer honored — the grant itself is gone.
-    // A reconnect or disconnect that finished meanwhile stays as it is.
-    await markNeedsReauth(deps, ref, access.credentialEncrypted);
+    // A reconnect, renewal or disconnect that finished meanwhile stays as it is.
+    if (!(await markNeedsReauth(deps, ref, access.credentialEncrypted))) {
+      throw new Error(socialConnectionChangedMessage(ref.connectionId));
+    }
     deps.observability?.warn("social connection marked needs_reauth after provider 401", {
       "opengeni.social.provider": bundle.provider,
       "opengeni.social.connection_id": ref.connectionId,

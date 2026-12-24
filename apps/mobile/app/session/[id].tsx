@@ -54,6 +54,7 @@ import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-na
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
 import { useAiConsentGatedSession } from "@/ai-consent";
+import { ChatDecisionCardLinks } from "@/chat-decision-cards";
 import { useChatSession } from "@/chat-session";
 import { BrandMark } from "@/brand-mark";
 import { useAgentCall } from "@/call";
@@ -172,16 +173,18 @@ export default function SessionScreen() {
   }
   return (
     <AppThemeProvider>
-      <LiveSession
-        key={`${account?.id ?? "signed-out"}:${workspaceId}:${id}`}
-        client={client}
-        models={models}
-        baseUrl={account?.baseUrl ?? null}
-        sessionId={id}
-        subjectId={account?.subjectId ?? null}
-        workspaceId={workspaceId}
-        focusSequence={focusSequence}
-      />
+      <ChatDecisionCardLinks>
+        <LiveSession
+          key={`${account?.id ?? "signed-out"}:${workspaceId}:${id}`}
+          client={client}
+          models={models}
+          baseUrl={account?.baseUrl ?? null}
+          sessionId={id}
+          subjectId={account?.subjectId ?? null}
+          workspaceId={workspaceId}
+          focusSequence={focusSequence}
+        />
+      </ChatDecisionCardLinks>
     </AppThemeProvider>
   );
 }

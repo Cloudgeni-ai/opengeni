@@ -5,13 +5,47 @@
 import { toolReviewAction, toolReviewFields, type ToolActionReview } from "@opengeni/sdk";
 import { decodeReviewArguments } from "@opengeni/contracts/tool-review-presentation";
 import { dequal } from "dequal";
+import type { ApprovalAccessNeeded } from "./approval-access";
 import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolDisplayName } from "./timeline/tool-display-name";
 import { builtInToolStep } from "./timeline/tool-steps";
 import { toolActionTitle, wordedToolActionReview } from "./tool-action-wording";
 
+export { accessAlreadyAllowed, type ApprovalAccessNeeded } from "./approval-access";
 export { accessNeededWording } from "./auth-needed-presentation";
+export {
+  editedToolReview,
+  settleToolReviewDraft,
+  showToolReviewProblem,
+  toolReviewDraftEdits,
+  toolReviewEmailHeader,
+  toolReviewEmailLabel,
+  toolReviewPartsText,
+  toolReviewProblemField,
+  toolReviewProblemText,
+  useToolReviewEdit,
+  type ToolReviewDraft,
+  type ToolReviewEdit,
+  type ToolReviewEmailField,
+} from "./tool-review-edit-model";
+export {
+  useToolReviewPartsState,
+  type ToolReviewParts,
+  type ToolReviewPartsAction,
+  type ToolReviewPartsOptions,
+  type ToolReviewPartsState,
+} from "./tool-review-parts-model";
+export { settleEditConflict } from "./tool-review-conflict";
+export {
+  approvedInstead,
+  dismissUnsentToolReview,
+  unsentToolReviewCopyText,
+  unsentToolReviewText,
+  useUnsentToolReviews,
+  type ToolReviewUnsent,
+  type ToolReviewUnsentOutcome,
+} from "./tool-review-unsent-model";
 
 /** The tool a settings-through-chat action calls; its card asks a plain question. */
 export const APP_ACTION_TOOL_NAME = "admin_action_call";
@@ -121,6 +155,10 @@ export function reviewFacts(review: ToolActionReview) {
     ),
   };
 }
+
+/** Fits on its label's line, as a sender or a subject does and a message doesn't. */
+export const fitsBesideLabel = (field: { label: string; preview: string }): boolean =>
+  field.label.length <= 14 && field.preview.length <= 120 && !field.preview.includes("\n");
 
 /** What one read of an approval's review settled to, as its card shows it. */
 export type ApprovalReviewOutcome =
@@ -490,9 +528,6 @@ export function splitRecipients(text: string): string[] {
   return people;
 }
 
-/** Access an action's account lacks, which approving asks its provider for first. */
-export type ApprovalAccessNeeded = NonNullable<ToolActionReview["accessNeeded"]>;
-
 /**
  * The access an action's account still lacks, read before a surface without
  * the provider's consent step (the inbox) approves it: approving such an
@@ -520,19 +555,6 @@ export async function approvalAccessMissing(
     if ((error as { status?: unknown } | null)?.status === 404) return null;
     throw error;
   }
-}
-
-/**
- * Whether access a review asked for was since allowed on the same account. A
- * review is read once, so after the first consent the other waiting actions
- * on that account no longer ask the provider again.
- */
-export function accessAlreadyAllowed(
-  access: ApprovalAccessNeeded,
-  allowed: Readonly<Record<string, readonly string[]>>,
-): boolean {
-  const scopes = allowed[access.connectionId];
-  return scopes !== undefined && access.scopes.every((scope) => scopes.includes(scope));
 }
 
 /**

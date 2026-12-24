@@ -13,9 +13,16 @@ export type DecisionCardPriority = 1 | 2 | 3 | 4 | 5;
 /**
  * `waiting` needs the person, `away` returns at `awayUntil`, `with_agent` is
  * answered and being worked on, `done` is answered and the agent's turn on it
- * has ended, `withdrawn` was taken back by the agent.
+ * has ended, `withdrawn` was taken back by the agent. `assumed`: nobody
+ * answered, so the agent went on with `assumed`; it can still be answered.
  */
-export type DecisionCardState = "waiting" | "away" | "with_agent" | "done" | "withdrawn";
+export type DecisionCardState =
+  | "waiting"
+  | "away"
+  | "with_agent"
+  | "done"
+  | "withdrawn"
+  | "assumed";
 export type DecisionCardAnswerKind = "yes" | "no" | "choice" | "words" | "seen";
 
 /** A picture on a card: a file of the workspace, and what it shows. */
@@ -40,6 +47,24 @@ export type DecisionCardAnswer = {
   /** The words the agent got. */
   said: string;
   createdAt: string;
+  /** When the person took back an answer an agent had given for them. Older servers leave it out. */
+  takenBackAt?: string | null | undefined;
+};
+
+/**
+ * What else than an agent's card can stand in the stack: a question the agent's
+ * turn waits on, a tool call that waits for approval, an account the agent waits
+ * to be connected, or a goal paused until the person acts.
+ */
+export type DecisionCardRequestKind = "question" | "approval" | "access" | "goal_paused";
+
+/** The record behind such a card. It is read and answered through its chat, as before. */
+export type DecisionCardRequest = {
+  kind: DecisionCardRequestKind;
+  /** The question's or approval's id, or the connection card's key. */
+  sourceKey: string;
+  /** Which of the call's questions this is, when an MCP server asks. */
+  round: number | null;
 };
 
 export type DecisionCard = {
@@ -54,8 +79,16 @@ export type DecisionCard = {
   title: string;
   /** What the person must know to decide (short Markdown). */
   body: string;
-  /** What happens, and when, if nobody answers. Every decision has one. */
+  /** What happens, and when, if nobody answers. A decision has this or `assume`. */
   ifYouWait: string | null;
+  /**
+   * What the agent goes on with if nobody answers: at `at`, or when it needs to.
+   * A server from before assumptions leaves it out.
+   */
+  assume?:
+    | { pick: string; choiceId?: string | undefined; at?: string | undefined }
+    | null
+    | undefined;
   /** What the agent would pick, and what it costs. */
   suggestion: { pick: string; downside?: string | undefined } | null;
   facts: Array<{ label: string; value: string }>;
@@ -84,6 +117,21 @@ export type DecisionCard = {
   awayUntil: string | null;
   /** Whether the agent's turn on the latest answer failed. */
   failed: boolean;
+  /**
+   * What the agent went on with when nobody had answered. Kept when the person
+   * answers afterwards: their answer then corrects it.
+   */
+  assumed?:
+    | { pick: string; choiceId: string | null; at: string; early: boolean }
+    | null
+    | undefined;
+  /** Why the agent took it back, when it said so. */
+  withdrawnBecause?: string | null | undefined;
+  /**
+   * Set when this is a request from a chat instead of an agent's card. Only sent
+   * to a client that asks for them, and never answered with `answerDecisionCard`.
+   */
+  request?: DecisionCardRequest | null | undefined;
   /** Every answer so far, oldest first. */
   answers: DecisionCardAnswer[];
   /** The chat event that posted or last updated it. */

@@ -84,13 +84,15 @@ type RecorderError = NonNullable<MeetingRecorder["error"]>;
 /**
  * What went wrong and what to do, in the browser's terms. With
  * `showServerText` false the error's own message, which can name a
- * transcription provider, is never quoted.
+ * transcription provider, is never quoted. `kept` when a recording that ended
+ * by itself has audio from before that.
  */
 export function recorderErrorText(
   error: RecorderError,
   systemAudioKind: MeetingRecorder["systemAudioKind"] = "display",
   msg: OpenGeniText = defaultText,
   showServerText = true,
+  kept = false,
 ): { title: string; body: string } {
   if (systemAudioKind === "desktop" && error.code === "system_audio_unavailable") {
     return desktopSystemAudioErrorText(error.reason, msg);
@@ -134,7 +136,12 @@ export function recorderErrorText(
     default:
       return {
         title: msg("meetings.recorderPanel.recordingStopped"),
-        body: showServerText ? error.message : msg("meetings.recorderPanel.startANewRecording"),
+        body:
+          kept && error.code === "capture_failed"
+            ? msg("meetings.recorderPanel.recordedBeforeIsKept")
+            : showServerText
+              ? error.message
+              : msg("meetings.recorderPanel.startANewRecording"),
       };
   }
 }
@@ -1417,7 +1424,15 @@ function RecorderPanelContent({
           title={recorderErrorText(error, recorder?.systemAudioKind, msg).title}
           onDismiss={() => setErrorDismissed(true)}
         >
-          {recorderErrorText(error, recorder?.systemAudioKind, msg, showModels).body}
+          {
+            recorderErrorText(
+              error,
+              recorder?.systemAudioKind,
+              msg,
+              showModels,
+              Boolean(recorder?.recordingId),
+            ).body
+          }
         </Notice>
       ) : null}
       {notice ? <p className="px-1 text-sm leading-5 text-og-fg-label">{notice}</p> : null}

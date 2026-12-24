@@ -1271,7 +1271,9 @@ selected MCP provider may still require its own `tools/list`. Symbolic paths
 use the canonical registry projection and reject ambiguity before connecting.
 Cold calls use the current definition. `$resolve({ identity })` returns one
 entry and a `definitionDigest`; pass it as `expectedDefinitionDigest` to require
-that complete public definition before execution. Digests never grant access.
+that complete public definition before execution. For a tool that runs on a
+connected account the digest also covers that account, so the pin goes stale when
+a different account is connected. Digests never grant access.
 Returned executed metadata preserves structured-output unwrapping without a
 catalog load.
 
@@ -1294,7 +1296,10 @@ available. Stale-named transport errors without that proof use
 Pins are not silently advanced. An approved call uses the server's executable-effect and
 private-authority binding, not an implicit full-public-entry pin; supply
 `expectedDefinitionDigest` when that additional precondition is wanted.
-Changed executable effect or private authority requires reapproval. Operation IDs are correlation
+Changed executable effect or private authority requires reapproval.
+`$approveTarget` also fails as stale if a different account was connected after
+the tool was resolved; the next attempt resolves the tool again, so show it to the
+person again before retrying. Operation IDs are correlation
 keys, not general idempotency for unapproved calls.
 
 ```ts
@@ -2013,7 +2018,17 @@ visibility permission; it never re-runs a search. Secret/write-only fields stay
 hidden. A missing legacy snapshot may return 404; other authorization or transport
 failures must not be interpreted as permission to execute. Responses are private
 and non-cacheable. Review states distinguish waiting, execution, cancellation,
-failure and uncertain outcome. Exact stored arguments are never client-editable.
+failure and uncertain outcome. The arguments the agent wrote are never changed.
+
+In a workspace with decision cards, a person signed in to the app may change an
+email before approving it. The review's `editable` then holds the whole current
+recipients, subject and message. Send the changed fields as
+`edits: { actionDigest: review.actionDigest, fields }` with the approval, and
+exactly that version is sent: `{ text }` character for character, `{ reference }`
+for a secret reference the agent wrote and the person kept. The agent reads in
+the result what was changed. A 409 means the action changed after the review was
+read; a 422 says what can't be sent. Nothing is decided in either case. After
+the approval the review shows the person's version, with `edited: true`.
 
 ## Stateless decisions
 

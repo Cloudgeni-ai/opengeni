@@ -27,6 +27,7 @@ import {
 import { createNativeRecorder, type NativeAudioCapture } from "./native-recorder";
 import { forgetMeetingPhotos } from "../meetings/meeting-photos";
 
+export { unsentMeetingPhotos } from "../meetings/meeting-photos";
 export { readAdtsFrame, wholeAdtsFrames } from "./adts";
 export { useNativeDictation, type UseNativeDictationOptions } from "./dictation";
 export {

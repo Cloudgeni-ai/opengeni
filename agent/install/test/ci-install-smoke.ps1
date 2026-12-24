@@ -128,6 +128,129 @@ try {
   }
   Write-Host "install-smoke OK: an installed agent that cannot start is repaired"
 
+  # An upgrade whose browser helper cannot be downloaded changes nothing: the
+  # installed agent is only replaced once everything the release needs is here.
+  function Publish-Asset($dir, $name, $file) {
+    $published = Join-Path $dir $name
+    Copy-Item $file $published -Force
+    & minisign -S -W -s (Join-Path $work 'k.key') -m $published | Out-Null
+    $publishedHash = (Get-FileHash -Algorithm SHA256 $published).Hash.ToLowerInvariant()
+    "$publishedHash  $name" | Set-Content "$published.sha256"
+  }
+  # Each named file in the install directory has the content of the given one, and
+  # nothing is left staged.
+  function Assert-Installed($expected) {
+    foreach ($name in $expected.Keys) {
+      $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $env:OPENGENI_INSTALL_DIR $name)).Hash
+      if ($actual -ne (Get-FileHash -Algorithm SHA256 $expected[$name]).Hash) {
+        throw "the install directory has the wrong $name"
+      }
+    }
+    $staged = @(Get-ChildItem $env:OPENGENI_INSTALL_DIR | Where-Object { $_.Name -like '*.new*' })
+    if ($staged.Count -ne 0) { throw "the install left $($staged.Name -join ', ') behind" }
+  }
+  $upgradeSource = Join-Path $work 'upgrade-agent.rs'
+  'fn main() { println!("opengeni-agent 9.9.8"); }' | Set-Content $upgradeSource
+  $upgradeExe = Join-Path $work 'upgrade-agent.exe'
+  & rustc $upgradeSource -o $upgradeExe
+  if ($LASTEXITCODE -ne 0) { throw "could not compile upgrade-agent fixture" }
+  $helperSource = Join-Path $work 'helper.rs'
+  'fn main() { std::thread::sleep(std::time::Duration::from_secs(600)); }' | Set-Content $helperSource
+  $helperExe = Join-Path $work 'helper.exe'
+  & rustc $helperSource -o $helperExe
+  if ($LASTEXITCODE -ne 0) { throw "could not compile helper fixture" }
+
+  $helperMock = Join-Path $work 'helpers\agent\latest'
+  New-Item -ItemType Directory -Path $helperMock -Force | Out-Null
+  Publish-Asset $helperMock $asset $upgradeExe
+  $browserAsset = 'opengeni-browserd-x86_64-pc-windows-msvc.exe'
+  $computerAsset = 'opengeni-computer-native-x86_64-pc-windows-msvc.exe'
+  Publish-Asset $helperMock $browserAsset $upgradeExe
+  $env:OPENGENI_INSTALL_BASE_URL = "file://$($work -replace '\\','/')/helpers"
+  $env:OPENGENI_INSTALL_DIR = Join-Path $work 'helper-bin'
+  New-Item -ItemType Directory -Path $env:OPENGENI_INSTALL_DIR -Force | Out-Null
+  $installed = Join-Path $env:OPENGENI_INSTALL_DIR 'opengeni-agent.exe'
+  $installedHelper = Join-Path $env:OPENGENI_INSTALL_DIR 'opengeni-browserd.exe'
+  Copy-Item $built $installed
+  Copy-Item $helperExe $installedHelper
+  $installedHash = (Get-FileHash -Algorithm SHA256 $installed).Hash
+  & $powershell -NoProfile -ExecutionPolicy Bypass -File $script
+  $rc = $LASTEXITCODE
+  if ($rc -ne 3) { throw "a missing helper download was not reported (rc=$rc, expected 3)" }
+  if ((Get-FileHash -Algorithm SHA256 $installed).Hash -ne $installedHash) {
+    throw "a failed helper download left the installed agent replaced"
+  }
+  if (Test-Path (Join-Path $env:OPENGENI_INSTALL_DIR 'opengeni-agent.new.exe')) {
+    throw "a failed helper download left the new agent staged in the install directory"
+  }
+  Write-Host "install-smoke OK: a failed helper download leaves the installed agent alone (rc=3)"
+
+  # With every helper there, the upgrade goes through, also while the installed
+  # helper is running, and again while that first helper still is.
+  $runningHelper = Start-Process -FilePath $installedHelper -PassThru
+  try {
+    foreach ($helperBuild in @($upgradeExe, $built)) {
+      Publish-Asset $helperMock $browserAsset $helperBuild
+      Publish-Asset $helperMock $computerAsset $helperBuild
+      & $powershell -NoProfile -ExecutionPolicy Bypass -File $script
+      $rc = $LASTEXITCODE
+      if ($rc -ne 0) { throw "an upgrade over a running helper failed (rc=$rc)" }
+      Assert-Installed @{
+        'opengeni-agent.exe' = $upgradeExe
+        'opengeni-browserd.exe' = $helperBuild
+        'opengeni-computer-native.exe' = $helperBuild
+      }
+    }
+  } finally {
+    Stop-Process -InputObject $runningHelper -Force -ErrorAction SilentlyContinue
+  }
+  Write-Host "install-smoke OK: agent and helpers upgraded over a running helper"
+
+  # When the new agent does not start in the background, the previous agent comes
+  # back together with its helpers (exit 8).
+  $agentSource = Join-Path $work 'background-agent.rs'
+  @'
+fn main() {
+    let start_code: i32 = env!("START_CODE").parse().unwrap();
+    match std::env::args().nth(1).as_deref() {
+        Some("--version") => println!("opengeni-agent {}", env!("AGENT_VERSION")),
+        Some("status") => println!("opengeni-agent background task: running"),
+        Some("start") => std::process::exit(start_code),
+        _ => {}
+    }
+}
+'@ | Set-Content $agentSource
+  $workingExe = Join-Path $work 'working-agent.exe'
+  $failingExe = Join-Path $work 'failing-agent.exe'
+  foreach ($fixture in @(@($workingExe, '9.9.8', '0'), @($failingExe, '9.9.9', '1'))) {
+    $env:AGENT_VERSION = $fixture[1]
+    $env:START_CODE = $fixture[2]
+    & rustc $agentSource -o $fixture[0]
+    if ($LASTEXITCODE -ne 0) { throw "could not compile background-agent fixture" }
+  }
+  Publish-Asset $helperMock $asset $failingExe
+  Publish-Asset $helperMock $browserAsset $upgradeExe
+  Publish-Asset $helperMock $computerAsset $upgradeExe
+  $env:OPENGENI_INSTALL_DIR = Join-Path $work 'restore-bin'
+  New-Item -ItemType Directory -Path $env:OPENGENI_INSTALL_DIR -Force | Out-Null
+  Copy-Item $workingExe (Join-Path $env:OPENGENI_INSTALL_DIR 'opengeni-agent.exe')
+  Copy-Item $built (Join-Path $env:OPENGENI_INSTALL_DIR 'opengeni-browserd.exe')
+  Copy-Item $built (Join-Path $env:OPENGENI_INSTALL_DIR 'opengeni-computer-native.exe')
+  Remove-Item Env:OPENGENI_NO_SERVICE
+  $env:OPENGENI_WORKSPACE_ID = 'smoke'
+  & $powershell -NoProfile -ExecutionPolicy Bypass -File $script
+  $rc = $LASTEXITCODE
+  Remove-Item Env:OPENGENI_WORKSPACE_ID
+  $env:OPENGENI_NO_SERVICE = '1'
+  if ($rc -ne 8) { throw "an agent that does not start in the background was not reported (rc=$rc, expected 8)" }
+  Assert-Installed @{
+    'opengeni-agent.exe' = $workingExe
+    'opengeni-browserd.exe' = $built
+    'opengeni-computer-native.exe' = $built
+  }
+  $env:OPENGENI_INSTALL_BASE_URL = "file://$($work -replace '\\','/')/mock"
+  Write-Host "install-smoke OK: the previous agent and its helpers come back together (rc=8)"
+
   # A tampered artifact MUST be rejected (exit 5).
   Add-Content (Join-Path $mock $asset) 'TAMPER'
   $hash2 = (Get-FileHash -Algorithm SHA256 (Join-Path $mock $asset)).Hash.ToLowerInvariant()

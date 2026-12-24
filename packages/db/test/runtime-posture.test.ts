@@ -1957,16 +1957,16 @@ describe("runtime database posture evaluator", () => {
         ).length;
       const contracts = hasCurrentMainActivityLedger
         ? ([
-            [FORCE_RLS_TABLES, 341],
+            [FORCE_RLS_TABLES, 342],
             [NON_RLS_RUNTIME_TABLES, 19],
-            [RUNTIME_FULL_DML_TABLES, 180],
+            [RUNTIME_FULL_DML_TABLES, 181],
             [RUNTIME_READ_ONLY_TABLES, 26],
             [readUpdateTables, 1],
             [RUNTIME_READ_UPDATE_DELETE_TABLES, 0],
             [RUNTIME_READ_INSERT_TABLES, 48],
             [RUNTIME_READ_INSERT_UPDATE_TABLES, 33],
             [PROTECTED_NO_DIRECT_DML_TABLES, 72],
-            [RUNTIME_DML_TABLES, 288],
+            [RUNTIME_DML_TABLES, 289],
           ] as const)
         : ([
             [FORCE_RLS_TABLES, 223],
@@ -2369,7 +2369,7 @@ describe("runtime database posture evaluator", () => {
 
       expect(Object.keys(RUNTIME_TABLE_PRIVILEGES).sort()).toEqual([...RUNTIME_DML_TABLES]);
       const tableCount =
-        (hasCurrentMainActivityLedger ? 343 : 218) +
+        (hasCurrentMainActivityLedger ? 344 : 218) +
         9 +
         12 +
         2 +
@@ -4526,6 +4526,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "sandbox_session_envelopes",
     "retired_session_sandbox_groups",
     "audit_events",
+    "decision_cards",
     "decision_card_alerts",
     "session_events",
     "session_attempt_model_context_snapshots",
@@ -4567,6 +4568,15 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "browser_session_associations",
     "interaction_operations",
     "auth_runs",
+    "billing_auto_top_up_settings",
+    "billing_auto_top_up_operations",
+    "billing_credit_notifications",
+    "plan_credit_periods",
+    "credit_debit_allocations",
+    "credit_ledger_entries",
+    "credit_ledger_account_totals",
+    // The plan routines' check looks for all of its tables once one is here.
+    "organization_plans",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4693,6 +4703,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_due_event_trigger_tasks_v1(integer)",
       "list_due_event_trigger_tasks_v2(integer)",
       "sync_decision_card_pushes_v1(uuid)",
+      "list_due_decision_cards_v1(integer)",
       "prune_event_intake_v1(integer, integer, integer)",
       "list_stalled_recording_work_v1(integer)",
       "list_due_mcp_event_subscriptions_v1(integer)",
@@ -4757,6 +4768,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
       "signup_rule_facts_v1(uuid, boolean)",
       "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
       "unused_agent_browsers_v1(bigint, integer, uuid)",
@@ -4781,11 +4793,13 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_due_event_trigger_tasks_v2(integer)",
       "sync_decision_card_pushes_v1(uuid)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
       "signup_rule_facts_v1(uuid, boolean)",
       "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
       "unused_agent_browsers_v1(bigint, integer, uuid)",
       "list_verifying_rig_changes_v1(uuid, integer)",
       "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
+      "list_due_decision_cards_v1(integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -4890,6 +4904,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
+      "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
       "sync_decision_card_pushes_v1(uuid)",
     ]) {
       const posture = eventPosture(false);

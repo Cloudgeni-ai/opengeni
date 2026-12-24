@@ -216,6 +216,7 @@ export {
   isAutomationRunBatch,
   MACHINE_INPUT_META,
   machineInputBatchLabel,
+  machineInputMemberLabel,
   machineInputSummaryIsUseful,
   readableMachineInputSource,
 } from "./components/machine-input-display";
@@ -245,5 +246,6 @@ export {
   type AllowanceLabels,
 } from "./usage/allowance-copy";
 export { DEFAULT_SESSION_USAGE_LIMIT_LABELS } from "./usage/session-usage-limit";
+export { DecisionCardLinkProvider, useOpenDecisionCard } from "./timeline/decision-card-link";
 export { learningRefusalBody, learningRefusalTitle } from "./timeline/learning-refusal-copy";
 export { refusedUpdateText } from "./timeline/refused-update-copy";

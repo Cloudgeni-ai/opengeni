@@ -1,5 +1,6 @@
 import type { SessionAutomationWaitSummary, SessionAvatar } from "@opengeni/contracts";
 import type { SessionActivity } from "@opengeni/contracts/session-activity";
+import type { SessionListCounts } from "@opengeni/contracts/session-list-counts";
 import type { SessionUsageLimit } from "@opengeni/contracts/session-usage-limits";
 import type {
   AgentConfigRequest,
@@ -494,6 +495,8 @@ export type SiteConversationGroup = {
 
 export type SessionListResponse<S extends ChatSession = Session> = {
   totals?: SessionListTotals;
+  /** Instead of `totals`, when the request asked for `counts` and the server knows them. */
+  counts?: SessionListCounts;
   needsYouOnly?: true;
   /** Receipt for the read-only (archived idle session) filter. */
   contentArchivedOnly?: true;

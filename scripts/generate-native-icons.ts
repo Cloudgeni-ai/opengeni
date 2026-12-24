@@ -52,6 +52,7 @@ const ICONS: Record<string, string> = {
   layers: "LayersIcon",
   menu: "MenuIcon",
   "message-circle-question": "MessageCircleQuestionIcon",
+  "message-circle-x": "MessageCircleXIcon",
   "message-square": "MessageSquareIcon",
   "message-square-text": "MessageSquareTextIcon",
   "messages-square": "MessagesSquareIcon",

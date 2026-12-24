@@ -1304,8 +1304,7 @@ replicas in the load balancer while Postgres answers. Watch the API pool for tha
 saturation instead: `opengeni_database_pool_transaction_admission_seconds{pool="api"}`
 is how long an API transaction waited for a runtime connection, and
 `opengeni_database_pool_transactions_waiting{pool="api"}` is how many are
-waiting now. `/metrics` reads the automation counts through the same pool, so
-once that read has to queue too, the scrape itself times out.
+waiting now. `/metrics` never waits for that pool, so both stay readable.
 
 A readiness connection can also stop answering without closing, when a firewall
 drops its flow or a proxy freezes. The API and the workers replace it: the
@@ -1330,8 +1329,7 @@ One answer is enough, so a pod comes back if some runtime connections still work
 or the pool has room to open a new one. Requests that reach a silent connection
 hang. If the working connections can't carry the load, requests queue while the
 pod stays ready: `opengeni_database_pool_transactions_waiting{pool="api"}`
-climbs, then the pod's `/metrics` scrapes time out. Restart a pod that stays
-ready like that.
+keeps climbing. Restart a pod that stays ready like that.
 
 After the machine reboots, every service starts at once, and the API and
 workers listen only once Postgres, NATS and Temporal answer. The chart gives

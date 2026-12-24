@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   generatePassword,
   isValidTotpInput,
   secretNameKey,
+  VAULT_DEFAULT_PRIMARY_FIELD,
   VAULT_LIMITS,
   type VaultFieldInput,
   type VaultFieldKind,
@@ -208,6 +210,85 @@ function refuse(
   throw new VaultError(code, message, { vaultId: vault.id, operation, ...details });
 }
 
+/**
+ * Refuses the parts of an item only an Opengeni vault stores, before anything
+ * is written: an expiry date, and a primary field when the item certainly keeps
+ * another one. Values the item already has pass, so sending them back works.
+ */
+export function refuseHostedOnlyChanges(
+  vault: VaultRow,
+  change: Pick<ProviderItemChange, "type" | "fields"> & {
+    expiresAt?: string | null | undefined;
+    primaryFieldName?: string | undefined;
+  },
+  existing: {
+    type: VaultItemType;
+    expiresAt: string | null;
+    fields: readonly VaultFieldRow[];
+    primaryFieldId: string | null;
+  } | null,
+): void {
+  if (
+    change.expiresAt &&
+    (!existing?.expiresAt || Date.parse(change.expiresAt) !== Date.parse(existing.expiresAt))
+  ) {
+    throw new VaultError(
+      "vault_operation_unsupported",
+      `${vault.name} is a connected password manager, which has no place for an expiry date. Nothing was saved: leave the date out, or save the secret in an Opengeni vault instead.`,
+      { operation: "expiresAt", vaultId: vault.id },
+    );
+  }
+  if (change.primaryFieldName === undefined) return;
+  const name = settledPrimaryName(change, existing);
+  if (name !== null && secretNameKey(name) !== secretNameKey(change.primaryFieldName)) {
+    throw new VaultError(
+      "vault_operation_unsupported",
+      `${vault.name} is a connected password manager, so the item's primary field can't be chosen: it is ${name}. Nothing was saved: leave the primary field out, and name the field in the reference instead.`,
+      { operation: "primaryFieldName", vaultId: vault.id },
+    );
+  }
+}
+
+/**
+ * The name of the item's primary field when this save certainly leaves or makes
+ * it that, and null when the provider's own listing decides.
+ */
+function settledPrimaryName(
+  change: Pick<ProviderItemChange, "type" | "fields">,
+  existing: {
+    type: VaultItemType;
+    fields: readonly VaultFieldRow[];
+    primaryFieldId: string | null;
+  } | null,
+): string | null {
+  const type = change.type ?? existing?.type ?? "login";
+  if (existing && type !== existing.type) return null;
+  const usual = VAULT_DEFAULT_PRIMARY_FIELD[type];
+  const isUsual = (name: string) => usual !== null && secretNameKey(name) === secretNameKey(usual);
+  const changes = matchFieldChanges(change.fields ?? [], existing?.fields ?? []);
+  const primary = existing?.fields.find(({ id }) => id === existing.primaryFieldId);
+  const added = changes.find(
+    ({ input, current }) =>
+      !current && !input.remove && input.kind !== "totp" && isUsual(input.name),
+  );
+  if (added) {
+    // A primary field called `password (2)` can stay ahead of a new `password`.
+    const numbered = primary && secretNameKey(primary.name).startsWith(secretNameKey(usual ?? ""));
+    return numbered ? null : added.input.name;
+  }
+  if (!primary) return null;
+  const reshaping = changes.filter(
+    ({ input, current }) =>
+      !current ||
+      input.remove ||
+      secretNameKey(input.name) !== secretNameKey(current.name) ||
+      (input.kind !== undefined && input.kind !== current.kind),
+  );
+  if (reshaping.some(({ current }) => current?.id === primary.id)) return null;
+  const stays = reshaping.length === 0 || (isUsual(primary.name) && primary.kind !== "totp");
+  return stays ? primary.name : null;
+}
+
 /** Refuses a provider operation Opengeni never performs, with the reason. */
 export function refuseProviderOperation(
   vault: VaultRow,
@@ -239,7 +320,7 @@ function planFieldWrites(
 ): PlannedField[] {
   const matches = matchFieldChanges(fields, existing);
   const removed = new Set(matches.map(({ input, current }) => (input.remove ? current?.id : null)));
-  return matches.map(({ input, current: matched }) => {
+  const planned = matches.map(({ input, current: matched }): PlannedField => {
     const named = existing.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
     const byId = !creating && input.fieldId !== undefined;
     const current = byId && matched?.id !== input.fieldId ? undefined : matched;
@@ -276,7 +357,9 @@ function planFieldWrites(
       ...(current?.providerFieldRef ? { externalFieldId: current.providerFieldRef } : {}),
       // A removal names the field as the mirror does, whatever the caller sent.
       name: input.remove && current ? current.name : input.name,
-      ...(byId && !named ? { renamed: true as const } : {}),
+      ...(byId && current && !input.remove && input.name.trim() !== current.name
+        ? { renamed: true as const }
+        : {}),
       kind,
     };
     if (input.restoreVersion !== undefined) {
@@ -348,6 +431,30 @@ function planFieldWrites(
       }
     }
     return { input, base, kind, current };
+  });
+  return lastChanges(planned);
+}
+
+/**
+ * One change per existing field: the last one, as an Opengeni vault keeps it.
+ * A kind given by an earlier change of the field still holds.
+ */
+function lastChanges(planned: readonly PlannedField[]): PlannedField[] {
+  return planned.flatMap((change, index) => {
+    const id = change.current?.id;
+    if (id === undefined) return [change];
+    if (planned.slice(index + 1).some((later) => later.current?.id === id)) return [];
+    if (change.input.remove || change.input.kind !== undefined || change.kind === "file") {
+      return [change];
+    }
+    const kind = planned
+      .slice(0, index)
+      .filter(
+        ({ current, input }) =>
+          current?.id === id && !input.remove && input.kind !== undefined && input.kind !== "file",
+      )
+      .at(-1)?.input.kind;
+    return [kind === undefined ? change : { ...change, kind, base: { ...change.base, kind } }];
   });
 }
 
@@ -586,6 +693,11 @@ export async function writeProviderVaultItemOutcome(
   const fields = await providerFieldValues(planned, deps.resolveReference, input.generated ?? []);
   const name = change.name ?? existing?.name ?? "";
   const category = change.category !== undefined ? change.category : (existing?.category ?? null);
+  const websites = change.websites ?? existing?.websites ?? [];
+  const unchanged = existing && {
+    ...(name === existing.name ? { name: true as const } : {}),
+    ...(isDeepStrictEqual(websites, existing.websites) ? { websites: true as const } : {}),
+  };
   let written;
   try {
     written = await provider.writeItem(mutationContext(deps, vault), vault.providerVaultRef ?? "", {
@@ -593,7 +705,8 @@ export async function writeProviderVaultItemOutcome(
       name,
       type,
       ...(category ? { category } : {}),
-      websites: change.websites ?? existing?.websites ?? [],
+      websites,
+      ...(unchanged ? { unchanged } : {}),
       fields,
     });
   } catch (error) {

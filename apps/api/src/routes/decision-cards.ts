@@ -16,27 +16,35 @@ import {
   decisionCardConflict,
   decisionCardLabels,
   presentDecisionCard,
+  presentStackRequest,
   requireAccessContext,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
+  takeBackDecisionCardAnswer,
   requireAccessGrant,
   requireAccessGrantAuthorization,
   requireSessionAuthorization,
   requireSessionAuthorizations,
 } from "@opengeni/core";
 import {
+  compareInStack,
   DecisionCardAnswerIdError,
   DecisionCardConflictError,
   DecisionCardNotFoundError,
   getDecisionCard,
   getDecisionCardKeeper,
+  getStackRequest,
   listDecisionCardPlaces,
+  listStackRequests,
   listWorkspacesWithDecisionCards,
   type PlacedDecisionCardRow,
   readDecisionStack,
   readPlacedDecisionCards,
+  requestsInStack,
   setDecisionCardKeeper,
+  type StackRequestRow,
   updateDecisionCardPlace,
+  updateStackRequest,
 } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -46,11 +54,11 @@ import { personAccounts, readableWorkspaces, requirePerson } from "./person-scop
 import { commandConflictResponse, sessionAuthorizationHttpError } from "./sessions/http-responses";
 
 /** Only the cards whose chat the person may open, asking a host that decides that too. */
-async function openableCards(
+async function openableCards<Card extends { workspaceId: string; sessionId: string }>(
   deps: ApiRouteDeps,
   readable: ReadonlyMap<string, AccessGrant>,
-  cards: readonly PlacedDecisionCardRow[],
-): Promise<PlacedDecisionCardRow[]> {
+  cards: readonly Card[],
+): Promise<Card[]> {
   const openable = new Set<string>();
   for (const [workspaceId, grant] of readable) {
     const sessionIds = [
@@ -72,26 +80,57 @@ async function openableCards(
 }
 
 /**
- * The card's chat must be open to the person, asking a host that decides that
- * too, before anything of the card is changed or shown. Otherwise the card is
- * not found.
+ * The chat must be open to the person, asking a host that decides that too,
+ * before anything of its card is changed or shown. Otherwise the card is not
+ * found.
  */
+async function requireOpenChat(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  sessionId: string,
+  /** What the person does in the chat, besides reading it. */
+  operation?: "session.append",
+): Promise<void> {
+  for (const each of ["session.read" as const, ...(operation ? [operation] : [])]) {
+    await requireSessionAuthorization(deps, grant, { sessionId, operation: each, surface: "http" });
+  }
+}
+
 async function requireOpenCard(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   card: { workspaceId: string; cardId: string; subjectId: string },
-  /** What the person does in the chat, besides reading it. */
   operation?: "session.append",
 ): Promise<void> {
   const found = await getDecisionCard(deps.db, card);
   if (!found) throw new DecisionCardNotFoundError();
-  for (const each of ["session.read" as const, ...(operation ? [operation] : [])]) {
-    await requireSessionAuthorization(deps, grant, {
-      sessionId: found.sessionId,
-      operation: each,
-      surface: "http",
-    });
-  }
+  await requireOpenChat(deps, grant, found.sessionId, operation);
+}
+
+/** Cards and requests in the one order of the stack. */
+function oneStack(
+  cards: readonly DecisionCard[],
+  requests: readonly StackRequestRow[],
+  now: number,
+): DecisionCard[] {
+  const waits = ({ state }: DecisionCard) => state === "waiting" || state === "away";
+  const asked = requestsInStack(
+    requests,
+    cards.flatMap((card) => (waits(card) && card.kind === "decision" ? [card.sessionId] : [])),
+  );
+  const waiting = [...cards.filter(waits), ...asked.map((each) => presentStackRequest(each, now))];
+  return [
+    ...waiting.sort((a, b) =>
+      compareInStack({ ...a, decideBy: dueAt(a) }, { ...b, decideBy: dueAt(b) }),
+    ),
+    ...cards.filter((card) => !waits(card)),
+  ];
+}
+
+/** Whichever comes first: the deadline, or when the agent goes on without them. */
+function dueAt({ decideBy, assume }: DecisionCard): string | null {
+  if (!assume?.at) return decideBy;
+  return decideBy && Date.parse(decideBy) <= Date.parse(assume.at) ? decideBy : assume.at;
 }
 
 async function presentOne(deps: ApiRouteDeps, card: PlacedDecisionCardRow): Promise<DecisionCard> {
@@ -118,6 +157,8 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
   app.get("/v1/decision-cards", async (c) => {
     const context = await requireAccessContext(c, deps);
     const subjectId = requirePerson(context, "decision cards");
+    // An older client would answer a request as if it were a card, so it asks for them.
+    const withRequests = c.req.query("requests") === "true";
     const accounts = await personAccounts(deps, context);
     const readable = await readableWorkspaces(
       c,
@@ -133,7 +174,13 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
       return c.json(ListDecisionCardsResponse.parse({ enabled: false, cards: [] }));
     }
     const cards: PlacedDecisionCardRow[] = [];
+    const requests: StackRequestRow[] = [];
     for (const accountId of accounts) {
+      if (withRequests) {
+        requests.push(
+          ...(await listStackRequests(deps.db, { accountId, subjectId }, new Set(readable.keys()))),
+        );
+      }
       const places = await listDecisionCardPlaces(deps.db, { accountId, subjectId });
       cards.push(
         ...(await readPlacedDecisionCards(
@@ -146,10 +193,13 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
     const shown = await openableCards(deps, readable, cards);
     const labels = await decisionCardLabels(deps.db, shown);
     const now = Date.now();
+    const presented = shown.map((card) => presentDecisionCard(card, labels, now));
     return c.json(
       ListDecisionCardsResponse.parse({
         enabled: true,
-        cards: shown.map((card) => presentDecisionCard(card, labels, now)),
+        cards: withRequests
+          ? oneStack(presented, await openableCards(deps, readable, requests), now)
+          : presented,
       }),
     );
   });
@@ -188,6 +238,38 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
     }
   });
 
+  app.post(
+    "/v1/workspaces/:workspaceId/decision-cards/:cardId/answers/:answerId/take-back",
+    async (c) => {
+      await requireAiProcessingConsent(c, deps);
+      const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
+      const workspaceId = c.req.param("workspaceId");
+      const cardId = c.req.param("cardId");
+      const authorization = await requireAccessGrantAuthorization(
+        c,
+        deps,
+        workspaceId,
+        "sessions:control",
+      );
+      try {
+        await requireOpenCard(
+          deps,
+          authorization.grant,
+          { workspaceId, cardId, subjectId },
+          "session.append",
+        );
+        const card = await takeBackDecisionCardAnswer(deps, authorization, {
+          workspaceId,
+          cardId,
+          answerId: c.req.param("answerId"),
+        });
+        return c.json(await presentOne(deps, card));
+      } catch (error) {
+        return await cardErrorResponse(c, deps, error, { workspaceId, subjectId });
+      }
+    },
+  );
+
   app.patch("/v1/workspaces/:workspaceId/decision-cards/:cardId", async (c) => {
     const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
     const workspaceId = c.req.param("workspaceId");
@@ -204,8 +286,17 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
       throw new HTTPException(422, { message: "Choose a time in the future" });
     }
     try {
-      await requireOpenCard(deps, grant, { workspaceId, cardId, subjectId });
       const person = { accountId: grant.accountId, subjectId };
+      const request = await getStackRequest(deps.db, { ...person, workspaceId, id: cardId });
+      if (request) {
+        await requireOpenChat(deps, grant, request.sessionId);
+        const priority = change.priority ?? (await priorityOfPlace(deps, person, change.place));
+        await updateStackRequest(deps.db, person, request, { awayUntil, priority });
+        const changed = await getStackRequest(deps.db, { ...person, workspaceId, id: cardId });
+        if (!changed) throw new DecisionCardNotFoundError();
+        return c.json(presentStackRequest(changed));
+      }
+      await requireOpenCard(deps, grant, { workspaceId, cardId, subjectId });
       await updateDecisionCardPlace(deps.db, {
         ...person,
         workspaceId,

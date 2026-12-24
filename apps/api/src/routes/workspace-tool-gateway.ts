@@ -9,6 +9,7 @@ import {
   type Session,
   SiteSessionPathError,
   ToolGatewayApprovalRequest,
+  ToolGatewayApprovalReviewRequest,
   ToolGatewayCallRequest,
   ToolGatewayInvokeRequest,
   ToolGatewayManifestRequest,
@@ -81,6 +82,7 @@ import {
   resetWorkspaceSiteToolAllowances,
   resolveWorkspaceToolManifest,
   resolveWorkspaceToolTarget,
+  reviewWorkspaceToolApproval,
 } from "../workspace-tool-target";
 import type { TargetAuthorityFence } from "../workspace-tool-target-fence";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
@@ -111,6 +113,7 @@ export function registerWorkspaceToolGatewayRoutes(app: Hono, routeDeps: ApiRout
   for (const operation of [
     "resolve",
     "invoke",
+    "approval-review",
     "target-approvals",
     "manifest",
     "readiness",
@@ -148,7 +151,9 @@ export function registerWorkspaceToolGatewayRoutes(app: Hono, routeDeps: ApiRout
                 ? ToolGatewaySiteReadinessRequest
                 : operation === "site-setup"
                   ? ToolGatewaySiteSetupRequest
-                  : ToolGatewayTargetApprovalRequest;
+                  : operation === "approval-review"
+                    ? ToolGatewayApprovalReviewRequest
+                    : ToolGatewayTargetApprovalRequest;
       parseRequestBody(schema, body, { status: 400, message: "Invalid targeted tool request" });
       c.header("cache-control", "no-store");
       const started = performance.now();
@@ -190,12 +195,19 @@ export function registerWorkspaceToolGatewayRoutes(app: Hono, routeDeps: ApiRout
                         ToolGatewaySiteSetupRequest.parse(body),
                         options,
                       )
-                    : await approveWorkspaceToolTarget(
-                        routeDeps,
-                        authorization,
-                        ToolGatewayTargetApprovalRequest.parse(body),
-                        options,
-                      );
+                    : operation === "approval-review"
+                      ? await reviewWorkspaceToolApproval(
+                          routeDeps,
+                          authorization,
+                          ToolGatewayApprovalReviewRequest.parse(body),
+                          options,
+                        )
+                      : await approveWorkspaceToolTarget(
+                          routeDeps,
+                          authorization,
+                          ToolGatewayTargetApprovalRequest.parse(body),
+                          options,
+                        );
         c.header(
           "server-timing",
           `gw-target;dur=${(performance.now() - started).toFixed(1)};desc="${operation}"` +
