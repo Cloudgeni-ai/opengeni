@@ -1,0 +1,12 @@
+apps/api/src/routes/connections.ts
+apps/web/vite.config.ts
+packages/config/src/settings/env-values.ts
+packages/config/src/settings/startup-retry.ts
+packages/db/src/mcp-auto-connect.ts
+packages/db/src/mcp-oauth.ts
+packages/db/src/organization-instruction-policies.ts
+packages/react/test/session-entry.test.ts
+packages/runtime/src/git/gh-named-repository.ts
+packages/runtime/src/mcp-network.ts
+packages/sdk/src/chat/opengeni.ts
+packages/tool-gateway/src/known-entries.ts

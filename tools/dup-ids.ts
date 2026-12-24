@@ -1,0 +1,5 @@
+// dup-ids.ts <dg.json>: groups functions by body without the name; id = hash of that body
+import { createHash } from "crypto";
+export const bodyId = (text: string, name: string) => createHash("sha256").update(text.replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "").replace(new RegExp(`(?<![\\w$.])${name.replaceAll("$", "\\$")}(?![\\w$])`, "g"), "F").replace(/\s+/g, "").replace(/,([)}\]])/g, "$1")).digest("hex").slice(0, 6);
+if (import.meta.main) { const l = await Bun.file(process.argv[2]!).json(); const m = new Map<string, any>(); for (const g of l) { const id = bodyId(g.text, g.name); const e = m.get(id) ?? { id, names: new Set(), files: new Set(), free: g.free, text: g.text }; e.names.add(g.name); g.files.forEach((f: string) => e.files.add(f)); m.set(id, e); }
+  const pk = (fs: Iterable<string>) => [...new Set([...fs].map((f) => f.split("/")[0] === "scripts" ? "scripts" : f.split("/")[1]))].join(" "); for (const e of [...m.values()].sort((a, b) => b.files.size - a.files.size)) console.log(e.id, [...e.names].join("/"), e.files.size, pk(e.files)); }

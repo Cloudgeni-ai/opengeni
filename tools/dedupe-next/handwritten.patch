@@ -1,0 +1,263 @@
+From c29d746b1069b172190207a94c9cb00185605e26 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?J=C3=B8rgen=20Sandhaug?=
+ <55702375+jorgensandhaug@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 04:55:56 +0000
+Subject: [PATCH] Describe the shared helpers and pin their stored and hashed
+ forms
+
+---
+
+diff --git a/apps/api/test/digests.test.ts b/apps/api/test/digests.test.ts
+new file mode 100644
+index 0000000000..1111111111
+--- /dev/null
++++ b/apps/api/test/digests.test.ts
+@@ -0,0 +1,13 @@
++import { expect, test } from "bun:test";
++
++import { hexDigest, jsonBytes, jsonDigest } from "../src/digests";
++
++// Stored rows and idempotency keys hold these values, so they must never change.
++test("digests stay as they are", () => {
++  const value = { b: [3, { z: null, é: "ø", a: undefined }], a: "x", B: 1, "10": true };
++  expect(jsonDigest(value)).toBe(
++    "f6f233a7fead42ad855ec55f1c09d7003b1ea7db38d20ed2a2afbc495824c1fe",
++  );
++  expect(jsonDigest(value)).toBe(hexDigest(new TextEncoder().encode(JSON.stringify(value))));
++  expect(jsonBytes("é")).toBe(4);
++});
+diff --git a/packages/contracts/src/values.ts b/packages/contracts/src/values.ts
+index e6d613e2c..fe0e0adf5 100644
+--- a/packages/contracts/src/values.ts
++++ b/packages/contracts/src/values.ts
+@@ -142,13 +142,12 @@ export function startOfUtcMonth(): Date {
+   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+ }
+ 
++/** Whether the value is a string that `isUuid` accepts. */
+ export function isUuidString(value: unknown): value is string {
+-  return (
+-    typeof value === "string" &&
+-    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
+-  );
++  return typeof value === "string" && isUuid(value);
+ }
+ 
++/** Whether the error says that its operation was aborted. */
+ export function isAbortError(error: unknown): boolean {
+   return error instanceof Error && error.name === "AbortError";
+ }
+@@ -160,6 +159,7 @@ export function uniqueStringList(value: unknown): string[] {
+     : [];
+ }
+ 
++/** Whether PostgreSQL can store the text: no NUL and no lone surrogate. */
+ export function isStorableText(value: string): boolean {
+   if (value.includes("\0")) return false;
+   for (let index = 0; index < value.length; index += 1) {
+@@ -190,6 +190,7 @@ export function stableJson(value: unknown): string {
+   return JSON.stringify(sortJson(value));
+ }
+ 
++/** The value with the keys of every object in it sorted by locale order. */
+ export function sortJson(value: unknown): unknown {
+   if (Array.isArray(value)) {
+     return value.map(sortJson);
+@@ -237,6 +238,7 @@ export function isObject(value: unknown): value is Record<string, unknown> {
+   return typeof value === "object" && value !== null;
+ }
+ 
++/** Like `sortJson`, without the keys whose value is undefined. */
+ export function canonicalJsonValue(value: unknown): unknown {
+   if (Array.isArray(value)) return value.map(canonicalJsonValue);
+   if (!value || typeof value !== "object") return value;
+@@ -248,12 +250,14 @@ export function canonicalJsonValue(value: unknown): unknown {
+   );
+ }
+ 
++/** An object literal or one without a prototype; no array and no class instance. */
+ export function isPlainRecord(value: unknown): value is Record<string, unknown> {
+   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+   const prototype = Object.getPrototypeOf(value);
+   return prototype === Object.prototype || prototype === null;
+ }
+ 
++/** The URL without its fragment and trailing slashes, or the trimmed text when it isn't a URL. */
+ export function canonicalResourceUrl(value: string): string {
+   try {
+     const url = new URL(value);
+@@ -265,23 +269,28 @@ export function canonicalResourceUrl(value: string): string {
+   }
+ }
+ 
++/** The number with the noun that fits it: `1 file`, `2 files`. */
+ export function counted(n: number, one: string, many: string): string {
+   return `${n} ${n === 1 ? one : many}`;
+ }
+ 
++/** The error's numeric `status`, or null. */
+ export function errorStatus(error: unknown): number | null {
+   const status = (error as { status?: unknown } | null)?.status;
+   return typeof status === "number" ? status : null;
+ }
+ 
++/** The text as a regular expression that matches exactly it. */
+ export function escapeRegExp(value: string): string {
+   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+ }
+ 
++/** The bytes in lowercase hexadecimal. */
+ export function bytesToHexText(bytes: Uint8Array): string {
+   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+ }
+ 
++/** The URL's host without `www.`, or the text when it isn't a URL. */
+ export function urlHostLabel(url: string): string {
+   try {
+     return new URL(url).hostname.replace(/^www\./, "");
+@@ -295,14 +304,17 @@ export function isPrefixedDigest(value: unknown): value is string {
+   return typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value);
+ }
+ 
++/** Whether the UTF-16 code unit is the first half of a surrogate pair. */
+ export function isHighSurrogate(code: number): boolean {
+   return code >= 0xd800 && code <= 0xdbff;
+ }
+ 
++/** Whether the UTF-16 code unit is the second half of a surrogate pair. */
+ export function isLowSurrogate(codeUnit: number): boolean {
+   return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
+ }
+ 
++/** Whether the error says that nobody knows if its request took effect. */
+ export function isOutcomeUnknownError(error: unknown): boolean {
+   return (
+     typeof error === "object" &&
+@@ -311,10 +323,12 @@ export function isOutcomeUnknownError(error: unknown): boolean {
+   );
+ }
+ 
++/** Whether the byte continues a character in UTF-8. */
+ export function isUtf8ContinuationByte(value: number): boolean {
+   return (value & 0xc0) === 0x80;
+ }
+ 
++/** The names as English text: `a, b and c`. */
+ export function joinNames(names: readonly string[]): string {
+   if (names.length <= 1) return names[0] ?? "";
+   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+@@ -325,14 +339,17 @@ export function mediaTypeEssence(contentType: string): string {
+   return (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
+ }
+ 
++/** Whether the value is a safe integer of zero or more. */
+ export function isNonNegativeInteger(value: unknown): value is number {
+   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+ }
+ 
++/** The text with a full stop when it has no closing punctuation. */
+ export function asSentence(text: string): string {
+   return /[.!?]$/u.test(text) ? text : `${text}.`;
+ }
+ 
++/** Seven characters that tell texts apart in names; not a cryptographic hash. */
+ export function shortTextHash(value: string): string {
+   let hash = 0x811c9dc5;
+   for (let index = 0; index < value.length; index += 1) {
+@@ -359,10 +376,12 @@ export function trimmedStringOrNull(value: unknown): string | null {
+   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+ }
+ 
++/** The form of a key that decides whether two keys are the same, with a hyphen for white space. */
+ export function normalizeStableKey(value: string): string {
+   return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, "-").replace(/-+/g, "-");
+ }
+ 
++/** The promise's result, or an error when it takes longer than `timeoutMs`. */
+ export async function withReadinessTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   try {
+diff --git a/packages/contracts/test/values.test.ts b/packages/contracts/test/values.test.ts
+index 1a77dcd56..54dadf11c 100644
+--- a/packages/contracts/test/values.test.ts
++++ b/packages/contracts/test/values.test.ts
+@@ -1,6 +1,19 @@
+ import { describe, expect, test } from "bun:test";
+ 
+-import { errorMessage, isRecord, sha256Hex } from "../src/values";
++import {
++  canonicalJsonValue,
++  canonicalResourceUrl,
++  clip,
++  compareCodeUnits,
++  errorMessage,
++  isRecord,
++  nameKey,
++  normalizeStableKey,
++  sha256Hex,
++  shellQuote,
++  shortTextHash,
++  stableJson,
++} from "../src/values";
+ 
+ describe("shared value helpers", () => {
+   test("isRecord accepts plain objects only", () => {
+@@ -24,4 +37,36 @@ describe("shared value helpers", () => {
+     expect(await sha256Hex(shared)).toBe(abc);
+     expect(await sha256Hex("é")).toBe(await sha256Hex(new Uint8Array([0xc3, 0xa9])));
+   });
++
++  // Rows, digests and idempotency keys hold these forms, so they must never change.
++  test("stored and hashed forms stay as they are", () => {
++    const value = { b: [3, { z: null, é: "ø", a: undefined }], a: "x", B: 1, "10": true };
++    const json = '{"10":true,"a":"x","b":[3,{"é":"ø","z":null}],"B":1}';
++    expect(stableJson(value)).toBe(json);
++    expect(JSON.stringify(canonicalJsonValue(value))).toBe(json);
++    expect(shortTextHash("https://example.com/mcp Ærlig 🙂")).toBe("0xp3z4n");
++    expect(["  Main  Office ", "Ærlig ØL", "a__b--c"].map(normalizeStableKey)).toEqual([
++      "main-office",
++      "ærlig-øl",
++      "a__b-c",
++    ]);
++    expect(["  GitHub  Token ", "ÆRLIG", "e\u0301"].map(nameKey)).toEqual([
++      "github  token",
++      "ærlig",
++      "\u00e9",
++    ]);
++    expect(canonicalResourceUrl("https://Example.com:443/mcp//?a=1#part")).toBe(
++      "https://example.com/mcp?a=1",
++    );
++    expect(["b", "é", "a", "B"].sort(compareCodeUnits)).toEqual(["B", "a", "b", "é"]);
++  });
++
++  test("shellQuote keeps quotes and replacement patterns as text", () => {
++    expect(shellQuote("it's $& $1")).toBe("'it'\\''s $& $1'");
++  });
++
++  test("clip counts its ellipsis", () => {
++    expect(clip("abcd", 4)).toBe("abcd");
++    expect(clip("abcde", 4)).toBe("abc…");
++  });
+ });
+diff --git a/packages/db/test/digests.test.ts b/packages/db/test/digests.test.ts
+new file mode 100644
+index 0000000000..1111111111
+--- /dev/null
++++ b/packages/db/test/digests.test.ts
+@@ -0,0 +1,13 @@
++import { expect, test } from "bun:test";
++
++import { hexDigest, jsonBytes, jsonDigest } from "../src/digests";
++
++// Stored rows and idempotency keys hold these values, so they must never change.
++test("digests stay as they are", () => {
++  const value = { b: [3, { z: null, é: "ø", a: undefined }], a: "x", B: 1, "10": true };
++  expect(jsonDigest(value)).toBe(
++    "f6f233a7fead42ad855ec55f1c09d7003b1ea7db38d20ed2a2afbc495824c1fe",
++  );
++  expect(jsonDigest(value)).toBe(hexDigest(new TextEncoder().encode(JSON.stringify(value))));
++  expect(jsonBytes("é")).toBe(4);
++});
+-- 
+2.47.3
+

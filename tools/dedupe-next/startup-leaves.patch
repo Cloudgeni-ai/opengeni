@@ -1,0 +1,21 @@
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+index 89f97eeb9..06108cff7 100644
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -74,6 +74,16 @@ const config = defineConfig({
+               includeDependenciesRecursively: false,
+               priority: 22,
+             },
++            {
++              // Small modules without imports that every page loads. On its own
++              // each would be a request of a few hundred bytes, or land in a
++              // shared chunk and move that chunk's neighbours. Keep only
++              // import-free modules here, so this chunk never waits for another.
++              name: "startup-leaves",
++              test: /(?:packages[\\/]contracts[\\/]src[\\/](?:values|first-party-tool-aliases|repository-paths)|packages[\\/]react[\\/]src[\\/]lib[\\/](?:two-digits|browser-storage|base-url-origin)|packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]recent-errors|apps[\\/]web[\\/]src[\\/](?:lib[\\/](?:cloud-identities-route|pending-developer-setup|permission-count)|components[\\/]capabilities[\\/]capabilities-section))\.tsx?$/,
++              includeDependenciesRecursively: false,
++              priority: 22,
++            },
+             {
+               // OpenGeniProvider's session context is session-only. Startup reads
+               // small helpers from the same entry-aware subgroup, so keep the

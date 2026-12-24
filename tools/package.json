@@ -1,0 +1,1 @@
+{"name":"split-tools","private":true,"type":"module","dependencies":{"@typescript-eslint/scope-manager":"^8","@typescript-eslint/visitor-keys":"^8"}}

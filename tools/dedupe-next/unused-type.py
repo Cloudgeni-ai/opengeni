@@ -1,0 +1,1 @@
+p='packages/react/src/hooks/use-composer/operation-memory.ts'; s=open(p).read(); t='type ComposerStorage = Storage & {\n  confirmItem?(key: string, value: string): Promise<boolean>;\n};\n\n'; assert t in s; open(p,'w').write(s.replace(t,''))
