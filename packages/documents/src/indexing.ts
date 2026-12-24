@@ -10,7 +10,7 @@ import {
   withWorkspaceRls,
 } from "@opengeni/db";
 import { type ObjectStorage, retryWhileMissing } from "@opengeni/storage";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, isNull, not, or, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { withDocumentRls } from "./access";
 import { knowledgeIndexChunks } from "./knowledge-index";
@@ -58,6 +58,7 @@ export async function indexDocumentNow(
   documentId: string,
   services: DocumentServices = createDocumentServices(),
   access?: DocumentAccessFilter,
+  runId: string = crypto.randomUUID(),
 ): Promise<Document> {
   const [loadedDocument] = await withDocumentRls(
     db,
@@ -74,7 +75,6 @@ export async function indexDocumentNow(
   );
   if (!loadedDocument) throw new Error(`Document not found: ${documentId}`);
   const document: DocumentRow = loadedDocument;
-  const runId = crypto.randomUUID();
   const thisDocument = and(
     eq(schema.documents.workspaceId, workspaceId),
     eq(schema.documents.id, documentId),
@@ -157,6 +157,52 @@ export async function indexDocumentNow(
   const updated = await getDocumentForIndexing(db, workspaceId, documentId);
   if (!updated) throw new Error(`Document disappeared after indexing: ${documentId}`);
   return updated;
+}
+
+/**
+ * End a document that one request could not finish; one that did finish, or that
+ * was requested again since, is left alone. The failure takes over the status:
+ * a read that is still running can no longer store its result or its error.
+ */
+export async function failUnfinishedDocument(
+  db: Database,
+  workspaceId: string,
+  documentId: string,
+  error: string,
+  request: {
+    /** The ids of the reads this request made. */
+    readRunIds: readonly string[];
+    /** Recorded as the run that ended the document. */
+    runId: string;
+  },
+  access?: DocumentAccessFilter,
+): Promise<Document> {
+  await withDocumentRls(db, workspaceId, access, async (scopedDb) => {
+    const runId = schema.documents.indexingRunId;
+    const ownRead = inArray(runId, [...request.readRunIds]);
+    await scopedDb
+      .update(schema.documents)
+      .set({ status: "failed", error, indexingRunId: request.runId, updatedAt: new Date() })
+      .where(
+        and(
+          eq(schema.documents.workspaceId, workspaceId),
+          eq(schema.documents.id, documentId),
+          or(
+            // A random (version 4) id was written by a worker on the previous
+            // release, which could have been serving this request.
+            and(
+              eq(schema.documents.status, "indexing"),
+              or(isNull(runId), ownRead, sql`substr(${runId}::text, 15, 1) = '4'`),
+            ),
+            // Queued again after this request read it: that is a newer request.
+            and(eq(schema.documents.status, "queued"), or(isNull(runId), not(ownRead))),
+          ),
+        ),
+      );
+  });
+  const ended = await getDocumentForIndexing(db, workspaceId, documentId);
+  if (!ended) throw new Error(`Document not found: ${documentId}`);
+  return ended;
 }
 
 export async function requireReadyFile(

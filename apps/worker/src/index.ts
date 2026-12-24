@@ -160,8 +160,10 @@ import {
   startEditableArtifactPdfConverter,
   type EditableArtifactPdfConverterHandle,
 } from "./editable-artifact-pdf-converter-service";
+import { createRigVerificationRunInspector } from "./rig-verification-runs";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
 import {
+  orchestratorRetainedRuns,
   orchestratorTemporalFallbackStarter,
   type OrchestratorRoutedStarter,
 } from "@opengeni/orchestrator";
@@ -1064,6 +1066,19 @@ export async function createOpenGeniWorkerService(
       jobStarts?.startRigProviderImageRefresh ??
       workspaceStarts?.startRigProviderImageRefresh ??
       null;
+    // Optional: a host that cannot ask every engine leaves lost verifications
+    // as they are.
+    const inspectRigVerificationRun =
+      options.activityDependencies.inspectRigVerificationRun ??
+      (temporalWorkflow || orchestratorEngines?.temporal === false
+        ? createRigVerificationRunInspector({
+            temporal: temporalWorkflow ?? null,
+            postgresRun: orchestratorRetainedRuns(
+              options.activityDependencies.db,
+              settings.dbSchema,
+            ),
+          })
+        : null);
     if (
       !wakeSessionWorkflow ||
       !signalSessionAttemptQuiesced ||
@@ -1089,6 +1104,7 @@ export async function createOpenGeniWorkerService(
       startSessionTitleWorkflow,
       startRecordingWorkflow,
       startRigProviderImageRefresh,
+      inspectRigVerificationRun,
       startBackgroundCommandCredentialRenewal,
       requestWorkerDrain: () => {
         if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");

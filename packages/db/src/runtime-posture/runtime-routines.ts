@@ -159,6 +159,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
   "check_usage_allowance_balances_v1(integer, integer)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
+  "list_verifying_rig_changes_v1(uuid, integer)",
 ] as const;
 
 /**
@@ -238,6 +239,9 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * are not compared with the ledger and the worker exports none of its gauges.
  * 2174 withholds the list of agents' unused browsers; until it is granted, the
  * clean-up removes none, also where it is turned on.
+ * 2188 withholds the listing of sandbox environment changes being verified;
+ * until it is granted, a change whose verification run was lost stays
+ * verifying until someone verifies it again (as before).
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -258,6 +262,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
+  "list_verifying_rig_changes_v1(uuid, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -453,6 +458,9 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_dims",
     "opengeni_private.insights_usage_chat_dims",
   ],
+  // It reads the owner-side copy of the change status, whose own owner check is
+  // with the other maintenance probe tables.
+  "list_verifying_rig_changes_v1(uuid, integer)": ["rig_changes"],
   // It also reads the credit ledger, the allowance counters and grants, and
   // workspaces.
   "check_usage_allowance_balances_v1(integer, integer)": [

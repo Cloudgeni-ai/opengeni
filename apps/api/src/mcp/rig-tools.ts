@@ -8,6 +8,7 @@ import {
   requireLiveAgentAttemptAuthorization,
   requireRigChangeForApi,
   requireRigForApi,
+  rigChangeVerificationWorkflowId,
 } from "@opengeni/core";
 import {
   RigChangeTransitionError,
@@ -157,7 +158,7 @@ export function registerRigTools(
           await deps.workflowClient.startRigVerification({
             workspaceId: rig.workspaceId,
             changeId: change.id,
-            workflowId: `rig-verification-change-${change.id}-attempt-${attempt}`,
+            workflowId: rigChangeVerificationWorkflowId(change.id, attempt),
           });
         } catch {
           return json(
@@ -226,7 +227,7 @@ export function registerRigTools(
             await deps.workflowClient.startRigVerification({
               workspaceId: rig.workspaceId,
               changeId: change.id,
-              workflowId: `rig-verification-change-${change.id}-attempt-${attempt}`,
+              workflowId: rigChangeVerificationWorkflowId(change.id, attempt),
             });
           } catch {
             return json(
