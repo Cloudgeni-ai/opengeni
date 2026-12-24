@@ -146,7 +146,9 @@ describe("editing an email before approving it", () => {
   test("sends exactly the changed fields, tied to the review that was read", async () => {
     const { sent, show } = await surface([email("a")]);
     await show(["a"]);
+    expect(button("Edit")!.getAttribute("aria-expanded")).toBe("false");
     await press("Edit");
+    expect(button("Done")!.getAttribute("aria-expanded")).toBe("true");
     await type("body", "Hello Anna,\nsee you Friday");
     await type("to", "anna@example.com, Bo Berg <bo@example.com>");
     // What can't be edited stays in view meanwhile.

@@ -1309,6 +1309,9 @@
 :where(.og-root).-mt-1\.5,:where(.og-root) .-mt-1\.5 {
     margin-top: calc(var(--spacing) * -1.5);
   }
+:where(.og-root).-mt-2,:where(.og-root) .-mt-2 {
+    margin-top: calc(var(--spacing) * -2);
+  }
 :where(.og-root).-mt-3,:where(.og-root) .-mt-3 {
     margin-top: calc(var(--spacing) * -3);
   }
@@ -6135,6 +6138,9 @@
   }
 :where(.og-root).\[clip-path\:inset\(-1px_-1px_0_-1px\)\],:where(.og-root) .\[clip-path\:inset\(-1px_-1px_0_-1px\)\] {
     clip-path: inset(-1px -1px 0 -1px);
+  }
+:where(.og-root).\[grid-area\:1\/1\],:where(.og-root) .\[grid-area\:1\/1\] {
+    grid-area: 1/1;
   }
 :where(.og-root).\[overflow-anchor\:auto\],:where(.og-root) .\[overflow-anchor\:auto\] {
     overflow-anchor: auto;
@@ -13481,6 +13487,11 @@
       &[data-highlighted] {
         opacity: 100%;
       }
+    }
+  }
+:where(.og-root).\[\@media\(pointer\:coarse\)\]\:-mb-2,:where(.og-root) .\[\@media\(pointer\:coarse\)\]\:-mb-2 {
+    @media (pointer:coarse) {
+      margin-bottom: calc(var(--spacing) * -2);
     }
   }
 :where(.og-root).\[\@media\(pointer\:coarse\)\]\:min-h-11,:where(.og-root) .\[\@media\(pointer\:coarse\)\]\:min-h-11 {

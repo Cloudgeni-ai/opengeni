@@ -1,4 +1,8 @@
-import type { McpElicitationApprovalRequest, McpElicitationContent, ToolReviewEdits } from "@opengeni/contracts";
+import type {
+  McpElicitationApprovalRequest,
+  McpElicitationContent,
+  ToolReviewEdits,
+} from "@opengeni/contracts";
 import type { McpConnectionAccountSelection } from "./connections";
 import type { SubmitHumanInputResponseRequest } from "./human-input";
 import type { LatencyMode, ReasoningEffort } from "./models";

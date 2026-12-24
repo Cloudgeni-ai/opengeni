@@ -142,8 +142,7 @@ export async function editedDraftMime(raw: Buffer, edits: EmailFields): Promise<
       header.toLowerCase().startsWith(`${name.toLowerCase()}:`),
     );
     headers = without(name);
-    if (value !== undefined)
-      headers.splice(at < 0 ? headers.length : at, 0, `${name}: ${value}`);
+    if (value !== undefined) headers.splice(at < 0 ? headers.length : at, 0, `${name}: ${value}`);
   };
   for (const [field, name] of [
     ["to", "To"],
@@ -182,8 +181,5 @@ export async function editedDraftMime(raw: Buffer, edits: EmailFields): Promise<
         })),
       )
     : text;
-  return Buffer.concat([
-    Buffer.from(`${headers.join("\r\n")}\r\n`, "latin1"),
-    Buffer.from(entity),
-  ]);
+  return Buffer.concat([Buffer.from(`${headers.join("\r\n")}\r\n`, "latin1"), Buffer.from(entity)]);
 }
