@@ -2064,28 +2064,6 @@ describe("unified Skill real PostgreSQL lifecycle", () => {
             ${sibling.skillId}, ${human.actor.subjectId}, 'Cross-account related Skill')`;
       }),
     ).rejects.toThrow();
-    // Synthetic corruption rollback only: Skill save and supersedePreferenceRegistry cannot
-    // create org→workspace related_preference_id. This plants an invalid cross-tier
-    // superseded_by via lifecycle GUCs to prove the deferred FK fail-closes.
-    await expect(
-      shared!.admin.begin(async (tx) => {
-        const [orgHead] =
-          await tx`SELECT active_revision_id FROM preference_registry_preferences WHERE id=${organization.skillId}`;
-        await tx`SELECT set_config('opengeni.preference_lifecycle_head_id', ${organization.skillId}, true),
-          set_config('opengeni.preference_lifecycle_operation', 'supersede', true)`;
-        await tx`UPDATE preference_registry_preferences
-          SET status='superseded', superseded_by_preference_id=${restored.skillId}, updated_at=now()
-          WHERE id=${organization.skillId}`;
-        await tx`INSERT INTO preference_registry_events(
-          account_id, preference_id, type, version, old_revision_id, related_preference_id, actor_subject_id, reason)
-          VALUES (${human.accountId}, ${organization.skillId}, 'superseded', 3, ${orgHead!.active_revision_id},
-            ${restored.skillId}, ${human.actor.subjectId}, 'Retain workspace Skill through surviving org audit')`;
-        await tx`DELETE FROM workspaces WHERE id=${human.workspaceId}`;
-      }),
-    ).rejects.toThrow();
-    expect(
-      await shared!.admin`SELECT id FROM workspaces WHERE id=${human.workspaceId}`,
-    ).toHaveLength(1);
     await expectDatabaseGuard(
       withWorkspaceRls(client.db, other.workspaceId, (tx) =>
         deleteWorkspace(tx, human.workspaceId),

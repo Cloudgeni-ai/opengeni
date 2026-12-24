@@ -90,6 +90,11 @@ revision and retain the corrected revision. Rejected and superseded records are
 terminal. Expiry is derived at read time: expired heads remain historical truth
 but do not produce descriptors.
 
+The record that superseded another one can move to another scope afterwards, be
+removed for good, or go with its workspace. The superseded record then stays
+superseded, and its event keeps who did it, when, and why. Only the two links to
+the removed record are emptied, by their foreign keys.
+
 All human governance lifecycle mutations require a positively identified
 `human_session` principal. Delegated bearer principal kind is a mandatory
 immutable HMAC-signed claim; agent-attempt, service, API-key, configured-key,
