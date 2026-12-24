@@ -1128,7 +1128,7 @@ async fn places_kept<S: Store>(store: S) {
     short.capacity.disk_free_mib = 60;
     short.capacity.disk_from_checkpoints_mib = 1024;
     let (host, _) = registered(&store, &short).await;
-    let kept = store.keep_place(host, &demand, place(4), now_ms()).await;
+    let kept = store.keep_place(host, &demand, place(), now_ms()).await;
     assert!(kept.unwrap().is_none());
 }
 

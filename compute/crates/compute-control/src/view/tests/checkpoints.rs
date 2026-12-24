@@ -45,7 +45,6 @@ fn a_place_is_kept_only_in_disk_that_is_free() {
         cpu_millis: 1000,
         disk_mib: 1024,
         until_ms: now_ms() + 60_000,
-        by: 1,
     }];
     view.apply(&[short.clone()]);
     // 512 free and 512 of the checkpoints' for that one, 1,536 left.
@@ -71,7 +70,6 @@ fn a_kept_place_takes_free_disk_before_the_checkpoints() {
         cpu_millis: 0,
         disk_mib: 768,
         until_ms: 2,
-        by: 1,
     };
     let mut takes = || {
         crate::store::take(&mut left, &[place], 1);
