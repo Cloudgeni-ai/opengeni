@@ -21,7 +21,6 @@ import type {
   ConnectorToolPermissionEntry,
   ConnectorToolPermissionsResponse,
   UpdateConnectorToolPermissionsRequest,
-  ConnectionMetadata,
   McpServerConnectionRef,
   SessionMcpToolPermissionsQuery,
   SessionMcpToolPermissionsResponse,
@@ -106,27 +105,6 @@ export function connectorToolGroup(tool: ListedTool): "read" | "write" | "other"
     return "write";
   if (tool.annotations?.readOnlyHint === true) return "read";
   return "other";
-}
-
-/** A selector can supply discovery credentials only when one visible account
- * matches. Never apply one account's approval choices to an arbitrary sibling. */
-export function unpinnedConnectorToolPermissionAccount<T extends ConnectionMetadata>(
-  ref: McpServerConnectionRef,
-  visible: T[],
-  subjectId: string,
-): T | null {
-  const matches = visible.filter(
-    (candidate) =>
-      candidate.subjectId === (ref.subjectScope === "subject" ? subjectId : null) &&
-      candidate.providerDomain === ref.providerDomain &&
-      (!ref.kind || candidate.kind === ref.kind) &&
-      candidate.status === "active",
-  );
-  if (matches.length > 1)
-    throw new HTTPException(409, {
-      message: "Choose one account to manage its tool permissions",
-    });
-  return matches[0] ?? null;
 }
 
 export function connectorToolPermissionReference(

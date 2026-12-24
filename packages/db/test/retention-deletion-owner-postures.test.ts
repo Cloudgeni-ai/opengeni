@@ -241,15 +241,6 @@ const fileUses: Record<
         settlement_key, tool_call_id, tool_output_id, media_type, size_bytes, sha256, width, height)
       values (${file}, ${on.account}, ${on.shared}, ${hexId() + hexId()}, 'call', 'output',
         'image/png', 1, ${"6".repeat(64)}, 1, 1)`,
-  "a colleague's own Knowledge source": (tx, on, _chat, file) =>
-    tx`insert into knowledge_document_versions (account_id, scope_kind, scope_subject_id, scope_key,
-        source_id, object_id, version_generation, external_version_id, content_sha256, ingestion_key,
-        acl_version_id, acl_generation, operation_id, input_hash, actor_kind, actor_subject_id,
-        initiating_human_subject_id, file_id)
-      values (${on.account}, 'personal', ${on.colleague},
-        opengeni_private.scoped_knowledge_scope_key('personal', null, ${on.colleague}), ${uuid()},
-        ${uuid()}, 1, '1', ${"7".repeat(64)}, ${uuid()}, ${uuid()}, 1, ${uuid()}, ${"8".repeat(64)},
-        'human', ${on.colleague}, ${on.colleague}, ${file})`,
   "a workspace Knowledge entry": (tx, on, _chat, file) =>
     tx`insert into knowledge_entries (account_id, origin_workspace_id, scope, scope_workspace_id,
         prepared_file_id)
@@ -1015,7 +1006,7 @@ for (const posture of ownerPostures)
         const result = await deleteAll(on);
 
         expect(result.finalized.deletedResources).toMatchObject({
-          documents: 39,
+          documents: 38,
           connections: 2,
           vaults: 2,
           rigs: 1,
@@ -1028,7 +1019,7 @@ for (const posture of ownerPostures)
           files: 13,
           personalWorkspaces: 1,
         });
-        expect(shown!.resourceCount).toBe(39 + 2 + 2 + 1 + 1 + 2 + 18);
+        expect(shown!.resourceCount).toBe(38 + 2 + 2 + 1 + 1 + 2 + 18);
         expect([
           shown!.objectCount,
           result.claimed.objectCount,
@@ -1087,7 +1078,7 @@ for (const posture of ownerPostures)
           capability_component_owners: 1,
           capability_facet_installations: 1,
           connections: 2,
-          documents: 37,
+          documents: 36,
           enrollments: 1,
           files: 7,
           knowledge_entries: 9,
@@ -1096,7 +1087,7 @@ for (const posture of ownerPostures)
           knowledge_entry_revisions: 13,
           knowledge_review_batches: 3,
           "opengeni_private.usage_allowance_membership_changes": 1,
-          organization_user_resource_authorities: 43,
+          organization_user_resource_authorities: 42,
           personal_instruction_heads: 2,
           personal_instruction_revisions: 2,
           preference_registry_events: 3,

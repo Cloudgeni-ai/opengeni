@@ -5,13 +5,12 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, isValidElement } from "react";
 import { createRoot } from "react-dom/client";
 
-import { Sheet } from "@opengeni/react/ui/sheet";
 import type {
   AccessContext,
   ConnectionMetadata,
   SlackInstallationBinding,
 } from "@opengeni/react/app/types";
-import { IntegrationSheetBody } from "./integration-sheet";
+import { IntegrationPage } from "./integration-page";
 import type {
   IntegrationChoiceOption,
   IntegrationToggleOption,
@@ -649,18 +648,13 @@ describe("useSlackIntegration model selection and gating", () => {
       document.body.appendChild(container);
       const root = createRoot(container);
       await act(async () =>
-        root.render(
-          <Sheet open>
-            <IntegrationSheetBody model={rendered.model} />
-          </Sheet>,
-        ),
+        root.render(<IntegrationPage model={rendered.model} onBack={() => {}} />),
       );
       try {
-        const sheet = document.querySelector('[data-integration-sheet="slack"]')!;
-        expect(sheet.textContent).toContain("Your account");
-        expect(sheet.textContent).toContain(SLACK_PERSONAL_PERMISSION_SENTENCE);
-        expect(sheet.textContent).not.toContain(PERSONAL_CONNECTION_ID);
-        const buttons = [...sheet.querySelectorAll("button")].map((node) =>
+        expect(container.textContent).toContain("Your account");
+        expect(container.textContent).toContain(SLACK_PERSONAL_PERMISSION_SENTENCE);
+        expect(container.textContent).not.toContain(PERSONAL_CONNECTION_ID);
+        const buttons = [...container.querySelectorAll("button")].map((node) =>
           node.textContent?.trim(),
         );
         expect(buttons).not.toContain("Disconnect");

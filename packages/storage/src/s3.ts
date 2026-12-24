@@ -377,6 +377,9 @@ export function createS3CompatibleObjectStorage(
       for await (const part of fixedSizeParts(args.chunks, plan.partSizeBytes, args.byteSize)) {
         if (inFlight) await inFlight;
         inFlight = send(partNumber, part);
+        // Awaited above or after the loop; until then the source may still be
+        // producing, or fail first, and the part's failure must stay handled.
+        inFlight.catch(() => undefined);
         partNumber += 1;
       }
       if (inFlight) await inFlight;

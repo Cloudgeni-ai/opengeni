@@ -173,10 +173,23 @@ describe("agent member presentation", () => {
     expect(
       agentMemberTitle(
         englishText,
-        { kind: "child_terminal_result", classification: "failure" },
+        { kind: "child_terminal_result", classification: "failure", summary: "" },
         "Audit",
       ).text,
     ).toBe("Audit failed");
+  });
+
+  test("a worker that can't start doesn't ask for anything", () => {
+    const blocked = member(
+      "child_requires_action",
+      `Worker ${id} can't start: it needs a person's approval to use a personal machine. No result comes until then.`,
+    );
+    expect(agentMemberTitle(englishText, blocked, "Audit").text).toBe("Audit can't start");
+    expect(agentMemberTitle(englishText, blocked, null).text).toBe("Agent can't start");
+    expect(machineInputBatchLabel(englishText, [blocked])).toBe("Agent can't start");
+    expect(agentMemberText(englishText, blocked).preview).toBe(
+      "It needs a person's approval to use a personal machine. No result comes until then.",
+    );
   });
 
   test("drops the model-facing worker framing", () => {

@@ -137,6 +137,7 @@ export function registerFikenTools(
   grant: AccessGrant,
   sessionId: string | null,
   json: JsonResult,
+  onAccountUse?: (account: string) => void,
 ): void {
   // One resolution per requested connection per MCP server instance: the
   // bound row cannot change mid-request, and re-resolving on every tool call
@@ -151,7 +152,7 @@ export function registerFikenTools(
         grant,
         sessionId,
         ...(connectionId ? { requestedConnectionId: connectionId } : {}),
-      }).then((resolved) => createFikenClient(deps, resolved));
+      }).then((resolved) => createFikenClient(deps, resolved, onAccountUse));
       // A failed resolution must not be cached as a poisoned entry.
       client.catch(() => clients.delete(cacheKey));
       clients.set(cacheKey, client);

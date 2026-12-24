@@ -14,7 +14,6 @@ export {
   organizationApiKeyAccess,
 } from "./api-key";
 export {
-  requireVerifiedDelegatedHumanContext,
   requireAccessContext,
   requestAuthenticatedAsAgentAttempt,
   managedHumanSubjectForRequest,
@@ -26,7 +25,6 @@ export {
   inboxSubjectForContext,
 } from "./context";
 export {
-  type VerifiedDelegatedHumanContext,
   stampDelegatedHumanAuthorization,
   stampSiteViewerSessionAuthorization,
   stampWorkspacePersonAuthorization,
