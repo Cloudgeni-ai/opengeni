@@ -1783,6 +1783,8 @@ Ending another role's session may need a database administrator.
 
 On managed PostgreSQL where only a provider administrator can install pgvector,
 install it in the target database's `public` schema before the first migration.
+An installation with a [schema of its own](embedding.md#persistence) needs it in
+that schema instead, without the setting below.
 Set `OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR=true` for the migration Job (or
 `MigrationRuntimeOptions.preinstalledVector` for a programmatic invocation).
 The runner verifies the extension-owned `public.vector` type and omits only the

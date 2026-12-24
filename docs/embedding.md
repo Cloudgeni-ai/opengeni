@@ -1614,7 +1614,7 @@ principal that created it; Opengeni accepts only the exact non-inheritable,
 non-settable, superuser-granted management edge. PostgreSQL 15 and every
 uncertain or privilege-bearing edge remain fail-closed.
 
-Dedicated-schema deployments use a search path shaped like `<schema>,opengeni_private,public`; `public` stays last so pgcrypto/pgvector symbols resolve. `rlsStrategy: "force"` is the standalone posture: Opengeni connects as a non-owner role and FORCE RLS applies. `rlsStrategy: "scoped"` is the embedded owner-role posture: the host owns the isolation boundary, but Opengeni still emits the `opengeni.account_id` / `opengeni.workspace_id` GUCs on scoped queries.
+Dedicated-schema deployments use a search path shaped like `<schema>,opengeni_private,public`; `public` stays last so extensions an administrator installed there, such as pgcrypto, still resolve. pgvector is the exception: it must be in the dedicated schema, or migrations stop with `type "vector" does not exist`. The migrations install it there when their role may; otherwise an administrator runs `CREATE EXTENSION vector SCHEMA <schema>` before the first migration, and `OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR`, which checks `public`, stays unset. `rlsStrategy: "force"` is the standalone posture: Opengeni connects as a non-owner role and FORCE RLS applies. `rlsStrategy: "scoped"` is the embedded owner-role posture: the host owns the isolation boundary, but Opengeni still emits the `opengeni.account_id` / `opengeni.workspace_id` GUCs on scoped queries.
 
 ### Worker
 

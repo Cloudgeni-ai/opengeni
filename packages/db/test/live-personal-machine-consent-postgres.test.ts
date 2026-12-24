@@ -59,9 +59,6 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("live-machine-consent");
   if (!acquired) throw new Error("PostgreSQL test database unavailable");
   shared = acquired;
-  // The harness preinstalls pgcrypto in public; attachment digests resolve
-  // extensions in the dedicated data schema, as deployed.
-  await shared.admin.unsafe(`ALTER EXTENSION pgcrypto SET SCHEMA ${shared.schema}`);
   // Run as the runtime will once the machine-owner lookup 0978 withholds is
   // granted; the last test checks the behaviour while it is still withheld.
   await grantDeferredRuntimeAccess(shared.admin);
