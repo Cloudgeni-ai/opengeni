@@ -385,6 +385,32 @@ export const HumanInputResponse = /* @__PURE__ */ defineSchema(() =>
 
 export type HumanInputResponse = z.infer<typeof HumanInputResponse>;
 
+/**
+ * Appended to the tool result when the person chose "Let the agent decide".
+ * It is the only place the model learns what to do then, so the tool
+ * description does not repeat it.
+ */
+export const HUMAN_INPUT_AGENT_DECIDES_NOTE =
+  "The person let you decide. Make your own best choice for every question, continue, and say in one short sentence what you chose.";
+
+/**
+ * What the model reads as the result of its answered question. Every path that
+ * stores such a result uses this one: the resumed call, the settlement of an
+ * open call before a resume, and a Steer that replaces an answered wait.
+ */
+export function humanInputAnswerToolResult(input: {
+  requestId: string;
+  response: HumanInputResponse;
+}): string {
+  return JSON.stringify({
+    requestId: input.requestId,
+    ...input.response,
+    ...(input.response.outcome === "skipped" && input.response.agentDecides
+      ? { note: HUMAN_INPUT_AGENT_DECIDES_NOTE }
+      : {}),
+  });
+}
+
 export const SubmitHumanInputResponseRequest = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("outcome", [
     z.object({

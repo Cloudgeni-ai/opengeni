@@ -1,8 +1,10 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { humanInputAnswerToolResult } from "@opengeni/contracts";
 import * as schema from "../schema";
 import { cancelTurnInteractionInterventionsInTransaction } from "../browser-auth/interventions";
 import {
   type Database,
+  rawRows,
   type SessionActivityDatabase,
   withWorkspaceSessionActivityRls,
 } from "../database";
@@ -166,10 +168,43 @@ async function acceptedAnswersByCall(
   return new Map(
     rows.flatMap((row) =>
       row.callId && row.response
-        ? [[row.callId, JSON.stringify({ requestId: row.id, ...row.response })] as const]
+        ? [
+            [
+              row.callId,
+              humanInputAnswerToolResult({ requestId: row.id, response: row.response }),
+            ] as const,
+          ]
         : [],
     ),
   );
+}
+
+/**
+ * The calls a person approved in a wait that never resumed. A resume applies
+ * the decisions up to its trigger and makes that the turn's trigger
+ * (`pauseResponseTrigger`), so on a turn that still waits, a call with a newer
+ * approval has not run.
+ */
+async function approvedCallsNotResumed(
+  db: Database,
+  turn: Pick<
+    typeof schema.sessionTurns.$inferSelect,
+    "id" | "workspaceId" | "sessionId" | "triggerEventId"
+  >,
+): Promise<string[]> {
+  const rows = await rawRows<{ call_id: string | null }>(
+    db,
+    sql`select distinct decision.payload ->> 'approvalId' as call_id
+      from session_events decision
+      join session_events applied on applied.workspace_id = decision.workspace_id
+        and applied.session_id = decision.session_id and applied.id = ${turn.triggerEventId}
+      where decision.workspace_id = ${turn.workspaceId}
+        and decision.session_id = ${turn.sessionId} and decision.turn_id = ${turn.id}
+        and decision.type = 'user.approvalDecision'
+        and decision.payload ->> 'decision' = 'approve'
+        and decision.sequence > applied.sequence`,
+  );
+  return rows.flatMap((row) => (row.call_id ? [row.call_id] : []));
 }
 
 /**
@@ -338,7 +373,12 @@ export async function supersedeSessionCurrentDirectionInTransaction(
     reason: "steer",
     sequence: input.lastSequence,
     now,
-    ...(answered ? { answeredCalls: await acceptedAnswersByCall(db, current) } : {}),
+    ...(answered
+      ? {
+          answeredCalls: await acceptedAnswersByCall(db, current),
+          approvedNotResumedCallIds: await approvedCallsNotResumed(db, current),
+        }
+      : {}),
   });
   const cancelledHumanInputs = await db
     .update(schema.sessionHumanInputRequests)

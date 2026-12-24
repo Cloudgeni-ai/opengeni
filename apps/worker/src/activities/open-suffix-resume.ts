@@ -6,6 +6,7 @@ import {
   type HumanInputResponse,
   type McpElicitationContent,
   type SessionEvent,
+  humanInputAnswerToolResult,
 } from "@opengeni/contracts";
 import {
   appendSessionHistoryItems,
@@ -422,14 +423,10 @@ export async function resultItemForOpenSuffixMember(input: {
       // Only the question's own answer settles it; anything else leaves it open.
       return { open: true };
     }
-    const output = JSON.stringify({
-      requestId: input.humanInputResume.requestId,
-      ...input.humanInputResume.response,
-    });
     return memberResult({
       callId: input.row.callId,
       name,
-      output,
+      output: humanInputAnswerToolResult(input.humanInputResume),
     });
   }
   const invoke = async (

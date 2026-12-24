@@ -9,6 +9,7 @@ import {
 } from "@openai/agents";
 import {
   CreateScheduledTaskRequest,
+  HUMAN_INPUT_AGENT_DECIDES_NOTE,
   SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE,
   type AccessGrant,
 } from "@opengeni/contracts";
@@ -36,6 +37,7 @@ import {
   sendAgentMessageInTransaction,
   setScheduledTaskEvents,
   steerAgentSessionInTransaction,
+  stopSessionWorkstreamInTransaction,
   submitHumanPromptInTransaction,
   withWorkspaceSessionActivityRls,
   withWorkspaceSubjectSessionActivityRls,
@@ -55,6 +57,11 @@ import {
   preemptedResponseDone,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
+import {
+  APPROVED_NOT_STARTED_TOOL_CALL_RESULT_TEXT,
+  UNANSWERED_QUESTION_TOOL_CALL_RESULT_TEXT,
+  AWAITING_APPROVAL_NOT_STARTED_TOOL_CALL_RESULT_TEXT,
+} from "../../../packages/db/src/session-tool-call-settlement";
 import { waitingSteer } from "../../../packages/db/src/sessions/pending-steer";
 import { createActivityTestHarness } from "../src/activities";
 import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
@@ -455,7 +462,10 @@ const askColour = () =>
   );
 
 /** What the person answers the chat's open question or approval with. */
-async function answer(ctx: Ctx, waitingFor: "a question" | "an approval") {
+async function answer(
+  ctx: Ctx,
+  waitingFor: "a question" | "a question left to the agent" | "an approval",
+) {
   const scope = {
     accountId: ctx.accountId,
     workspaceId: ctx.workspaceId,
@@ -476,7 +486,10 @@ async function answer(ctx: Ctx, waitingFor: "a question" | "an approval") {
     ...scope,
     requestId: question!.id,
     respondedBy: ctx.subjectId,
-    response: { outcome: "answered", answers: [{ questionId: "colour", values: ["teal"] }] },
+    response:
+      waitingFor === "a question"
+        ? { outcome: "answered", answers: [{ questionId: "colour", values: ["teal"] }] }
+        : { outcome: "skipped", agentDecides: true },
   });
   // A question that was closed first says so, and doesn't use the answer.
   return result.action === "completed" ? result.settledBy : result.action;
@@ -738,10 +751,10 @@ test("a run closes a question to a person, like session_steer, and is read next"
   expect(question?.status).toBe("cancelled");
   expect((await runTurn(ctx, runtime)).status).toBe("idle");
   const input = model.requests.at(-1)!.input as Array<Record<string, unknown>>;
-  // The same result a question closed by session_steer gets.
+  // The same result a question closed by session_steer gets: nobody answered.
   expect(input.find((item) => item.type === "function_call_result")).toMatchObject({
     callId: "call-question",
-    output: { text: expect.stringContaining("Tool execution was interrupted by steer") },
+    output: { text: UNANSWERED_QUESTION_TOOL_CALL_RESULT_TEXT },
   });
   expect((await historyShape(ctx)).slice(-2)).toEqual(["user:automation", "assistant"]);
 });
@@ -1064,6 +1077,36 @@ test("a queued message has its turn after one run, however many runs arrive", as
   );
 });
 
+test("a run that waits for a person gives way to the next run, also when a message waits", async () => {
+  const ctx = await fixture();
+  const first = await automation(ctx, { name: "First", prompt: FIRST });
+  const second = await automation(ctx, { name: "Second", prompt: SECOND });
+  const model = new ScriptedModel([
+    say("Done."),
+    step("call-1"),
+    { id: crypto.randomUUID(), output: [askColour()] },
+    say("Noted."),
+    say("Second run done."),
+  ]);
+  // Both arrive while the first run works, so it goes on, and then asks.
+  const runtime = scriptedRuntime(model, async () => {
+    await send(ctx, "Also keep notes");
+    await fire(ctx, second.id);
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  await fire(ctx, first.id);
+  // Nobody may ever answer, so the question must not hold the chat.
+  await drain(ctx, runtime);
+  expect(await turnOrder(ctx)).toEqual([TASK, "First", "Also keep notes", "Second"]);
+  expect((await turns(ctx)).map((row) => row.status)).toEqual([
+    "completed",
+    "superseded",
+    "completed",
+    "completed",
+  ]);
+  expect(callResult(model, "call-question")).toContain(UNANSWERED_QUESTION_TOOL_CALL_RESULT_TEXT);
+});
+
 test("a message that waited for a run keeps its own file, also when the next run already waits", async () => {
   const ctx = await fixture();
   const task = await automation(ctx);
@@ -1109,6 +1152,36 @@ test("only a run that may interrupt the chat is told to finish what it cut into"
   }
 });
 
+/** What the workflow does when the claim that resumes the turn is refused, for good or for now. */
+async function refuseResume(ctx: Ctx, runtime: OpenGeniRuntime, passes = false) {
+  const work = await peekSessionWork(app.db, ctx.workspaceId, ctx.sessionId, true);
+  if (work.kind !== "approval-pending") throw new Error(`expected the answer: ${work.kind}`);
+  return await createActivityTestHarness({
+    settings: settings(),
+    db: app.db,
+    bus,
+    runtime,
+  }).failSessionAttempt({
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId: ctx.sessionId,
+    workflowId: `session-${ctx.sessionId}`,
+    attemptId: crypto.randomUUID(),
+    trigger: { kind: "approval", triggerEventId: work.triggerEventId },
+    admissionFence: work.admissionFence!,
+    admissionWakeRevision: work.admissionWakeRevision!,
+    preClaimFailure: passes
+      ? { disposition: "retryable", code: "db_lock_not_available" }
+      : {
+          disposition: "blocked",
+          code: "db_permission_denied",
+          sqlState: "42501",
+          reason: "personal_resource_grant_required",
+          retryPolicy: "explicit_recheck",
+        },
+  });
+}
+
 for (const steeredBy of ["run", "agent", "person"] as const)
   test(`an answered question whose turn may no longer resume makes way for a ${steeredBy}'s steer, and the answer stays`, async () => {
     for (const when of ["steer first", "refusal first", "refusal passes"] as const) {
@@ -1127,34 +1200,8 @@ for (const steeredBy of ["run", "agent", "person"] as const)
       expect((await runTurn(ctx, runtime)).status).toBe("requires_action");
       expect(await answer(ctx, "a question")).toBe("accepted");
       if (when !== "refusal first") await give();
-      // What the workflow does when the claim that resumes the turn is refused.
-      const work = await peekSessionWork(app.db, ctx.workspaceId, ctx.sessionId, true);
-      if (work.kind !== "approval-pending") throw new Error(`expected the answer: ${work.kind}`);
       const passes = when === "refusal passes";
-      const refused = await createActivityTestHarness({
-        settings: settings(),
-        db: app.db,
-        bus,
-        runtime,
-      }).failSessionAttempt({
-        accountId: ctx.accountId,
-        workspaceId: ctx.workspaceId,
-        sessionId: ctx.sessionId,
-        workflowId: `session-${ctx.sessionId}`,
-        attemptId: crypto.randomUUID(),
-        trigger: { kind: "approval", triggerEventId: work.triggerEventId },
-        admissionFence: work.admissionFence!,
-        admissionWakeRevision: work.admissionWakeRevision!,
-        preClaimFailure: passes
-          ? { disposition: "retryable", code: "db_lock_not_available" }
-          : {
-              disposition: "blocked",
-              code: "db_permission_denied",
-              sqlState: "42501",
-              reason: "personal_resource_grant_required",
-              retryPolicy: "explicit_recheck",
-            },
-      });
+      const refused = await refuseResume(ctx, runtime, passes);
       const [waiting] = await turns(ctx);
       if (when === "refusal first") {
         expect(refused.action).toBe("blocked");
@@ -1175,6 +1222,101 @@ for (const steeredBy of ["run", "agent", "person"] as const)
       expect(JSON.stringify(input)).not.toContain("outcome is unknown");
     }
   });
+
+/** What the model read as the result of this call. */
+function callResult(model: ScriptedModel, callId: string) {
+  const input = model.requests.at(-1)!.input as Array<Record<string, unknown>>;
+  const results = input.filter(
+    (item) => item.type === "function_call_result" && item.callId === callId,
+  );
+  expect(results).toHaveLength(1);
+  return JSON.stringify(results[0]);
+}
+
+test("a question left to the agent says so, whether its turn resumes or a steer replaces it", async () => {
+  for (const resumes of [true, false]) {
+    const ctx = await fixture();
+    const question = askColour();
+    const model = new ScriptedModel([
+      { id: crypto.randomUUID(), output: [question] },
+      say("Teal it is."),
+    ]);
+    const runtime = scriptedRuntime(model);
+    expect((await runTurn(ctx, runtime)).status).toBe("requires_action");
+    expect(await answer(ctx, "a question left to the agent")).toBe("accepted");
+    if (!resumes) {
+      expect((await refuseResume(ctx, runtime)).action).toBe("blocked");
+      await send(ctx, "What is the status?", "steer");
+    }
+    await drain(ctx, runtime);
+    expect(model.calls).toBe(2);
+    const read = callResult(model, question.callId);
+    expect(read).toContain("agentDecides");
+    expect(read).toContain(HUMAN_INPUT_AGENT_DECIDES_NOTE);
+  }
+});
+
+test("a question closed by Stop reads as unanswered, unless it was answered", async () => {
+  for (const answered of [false, true]) {
+    const ctx = await fixture();
+    const model = new ScriptedModel([
+      { id: crypto.randomUUID(), output: [askColour()] },
+      say("Teal it is."),
+    ]);
+    const runtime = scriptedRuntime(model);
+    expect((await runTurn(ctx, runtime)).status).toBe("requires_action");
+    if (answered) expect(await answer(ctx, "a question")).toBe("accepted");
+    await withWorkspaceSubjectSessionActivityRls(app.db, ctx.workspaceId, ctx.subjectId, (db) =>
+      db.transaction((tx) =>
+        stopSessionWorkstreamInTransaction(tx as unknown as Database, {
+          accountId: ctx.accountId,
+          workspaceId: ctx.workspaceId,
+          sessionId: ctx.sessionId,
+          actor: { type: "human", subjectId: ctx.subjectId },
+          operationKey: crypto.randomUUID(),
+        }),
+      ),
+    );
+    await send(ctx, "What is the status?");
+    await drain(ctx, runtime);
+    const read = callResult(model, "call-question");
+    if (answered) expect(read).not.toContain(UNANSWERED_QUESTION_TOOL_CALL_RESULT_TEXT);
+    else expect(read).toContain(UNANSWERED_QUESTION_TOOL_CALL_RESULT_TEXT);
+  }
+});
+
+test("an approved call whose turn could not resume reads as never run once a steer replaces it", async () => {
+  const ctx = await fixture();
+  const model = new ScriptedModel([
+    {
+      id: crypto.randomUUID(),
+      output: [
+        functionCall("needs_approval", {}, "call-approval"),
+        functionCall("needs_approval", {}, "call-other"),
+      ],
+    },
+    say("Done."),
+  ]);
+  const runtime = scriptedRuntime(model);
+  expect((await runTurn(ctx, runtime)).status).toBe("requires_action");
+  expect(await answer(ctx, "an approval")).toBe("accepted");
+  expect((await refuseResume(ctx, runtime)).action).toBe("blocked");
+  await send(ctx, "What is the status?", "steer");
+  await drain(ctx, runtime);
+  expect(JSON.stringify(model.requests.at(-1)!.input)).not.toContain("approved step done");
+  expect(callResult(model, "call-approval")).toContain(APPROVED_NOT_STARTED_TOOL_CALL_RESULT_TEXT);
+  expect(callResult(model, "call-other")).toContain(
+    AWAITING_APPROVAL_NOT_STARTED_TOOL_CALL_RESULT_TEXT,
+  );
+  const outputs = await shared.admin<Array<{ call: string; outcome: string }>>`
+    select payload ->> 'id' as call, payload #>> '{recovery,outcome}' as outcome
+      from session_events where session_id = ${ctx.sessionId}
+       and type = 'agent.toolCall.output' order by payload ->> 'id'`;
+  expect(outputs.map((row) => ({ ...row }))).toEqual([
+    { call: "call-approval", outcome: "not_started" },
+    { call: "call-other", outcome: "not_started" },
+  ]);
+});
 
 test("the check before a model request only reads until a run waits", async () => {
   const ctx = await fixture();

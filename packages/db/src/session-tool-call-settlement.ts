@@ -91,6 +91,39 @@ export const AWAITING_APPROVAL_NOT_STARTED_TOOL_CALL_EVENT_TEXT =
 export const AWAITING_APPROVAL_NOT_STARTED_TOOL_CALL_RESULT_TEXT =
   "This tool call was still waiting for approval when the turn ended, so it never ran. Nothing changed; only repeat it if the person still wants it.";
 
+/** Person-facing copy for an approved call whose turn could not resume to run it. */
+export const APPROVED_NOT_STARTED_TOOL_CALL_EVENT_TEXT =
+  "This call was approved, but its turn could not resume, so it never ran.";
+
+/** Model-visible result for an approved call whose turn could not resume to run it. */
+export const APPROVED_NOT_STARTED_TOOL_CALL_RESULT_TEXT =
+  "This tool call was approved, but its turn could not resume, so it never ran. Nothing changed; only repeat it if it is still wanted.";
+
+/** Person-facing copy for a question that closed with its turn, unanswered. */
+export const UNANSWERED_QUESTION_TOOL_CALL_EVENT_TEXT =
+  "This question was closed before anyone answered it.";
+
+/** Model-visible result for a question that closed with its turn, unanswered. */
+export const UNANSWERED_QUESTION_TOOL_CALL_RESULT_TEXT =
+  "This question was closed before anyone answered it, because its turn ended. Ask again if you still need the answer.";
+
+/** Why a call that paused its turn provably never ran, and the copy for each. */
+const PAUSED_CALL_NEVER_RAN_TEXTS = {
+  awaiting_approval: {
+    event: AWAITING_APPROVAL_NOT_STARTED_TOOL_CALL_EVENT_TEXT,
+    result: AWAITING_APPROVAL_NOT_STARTED_TOOL_CALL_RESULT_TEXT,
+  },
+  approval_not_resumed: {
+    event: APPROVED_NOT_STARTED_TOOL_CALL_EVENT_TEXT,
+    result: APPROVED_NOT_STARTED_TOOL_CALL_RESULT_TEXT,
+  },
+  question_unanswered: {
+    event: UNANSWERED_QUESTION_TOOL_CALL_EVENT_TEXT,
+    result: UNANSWERED_QUESTION_TOOL_CALL_RESULT_TEXT,
+  },
+} as const;
+type PausedCallNeverRan = keyof typeof PAUSED_CALL_NEVER_RAN_TEXTS;
+
 /** The person-facing and model-visible not-started copy for a recovery reason. */
 export function notStartedToolCallTexts(reason: string | undefined): {
   event: string;
@@ -110,8 +143,8 @@ export function notStartedToolCallResult(input: {
   callItem: Record<string, unknown>;
   /** The recovery reason, which picks the copy (see notStartedToolCallTexts). */
   reason?: string;
-  /** The call still waited for its approval, rather than for the sandbox. */
-  awaitingApproval?: boolean;
+  /** The call had paused its turn, rather than waiting for the sandbox. */
+  paused?: PausedCallNeverRan | undefined;
 }): Record<string, unknown> {
   const name = typeof input.callItem.name === "string" ? input.callItem.name : "tool";
   return {
@@ -124,9 +157,10 @@ export function notStartedToolCallResult(input: {
     status: "incomplete",
     output: {
       type: "text",
-      text: input.awaitingApproval
-        ? AWAITING_APPROVAL_NOT_STARTED_TOOL_CALL_RESULT_TEXT
-        : notStartedToolCallTexts(input.reason).result,
+      text: (input.paused
+        ? PAUSED_CALL_NEVER_RAN_TEXTS[input.paused]
+        : notStartedToolCallTexts(input.reason)
+      ).result,
     },
   };
 }
@@ -227,6 +261,12 @@ export type ClosePendingSessionToolCallsInput = {
    * the model reads the answer instead of an unknown outcome.
    */
   answeredCalls?: ReadonlyMap<string, string>;
+  /**
+   * Calls a person approved in a wait whose resume was refused, so they never
+   * ran. A call whose MCP server asked a question mid-call is not among them,
+   * whatever is passed here: it had already started.
+   */
+  approvedNotResumedCallIds?: readonly string[];
 };
 
 function mapEvent(row: typeof schema.sessionEvents.$inferSelect): SessionEvent {
@@ -318,21 +358,24 @@ export async function consumeSettledPendingToolCallsForCompletedTurnInTransactio
 }
 
 /**
- * The approval calls among `pending` that provably never ran: paused for
- * approval, no result, no MCP question asked mid-call, and no approve
- * decision recorded for them in their turn (a call paused for approval is
- * invoked only by a resume that applies such a decision).
+ * The approval calls among `pending` that provably never ran, and why: paused
+ * for approval, no result, no MCP question asked mid-call, and either no
+ * approve decision recorded for them in their turn, or one that no resume has
+ * applied (a call paused for approval is invoked only by such a resume).
  */
-async function callIdsStillAwaitingApproval(
+async function approvalCallsNeverRun(
   tx: Database,
-  input: Pick<ClosePendingSessionToolCallsInput, "workspaceId" | "sessionId" | "turnId">,
+  input: Pick<
+    ClosePendingSessionToolCallsInput,
+    "workspaceId" | "sessionId" | "turnId" | "approvedNotResumedCallIds"
+  >,
   pending: ReadonlyArray<{
     callId: string;
     interruptionKind: string | null;
     mcpInputRequest: unknown;
     resultItem: unknown;
   }>,
-): Promise<Set<string>> {
+): Promise<Map<string, PausedCallNeverRan>> {
   const candidates = pending
     .filter(
       (call) =>
@@ -341,7 +384,7 @@ async function callIdsStillAwaitingApproval(
         call.resultItem == null,
     )
     .map((call) => call.callId);
-  if (candidates.length === 0) return new Set();
+  if (candidates.length === 0) return new Map();
   const approved = await tx
     .select({ callId: sql<string | null>`${schema.sessionEvents.payload} ->> 'approvalId'` })
     .from(schema.sessionEvents)
@@ -356,7 +399,54 @@ async function callIdsStillAwaitingApproval(
       ),
     );
   const approvedIds = new Set(approved.flatMap(({ callId }) => (callId ? [callId] : [])));
-  return new Set(candidates.filter((callId) => !approvedIds.has(callId)));
+  const notResumed = new Set(input.approvedNotResumedCallIds ?? []);
+  const neverRun = new Map<string, PausedCallNeverRan>();
+  for (const callId of candidates) {
+    if (!approvedIds.has(callId)) neverRun.set(callId, "awaiting_approval");
+    else if (notResumed.has(callId)) neverRun.set(callId, "approval_not_resumed");
+  }
+  return neverRun;
+}
+
+/**
+ * The questions among `pending` that closed without an answer. Asking has no
+ * other effect, so nothing about such a call is unknown. The caller closes the
+ * request itself in the same transaction, before or after this.
+ */
+async function unansweredQuestionCalls(
+  tx: Database,
+  input: Pick<ClosePendingSessionToolCallsInput, "workspaceId" | "sessionId" | "turnId">,
+  pending: ReadonlyArray<{
+    callId: string;
+    interruptionKind: string | null;
+    mcpInputRequest: unknown;
+    resultItem: unknown;
+  }>,
+): Promise<Map<string, PausedCallNeverRan>> {
+  const candidates = pending
+    .filter(
+      (call) =>
+        call.interruptionKind === "human_input" &&
+        call.mcpInputRequest == null &&
+        call.resultItem == null,
+    )
+    .map((call) => call.callId);
+  if (candidates.length === 0) return new Map();
+  const requests = schema.sessionHumanInputRequests;
+  const unanswered = await tx
+    .select({ callId: requests.toolCallId })
+    .from(requests)
+    .where(
+      and(
+        eq(requests.workspaceId, input.workspaceId),
+        eq(requests.sessionId, input.sessionId),
+        eq(requests.turnId, input.turnId),
+        eq(requests.origin, "tool_call"),
+        inArray(requests.toolCallId, candidates),
+        inArray(requests.status, ["pending", "cancelled"]),
+      ),
+    );
+  return new Map(unanswered.map(({ callId }) => [callId, "question_unanswered"]));
 }
 
 function answeredCallResult(
@@ -438,10 +528,14 @@ export async function closePendingSessionToolCallsInTransaction(
   if (pending.length === 0)
     return { sequence: input.sequence, events: [], closed: 0, interrupted: 0 };
   // A call paused for approval runs only after an approve decision is
-  // recorded for it in its turn. One still without a result and with no such
-  // decision never ran: it settles as not started, not as an unknown outcome.
-  // A call whose MCP server asked a question mid-call had already started.
-  const awaitingApprovalCallIds = await callIdsStillAwaitingApproval(tx, input, pending);
+  // recorded for it in its turn and applied by a resume. One still without a
+  // result and without that never ran: it settles as not started, not as an
+  // unknown outcome. A call whose MCP server asked a question mid-call had
+  // already started.
+  const pausedCallsNeverRun = new Map([
+    ...(await approvalCallsNeverRun(tx, input, pending)),
+    ...(await unansweredQuestionCalls(tx, input, pending)),
+  ]);
 
   const history = await tx
     .select({
@@ -519,17 +613,17 @@ export async function closePendingSessionToolCallsInTransaction(
     const interrupted = !existingResult && !call.resultItem;
     // Only a function call becomes "not started"; other awaiting call types
     // keep the conservative interrupted result below.
-    const awaitingApproval = interrupted && awaitingApprovalCallIds.has(call.callId);
+    const paused = interrupted ? pausedCallsNeverRun.get(call.callId) : undefined;
     const notStarted =
       interrupted &&
       call.callType === "function_call" &&
-      (notStartedCallIds.has(call.callId) || awaitingApproval);
+      (notStartedCallIds.has(call.callId) || paused !== undefined);
     const interruptedResult = notStarted
       ? notStartedToolCallResult({
           callId: call.callId,
           callItem: call.callItem,
           reason: input.reason,
-          awaitingApproval,
+          paused,
         })
       : interruptedToolCallResult({
           callType: call.callType,
@@ -551,7 +645,7 @@ export async function closePendingSessionToolCallsInTransaction(
       result: existingResult?.item ?? call.resultItem ?? interruptedResult,
       interrupted,
       notStarted,
-      awaitingApproval,
+      paused,
     };
   });
 
@@ -624,9 +718,10 @@ export async function closePendingSessionToolCallsInTransaction(
               content: [
                 {
                   type: "text",
-                  text: resolution.awaitingApproval
-                    ? AWAITING_APPROVAL_NOT_STARTED_TOOL_CALL_EVENT_TEXT
-                    : notStartedToolCallTexts(input.reason).event,
+                  text: (resolution.paused
+                    ? PAUSED_CALL_NEVER_RAN_TEXTS[resolution.paused]
+                    : notStartedToolCallTexts(input.reason)
+                  ).event,
                 },
               ],
             }

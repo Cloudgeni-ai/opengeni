@@ -143,14 +143,6 @@ export const HUMAN_INPUT_TOOL_DESCRIPTION =
 export const HUMAN_INPUT_PARENT_DESCRIPTION =
   "Your parent agent also sees this request and may answer it; the first answer wins. When what you need is agent work rather than a person's decision (for example starting a reviewer or worker you cannot start yourself), message your parent agent instead if you can; otherwise say in the question that it is for your parent agent.";
 
-/**
- * Appended to the tool result when the person chose "Let the agent decide".
- * It is the only place the model learns what to do then, so the tool
- * description does not repeat it.
- */
-export const HUMAN_INPUT_AGENT_DECIDES_NOTE =
-  "The person let you decide. Make your own best choice for every question, continue, and say in one short sentence what you chose.";
-
 export const HUMAN_INPUT_SECRET_DESCRIPTION =
   'For a password, API key, token or one-time setup key, ask with a question of kind "secret" and a secret spec (item, field, saveTo); never use a text question or chat for secrets. The answer is saved to a vault and you receive a reference such as {{secret:GitHub/password}} plus the plain username, never the value; use the reference right away.';
 
