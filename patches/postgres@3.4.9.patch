@@ -1,5 +1,5 @@
 diff --git a/cjs/src/connection.js b/cjs/src/connection.js
-index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f0664ca54 100644
+index 07f6716702ac888215c86ad6e0071aaf55ae519c..f792e25bacaeb5d0c0792f82ec239f26b327c3ff 100644
 --- a/cjs/src/connection.js
 +++ b/cjs/src/connection.js
 @@ -3,6 +3,7 @@ const tls = require('tls')
@@ -10,10 +10,15 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
  const { stringify, handleValue, arrayParser, arraySerializer } = require('./types.js')
  const { Errors } = require('./errors.js')
-@@ -15,11 +16,28 @@ module.exports = Connection
+@@ -15,11 +16,33 @@ module.exports = Connection
  
  let uid = 1
  
++// More distinct row descriptions than a pool's own queries have. Only queries
++// that make up column names, or that read ever new temporary tables, reach it,
++// and then the pool starts over.
++const maxSharedColumns = 2000
++
 +// A pooled connection outlives the query that opened or last used it. Its
 +// socket handlers and timers would otherwise keep that caller's async context
 +// (every AsyncLocalStorage value and the closures it reaches) alive for the
@@ -39,7 +44,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      , noop = () => { /* noop */ }
  
  const retryRoutines = new Set([
-@@ -71,22 +89,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -71,22 +94,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    const sent = Queue()
        , id = uid++
@@ -69,7 +74,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      , remaining = 0
      , hostIndex = 0
      , retries = 0
-@@ -106,6 +129,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -106,6 +134,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      , nonce = null
      , query = null
      , final = null
@@ -82,7 +87,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
    const connection = {
      queue: queues.closed,
-@@ -117,8 +146,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -117,8 +151,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      terminate,
      execute,
      cancel,
@@ -94,7 +99,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      id
    }
  
-@@ -142,21 +174,81 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -142,21 +179,81 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      return x
    }
  
@@ -184,7 +189,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      if (stream)
        return queryError(q, Errors.generic('COPY_IN_PROGRESS', 'You cannot execute queries during copy'))
  
-@@ -165,18 +257,31 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -165,18 +262,31 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      try {
        q.state = backend
@@ -219,7 +224,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
        errored(error)
        return true
      }
-@@ -205,8 +310,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -205,8 +315,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function prepared(q) {
@@ -233,7 +238,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
        q.cursorFn
          ? Execute('', q.cursorRows)
          : ExecuteUnnamed
-@@ -225,20 +334,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -225,20 +339,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      const parameters = []
          , types = []
  
@@ -274,7 +279,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
-@@ -252,10 +376,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -252,10 +381,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function nextWrite(fn) {
@@ -293,7 +298,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    }
  
    function connectTimedOut() {
-@@ -287,6 +417,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -287,6 +422,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      socket.removeAllListeners()
      socket = tls.connect(options)
@@ -305,7 +310,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      socket.on('secureConnect', connected)
      socket.on('error', error)
      socket.on('close', closed)
-@@ -335,12 +470,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -335,12 +475,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    async function connect() {
      terminated = false
      backendParameters = {}
@@ -323,7 +328,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
      if (options.socket)
        return ssl ? secure() : connected()
-@@ -355,17 +494,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -355,17 +499,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      socket.host = host[hostIndex]
      socket.port = port[hostIndex]
  
@@ -349,7 +354,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -373,18 +518,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -373,18 +523,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive)
        const s = StartupMessage()
        write(s)
@@ -378,7 +383,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    }
  
    function errored(err) {
-@@ -438,19 +591,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -438,19 +596,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -419,7 +424,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -533,13 +704,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -533,13 +709,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function ReadyForQuery(x) {
@@ -446,7 +451,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
        } else {
          query.resolve(results || result)
        }
-@@ -548,10 +727,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -548,10 +732,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      }
  
      query = results = errorResponse = null
@@ -470,7 +475,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
        if (target_session_attrs) {
          if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
            return fetchState()
-@@ -561,17 +753,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -561,17 +758,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
        if (needsTypes) {
          initial.reserve && (initial = null)
@@ -509,7 +514,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
  
      if (query)
        return // Consider opening if able and sent.length < 50
-@@ -641,11 +849,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -641,19 +854,50 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        query.statement.columns = null
      }
  
@@ -519,19 +524,60 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
 +      return
 +    }
 +
++    query.statement.columns = result.columns = describedColumns(x)
++    result.statement = query.statement
++    if (query.onlyDescribe)
++      return (query.resolve(query.statement), write(Sync))
++  }
++
++  // Every connection has each of its statements described, and a pool replaces
++  // its connections all the time. The columns are only ever read, so the
++  // connections of a pool share one array for each distinct description.
++  function describedColumns(x) {
++    const known = options.shared.columns
++        , description = x.toString('latin1', 5)
++
++    // An array type found since, or a caller that replaced a parser in the
++    // options, gives a type another parser than the stored copy has.
++    let columns = known.get(description)
++    if (columns && columns.every(({ type, parser }) => parser === parsers[type]))
++      return columns
++
++    columns = readColumns(x)
++    known.size >= maxSharedColumns && known.clear()
++    known.set(description, columns)
++    return columns
++  }
++
++  function readColumns(x) {
      const length = x.readUInt16BE(5)
++    const columns = Array(length)
      let index = 7
      let start
  
 -    query.statement.columns = Array(length)
-+    query.statement.columns = result.columns = Array(length)
- 
+-
      for (let i = 0; i < length; ++i) {
        start = index
-@@ -670,6 +884,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
-       return (query.resolve(query.statement), write(Sync))
-   }
+       while (x[index++] !== 0);
+       const table = x.readUInt32BE(index)
+       const number = x.readUInt16BE(index + 4)
+       const type = x.readUInt32BE(index + 6)
+-      query.statement.columns[i] = {
++      columns[i] = {
+         name: transform.column.from
+           ? transform.column.from(x.toString('utf8', start, index - 1))
+           : x.toString('utf8', start, index - 1),
+@@ -665,9 +909,28 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       index += 18
+     }
  
+-    result.statement = query.statement
+-    if (query.onlyDescribe)
+-      return (query.resolve(query.statement), write(Sync))
++    return columns
++  }
++
 +  function sameColumns(x, columns) {
 +    if (transform.column.from || x.readUInt16BE(5) !== columns.length)
 +      return false
@@ -551,12 +597,10 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
 +      index += 18
 +    }
 +    return true
-+  }
-+
+   }
+ 
    async function Authentication(x, type = x.readUInt32BE(5)) {
-     (
-       type === 3 ? AuthenticationCleartextPassword :
-@@ -748,14 +983,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -748,14 +1011,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    function Pass() {
      return Promise.resolve(typeof options.pass === 'function'
@@ -573,7 +617,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
      if (query.onlyDescribe)
        return (query.resolve(query.statement), write(Sync))
    }
-@@ -776,6 +1011,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -776,6 +1039,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        order by b.oid
      `], [], execute)
      types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
@@ -586,7 +630,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    }
  
    function addArrayType(oid, typarray) {
-@@ -814,14 +1055,55 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -814,14 +1083,55 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        (query.cursorFn || query.describeFirst) && write(Sync)
        errorResponse = Errors.postgres(parseError(x))
      } else {
@@ -647,7 +691,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    }
  
    function NotificationResponse(x) {
-@@ -956,7 +1238,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -956,7 +1266,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
          return b.i32(0xFFFFFFFF)
  
        type = types[i]
@@ -657,7 +701,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
          ? options.serializers[type](x)
          : '' + x
  
-@@ -1051,7 +1334,8 @@ function timer(fn, seconds) {
+@@ -1051,7 +1362,8 @@ function timer(fn, seconds) {
      },
      start() {
        timer && clearTimeout(timer)
@@ -668,7 +712,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..f7f4c17f00ed7fc0224fc3bbd39a565f
    }
  
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d143aee1e 100644
+index f09c61c7e998f411560b95c9a8e1ed6a97972c11..441a079a6abfc9239cb553fff7caa4997c91a056 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -987,7 +1031,19 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
  
        ready = c.execute(query)
      }
-@@ -492,10 +629,11 @@ function parseOptions(a, b) {
+@@ -428,8 +565,10 @@ function Postgres(a, b) {
+ }
+ 
+ function parseOptions(a, b) {
++  // Made from another pool's options, maybe with another transform: the names
++  // in that pool's columns can be wrong here.
+   if (a && a.shared)
+-    return a
++    return { ...a, shared: { ...a.shared, columns: new Map() } }
+ 
+   const env = process.env // eslint-disable-line
+       , o = (!a || typeof a === 'string' ? b : a) || {}
+@@ -492,10 +631,11 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -996,7 +1052,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..c5058847142e38851d033a636e80e43d
      transform       : parseTransform(o.transform || { undefined: undefined }),
      parameters      : {},
 -    shared          : { retries: 0, typeArrayMap: {} },
-+    shared          : { retries: 0, typeArrayMap: {}, statementVersion: 0 },
++    shared          : { retries: 0, typeArrayMap: {}, statementVersion: 0, columns: new Map() },
      ...mergeUserTypes(o.types)
    }
  }
@@ -1067,7 +1123,7 @@ index 8438f5da92cf7637d98a33491d75c75b1c817c25..a7718d1eb0c437adf140933186fbc254
        const out = xs[index++]
  
 diff --git a/src/connection.js b/src/connection.js
-index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c161cece552 100644
+index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..2c27cdf97ce519f0d3bf4a4266ea2f16c687b262 100644
 --- a/src/connection.js
 +++ b/src/connection.js
 @@ -3,6 +3,7 @@ import tls from 'tls'
@@ -1078,10 +1134,15 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
  import { stringify, handleValue, arrayParser, arraySerializer } from './types.js'
  import { Errors } from './errors.js'
-@@ -15,11 +16,28 @@ export default Connection
+@@ -15,11 +16,33 @@ export default Connection
  
  let uid = 1
  
++// More distinct row descriptions than a pool's own queries have. Only queries
++// that make up column names, or that read ever new temporary tables, reach it,
++// and then the pool starts over.
++const maxSharedColumns = 2000
++
 +// A pooled connection outlives the query that opened or last used it. Its
 +// socket handlers and timers would otherwise keep that caller's async context
 +// (every AsyncLocalStorage value and the closures it reaches) alive for the
@@ -1107,7 +1168,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      , noop = () => { /* noop */ }
  
  const retryRoutines = new Set([
-@@ -71,22 +89,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -71,22 +94,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    const sent = Queue()
        , id = uid++
@@ -1137,7 +1198,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      , remaining = 0
      , hostIndex = 0
      , retries = 0
-@@ -106,6 +129,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -106,6 +134,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      , nonce = null
      , query = null
      , final = null
@@ -1150,7 +1211,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
    const connection = {
      queue: queues.closed,
-@@ -117,8 +146,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -117,8 +151,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      terminate,
      execute,
      cancel,
@@ -1162,7 +1223,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      id
    }
  
-@@ -142,21 +174,81 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -142,21 +179,81 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      return x
    }
  
@@ -1252,7 +1313,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      if (stream)
        return queryError(q, Errors.generic('COPY_IN_PROGRESS', 'You cannot execute queries during copy'))
  
-@@ -165,18 +257,31 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -165,18 +262,31 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      try {
        q.state = backend
@@ -1287,7 +1348,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
        errored(error)
        return true
      }
-@@ -205,8 +310,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -205,8 +315,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function prepared(q) {
@@ -1301,7 +1362,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
        q.cursorFn
          ? Execute('', q.cursorRows)
          : ExecuteUnnamed
-@@ -225,20 +334,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -225,20 +339,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      const parameters = []
          , types = []
  
@@ -1342,7 +1403,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
-@@ -252,10 +376,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -252,10 +381,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function nextWrite(fn) {
@@ -1361,7 +1422,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    }
  
    function connectTimedOut() {
-@@ -287,6 +417,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -287,6 +422,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
      socket.removeAllListeners()
      socket = tls.connect(options)
@@ -1373,7 +1434,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      socket.on('secureConnect', connected)
      socket.on('error', error)
      socket.on('close', closed)
-@@ -335,12 +470,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -335,12 +475,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    async function connect() {
      terminated = false
      backendParameters = {}
@@ -1391,7 +1452,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
      if (options.socket)
        return ssl ? secure() : connected()
-@@ -355,17 +494,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -355,17 +499,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      socket.host = host[hostIndex]
      socket.port = port[hostIndex]
  
@@ -1417,7 +1478,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -373,18 +518,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -373,18 +523,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive)
        const s = StartupMessage()
        write(s)
@@ -1446,7 +1507,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    }
  
    function errored(err) {
-@@ -438,19 +591,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -438,19 +596,37 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -1487,7 +1548,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -533,13 +704,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -533,13 +709,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function ReadyForQuery(x) {
@@ -1514,7 +1575,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
        } else {
          query.resolve(results || result)
        }
-@@ -548,10 +727,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -548,10 +732,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      }
  
      query = results = errorResponse = null
@@ -1538,7 +1599,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
        if (target_session_attrs) {
          if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
            return fetchState()
-@@ -561,17 +753,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -561,17 +758,33 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
        if (needsTypes) {
          initial.reserve && (initial = null)
@@ -1577,7 +1638,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
  
      if (query)
        return // Consider opening if able and sent.length < 50
-@@ -641,11 +849,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -641,19 +854,50 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        query.statement.columns = null
      }
  
@@ -1587,19 +1648,60 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
 +      return
 +    }
 +
++    query.statement.columns = result.columns = describedColumns(x)
++    result.statement = query.statement
++    if (query.onlyDescribe)
++      return (query.resolve(query.statement), write(Sync))
++  }
++
++  // Every connection has each of its statements described, and a pool replaces
++  // its connections all the time. The columns are only ever read, so the
++  // connections of a pool share one array for each distinct description.
++  function describedColumns(x) {
++    const known = options.shared.columns
++        , description = x.toString('latin1', 5)
++
++    // An array type found since, or a caller that replaced a parser in the
++    // options, gives a type another parser than the stored copy has.
++    let columns = known.get(description)
++    if (columns && columns.every(({ type, parser }) => parser === parsers[type]))
++      return columns
++
++    columns = readColumns(x)
++    known.size >= maxSharedColumns && known.clear()
++    known.set(description, columns)
++    return columns
++  }
++
++  function readColumns(x) {
      const length = x.readUInt16BE(5)
++    const columns = Array(length)
      let index = 7
      let start
  
 -    query.statement.columns = Array(length)
-+    query.statement.columns = result.columns = Array(length)
- 
+-
      for (let i = 0; i < length; ++i) {
        start = index
-@@ -670,6 +884,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
-       return (query.resolve(query.statement), write(Sync))
-   }
+       while (x[index++] !== 0);
+       const table = x.readUInt32BE(index)
+       const number = x.readUInt16BE(index + 4)
+       const type = x.readUInt32BE(index + 6)
+-      query.statement.columns[i] = {
++      columns[i] = {
+         name: transform.column.from
+           ? transform.column.from(x.toString('utf8', start, index - 1))
+           : x.toString('utf8', start, index - 1),
+@@ -665,9 +909,28 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       index += 18
+     }
  
+-    result.statement = query.statement
+-    if (query.onlyDescribe)
+-      return (query.resolve(query.statement), write(Sync))
++    return columns
++  }
++
 +  function sameColumns(x, columns) {
 +    if (transform.column.from || x.readUInt16BE(5) !== columns.length)
 +      return false
@@ -1619,12 +1721,10 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
 +      index += 18
 +    }
 +    return true
-+  }
-+
+   }
+ 
    async function Authentication(x, type = x.readUInt32BE(5)) {
-     (
-       type === 3 ? AuthenticationCleartextPassword :
-@@ -748,14 +983,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -748,14 +1011,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    function Pass() {
      return Promise.resolve(typeof options.pass === 'function'
@@ -1641,7 +1741,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
      if (query.onlyDescribe)
        return (query.resolve(query.statement), write(Sync))
    }
-@@ -776,6 +1011,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -776,6 +1039,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        order by b.oid
      `], [], execute)
      types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
@@ -1654,7 +1754,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    }
  
    function addArrayType(oid, typarray) {
-@@ -814,14 +1055,55 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -814,14 +1083,55 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        (query.cursorFn || query.describeFirst) && write(Sync)
        errorResponse = Errors.postgres(parseError(x))
      } else {
@@ -1715,7 +1815,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    }
  
    function NotificationResponse(x) {
-@@ -956,7 +1238,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -956,7 +1266,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
          return b.i32(0xFFFFFFFF)
  
        type = types[i]
@@ -1725,7 +1825,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
          ? options.serializers[type](x)
          : '' + x
  
-@@ -1051,7 +1334,8 @@ function timer(fn, seconds) {
+@@ -1051,7 +1362,8 @@ function timer(fn, seconds) {
      },
      start() {
        timer && clearTimeout(timer)
@@ -1736,7 +1836,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..30d3c5b2135d338a09aabd4149321c16
    }
  
 diff --git a/src/index.js b/src/index.js
-index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4ee6ca3d8 100644
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..c0a45b37d95c4f44f59657b5f67a2be321bf0e60 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -2055,7 +2155,19 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
  
        ready = c.execute(query)
      }
-@@ -492,10 +629,11 @@ function parseOptions(a, b) {
+@@ -428,8 +565,10 @@ function Postgres(a, b) {
+ }
+ 
+ function parseOptions(a, b) {
++  // Made from another pool's options, maybe with another transform: the names
++  // in that pool's columns can be wrong here.
+   if (a && a.shared)
+-    return a
++    return { ...a, shared: { ...a.shared, columns: new Map() } }
+ 
+   const env = process.env // eslint-disable-line
+       , o = (!a || typeof a === 'string' ? b : a) || {}
+@@ -492,10 +631,11 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -2064,7 +2176,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..1c80401b0154e53047d88a40d672c7b4
      transform       : parseTransform(o.transform || { undefined: undefined }),
      parameters      : {},
 -    shared          : { retries: 0, typeArrayMap: {} },
-+    shared          : { retries: 0, typeArrayMap: {}, statementVersion: 0 },
++    shared          : { retries: 0, typeArrayMap: {}, statementVersion: 0, columns: new Map() },
      ...mergeUserTypes(o.types)
    }
  }
