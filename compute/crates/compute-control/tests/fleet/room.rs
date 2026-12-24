@@ -397,6 +397,8 @@ async fn a_wake_handed_off_past_its_deadline_stays_unavailable() {
     let _b = fleet.host("host-b.example").await;
     a.behave(|envelope| match envelope.request {
         Request::HandOff { .. } => Act::After(Duration::from_secs(4)),
+        // Full for adopts too, so that it goes to the other host.
+        Request::Adopt { .. } => refuse_adopts(envelope),
         _ => refuse_wakes(envelope),
     });
     assert_eq!(
