@@ -14,7 +14,7 @@ export function detectOpaqueXmlFeature(
 ): void {
   if (/^xl\/charts\//i.test(entryName)) features.add("editable-charts");
   if (/^customXml\//i.test(entryName)) features.add("custom-xml");
-  if (/^xl\/comments[^/]*\.xml$/i.test(entryName)) features.add("comment-metadata");
+  if (/^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i.test(entryName)) features.add("comment-metadata");
   if (/\.vml$/i.test(entryName)) features.add("comment-layout");
 
   if (/^xl\/workbook\.xml$/i.test(entryName)) {

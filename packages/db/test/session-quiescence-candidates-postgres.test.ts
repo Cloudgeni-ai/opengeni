@@ -518,3 +518,64 @@ test("the real work peek evaluates writer subqueries only for candidates in a lo
     );
   }
 }, 180_000);
+
+test("the receipt gates read the candidate attempts, not the session's history, under any plan", async () => {
+  const ctx = await fixture(3000);
+  // Many short sessions beside a long one, as in a used database: a plan kept
+  // for every session then expects a few attempts, not this session's 3,000.
+  for (let index = 0; index < 40; index += 1) await fixture(1);
+  await shared.admin`analyze session_turn_attempts`;
+  const scope = {
+    workspaceId: sql.raw("$1") as unknown as string,
+    sessionId: sql.raw("$2") as unknown as string,
+  };
+  const gates = {
+    any: sql`select ${sessionMayAwaitQuiescenceSql(scope)} as possible`,
+    closed: sessionMayHaveClosedAttemptAwaitingQuiescenceSql(scope),
+  };
+  const measure = async (possible: boolean) => {
+    for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
+      for (const [name, gate] of Object.entries(gates)) {
+        await withWorkspaceSubjectRls(
+          client.db,
+          ctx.grant.workspaceId,
+          ctx.grant.subjectId,
+          async (db) => {
+            await db.execute(sql.raw(`set local plan_cache_mode = ${mode}`));
+            // As on SSDs, where reading a session's attempts looks cheap.
+            await db.execute(sql`set local random_page_cost = 1.1`);
+            await db.execute(sql`prepare receipt_gate(uuid, uuid) as ${gate}`);
+            try {
+              const run = sql.raw(
+                `execute receipt_gate('${ctx.scope.workspaceId}', '${ctx.scope.sessionId}')`,
+              );
+              expect([...(await db.execute(run))]).toEqual([{ possible }]);
+              const [row] = await db.execute(sql`explain (analyze, buffers, format json) ${run}`);
+              const [{ Plan: root }] = row!["QUERY PLAN"] as [{ Plan: PlanNode }];
+              const blocks = Number(root["Shared Hit Blocks"]) + Number(root["Shared Read Blocks"]);
+              console.info("receipt-gate", JSON.stringify({ name, mode, possible, blocks }));
+              expect(blocks).toBeLessThan(150);
+            } finally {
+              await db.execute(sql.raw("deallocate receipt_gate"));
+            }
+          },
+        );
+      }
+    }
+  };
+  await measure(false);
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`insert into session_attempt_interruptions ${tx({
+      account_id: ctx.grant.accountId,
+      workspace_id: ctx.grant.workspaceId,
+      session_id: ctx.session.id,
+      operation_id: crypto.randomUUID(),
+      attempt_id: ctx.rows[7]!.id,
+      kind: "steer",
+      control_revision: 0,
+      state: "settled",
+    })}`;
+  });
+  await measure(true);
+}, 180_000);

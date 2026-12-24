@@ -100,7 +100,11 @@ import {
   workspaceToolGatewaySettingsForGrant,
 } from "./authorization";
 import { ToolReviewAuthNeededError, toolServerUnreachableError } from "./errors";
-import type { PreparedWorkspaceToolGateway, WorkspaceToolGatewayAuthorization } from "./types";
+import type {
+  PreparedWorkspaceToolGateway,
+  WorkspaceToolGatewayAccount,
+  WorkspaceToolGatewayAuthorization,
+} from "./types";
 import { allGatewayToolRefs } from "./tool-refs";
 
 export async function prepareWorkspaceToolGateway(
@@ -334,6 +338,8 @@ export type WorkspaceToolGatewayPreparationOptions = {
    * listing. A misspelled name therefore answers "tool not found".
    */
   calledToolNames?: readonly string[];
+  /** Trusted: see `McpServerOptions.onAccountUse`. */
+  onAccountUse?: (account: string) => void;
   /** Trusted transport callback, never a request-body field. */
   reauthorize?: () => Promise<void>;
   /**
@@ -657,11 +663,21 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
   const callerConnectionRequest = (
     input: ResolveConnectionCredentialInput,
   ): ResolveConnectionCredentialInput => {
-    if (input.connectionRef.subjectScope !== "subject") return input;
+    // One gateway request uses one account from start to finish. A connection
+    // keeps its id when a different account is connected to it, so its
+    // generation is what says that the account is still the routed one.
+    const generation = accountBindings.find(
+      (binding) => binding.connectionId === input.connectionRef.connectionId,
+    )?.connectionAuthorityGeneration;
+    const pinned: ResolveConnectionCredentialInput =
+      generation === undefined || input.expectedAuthorityGeneration !== undefined
+        ? input
+        : { ...input, expectedAuthorityGeneration: generation };
+    if (pinned.connectionRef.subjectScope !== "subject") return pinned;
     const home = input.connectionRef.connectionId
       ? ownAccountHomes.get(input.connectionRef.connectionId)
       : undefined;
-    return { ...input, subjectId: grant.subjectId, ...(home ? { workspaceId: home } : {}) };
+    return { ...pinned, subjectId: grant.subjectId, ...(home ? { workspaceId: home } : {}) };
   };
   const resolveConnection = fence
     ? withTargetFenceConnectionAuthorization(nativeResolveConnection, fence, {
@@ -701,6 +717,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
                 slackBotAvailable,
                 nangoReplacedSocialProviders: nangoReplacedSocialProviders(nangoBackends),
                 organizationAuthority,
+                onAccountUse: options.onAccountUse,
               }),
             ),
           ),
@@ -748,6 +765,23 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
   const codexAppsDesignation = gatewayServerIds.has("codex_apps")
     ? await codexAppsDesignationForGrant()
     : null;
+  /** The account a server's tools use here; null for a server without one. */
+  const connectedAccount = (serverId: string): WorkspaceToolGatewayAccount | null => {
+    const account =
+      serverId === PERSONAL_GITHUB_TOOLS_SERVER_ID
+        ? personalGitHub
+        : serverId === CODEX_APPS_MCP_SERVER_ID
+          ? codexAppsDesignation
+          : accountBindings.find((binding) => binding.serverId === serverId);
+    if (!account) return null;
+    return {
+      connectionId: account.connectionId,
+      connectionAuthorityGeneration:
+        "connectionAuthorityGeneration" in account
+          ? (account.connectionAuthorityGeneration ?? null)
+          : null,
+    };
+  };
   const codexAppsAuth = codexAppsDesignation
     ? codexAppsRequestAuthForDesignation(
         routeDeps.db,
@@ -898,6 +932,23 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
               }),
             };
           }
+          // An approval is for the account connected when it was given. Some
+          // connections keep their id when a different account is connected to
+          // them, and some tools keep their server id when their connection is
+          // replaced, so the approval names both the connection and its
+          // generation.
+          const account = connectedAccount(definition.identity.serverId);
+          if (account)
+            definition = {
+              ...definition,
+              approvalAuthorityDigest: digestCanonicalJson({
+                domain: "opengeni.account-approval-authority",
+                version: 1,
+                authority:
+                  definition.approvalAuthorityDigest ?? definition.effectAuthorityDigest ?? null,
+                ...account,
+              }),
+            };
           const recommendation = definition.approval === "human" ? "ask" : "allow";
           recommendations.set(workspaceToolGatewayIdentityKey(definition.identity), recommendation);
           const target = policyTargets.get(definition.identity.serverId);
@@ -1007,6 +1058,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
     toolGatewayCatalog: prepared.toolGatewayCatalog,
     close: prepared.close,
     unreachable: prepared.unreachableMcpServers,
+    connectedAccount,
     review: async (identity, args) => {
       const server = prepared.mcpServers.find(
         (candidate) => (candidate as { registryId?: unknown }).registryId === identity.serverId,
