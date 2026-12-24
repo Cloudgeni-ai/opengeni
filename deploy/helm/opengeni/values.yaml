@@ -332,12 +332,17 @@ pgbouncer:
     tag: 1.26.2-trixie
     digest: ""
     pullPolicy: IfNotPresent
+  # One pod carries every pooled transaction. With two, losing a pod or its node
+  # breaks only the transactions it carried, and the other one serves at once.
+  # Each pod has a pool of its own, so two hold up to twice poolSize.
+  replicas: 1
   port: 6432
   metricsPort: 9127
-  # PostgreSQL connections shared by every client. Transactions beyond it wait
-  # for one (opengeni_database_pooler_clients_waiting), and after 3 s get one of
-  # a reserve, an eighth on top. During a rollout two pods exist, so
-  # max_connections needs room for twice both beside the direct connections.
+  # PostgreSQL connections each pod shares between its clients. Transactions
+  # beyond it wait for one (opengeni_database_pooler_clients_waiting), and after
+  # 3 s get one of a reserve, an eighth on top. A rollout runs one pod more than
+  # `replicas`, so max_connections needs room for that many times both beside
+  # the direct connections.
   # The chart refuses less for its own PostgreSQL, whose default is 100.
   poolSize: 96
   # Client connections cost the pooler a few kilobytes each. Keep this above
@@ -355,7 +360,10 @@ pgbouncer:
   serverCaKey: ca.crt
   # Optional kubernetes.io/tls Secret: clients then must use TLS to the pooler.
   clientTlsSecret: ""
-  # A stopping pod moves its clients to the next one within this time.
+  # Within this time a stopping pod waits until another one serves (all but 30 s
+  # of it) and moves its clients there. When the other one comes last, transactions
+  # that still run after the move have about 5 to 10 s to finish. Raise it where a
+  # new pod needs longer.
   terminationGracePeriodSeconds: 90
   priorityClassName: ""
   podSecurityContext:
