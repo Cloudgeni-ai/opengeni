@@ -450,7 +450,8 @@ export async function resultItemForOpenSuffixMember(input: {
   } | null;
   /**
    * Called right before the call's tool runs, once the tool is found, when
-   * `decisionRunsTool`. Its error ends the resume: it says nothing about the
+   * `decisionRunsTool`; also when the tool is gone and an earlier attempt
+   * recorded a start, to learn whether the call may have run. Its error ends the resume: it says nothing about the
    * call, so it is never the call's result.
    */
   recordStart: RecordPausedCallStart;
@@ -524,8 +525,19 @@ export async function resultItemForOpenSuffixMember(input: {
     };
     let runTool: Awaited<ReturnType<typeof prepareAgentToolInvocation>>;
     try {
-      runTool = await prepareAgentToolInvocation({ agent: input.agent, toolName: name });
+      runTool = await prepareAgentToolInvocation({
+        agent: input.agent,
+        toolName: name,
+        answersServerQuestion: mcpInputAnswer !== undefined,
+      });
     } catch (error) {
+      // An earlier attempt may have run this call: then what it did is
+      // unknown, whatever became of its tool since.
+      if (input.row.startRecorded && decisionRunsTool(input.row, input.trigger)) {
+        const start = await input.recordStart();
+        if (!start.accepted) return { ended: { cancelled: true } };
+        if (!start.started) return { ended: cutOffMemberResult(input.row) };
+      }
       return failed(error);
     }
     if (decisionRunsTool(input.row, input.trigger)) {
