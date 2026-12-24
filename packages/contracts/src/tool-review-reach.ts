@@ -77,20 +77,22 @@ const POSTS_TO_CHAT = /(^| )(chats|channels)( .*)? create(messages|replies)$/;
 /** Somebody a tool's name can say it writes to or calls. */
 const SOMEBODY =
   "(all|attendee|candidate|channel|client|colleague|contact|customer|employee|everybody|everyone|group|guest|lead|manager|me|member|number|owner|participant|patient|people|person|recipient|staff|subscriber|supplier|team|teammate|tenant|them|user|vendor)s?";
-/** "notify user", "schedule message", "make call", "text customer": reaches someone without the word "send". */
+/** "notify user", "schedule message", "make call to customer", "email invoice": reaches someone without the word "send". */
 const REACHES_OUT = new RegExp(
   [
     "notify",
     "schedule( .*)? (e?mail|message|text|sms|dm|whatsapp|notification|reminder|call)s?",
-    "(make|place|start|create|initiate)( (a|an|new|phone|voice|video|audio|outbound|outgoing))* calls?$",
-    `(e?mail|text|message|sms|dm|whatsapp|call|phone|dial)( (a|an|the|all|new|my|our|your|team|project|sales))* ${SOMEBODY}`,
+    "(make|place|start|create|initiate)( (a|an|new|phone|voice|video|audio|outbound|outgoing))* calls?(?= (to|with) |$)",
+    // "buy phone number": a number is only somebody once it is called or texted.
+    `(e?mail|text|message|sms|dm|whatsapp|call|phone(?! numbers?( |$))|dial|remind|ping|alert)( (a|an|the|all|new|my|our|your|team|project|sales|phone))* ${SOMEBODY}`,
+    "e?mail( (a|an|the|my|our))* (contract|document|estimate|invoice|offer|quote|receipt|statement)s?",
   ]
     .map((part) => `(^| )${part}(?= |$)`)
     .join("|"),
 );
-/** Before it, another verb: "cancel schedule message", "get call participants", "create email contact". */
+/** Before it, another verb: "cancel schedule message", "get call participants", "rename text channel". */
 const OTHER_VERB =
-  /(^| )(un)?(add|cancel|check|count|create|delete|describe|disable|edit|enable|export|fetch|find|get|import|list|log|lookup|modify|patch|read|remove|save|search|set|stop|subscribe|sync|track|undo|update|upsert|validate|verify|view)( |$)/;
+  /(^| )(un)?(add|archive|assign|block|buy|cancel|check|close|configure|copy|count|create|deactivate|delete|describe|disable|download|edit|enable|export|fetch|find|generate|get|hide|import|join|label|leave|link|list|lock|log|lookup|mark|merge|modify|move|mute|open|order|parse|patch|pin|port|provision|purchase|read|register|release|remove|rename|restore|save|search|select|set|sort|star|stop|store|subscribe|sync|tag|track|undo|update|upload|upsert|validate|verify|view)( |$)/;
 /** After it, what is done with the record it names: "email contacts list", "notify settings update". */
 const ABOUT_RECORDS =
   /(^| )(cleanup|config(uration)?|count|create|delete|export|fields?|get|history|ids?|import|list|logs?|polic(y|ies)|preferences?|read|rules?|search|settings?|sync|templates?|update)$/;

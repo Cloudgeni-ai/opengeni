@@ -345,6 +345,14 @@ test("a tool that writes to or calls someone without saying send is held back; l
     "message_user",
     "dm_user",
     "find_and_email_customer",
+    "make_call_to_customer",
+    "create_call_with_team",
+    "email_invoice",
+    "remind_user",
+    "ping_channel",
+    "alert_team",
+    "call_phone_number",
+    "text_number",
   ];
   const free = [
     "list_scheduled_messages",
@@ -368,6 +376,16 @@ test("a tool that writes to or calls someone without saying send is held back; l
     "get_message_recipients",
     "update_notify_settings",
     "notify_settings_update",
+    "buy_phone_number",
+    "release_phone_number",
+    "phone_number_lookup",
+    "twilio_phone_number_provision",
+    "rename_text_channel",
+    "archive_email_contact",
+    "merge_email_contacts",
+    "block_message_user",
+    "download_email_invoice",
+    "create_alert_group",
   ];
   const unseen = (toolName: string) => approvableUnseen(saved(toolName, { ref: "1" }));
   expect(held.filter(unseen)).toEqual([]);
