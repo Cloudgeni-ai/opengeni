@@ -647,3 +647,84 @@ test("an automation that left its Only me chat tells its owner when it pauses", 
     },
   ]);
 });
+
+test("moving the automation into an Only me chat withdraws its notice in a shared chat", async () => {
+  const { sessionId } = await scheduleInChat();
+  const task = await scheduleAfterRunIn(sessionId, false);
+  await refuse(task, "scheduled_model_unavailable", false);
+  await review();
+  expect(await noticeTypes(sessionId)).toEqual([POSTED]);
+  // It paused itself, so no later run or review would withdraw it.
+  await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+    runMode: "reusable_session",
+    reusableSessionId: await onlyMeChat(workspace.subjectId),
+  });
+  await review();
+  expect(await noticeTypes(sessionId)).toEqual([POSTED, WITHDRAWN]);
+});
+
+test("a notice in a shared chat goes before a new one is posted in another chat", async () => {
+  const moves: Record<string, (task: ScheduledTask) => Promise<string>> = {
+    "moved to a shared chat that then became Only me": async (task) => {
+      const { sessionId } = await scheduleInChat();
+      await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+        runMode: "reusable_session",
+        reusableSessionId: sessionId,
+      });
+      await makeOnlyMe(sessionId, workspace.subjectId);
+      return sessionId;
+    },
+    "saved as Only me in the owner's chat, its withdrawal not delivered yet": async (task) => {
+      const sessionId = await onlyMeChat(workspace.subjectId);
+      await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+        runMode: "reusable_session",
+        reusableSessionId: sessionId,
+        visibility: "user_private",
+      });
+      return sessionId;
+    },
+    // The first chat may carry a notice again, but this one is on its way out.
+    "saved as Only me and then shared again in another chat": async (task) => {
+      const { sessionId } = await scheduleInChat();
+      await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+        visibility: "user_private",
+      });
+      await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+        runMode: "reusable_session",
+        reusableSessionId: sessionId,
+        visibility: "workspace_shared",
+      });
+      return sessionId;
+    },
+    // Its save leaves the notice alone.
+    "saved so by an API of the previous release": async (task) => {
+      const sessionId = await onlyMeChat(workspace.subjectId);
+      await shared.admin`update scheduled_tasks set run_mode = 'reusable_session',
+          reusable_session_id = ${sessionId}, visibility = 'user_private' where id = ${task.id}`;
+      return sessionId;
+    },
+  };
+  for (const [name, move] of Object.entries(moves)) {
+    const { sessionId: sharedChat } = await scheduleInChat();
+    const task = await scheduleAfterRunIn(sharedChat, false);
+    await refuse(task, "insufficient_credits", true);
+    await review();
+    expect([name, await noticeTypes(sharedChat)]).toEqual([name, [POSTED]]);
+    const newChat = await move(task);
+    const moved = (await getScheduledTask(client.db, workspace.workspaceId, task.id))!;
+    await refuse(moved, "scheduled_model_unavailable", false);
+    await review();
+    expect([name, await noticeTypes(sharedChat)]).toEqual([name, [POSTED, WITHDRAWN]]);
+    // The next pass reviews the run.
+    await review();
+    expect([name, await noticeTypes(sharedChat)]).toEqual([name, [POSTED, WITHDRAWN]]);
+    expect([name, await notices(newChat)]).toMatchObject([
+      name,
+      [{ type: POSTED, payload: { title: "Schedule paused itself" } }],
+    ]);
+    expect(await getScheduledTask(client.db, workspace.workspaceId, task.id)).toMatchObject({
+      status: "paused",
+    });
+    expect((await ownerInbox(task.id)).filter((item) => item.status === "open")).toEqual([]);
+  }
+});
