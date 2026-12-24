@@ -210,7 +210,7 @@ export function decisionCardTakenBackContext(
   const now = card.assumed
     ? `The card is back at what you had gone on with, ${JSON.stringify(card.assumed.pick)}`
     : "The card waits for them again";
-  return `This message takes back an answer to your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). An agent recorded ${answer} as their answer, and it wasn't. Stop what you do because of it, undo what you can and tell them what you can't. ${now}.`;
+  return `This message takes back an answer to your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). An agent recorded ${answer} as their answer. Stop what you do because of it, undo what you can and tell them what you can't. ${now}.`;
 }
 
 /** The refusal of an answer that came too late, for a 409. */

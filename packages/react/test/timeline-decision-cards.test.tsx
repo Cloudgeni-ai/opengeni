@@ -42,7 +42,7 @@ const answer = (title: string, said: string) =>
 const takenBack = (title: string, said: string) =>
   event("user.message", {
     text: `Taken back: ${said}`,
-    modelContext: `This message takes back an answer to your decision card ${JSON.stringify(title)} (key "merge"). An agent recorded ${JSON.stringify(said)} as their answer, and it wasn't.`,
+    modelContext: `This message takes back an answer to your decision card ${JSON.stringify(title)} (key "merge"). An agent recorded ${JSON.stringify(said)} as their answer.`,
   });
 const lines = (events: SessionEvent[]) =>
   buildTimeline(text, events).flatMap((item) => (item.kind === "notice" ? [item.text] : []));
