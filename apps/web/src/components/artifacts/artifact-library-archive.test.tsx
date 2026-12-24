@@ -221,6 +221,8 @@ test("Delete… is offered for a file only when the server allows it, and a refu
     await settle();
     expect(asked).toEqual([file.id]);
     expect(shown).toHaveBeenCalledWith("Couldn't delete", { description: reason });
+    // Asking again can't help, so the question doesn't stay behind the reason.
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     shown.mockRestore();

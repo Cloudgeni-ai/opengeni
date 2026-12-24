@@ -387,7 +387,8 @@ function useArtifactOpen({
       toast.error("Couldn't delete", {
         description: userErrorText(error),
       });
-      return false;
+      // Refused because of the file itself: asking again can't help, so close.
+      return (error as { status?: unknown } | null)?.status === 409;
     }
   };
   const togglePin = async () => {

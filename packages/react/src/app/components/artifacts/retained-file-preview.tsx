@@ -295,7 +295,8 @@ export function InlineChatArtifact({
   return (
     <div ref={host}>
       <DeferredChatMedia height={400} label={alt || "artifact"}>
-        <div className="h-[400px] overflow-auto">
+        {/* One line about a file that can't be shown doesn't need the preview's room. */}
+        <div className="h-[400px] overflow-auto has-[[data-og-settled]]:h-auto">
           <InlineArtifactBody
             key={`${workspaceId}:${artifactId}`}
             workspaceId={workspaceId}
@@ -443,7 +444,7 @@ function InlineArtifactBody({
           title={alt || "Artifact"}
         />
       ) : current.settled ? (
-        <p role="status" className="text-sm">
+        <p role="status" data-og-settled="" className="text-sm">
           <span className="font-medium text-og-fg">{current.settled.title}.</span>{" "}
           <span className="text-og-fg-muted">{current.settled.description}</span>
         </p>

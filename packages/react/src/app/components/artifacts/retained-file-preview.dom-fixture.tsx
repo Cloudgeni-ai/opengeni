@@ -758,6 +758,10 @@ test("a chat that links to a deleted file says so, with no link or retry", async
   );
   expect(container.textContent).not.toContain("Artifact unavailable");
   expect(container.querySelector("a,button")).toBeNull();
+  // The preview's frame shrinks to this one line.
+  expect(
+    container.querySelector(".has-\\[\\[data-og-settled\\]\\]\\:h-auto [data-og-settled]"),
+  ).not.toBeNull();
   expect(client.createRetainedArtifactDownloadUrl).not.toHaveBeenCalled();
 });
 
