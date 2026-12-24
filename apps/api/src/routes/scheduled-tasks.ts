@@ -69,6 +69,7 @@ import {
   scheduledTaskAccessSource,
   withScheduledTaskPolicyDrift,
   withScheduledTaskRunAccessFailures,
+  withScheduledTaskAudience,
   withScheduledTaskEvents,
   withScheduledTaskRunEventOccurrences,
   privateSubjectForGrant,
@@ -291,6 +292,11 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     }
   }
 
+  // Every automation this API answers with carries its events and who sees it.
+  async function withEventsAndAudience(tasks: ScheduledTask[]): Promise<ScheduledTask[]> {
+    return await withScheduledTaskAudience(db, await withScheduledTaskEvents(db, tasks));
+  }
+
   // Event triggers are part of the automation itself, so reading them is not
   // advisory: a read that cannot load them fails rather than hide them.
   // Run summaries are added unless a list read didn't ask for them.
@@ -298,7 +304,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     tasks: ScheduledTask[],
     options: { runSummaries: boolean } = { runSummaries: true },
   ): Promise<ScheduledTask[]> {
-    const withEvents = await withScheduledTaskEvents(db, tasks);
+    const withEvents = await withEventsAndAudience(tasks);
     const [decorated, summaries] = await Promise.all([
       withBlockers(withEvents),
       options.runSummaries ? runSummaries(withEvents) : undefined,
@@ -341,7 +347,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       authorization,
       await readRequestJson(c),
     );
-    const [created] = await withScheduledTaskEvents(db, [task]);
+    const [created] = await withEventsAndAudience([task]);
     return c.json(scheduledTaskForGrant(created ?? task, authorization.grant), 201);
   });
 
@@ -382,12 +388,23 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       viewer.privateSubject,
       agentId !== undefined ? { agentId } : {},
     );
+    // Both decorate the same tasks in the same order and read nothing from each other.
+    const [drifted, decorated] = await Promise.all([
+      withPolicyDrift(authorization, tasks),
+      withEventsAndBlockers(tasks, { runSummaries: include.has("runSummary") }),
+    ]);
     return c.json(
-      (
-        await withEventsAndBlockers(await withPolicyDrift(authorization, tasks), {
-          runSummaries: include.has("runSummary"),
-        })
-      ).map((task) => scheduledTaskForGrant(task, grant)),
+      decorated.map((task, index) => {
+        const { policyDrift, accountPlan } = drifted[index]!;
+        return scheduledTaskForGrant(
+          {
+            ...task,
+            ...(policyDrift !== undefined ? { policyDrift } : {}),
+            ...(accountPlan !== undefined ? { accountPlan } : {}),
+          },
+          grant,
+        );
+      }),
     );
   });
 
@@ -475,10 +492,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       sessionAuthorization: deps.sessionAuthorization,
       authorizationSurface: "http",
     });
-    const [withDrift] = await withScheduledTaskEvents(
-      db,
-      await withPolicyDrift(authorization, [task]),
-    );
+    const [withDrift] = await withEventsAndAudience(await withPolicyDrift(authorization, [task]));
     return c.json(scheduledTaskForGrant(withDrift ?? task, authorization.grant));
   });
 
@@ -697,7 +711,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
         idempotencyKey: agentRunUsageIdempotencyKey,
       });
     }
-    const [triggered] = await withScheduledTaskEvents(db, [task]);
+    const [triggered] = await withEventsAndAudience([task]);
     return c.json(scheduledTaskForGrant(triggered ?? task, grant), 202);
   });
 

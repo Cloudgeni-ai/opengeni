@@ -19,7 +19,9 @@
 //! A replica that has itself read nothing for that long cannot tell which
 //! hosts renew, so it places nothing and says so ([`Unplaced::Blind`]),
 //! rather than pass over every host as silent and answer that none has
-//! room.
+//! room. Nor does that time count as a host's silence once it reads again:
+//! a store that was away took no renewal either, so each host still has
+//! the time it had left to be heard.
 //!
 //! The view numbers the names of what the hosts it holds offer sandboxes
 //! to reach, up to the 64 placement can tell apart at once. A name no host
@@ -397,8 +399,19 @@ impl View {
     /// Takes in host rows as read from the store, the change rows of a
     /// read that found none included.
     pub fn apply(&self, rows: &[HostRow]) {
-        let now = Instant::now();
+        self.apply_at(rows, Instant::now());
+    }
+
+    fn apply_at(&self, rows: &[HostRow], now: Instant) {
         let mut inner = self.write();
+        // A gap in the reads says nothing about the hosts. A little of
+        // each still counts, so that reads that are always slow do not
+        // keep a silent host in placement.
+        let gap = (inner.read_at).map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+        let unread = gap.saturating_sub(self.silent_after / 10);
+        for (_, at) in inner.heard.values_mut() {
+            *at += unread;
+        }
         inner.read_at = Some(now);
         for row in rows {
             if inner
@@ -890,7 +903,6 @@ mod tests {
             cpu_millis: 1000,
             disk_mib: 1024,
             until_ms: now_ms() + 60_000,
-            by: 1,
         }];
         view.apply(&[keeps.clone()]);
         assert_eq!(view.kept(sandbox), Some(HostId(1)));
@@ -1024,18 +1036,57 @@ mod tests {
         }
     }
 
+    /// Reads `view`'s hosts, none of which renewed, every `every` from
+    /// `from` until now.
+    fn read_on(view: &View, from: Instant, every: Duration) {
+        let mut at = from;
+        while at < Instant::now() {
+            view.apply_at(&[], at);
+            at += every;
+        }
+        view.apply(&[]);
+    }
+
     #[test]
     fn a_replica_that_reads_but_hears_no_renewal_passes_the_host_over() {
-        let view = View::new(1, SILENT_AFTER);
-        view.apply_all(&[host(1)]);
-        std::thread::sleep(SILENT_AFTER + Duration::from_millis(50));
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
         // The replica reads on, but the host's count stands still: the
-        // host is silent, and nothing else has room.
-        view.apply(&[]);
-        assert_eq!(
-            view.place(&demand(), &[], &HashSet::new()),
-            Err(Unplaced::NoRoom)
-        );
+        // host is silent, and nothing else has room. So it is, later, when
+        // every read is slow.
+        for (since, every) in [(11, FOLLOW_EVERY), (50, Duration::from_secs(4))] {
+            let view = View::new(1, Duration::from_secs(10));
+            view.apply_at(&[host(1)], ago(since));
+            read_on(&view, ago(since), every);
+            assert_eq!(
+                view.place(&demand(), &[], &HashSet::new()),
+                Err(Unplaced::NoRoom),
+                "read every {every:?}"
+            );
+        }
+    }
+
+    /// While the store was away no host could renew: the first read after
+    /// it shows every count as it was, which is not a host's silence.
+    #[test]
+    fn time_a_replica_read_nothing_does_not_make_its_hosts_silent() {
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+        for away in [8, 60] {
+            let view = View::new(1, Duration::from_secs(10));
+            // Last heard three seconds before the store went away.
+            view.apply_at(&[host(1)], ago(away + 6));
+            for n in 0..12 {
+                view.apply_at(&[], ago(away + 6) + FOLLOW_EVERY * n);
+            }
+            // It came back three seconds ago, and the host is about to
+            // renew.
+            read_on(&view, ago(3), FOLLOW_EVERY);
+            assert_eq!(
+                view.place(&demand(), &[], &HashSet::new())
+                    .map(|placed| placed.host),
+                Ok(HostId(1)),
+                "away for {away} s"
+            );
+        }
     }
 
     fn names(names: &[&str]) -> Vec<String> {

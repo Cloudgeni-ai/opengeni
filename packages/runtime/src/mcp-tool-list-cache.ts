@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isSharedJson, jsonTextBytes, sharedJson } from "@opengeni/tool-gateway";
 
 /**
  * Remote MCP tool lists kept across turns in this worker process.
@@ -15,7 +16,9 @@ import { createHash } from "node:crypto";
  * is still served and the caller refreshes it in the background over its own
  * live connection. Older than `maxAgeMs`, it is gone and the caller lists live.
  * Every read returns the one stored list, deeply frozen: turns hold it for as
- * long as they run, and none can change what another reads.
+ * long as they run, and none can change what another reads. Its tools are the
+ * process's shared ones (`sharedJson`), so a refresh that finds the same tools
+ * leaves the turns before and after it holding the same objects.
  */
 export type McpToolListCacheOptions = {
   refreshAfterMs: number;
@@ -82,13 +85,18 @@ export class McpToolListCache {
     };
   }
 
-  /** Store a copy of a list a live tools/list returned. Too large a list is not kept. */
+  /** Store the list a live tools/list returned, never the caller's own objects. Too large a list is not kept. */
   set(key: string, tools: readonly unknown[]): void {
     let bytes: number;
-    let copy: unknown[];
+    let copy: readonly unknown[];
     try {
-      bytes = Buffer.byteLength(JSON.stringify(tools), "utf8");
-      copy = deepFreeze(structuredClone(tools)) as unknown[];
+      copy = Object.freeze(
+        tools.map((tool) => {
+          const shared = sharedJson(tool);
+          return isSharedJson(shared) ? shared : frozenCopy(tool);
+        }),
+      );
+      bytes = jsonTextBytes(copy);
     } catch {
       this.delete(key);
       return;
@@ -242,9 +250,12 @@ export class McpToolListCredentialRecorder {
   }
 }
 
-function deepFreeze<Value extends object>(value: Value): Value {
-  for (const child of Object.values(value)) {
-    if (typeof child === "object" && child !== null) deepFreeze(child);
-  }
+function frozenCopy(value: unknown): unknown {
+  return deepFreeze(structuredClone(value));
+}
+
+function deepFreeze(value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  for (const child of Object.values(value)) deepFreeze(child);
   return Object.freeze(value);
 }

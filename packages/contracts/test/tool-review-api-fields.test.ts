@@ -36,6 +36,85 @@ test("each plain reading still opens its exact structure in Details", () => {
   );
 });
 
+test("an email's card reads like an email, whatever order its saved fields come back in", () => {
+  // The database keeps an object's keys sorted by length, then alphabetically.
+  const saved = (value: Record<string, unknown>) =>
+    Object.fromEntries(
+      Object.entries(value).sort(([a], [b]) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0)),
+    );
+  const long = Array.from({ length: 60 }, (_, line) => `Line ${line + 1} of the message.`).join(
+    "\n",
+  );
+  const everyone = Array.from({ length: 20 }, (_, index) => `person${index}@example.com`).join(
+    ", ",
+  );
+  const card = (email: Record<string, unknown>, args: Record<string, unknown>) =>
+    toolReviewFields(args, {
+      kind: "gmail",
+      email: saved({
+        from: "",
+        to: everyone,
+        cc: "",
+        bcc: "",
+        subject: "Lunch",
+        textBody: long,
+        htmlBody: "",
+        contentSha256: "0".repeat(64),
+        attachments: [],
+        ...email,
+      }) as never,
+    });
+
+  // No empty rows, no ids, and everything approved is there in full.
+  const plain = card({}, { to: ["a@example.com"], body: "…", attachments: [] });
+  expect(plain).toEqual({
+    fields: [
+      { path: "/$email/to", key: "to", label: "To", preview: everyone, truncated: false },
+      {
+        path: "/$email/subject",
+        key: "subject",
+        label: "Subject",
+        preview: "Lunch",
+        truncated: false,
+      },
+      {
+        path: "/$email/textBody",
+        key: "textBody",
+        label: "Message",
+        preview: long,
+        truncated: false,
+      },
+    ],
+    moreFields: 0,
+  });
+  const reply = card(
+    {
+      from: "Kari <kari@example.com>",
+      cc: "c@example.com",
+      bcc: "b@example.com",
+      inReplyTo: { from: "Ola <ola@example.com>", subject: "Lunch?" },
+      attachments: [
+        { name: "menu.pdf", mediaType: "application/pdf", bytes: 248_000 },
+        { name: "map.png", mediaType: "image/png", bytes: 1_250_000 },
+      ],
+    },
+    { replyToMessageId: "18f0c2", draftId: "r-1" },
+  );
+  expect(reply.fields.map((field) => [field.label, field.preview.slice(0, 40)])).toEqual([
+    ["From", "Kari <kari@example.com>"],
+    ["To", everyone.slice(0, 40)],
+    ["Cc", "c@example.com"],
+    ["Bcc", "b@example.com"],
+    ["Subject", "Lunch"],
+    ["In reply to", "Ola <ola@example.com> · Lunch?"],
+    ["Message", long.slice(0, 40)],
+    ["Attachments", "menu.pdf (248 KB)\nmap.png (1.3 MB)"],
+  ]);
+  // A message past the card's own limit says so and opens in Details.
+  const huge = card({ textBody: "x".repeat(20_001) }, {}).fields.at(-1)!;
+  expect(huge.truncated).toBe(true);
+});
+
 test("an email whose HTML part says something else shows both parts", () => {
   const email = (textBody: string, htmlBody: string) =>
     toolReviewFields(
@@ -77,7 +156,7 @@ test("an email whose HTML part says something else shows both parts", () => {
   expect(email(long, `<p>${long}</p>`)).toHaveLength(1);
   expect(email(long, `<p>${long}and more</p>`)).toHaveLength(2);
   // An HTML-only email, or one that is only a picture.
-  expect(email("", "<p>Hello</p>")).toEqual([["HTML message", "Hello"]]);
+  expect(email("", "<p>Hello</p>")).toEqual([["Message", "Hello"]]);
   expect(email("Hello", '<img src="cid:offer">')).toEqual([
     ["Message", "Hello"],
     ["HTML message", "No readable text"],

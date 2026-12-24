@@ -99,6 +99,7 @@ export default defineConfig({
     "@opengeni/contracts/tool-review-presentation",
     "@opengeni/contracts/message-time-zone",
     "@opengeni/contracts/codex-realtime-v3",
+    "@opengeni/contracts/external-member-defaults",
     "@opengeni/contracts/values",
     "@opengeni/contracts/inbox-attention",
     "@opengeni/contracts/notification-origin",

@@ -245,12 +245,13 @@ export async function convertSessionToPortableCompactionForModelSwitch(
     }
     const checkpoint = sql`exists (
       select 1 from session_history_items history
+      cross join lateral (select history.item_ordered::jsonb as item offset 0) decoded
       where history.workspace_id = ${workspaceId}
         and history.session_id = ${sessionId}
         and history.active = true
-        and history.item ->> 'type' = 'compaction'
-        and jsonb_typeof(history.item -> 'encrypted_content') = 'string'
-        and history.item ->> 'encrypted_content' <> ''
+        and decoded.item ->> 'type' = 'compaction'
+        and jsonb_typeof(decoded.item -> 'encrypted_content') = 'string'
+        and decoded.item ->> 'encrypted_content' <> ''
     )`;
     const [converted] = await scopedDb
       .update(schema.sessions)

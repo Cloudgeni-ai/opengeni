@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 
-import { dbSearchPath, type Settings } from "@opengeni/config";
+import { assertDatabaseUrl, dbSearchPath, type Settings } from "@opengeni/config";
 import {
   createDb,
   databasePoolOptions,
@@ -65,6 +65,7 @@ export function startEditableArtifactPdfConverter(
       return;
     }
     const searchPath = dbSearchPath(settings);
+    assertDatabaseUrl(databaseUrl, EDITABLE_ARTIFACT_PDF_CONVERTER_DATABASE_URL_ENV);
     client = createDb(databaseUrl, {
       serviceName: "artifact-pdf-converter",
       ...(searchPath ? { searchPath } : {}),

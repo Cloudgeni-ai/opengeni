@@ -9,14 +9,11 @@ import {
   type SlackInteractionInboxEntry,
   getVisibleSessionAudience,
 } from "@opengeni/db";
+import { deterministicUuid } from "../../deterministic-uuid";
 import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { SlackInteractionPermanentError } from "./errors";
 import { slackSessionUrl } from "./links";
-import {
-  SLACK_INTERACTION_BOT_SUBJECT_ID,
-  deterministicUuid,
-  slackChannelIsDirectMessage,
-} from "./text";
+import { SLACK_INTERACTION_BOT_SUBJECT_ID, slackChannelIsDirectMessage } from "./text";
 
 /**
  * The chat's own rules decide who may act on it from Slack, as in Opengeni: an

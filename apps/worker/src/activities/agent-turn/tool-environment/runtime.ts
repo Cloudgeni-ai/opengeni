@@ -3,6 +3,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   resolveSessionFirstPartyMcpTools,
   retainedImageWorkspaceQuotaBytes,
+  sessionArchiveMaxIdleDays,
 } from "@opengeni/config";
 import {
   AGENT_SETUP_METADATA_KEY,
@@ -58,6 +59,7 @@ import {
   recordNangoUsageEvent,
   recordUsageEvent,
   resolveAttemptConnectorToolDecision,
+  retryDatabaseConnectionLoss,
   resolveInitiatingHuman,
   resolveSessionAppActionAuthority,
   sessionRepositoryRemoved,
@@ -127,6 +129,7 @@ import { cardRequiredEventPoster } from "../card-required-event";
 import type { ClaimTurnOk } from "../claim";
 import { codeSearchToolDefinitions, codeSearchWorkspaceFromChannel } from "../code-search";
 import { turnCredentialRestriction } from "../credential-restriction";
+import { safeErrorDiagnostic } from "../errors/diagnostics";
 import {
   type UnavailableMcpConnector,
   unavailableMcpConnectorReasonText,
@@ -728,14 +731,26 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           connectorActionIdentity,
           withAgentCanUse(agentCanUse, call),
         ),
-      complete: async ({ requestId, outcome }) =>
-        await completeConnectorActionExecution(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          requestId,
-          attemptId: input.attemptId,
-          outcome,
-        }),
+      complete: async ({ requestId, outcome }) => {
+        try {
+          await retryDatabaseConnectionLoss(() =>
+            completeConnectorActionExecution(db, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              requestId,
+              attemptId: input.attemptId,
+              outcome,
+            }),
+          );
+        } catch (error) {
+          observability.warn("Connector action outcome was not saved", {
+            requestId,
+            outcome,
+            ...safeErrorDiagnostic(error),
+          });
+          throw error;
+        }
+      },
     },
     {
       workspaceId: input.workspaceId,
@@ -1177,11 +1192,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           backend: runSettings.sandboxBackend,
           regions: runSettings.modalRegions ?? null,
         },
-        // Archiving needs object storage; without it the worker never archives.
-        sessionArchiveIdleDays:
-          runSettings.sessionArchiveEnabled && deps.objectStorage
-            ? runSettings.sessionArchiveIdleDays
-            : null,
         preservesProviderItemIds: runSettings.openaiProviderItemIds === "preserve",
       },
       loadLive: async () =>
@@ -1190,6 +1200,15 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
           deploymentEuOnly: runSettings.requiredModelGeography === "eu",
+          // Archiving needs object storage; without it the worker never archives.
+          sessionArchive:
+            runSettings.sessionArchiveEnabled && deps.objectStorage
+              ? {
+                  idleDays: runSettings.sessionArchiveIdleDays,
+                  maxIdleDays: sessionArchiveMaxIdleDays(runSettings),
+                }
+              : null,
+          workspaceSettings,
         }),
     }),
     ...(titleToolPlan.promoteTitleTool
@@ -1793,5 +1812,3 @@ export function realtimeDelegationCallClockMs(metadata: unknown): number | null 
   }
   return null;
 }
-
-export type PrepareTurnToolRuntimeOk = Awaited<ReturnType<typeof prepareTurnToolRuntime>>;

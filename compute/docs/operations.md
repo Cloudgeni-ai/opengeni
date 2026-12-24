@@ -99,7 +99,8 @@ for making them yourself.
    replica that has read no hosts from the database for three renewal
    intervals (10 s) cannot tell which hosts renew: it answers creates and wakes 503
    `unavailable` ("has not read its hosts from the store"), not
-   `no_capacity`.
+   `no_capacity`. Once it reads them again it places on them at once:
+   the time it read nothing does not count as a host's silence.
 2. **Its keys.** API keys are `team key` lines in a Secret
    (`computeControl.keys.existingSecret`, entry `keys`); the service
    stores their digests at every start. Make one key for Opengeni's team
@@ -901,10 +902,11 @@ stored image names that build.
   A drain also clears a sandbox its host owns but never took (an adopt
   that never landed), once no adopt can still land there.
   `POST /v1/hosts/<name>/undrain` takes the host
-  back. A drained host stays drained until then, even if it is given up
-  on meanwhile (its lease lapsed, or it was fenced) and registers again:
-  it comes back draining, so a host on its way out never takes new
-  sandboxes.
+  back and tells it that its sandboxes stay; if the log says that it could
+  not be told, undrain it again. A drained host stays drained until then,
+  even if it is given up on meanwhile (its lease lapsed, or it was fenced)
+  and registers again: it comes back draining, so a host on its way out
+  never takes new sandboxes.
 - **Resizing a sandbox.** A deployment that creates sandboxes at a new
   shape leaves older ones at theirs. `POST /v1/sandboxes/<id>/resize`
   with any of `vcpus`, `memory_mib`, `memory_request_mib`,
@@ -1400,16 +1402,22 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     certificate does (`host.name`, which the host sets to its name in the
     fleet), and passes on only the metrics hosts send (the list in
     `compute-protocol`'s `host_metrics`): each with its kind, cumulative
-    counters, exactly its labels with their listed values, plain values
+    counters, its labels with their listed values or `other`, plain values
     and the shared histogram bounds, under the host's own name and with
     no resource attributes but the service's name and the host's. A host
     cannot pass off the control service's or the fleet's series, another
     host's, or labels of its own, and cannot add series by varying what it
     says about itself: its zone, memory profile and CPU template come from
     its registration, on the leader's `compute_fleet_host_info`. Data
-    points left out are answered as an OTLP partial
-    success and counted in
-    `compute_control_host_metric_points_left_out_total`. It passes them on to `--host-metrics-to`
+    points that are not as hosts send them are left out, answered as an
+    OTLP partial success and counted in
+    `compute_control_host_metric_points_left_out_total`.
+    A host may run a newer release than the service, so what the service
+    merely does not know is not refused: a label value goes on as `other`,
+    a label is taken off, and a metric is left out. Such data points are
+    counted in `compute_control_host_metric_points_unknown_total`, and what
+    was unknown is logged once per host. The host does not count them as
+    dropped. The service passes the metrics on to `--host-metrics-to`
     (`computeControl.metrics.hostsTo`): Prometheus's OTLP receiver,
     `/api/v1/otlp/v1/metrics`, which `deploy/observability`'s
     `values.compute.yaml` turns on with `host.name` promoted to the
@@ -1899,7 +1907,16 @@ just filesystem space, for a disk refusal.
   Its schema has versions (table `compute_schema`): each replica, as it
   starts, applies the versions it knows and the database lacks, in order,
   in one transaction under an advisory lock, so two starting replicas
-  never both migrate. A released version is never changed; a schema change
+  never both migrate. A replica with nothing to apply waits for neither
+  that lock nor a table. A version waits three seconds for each lock on a
+  table it changes, since every read and write of the table, the hosts'
+  renewals too, queues behind it meanwhile. If something holds the table
+  longer, such as a `pg_dump`, nothing is applied and the starting replica
+  exits with `the schema stays at version …`; the running ones carry on.
+  Kubernetes starts it again, less often each time, until the table is
+  free. `select pid, relation::regclass, mode from pg_locks where granted
+  and relation::regclass::text like 'compute_%'` shows what holds it.
+  A released version is never changed; a schema change
   is a new version that keeps what the previous release reads, so old
   replicas keep working beside new ones during a rollout, and a rollback
   to the previous image starts (it logs that the schema is newer than it

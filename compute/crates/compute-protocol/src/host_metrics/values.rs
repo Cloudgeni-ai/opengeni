@@ -42,7 +42,7 @@ pub const BYTE_KINDS: [&str; 8] = [
     "uploaded", "copied", "fetched", "freed", "written", "shared", "read", "reread",
 ];
 /// The kinds of request the host answers.
-pub const REQUESTS: [&str; 17] = [
+pub const REQUESTS: [&str; 18] = [
     "create",
     "remove",
     "touch",
@@ -58,6 +58,7 @@ pub const REQUESTS: [&str; 17] = [
     "grow_disk",
     "prepare",
     "keep",
+    "stay",
     "capture",
     "invalid",
 ];

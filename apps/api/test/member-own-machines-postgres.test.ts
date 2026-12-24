@@ -4,6 +4,7 @@ import type { ApiRouteDeps } from "@opengeni/core";
 import {
   createApiKey,
   createDb,
+  createSession,
   ensureManagedAccessForUserWithOrganizationMemberships,
   listSelfOrganizationMemberships,
   updateOrganizationPrivacyPreferences,
@@ -16,6 +17,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
 import { registerEnrollmentRoutes } from "../src/routes/enrollments";
 import { registerMachineRoutes } from "../src/routes/machines";
+import { registerUserResourceAuthorityRoutes } from "../src/routes/user-resource-authorities";
 
 // A Member of a shared workspace is a full teammate: signed in as themselves
 // with enrollments:read, they connect a machine only they can use (Only me is
@@ -244,6 +246,7 @@ beforeAll(async () => {
   } as unknown as ApiRouteDeps;
   registerEnrollmentRoutes(app, deps);
   registerMachineRoutes(app, deps);
+  registerUserResourceAuthorityRoutes(app, deps);
 }, 180_000);
 
 afterAll(async () => {
@@ -756,5 +759,46 @@ describe("a Personal workspace's owner shares their machine with the workspace",
       ),
     ).toContain("Only workspace admins can share a machine with the whole workspace.");
     expect((await enrollmentRow(managed.enrollmentId)).scope).toBe("user");
+  }, 180_000);
+
+  test("where it works says how many chats turning the machine off stops, then it is off", async () => {
+    if (!shared || !client || !app) return;
+    const team = await teamWithMachines();
+    const mine = team.colleagueMachine;
+    const session = await createSession(client.db, {
+      accountId: team.accountId,
+      workspaceId: team.workspaceId,
+      initialMessage: "",
+      resources: [],
+      metadata: {},
+      createdBy: { kind: "subject", subjectId: team.colleague.subject },
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    await shared.admin`update sessions set active_sandbox_id = ${mine.sandboxId}
+      where id = ${session.id}`;
+    const path = `/v1/workspaces/${team.workspaceId}/own-resources/reach`;
+    const target = { resourceKind: "connected_machine", resourceId: mine.enrollmentId };
+    const here = async () => {
+      const response = await call(
+        team.colleague.cookie,
+        "GET",
+        `${path}?${new URLSearchParams(target)}`,
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      const { workspaces } = (await response.json()) as {
+        workspaces: Array<{ workspaceId: string }>;
+      };
+      return workspaces.find((each) => each.workspaceId === team.workspaceId);
+    };
+
+    expect(await here()).toMatchObject({ on: true, chatsUsingIt: { count: 1, working: 0 } });
+    const off = await call(team.colleague.cookie, "PUT", path, { ...target, on: false });
+    expect(off.status, await off.clone().text()).toBe(200);
+    const after = await here();
+    expect(after).toMatchObject({ on: false });
+    expect(after).not.toHaveProperty("chatsUsingIt");
   }, 180_000);
 });

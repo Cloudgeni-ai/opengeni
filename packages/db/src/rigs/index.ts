@@ -6,6 +6,9 @@ export {
   getRigChange,
   updateRigChangeStatus,
   beginRigChangeVerificationAttempt,
+  settleEndedRigChangeVerification,
+  verifyingRigChangesAvailable,
+  listVerifyingRigChanges,
 } from "./changes";
 export {
   type RigProviderImageBuildClaim,
@@ -16,6 +19,8 @@ export {
   RigChangeTransitionError,
   RigActiveVersionChangedError,
   RigChangeAlreadyVerifyingError,
+  RigVerificationSupersededError,
+  type RigVerificationRunIdentity,
   RigImageOverrideUnsupportedError,
   type RigVersionContentInput,
   createRig,

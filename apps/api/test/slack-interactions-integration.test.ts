@@ -12692,7 +12692,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     });
     await drainAll(value.deps);
     const [route] = await interactions(value.owner.workspaceId);
-    const postsBefore = value.slack.posts.length;
+    let postsBefore = value.slack.posts.length;
     const childSessionId = crypto.randomUUID();
     const childTurnId = crypto.randomUUID();
     const blocked = async (childTurnGeneration: number) => {
@@ -12776,6 +12776,38 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       select progress_count from slack_interactions where id = ${route!.id}`;
     // A notice nobody posts never consumes one of the shared post slots.
     expect(budget?.progress_count).toBe(0);
+
+    // A child that can't start has nothing the answer settled.
+    const why =
+      "it needs a person's approval to use a personal machine or another personal resource. They can give it in the worker's chat, and the worker then starts by itself.";
+    await addSessionSystemUpdate(client.db, {
+      accountId: value.owner.accountId,
+      workspaceId: value.owner.workspaceId,
+      sessionId: route!.session_id,
+      kind: "child_requires_action",
+      classification: "action_required",
+      sourceId: childSessionId,
+      dedupeKey: crypto.randomUUID(),
+      summary: `Worker ${childSessionId} can't start: ${why} No result comes until then.`,
+      payload: {
+        type: "child_requires_action",
+        childSessionId,
+        childTurnId,
+        childTurnGeneration: 2,
+        requests: [],
+        truncated: false,
+      },
+    });
+    await drainAll(value.deps);
+    const [cannotStart] = value.slack.posts.slice(postsBefore);
+    expect(cannotStart!.text).toBe(
+      [
+        "A worker you started can't start.",
+        `> I${why.slice(1)} No result comes until then.`,
+        `<https://app.example.test/workspaces/${value.owner.workspaceId}/sessions/${childSessionId}|Open in Opengeni>`,
+      ].join("\n"),
+    );
+    postsBefore += 1;
 
     // A re-freeze is a new generation and a new block, and it does post.
     await blocked(3);

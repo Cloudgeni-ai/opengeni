@@ -232,6 +232,7 @@ export function SessionChatPaneView({
   const {
     loadSkillReview,
     personalAttachment,
+    composerLocked,
     showPurchasePrompts,
     canBuyCredits,
     composer,
@@ -290,7 +291,10 @@ export function SessionChatPaneView({
     failureRecovery,
     creditRefusalNotice,
     modelRecoveryNotice,
+    answerNotUsedNotice,
+    showAnswerNotUsed,
     reviewDetailPane,
+    humanInputError,
   } = notices;
 
   return createElement(
@@ -477,7 +481,7 @@ export function SessionChatPaneView({
                                           )}
                                           requests={props.humanInput.requests}
                                           respondingRequestId={props.humanInput.respondingRequestId}
-                                          error={props.humanInput.mutationError?.message}
+                                          error={humanInputError}
                                           onSubmit={async (requestId, response) => {
                                             // A failed send resolves null. Reject so the card
                                             // keeps what was typed (including a secret) to retry.
@@ -610,6 +614,7 @@ export function SessionChatPaneView({
           {repositories.removalDialog}
 
           {phoneTouch ? null : modelRecoveryNotice}
+          {phoneTouch ? null : answerNotUsedNotice}
 
           {/* One slim status row above the composer: the agent's wait, queue,
           goal and activity. Hides entirely when there are no signals. */}
@@ -621,6 +626,7 @@ export function SessionChatPaneView({
             <div className={cn("mx-auto w-full max-w-3xl", phoneTouch && "relative")}>
               {/* On a phone the retry notice joins the row, so the chips float above it. */}
               {phoneTouch ? modelRecoveryNotice : null}
+              {phoneTouch ? answerNotUsedNotice : null}
               {/* Here, not in the conversation: it continues (and offers
               Continue) even while the conversation shows nothing. */}
               {cardContinue}
@@ -743,6 +749,7 @@ export function SessionChatPaneView({
                       onResumingChange={onSubSessionResumingChange}
                       refreshSignal={props.descendantRefreshSignal}
                       onAllowAccess={props.onAllowAccess}
+                      onAnswerNotUsed={showAnswerNotUsed}
                       loadSkillReview={loadSkillReview}
                       allowedSaveTo={secretSaveTargets(
                         context.accessContext,
@@ -803,7 +810,7 @@ export function SessionChatPaneView({
             <div className="mx-auto w-full max-w-3xl">
               <PersonalResourceAttachmentSurface
                 controller={personalAttachment}
-                disabled={terminal || composer.sending}
+                disabled={composerLocked || composer.sending}
                 compact
               />
               <ConsoleComposer
@@ -826,7 +833,7 @@ export function SessionChatPaneView({
                   sessionHref: (sessionId) =>
                     `/workspaces/${props.session.workspaceId}/sessions/${sessionId}`,
                 }}
-                disabled={terminal}
+                disabled={composerLocked}
                 header={
                   ownLoginsHeadsUp ||
                   unavailableModelNotice ||
@@ -896,7 +903,7 @@ export function SessionChatPaneView({
                           accessDenied: connectionAccounts.accessDenied,
                           onRefresh: () => void connectionAccounts.refresh(),
                           disabled:
-                            terminal ||
+                            composerLocked ||
                             composer.sending ||
                             durableToolsSaving ||
                             !durableToolsHydrated,
@@ -914,14 +921,17 @@ export function SessionChatPaneView({
                           : undefined
                       }
                       workspaceId={props.session.workspaceId}
-                      disabled={terminal || composer.sending}
+                      disabled={composerLocked || composer.sending}
                       fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}
                       servers={selectableSessionMcpServers}
                       firstPartyTools={firstPartyToolOptions}
                       selection={durableToolSelection}
                       toolsSaving={durableToolsSaving}
                       toolsDisabled={
-                        composer.sending || terminal || durableToolsSaving || !durableToolsHydrated
+                        composer.sending ||
+                        composerLocked ||
+                        durableToolsSaving ||
+                        !durableToolsHydrated
                       }
                       connectorCustomizing={connectorCustomizing}
                       onConnectorCustomizingChange={(next) => {
@@ -978,7 +988,7 @@ export function SessionChatPaneView({
                         : {})}
                       repositories={{
                         selectedCount: repositories.selectionCount,
-                        disabled: terminal || composer.sending,
+                        disabled: composerLocked || composer.sending,
                         panel: <FollowUpRepositoryMenuBody {...repositoryPickerProps} />,
                       }}
                       {...(runsOn.hasChoices ||
@@ -1002,7 +1012,7 @@ export function SessionChatPaneView({
                   </>
                 }
                 actionsEnd={
-                  !terminal ? (
+                  !composerLocked ? (
                     <LazyPart onLoadFailure="hide" fallback={null}>
                       <LazyCodexRealtimeControl
                         client={realtimeClient}
@@ -1030,7 +1040,7 @@ export function SessionChatPaneView({
                 // Voice sits beside Send (so a live voice session keeps its
                 // control); with nothing to send, Send hides and voice is the
                 // one filled button, as on Home.
-                idleAction={terminal ? undefined : null}
+                idleAction={composerLocked ? undefined : null}
                 placeholder={chatComposerPlaceholder({
                   archived: readOnlyArchive !== null,
                   cancelled,

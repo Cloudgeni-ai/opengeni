@@ -366,6 +366,10 @@ enum Command {
         before: Option<ImageId>,
         reply: Reply<()>,
     },
+    /// See [`crate::protocol::Request::Stay`].
+    Stay {
+        reply: Reply<()>,
+    },
     /// A named hold from the API, with an optional expiry.
     Hold {
         id: Id,

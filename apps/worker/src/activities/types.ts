@@ -97,6 +97,13 @@ export type StartRigProviderImageRefresh = (input: {
   contentHash: string;
 }) => Promise<"started" | "already_running">;
 
+/**
+ * Whether a sandbox environment verification run is still open on any engine it
+ * could run on. "ended" also covers a run no engine knows; an engine that
+ * cannot answer throws.
+ */
+export type InspectRigVerificationRun = (workflowId: string) => Promise<"running" | "ended">;
+
 /** Exact activity-owned proof that the hard sandbox/tool fence physically
  * drained. This is delivery evidence only: the workflow still validates the
  * persisted attempt dispatch and commits the authoritative Postgres receipt. */
@@ -147,6 +154,7 @@ export type SharedActivityServices = {
   startSessionTitleWorkflow?: StartSessionTitleWorkflow | null;
   startRecordingWorkflow?: StartRecordingWorkflow | null;
   startRigProviderImageRefresh?: StartRigProviderImageRefresh | null;
+  inspectRigVerificationRun?: InspectRigVerificationRun | null;
   /** Hosts without it remove run credentials when the turn ends, as before. */
   startBackgroundCommandCredentialRenewal?: StartBackgroundCommandCredentialRenewal | null;
   // §7.5 P3 — host-entitlements port, the WORKER half of the same seam the API
@@ -228,8 +236,6 @@ export type CodexCapacityWaitRef = {
   wakeRevision: number;
 };
 
-export type XaiCapacityWaitRef = CodexCapacityWaitRef & { provider: "xai" };
-
 export type GetCodexCapacityWaitInput = {
   workspaceId: string;
   sessionId: string;
@@ -251,8 +257,6 @@ export type ReconcileCodexCapacityWaitResult =
   | { action: "resumed" | "paused" | "superseded" | "stale" };
 
 export type ActivityDependencies = Partial<ActivityServices>;
-export type ControlActivityDependencies = Partial<ControlActivityServices>;
-export type TurnActivityDependencies = Partial<TurnActivityServices>;
 
 export type RunAgentTurnInput = {
   accountId: string;

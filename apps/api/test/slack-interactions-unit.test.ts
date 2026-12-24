@@ -46,7 +46,6 @@ import { slackAdmissionFailureText } from "../src/integrations/slack-interaction
 import {
   slackSessionUsageLimitStopText,
   SLACK_SESSION_INSTRUCTIONS,
-  SLACK_NO_REPLY_SENTINEL,
   isSlackNoReplyText,
 } from "../src/integrations/slack-interactions/session-policy";
 
@@ -954,7 +953,6 @@ describe("Slack mention-only invocation and quiet endings", () => {
     for (const text of ["", "No reply needed.", "NO_REPLY because you asked", "Stopped."]) {
       expect(isSlackNoReplyText(text)).toBe(false);
     }
-    expect(SLACK_NO_REPLY_SENTINEL).toBe("NO_REPLY");
   });
 
   test("Slack session instructions ask for short replies, mention-only context and NO_REPLY", () => {

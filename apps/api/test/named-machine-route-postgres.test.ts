@@ -51,7 +51,6 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("named-machine-route");
   if (!acquired) throw new Error("PostgreSQL test database unavailable");
   shared = acquired;
-  await shared.admin.unsafe(`ALTER EXTENSION pgcrypto SET SCHEMA ${shared.schema}`);
   await grantDeferredRuntimeAccess(shared.admin);
   client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
   app = postgres(shared.appUrl, {
