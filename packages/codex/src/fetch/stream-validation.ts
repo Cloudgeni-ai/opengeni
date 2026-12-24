@@ -204,7 +204,7 @@ function inspectCodexSseBlock(
   if (ev.type === "response.output_item.done") onOutput?.([ev.item]);
   if (terminal?.phase === "failed") {
     onSemanticTerminal?.("failed", true);
-    throw codexSseFailureError(
+    const error = codexSseFailureError(
       source,
       terminal.rawError,
       terminal.fallbackCode,
@@ -215,6 +215,23 @@ function inspectCodexSseBlock(
         responseStatus: ev.response?.status,
       },
     );
+    const usage = ev.response?.usage;
+    if (usage && typeof usage === "object") {
+      // The provider bills these tokens, and this event never reaches the
+      // model. Not enumerable, so no log or stored failure copies it.
+      Object.defineProperty(error, "terminalResponse", {
+        value: {
+          id: ev.response?.id,
+          status:
+            ev.type === "response.incomplete" || ev.response?.status === "incomplete"
+              ? "incomplete"
+              : "failed",
+          usage,
+        },
+        enumerable: false,
+      });
+    }
+    throw error;
   }
   if (terminal?.phase === "completed") {
     onOutput?.(ev.response?.output);

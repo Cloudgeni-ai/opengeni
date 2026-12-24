@@ -124,6 +124,8 @@ export const ConnectionUseDenialReason = /* @__PURE__ */ defineSchema(() =>
     "session_visibility_changed",
     "session_authority_epoch_changed",
     "accepted_attempt_authority_required",
+    "accepted_account_binding_required",
+    "accepted_account_binding_changed",
     "accepted_snapshot_digest_changed",
     "connection_missing",
     "connection_identity_changed",

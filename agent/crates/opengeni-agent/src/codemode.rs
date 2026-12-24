@@ -862,6 +862,10 @@ impl CodemodeClient {
                     });
                 }
                 OperationState::Completed => {
+                    // Standard error, so what a script reads stays the tool's own.
+                    if let Some(note) = &next.ignored_arguments {
+                        eprintln!("[codemode] {}: {note}", request.identity.tool_name);
+                    }
                     return next.result.ok_or_else(|| {
                         CodemodeError::InvalidResponse(
                             "completed operation omitted its result".to_string(),
@@ -899,9 +903,13 @@ impl CodemodeClient {
             .send()
             .await
             .map_err(|error| transport_error(&error))?;
+        let ignored_arguments = ignored_arguments_note(response.headers());
         let submission: Submission =
             self.remember_dead_bearer(decode_json_response(response).await)?;
-        Ok(submission.operation)
+        Ok(Operation {
+            ignored_arguments,
+            ..submission.operation
+        })
     }
 
     async fn read(&self, operation_id: &str) -> Result<Operation, CodemodeError> {
@@ -914,7 +922,13 @@ impl CodemodeClient {
             .send()
             .await
             .map_err(|error| transport_error(&error))?;
-        self.remember_dead_bearer(decode_json_response(response).await)
+        let ignored_arguments = ignored_arguments_note(response.headers());
+        let operation: Operation =
+            self.remember_dead_bearer(decode_json_response(response).await)?;
+        Ok(Operation {
+            ignored_arguments,
+            ..operation
+        })
     }
 
     fn url(&self, path: &str) -> Result<Url, CodemodeError> {
@@ -1658,6 +1672,17 @@ struct Operation {
     error_code: Option<String>,
     #[serde(default)]
     error_message: Option<String>,
+    /// The API's sentence about arguments the call's tool does not have.
+    #[serde(skip)]
+    ignored_arguments: Option<String>,
+}
+
+/// Matches `CODEMODE_IGNORED_ARGUMENTS_HEADER` in packages/contracts.
+const IGNORED_ARGUMENTS_HEADER: &str = "x-opengeni-ignored-arguments";
+
+fn ignored_arguments_note(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let header = headers.get(IGNORED_ARGUMENTS_HEADER)?;
+    serde_json::from_slice(header.as_bytes()).ok()
 }
 
 impl Operation {

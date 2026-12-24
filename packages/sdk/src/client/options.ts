@@ -88,6 +88,12 @@ export type OpenGeniRequestOptions = {
   timeoutMs?: number | undefined;
   /** Opt-in void response handling for focused helpers using the shared transport. */
   responseType?: "json" | "void";
+  /**
+   * Let the request finish after the page that sent it is closed or reloaded
+   * (`fetch`'s `keepalive`). Browsers allow this only for small requests, so a
+   * larger one is sent as an ordinary request.
+   */
+  keepalive?: boolean | undefined;
 };
 
 export type SharedSessionReadOptions = {

@@ -92,6 +92,11 @@ export function initializeWorkerOutcomeMetrics(observability: Observability): vo
     amount: 0,
   });
   for (const outcome of WORKER_DEATH_RECOVERY_OUTCOMES) {
+    observability.incrementCounter({
+      ...RETURNED_ATTEMPT_RECOVERIES_METRIC,
+      labels: { outcome },
+      amount: 0,
+    });
     for (const timeoutType of WORKER_DEATH_TIMEOUT_TYPES) {
       observability.incrementCounter({
         name: "opengeni_turn_worker_death_recoveries_total",
@@ -101,6 +106,32 @@ export function initializeWorkerOutcomeMetrics(observability: Observability): vo
       });
     }
   }
+}
+
+const RETURNED_ATTEMPT_RECOVERIES_METRIC = {
+  name: "opengeni_turn_returned_attempt_recoveries_total",
+  help: "Turn attempts whose activity returned without settling the turn, by what happened to the turn: recovering (tried again after a pause) or exhausted (too many in a row; the turn failed). The worker logs each one's exit reason.",
+};
+
+/**
+ * An attempt returned without settling its turn, and the fenced recovery closed
+ * it. Its own worker already counted the attempt as cancelled in
+ * `opengeni_turns_total`, so only a turn that failed here is counted there.
+ */
+export function recordReturnedAttemptMetrics(
+  observability: Observability,
+  outcome: WorkerDeathRecoveryOutcome,
+): void {
+  observability.incrementCounter({ ...RETURNED_ATTEMPT_RECOVERIES_METRIC, labels: { outcome } });
+  if (outcome !== "exhausted") return;
+  observability.incrementCounter({
+    name: "opengeni_turns_total",
+    help: "Total agent turns by terminal outcome.",
+    labels: {
+      outcome: "failed",
+      failure_origin: failureOrigin({ customerManaged: false, outcome: "failed" }),
+    },
+  });
 }
 
 export function recordWorkerDeathRecoveryMetrics(

@@ -7,6 +7,7 @@ import {
   rawRows,
   setSubjectRlsContext,
   withRlsContext,
+  withSessionReadRls,
   withWorkspaceRls,
 } from "../database";
 import { type SandboxKind, type SandboxRecord, mapSandbox } from "./enrollment-rows";
@@ -201,7 +202,7 @@ export async function readActiveSandbox(
   workspaceId: string,
   sessionId: string,
 ): Promise<ActiveSandboxPointer | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await withSessionReadRls(db, { workspaceId }, async (scopedDb) => {
     const [row] = await scopedDb
       .select({
         activeSandboxId: schema.sessions.activeSandboxId,

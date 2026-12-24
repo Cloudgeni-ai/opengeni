@@ -57,7 +57,9 @@ export function gitCredentialBindingTokenRefreshCommand(
   } = {},
 ): string {
   const seedPrefix = gitCredentialBindingSeedExportPrefix(bindings);
-  if (!seedPrefix && stagedSeeds.length === 0) return "";
+  if (!seedPrefix && stagedSeeds.length === 0 && !bindings.some((binding) => binding.unavailable)) {
+    return "";
+  }
   return [
     "set +x",
     seedPrefix,

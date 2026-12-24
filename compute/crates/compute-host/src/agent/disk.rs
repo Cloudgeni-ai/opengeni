@@ -47,7 +47,7 @@ use crate::state::Record;
 use crate::store::{Claimed, ImageSize, OwnerEpoch, Store};
 
 use super::disk_meter::{Growth, RunningDisk};
-use super::{HostAgent, HostError, Reply};
+use super::{Going, HostAgent, HostError, Reply};
 use crate::protocol::{Id, ImageId};
 
 /// Inodes a new sandbox's or a ready sandbox's files take at most: its
@@ -161,9 +161,12 @@ pub(super) enum AfterReading {
     /// sleep to `level` or deeper, whose save may not fit; see
     /// [`compute_core::Host::save_room`].
     Sleep(Id, Option<u64>, Level, Reply<()>),
-    /// A hand-off of sandbox `id` under `owner`, awake or not and keeping
-    /// its memory or not, whose save may not fit.
-    HandOff(Id, OwnerEpoch, (bool, bool), Reply<()>),
+    /// Storing sandbox `id`, which is to leave this host, as
+    /// [`HostAgent::make_ready`] does of its own while it sleeps.
+    Ready(Id),
+    /// A hand-off of sandbox `id` under `owner`, going as asked, whose save
+    /// may not fit.
+    HandOff(Id, OwnerEpoch, Going, Reply<()>),
     /// A growth of sandbox `id`'s disk to `disk_mib` MiB that fits only
     /// once disk relief is in, booked as wanted meanwhile (ADR 49).
     Grow(Id, u32, Reply<()>),
@@ -510,6 +513,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 AfterReading::Sleep(id, generation, level, reply) => {
                     self.sleep(id, generation, level, reply);
                 }
+                // Only if it still sleeps: it may have woken meanwhile.
+                AfterReading::Ready(id) => self.make_ready(id),
                 AfterReading::HandOff(id, owner, going, reply) => {
                     self.hand_off(id, owner, going, reply);
                 }
@@ -547,6 +552,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 AfterReading::Sleep(.., reply) | AfterReading::HandOff(.., reply) => {
                     let _ = reply.send(Err(error.clone()));
                 }
+                AfterReading::Ready(_) => {}
                 AfterReading::Grow(id, _, reply) => {
                     self.input(unwanted(id.0));
                     let _ = reply.send(Err(error.clone()));

@@ -15,10 +15,10 @@ import { dropSiteSqlDatabases } from "./site-sql/manage";
 /**
  * Removes a deleted workspace's objects outside Postgres (docs/site-data.md,
  * "Workspace deletion"): its Site SQL databases in Durable Objects and its
- * stored app package and Site Data files. The deletion transaction records
- * them in `workspace_deletion_cleanup_outbox`, claimed for the request that
- * deleted the workspace, which removes them right after the commit; a pump
- * retries what failed or was not reached.
+ * stored files. The deletion transaction records them in
+ * `workspace_deletion_cleanup_outbox`. The request that deleted the workspace
+ * removes the ones it claimed (Site SQL, app package and Site Data files) right
+ * after the commit; a pump removes the rest and retries what failed.
  */
 
 type WorkspaceDeletionCleanupDependencies = {
